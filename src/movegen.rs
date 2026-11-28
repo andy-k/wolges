@@ -1828,21 +1828,16 @@ impl<'a, N: kwg::Node> Vocab<'a, N> {
         words: &'a std::sync::Arc<kwg::Kwg<N>>,
         tables: Tables,
     ) -> error::Returns<Self> {
-        let (tables, lean) = match tables {
-            Tables::None => (None, false),
-            Tables::RackLengths => (
-                Some(anagrams::ArmTables::build(words, game_config, true)?),
-                true,
-            ),
-            Tables::Anagrams => (
-                Some(anagrams::ArmTables::build(words, game_config, false)?),
-                false,
-            ),
+        let tables = match tables {
+            Tables::None => None,
+            Tables::RackLengths => Some(anagrams::ArmTables::build(words, game_config, true)?),
+            Tables::Anagrams => Some(anagrams::ArmTables::build(words, game_config, false)?),
         };
+        // plain Woadwage's split-join best play reads the alphagram graph on
+        // every arm, the lean one included
         let kad = match game_config.game_rules() {
-            game_config::GameRules::Woadwage if !lean => Some(std::sync::Arc::new(kad_of(words)?)),
+            game_config::GameRules::Woadwage => Some(std::sync::Arc::new(kad_of(words)?)),
             game_config::GameRules::Classic
-            | game_config::GameRules::Woadwage
             | game_config::GameRules::Jumbled
             | game_config::GameRules::JumbledWoadwage => None,
         };
