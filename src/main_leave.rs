@@ -4463,6 +4463,8 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
 
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+                // the games that reach each board play only their top plays
+                let mut game_generator = BulkGenerator::new(&game_config, false);
                 let mut sheet = vec![census::UNPLAYABLE.raw(); lat_len];
 
                 let mut blank_deltas = Vec::<(u8, i32)>::new();
@@ -4703,7 +4705,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
                                 } else {
                                     &arc_klv1
                                 });
-                            move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
+                            game_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
                                 board_snapshot,
                                 rack: &game_state.current_player().rack,
                                 max_gen: 1,
@@ -4714,7 +4716,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
                                 dynamic_leaves: None,
                             })?;
                             let ended = match game_state
-                                .play(&game_config, &mut rng, &move_generator.plays[0].play)
+                                .play(&game_config, &mut rng, &game_generator.plays()[0].play)
                                 .and_then(|()| {
                                     game_state.check_game_ended(&game_config, &mut final_scores)
                                 }) {
