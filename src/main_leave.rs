@@ -8717,6 +8717,9 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
             let mover = mover.clone();
             thread_handles.push(s.spawn(move || -> error::Returns<FitMoves> {
                 let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
+                // the watcher's and the hasty mover's moves, only their top
+                // plays
+                let mut top_generator = BulkGenerator::new(game_config, lean);
                 let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
                 let mut driver = seat_picker(
                     mover,
@@ -8762,7 +8765,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                     loop {
                         let is_mover = game_state.turn == 0;
                         let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, klv);
-                        if !is_mover || matches!(driver, move_picker::MovePicker::Hasty) {
+                        let plays = if !is_mover || matches!(driver, move_picker::MovePicker::Hasty) {
                             let gen_params = movegen::GenMovesParams {
                                 board_snapshot: &board_snapshot,
                                 rack: &game_state.current_player().rack,
@@ -8773,11 +8776,8 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                                 pass_policy: movegen::PassPolicy::OnlyWhenForced,
                                 dynamic_leaves: None,
                             };
-                            if lean {
-                                move_generator.gen_moves_unfiltered_lean(&gen_params)?;
-                            } else {
-                                move_generator.gen_moves_unfiltered(&gen_params)?;
-                            }
+                            top_generator.gen_moves_unfiltered(&gen_params)?;
+                            top_generator.plays()
                         } else {
                             if let move_picker::MovePicker::Simmer(simmer_driver) = &mut driver {
                                 // https://doi.org/10.1145/2714064.2660195
@@ -8797,13 +8797,14 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                                 &game_state,
                                 &game_state.current_player().rack,
                             )?;
-                        }
+                            &move_generator.plays
+                        };
                         let play = match &mut play {
                             Some(play) => {
-                                play.clone_from(&move_generator.plays[0].play);
+                                play.clone_from(&plays[0].play);
                                 &*play
                             }
-                            None => &*play.insert(move_generator.plays[0].play.clone()),
+                            None => &*play.insert(plays[0].play.clone()),
                         };
                         // the moves an inference serves: tiles are left in the
                         // bag after the move's own draw (an exchange leaves the
