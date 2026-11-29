@@ -329,6 +329,30 @@ fn read_klv_pair(
     Ok((klv0, klv1))
 }
 
+// as read_klv_pair, and with a rack table (a file of RackTable's) for each
+// seat that names one, racks0 seat 0's and racks1 seat 1's. Seats that read
+// the same leaves with the same table (or none) share them, as read_klv_pair
+// shares leaves
+#[inline]
+fn read_klv_pair_with_racks(
+    game_config: &game_config::GameConfig,
+    path0: &str,
+    path1: &str,
+    racks0: Option<&str>,
+    racks1: Option<&str>,
+) -> error::Returns<KlvPair> {
+    if racks0.is_none() && racks1.is_none() {
+        return read_klv_pair(game_config, path0, path1);
+    }
+    let klv0 = std::sync::Arc::new(read_klv_with_racks(game_config, path0, racks0)?);
+    let klv1 = if path1 == path0 && racks1 == racks0 {
+        std::sync::Arc::clone(&klv0)
+    } else {
+        std::sync::Arc::new(read_klv_with_racks(game_config, path1, racks1)?)
+    };
+    Ok((klv0, klv1))
+}
+
 #[inline]
 fn read_klv_with_racks(
     game_config: &game_config::GameConfig,
@@ -494,9 +518,21 @@ struct Compare {
     #[arg(
         long,
         value_name = "FILE",
-        help = "read a full rack's leaves and subracks' order from this file the racks task wrote from the seats' one leaves"
+        help = "read a full rack's leaves and subracks' order from this file the racks task wrote from the seats' leaves: both seats'"
     )]
     racks: Option<String>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "read a full rack's leaves and subracks' order from this file the racks task wrote from the seats' leaves: seat 0's (player 1's)"
+    )]
+    racks0: Option<String>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "read a full rack's leaves and subracks' order from this file the racks task wrote from the seats' leaves: seat 1's (player 2's)"
+    )]
+    racks1: Option<String>,
     #[arg(
         long,
         value_enum,
@@ -1315,20 +1351,13 @@ fn run(
             };
             let positional = [positional(a.p0_positional)?, positional(a.p1_positional)?];
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
-            let (klv0, klv1) = match &a.racks {
-                None => read_klv_pair(&game_config, &a.klv0, &a.klv1)?,
-                Some(racks) => {
-                    // the table is one leaves' own, so both seats read them
-                    if a.klv1 != a.klv0 {
-                        wolges::return_error!(
-                            "--racks reads one table, for seats with the same leaves".to_string()
-                        );
-                    }
-                    let klv = read_klv_with_racks(&game_config, &a.klv0, Some(racks))?;
-                    let klv = std::sync::Arc::new(klv);
-                    (std::sync::Arc::clone(&klv), klv)
-                }
-            };
+            let (klv0, klv1) = read_klv_pair_with_racks(
+                &game_config,
+                &a.klv0,
+                &a.klv1,
+                a.racks0.as_deref().or(a.racks.as_deref()),
+                a.racks1.as_deref().or(a.racks.as_deref()),
+            )?;
             let preempty = [
                 (a.p0_preempty, a.p0_preempty_final),
                 (a.p1_preempty, a.p1_preempty_final),
