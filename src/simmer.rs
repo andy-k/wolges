@@ -1531,6 +1531,48 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the tests call Simmer's #[inline(always)] entry points through these,
+    // built once each (not inlined into every test, whose codegen it was)
+    #[inline(never)]
+    fn t_prepare<R: rand::Rng + SeedableRng + CopyState>(
+        simmer: &mut Simmer<R>,
+        game_config: &game_config::GameConfig,
+        game_state: &game_state::GameState,
+        choices: &SimChoices<'_>,
+    ) -> error::Returns<()> {
+        simmer.prepare(game_config, game_state, choices)
+    }
+
+    #[inline(never)]
+    fn t_prepare_iteration<R: rand::Rng + SeedableRng + CopyState>(
+        simmer: &mut Simmer<R>,
+        at: Option<f64>,
+    ) -> error::Returns<()> {
+        simmer.prepare_iteration(at)
+    }
+
+    #[inline(never)]
+    fn t_simulate<R: rand::Rng + SeedableRng + CopyState, N: kwg::Node, L: kwg::Node>(
+        simmer: &mut Simmer<R>,
+        game_config: &game_config::GameConfig,
+        graphs: &movegen::Vocab<'_, N>,
+        klv: &klv::Klv<L>,
+        candidate_play: &movegen::Play,
+    ) -> error::Returns<bool> {
+        simmer.simulate(game_config, graphs, klv, candidate_play)
+    }
+
+    #[inline(never)]
+    fn t_simulate_lean<R: rand::Rng + SeedableRng + CopyState, N: kwg::Node, L: kwg::Node>(
+        simmer: &mut Simmer<R>,
+        game_config: &game_config::GameConfig,
+        graphs: &movegen::Vocab<'_, N>,
+        klv: &klv::Klv<L>,
+        candidate_play: &movegen::Play,
+    ) -> error::Returns<bool> {
+        simmer.simulate_lean(game_config, graphs, klv, candidate_play)
+    }
     use crate::anagrams;
 
     #[test]
@@ -1549,10 +1591,14 @@ mod tests {
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
         let mut simmer = Simmer::new(&game_config).unwrap();
         simmer.reseed(99);
-        simmer
-            .prepare(&game_config, &game_state, &SimChoices::new(0, false, &[]))
-            .unwrap();
-        simmer.prepare_iteration(None).unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(0, false, &[]),
+        )
+        .unwrap();
+        t_prepare_iteration(&mut simmer, None).unwrap();
 
         let exchanged =
             simmer.initial_game_state.players[simmer.initial_game_state.turn as usize].rack[0];
@@ -1562,30 +1608,30 @@ mod tests {
 
         let shared_state = simmer.rng.clone();
 
-        simmer
-            .simulate(
-                &game_config,
-                &crate::movegen::Vocab::bare(&kwg)
-                    .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
-                &klv,
-                &candidate,
-            )
-            .unwrap();
+        t_simulate(
+            &mut simmer,
+            &game_config,
+            &crate::movegen::Vocab::bare(&kwg)
+                .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
+            &klv,
+            &candidate,
+        )
+        .unwrap();
         let rack_after_first = simmer.game_state.players[simmer.initial_game_state.turn as usize]
             .rack
             .clone();
 
         assert_eq!(simmer.rng, shared_state);
 
-        simmer
-            .simulate(
-                &game_config,
-                &crate::movegen::Vocab::bare(&kwg)
-                    .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
-                &klv,
-                &candidate,
-            )
-            .unwrap();
+        t_simulate(
+            &mut simmer,
+            &game_config,
+            &crate::movegen::Vocab::bare(&kwg)
+                .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
+            &klv,
+            &candidate,
+        )
+        .unwrap();
         let rack_after_second = simmer.game_state.players[simmer.initial_game_state.turn as usize]
             .rack
             .clone();
@@ -1632,11 +1678,15 @@ mod tests {
 
         let opponent_draw = |seed: u64| -> Vec<u8> {
             let mut simmer = Simmer::new(&game_config).unwrap();
-            simmer
-                .prepare(&game_config, &game_state, &SimChoices::new(2, false, &[]))
-                .unwrap();
+            t_prepare(
+                &mut simmer,
+                &game_config,
+                &game_state,
+                &SimChoices::new(2, false, &[]),
+            )
+            .unwrap();
             simmer.reseed(seed);
-            simmer.prepare_iteration(None).unwrap();
+            t_prepare_iteration(&mut simmer, None).unwrap();
 
             simmer.initial_game_state.players[1].rack.clone()
         };
@@ -1655,9 +1705,13 @@ mod tests {
         let mut deal_rng = DefaultRng::seed_from_u64(5);
         game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
         let mut simmer = Simmer::new(&game_config).unwrap();
-        simmer
-            .prepare(&game_config, &game_state, &SimChoices::new(2, false, &[]))
-            .unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(2, false, &[]),
+        )
+        .unwrap();
         let pristine = simmer.prepared_state().clone();
         let seat = (game_state.turn as usize + 1) % game_state.players.len();
         let unseen = game_state
@@ -1671,11 +1725,11 @@ mod tests {
             .map(|sim_iter| {
                 simmer.restore_prepared(&pristine);
                 simmer.reseed(sim_iter);
-                simmer
-                    .prepare_iteration(
-                        stratified.then(|| crate::move_picker::stratum_at(11, sim_iter)),
-                    )
-                    .unwrap();
+                t_prepare_iteration(
+                    &mut simmer,
+                    stratified.then(|| crate::move_picker::stratum_at(11, sim_iter)),
+                )
+                .unwrap();
                 let state = &simmer.initial_game_state;
                 let mut all = state.bag.as_slice().to_vec();
                 for player in &state.players {
@@ -1777,9 +1831,13 @@ mod tests {
         let mut deal_rng = DefaultRng::seed_from_u64(1);
         game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
         let mut simmer = Simmer::new(&game_config).unwrap();
-        simmer
-            .prepare(&game_config, &game_state, &SimChoices::new(2, false, &[]))
-            .unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(2, false, &[]),
+        )
+        .unwrap();
         let bag = simmer.game_state.bag.len();
         let turn = simmer.initial_game_state.turn as usize;
         let my = simmer.game_state.players[turn].rack.len();
@@ -1850,9 +1908,13 @@ mod tests {
         game_state.players[1].score = equity::Equity::new(250 * equity::SCALE);
         game_state.players[2].score = equity::Equity::new(270 * equity::SCALE);
         let mut simmer = Simmer::new(&game_config).unwrap();
-        simmer
-            .prepare(&game_config, &game_state, &SimChoices::new(2, false, &[]))
-            .unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(2, false, &[]),
+        )
+        .unwrap();
         assert_eq!(simmer.initial_game_state.turn, 0);
         assert_eq!(simmer.initial_score_spread, 30 * equity::SCALE);
         simmer.last_seen_leave_values[0] = 5 * equity::SCALE;
@@ -1937,22 +1999,26 @@ mod tests {
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
         let mut simmer = Simmer::new(&game_config).unwrap();
         simmer.reseed(5);
-        simmer
-            .prepare(&game_config, &game_state, &SimChoices::new(2, false, &[]))
-            .unwrap();
-        simmer.prepare_iteration(None).unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(2, false, &[]),
+        )
+        .unwrap();
+        t_prepare_iteration(&mut simmer, None).unwrap();
         let pass = movegen::Play::Exchange {
             tiles: [][..].into(),
         };
-        let game_ended = simmer
-            .simulate(
-                &game_config,
-                &crate::movegen::Vocab::bare(&kwg)
-                    .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
-                &klv,
-                &pass,
-            )
-            .unwrap();
+        let game_ended = t_simulate(
+            &mut simmer,
+            &game_config,
+            &crate::movegen::Vocab::bare(&kwg)
+                .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
+            &klv,
+            &pass,
+        )
+        .unwrap();
         assert!(game_ended);
         assert_eq!(simmer.game_state.zero_turns, 6);
 
@@ -1986,19 +2052,23 @@ mod tests {
             game_state.bag.set_from_iter(bag);
             let mut simmer = Simmer::new(&game_config).unwrap();
             simmer.reseed(5);
-            simmer
-                .prepare(&game_config, &game_state, &SimChoices::new(0, false, &[]))
-                .unwrap();
-            simmer.prepare_iteration(None).unwrap();
-            let game_ended = simmer
-                .simulate(
-                    &game_config,
-                    &crate::movegen::Vocab::bare(&kwg)
-                        .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
-                    &klv,
-                    &pass,
-                )
-                .unwrap();
+            t_prepare(
+                &mut simmer,
+                &game_config,
+                &game_state,
+                &SimChoices::new(0, false, &[]),
+            )
+            .unwrap();
+            t_prepare_iteration(&mut simmer, None).unwrap();
+            let game_ended = t_simulate(
+                &mut simmer,
+                &game_config,
+                &crate::movegen::Vocab::bare(&kwg)
+                    .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
+                &klv,
+                &pass,
+            )
+            .unwrap();
             assert!(!game_ended, "{bag_len}");
             assert_eq!(simmer.plies_played().len(), played, "{bag_len}");
             assert!(
@@ -2043,19 +2113,23 @@ mod tests {
             .extend_from_slice(&opponent_tiles);
         let mut simmer = Simmer::new(&game_config).unwrap();
         simmer.reseed(5);
-        simmer
-            .prepare(&game_config, &game_state, &SimChoices::new(0, false, &[]))
-            .unwrap();
-        simmer.prepare_iteration(None).unwrap();
-        simmer
-            .simulate(
-                &game_config,
-                &crate::movegen::Vocab::bare(&kwg)
-                    .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
-                &klv,
-                &pass,
-            )
-            .unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(0, false, &[]),
+        )
+        .unwrap();
+        t_prepare_iteration(&mut simmer, None).unwrap();
+        t_simulate(
+            &mut simmer,
+            &game_config,
+            &crate::movegen::Vocab::bare(&kwg)
+                .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
+            &klv,
+            &pass,
+        )
+        .unwrap();
         assert!(simmer.reply_equity().is_some());
         assert!(
             simmer
@@ -2106,19 +2180,23 @@ mod tests {
         };
         let mut simmer = Simmer::new(&game_config).unwrap();
         simmer.reseed(5);
-        simmer
-            .prepare(&game_config, &game_state, &SimChoices::new(0, false, &[]))
-            .unwrap();
-        simmer.prepare_iteration(None).unwrap();
-        let game_ended = simmer
-            .simulate(
-                &game_config,
-                &crate::movegen::Vocab::bare(&kwg)
-                    .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
-                &klv,
-                &pass,
-            )
-            .unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(0, false, &[]),
+        )
+        .unwrap();
+        t_prepare_iteration(&mut simmer, None).unwrap();
+        let game_ended = t_simulate(
+            &mut simmer,
+            &game_config,
+            &crate::movegen::Vocab::bare(&kwg)
+                .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
+            &klv,
+            &pass,
+        )
+        .unwrap();
         assert!(game_ended);
         assert!(simmer.game_state.bag.is_empty());
         assert!(simmer.plies_played().len() > 1);
@@ -2160,26 +2238,26 @@ mod tests {
                 std::sync::Arc::new(anagrams::ArmTables::build(&kwg, game_config, false).unwrap());
             let mut simmer = Simmer::new(game_config).unwrap();
             simmer.reseed(5);
-            simmer
-                .prepare(
-                    game_config,
-                    &game_state,
-                    &SimChoices {
-                        opponents_pass,
-                        ..SimChoices::new(plies, false, &[])
-                    },
-                )
-                .unwrap();
-            simmer.prepare_iteration(None).unwrap();
-            let game_ended = simmer
-                .simulate(
-                    game_config,
-                    &crate::movegen::Vocab::bare(&kwg)
-                        .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
-                    &klv,
-                    &pass,
-                )
-                .unwrap();
+            t_prepare(
+                &mut simmer,
+                game_config,
+                &game_state,
+                &SimChoices {
+                    opponents_pass,
+                    ..SimChoices::new(plies, false, &[])
+                },
+            )
+            .unwrap();
+            t_prepare_iteration(&mut simmer, None).unwrap();
+            let game_ended = t_simulate(
+                &mut simmer,
+                game_config,
+                &crate::movegen::Vocab::bare(&kwg)
+                    .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
+                &klv,
+                &pass,
+            )
+            .unwrap();
             assert_eq!(game_ended, ended, "{case:?}");
             assert_eq!(simmer.plies_played().len(), played, "{case:?}");
             assert_eq!(simmer.game_state.zero_turns, zero_turns, "{case:?}");
@@ -2214,16 +2292,16 @@ mod tests {
             (Vec::new(), 1.0),
         ];
         let mut simmer = Simmer::new(&game_config).unwrap();
-        simmer
-            .prepare(
-                &game_config,
-                &game_state,
-                &SimChoices::new(2, false, &kept_leaves),
-            )
-            .unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(2, false, &kept_leaves),
+        )
+        .unwrap();
         for seed in 0..20 {
             simmer.reseed(seed);
-            simmer.prepare_iteration(None).unwrap();
+            t_prepare_iteration(&mut simmer, None).unwrap();
             let mut rack = simmer.initial_game_state.players[opponent].rack.clone();
             rack.sort_unstable();
             assert_eq!(rack, held, "seed {seed}");
@@ -2276,16 +2354,20 @@ mod tests {
             }
 
             let mut simmer = Simmer::new(&game_config).unwrap();
-            simmer
-                .prepare(&game_config, &game_state, &SimChoices::new(4, false, &[]))
-                .unwrap();
+            t_prepare(
+                &mut simmer,
+                &game_config,
+                &game_state,
+                &SimChoices::new(4, false, &[]),
+            )
+            .unwrap();
             let pristine = simmer.prepared_state().clone();
             let draws = 1000;
             let mut shared = 0;
             for seed in 0..draws {
                 simmer.restore_prepared(&pristine);
                 simmer.reseed(seed);
-                simmer.prepare_iteration(None).unwrap();
+                t_prepare_iteration(&mut simmer, None).unwrap();
                 let mut left = held.clone();
                 for &tile in &simmer.initial_game_state.players[opponent].rack {
                     if let Some(pos) = left.iter().position(|&t| t == tile) {
@@ -2349,23 +2431,23 @@ mod tests {
         };
 
         let mut simmer = Simmer::new(&game_config).unwrap();
-        simmer
-            .prepare(
-                &game_config,
-                &game_state,
-                &SimChoices::new(
-                    4,
-                    false,
-                    &[(vowels.clone(), 3.0), (consonants.clone(), 1.0)],
-                ),
-            )
-            .unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(
+                4,
+                false,
+                &[(vowels.clone(), 3.0), (consonants.clone(), 1.0)],
+            ),
+        )
+        .unwrap();
         let pristine = simmer.prepared_state().clone();
         let (mut drew_vowels, mut drew_consonants) = (0, 0);
         for seed in 0..1000 {
             simmer.restore_prepared(&pristine);
             simmer.reseed(seed);
-            simmer.prepare_iteration(None).unwrap();
+            t_prepare_iteration(&mut simmer, None).unwrap();
             let rack = &simmer.initial_game_state.players[opponent].rack;
             assert_eq!(rack.len(), 7);
             if holds(rack, &vowels) {
@@ -2383,9 +2465,13 @@ mod tests {
         );
 
         // a new prepare forgets them
-        simmer
-            .prepare(&game_config, &game_state, &SimChoices::new(4, false, &[]))
-            .unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices::new(4, false, &[]),
+        )
+        .unwrap();
         assert!(simmer.kept.is_empty());
     }
 
@@ -2413,34 +2499,34 @@ mod tests {
         }
         let packed = std::sync::Arc::new(packed);
         let mut from_list = Simmer::new(&game_config).unwrap();
-        from_list
-            .prepare(
-                &game_config,
-                &game_state,
-                &SimChoices::new(4, false, &listed),
-            )
-            .unwrap();
+        t_prepare(
+            &mut from_list,
+            &game_config,
+            &game_state,
+            &SimChoices::new(4, false, &listed),
+        )
+        .unwrap();
         let mut from_packed = Simmer::new(&game_config).unwrap();
-        from_packed
-            .prepare(
-                &game_config,
-                &game_state,
-                &SimChoices {
-                    packed: &[KeptLeaves {
-                        seat: opponent,
-                        leaves: packed.clone(),
-                    }],
-                    ..SimChoices::new(4, false, &[])
-                },
-            )
-            .unwrap();
+        t_prepare(
+            &mut from_packed,
+            &game_config,
+            &game_state,
+            &SimChoices {
+                packed: &[KeptLeaves {
+                    seat: opponent,
+                    leaves: packed.clone(),
+                }],
+                ..SimChoices::new(4, false, &[])
+            },
+        )
+        .unwrap();
         assert_eq!(std::sync::Arc::strong_count(&packed), 2);
         let pristine = from_list.prepared_state().clone();
         for seed in 0..200 {
             for simmer in [&mut from_list, &mut from_packed] {
                 simmer.restore_prepared(&pristine);
                 simmer.reseed(seed);
-                simmer.prepare_iteration(None).unwrap();
+                t_prepare_iteration(simmer, None).unwrap();
             }
             assert_eq!(
                 from_packed.initial_game_state.players[opponent as usize].rack,
@@ -2451,19 +2537,19 @@ mod tests {
         // leaves of no weight at all leave the seat dealt from the bag alone
         let mut weightless = infer::PackedLeaves::new();
         weightless.push(&rack[..2], 0.0).unwrap();
-        from_packed
-            .prepare(
-                &game_config,
-                &game_state,
-                &SimChoices {
-                    packed: &[KeptLeaves {
-                        seat: opponent,
-                        leaves: std::sync::Arc::new(weightless),
-                    }],
-                    ..SimChoices::new(4, false, &[])
-                },
-            )
-            .unwrap();
+        t_prepare(
+            &mut from_packed,
+            &game_config,
+            &game_state,
+            &SimChoices {
+                packed: &[KeptLeaves {
+                    seat: opponent,
+                    leaves: std::sync::Arc::new(weightless),
+                }],
+                ..SimChoices::new(4, false, &[])
+            },
+        )
+        .unwrap();
         assert!(from_packed.kept.is_empty());
     }
 
@@ -2510,19 +2596,19 @@ mod tests {
         // seat after it a Q and a J, one each
         let (next, after) = (vec![26u8, 26, 26], vec![17u8, 10]);
         let mut simmer = Simmer::new(&game_config).unwrap();
-        simmer
-            .prepare(
-                &game_config,
-                &game_state,
-                &SimChoices {
-                    packed: &[KeptLeaves::listed(2, &[(after.clone(), 1.0)])],
-                    ..SimChoices::new(2, false, &[(next, 1.0)])
-                },
-            )
-            .unwrap();
+        t_prepare(
+            &mut simmer,
+            &game_config,
+            &game_state,
+            &SimChoices {
+                packed: &[KeptLeaves::listed(2, &[(after.clone(), 1.0)])],
+                ..SimChoices::new(2, false, &[(next, 1.0)])
+            },
+        )
+        .unwrap();
         for seed in 0..50 {
             simmer.reseed(seed);
-            simmer.prepare_iteration(None).unwrap();
+            t_prepare_iteration(&mut simmer, None).unwrap();
             let players = &simmer.initial_game_state.players;
             assert_eq!(players[0].rack, [1, 2, 3, 4, 5, 6, 7], "seed {seed}");
             assert_eq!(players[1].rack.len(), 7, "seed {seed}");
@@ -2621,10 +2707,14 @@ mod tests {
             }
             let mut simmer = Simmer::new(&game_config).unwrap();
             simmer.reseed(seed);
-            simmer
-                .prepare(&game_config, &game_state, &SimChoices::new(2, false, &[]))
-                .unwrap();
-            simmer.prepare_iteration(None).unwrap();
+            t_prepare(
+                &mut simmer,
+                &game_config,
+                &game_state,
+                &SimChoices::new(2, false, &[]),
+            )
+            .unwrap();
+            t_prepare_iteration(&mut simmer, None).unwrap();
             simmer.positional_most = term.most(&game_config);
             let initial = simmer.initial_game_state.clone();
             field
@@ -2807,36 +2897,46 @@ mod tests {
                 .unwrap();
             let mut full = Simmer::new(&game_config).unwrap();
             let mut lean = Simmer::new(&game_config).unwrap();
-            full.prepare(&game_config, &game_state, &SimChoices::new(2, true, &[]))
-                .unwrap();
-            lean.prepare(&game_config, &game_state, &SimChoices::new(2, true, &[]))
-                .unwrap();
+            t_prepare(
+                &mut full,
+                &game_config,
+                &game_state,
+                &SimChoices::new(2, true, &[]),
+            )
+            .unwrap();
+            t_prepare(
+                &mut lean,
+                &game_config,
+                &game_state,
+                &SimChoices::new(2, true, &[]),
+            )
+            .unwrap();
             let pristine = full.prepared_state().clone();
             for iteration in 0..4 {
                 for simmer in [&mut full, &mut lean] {
                     simmer.restore_prepared(&pristine);
                     simmer.reseed(seed * 100 + iteration);
-                    simmer.prepare_iteration(None).unwrap();
+                    t_prepare_iteration(simmer, None).unwrap();
                 }
                 for candidate in field.plays.iter().map(|m| &m.play) {
-                    let ended = full
-                        .simulate(
-                            &game_config,
-                            &crate::movegen::Vocab::bare(&kwg)
-                                .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
-                            &klv,
-                            candidate,
-                        )
-                        .unwrap();
-                    let lean_ended = lean
-                        .simulate_lean(
-                            &game_config,
-                            &crate::movegen::Vocab::bare(&kwg)
-                                .with_tables(Some(std::sync::Arc::clone(&no_tables))),
-                            &klv,
-                            candidate,
-                        )
-                        .unwrap();
+                    let ended = t_simulate(
+                        &mut full,
+                        &game_config,
+                        &crate::movegen::Vocab::bare(&kwg)
+                            .with_tables(Some(std::sync::Arc::clone(&arm_tables))),
+                        &klv,
+                        candidate,
+                    )
+                    .unwrap();
+                    let lean_ended = t_simulate_lean(
+                        &mut lean,
+                        &game_config,
+                        &crate::movegen::Vocab::bare(&kwg)
+                            .with_tables(Some(std::sync::Arc::clone(&no_tables))),
+                        &klv,
+                        candidate,
+                    )
+                    .unwrap();
                     assert_eq!(ended, lean_ended, "seed {seed}");
                     assert_eq!(
                         full.final_equity_spread().unwrap(),
@@ -2887,22 +2987,26 @@ mod tests {
                 })
                 .unwrap();
             let mut simmer = Simmer::new(&game_config).unwrap();
-            simmer
-                .prepare(&game_config, &game_state, &SimChoices::new(3, true, &[]))
-                .unwrap();
+            t_prepare(
+                &mut simmer,
+                &game_config,
+                &game_state,
+                &SimChoices::new(3, true, &[]),
+            )
+            .unwrap();
             simmer.reseed(seed);
-            simmer.prepare_iteration(None).unwrap();
+            t_prepare_iteration(&mut simmer, None).unwrap();
             let turn = game_state.turn as usize;
             for candidate in field.plays.iter().map(|m| &m.play) {
-                let ended = simmer
-                    .simulate_lean(
-                        &game_config,
-                        &crate::movegen::Vocab::bare(&kwg)
-                            .with_tables(Some(std::sync::Arc::clone(&no_tables))),
-                        &klv,
-                        candidate,
-                    )
-                    .unwrap();
+                let ended = t_simulate_lean(
+                    &mut simmer,
+                    &game_config,
+                    &crate::movegen::Vocab::bare(&kwg)
+                        .with_tables(Some(std::sync::Arc::clone(&no_tables))),
+                    &klv,
+                    candidate,
+                )
+                .unwrap();
                 if ended {
                     continue;
                 }
@@ -2968,28 +3072,43 @@ mod tests {
                 })
                 .unwrap();
             let mut set = Simmer::new(&game_config).unwrap();
-            set.prepare(&game_config, &game_state, &SimChoices::new(2, false, &[]))
-                .unwrap();
-            set.prepare(&game_config, &game_state, &SimChoices::new(4, false, &[]))
-                .unwrap();
+            t_prepare(
+                &mut set,
+                &game_config,
+                &game_state,
+                &SimChoices::new(2, false, &[]),
+            )
+            .unwrap();
+            t_prepare(
+                &mut set,
+                &game_config,
+                &game_state,
+                &SimChoices::new(4, false, &[]),
+            )
+            .unwrap();
             let mut made = Simmer::new(&game_config).unwrap();
-            made.prepare(&game_config, &game_state, &SimChoices::new(4, false, &[]))
-                .unwrap();
+            t_prepare(
+                &mut made,
+                &game_config,
+                &game_state,
+                &SimChoices::new(4, false, &[]),
+            )
+            .unwrap();
             assert_eq!(set.win_prob_weightage, made.win_prob_weightage);
             for candidate in field.plays.iter().map(|m| &m.play) {
                 let mut rolled = Vec::new();
                 for simmer in [&mut set, &mut made] {
                     simmer.reseed(seed);
-                    simmer.prepare_iteration(None).unwrap();
-                    simmer
-                        .simulate_lean(
-                            &game_config,
-                            &crate::movegen::Vocab::bare(&kwg)
-                                .with_tables(Some(std::sync::Arc::clone(&no_tables))),
-                            &klv,
-                            candidate,
-                        )
-                        .unwrap();
+                    t_prepare_iteration(simmer, None).unwrap();
+                    t_simulate_lean(
+                        simmer,
+                        &game_config,
+                        &crate::movegen::Vocab::bare(&kwg)
+                            .with_tables(Some(std::sync::Arc::clone(&no_tables))),
+                        &klv,
+                        candidate,
+                    )
+                    .unwrap();
                     let plies = (simmer.plies_played().iter())
                         .map(|ply| (ply.score, ply.tiles))
                         .collect::<Vec<_>>();
@@ -3036,28 +3155,28 @@ mod tests {
                 })
                 .unwrap();
             let mut simmer = Simmer::new(&game_config).unwrap();
-            simmer
-                .prepare(
+            t_prepare(
+                &mut simmer,
+                &game_config,
+                &game_state,
+                &SimChoices {
+                    opponents_pass: true,
+                    ..SimChoices::new(4, true, &[])
+                },
+            )
+            .unwrap();
+            simmer.reseed(seed);
+            t_prepare_iteration(&mut simmer, None).unwrap();
+            for candidate in field.plays.iter().map(|m| &m.play) {
+                t_simulate_lean(
+                    &mut simmer,
                     &game_config,
-                    &game_state,
-                    &SimChoices {
-                        opponents_pass: true,
-                        ..SimChoices::new(4, true, &[])
-                    },
+                    &crate::movegen::Vocab::bare(&kwg)
+                        .with_tables(Some(std::sync::Arc::clone(&no_tables))),
+                    &klv,
+                    candidate,
                 )
                 .unwrap();
-            simmer.reseed(seed);
-            simmer.prepare_iteration(None).unwrap();
-            for candidate in field.plays.iter().map(|m| &m.play) {
-                simmer
-                    .simulate_lean(
-                        &game_config,
-                        &crate::movegen::Vocab::bare(&kwg)
-                            .with_tables(Some(std::sync::Arc::clone(&no_tables))),
-                        &klv,
-                        candidate,
-                    )
-                    .unwrap();
                 for (i, ply) in simmer.plies_played().iter().enumerate() {
                     if i % 2 == 0 {
                         assert_eq!((ply.score, ply.tiles), (0, 0), "seed {seed}");
@@ -3105,33 +3224,33 @@ mod tests {
                 .unwrap();
             let mut simmer = Simmer::new(&game_config).unwrap();
             let prepare = |simmer: &mut Simmer, opponents_pass| {
-                simmer
-                    .prepare(
-                        &game_config,
-                        &game_state,
-                        &SimChoices {
-                            opponents_pass,
-                            ..SimChoices::new(3, true, &[])
-                        },
-                    )
-                    .unwrap();
+                t_prepare(
+                    simmer,
+                    &game_config,
+                    &game_state,
+                    &SimChoices {
+                        opponents_pass,
+                        ..SimChoices::new(3, true, &[])
+                    },
+                )
+                .unwrap();
                 simmer.reseed(seed);
-                simmer.prepare_iteration(None).unwrap();
+                t_prepare_iteration(simmer, None).unwrap();
             };
             for candidate in field.plays.iter().map(|m| &m.play) {
                 if !matches!(candidate, movegen::Play::Place { .. }) {
                     continue;
                 }
                 prepare(&mut simmer, false);
-                simmer
-                    .simulate_lean(
-                        &game_config,
-                        &crate::movegen::Vocab::bare(&kwg)
-                            .with_tables(Some(std::sync::Arc::clone(&no_tables))),
-                        &klv,
-                        candidate,
-                    )
-                    .unwrap();
+                t_simulate_lean(
+                    &mut simmer,
+                    &game_config,
+                    &crate::movegen::Vocab::bare(&kwg)
+                        .with_tables(Some(std::sync::Arc::clone(&no_tables))),
+                    &klv,
+                    candidate,
+                )
+                .unwrap();
                 let reply = simmer.plies_played()[0].clone();
                 assert_eq!(
                     simmer.reply_equity().map(|equity| equity.raw()),
@@ -3142,15 +3261,15 @@ mod tests {
                     scored += 1;
                 }
                 prepare(&mut simmer, true);
-                simmer
-                    .simulate_lean(
-                        &game_config,
-                        &crate::movegen::Vocab::bare(&kwg)
-                            .with_tables(Some(std::sync::Arc::clone(&no_tables))),
-                        &klv,
-                        candidate,
-                    )
-                    .unwrap();
+                t_simulate_lean(
+                    &mut simmer,
+                    &game_config,
+                    &crate::movegen::Vocab::bare(&kwg)
+                        .with_tables(Some(std::sync::Arc::clone(&no_tables))),
+                    &klv,
+                    candidate,
+                )
+                .unwrap();
                 assert!(simmer.reply_equity().is_none(), "seed {seed}");
                 checked += 1;
             }
@@ -3183,19 +3302,19 @@ mod tests {
                 game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
                 for plies in [0, 2] {
                     let mut simmer = Simmer::new(&game_config).unwrap();
-                    simmer
-                        .prepare(
-                            &game_config,
-                            &game_state,
-                            &SimChoices::new(plies, true, &[]),
-                        )
-                        .unwrap();
+                    t_prepare(
+                        &mut simmer,
+                        &game_config,
+                        &game_state,
+                        &SimChoices::new(plies, true, &[]),
+                    )
+                    .unwrap();
                     let pristine = simmer.prepared_state().clone();
                     let mut after = Vec::new();
                     for challenged_off in [false, true] {
                         simmer.restore_prepared(&pristine);
                         simmer.reseed(seed);
-                        simmer.prepare_iteration(None).unwrap();
+                        t_prepare_iteration(&mut simmer, None).unwrap();
                         if challenged_off {
                             simmer
                                 .simulate_lean_challenged_off(
@@ -3206,15 +3325,15 @@ mod tests {
                                 )
                                 .unwrap();
                         } else {
-                            simmer
-                                .simulate_lean(
-                                    &game_config,
-                                    &crate::movegen::Vocab::bare(&kwg)
-                                        .with_tables(Some(std::sync::Arc::clone(&no_tables))),
-                                    &klv,
-                                    &pass,
-                                )
-                                .unwrap();
+                            t_simulate_lean(
+                                &mut simmer,
+                                &game_config,
+                                &crate::movegen::Vocab::bare(&kwg)
+                                    .with_tables(Some(std::sync::Arc::clone(&no_tables))),
+                                &klv,
+                                &pass,
+                            )
+                            .unwrap();
                         }
                         let state = &simmer.game_state;
                         after.push((
@@ -3323,14 +3442,19 @@ mod tests {
                         .unwrap();
                     for lean in [false, true] {
                         let mut simmer = Simmer::new(&gc).unwrap();
-                        simmer
-                            .prepare(&gc, &game_state, &SimChoices::new(3, false, &[]))
-                            .unwrap();
+                        t_prepare(
+                            &mut simmer,
+                            &gc,
+                            &game_state,
+                            &SimChoices::new(3, false, &[]),
+                        )
+                        .unwrap();
                         simmer.reseed(seed);
                         for candidate in field.plays.iter().map(|m| &m.play) {
-                            simmer.prepare_iteration(None).unwrap();
+                            t_prepare_iteration(&mut simmer, None).unwrap();
                             if lean {
-                                simmer.simulate_lean(
+                                t_simulate_lean(
+                                    &mut simmer,
                                     &gc,
                                     &crate::movegen::Vocab::bare(&kwg)
                                         .with_tables(Some(std::sync::Arc::clone(&no_tables))),
@@ -3338,7 +3462,8 @@ mod tests {
                                     candidate,
                                 )
                             } else {
-                                simmer.simulate(
+                                t_simulate(
+                                    &mut simmer,
                                     &gc,
                                     &crate::movegen::Vocab::bare(&kwg)
                                         .with_tables(Some(std::sync::Arc::clone(&no_tables))),
