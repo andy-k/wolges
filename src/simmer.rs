@@ -100,6 +100,9 @@ pub struct PlyPlayed {
 pub struct KeptLeaves {
     pub seat: u8,
     pub leaves: std::sync::Arc<infer::PackedLeaves>,
+    // after an exchange, the racks the seat may hold now, dealt whole in
+    // place of leaves
+    pub racks: Option<std::sync::Arc<infer::ExchangeRacks>>,
 }
 
 impl KeptLeaves {
@@ -116,6 +119,7 @@ impl KeptLeaves {
         Self {
             seat,
             leaves: std::sync::Arc::new(leaves),
+            racks: None,
         }
     }
 }
@@ -707,6 +711,27 @@ impl<
         for kept in &self.kept {
             let seat = kept.seat as usize;
             if seat == initial_turn || seat >= self.final_scores.len() {
+                continue;
+            }
+            if let Some(racks) = &kept.racks {
+                let total = racks.total();
+                if total <= 0.0 {
+                    continue;
+                }
+                let at = self.rng.random_range(0.0..total);
+                let mut counts = [0u8; crate::census::MAX_LETTERS];
+                let counts = &mut counts[..racks.num_letters()];
+                racks.pick_into(at, counts);
+                let rack_len = self.final_scores[seat] as usize;
+                let game_state = &mut self.initial_game_state;
+                let tiles = (0u8..)
+                    .zip(counts.iter())
+                    .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize));
+                for tile in tiles.take(rack_len) {
+                    if game_state.bag.remove_tile(tile).is_some() {
+                        game_state.players[seat].rack.push(tile);
+                    }
+                }
                 continue;
             }
             // no leave to put back from a list of none, or of weight 0 in all
@@ -2429,6 +2454,7 @@ mod tests {
                     packed: &[KeptLeaves {
                         seat: opponent,
                         leaves: packed.clone(),
+                        racks: None,
                     }],
                     ..SimChoices::new(4, false, &[])
                 },
@@ -2459,6 +2485,7 @@ mod tests {
                     packed: &[KeptLeaves {
                         seat: opponent,
                         leaves: std::sync::Arc::new(weightless),
+                        racks: None,
                     }],
                     ..SimChoices::new(4, false, &[])
                 },
