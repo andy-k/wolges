@@ -22560,7 +22560,7 @@ pub(crate) mod tests {
         }
         assert!(cases > 0, "{cases}");
         assert!(plays_seen > 0, "{plays_seen}");
-        eprintln!("woadwage brute force: {cases} cases, {plays_seen} plays");
+        println!("woadwage brute force: {cases} cases, {plays_seen} plays");
     }
 
     #[inline]
@@ -22879,7 +22879,7 @@ pub(crate) mod tests {
         assert!(cases > 0, "{cases}");
         assert!(plays_seen > 0, "{plays_seen}");
         assert!(collapsed > 0, "{collapsed}");
-        eprintln!(
+        println!(
             "jumbled woadwage brute force: {cases} cases, {plays_seen} plays, {collapsed} collapsed"
         );
     }
