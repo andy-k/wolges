@@ -27,6 +27,7 @@ pub struct StaticGameConfig {
     pub exchanges_are_zeros: bool,
     pub exchanges_allowed_per_player: i16,
     pub exchange_tile_limit: i16, // >= 1
+    pub going_out_doubles: bool,  // else plus/minus
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +131,13 @@ impl GameConfig {
     }
 
     #[inline(always)]
+    pub fn going_out_doubles(&self) -> bool {
+        match self {
+            GameConfig::Static(x) => x.going_out_doubles,
+        }
+    }
+
+    #[inline(always)]
     pub fn num_played_bonus(&self, num_played: u8) -> i16 {
         match self {
             GameConfig::Static(x) => x.num_played_bonus[num_played as usize],
@@ -212,6 +220,7 @@ pub fn make_catalan_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -236,6 +245,7 @@ pub fn make_super_catalan_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -260,6 +270,7 @@ pub fn make_dutch_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -284,6 +295,7 @@ pub fn make_english_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: true,
     })
 }
 
@@ -304,6 +316,7 @@ pub fn make_exchange_test_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 1,
+        going_out_doubles: true,
     })
 }
 
@@ -324,6 +337,7 @@ pub fn make_exchange_unsolvable_test_game_config() -> GameConfig {
         exchanges_are_zeros: false,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 1,
+        going_out_doubles: true,
     })
 }
 
@@ -344,6 +358,7 @@ pub fn make_board_test_game_config(board_layout: board_layout::BoardLayout) -> G
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: true,
     })
 }
 
@@ -379,6 +394,7 @@ pub fn make_jumbled_hex_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: true,
     })
 }
 
@@ -398,6 +414,7 @@ pub fn make_punctured_english_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: true,
     })
 }
 
@@ -422,6 +439,7 @@ pub fn make_hong_kong_english_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 9,
+        going_out_doubles: true,
     })
 }
 
@@ -441,6 +459,7 @@ pub fn make_super_english_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: true,
     })
 }
 
@@ -465,6 +484,7 @@ pub fn make_french_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -489,6 +509,7 @@ pub fn make_german_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -513,6 +534,7 @@ pub fn make_super_german_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -521,7 +543,10 @@ pub fn make_jumbled_super_german_game_config() -> GameConfig {
     make_super_german_game_config().jumbled()
 }
 
-// the Italian set on the standard board, played as the English game is
+// the Italian set on the standard board, played as the English game is but for
+// going out, plus/minus, as the Italian federation's Regolamento di gioco
+// (2024) has it (art. 40: each subtracts its own rack, and whoever goes out
+// adds the other's)
 #[inline]
 pub fn make_italian_game_config() -> GameConfig {
     GameConfig::Static(StaticGameConfig {
@@ -538,6 +563,7 @@ pub fn make_italian_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -562,6 +588,7 @@ pub fn make_norwegian_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -588,6 +615,7 @@ pub fn make_polish_game_config() -> GameConfig {
         exchanges_are_zeros: false,
         exchanges_allowed_per_player: 3,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -612,6 +640,7 @@ pub fn make_slovene_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -637,6 +666,7 @@ pub fn make_spanish_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 1,
+        going_out_doubles: false,
     })
 }
 
@@ -661,6 +691,7 @@ pub fn make_swedish_game_config() -> GameConfig {
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
         exchange_tile_limit: 7,
+        going_out_doubles: false,
     })
 }
 
@@ -840,6 +871,7 @@ impl Options<'_> {
                 None => preset.exchanges_allowed_per_player,
             },
             exchange_tile_limit: self.exchange_limit.unwrap_or(preset.exchange_tile_limit),
+            going_out_doubles: preset.going_out_doubles,
         });
         game_config.check_parts()?;
         game_config.check_scores()?;
@@ -856,7 +888,8 @@ impl GameConfig {
     // row that end a game, 0 for never), zeros-can-end-empty-board yes|no,
     // challenges-are-passes yes|no, exchanges-are-zeros yes|no, exchanges
     // N|unlimited (each player's), and exchange-limit N (the fewest tiles the
-    // bag holds for an exchange). A line starting with # is a comment and a
+    // bag holds for an exchange); and, if given, going-out-doubles yes|no (yes
+    // if not given; no: plus/minus). A line starting with # is a comment and a
     // blank line is ignored. A FILE is what read_file returns for it.
     #[inline]
     pub fn new_static_from_text(
@@ -901,6 +934,10 @@ impl GameConfig {
             exchanges_are_zeros: yes_no(take(&mut values, "exchanges-are-zeros")?)?,
             exchanges_allowed_per_player: parse_exchanges(take(&mut values, "exchanges")?)?,
             exchange_tile_limit: number("exchange-limit", take(&mut values, "exchange-limit")?)?,
+            going_out_doubles: match values.remove("going-out-doubles") {
+                Some(value) => yes_no(value)?,
+                None => true,
+            },
         });
         if let Some(key) = values.keys().next() {
             return_error!(format!("{key} is not a preset key"));
@@ -1223,7 +1260,7 @@ mod tests {
             "# written by the test\n\ntiles {tiles}\nboard {board}\nrules {}\nrack-size {}\n\
              bingo-bonus {}\nplayers {}\npasses-to-end {}\nchallenges-are-passes {}\n\
              zeros-to-end {}\nzeros-can-end-empty-board {}\nexchanges-are-zeros {}\n\
-             exchanges {}\nexchange-limit {}\n",
+             exchanges {}\nexchange-limit {}\ngoing-out-doubles {}\n",
             match gc.game_rules() {
                 GameRules::Classic => "classic",
                 GameRules::Jumbled => "jumbled",
@@ -1248,6 +1285,7 @@ mod tests {
                 gc.exchanges_allowed_per_player().to_string()
             },
             gc.exchange_tile_limit(),
+            yes_no(gc.going_out_doubles()),
         )
     }
 
@@ -1294,6 +1332,7 @@ mod tests {
             && a.exchanges_are_zeros() == b.exchanges_are_zeros()
             && a.exchanges_allowed_per_player() == b.exchanges_allowed_per_player()
             && a.exchange_tile_limit() == b.exchange_tile_limit()
+            && a.going_out_doubles() == b.going_out_doubles()
     }
 
     #[inline]
