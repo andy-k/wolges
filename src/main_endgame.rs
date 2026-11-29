@@ -781,10 +781,11 @@ fn main() -> error::Returns<()> {
             let kwg = kwg::kbwg_from_bytes_alloc(run_line::read_input(&kwg_path)?, cli.kbwg)?;
             refuse_a_wider_graph(&kwg, &game_config, &kwg_path)?;
             // stdout, or stderr while the answers take stdout
-            eprintln!(
+            writeln!(
+                stdout_unless_dash(&cli.out),
                 "{}",
                 run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-            );
+            )?;
             return run_batch(game_config, kwg, &batch_path, &cli.out, &solving);
         }
         (None, Some(kwg_path), Some(fen), Some(rack)) => {
@@ -1535,7 +1536,7 @@ fn run_cli(
         kbwg,
     )?);
     refuse_a_wider_graph(&kwg, game_config, kwg_path)?;
-    eprintln!(
+    println!(
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
     );
