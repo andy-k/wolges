@@ -2118,7 +2118,7 @@ fn generate_autoplay_logs<
                     e
                 };
                 let mut game_id = String::with_capacity(8);
-                let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+                let mut move_generator = BulkGenerator::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut cur_rack_as_vec = if SUMMARIZE {
                     Vec::with_capacity(game_config.rack_size() as usize)
@@ -2396,7 +2396,7 @@ fn generate_autoplay_logs<
                                 pass_policy: movegen::PassPolicy::OnlyWhenForced,
                                 dynamic_leaves: None,
                             })?;
-                            let play = &move_generator.plays[0];
+                            let play = &move_generator.plays()[0];
 
                             pool_one(
                                 &mut thread_full_rack_map,
@@ -2439,7 +2439,7 @@ fn generate_autoplay_logs<
                             dynamic_leaves: None,
                         })?;
 
-                        let plays = &move_generator.plays;
+                        let plays = move_generator.plays();
                         let play = &plays[0];
                         if WRITE_LOGS {
                             cur_rack_ser.clear();
@@ -11161,6 +11161,61 @@ fn seat_picker<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + S
     }
 }
 
+// a bulk tool's generator (autoplay's and gilles's), its max_gen 1 plays made
+// by the fastest walk its arm has: on the default arm the inline buffers for a
+// 225- or 441-square board (as CompareMoveGenerator, harvest-boards's), else
+// the general generator; on the lean arm the lean walk made at compile time.
+// Each play the one the general generator makes (the arms' plays are the same,
+// harvest-boards --digest)
+struct BulkGenerator {
+    lean: bool,
+    general: movegen::KurniaMoveGenerator,
+    inline_15: Option<movegen::InlineGenerator<225>>,
+    inline_21: Option<movegen::InlineGenerator<441>>,
+}
+
+impl BulkGenerator {
+    fn new(game_config: &game_config::GameConfig, lean: bool) -> Self {
+        Self {
+            lean,
+            general: movegen::KurniaMoveGenerator::new(game_config),
+            inline_15: (!lean)
+                .then(|| movegen::InlineGenerator::try_new(game_config).ok())
+                .flatten(),
+            inline_21: (!lean)
+                .then(|| movegen::InlineGenerator::try_new(game_config).ok())
+                .flatten(),
+        }
+    }
+
+    #[inline]
+    fn gen_moves_unfiltered<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &movegen::GenMovesParams<'_, N, L>,
+    ) -> error::Returns<()> {
+        if self.lean {
+            self.general.gen_moves_unfiltered_lean(params)?;
+        } else if let Some(g) = &mut self.inline_15 {
+            g.gen_moves_unfiltered(params)?;
+        } else if let Some(g) = &mut self.inline_21 {
+            g.gen_moves_unfiltered(params)?;
+        } else {
+            self.general.gen_moves_unfiltered(params)?;
+        }
+        Ok(())
+    }
+
+    // the plays the last generation made
+    #[inline(always)]
+    fn plays(&self) -> &[movegen::ValuedMove] {
+        match (self.lean, &self.inline_15, &self.inline_21) {
+            (false, Some(g), _) => &g.plays,
+            (false, None, Some(g)) => &g.plays,
+            _ => &self.general.plays,
+        }
+    }
+}
+
 struct CompareMoveGenerator<const LEAN: bool> {
     general: movegen::KurniaMoveGenerator,
     inline_15: Option<movegen::InlineGenerator<225>>,
@@ -13369,6 +13424,98 @@ WCMP_P1_SCORE 402.000000
         );
         std::fs::remove_file(&out).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_bulk_generator_plays_as_the_general_generator_does_on_either_arm() {
+        // three whole games on the standard board with a few words: each turn
+        // the bulk generator's play (the inline buffers on the default arm,
+        // the lean walk made at compile time on the lean arm) is the general
+        // generator's, on the same arm
+        let game_config = game_config::make_english_game_config();
+        let mut words = [
+            "AE", "AI", "AN", "AR", "AS", "AT", "EA", "EN", "ER", "ES", "ET", "IN", "IS", "IT",
+            "NA", "NE", "NO", "ON", "OR", "OS", "RE", "SO", "TA", "TE", "TI", "TO", "ANT", "ATE",
+            "EAT", "EON", "ERA", "ETA", "ION", "ITS", "NET", "NIT", "NOR", "NOT", "ONE", "ORE",
+            "RAN", "RAT", "ROE", "SAT", "SEA", "SET", "SIT", "TAN", "TEA", "TEN", "TIE", "TIN",
+            "TOE", "TON", "NOTE", "RAIN", "RATE", "REST", "SEAT", "STAR", "TEAR", "TONE", "STONE",
+            "TEARS",
+        ]
+        .iter()
+        .map(|word| word.bytes().map(|c| c - b'A' + 1).collect::<Vec<u8>>()[..].into())
+        .collect::<Vec<bites::Bites>>();
+        words.sort_unstable();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(
+                build::build(
+                    build::BuildContent::Gaddawg,
+                    build::BuildLayout::Wolges,
+                    build::BuildOrder::Sorted,
+                    &words,
+                )
+                .unwrap()
+                .to_vec(),
+                false,
+            )
+            .unwrap(),
+        );
+        let klv = klv::Klv::<kwg::Node24>::empty().unwrap();
+        for lean in [false, true] {
+            let graphs = wolges::movegen::Vocab::new(
+                &game_config,
+                &kwg,
+                if lean {
+                    wolges::movegen::Tables::RackLengths
+                } else {
+                    wolges::movegen::Tables::Anagrams
+                },
+            )
+            .unwrap();
+            let mut bulk = BulkGenerator::new(&game_config, lean);
+            assert_eq!(bulk.inline_15.is_some(), !lean);
+            let mut general = movegen::KurniaMoveGenerator::new(&game_config);
+            let mut turns = 0;
+            for seed in 0..3u64 {
+                let mut rng = GameRng::seed_from_u64(seed);
+                let mut game_state = game_state::GameState::new(&game_config);
+                game_state.reset_and_draw_tiles(&game_config, &mut rng);
+                let mut final_scores = vec![0; 2];
+                loop {
+                    let board_snapshot = movegen::BoardSnapshot::new(
+                        &game_state.board_tiles,
+                        &game_config,
+                        &graphs,
+                        &klv,
+                    );
+                    let params = movegen::GenMovesParams {
+                        board_snapshot: &board_snapshot,
+                        rack: &game_state.current_player().rack,
+                        max_gen: 1,
+                        num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                        pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                        dynamic_leaves: None,
+                    };
+                    bulk.gen_moves_unfiltered(&params).unwrap();
+                    general.gen_moves_unfiltered(&params).unwrap();
+                    let play = general.plays[0].play.clone();
+                    assert!(bulk.plays()[0].play == play, "{lean} {seed} {turns}");
+                    assert!(
+                        bulk.plays()[0].equity == general.plays[0].equity,
+                        "{lean} {seed} {turns}"
+                    );
+                    turns += 1;
+                    game_state.play(&game_config, &mut rng, &play).unwrap();
+                    match game_state
+                        .check_game_ended(&game_config, &mut final_scores)
+                        .unwrap()
+                    {
+                        game_state::CheckGameEnded::NotEnded => game_state.next_turn().unwrap(),
+                        _ => break,
+                    }
+                }
+            }
+            assert!(turns > 30, "{lean} {turns}");
+        }
     }
 
     #[test]
