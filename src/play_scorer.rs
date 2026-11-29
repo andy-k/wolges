@@ -46,6 +46,14 @@ impl PlayScorer {
                 } else if game_state.bag.len() < usize::try_from(game_config.exchange_tile_limit())?
                 {
                     return_error!("not enough tiles to allow exchanges".into());
+                } else if tiles.len() > game_state.bag.len() {
+                    // the tiles thrown back are drawn for first, so the bag
+                    // must hold as many (the generator offers no more)
+                    return_error!("cannot exchange more tiles than the bag holds".into());
+                } else if game_state.current_player().num_exchanges
+                    >= game_config.exchanges_allowed_per_player()
+                {
+                    return_error!("no exchanges left for this player".into());
                 }
 
                 let alphabet = game_config.alphabet();
@@ -738,6 +746,58 @@ mod tests {
     use super::*;
     use crate::{bites, board_layout, build, klv, matrix};
     use std::collections::BTreeSet;
+
+    #[test]
+    #[inline]
+    fn an_exchange_past_the_bag_or_the_players_exchanges_is_refused() {
+        // exchanges allowed with one tile in the bag: an exchange of no more
+        // tiles than the bag holds is taken, one of more is refused (its draw
+        // comes before the tiles thrown back go in); with one exchange a
+        // player, a second is refused, as the generator offers none
+        let mut game_config = game_config::make_exchange_test_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(b"\x00\x00\x40\x00".to_vec(), false).unwrap(),
+        );
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let mut game_state = game_state::GameState::new(&game_config);
+        game_state.bag.set_from_iter([5u8, 9]);
+        game_state.players[0].rack = vec![1, 2, 3, 4, 5, 6, 7];
+        let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
+        let exchange = |tiles: &[u8]| movegen::Play::Exchange {
+            tiles: tiles.into(),
+        };
+        let mut play_scorer = PlayScorer::new();
+        let mut validated = |game_config: &game_config::GameConfig,
+                             game_state: &game_state::GameState,
+                             tiles: &[u8]| {
+            let board_snapshot = movegen::BoardSnapshot::new(
+                &game_state.board_tiles,
+                game_config,
+                &vocab_view,
+                &klv,
+            );
+            play_scorer
+                .validate_play(&board_snapshot, game_state, &exchange(tiles))
+                .map_err(|e| e.to_string())
+        };
+        assert!(validated(&game_config, &game_state, &[1, 2]).is_ok());
+        assert_eq!(
+            validated(&game_config, &game_state, &[1, 2, 3])
+                .err()
+                .unwrap(),
+            "cannot exchange more tiles than the bag holds"
+        );
+        let game_config::GameConfig::Static(rules) = &mut game_config;
+        rules.exchanges_allowed_per_player = 1;
+        assert!(validated(&game_config, &game_state, &[1]).is_ok());
+        game_state.players[0].num_exchanges = 1;
+        assert_eq!(
+            validated(&game_config, &game_state, &[1]).err().unwrap(),
+            "no exchanges left for this player"
+        );
+        // a pass is no exchange
+        assert!(validated(&game_config, &game_state, &[]).is_ok());
+    }
 
     #[test]
     #[inline]
