@@ -111,6 +111,13 @@ jobs:
     - name: Clippy
       run: cargo clippy --all-targets --all-features --verbose -- -D warnings
     - name: Run tests with overflow checks
+      # without debug info, as the local gates build: with it, the biggest
+      # test crates of this opt-level 3 build held more memory between them
+      # than the 16 GB Ubuntu runner has, and the runner shut down or lost
+      # touch mid-build
+      env:
+        CARGO_PROFILE_DEV_DEBUG: 0
+        CARGO_PROFILE_TEST_DEBUG: 0
       run: cargo test --all-features --verbose
     - name: Run tests as shipped
       run: cargo test --release --all-features --verbose
