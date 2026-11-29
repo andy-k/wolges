@@ -448,6 +448,24 @@ struct Gilles {
     resume: Option<String>,
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --racks0 or --racks1 names its own"
+    )]
+    racks: Option<String>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 0's (player 1's)"
+    )]
+    racks0: Option<String>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 1's (player 2's)"
+    )]
+    racks1: Option<String>,
     #[arg(long, help = "print no progress")]
     quiet: bool,
 }
@@ -1306,7 +1324,13 @@ fn run(
         }
         Task::Gilles(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
-            let (klv0, klv1) = read_klv_pair(&game_config, &a.leave0, &a.leave1)?;
+            let (klv0, klv1) = read_klv_pair_with_racks(
+                &game_config,
+                &a.leave0,
+                &a.leave1,
+                a.racks0.as_deref().or(a.racks.as_deref()),
+                a.racks1.as_deref().or(a.racks.as_deref()),
+            )?;
             generate_gilles_summary(
                 game_config,
                 kwg,
