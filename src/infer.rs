@@ -991,6 +991,7 @@ pub struct InferTables {
     placed: Vec<u8>,
     avail: Vec<u8>,
     racks: Vec<(u32, i32, f64)>,
+    ranks: Vec<u32>, // each rack's own rank beside racks, where the lean arm carries an exchange
     weighed: Vec<(u32, usize, f64)>,
     mix: f64, // the share of an inference weighed by the chance to be dealt alone
     mixed: (Vec<LeaveWeight>, Vec<LeaveWeight>, Carried), // that weighing, both mixed, its carry
@@ -1037,6 +1038,7 @@ impl InferTables {
             placed: Vec::new(),
             avail: Vec::new(),
             racks: Vec::new(),
+            ranks: Vec::new(),
             weighed: Vec::new(),
             mix: 0.0,
             mixed: Default::default(),
@@ -1557,6 +1559,37 @@ fn each_keep_in(
     }
 }
 
+// the sets inside a rack (its items) holding its keep (kept, a count an item):
+// the keep with each part of the rest added, item by item, each with the ways
+// to pick that part out of the rest (each_keep_in's ways for that keep in that
+// set, multiplied in the items' order) and the part's count
+#[inline]
+fn each_part_of_rest(
+    (items, kept): (&[(u8, u8)], &[u8]),
+    (binoms, ways_of): (&[f64], usize),
+    i: usize,
+    (ways, more): (f64, usize),
+    set: &mut [u8],
+    f: &mut impl FnMut(&[u8], f64, usize),
+) {
+    if i == items.len() {
+        f(set, ways, more);
+        return;
+    }
+    let rest = (items[i].1 - kept[i]) as usize;
+    for part in 0..=rest {
+        set[i] = kept[i] + part as u8;
+        each_part_of_rest(
+            (items, kept),
+            (binoms, ways_of),
+            i + 1,
+            (ways * binoms[rest * ways_of + part], more + part),
+            set,
+            f,
+        );
+    }
+}
+
 // the scratch an exchange's carry is made in: the ways to pick a few of a few,
 // how many tiles the pool holds from each letter on, and a tally
 #[derive(Default)]
@@ -1569,12 +1602,12 @@ struct CarryScratch {
 // what one chunk of an exchange's racks adds to its carry (carry_exchange says
 // what): each set's signed sum by its rank, in rank order, each sum's terms
 // added in the order of the racks and of each rack's sets; and the sum of the
-// chunk's keeps' weights
+// chunk's keeps' weights. On the lean arm each rack weighs its one keep
 #[inline]
-fn carry_chunk(
+fn carry_chunk<const LEAN: bool>(
     lat: &census::MultisetLattice,
     (leave, binoms): (&[i32], &[f64]),
-    racks: &[(u32, i32, f64)],
+    (racks, ranks): (&[(u32, i32, f64)], &[u32]),
     (keep, g0, fuzz): (usize, i32, f64),
     parts: &mut Vec<(u32, f64)>,
     spare: &mut Vec<(u32, f64)>,
@@ -1584,9 +1617,14 @@ fn carry_chunk(
     let mut rack = vec![0u8; lat.num_letters()];
     let (mut items, mut strides, mut by_place) = (Vec::new(), Vec::new(), Vec::new());
     let (mut set, mut after, mut kept) = (Vec::new(), Vec::new(), Vec::new());
+    let mut kept_tally = vec![0u8; if LEAN { lat.num_letters() } else { 0 }];
     let mut total = 0.0;
     parts.clear();
-    for &(rank, best, ln_prior) in racks {
+    for (i, &(first, second, ln_prior)) in racks.iter().enumerate() {
+        // the rack's rank and its best (as weights_by_keep takes them), or on
+        // the lean arm its keep's rank and its gap (as weights_by_leave does),
+        // its own rank beside it
+        let rank = if LEAN { ranks[i] } else { first };
         lat.unrank_in_lattice(rank as usize, &mut rack);
         items.clear();
         items.extend(
@@ -1595,6 +1633,40 @@ fn carry_chunk(
                 .filter(|&(_, &count)| count > 0)
                 .map(|(letter, &count)| (letter, count)),
         );
+        if LEAN {
+            // the rack's one keep: the sets that hold a keep of the rack with
+            // any weight are the keep and each part of the rest added to it,
+            // so only those are made, each with the ways each_keep_in gives
+            // that keep in it (the other keeps weigh nothing), in the same
+            // order: the same parts, made without walking the other sets
+            lat.unrank_in_lattice(first as usize, &mut kept_tally);
+            let weight = ln_prior.exp() * fuzz_ln_weight(second, g0, fuzz).exp();
+            total += weight;
+            kept.clear();
+            kept.extend(items.iter().map(|&(letter, _)| kept_tally[letter as usize]));
+            set.clear();
+            set.resize(items.len(), 0);
+            each_part_of_rest(
+                (&items, &kept),
+                (binoms, ways_of),
+                0,
+                (1.0, 0),
+                &mut set,
+                &mut |set, ways, more| {
+                    let sum = weight * ways;
+                    if sum != 0.0 {
+                        let rank = lat.rank_sparse_in_lattice(
+                            keep + more,
+                            (items.iter().zip(set))
+                                .filter(|&(_, &w)| w > 0)
+                                .map(|(&(letter, _), &w)| (letter, w)),
+                        );
+                        parts.push((rank, if more % 2 == 1 { -sum } else { sum }));
+                    }
+                },
+            );
+            continue;
+        }
         strides.clear();
         let mut places = 1;
         for &(_, count) in items.iter() {
@@ -1609,6 +1681,7 @@ fn carry_chunk(
                 .sum()
         };
         let prior = ln_prior.exp();
+        let best = second;
         kept.clear();
         kept.resize(items.len(), 0);
         each_sub_tally(&items, 0, keep, &mut kept, &mut |kept| {
@@ -1733,20 +1806,21 @@ fn add_parts(weights: &mut [f64], start: usize, parts: &[Vec<(u32, f64)>], threa
 }
 
 // what an exchange keeping keep tiles carries, from the racks it weighed (as
-// weights_by_keep takes them) and the tiles unseen before it: the chance of
-// each rack after the draw, which came before the tiles thrown back went in.
-// Each set from the keep's size to the rack's takes, over every rack holding
-// it and every keep of that rack inside it, the keep's weight times the ways
-// to pick the rest of the set out of the tiles thrown back, taken away where
-// that rest is of an odd count, all times the ways to draw up a rack from the
-// pool less the set over those to draw the thrown tiles' count from the bag;
-// then each set is drawn up to a rack a tile at a time. Made on this many
-// threads
+// weights_by_keep takes them, or on the lean arm as weights_by_leave does,
+// each rack's own rank beside it in ranks) and the tiles unseen before it: the
+// chance of each rack after the draw, which came before the tiles thrown back
+// went in. Each set from the keep's size to the rack's takes, over every rack
+// holding it and every keep of that rack inside it, the keep's weight times
+// the ways to pick the rest of the set out of the tiles thrown back, taken
+// away where that rest is of an odd count, all times the ways to draw up a
+// rack from the pool less the set over those to draw the thrown tiles' count
+// from the bag; then each set is drawn up to a rack a tile at a time. Made on
+// this many threads
 #[inline]
-fn carry_exchange(
+fn carry_exchange<const LEAN: bool>(
     lat: &census::MultisetLattice,
     (leave, ln_binom): (&[i32], &LnBinom),
-    racks: &[(u32, i32, f64)],
+    (racks, ranks): (&[(u32, i32, f64)], &[u32]),
     (keep, g0, fuzz): (usize, i32, f64),
     (pool, threads): (&[u8], usize),
     scratch: &mut CarryScratch,
@@ -1777,13 +1851,22 @@ fn carry_exchange(
         vec![Vec::new(); threads],
         vec![0.0; threads],
     );
-    let chunks = racks.chunks(WEIGH_ACROSS_THREADS_FROM).collect::<Vec<_>>();
+    let chunks = (0..racks.len())
+        .step_by(WEIGH_ACROSS_THREADS_FROM)
+        .map(|lo| {
+            let hi = (lo + WEIGH_ACROSS_THREADS_FROM).min(racks.len());
+            (
+                &racks[lo..hi],
+                if LEAN { &ranks[lo..hi] } else { &ranks[..0] },
+            )
+        })
+        .collect::<Vec<_>>();
     for round in chunks.chunks(threads) {
         if let [chunk] = round {
-            sums[0] = carry_chunk(
+            sums[0] = carry_chunk::<LEAN>(
                 lat,
                 (leave, binoms),
-                chunk,
+                *chunk,
                 (keep, g0, fuzz),
                 &mut lists[0],
                 &mut spares[0],
@@ -1791,14 +1874,14 @@ fn carry_exchange(
         } else {
             std::thread::scope(|s| {
                 let each = round.iter().zip(lists.iter_mut().zip(spares.iter_mut()));
-                for ((chunk, (list, spare)), sum) in each.zip(sums.iter_mut()) {
+                for ((&chunk, (list, spare)), sum) in each.zip(sums.iter_mut()) {
                     s.spawn(move || {
                         // the lists grow on this thread's own stack: they lie
                         // side by side, and a push to one would take the cache
                         // line its neighbors' threads push through
                         let (mut taken, mut taken_spare) =
                             (std::mem::take(list), std::mem::take(spare));
-                        *sum = carry_chunk(
+                        *sum = carry_chunk::<LEAN>(
                             lat,
                             (leave, binoms),
                             chunk,
@@ -2130,6 +2213,36 @@ pub fn kept_leaves_carried_into<
     )
 }
 
+// as kept_leaves_carried_into, by the lean arm alone (the wasm's): an
+// exchange's carry is of its racks each with its one keep, as the lean arm
+// weighs them
+#[inline]
+pub fn kept_leaves_carried_into_lean<
+    N: kwg::Node,
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+>(
+    tables: &mut InferTables,
+    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    watcher_rack: &[u8],
+    (play, held): (&movegen::Play, Held<'_>),
+    options: InferOptions,
+    (leaves, carried): (&mut PackedLeaves, Option<&mut Carried>),
+) -> error::Returns<()> {
+    kept_leaves_packed_impl::<true, _, _, _, JUMPS, ANY_SIDE>(
+        tables,
+        move_generator,
+        board_snapshot,
+        watcher_rack,
+        (play, held),
+        options,
+        (leaves, carried),
+    )
+}
+
 // as kept_leaves_packed, by the lean arm alone, as kept_leaves_lean
 #[inline]
 pub fn kept_leaves_packed_lean<
@@ -2200,6 +2313,7 @@ fn kept_leaves_packed_impl<
         placed,
         avail,
         racks,
+        ranks,
         weighed,
         mix,
         mixed,
@@ -2250,12 +2364,20 @@ fn kept_leaves_packed_impl<
     };
     let mut g0 = i32::MAX;
     racks.clear();
+    // the lean arm carries an exchange from each rack's own rank too
+    let lean_carry = LEAN && exchanged.is_some() && carried.is_some();
+    ranks.clear();
     let mut add = |rank: u32, ln_prior: f64, gap: i32, kept: u32| match keep {
         Some(_) => {
             g0 = g0.min(gap.max(0));
             racks.push((rank, gap + leave[kept as usize], ln_prior));
         }
-        None => racks.push((kept, gap, ln_prior)),
+        None => {
+            racks.push((kept, gap, ln_prior));
+            if lean_carry {
+                ranks.push(rank);
+            }
+        }
     };
     let carried_from = match held {
         Held::Kept(from, put_back) if hold((from, put_back), pool, held_scratch) => Some(from),
@@ -2371,7 +2493,7 @@ fn kept_leaves_packed_impl<
     // a placement or a pass carries its leaves on, with the tiles unseen after
     // it, which the mover's draw came from; an exchange, whose draw came
     // before the tiles thrown back went in, carries what carry_exchange makes
-    // of its racks (but the lean arm's, which weighs one keep a rack)
+    // of its racks (on the lean arm, of each rack's one keep)
     if let Some(carried) = carried
         && !weighed.is_empty()
     {
@@ -2391,20 +2513,51 @@ fn kept_leaves_packed_impl<
                 }
             }
             (Some(n), Some(keep)) if bag >= n => {
-                carry_exchange(
+                carry_exchange::<false>(
                     lat,
                     (leave, ln_binom),
-                    racks,
+                    (racks, &[]),
                     (keep, g0, fuzz),
                     (pool, threads),
                     carry_scratch,
                     carried,
                 );
                 if mix > 0.0 {
-                    carry_exchange(
+                    carry_exchange::<false>(
                         lat,
                         (leave, ln_binom),
-                        racks,
+                        (racks, &[]),
+                        (keep, g0, f64::INFINITY),
+                        (pool, threads),
+                        carry_scratch,
+                        carried_by_chance,
+                    );
+                    let weights = std::sync::Arc::make_mut(&mut carried.weights);
+                    for (w, c) in weights.iter_mut().zip(carried_by_chance.weights.iter()) {
+                        *w = (1.0 - mix) * *w + mix * c;
+                    }
+                }
+            }
+            (Some(n), None) if LEAN && bag >= n => {
+                // the smallest gap, as weights_by_leave takes it
+                let g0 = (racks.iter().map(|&(_, gap, _)| gap.max(0)))
+                    .min()
+                    .unwrap_or(0);
+                let keep = rack_size.saturating_sub(n);
+                carry_exchange::<true>(
+                    lat,
+                    (leave, ln_binom),
+                    (racks, ranks),
+                    (keep, g0, fuzz),
+                    (pool, threads),
+                    carry_scratch,
+                    carried,
+                );
+                if mix > 0.0 {
+                    carry_exchange::<true>(
+                        lat,
+                        (leave, ln_binom),
+                        (racks, ranks),
                         (keep, g0, f64::INFINITY),
                         (pool, threads),
                         carry_scratch,
@@ -4012,6 +4165,113 @@ mod tests {
             weights: vec![1.0].into(),
         };
         assert!(ExchangeRacks::of(&tables, &placed).is_none());
+    }
+
+    #[test]
+    #[inline]
+    fn the_lean_arms_exchange_carries_each_racks_keep_drawn_up_from_its_bag() {
+        // on the lean arm an exchange carries, from each rack it weighed with
+        // its one keep, that keep drawn up to a rack out of the bag the rack
+        // was dealt from (the draw came before the tiles thrown back went in):
+        // by every rack and draw, to a millionth of a millionth, on a board
+        // whose racks are each generated (85 on it) and on one whose racks the
+        // sheet values (70); and the keeps it lists are those it lists with no
+        // carry asked for
+        let english = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(tiny_kwg());
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let num_letters = english.alphabet().len() as usize;
+        let rack_size = english.rack_size() as usize;
+        let fuzz = equity_fuzz(FUZZ).unwrap();
+        for (on_board, thrown, generated) in [(85, 3, true), (70, 1, false)] {
+            let board_tiles = board_of(&english, on_board);
+            {
+                let mut pool = english.tiles_off_board(&board_tiles).unwrap();
+                english.take_rack(&mut pool, &[26]).unwrap();
+                let racks = count_tallies_of_size(&pool, rack_size);
+                assert_eq!(racks <= GENERATE_EACH_RACK_UPTO_LEAN, generated, "{racks}");
+            }
+            let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
+            let board_snapshot =
+                movegen::BoardSnapshot::new(&board_tiles, &english, &vocab_view, &klv);
+            let options = || InferOptions {
+                fuzz: FUZZ,
+                threads: 1,
+                weigh_passes: false,
+            };
+            let mut tables = InferTables::new(&english, &klv).unwrap();
+            let mut leaves = PackedLeaves::new();
+            let mut carried = Carried::default();
+            kept_leaves_carried_into_lean(
+                &mut tables,
+                &mut movegen::KurniaMoveGenerator::new(&english),
+                &board_snapshot,
+                &[26],
+                (&exchange_of(thrown), Held::Any),
+                options(),
+                (&mut leaves, Some(&mut carried)),
+            )
+            .unwrap();
+            let plain = kept_leaves_packed_lean(
+                &mut InferTables::new(&english, &klv).unwrap(),
+                &mut movegen::KurniaMoveGenerator::new(&english),
+                &board_snapshot,
+                &[26],
+                &exchange_of(thrown),
+                options(),
+            )
+            .unwrap();
+            let list = |leaves: &PackedLeaves| {
+                (0..leaves.len())
+                    .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i).to_bits()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(list(&leaves), list(&plain));
+            assert!(!leaves.is_empty() && carried.size == rack_size);
+            assert_eq!(tables.ranks.len(), tables.racks.len());
+            let mut pool = english.tiles_off_board(&board_tiles).unwrap();
+            english.take_rack(&mut pool, &[26]).unwrap();
+            let pool_size = pool.iter().map(|&c| c as usize).sum::<usize>();
+            let lat = &tables.lat;
+            let g0 = (tables.racks.iter().map(|&(_, gap, _)| gap.max(0)))
+                .min()
+                .unwrap();
+            let mut reference = std::collections::BTreeMap::<Vec<u8>, f64>::new();
+            let (mut rack, mut keep) = (vec![0u8; num_letters], vec![0u8; num_letters]);
+            for (&(kept, gap, ln_prior), &rank) in tables.racks.iter().zip(&tables.ranks) {
+                lat.unrank_in_lattice(rank as usize, &mut rack);
+                lat.unrank_in_lattice(kept as usize, &mut keep);
+                let weight = ln_prior.exp() * fuzz_ln_weight(gap, g0, fuzz).exp();
+                let bag = less(&pool, &rack);
+                for drew in tallies_of(&bag, thrown) {
+                    let p = ways(&bag, &drew) / binom(pool_size - rack_size, thrown) as f64;
+                    *reference.entry(tiles_of(&plus(&keep, &drew))).or_default() += weight * p;
+                }
+            }
+            let reference = normalized(reference);
+            let start = lat.size_start(rack_size);
+            let total = carried.weights.iter().sum::<f64>();
+            let mut stray = 0.0;
+            for (rank, &weight) in (start..).zip(carried.weights.iter()) {
+                if weight == 0.0 {
+                    continue;
+                }
+                lat.unrank_in_lattice(rank, &mut rack);
+                let share = weight / total;
+                match reference.get(&tiles_of(&rack)) {
+                    Some(&want) => assert!(
+                        (share / want - 1.0).abs() < 1e-12,
+                        "{on_board} {rack:?} {share} {want}"
+                    ),
+                    None => stray += share.abs(),
+                }
+            }
+            assert!(stray < 1e-12, "{on_board} {stray}");
+            for want_rack in reference.keys() {
+                let at = lat.rank_bytes(want_rack).unwrap() as usize - start;
+                assert!(carried.weights[at] > 0.0, "{on_board} {want_rack:?}");
+            }
+        }
     }
 
     #[test]
