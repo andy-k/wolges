@@ -13297,19 +13297,22 @@ WCMP_P1_SCORE 402.000000
         std::fs::create_dir_all(&dir).unwrap();
         let kwg_path = format!("{dir}/words.kwg");
         std::fs::write(&kwg_path, &kwg_bytes).unwrap();
-        run(
-            Task::OpennessMoves(OpennessMoves {
-                kwg: kwg_path.clone(),
-                klv: "-".to_string(),
-                games: 1,
-                seed: Some(1),
-                window: 0.0,
-                candidates: 1,
-                quiet: true,
-            }),
+        // openness_moves itself, not run: run reaches every command, and its
+        // codegen is the whole binary's
+        let kwg = read_kwg(&game_config, &kwg_path, false).unwrap();
+        let klv = read_klv(&game_config, "-").unwrap();
+        openness_moves(
             game_config,
-            1,
-            false,
+            kwg,
+            klv,
+            OpennessMovesParams {
+                num_games: 1,
+                seed: Some(1),
+                threads: 1,
+                window: 0,
+                num_candidates: 1,
+                quiet: true,
+            },
         )
         .unwrap();
         std::fs::remove_file(&kwg_path).unwrap();
