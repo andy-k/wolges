@@ -47,6 +47,11 @@ options:
   --gilles      collect samples via gillesb board-sampling instead
                 of autoplay. counts take no :min_samples_per_rack.
   --lean        play the games with the lean arm (less memory, slower)
+  --racks       before each generation's games, make the rack table of the
+                leaves they play with (leave racks, to leaves.racks, written
+                over each time; about 1.6 GB for an English bag) and play with
+                it, faster on a classic game; none for the first generation,
+                which plays with no leaves
   --leave-bin PATH  run this leave binary (a profile-guided build, say) in
                 place of cargo run --release --bin leave
   the game, as leave takes it (see leave --help): --preset NAME|FILE (default
@@ -63,6 +68,7 @@ logs_mode=""
 gilles_mode=""
 no_forcing_mode=""
 lean_mode=""
+racks_mode=""
 leave_bin=""
 threads=""
 seed=""
@@ -94,6 +100,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --lean)
       lean_mode=1
+      shift
+      ;;
+    --racks)
+      racks_mode=1
       shift
       ;;
     --leave-bin)
@@ -308,13 +318,20 @@ for full_arg in "$@"; do
     gen_seed="$[seed + num_processed]"
   fi
 
+  # the rack table of the leaves this generation plays with
+  racks_flag=()
+  if [ "$racks_mode" ] && [ "$last_leave" != "-" ]; then
+    time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" leaves.racks
+    racks_flag=(--racks leaves.racks)
+  fi
+
   if [ "$gilles_mode" ]; then
-    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" ${lean_mode:+--lean} "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
     summary_file="$(ls -1td gilles-summary-* | head -1)"
     echo "$summary_file"
     mv -fv "$summary_file" "summary${num_processed}.csv"
   else
-    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$autoplay_subcommand" ${games_log_flag:+"$games_log_flag"} ${lean_mode:+--lean} "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$autoplay_subcommand" ${games_log_flag:+"$games_log_flag"} ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
     log_file="$(ls -1td summary-log-* | head -1 | cut -f2- -d-)"
     echo "$log_file"
     mv -fv "summary-${log_file}" "summary${num_processed}.csv"
