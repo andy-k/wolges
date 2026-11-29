@@ -2877,7 +2877,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                 let run_identifier = run_identifier.clone();
                 threads.push(s.spawn(move || -> error::Returns<()> {
                     let graphs = vocab;
-                    let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+                    let mut move_generator = BulkGenerator::new(&game_config, lean);
                     let mut game_state = game_state::GameState::new(&game_config);
                     let alphabet = game_config.alphabet();
                     let num_letters = alphabet.len() as usize;
@@ -2971,7 +2971,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                         },
                                     )?;
                                     let millipoints =
-                                        i64::from(move_generator.plays[0].equity.raw());
+                                        i64::from(move_generator.plays()[0].equity.raw());
                                     pool_one(&mut thread_map, rack, millipoints);
                                     completed_samples
                                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3046,7 +3046,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                                 return;
                                             }
                                             let millipoints =
-                                                i64::from(move_generator.plays[0].equity.raw());
+                                                i64::from(move_generator.plays()[0].equity.raw());
                                             pool_one(thread_map, rack_bytes, millipoints);
                                             completed_samples
                                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3083,7 +3083,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                 dynamic_leaves: None,
                             })?;
 
-                            let play = &move_generator.plays[0];
+                            let play = &move_generator.plays()[0];
                             game_state.play(&game_config, &mut rng, &play.play)?;
                             let game_ended =
                                 game_state.check_game_ended(&game_config, &mut final_scores)?;
