@@ -1409,6 +1409,18 @@ impl ExchangeRacks {
         &self.weights
     }
 
+    // each rack of weight above 0, in weights' order: its place there, its
+    // tiles as counts (a count a letter), and its weight
+    pub fn each_rack(&self, mut f: impl FnMut(usize, &[u8], f64)) {
+        let mut counts = vec![0u8; self.lat.num_letters()];
+        for (i, &weight) in self.weights.iter().enumerate() {
+            if weight > 0.0 {
+                self.lat.unrank_in_lattice(self.start + i, &mut counts);
+                f(i, &counts, weight);
+            }
+        }
+    }
+
     #[inline(always)]
     pub fn total(&self) -> f64 {
         self.sums.last().copied().unwrap_or(0.0)
@@ -4279,6 +4291,19 @@ mod tests {
         huge[0] = f64::MAX;
         huge[1] = f64::MAX;
         assert!(refused(huge));
+        // walked one by one, they are the list's racks with its weights, in
+        // its order, each at its place among the weights
+        let mut walked = Vec::new();
+        racks.each_rack(|i, counts, weight| {
+            assert_eq!(racks.weights()[i].to_bits(), weight.to_bits());
+            walked.push((tiles_of(counts), weight.to_bits()));
+        });
+        assert_eq!(
+            walked,
+            (0..leaves.len())
+                .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i).to_bits()))
+                .collect::<Vec<_>>()
+        );
         // a placement's carry is of leaves, not racks: none to draw
         let placed = Carried {
             pool: Vec::new(),
