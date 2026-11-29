@@ -7067,7 +7067,7 @@ struct WinpctTables<'a, N: kwg::Node, L: kwg::Node> {
 #[inline]
 fn winpct_play_game<N: kwg::Node, L: kwg::Node>(
     tables: WinpctTables<'_, N, L>,
-    move_generator: &mut movegen::KurniaMoveGenerator,
+    move_generator: &mut BulkGenerator,
     game_state: &mut game_state::GameState,
     rng: &mut GameRng,
     snapshots: &mut Vec<(usize, usize, usize, usize, i32)>,
@@ -7102,7 +7102,7 @@ fn winpct_play_game<N: kwg::Node, L: kwg::Node>(
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         })?;
-        let play = &move_generator.plays[0].play;
+        let play = &move_generator.plays()[0].play;
         game_state.play(game_config, rng, play)?;
         match game_state.check_game_ended(game_config, final_scores)? {
             game_state::CheckGameEnded::NotEnded => {}
@@ -7156,7 +7156,7 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
         let mut handles = Vec::with_capacity(num_threads);
         for _ in 0..num_threads {
             handles.push(s.spawn(|| -> error::Returns<()> {
-                let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+                let mut move_generator = BulkGenerator::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
                 let mut acc = win_pct::WinPctAccumulator::new();
@@ -7291,7 +7291,7 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         let mut handles = Vec::with_capacity(num_threads);
         for _ in 0..num_threads {
             handles.push(s.spawn(|| -> error::Returns<()> {
-                let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+                let mut move_generator = BulkGenerator::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
                 let mut snapshots = Vec::<(usize, usize, usize, usize, i32)>::new();
