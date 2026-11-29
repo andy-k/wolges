@@ -9,7 +9,7 @@ use rand::{Rng, SeedableRng};
 use std::io::Write;
 use wolges::{
     alphabet, display, endgame, equity, error, fash, game_config, game_state, infer, klv, kwg,
-    move_filter, move_picker, movegen, notation, parallelism, play_scorer, text,
+    move_filter, move_picker, movegen, notation, parallelism, play_scorer, simmer, text,
 };
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
@@ -2439,8 +2439,8 @@ impl Session {
                 return Ok(play.ok_or("the solve found no move")?);
             }
         }
-        let leaves = match sim_ms {
-            Some(_) => self.kept_leaves()?,
+        let packed = match sim_ms {
+            Some(_) => self.packed_kept()?,
             None => Vec::new(),
         };
         let board_snapshot = &movegen::BoardSnapshot::new(
@@ -2490,7 +2490,7 @@ impl Session {
         let mut rollouts = (FIRST as usize * num_candidates) as f64;
         let mut iterations = FIRST;
         let mut ticked = 0;
-        simmer.begin_decision(&self.move_generator, &state, FIRST, &leaves)?;
+        simmer.begin_decision_of(&self.move_generator, &state, FIRST, &[], &packed)?;
         loop {
             let spent = t0.elapsed().as_secs_f64() * 1000.0;
             let in_play = simmer.active_stream_ids().count();
@@ -2562,16 +2562,53 @@ impl Session {
 
     // the leaves the opponent's moves say they kept, each with its weight, for
     // a sim to draw their rack from: each move of the last mover's inferred in
-    // turn from what the one before carried; none before the first move
+    // turn from what the one before carried; none before the first move; after
+    // an exchange, the whole racks its mover may hold now
     fn kept_leaves(&mut self) -> error::Returns<Vec<(Vec<u8>, f64)>> {
-        let Some(last) = self.moves_shown.last() else {
+        let mut leaves = infer::PackedLeaves::new();
+        let Some((_, carried)) = self.infer_last_into(&mut leaves)? else {
             return Ok(Vec::new());
+        };
+        // after an exchange, the whole racks its mover may hold now in place
+        // of the keeps (the draw came before the tiles thrown back went in),
+        // so that what deals from them deals no tile thrown back
+        let tables = infer_tables_for(&mut self.infer_tables, self.game_config, self.klv)?;
+        infer::exchange_racks_into(tables, &carried, &mut leaves)?;
+        Ok((0..leaves.len())
+            .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
+            .collect())
+    }
+
+    // as kept_leaves, packed for a sim, not listed: after an exchange, the
+    // racks its mover may hold now are drawn in place from what the inference
+    // carried, never listed
+    fn packed_kept(&mut self) -> error::Returns<Vec<simmer::KeptLeaves>> {
+        let mut leaves = infer::PackedLeaves::new();
+        let Some((mover, carried)) = self.infer_last_into(&mut leaves)? else {
+            return Ok(Vec::new());
+        };
+        let tables = infer_tables_for(&mut self.infer_tables, self.game_config, self.klv)?;
+        Ok(vec![simmer::KeptLeaves {
+            seat: mover as u8,
+            leaves: std::sync::Arc::new(leaves),
+            racks: infer::ExchangeRacks::of(tables, &carried).map(std::sync::Arc::new),
+        }])
+    }
+
+    // into leaves, the keeps of the last mover's last move, each of its moves
+    // inferred in turn from what the one before carried; that mover's seat and
+    // what its last move carried, or none before the first move
+    fn infer_last_into(
+        &mut self,
+        leaves: &mut infer::PackedLeaves,
+    ) -> error::Returns<Option<(usize, infer::Carried)>> {
+        let Some(last) = self.moves_shown.last() else {
+            return Ok(None);
         };
         let (mover, last_at) = (last.seat, self.moves_shown.len() - 1);
         let watcher_seat = self.state.turn as usize;
         let walk = self.walk_vocab()?;
         let tables = infer_tables_for(&mut self.infer_tables, self.game_config, self.klv)?;
-        let mut leaves = infer::PackedLeaves::new();
         let (mut carried, mut next) = (infer::Carried::default(), infer::Carried::default());
         // the tiles the watcher has put back in the bag since the mover's last
         // move, and whether they are known (an exchange no one saw is not)
@@ -2610,15 +2647,13 @@ impl Session {
                     threads: parallelism::available(),
                     weigh_passes: false,
                 },
-                (&mut leaves, (at != last_at).then_some(&mut next)),
+                (&mut *leaves, Some(&mut next)),
             )?;
             std::mem::swap(&mut carried, &mut next);
             put_back.clear();
             known = true;
         }
-        Ok((0..leaves.len())
-            .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
-            .collect())
+        Ok(Some((mover, carried)))
     }
 
     // the sim of the position shown, started if there is none, with the move
@@ -2633,7 +2668,7 @@ impl Session {
                 return Err("the game is over".into());
             }
             let kwg = self.kwg()?;
-            let leaves = self.kept_leaves()?;
+            let packed = self.packed_kept()?;
             let mut move_generator = (self.sim_generator.take())
                 .unwrap_or_else(|| movegen::KurniaMoveGenerator::new(self.game_config));
             move_picker::gen_simmer_candidates(
@@ -2673,7 +2708,7 @@ impl Session {
                 )?,
             };
             simmer.reseed(self.position_seed());
-            simmer.begin_decision(&move_generator, &self.filled_state(), 0, &leaves)?;
+            simmer.begin_decision_of(&move_generator, &self.filled_state(), 0, &[], &packed)?;
             let stream_of = (0..move_generator.plays.len() as u64).collect();
             self.sim = Some(Sim {
                 move_generator,
