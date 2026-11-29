@@ -343,10 +343,11 @@ fn main() -> error::Returns<()> {
     let game_config = cli.game.make_game_config()?;
     game_config.check_klv(&klv)?;
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.clone(), cli.kbwg)?);
-    eprintln!(
+    writeln!(
+        boxed_stdout_or_stderr(),
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-    );
+    )?;
     run(
         &kwg,
         &klv,
