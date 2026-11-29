@@ -17136,6 +17136,75 @@ mod tests {
 
     #[test]
     #[inline]
+    fn one_more_ply_can_turn_an_endgame_won_or_lost_and_the_solve_goes_past_it() {
+        // a pass short of every line's end values the lines it cuts as if both
+        // then passed, so it can call a position won that a deeper look finds
+        // lost, or lost that it finds won. Of the positions here, some turn so
+        // at the very last depth (a state limit never reached makes every
+        // depth finish); the solve deepens on until no line is cut and answers
+        // exactly (the reference tests check those values)
+        let gc = game_config::make_english_game_config();
+        let kwg_bytes = tiny_kwg_bytes();
+        let kwg =
+            std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap());
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let never = super::Limits {
+            time: None,
+            states: Some(usize::MAX),
+            memory: None,
+            clock: None,
+        };
+        let mut turned = Vec::new();
+        let mut solves = 0usize;
+        for (name, pos) in all_positions() {
+            for mover in 0..2u8 {
+                let vocab = crate::movegen::Vocab::bare(&kwg);
+                let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+                let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+                egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
+                let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let finished = heard.clone();
+                let listener = move |p: &super::Progress| {
+                    if let Some(value) = p.value {
+                        finished.borrow_mut().push((p.depth, value));
+                    }
+                    Ok(())
+                };
+                let solved = egs
+                    .listening(listener, |egs| egs.solve_within(mover, &never))
+                    .unwrap();
+                assert!(
+                    solved.exact,
+                    "[{name}] mover {mover}: a limit never reached is exact"
+                );
+                let value = solved.value.unwrap();
+                let depths = heard.borrow();
+                assert_eq!(
+                    depths.last().map(|&(_, v)| v),
+                    Some(value),
+                    "[{name}] mover {mover}: the last depth is the answer"
+                );
+                solves += 1;
+                // won, drawn, or lost from an even lead
+                let verdict = |v: equity::Equity| v.raw().signum();
+                if depths.len() >= 2 {
+                    let (depth, before) = depths[depths.len() - 2];
+                    if verdict(before) != verdict(value) {
+                        turned.push((name.clone(), mover, depth, before.raw(), value.raw()));
+                    }
+                }
+            }
+        }
+        println!(
+            "{} of {solves} solves turn at their last depth, e.g. {:?}",
+            turned.len(),
+            &turned[..turned.len().min(4)]
+        );
+        assert!(!turned.is_empty(), "no position turns at its last depth");
+    }
+
+    #[test]
+    #[inline]
     fn an_unlimited_solve_deepens_by_two() {
         // a solve with no limit, or a memory limit alone, finishes depth 1,
         // depth 2, and then every second depth (perhaps an odd one last); a
