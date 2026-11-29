@@ -41,6 +41,8 @@ options:
                     more for each after it. Omitted means each picks one and
                     prints it.
   --threads N       worker threads for every leave run. Default every core.
+  --leave-bin PATH  run this leave binary (a profile-guided build, say) in
+                    place of cargo run --release --bin leave.
   the game, as leave takes it (see leave --help): --preset NAME|FILE (default
   english), --tiles NAME|FILE, --board NAME|FILE, --rack-size N, --jumbled,
   --players N, --bingo-bonus TILES:POINTS,..., --zeros-to-end N,
@@ -69,6 +71,7 @@ jumbled=""
 game_options=()
 completion_weights=false
 per_board_centering=false
+leave_bin=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --)
@@ -108,6 +111,10 @@ while [ "$#" -gt 0 ]; do
       threads="${2:?--threads needs a number}"
       shift 2
       ;;
+    --leave-bin)
+      leave_bin="${2:?--leave-bin needs a path}"
+      shift 2
+      ;;
     --preset)
       preset="${2:?--preset needs a name or a file}"
       shift 2
@@ -140,6 +147,15 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 leave_options=(--preset "$preset" "${game_options[@]}")
+
+# the leave binary given, else cargo's release build of it
+run_leave() {
+  if [ "$leave_bin" ]; then
+    "$leave_bin" "$@"
+  else
+    cargo run --release --bin leave -- "$@"
+  fi
+}
 
 if [ "$seed" ] && ! [[ "$seed" =~ ^[0-9]+$ ]]; then
   echo "invalid seed: $seed" >&2
@@ -260,7 +276,7 @@ fi
 
 # the census stamps its output with the run; copy it to a fixed name
 if [ ! -e census.klv2 ]; then
-  time cargo run --release --bin leave -- "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
+  time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
     "$census_subcommand" "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+"$census_seed"}
   census_file="$(ls -1td census-leaves-*.klv2 2>/dev/null | head -1)"
   if [ ! "$census_file" ]; then
@@ -273,7 +289,7 @@ fi
 
 if [ "$census_blend" ]; then
   if [ ! -e census-weighted.klv2 ]; then
-    time cargo run --release --bin leave -- "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
       "$census_subcommand" --completion-weights "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+"$census_seed"}
     census_file="$(ls -1td census-leaves-*.klv2 2>/dev/null | head -1)"
     if [ ! "$census_file" ]; then
@@ -313,12 +329,12 @@ for full_arg in "$@"; do
   if [ "$seed" ]; then
     gen_seed="$[seed + num_processed - 1]"
   fi
-  time cargo run --release --bin leave -- "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
+  time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
     "$autoplay_subcommand" --no-games-log "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
   log_file="$(ls -1td summary-log-* | head -1 | cut -f2- -d-)"
   echo "$log_file"
   mv -fv "summary-${log_file}" "summary${num_processed}.csv"
-  time cargo run --release --bin leave -- "${leave_options[@]}" ${threads:+--threads "$threads"} \
+  time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} \
     "$generate_subcommand" "summary${num_processed}.csv" "leaves${num_processed}.csv"
   time cargo run --release --bin buildlex -- --tiles "$buildlex_tiles" "$buildlex_subcommand" \
     "leaves${num_processed}".{csv,klv2}
