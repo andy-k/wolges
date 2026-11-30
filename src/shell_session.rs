@@ -3071,7 +3071,14 @@ impl Session {
         let (counted, sign) = match kind {
             GcgKind::Out => {
                 self.run_line(&format!("rack {} -", seat + 1))?;
-                (1 - seat, 2)
+                (
+                    1 - seat,
+                    if self.game_config.going_out_doubles() {
+                        2
+                    } else {
+                        1
+                    },
+                )
             }
             GcgKind::Shown => (seat, -1),
             _ => return Ok(()),
@@ -3251,6 +3258,7 @@ impl Session {
                 let total = |seat: usize| {
                     equity::Equity::new(final_scores[seat]).descaled().raw() + time[seat]
                 };
+                let doubles = self.game_config.going_out_doubles();
                 for (seat, player) in board.players.iter().enumerate() {
                     let other = &board.players[1 - seat].rack;
                     if none == Some(seat) {
@@ -3258,10 +3266,10 @@ impl Session {
                             ">{}: ({}) +{} {}\n",
                             nicknames[seat],
                             alphabet.fmt_rack(other),
-                            2 * alphabet.rack_score(other).raw(),
+                            (if doubles { 2 } else { 1 }) * alphabet.rack_score(other).raw(),
                             total(seat)
                         ));
-                    } else if none.is_none() && !player.rack.is_empty() {
+                    } else if (none.is_none() || !doubles) && !player.rack.is_empty() {
                         text.push_str(&format!(
                             ">{}: {} ({}) -{} {}\n",
                             nicknames[seat],
@@ -3965,15 +3973,16 @@ impl Replay {
                 .zip(state.players.iter())
                 .enumerate()
             {
+                let doubles = game_config.going_out_doubles();
                 *score = match none {
                     Some(none) if none == seat => alphabet
                         .scaled_rack_score(&state.players[1 - seat].rack)
                         .raw()
-                        .checked_mul(2)
+                        .checked_mul(if doubles { 2 } else { 1 })
                         .and_then(|bonus| player.score.raw().checked_add(bonus))
                         .ok_or("score overflow")?,
-                    Some(_) => player.score.raw(),
-                    None => player
+                    Some(_) if doubles => player.score.raw(),
+                    _ => player
                         .score
                         .raw()
                         .checked_sub(alphabet.scaled_rack_score(&player.rack).raw())
@@ -4439,6 +4448,69 @@ mod tests {
         }
         assert_eq!(snapshot(&first), snapshot(&second));
         assert_eq!(first.final_scores, second.final_scores);
+    }
+
+    // a session under english rules where going out does not double: whoever
+    // goes out gains the other's rack once and the other loses it
+    fn session_going_out_once() -> Session {
+        let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
+        let rules = game_config::GameConfig::Static(game_config::StaticGameConfig {
+            going_out_doubles: false,
+            ..english
+        });
+        let mut session =
+            Session::new(true, None, Box::leak(Box::new(std::sync::Arc::new(rules)))).unwrap();
+        session.use_kwg(
+            "tiny",
+            Box::leak(Box::new(std::sync::Arc::new(tiny_lexicon()))),
+        );
+        session
+    }
+
+    #[test]
+    #[inline]
+    fn going_out_counts_the_rack_once_each_way_where_the_rules_do_not_double() {
+        // player 1 plays AT for 4 and the game ends; player 2 is given EE,
+        // then player 1 is set to no tiles: by these rules player 1 gains 2
+        // and player 2 loses 2 (where going out doubles, player 1 gains 4 and
+        // player 2 keeps 0), each line of it going out as GCG and back
+        let lines = [
+            "player 2 given",
+            "new 7",
+            "rack AT",
+            "play 8G AT",
+            "end",
+            "rack 2 EE",
+            "rack 1 -",
+        ];
+        let mut once = session_going_out_once();
+        let mut doubled = session();
+        for line in lines {
+            run(&mut once, line).unwrap();
+            run(&mut doubled, line).unwrap();
+        }
+        let scale = |points: i32| points * equity::SCALE;
+        assert_eq!(once.final_scores, Some(vec![scale(6), scale(-2)]));
+        assert_eq!(doubled.final_scores, Some(vec![scale(8), 0]));
+        let text = once.gcg_text().unwrap();
+        assert!(text.contains("\n>p1: (EE) +2 6\n"), "{text}");
+        assert!(text.contains("\n>p2: EE (EE) -2 -2\n"), "{text}");
+        let doubled_text = doubled.gcg_text().unwrap();
+        assert!(
+            doubled_text.contains("\n>p1: (EE) +4 8\n"),
+            "{doubled_text}"
+        );
+        assert!(!doubled_text.contains("(EE) -2"), "{doubled_text}");
+        let mut again = session_going_out_once();
+        again.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        assert_eq!(again.final_scores, once.final_scores);
+        assert_eq!(again.gcg_text().unwrap(), text);
+        // read where going out doubles, the line counts 2 for what doubles to
+        // 4
+        let error = session()
+            .load_moves(&gcg_moves(&text).unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("its rack counts 4"), "{error}");
     }
 
     #[test]
