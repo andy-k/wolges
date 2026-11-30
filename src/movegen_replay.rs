@@ -92,7 +92,7 @@ impl Engine {
         } else {
             load()?
         };
-        eprintln!(
+        println!(
             "{}",
             run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
         );
