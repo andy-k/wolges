@@ -13,6 +13,16 @@ mod run_line;
 static USED_STDOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[inline]
+// where a line goes beside an output named by filename: stdout, or stderr when
+// that output is "-" (stdout)
+fn stdout_unless_dash(filename: &str) -> Box<dyn std::io::Write> {
+    if filename == "-" {
+        Box::new(std::io::stderr())
+    } else {
+        Box::new(std::io::stdout())
+    }
+}
+
 fn make_writer(filename: &str) -> Result<Box<dyn std::io::Write>, std::io::Error> {
     Ok(if filename == "-" {
         USED_STDOUT.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -703,6 +713,15 @@ struct Cli {
                 behind)"
     )]
     score_diff: i32,
+    #[arg(
+        long,
+        value_name = "OUT",
+        conflicts_with_all = ["batch", "rack"],
+        help = "write to OUT (- for stdout) the word graph of the words this board can still \
+                take, built for the game in the given graph's format, and solve \
+                nothing; give a word graph and a fen"
+    )]
+    prune_words: Option<String>,
     #[command(flatten)]
     game: game_args::GameArgs,
 }
@@ -726,6 +745,12 @@ fn bound_pct(pct: f64) -> String {
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
     let game_config = cli.game.make_game_config()?;
+    if let Some(out_path) = &cli.prune_words {
+        let (Some(kwg_path), Some(fen)) = (&cli.kwg_file, &cli.fen) else {
+            wolges::return_error!("--prune-words needs a word graph and a fen".to_string());
+        };
+        return prune_words(&game_config, cli.kbwg, kwg_path, fen, out_path);
+    }
     game_config.supports(game_config::Op::Endgame)?;
     let solving = Solving {
         lean: cli.lean,
@@ -755,6 +780,7 @@ fn main() -> error::Returns<()> {
         (Some(batch_path), Some(kwg_path), None, None) => {
             let kwg = kwg::kbwg_from_bytes_alloc(run_line::read_input(&kwg_path)?, cli.kbwg)?;
             refuse_a_wider_graph(&kwg, &game_config, &kwg_path)?;
+            // stdout, or stderr while the answers take stdout
             eprintln!(
                 "{}",
                 run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
@@ -1514,6 +1540,70 @@ fn run_cli(
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
     );
     solve_position(game_config, &kwg, &question, score_diff, solving)
+}
+
+// the words of the graph at kwg_path that this board can still take (each a
+// word a play could still form, under the game's rules: classic, jumbled,
+// woadwage, or jumbled woadwage), as a word graph built for the game, written
+// to out_path
+fn prune_words(
+    game_config: &game_config::GameConfig,
+    kbwg: bool,
+    kwg_path: &str,
+    fen: &str,
+    out_path: &str,
+) -> error::Returns<()> {
+    let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
+        run_line::read_input(kwg_path)?,
+        kbwg,
+    )?);
+    refuse_a_wider_graph(&kwg, game_config, kwg_path)?;
+    let mut fen_parser =
+        display::BoardFenParser::new(game_config.alphabet(), game_config.board_layout());
+    let board_tiles = fen_parser.parse(fen)?.to_vec();
+    let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
+    let mut words = Vec::<bites::Bites>::new();
+    move_generator.gen_remaining_words(
+        &movegen::BoardSnapshot::new(
+            &board_tiles,
+            game_config,
+            &wolges::movegen::Vocab::bare(&kwg),
+            &klv::Klv::<kwg::Node24>::empty()?,
+        ),
+        |word: &[u8]| words.push(word.into()),
+    )?;
+    // built as build_for_game builds (of its words in ascending order: a
+    // gaddawg, under jumbled rules a dawg of their alphagrams), in the given
+    // graph's format, a kwg or a kbwg
+    words.sort_unstable();
+    words.dedup();
+    let (content, words) = match game_config.game_rules() {
+        game_config::GameRules::Classic | game_config::GameRules::Woadwage => {
+            (build::BuildContent::Gaddawg, words)
+        }
+        game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => (
+            build::BuildContent::DawgOnly,
+            build::make_alphagrams(&words)?.into_vec(),
+        ),
+    };
+    let make = if kbwg { build::build_big } else { build::build };
+    let bytes = make(
+        content,
+        build::BuildLayout::Wolges,
+        build::BuildOrder::Sorted,
+        &words,
+    )?;
+    let mut out = make_writer(out_path)?;
+    out.write_all(&bytes)?;
+    out.flush()?;
+    // stdout, or stderr while the word graph takes stdout
+    writeln!(
+        stdout_unless_dash(out_path),
+        "{} words the board can still take, {} bytes",
+        words.len(),
+        bytes.len()
+    )?;
+    Ok(())
 }
 
 #[inline]
