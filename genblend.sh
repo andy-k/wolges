@@ -166,7 +166,9 @@ if [ "$census_blend" ]; then
 fi
 
 # buildlex reads the leaves with the game's tiles: --tiles, else the preset's
-# (a bundled preset's tiles have its name; a preset file names its own)
+# (a bundled preset's tiles have its name, less a jumbled- or woadwage- in
+# front, those presets playing another game on the same tiles; a preset file
+# names its own)
 buildlex_tiles="$tiles"
 if [ ! "$buildlex_tiles" ]; then
   if [ -f "$preset" ]; then
@@ -179,7 +181,8 @@ if [ ! "$buildlex_tiles" ]; then
       buildlex_tiles="$(dirname "$preset")/$buildlex_tiles"
     fi
   else
-    buildlex_tiles="$preset"
+    buildlex_tiles="${preset#jumbled-}"
+    buildlex_tiles="${buildlex_tiles#woadwage-}"
   fi
 fi
 
