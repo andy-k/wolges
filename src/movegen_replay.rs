@@ -92,10 +92,11 @@ impl Engine {
         } else {
             load()?
         };
-        println!(
+        writeln!(
+            std::io::stdout(),
             "{}",
             run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-        );
+        )?;
         Ok(Self {
             game,
             kwg,
