@@ -84,10 +84,6 @@ path = "src/main_simmer.rs"
 name = "movegen-test"
 path = "src/main_movegen_test.rs"
 
-[[bin]]
-name = "reply-cv"
-path = "src/main_reply_cv.rs"
-
 [[example]]
 name = "aspiration_sweep"
 test = true
