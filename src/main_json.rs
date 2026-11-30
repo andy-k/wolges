@@ -63,10 +63,11 @@ fn main() -> error::Returns<()> {
         cli.kbwg,
     )?);
     refuse_a_wider_graph(&kwg, &game_config, &cli.kwg)?;
-    println!(
+    writeln!(
+        std::io::stdout(),
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-    );
+    )?;
     answer(&kwg, &klv, &game_config, cli.lean)
 }
 
