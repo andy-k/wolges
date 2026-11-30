@@ -323,7 +323,10 @@ impl GameState {
             for (i, player) in self.players.iter().enumerate() {
                 final_scores[i] = player.score.raw();
             }
-            if self.players.len() == 2 {
+            // the game's rule for going out: two players, twice the other's
+            // rack to whoever goes out; else each loses its own and whoever
+            // goes out gains them all
+            if self.players.len() == 2 && game_config.going_out_doubles() {
                 final_scores[self.turn as usize] = (2 * equity::SCALE)
                     .checked_mul(
                         game_config
@@ -427,6 +430,35 @@ mod tests {
         assert_eq!(lead(0, &[400, 450, 380]), -50);
         assert_eq!(lead(2, &[400, 450, 380]), -70);
         assert_eq!(lead(0, &[400]), 400);
+    }
+
+    // two players, one gone out: by the doubling rule it gains twice the
+    // other's rack, which the other keeps; by plus/minus (french, as the
+    // French federation plays it) it gains the other's rack once and the other
+    // loses it. The spread is the same either way
+    #[test]
+    fn going_out_doubles_or_counts_the_rack_once_each_way() {
+        let english = game_config::make_english_game_config();
+        let french = game_config::make_french_game_config();
+        assert!(english.going_out_doubles() && !french.going_out_doubles());
+        let finals = |game_config: &game_config::GameConfig| {
+            let mut game_state = GameState::new(game_config);
+            game_state.players[0].score = equity::Equity::new(300 * equity::SCALE);
+            game_state.players[1].score = equity::Equity::new(280 * equity::SCALE);
+            game_state.players[1].rack = vec![1, 5]; // A E: 1 point each in both
+            let mut final_scores = [0i32; 2];
+            assert!(matches!(
+                game_state
+                    .check_game_ended(game_config, &mut final_scores)
+                    .unwrap(),
+                CheckGameEnded::PlayedOut
+            ));
+            final_scores.map(|score| score / equity::SCALE)
+        };
+        let (doubled, once) = (finals(&english), finals(&french));
+        assert_eq!(doubled, [304, 280]);
+        assert_eq!(once, [302, 278]);
+        assert_eq!(doubled[0] - doubled[1], once[0] - once[1]);
     }
 
     // a play the rack cannot make is refused and changes nothing: no tile on
