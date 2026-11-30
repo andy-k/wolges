@@ -6195,6 +6195,8 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
             let (claimed, finished, reported_secs) = (&claimed, &finished, &reported_secs);
             handles.push(s.spawn(move || -> error::Returns<Vec<(u64, u64)>> {
                     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
+                    // the side that knows every word plays only its top plays
+                    let mut top_generator = BulkGenerator::new(game_config, false);
                     let mut checker = move_filter::LimitedVocabChecker::new();
                     let mut sorted = Vec::new();
                     let mut game_state = game_state::GameState::new(game_config);
@@ -6230,7 +6232,7 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                                     pass_policy: movegen::PassPolicy::OnlyWhenForced,
                                     dynamic_leaves: None,
                                 };
-                                if (game_state.turn == 0) != swapped {
+                                let plays = if (game_state.turn == 0) != swapped {
                                     move_generator.gen_moves_filtered(
                                     &params,
                                     movegen::PlacePredicate::Dyn(
@@ -6257,13 +6259,15 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                                     klv::AdjustLeave::Identity,
                                     movegen::EquityPredicate::AcceptAll,
                                 )?;
+                                    &move_generator.plays[..]
                                 } else {
-                                    move_generator.gen_moves_unfiltered(&params)?;
-                                }
+                                    top_generator.gen_moves_unfiltered(&params)?;
+                                    top_generator.plays()
+                                };
                                 game_state.play(
                                     game_config,
                                     &mut rng,
-                                    &move_generator.plays[0].play,
+                                    &plays[0].play,
                                 )?;
                                 match game_state.check_game_ended(game_config, &mut final_scores)? {
                                     game_state::CheckGameEnded::PlayedOut
