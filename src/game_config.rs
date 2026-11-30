@@ -543,10 +543,11 @@ pub fn make_jumbled_super_german_game_config() -> GameConfig {
     make_super_german_game_config().jumbled()
 }
 
-// the Italian set on the standard board, played as the English game is but for
-// going out, plus/minus, as the Italian federation's Regolamento di gioco
-// (2024) has it (art. 40: each subtracts its own rack, and whoever goes out
-// adds the other's)
+// the Italian set on the standard board, played as the English game is but as
+// the Italian federation's Regolamento di gioco (2024) has it for going out,
+// plus/minus (art. 40: each subtracts its own rack, and whoever goes out adds
+// the other's), and for exchanging, with at least three tiles in the bag (art.
+// 34)
 #[inline]
 pub fn make_italian_game_config() -> GameConfig {
     GameConfig::Static(StaticGameConfig {
@@ -562,7 +563,7 @@ pub fn make_italian_game_config() -> GameConfig {
         zeros_can_end_empty_board: true,
         exchanges_are_zeros: true,
         exchanges_allowed_per_player: i16::MAX,
-        exchange_tile_limit: 7,
+        exchange_tile_limit: 3,
         going_out_doubles: false,
     })
 }
