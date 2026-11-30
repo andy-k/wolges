@@ -1289,6 +1289,7 @@ pub struct ExchangeRacks {
     lat: std::sync::Arc<census::MultisetLattice>,
     start: usize,
     shift: u32,
+    pool: Vec<u8>,
     weights: std::sync::Arc<Vec<f64>>,
     sums: Vec<f64>,
 }
@@ -1308,8 +1309,60 @@ impl ExchangeRacks {
         if carried.weights.is_empty() || carried.size != tables.lat.rack_size() {
             return None;
         }
+        Some(Self::with_weights(
+            tables.lat.clone(),
+            carried.pool.clone(),
+            carried.weights.clone(),
+            shift,
+        ))
+    }
+
+    // the racks these weights give out (as weights gives them), drawn up from
+    // pool (a count a letter), as infer_export gives them out and infer_import
+    // takes them back; a weight of 0 or less weighs nothing (a carry leaves a
+    // rack none could hold a rounding's worth either side of 0). Refused where
+    // their count is not that of every rack of rack_size over pool's letters,
+    // or a weight is not finite or not a number, or those above 0 sum past
+    // f64's finite range
+    pub fn from_weights(
+        pool: Vec<u8>,
+        rack_size: usize,
+        weights: Vec<f64>,
+    ) -> error::Returns<Self> {
+        let lat = census::MultisetLattice::new(pool.len(), rack_size)?;
+        let want = lat.size_start(rack_size + 1) - lat.size_start(rack_size);
+        if weights.len() != want {
+            return_error!(format!(
+                "an exchange's racks: {} weights, not {want}",
+                weights.len()
+            ));
+        }
+        if !weights.iter().all(|weight| weight.is_finite())
+            || !(weights.iter().filter(|&&weight| weight > 0.0))
+                .sum::<f64>()
+                .is_finite()
+        {
+            return_error!(
+                "an exchange's racks: each weight must be finite, and their sum above 0 finite"
+                    .into()
+            );
+        }
+        Ok(Self::with_weights(
+            lat.into(),
+            pool,
+            weights.into(),
+            RACKS_SHIFT,
+        ))
+    }
+
+    fn with_weights(
+        lat: std::sync::Arc<census::MultisetLattice>,
+        pool: Vec<u8>,
+        weights: std::sync::Arc<Vec<f64>>,
+        shift: u32,
+    ) -> Self {
         let mut total = 0.0;
-        let mut sums = (carried.weights.chunks(1 << shift))
+        let mut sums = (weights.chunks(1 << shift))
             .map(|block| {
                 for &weight in block {
                     if weight > 0.0 {
@@ -1327,13 +1380,32 @@ impl ExchangeRacks {
         if sums.last() == Some(&0.0) {
             sums.clear();
         }
-        Some(Self {
-            lat: tables.lat.clone(),
-            start: tables.lat.size_start(carried.size),
+        Self {
+            start: lat.size_start(lat.rack_size()),
+            lat,
             shift,
-            weights: carried.weights.clone(),
+            pool,
+            weights,
             sums,
-        })
+        }
+    }
+
+    // the tiles unseen the racks are drawn up from, a count a letter
+    #[inline(always)]
+    pub fn pool(&self) -> &[u8] {
+        &self.pool
+    }
+
+    #[inline(always)]
+    pub fn rack_size(&self) -> usize {
+        self.lat.rack_size()
+    }
+
+    // each rack's weight, every rack of the rack's size in the lattice's rank
+    // order
+    #[inline(always)]
+    pub fn weights(&self) -> &[f64] {
+        &self.weights
     }
 
     #[inline(always)]
@@ -4158,6 +4230,54 @@ mod tests {
                 assert_eq!(tiles, leaves.pick(at), "{shift} {at}");
             }
         }
+        // given out and taken back (as infer_export and infer_import do), they
+        // draw the same at every point, a weight below 0 weighing nothing; a
+        // count of weights not the lattice's, or a weight not finite or not a
+        // number, is refused
+        let racks = ExchangeRacks::of(&tables, &carried).unwrap();
+        assert_eq!(racks.pool(), &carried.pool[..]);
+        let again = ExchangeRacks::from_weights(
+            racks.pool().to_vec(),
+            racks.rack_size(),
+            racks.weights().to_vec(),
+        )
+        .unwrap();
+        assert_eq!(again.total().to_bits(), racks.total().to_bits());
+        let (mut one, mut two) = (
+            vec![0u8; racks.num_letters()],
+            vec![0u8; again.num_letters()],
+        );
+        for &at in &ats {
+            racks.pick_into(at, &mut one);
+            again.pick_into(at, &mut two);
+            assert_eq!(one, two, "{at}");
+        }
+        let refused = |weights: Vec<f64>| {
+            ExchangeRacks::from_weights(racks.pool().to_vec(), racks.rack_size(), weights).is_err()
+        };
+        let mut short = racks.weights().to_vec();
+        short.pop();
+        assert!(refused(short));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut weights = racks.weights().to_vec();
+            weights[0] = bad;
+            assert!(refused(weights), "{bad}");
+        }
+        let mut below = racks.weights().to_vec();
+        let at = below.iter().position(|&weight| weight == 0.0).unwrap();
+        below[at] = -1e-18;
+        let below =
+            ExchangeRacks::from_weights(racks.pool().to_vec(), racks.rack_size(), below).unwrap();
+        assert_eq!(below.total().to_bits(), racks.total().to_bits());
+        for &at in &ats {
+            racks.pick_into(at, &mut one);
+            below.pick_into(at, &mut two);
+            assert_eq!(one, two, "{at}");
+        }
+        let mut huge = racks.weights().to_vec();
+        huge[0] = f64::MAX;
+        huge[1] = f64::MAX;
+        assert!(refused(huge));
         // a placement's carry is of leaves, not racks: none to draw
         let placed = Carried {
             pool: Vec::new(),
