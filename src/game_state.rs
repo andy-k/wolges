@@ -374,6 +374,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_play_errs_when_the_total_would_overflow() {
+        let game_config = crate::game_config::make_english_game_config();
+        let mut game_state = GameState::new(&game_config);
+        let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(0);
+        game_state.players[0].score = crate::equity::Equity::new(i32::MAX - 5);
+        game_state.players[0].rack = vec![1];
+        let play = crate::movegen::Play::Place {
+            down: false,
+            lane: 7,
+            idx: 7,
+            word: (&[1][..]).into(),
+            score: crate::equity::Equity::new(10),
+        };
+        assert!(game_state.play(&game_config, &mut rng, &play).is_err());
+    }
+
+    #[test]
+    fn going_out_adds_twice_the_rack_left() {
+        let game_config = crate::game_config::make_english_game_config();
+        let mut game_state = GameState::new(&game_config);
+        game_state.players[0].score = crate::equity::Equity::new(100_000);
+        game_state.players[1].rack = vec![26];
+        let mut final_scores = vec![0; 2];
+        assert!(matches!(
+            game_state.check_game_ended(&game_config, &mut final_scores),
+            Ok(CheckGameEnded::PlayedOut)
+        ));
+        assert_eq!(final_scores[0], 100_000 + 2 * 1000 * 10);
+    }
+
+    #[test]
+    fn going_out_errs_when_the_total_would_overflow() {
+        let game_config = crate::game_config::make_english_game_config();
+        let mut game_state = GameState::new(&game_config);
+        game_state.players[0].score = crate::equity::Equity::new(i32::MAX - 5);
+        game_state.players[1].rack = vec![26];
+        let mut final_scores = vec![0; 2];
+        assert!(
+            game_state
+                .check_game_ended(&game_config, &mut final_scores)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn the_lead_is_over_the_best_opponent() {
         let lead = |seat, scores: &[i64]| lead_over_best_opponent(seat, scores.iter().copied());
         assert_eq!(lead(0, &[400, 350]), 50);

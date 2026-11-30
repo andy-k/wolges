@@ -107,11 +107,6 @@ crate-type = ["lib"]
 test = true
 
 [[example]]
-name = "score_overflow"
-crate-type = ["lib"]
-test = true
-
-[[example]]
 name = "peg_draws"
 path = "tests/peg_draws.rs"
 crate-type = ["lib"]
