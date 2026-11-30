@@ -46,6 +46,8 @@ options:
                 each after it (default: each picks one and prints it)
   --gilles      collect samples via gillesb board-sampling instead
                 of autoplay. counts take no :min_samples_per_rack.
+  --leave-bin PATH  run this leave binary (a profile-guided build, say) in
+                place of cargo run --release --bin leave
   the game, as leave takes it (see leave --help): --preset NAME|FILE (default
   english), --tiles NAME|FILE, --board NAME|FILE, --rack-size N, --jumbled,
   --players N, --bingo-bonus TILES:POINTS,..., --zeros-to-end N,
@@ -59,6 +61,7 @@ klv_format="2"
 logs_mode=""
 gilles_mode=""
 no_forcing_mode=""
+leave_bin=""
 threads=""
 seed=""
 preset="english"
@@ -86,6 +89,10 @@ while [ "$#" -gt 0 ]; do
     --gilles)
       gilles_mode=1
       shift
+      ;;
+    --leave-bin)
+      leave_bin="${2:?--leave-bin needs a path}"
+      shift 2
       ;;
     --no-forcing)
       no_forcing_mode=1
@@ -131,6 +138,15 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 leave_options=(--preset "$preset" "${game_options[@]}")
+
+# the leave binary given, else cargo's release build of it
+run_leave() {
+  if [ "$leave_bin" ]; then
+    "$leave_bin" "$@"
+  else
+    cargo run --release --bin leave -- "$@"
+  fi
+}
 
 if [ "$seed" ] && ! [[ "$seed" =~ ^[0-9]+$ ]]; then
   echo "invalid seed: $seed" >&2
@@ -287,18 +303,18 @@ for full_arg in "$@"; do
   fi
 
   if [ "$gilles_mode" ]; then
-    time cargo run --release --bin leave -- "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
     summary_file="$(ls -1td gilles-summary-* | head -1)"
     echo "$summary_file"
     mv -fv "$summary_file" "summary${num_processed}.csv"
   else
-    time cargo run --release --bin leave -- "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$autoplay_subcommand" ${games_log_flag:+"$games_log_flag"} "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$autoplay_subcommand" ${games_log_flag:+"$games_log_flag"} "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
     log_file="$(ls -1td summary-log-* | head -1 | cut -f2- -d-)"
     echo "$log_file"
     mv -fv "summary-${log_file}" "summary${num_processed}.csv"
   fi
   last_leave="${leave_name}$[num_processed + 1]"
-  time cargo run --release --bin leave -- "${leave_options[@]}" ${threads:+--threads "$threads"} "$effective_generate_subcommand" "summary${num_processed}.csv" "${last_leave}.csv"
+  time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} "$effective_generate_subcommand" "summary${num_processed}.csv" "${last_leave}.csv"
   time cargo run --release --bin buildlex -- --tiles "$buildlex_tiles" klv --klv "$klv_format" "$last_leave".{csv,"$klv_ext"}
   zip -9v result.zip "summary${num_processed}.csv" "$last_leave".{csv,"$klv_ext"}
   last_leave="${last_leave}.${klv_ext}"
