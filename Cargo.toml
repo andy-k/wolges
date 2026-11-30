@@ -85,6 +85,11 @@ name = "movegen-test"
 path = "src/main_movegen_test.rs"
 
 [[example]]
+name = "allocator"
+crate-type = ["lib"]
+test = true
+
+[[example]]
 name = "arm_table_bytes"
 crate-type = ["lib"]
 test = true
@@ -97,12 +102,6 @@ test = true
 [[example]]
 name = "refused_growth"
 path = "tests/refused_growth.rs"
-crate-type = ["lib"]
-test = true
-
-[[example]]
-name = "refused_pool"
-path = "tests/refused_pool.rs"
 crate-type = ["lib"]
 test = true
 
