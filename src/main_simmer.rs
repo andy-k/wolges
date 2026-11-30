@@ -115,7 +115,7 @@ fn main() -> error::Returns<()> {
         cli.kbwg,
     )?);
     refuse_a_wider_graph(&kwg, &game_config, &cli.kwg)?;
-    eprintln!(
+    println!(
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
     );
