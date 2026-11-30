@@ -509,6 +509,7 @@ pub struct Simmer<
     ticked: u64,
     infer: Option<(infer::InferTables, movegen::KurniaMoveGenerator)>, // built at its first use
     inferred: std::sync::Arc<infer::PackedLeaves>, // the opponent's kept leaves, in place
+    exchanged: Option<std::sync::Arc<infer::ExchangeRacks>>, // after its exchange, its racks, in place
     infer_fuzz: (f64, f64), // the fuzz and prior mix its inference weighs with, the default unless set
     rollout_klv: std::sync::Arc<klv::Klv<L>>, // the leaves its rollouts value with
     late_graph: Option<LateGraph>,
@@ -773,6 +774,7 @@ impl<
             ticked: 0,
             infer: None,
             inferred: std::sync::Arc::default(),
+            exchanged: None,
             infer_fuzz: (infer::FUZZ, 0.0),
             rollout_klv: std::sync::Arc::clone(klv),
             late_graph: None,
@@ -2674,16 +2676,27 @@ impl<
     }
 
     // the leaves the opponent's last move says they kept, each with its weight,
-    // as the shell infers them, for a sim to draw their rack from: the watcher
-    // is the side to move, holding this rack
+    // as the shell infers them, for a sim to draw their rack from (after an
+    // exchange, the whole racks its mover may hold now): the watcher is the
+    // side to move, holding this rack
     #[inline]
     pub fn kept_leaves(
         &mut self,
         watcher_rack: &[u8],
         last: LastMove<'_>,
     ) -> error::Returns<Vec<(Vec<u8>, f64)>> {
-        self.infer_kept(watcher_rack, last, None)?;
-        let leaves = &self.inferred;
+        // only an exchange's carry is read here: its whole racks
+        let exchange = matches!(last.play, movegen::Play::Exchange { .. });
+        let mut carried = infer::Carried::default();
+        self.infer_kept(watcher_rack, last, exchange.then_some(&mut carried))?;
+        let mut racks = infer::PackedLeaves::new();
+        let leaves = match &mut self.infer {
+            Some((tables, _)) if self.exchanged.is_some() => {
+                infer::exchange_racks_into(tables, &carried, &mut racks)?;
+                &racks
+            }
+            _ => &*self.inferred,
+        };
         Ok((0..leaves.len())
             .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
             .collect())
@@ -2692,13 +2705,16 @@ impl<
     // the same leaves, into the driver's packed list, in place: the simmer
     // lets go of the last decision's first, so that the list is the driver's
     // alone and its memory is kept; and into carried, where given, what the
-    // inference carries to the watcher's next
+    // inference carries to the watcher's next. After an exchange, where
+    // carried is given, exchanged holds the whole racks its mover may hold
+    // now, drawn in place from that carry (the draw came before the tiles
+    // thrown back went in), so that a sim deals no tile thrown back
     #[inline]
     fn infer_kept(
         &mut self,
         watcher_rack: &[u8],
         last: LastMove<'_>,
-        carried: Option<&mut infer::Carried>,
+        mut carried: Option<&mut infer::Carried>,
     ) -> error::Returns<()> {
         #[cfg(not(target_family = "wasm"))]
         let threads = self.sim_threads;
@@ -2716,6 +2732,7 @@ impl<
         };
         tables.set_prior_mix(self.infer_fuzz.1);
         self.simmer.release_kept();
+        self.exchanged = None;
         if std::sync::Arc::get_mut(&mut self.inferred).is_none() {
             self.inferred = std::sync::Arc::default();
         }
@@ -2735,8 +2752,14 @@ impl<
                 threads,
                 weigh_passes: false,
             },
-            (std::sync::Arc::make_mut(&mut self.inferred), carried),
-        )
+            (
+                std::sync::Arc::make_mut(&mut self.inferred),
+                carried.as_deref_mut(),
+            ),
+        )?;
+        self.exchanged = (carried.and_then(|carried| infer::ExchangeRacks::of(tables, carried)))
+            .map(std::sync::Arc::new);
+        Ok(())
     }
 
     #[inline]
@@ -2753,7 +2776,7 @@ impl<
     // as begin_decision, a seat's leaves also given packed, each in place of
     // any listed for its seat
     #[inline]
-    fn begin_decision_of(
+    pub fn begin_decision_of(
         &mut self,
         move_generator: &movegen::KurniaMoveGenerator,
         game_state: &game_state::GameState,
@@ -3172,10 +3195,11 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                 // with the simmer, not copied
                 let inferred = match last {
                     Some(last) if game_state.players.len() == 2 => {
-                        simmer.infer_kept(rack, last, Some(carried))?;
+                        simmer.infer_kept(rack, last, Some(&mut *carried))?;
                         Some(simmer::KeptLeaves {
                             seat: 1 - game_state.turn,
                             leaves: simmer.inferred.clone(),
+                            racks: simmer.exchanged.clone(),
                         })
                     }
                     _ => None,
@@ -4325,6 +4349,90 @@ mod tests {
 
     #[test]
     #[inline]
+    fn the_leaves_listed_after_an_exchange_are_the_racks_its_mover_may_hold() {
+        // the opponent exchanged three on a board of the first 70 tiles in
+        // alphabet order, seen by the watcher holding the Z: the leaves listed
+        // for a sim are the whole racks the exchange's carry weighs, as the
+        // shell lists them, not the keeps
+        let game_config = std::sync::Arc::new(game_config::make_english_game_config());
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_lexicon().to_vec(), false).unwrap(),
+        );
+        let klv =
+            std::sync::Arc::new(klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap());
+        let alphabet = game_config.alphabet();
+        let mut board_before = vec![0u8; 15 * 15];
+        let tiles = (0..alphabet.len()).flat_map(|tile| {
+            std::iter::repeat_n(
+                if tile == 0 { 0x81 } else { tile },
+                alphabet.freq(tile) as usize,
+            )
+        });
+        for (square, tile) in board_before.iter_mut().zip(tiles.take(70)) {
+            *square = tile;
+        }
+        let exchange = movegen::Play::Exchange {
+            tiles: [0u8; 3][..].into(),
+        };
+        let last = LastMove {
+            board_before: &board_before,
+            play: &exchange,
+            held: infer::Held::Any,
+        };
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let mut simmer = Simmer::<_, _, false>::new(
+            &game_config,
+            &vocab,
+            &klv,
+            SimmerParams {
+                num_sim_iters: 8,
+                num_sim_plies: 2,
+                sim_threads: 1,
+                win_pct_table: None,
+                quiet: true,
+                memory: None,
+            },
+        )
+        .unwrap();
+        let listed = simmer.kept_leaves(&[26], last).unwrap();
+        let mut tables = infer::InferTables::new(&game_config, &klv).unwrap();
+        let mut leaves = infer::PackedLeaves::new();
+        let mut carried = infer::Carried::default();
+        infer::kept_leaves_carried_into(
+            &mut tables,
+            &mut movegen::KurniaMoveGenerator::new(&game_config),
+            &movegen::BoardSnapshot::new(
+                &board_before,
+                &game_config,
+                &vocab.with_tables(None),
+                &klv,
+            ),
+            &[26],
+            (&exchange, infer::Held::Any),
+            infer::InferOptions {
+                fuzz: infer::FUZZ,
+                threads: 1,
+                weigh_passes: false,
+            },
+            (&mut leaves, Some(&mut carried)),
+        )
+        .unwrap();
+        let list = |leaves: &infer::PackedLeaves| {
+            (0..leaves.len())
+                .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
+                .collect::<Vec<_>>()
+        };
+        let keeps = list(&leaves);
+        infer::exchange_racks_into(&mut tables, &carried, &mut leaves).unwrap();
+        let racks = list(&leaves);
+        let rack_size = game_config.rack_size() as usize;
+        assert!(!racks.is_empty() && racks.iter().all(|(rack, _)| rack.len() == rack_size));
+        assert!(keeps.iter().all(|(keep, _)| keep.len() == rack_size - 3));
+        assert_eq!(listed, racks);
+    }
+
+    #[test]
+    #[inline]
     fn a_sim_given_the_last_move_draws_from_what_the_shell_infers() {
         // the opponent opened AT across the center; the side to move, holding
         // what it was dealt, picks with that move given
@@ -4534,7 +4642,7 @@ mod tests {
         let mut put_back = [Vec::new(), Vec::new()];
         let mut next = infer::Carried::default();
         let mut last: Option<(Vec<u8>, movegen::Play)> = None;
-        let (mut weighed, mut changed) = (0, 0);
+        let (mut weighed, mut changed, mut exchanges) = (0, 0, 0);
         let mut final_scores = vec![0; 2];
         loop {
             let seat = game_state.turn as usize;
@@ -4583,9 +4691,11 @@ mod tests {
                             threads: 1,
                             weigh_passes: false,
                         },
-                        (&mut leaves, Some(carried)),
+                        (&mut leaves, Some(&mut *carried)),
                     )
                     .unwrap();
+                    // after an exchange, the whole racks the sim deals
+                    infer::exchange_racks_into(&mut tables, carried, &mut leaves).unwrap();
                     (0..leaves.len())
                         .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i).to_bits()))
                         .collect::<Vec<_>>()
@@ -4599,10 +4709,40 @@ mod tests {
                 let MovePicker::Simmer(simmer) = &pickers[seat] else {
                     unreachable!()
                 };
-                let leaves = &simmer.inferred;
-                let got = (0..leaves.len())
-                    .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i).to_bits()))
-                    .collect::<Vec<_>>();
+                let got = match &simmer.exchanged {
+                    // after an exchange, its racks drawn in place: each listed
+                    // rack is the one drawn at the middle of its share
+                    Some(racks) => {
+                        let total = want
+                            .iter()
+                            .map(|&(_, bits)| f64::from_bits(bits))
+                            .sum::<f64>();
+                        assert!((racks.total() - total).abs() <= 1e-9 * total);
+                        let mut run = 0.0;
+                        let mut counts = vec![0u8; racks.num_letters()];
+                        (want.iter())
+                            .map(|(_, bits)| {
+                                let weight = f64::from_bits(*bits);
+                                racks.pick_into(run + weight / 2.0, &mut counts);
+                                run += weight;
+                                let tiles = (0u8..)
+                                    .zip(counts.iter())
+                                    .flat_map(|(tile, &count)| {
+                                        std::iter::repeat_n(tile, count as usize)
+                                    })
+                                    .collect::<Vec<_>>();
+                                (tiles, *bits)
+                            })
+                            .collect::<Vec<_>>()
+                    }
+                    None => {
+                        let leaves = &simmer.inferred;
+                        (0..leaves.len())
+                            .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i).to_bits()))
+                            .collect::<Vec<_>>()
+                    }
+                };
+                exchanges += usize::from(simmer.exchanged.is_some());
                 assert_eq!(got, want);
                 weighed += usize::from(!want.is_empty());
                 changed += usize::from(want != any);
@@ -4625,7 +4765,7 @@ mod tests {
                 _ => break,
             }
         }
-        assert!(weighed > 1 && changed > 0);
+        assert!(weighed > 1 && changed > 0 && exchanges > 0, "{exchanges}");
     }
 
     #[test]
