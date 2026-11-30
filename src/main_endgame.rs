@@ -1536,10 +1536,11 @@ fn run_cli(
         kbwg,
     )?);
     refuse_a_wider_graph(&kwg, game_config, kwg_path)?;
-    println!(
+    writeln!(
+        std::io::stdout(),
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-    );
+    )?;
     solve_position(game_config, &kwg, &question, score_diff, solving)
 }
 
