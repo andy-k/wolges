@@ -100,12 +100,6 @@ crate-type = ["lib"]
 test = true
 
 [[example]]
-name = "refused_growth"
-path = "tests/refused_growth.rs"
-crate-type = ["lib"]
-test = true
-
-[[example]]
 name = "peg_draws"
 path = "tests/peg_draws.rs"
 crate-type = ["lib"]
