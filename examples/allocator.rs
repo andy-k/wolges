@@ -4,8 +4,8 @@
 
 // the tests that need the allocator to themselves: one #[global_allocator]
 // for them all, each feature of it on the test's own thread (the tests run
-// side by side): room past what the thread holds, and refusing the nth
-// request
+// side by side): room past what the thread holds, refusing the nth request,
+// and each block's layout checked when it is freed
 
 use std::alloc::{GlobalAlloc, Layout, System};
 
@@ -16,6 +16,16 @@ thread_local! {
     static REFUSE_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     static REFUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LARGEST: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LAYOUTS: std::cell::RefCell<Option<Layouts>> = const { std::cell::RefCell::new(None) };
+}
+
+// while checking_layouts runs on this thread: each block it was given, by
+// its address, with its size and alignment; and each block freed with
+// another (as given, then as freed)
+struct Layouts {
+    live: wolges::fash::MyHashMap<usize, (usize, usize)>,
+    mismatches: Vec<(usize, usize, usize, usize)>,
 }
 
 // counts a request for size bytes on this thread, refusing it where
@@ -67,14 +77,64 @@ fn refusing_at<T>(nth: usize, f: impl FnOnce() -> T) -> (T, usize) {
     (answer, REFUSED.with(|refused| refused.get()))
 }
 
+// f on this thread's layouts, when checking_layouts runs; not while this
+// thread is already inside (the layouts' own allocations)
+fn with_layouts(f: impl FnOnce(&mut Layouts)) {
+    let Ok(false) = BUSY.try_with(|busy| busy.replace(true)) else {
+        return;
+    };
+    let _ = LAYOUTS.try_with(|layouts| {
+        if let Ok(mut layouts) = layouts.try_borrow_mut()
+            && let Some(layouts) = layouts.as_mut()
+        {
+            f(layouts);
+        }
+    });
+    let _ = BUSY.try_with(|busy| busy.set(false));
+}
+
+// f's answer, and each block given on this thread while it ran that was
+// freed with another layout (as given, then as freed)
+fn checking_layouts<T>(f: impl FnOnce() -> T) -> (T, Vec<(usize, usize, usize, usize)>) {
+    let layouts = Layouts {
+        live: Default::default(),
+        mismatches: Vec::new(),
+    };
+    BUSY.with(|busy| busy.set(true));
+    LAYOUTS.with(|cell| *cell.borrow_mut() = Some(layouts));
+    BUSY.with(|busy| busy.set(false));
+    let answer = f();
+    BUSY.with(|busy| busy.set(true));
+    let layouts = LAYOUTS.with(|cell| cell.borrow_mut().take());
+    let mismatches = layouts
+        .map(|layouts| layouts.mismatches)
+        .unwrap_or_default();
+    BUSY.with(|busy| busy.set(false));
+    (answer, mismatches)
+}
+
 fn given(p: *mut u8, layout: Layout) {
     if !p.is_null() {
         held(layout.size() as isize);
+        with_layouts(|layouts| {
+            layouts
+                .live
+                .insert(p as usize, (layout.size(), layout.align()));
+        });
     }
 }
 
-fn freed(layout: Layout) {
+fn freed(p: *mut u8, layout: Layout) {
     held(-(layout.size() as isize));
+    with_layouts(|layouts| {
+        if let Some((size, align)) = layouts.live.remove(&(p as usize))
+            && (size != layout.size() || align != layout.align())
+        {
+            layouts
+                .mismatches
+                .push((size, align, layout.size(), layout.align()));
+        }
+    });
 }
 
 struct Watching;
@@ -82,7 +142,9 @@ struct Watching;
 // safety: all allocations use System. The refusal and accounting only track
 // sizes. A refused realloc leaves the original allocation in place.
 // Refusing is answering null, which the contract allows; nothing here
-// unwinds (the thread locals are reached by try_with).
+// unwinds (the thread locals are reached by try_with, the layouts by
+// try_borrow_mut), and the layouts' own blocks are made with BUSY set, so
+// they come back to System without being looked at again.
 unsafe impl GlobalAlloc for Watching {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if refused(layout.size(), layout.size()) {
@@ -105,7 +167,7 @@ unsafe impl GlobalAlloc for Watching {
     }
 
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-        freed(layout);
+        freed(p, layout);
         // safety: the caller passes a live allocation from System and its layout.
         unsafe { System.dealloc(p, layout) }
     }
@@ -117,7 +179,7 @@ unsafe impl GlobalAlloc for Watching {
         // safety: forward the live System allocation, layout, and valid size.
         let q = unsafe { System.realloc(p, layout, new_size) };
         if !q.is_null() {
-            freed(layout);
+            freed(p, layout);
             if let Ok(grown) = Layout::from_size_align(new_size, layout.align()) {
                 given(q, grown);
             }
@@ -508,5 +570,41 @@ mod growth {
         assert!(refused);
         assert!(some < all, "{some} {all}");
         assert_eq!(plays(), (all, false));
+    }
+}
+
+mod bites_freed {
+    use super::*;
+    use wolges::bites;
+
+    #[test]
+    fn a_heap_bites_is_freed_with_the_size_it_asked_for() {
+        let ((), seen) = checking_layouts(heap_bites_made_and_freed);
+        assert!(
+            seen.is_empty(),
+            "freed with a layout it was not allocated with: {seen:?}"
+        );
+    }
+
+    fn heap_bites_made_and_freed() {
+        for len in [16usize, 17, 23, 30, 31, 64, 255, 4096] {
+            let src = vec![7u8; len];
+            let b: bites::Bites = src[..].into();
+            assert_eq!(b.len(), len);
+            assert!(b.iter().all(|&x| x == 7));
+            drop(b);
+        }
+
+        let src = [3u8; 40];
+        let a: bites::Bites = src[..].into();
+        let b = a.clone();
+        let mut c: bites::Bites = vec![9u8; 40][..].into();
+        c.clone_from(&a);
+        let mut d: bites::Bites = vec![9u8; 17][..].into();
+        d.clone_from(&a);
+        assert_eq!(&b[..], &a[..]);
+        assert_eq!(&c[..], &a[..]);
+        assert_eq!(&d[..], &a[..]);
+        drop((a, b, c, d));
     }
 }
