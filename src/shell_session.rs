@@ -736,10 +736,11 @@ impl Session {
                                 path.ends_with(".kbwg"),
                             )?)));
                         self.kwgs_read.insert(path.clone(), kwg);
-                        println!(
+                        writeln!(
+                            std::io::stdout(),
                             "{}",
                             run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-                        );
+                        )?;
                         kwg
                     }
                 };
@@ -765,10 +766,11 @@ impl Session {
                         self.game_config.check_klv(&klv)?;
                         let klv: &'static _ = Box::leak(Box::new(std::sync::Arc::new(klv)));
                         self.klvs_read.insert(path.clone(), klv);
-                        println!(
+                        writeln!(
+                            std::io::stdout(),
                             "{}",
                             run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-                        );
+                        )?;
                         klv
                     }
                 };
