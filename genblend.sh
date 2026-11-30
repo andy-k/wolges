@@ -41,6 +41,8 @@ options:
                     more for each after it. Omitted means each picks one and
                     prints it.
   --threads N       worker threads for every leave run. Default every core.
+  --lean            play the self-play games with the lean arm (less memory,
+                    slower).
   --leave-bin PATH  run this leave binary (a profile-guided build, say) in
                     place of cargo run --release --bin leave.
   the game, as leave takes it (see leave --help): --preset NAME|FILE (default
@@ -71,6 +73,7 @@ jumbled=""
 game_options=()
 completion_weights=false
 per_board_centering=false
+lean_mode=""
 leave_bin=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -110,6 +113,10 @@ while [ "$#" -gt 0 ]; do
     --threads)
       threads="${2:?--threads needs a number}"
       shift 2
+      ;;
+    --lean)
+      lean_mode=1
+      shift
       ;;
     --leave-bin)
       leave_bin="${2:?--leave-bin needs a path}"
@@ -330,7 +337,7 @@ for full_arg in "$@"; do
     gen_seed="$[seed + num_processed - 1]"
   fi
   time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
-    "$autoplay_subcommand" --no-games-log "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
+    "$autoplay_subcommand" --no-games-log ${lean_mode:+--lean} "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
   log_file="$(ls -1td summary-log-* | head -1 | cut -f2- -d-)"
   echo "$log_file"
   mv -fv "summary-${log_file}" "summary${num_processed}.csv"
