@@ -9,7 +9,7 @@ use rand::{Rng, SeedableRng};
 use std::io::Write;
 use wolges::{
     alphabet, display, endgame, equity, error, fash, game_config, game_state, infer, klv, kwg,
-    move_filter, move_picker, movegen, notation, parallelism, play_scorer, simmer, text,
+    move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer, text,
 };
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
@@ -405,8 +405,8 @@ pub struct Session {
 pub const COMMANDS: &[(&str, &str)] = &[
     ("lexicon FILE", "use the lexicon in FILE (a kwg)"),
     (
-        "leaves FILE",
-        "use the leave values in FILE (a klv2), or none for -",
+        "leaves FILE [RACKS]",
+        "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks)",
     ),
     (
         "rules NAME|FILE",
@@ -756,10 +756,18 @@ impl Session {
                 String::new()
             }
             "leaves" => {
-                let [path] = args else {
-                    return Err("leaves FILE, or - for none".into());
+                let (path, racks) = match args {
+                    [path] => (path, None),
+                    [path, racks] => (path, Some(racks)),
+                    _ => return Err("leaves FILE [RACKS], or - for none".into()),
                 };
-                let klv = match self.klvs_read.get(path) {
+                // a rack table is read with its leaves, so it can only ever
+                // serve the leaves it came in with
+                let read_as = match racks {
+                    None => path.clone(),
+                    Some(racks) => format!("{path}\n{racks}"),
+                };
+                let klv = match self.klvs_read.get(&read_as) {
                     Some(&klv) => klv,
                     None => {
                         let klv = if path == "-" {
@@ -767,9 +775,16 @@ impl Session {
                         } else {
                             klv::kbwg_from_bytes_alloc(run_line::read_input(path)?)?
                         };
+                        let klv = match racks {
+                            None => klv,
+                            Some(racks) => klv.with_racks(racks::RackTable::from_bytes_alloc(
+                                self.game_config,
+                                run_line::read_input(racks)?,
+                            )?),
+                        };
                         self.game_config.check_klv(&klv)?;
                         let klv: &'static _ = Box::leak(Box::new(std::sync::Arc::new(klv)));
-                        self.klvs_read.insert(path.clone(), klv);
+                        self.klvs_read.insert(read_as, klv);
                         writeln!(
                             std::io::stdout(),
                             "{}",
