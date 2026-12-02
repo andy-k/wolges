@@ -5,16 +5,64 @@ use std::fmt::Write;
 // each input a run has read: its path, its bytes, and its hash.
 static INPUT_DIGESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+// whether each input is hashed for the run line
+static DIGESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub struct DigestArgs {
+    no_digest: bool,
+}
+
+// --no-digest, as clap reads it
+impl clap::FromArgMatches for DigestArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            no_digest: matches.get_flag("no_digest"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        self.no_digest = matches.get_flag("no_digest");
+        Ok(())
+    }
+}
+
+impl clap::Args for DigestArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        cmd.arg(
+            clap::Arg::new("no_digest")
+                .long("no-digest")
+                .action(clap::ArgAction::SetTrue)
+                .help("read inputs without hashing them for the run line"),
+        )
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl DigestArgs {
+    #[inline]
+    pub fn apply(&self) {
+        DIGESTS.store(!self.no_digest, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[inline]
+pub fn digests() -> bool {
+    DIGESTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[inline]
 pub fn note_input(
     path: &(impl std::fmt::Debug + ?Sized),
     len: usize,
-    hasher: &wolges::fash::MyHasher,
+    digest: Option<&wolges::digest::Digest>,
 ) {
-    let digest = format!(
-        "{path:?}[{len} bytes {:016x}]",
-        std::hash::Hasher::finish(hasher)
-    );
+    let digest = match digest {
+        Some(digest) => format!("{path:?}[{len} bytes {:016x}]", digest.finish()),
+        None => format!("{path:?}[{len} bytes]"),
+    };
     if let Ok(mut digests) = INPUT_DIGESTS.lock() {
         digests.push(digest);
     }
@@ -24,9 +72,13 @@ pub fn note_input(
 pub fn read_input<P: AsRef<std::path::Path>>(path: P) -> Result<Vec<u8>, std::io::Error> {
     let path = path.as_ref();
     let bytes = std::fs::read(path)?;
-    let mut hasher = wolges::fash::MyHasher::default();
-    std::hash::Hasher::write(&mut hasher, &bytes);
-    note_input(path, bytes.len(), &hasher);
+    if digests() {
+        let mut digest = wolges::digest::Digest::default();
+        digest.write(&bytes);
+        note_input(path, bytes.len(), Some(&digest));
+    } else {
+        note_input(path, bytes.len(), None);
+    }
     Ok(bytes)
 }
 

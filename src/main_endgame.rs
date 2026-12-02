@@ -593,6 +593,8 @@ fn run_batch<N: kwg::Node>(
     version = wolges::VERSION
 )]
 struct Cli {
+    #[command(flatten)]
+    digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
     kbwg: bool,
     #[arg(long, help = "generate with the lean arm")]
@@ -744,6 +746,7 @@ fn bound_pct(pct: f64) -> String {
 
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
+    cli.digest.apply();
     let game_config = cli.game.make_game_config()?;
     if let Some(out_path) = &cli.prune_words {
         let (Some(kwg_path), Some(fen)) = (&cli.kwg_file, &cli.fen) else {

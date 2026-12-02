@@ -21,6 +21,8 @@ type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 #[derive(clap::Parser)]
 #[command(version = wolges::VERSION)]
 struct Cli {
+    #[command(flatten)]
+    digest: run_line::DigestArgs,
     #[arg(
         long,
         value_name = "GB",
@@ -59,6 +61,7 @@ struct Cli {
 
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
+    cli.digest.apply();
     if false {
         let mut rng = rand::rngs::ChaCha20Rng::from_seed(*b"the seed is an array of 32 bytes");
         writeln!(std::io::stdout(), "{:?}", rng.get_seed())?;

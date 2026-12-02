@@ -16,6 +16,8 @@ use std::io::{IsTerminal, Write};
     version = wolges::VERSION
 )]
 struct Cli {
+    #[command(flatten)]
+    digest: run_line::DigestArgs,
     #[arg(long, help = "print no progress (until progress on)")]
     quiet: bool,
     #[arg(
@@ -32,6 +34,7 @@ struct Cli {
 
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
+    cli.digest.apply();
     let mut session = shell_session::Session::new(
         cli.quiet,
         endgame_watch::memory_limit(cli.max_memory)?,
