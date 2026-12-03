@@ -14,6 +14,9 @@ use wolges::{
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 
+// the leaves a sim deals the seat after the mover: listed, and packed
+type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
+
 // how many iterations sim runs when given no count
 const DEFAULT_SIM_ITERATIONS: u64 = 1000;
 
@@ -2581,9 +2584,9 @@ impl Session {
                 return Ok(play.ok_or("the solve found no move")?);
             }
         }
-        let packed = match sim_ms {
-            Some(_) => self.packed_kept()?,
-            None => Vec::new(),
+        let (kept, packed) = match sim_ms {
+            Some(_) => self.sim_leaves()?,
+            None => (Vec::new(), Vec::new()),
         };
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
@@ -2632,7 +2635,7 @@ impl Session {
         let mut rollouts = (FIRST as usize * num_candidates) as f64;
         let mut iterations = FIRST;
         let mut ticked = 0;
-        simmer.begin_decision_of(&self.move_generator, &state, FIRST, &[], &packed)?;
+        simmer.begin_decision_of(&self.move_generator, &state, FIRST, &kept, &packed)?;
         loop {
             let spent = t0.elapsed().as_secs_f64() * 1000.0;
             let in_play = simmer.active_stream_ids().count();
@@ -2737,6 +2740,34 @@ impl Session {
         }])
     }
 
+    // the leaves a sim deals the seat after the mover: packed_kept's, but for
+    // a seat whose rack is given (what is known of it), the last mover's keeps
+    // that hold what is known, listed, or what is known alone when none does,
+    // so that it is dealt on every iteration
+    fn sim_leaves(&mut self) -> error::Returns<SimLeaves> {
+        let next = (self.state.turn as usize + 1) % self.seats.len();
+        let known = self.state.players[next].rack.clone();
+        if !self.racks_given[next] || known.is_empty() {
+            return Ok((Vec::new(), self.packed_kept()?));
+        }
+        let mut held = Vec::new();
+        if self
+            .moves_shown
+            .last()
+            .is_some_and(|last| last.seat == next)
+        {
+            for (leave, weight) in self.kept_leaves()? {
+                if weight > 0.0 && holds_known(&leave, &known) {
+                    held.push((leave, weight));
+                }
+            }
+        }
+        if held.is_empty() {
+            held.push((known, 1.0));
+        }
+        Ok((held, Vec::new()))
+    }
+
     // into leaves, the keeps of the last mover's last move, each of its moves
     // inferred in turn from what the one before carried; that mover's seat and
     // what its last move carried, or none before the first move
@@ -2810,7 +2841,7 @@ impl Session {
                 return Err("the game is over".into());
             }
             let kwg = self.kwg()?;
-            let packed = self.packed_kept()?;
+            let (kept, packed) = self.sim_leaves()?;
             let mut move_generator = (self.sim_generator.take())
                 .unwrap_or_else(|| movegen::KurniaMoveGenerator::new(self.game_config));
             move_picker::gen_simmer_candidates(
@@ -2850,7 +2881,7 @@ impl Session {
                 )?,
             };
             simmer.reseed(self.position_seed());
-            simmer.begin_decision_of(&move_generator, &self.filled_state(), 0, &[], &packed)?;
+            simmer.begin_decision_of(&move_generator, &self.filled_state(), 0, &kept, &packed)?;
             let stream_of = (0..move_generator.plays.len() as u64).collect();
             self.sim = Some(Sim {
                 move_generator,
@@ -4284,6 +4315,16 @@ fn keep_typed(typed: &mut Vec<u8>, leave: &[u8]) {
 }
 
 // draw a dealt rack up to full from the bag (never past full)
+// whether a leave holds every tile known, as many of each
+fn holds_known(leave: &[u8], known: &[u8]) -> bool {
+    let mut left = leave.to_vec();
+    known.iter().all(|&tile| {
+        (left.iter().position(|&t| t == tile))
+            .map(|at| left.swap_remove(at))
+            .is_some()
+    })
+}
+
 fn top_up(game_config: &game_config::GameConfig, state: &mut game_state::GameState, seat: usize) {
     let full = game_config.rack_size() as usize;
     state
@@ -5107,6 +5148,43 @@ mod tests {
                 let sim = session.sim.as_ref().unwrap();
                 assert_eq!(sim.move_generator.plays.len(), candidates, "{spelling}");
             }
+        }
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_deals_a_seat_its_known_tiles_on_every_iteration() {
+        // a given seat's phony challenged off leaves its tiles known on its
+        // rack; a sim by the other seat deals them to it on every iteration
+        let mut session = session();
+        for line in &GAME[..3] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "player 2 given").unwrap();
+        run(&mut session, "rack EEE").unwrap();
+        run(&mut session, "phony H8 TEEE").unwrap();
+        run(&mut session, "challenge").unwrap();
+        let (kept, packed) = session.sim_leaves().unwrap();
+        assert!(packed.is_empty());
+        assert!(!kept.is_empty());
+        assert!(kept.iter().all(|(leave, _)| holds_known(leave, &[5, 5, 5])));
+        let mut simmer = simmer::Simmer::new(session.game_config).unwrap();
+        (simmer.prepare(
+            session.game_config,
+            &session.filled_state(),
+            &simmer::SimChoices::new(2, false, &kept),
+        ))
+        .unwrap();
+        let pristine = simmer.prepared_state().clone();
+        for iteration in 1..=20 {
+            simmer.restore_prepared(&pristine);
+            simmer.reseed(iteration);
+            simmer.prepare_iteration(None).unwrap();
+            let rack = &simmer.prepared_state().players[1].rack;
+            assert!(
+                rack.iter().filter(|&&tile| tile == 5).count() >= 3,
+                "{rack:?}"
+            );
         }
     }
 
