@@ -935,6 +935,32 @@ impl<
         }
     }
 
+    // for each candidate, best mean first, its play index with its objective
+    // less the one's in this stream on the iterations both were rolled out;
+    // none for a stream not in the sim
+    #[inline]
+    pub fn against(&self, stream_id: u64) -> Option<Vec<(usize, stats::Stats)>> {
+        let other = (self.candidates.iter().chain(&self.retired))
+            .find(|candidate| candidate.stream_id == stream_id)?;
+        let mut all = (self.candidates.iter().chain(&self.retired)).collect::<Vec<_>>();
+        all.sort_unstable_by(|a, b| b.stats.mean().total_cmp(&a.stats.mean()));
+        Some(
+            (all.into_iter())
+                .map(|candidate| {
+                    (
+                        candidate.play_index,
+                        paired_difference(
+                            &candidate.objectives,
+                            candidate.first_iter,
+                            &other.objectives,
+                            other.first_iter,
+                        ),
+                    )
+                })
+                .collect(),
+        )
+    }
+
     #[inline(always)]
     pub fn pinned_stream_ids(&self) -> impl Iterator<Item = u64> + '_ {
         (self.candidates.iter())
