@@ -473,7 +473,7 @@ struct Census {
         long,
         value_name = "N",
         default_value_t = 0,
-        help = "keep the last generation sampling boards until every full rack the tiles can deal is valued on N boards"
+        help = "keep the last generation sampling boards until every full rack drawable from the tiles is valued on N boards"
     )]
     min_boards: u64,
     #[arg(
@@ -483,7 +483,7 @@ struct Census {
     full: bool,
     #[arg(
         long,
-        help = "weight racks by draws after setting aside the kept leave"
+        help = "weight racks by draws from each board's unseen tiles after setting aside the kept leave"
     )]
     completion_weights: bool,
     #[arg(
@@ -1318,12 +1318,11 @@ fn run(
         Task::Census(a) => {
             let board_counts = parse_board_counts(&a.boards)?;
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
-            let (klv0, klv1) = read_klv_pair(&game_config, &a.leave0, &a.leave1)?;
+            let klvs = read_klv_pair(&game_config, &a.leave0, &a.leave1)?;
             generate_census_leaves(
                 game_config,
                 kwg,
-                klv0,
-                klv1,
+                klvs,
                 CensusParams {
                     board_counts,
                     seed: a.seed,
@@ -2793,30 +2792,6 @@ fn generate_autoplay_logs<
 }
 
 #[inline]
-fn parse_board_counts(spec: &str) -> error::Returns<Vec<u64>> {
-    let mut out = Vec::new();
-    for part in spec.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            return Err("census board-count spec has an empty element".into());
-        }
-        if let Some((k, n)) = part.split_once('x') {
-            let k: u64 = k.trim().parse()?;
-            let n: u64 = n.trim().parse()?;
-            for _ in 0..k {
-                out.push(n);
-            }
-        } else {
-            out.push(part.parse()?);
-        }
-    }
-    if out.is_empty() {
-        return Err("census board-count spec is empty".into());
-    }
-    Ok(out)
-}
-
-#[inline]
 fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
@@ -3831,20 +3806,89 @@ fn play_out_bonus(game_config: &game_config::GameConfig, unseen_tally: &[u8], ra
     2 * left * equity::SCALE
 }
 
-type SheetCacheSlot = std::sync::Mutex<Option<(Vec<i32>, Vec<u8>)>>;
+// a leave table's klv2 but its values: the graph of the leaves kept, each
+// multiset of 1 to max_keep tiles is_kept says to keep, and each one's rank in
+// the graph's order (its words sorted), the order its values follow
+struct CensusKlvLayout {
+    kwg: bites::Bites,
+    order: Vec<u32>,
+}
 
 #[inline]
-fn census_sheet_reuse_plan(board_counts: &[u64]) -> error::Returns<(Vec<usize>, usize)> {
-    let gens = board_counts.len();
-    let mut live_after = vec![0usize; gens];
-    let (mut later_max, mut cache_len) = (0, 0);
-    for (g, &count) in board_counts.iter().enumerate().rev() {
-        let count = usize::try_from(count)?;
-        live_after[g] = later_max;
-        cache_len = cache_len.max(count.min(later_max));
-        later_max = later_max.max(count);
+fn census_klv2_layout(
+    lat: &census::MultisetLattice,
+    is_kept: &dyn Fn(usize) -> bool,
+    max_keep: usize,
+) -> error::Returns<CensusKlvLayout> {
+    // each kept multiset, as its tiles in order, the words already sorted: a
+    // word, then the words adding a tile no lower than its last, a tile at a
+    // time
+    struct Walk<'a> {
+        lat: &'a census::MultisetLattice,
+        is_kept: &'a dyn Fn(usize) -> bool,
+        max_keep: usize,
+        tally: Vec<u8>,
+        word: Vec<u8>,
+        words: Vec<bites::Bites>,
+        order: Vec<u32>,
     }
-    Ok((live_after, cache_len))
+    impl Walk<'_> {
+        fn from(&mut self, low: usize) -> error::Returns<()> {
+            for t in low..self.tally.len() {
+                self.tally[t] += 1;
+                self.word.push(t as u8);
+                let idx = self.lat.rank(&self.tally)?;
+                if (self.is_kept)(idx as usize) {
+                    self.words.push(self.word[..].into());
+                    self.order.push(idx);
+                }
+                if self.word.len() < self.max_keep {
+                    self.from(t)?;
+                }
+                self.word.pop();
+                self.tally[t] -= 1;
+            }
+            Ok(())
+        }
+    }
+    let mut walk = Walk {
+        lat,
+        is_kept,
+        max_keep,
+        tally: vec![0u8; lat.num_letters()],
+        word: Vec::with_capacity(max_keep),
+        words: Vec::new(),
+        order: Vec::new(),
+    };
+    if max_keep > 0 {
+        walk.from(0)?;
+    }
+    u32::try_from(walk.order.len())?;
+    let kwg = build::build(
+        build::BuildContent::DawgOnly,
+        build::BuildLayout::Wolges,
+        build::BuildOrder::Sorted,
+        &walk.words,
+    )?;
+    Ok(CensusKlvLayout {
+        kwg,
+        order: walk.order,
+    })
+}
+
+// the klv2 of a layout's leaves, values[i] points the worth of its i-th
+#[inline]
+fn census_klv2_of(layout: &CensusKlvLayout, values: &[f32]) -> Vec<u8> {
+    let CensusKlvLayout { kwg, order } = layout;
+    assert_eq!(values.len(), order.len());
+    let mut bin = Vec::with_capacity(2 * 4 + kwg.len() + values.len() * 4);
+    bin.extend_from_slice(&((kwg.len() / 4) as u32).to_le_bytes());
+    bin.extend_from_slice(kwg);
+    bin.extend_from_slice(&(values.len() as u32).to_le_bytes());
+    for v in values {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    bin
 }
 
 #[inline]
@@ -3862,157 +3906,24 @@ fn census_klv2_bytes(
     } else {
         rack_size.saturating_sub(1)
     };
-    // each valued multiset of 1 to max_keep tiles, as its tiles in order, the
-    // words already sorted: a word, then the words adding a tile no lower than
-    // its last, a tile at a time (the empty one is the baseline, a full rack
-    // kept only when full)
-    struct Walk<'a> {
-        lat: &'a census::MultisetLattice,
-        value_mp: &'a dyn Fn(usize) -> f64,
-        baseline_mp: f64,
-        is_valued: &'a dyn Fn(usize) -> bool,
-        max_keep: usize,
-        tally: Vec<u8>,
-        word: Vec<u8>,
-        words: Vec<bites::Bites>,
-        values: Vec<f32>,
-    }
-    impl Walk<'_> {
-        fn from(&mut self, low: usize) -> error::Returns<()> {
-            for t in low..self.tally.len() {
-                self.tally[t] += 1;
-                self.word.push(t as u8);
-                let idx = self.lat.rank(&self.tally)? as usize;
-                if (self.is_valued)(idx) {
-                    let pts = ((self.value_mp)(idx) - self.baseline_mp) / f64::from(equity::SCALE);
-                    self.words.push(self.word[..].into());
-                    if !pts.is_finite() || pts.abs() > f64::from(f32::MAX) {
-                        return Err(format!("leave at {idx} does not fit in f32").into());
-                    }
-                    self.values.push(pts as f32);
-                }
-                if self.word.len() < self.max_keep {
-                    self.from(t)?;
-                }
-                self.word.pop();
-                self.tally[t] -= 1;
-            }
-            Ok(())
+    // each valued multiset of 1 to max_keep tiles (the empty one is the
+    // baseline, a full rack kept only when full)
+    let layout = census_klv2_layout(lat, is_valued, max_keep)?;
+    let mut values = Vec::with_capacity(layout.order.len());
+    for &idx in &layout.order {
+        let pts = (value_mp(idx as usize) - baseline_mp) / f64::from(equity::SCALE);
+        if !pts.is_finite() || pts.abs() > f64::from(f32::MAX) {
+            return Err(format!("leave at {idx} does not fit in f32").into());
         }
+        values.push(pts as f32);
     }
-    let mut walk = Walk {
-        lat,
-        value_mp,
-        baseline_mp,
-        is_valued,
-        max_keep,
-        tally: vec![0u8; lat.num_letters()],
-        word: Vec::with_capacity(max_keep),
-        words: Vec::new(),
-        values: Vec::new(),
-    };
-    if max_keep > 0 {
-        walk.from(0)?;
-    }
-    let leaves_kwg = build::build(
-        build::BuildContent::DawgOnly,
-        build::BuildLayout::Wolges,
-        build::BuildOrder::Sorted,
-        &walk.words,
-    )?;
-    let leave_values = walk.values;
-    let mut bin = vec![0u8; 2 * 4 + leaves_kwg.len() + leave_values.len() * 4];
-    let mut w = 0;
-    bin[w..w + 4].copy_from_slice(&((leaves_kwg.len() / 4) as u32).to_le_bytes());
-    w += 4;
-    bin[w..w + leaves_kwg.len()].copy_from_slice(&leaves_kwg);
-    w += leaves_kwg.len();
-    bin[w..w + 4].copy_from_slice(&u32::try_from(leave_values.len())?.to_le_bytes());
-    w += 4;
-    for v in &leave_values[..] {
-        bin[w..w + 4].copy_from_slice(&v.to_le_bytes());
-        w += 4;
-    }
-    assert_eq!(w, bin.len());
-    Ok((bin, leave_values.len()))
+    Ok((census_klv2_of(&layout, &values), values.len()))
 }
 
-struct CensusParams {
-    board_counts: Vec<u64>,
-    seed: Option<u64>,
-    threads: usize,
-    min_boards: u64,
-    full: bool,
-    completion_weights: bool,
-    per_board_centering: bool,
-    quiet: bool,
-}
-
-// a board's means added into the census's sums and counts, each less the
-// board's own fresh-rack mean (the empty leave's) when centering: how many
-// multisets it values for the first time
+// the full racks the tiles can make at all, each letter at most its freq: the
+// coefficient of the rack size in a product of one polynomial a letter
 #[inline]
-fn sum_census_board(
-    means: &[i32],
-    empty_rank: usize,
-    per_board_centering: bool,
-    sums: &mut [i64],
-    counts: &mut [u64],
-) -> u64 {
-    let empty = means[empty_rank];
-    let baseline = if per_board_centering && empty != census::UNPLAYABLE.raw() {
-        i64::from(empty)
-    } else {
-        0
-    };
-    let mut newly_valued = 0;
-    for ((sum, count), &mean) in sums.iter_mut().zip(counts).zip(means) {
-        if mean != census::UNPLAYABLE.raw() {
-            newly_valued += u64::from(*count == 0);
-            *sum += i64::from(mean) - baseline;
-            *count += 1;
-        }
-    }
-    newly_valued
-}
-
-// the fewest boards that any full rack the tiles can deal is valued on
-#[inline]
-fn least_full_rack_boards(
-    lat: &census::MultisetLattice,
-    cnt: &[u64],
-    freqs: &[u8],
-) -> error::Returns<u64> {
-    let mut tally = vec![0u8; lat.num_letters()];
-    let mut least = None::<u64>;
-    for (idx, &c) in cnt.iter().enumerate().skip(lat.full_rack_start()) {
-        lat.unrank_into(idx, &mut tally)?;
-        if tally.iter().zip(freqs).all(|(&have, &freq)| have <= freq) {
-            least = Some(least.map_or(c, |l| l.min(c)));
-        }
-    }
-    Ok(least.unwrap_or(0))
-}
-
-// how many boards the last generation adds when its least-covered full rack has
-// `least` of the `min_boards` it wants after `boards`: as many as that rack's
-// rate says it needs and at least one a thread, but never more than have been
-// run, since a rate read off a rack seen on few boards (or none) is rough, and
-// the next round reads it again off twice the boards
-#[inline]
-fn census_more_boards(boards: u64, least: u64, min_boards: u64, threads: u64) -> u64 {
-    if least >= min_boards {
-        return 0;
-    }
-    let want =
-        (u128::from(boards) * u128::from(min_boards - least)).div_ceil(u128::from(least.max(1)));
-    (want.min(u128::from(boards)) as u64).max(threads)
-}
-
-// the multisets of up to a rack the tiles can make at all, each letter at most
-// its freq: by size, the coefficients of a product of one polynomial a letter
-#[inline]
-fn census_possible_multisets(freqs: &[u8], rack_size: usize) -> usize {
+fn census_possible_full_racks(freqs: &[u8], rack_size: usize) -> usize {
     let mut ways = vec![0usize; rack_size + 1];
     ways[0] = 1;
     for &freq in freqs {
@@ -4022,7 +3933,7 @@ fn census_possible_multisets(freqs: &[u8], rack_size: usize) -> usize {
             }
         }
     }
-    ways.iter().sum()
+    ways[rack_size]
 }
 
 // the order the threads take the boards from `from` up to `to` in, the emptiest
@@ -4060,11 +3971,913 @@ impl BoardOrder {
 }
 
 #[inline]
-fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
+fn parse_board_counts(spec: &str) -> error::Returns<Vec<u64>> {
+    let mut out = Vec::new();
+    for part in spec.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err("census board-count spec has an empty element".into());
+        }
+        if let Some((k, n)) = part.split_once('x') {
+            let k: u64 = k.trim().parse()?;
+            let n: u64 = n.trim().parse()?;
+            for _ in 0..k {
+                out.push(n);
+            }
+        } else {
+            out.push(part.parse()?);
+        }
+    }
+    if out.is_empty() {
+        return Err("census board-count spec is empty".into());
+    }
+    Ok(out)
+}
+
+// the census as given on the command line: a generation each count of boards,
+// a board from each game; a generation's games and boards take the leaves the
+// generation before it made (for the first, leave0's and leave1's), and its
+// seed is one more than that one's
+struct CensusParams {
+    board_counts: Vec<u64>,
+    seed: Option<u64>,
+    threads: usize,
+    min_boards: u64,
+    full: bool,
+    completion_weights: bool,
+    per_board_centering: bool,
+    quiet: bool,
+}
+
+// a census thread's game and tables, kept from one generation to the next
+struct CensusWorker {
+    game_state: game_state::GameState,
+    move_generator: movegen::KurniaMoveGenerator,
+    game_generator: BulkGenerator, // the games' top plays
+    sheet: Vec<i32>,
+    blank_deltas: Vec<(u8, i32)>,
+    num_board: Vec<i64>,
+    den_board: Vec<u64>,
+    ways_board: Vec<u64>,
+    wide_board: Vec<i128>, // sums past i64, made when first needed
+    maxsheet: Vec<i32>,
+    unseen_tally: Vec<u8>,
+    movegen_rack: Vec<u8>,
+    final_scores: Vec<i32>,
+}
+
+// a generation's sums of its boards' values, whole millipoints each, and their
+// counts: with completion_weights each multiset's mean on each board, else
+// each full rack's best (from the first full rack); the boards done; and how
+// many multisets (with completion_weights) or full racks have a value
+struct CensusSums {
+    sums: Vec<i64>,
+    counts: Vec<u64>,
+    completed: u64,
+    valued: u64,
+}
+
+// what every board of a generation shares
+struct CensusGen<'a, N: kwg::Node> {
+    game_config: &'a game_config::GameConfig,
+    graphs: &'a movegen::Vocab<'a, N>,
+    lat: &'a census::MultisetLattice,
+    add_table: &'a census::AddTable,
+    klv0: &'a klv::Klv<kwg::Node24>,
+    klv1: &'a klv::Klv<kwg::Node24>,
+    leave: &'a [i32],     // each multiset's, seat 1's
+    leave_max: &'a [i32], // each one's best among its subsets
+    null_leave: bool,
+    scatter: bool,
+    zeta_pool_min: usize,
+    base_freqs: &'a [u8],
+    seed: u64,
+    window: (usize, usize), // the tiles a board holds, fewest and most
+    board_span: u64,        // boards before the targets repeat
+    completion_weights: bool,
+    per_board_centering: bool,
+    empty_rank: usize,
+    possible: usize, // what the progress counts against
+    quiet: bool,
+    t0: std::time::Instant,
+}
+
+// a board: a game played until the board holds its target of tiles (the
+// window's tiles in turn by the board's number), then every full rack drawable
+// from its unseen tiles valued at its best equity, into the generation's sums
+#[inline]
+fn census_board<N: kwg::Node + Sync + Send>(
+    cg: &CensusGen<'_, N>,
+    w: &mut CensusWorker,
+    b: u64,
+    boards: u64,
+    shared: &std::sync::Mutex<CensusSums>,
+) -> error::Returns<()> {
+    let game_config = cg.game_config;
+    let lat = cg.lat;
+    let lo = lat.full_rack_start();
+    let rack_size = lat.rack_size();
+    let (low_tiles, high_tiles) = cg.window;
+    let mut rng = GameRng::seed_from_u64(census_mix64(cg.seed.wrapping_add(census_mix64(b))));
+    let log_first = !cg.quiet && b == 0;
+    let target = if high_tiles <= low_tiles {
+        low_tiles
+    } else {
+        low_tiles + ((b % cg.board_span) as usize)
+    };
+    let mut tries = 0u64;
+    let t_slot = std::time::Instant::now();
+    let mut ticked = 0u64;
+    loop {
+        w.game_state
+            .reset_and_draw_tiles_double_ended(game_config, &mut rng);
+        let mut got = false;
+        loop {
+            let fill = w.game_state.board_tiles.iter().filter(|&&t| t != 0).count();
+            if fill >= target {
+                got = fill <= high_tiles;
+                break;
+            }
+            w.game_state.players[w.game_state.turn as usize]
+                .rack
+                .sort_unstable();
+            let board_snapshot = &movegen::BoardSnapshot::new(
+                &w.game_state.board_tiles,
+                game_config,
+                cg.graphs,
+                if w.game_state.turn == 0 {
+                    cg.klv0
+                } else {
+                    cg.klv1
+                },
+            );
+            w.game_generator
+                .gen_moves_unfiltered(&movegen::GenMovesParams {
+                    board_snapshot,
+                    rack: &w.game_state.current_player().rack,
+                    max_gen: 1,
+                    num_exchanges_by_this_player: w.game_state.current_player().num_exchanges,
+                    pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                    dynamic_leaves: None,
+                })?;
+            w.game_state
+                .play(game_config, &mut rng, &w.game_generator.plays()[0].play)?;
+            let ended = w
+                .game_state
+                .check_game_ended(game_config, &mut w.final_scores)?;
+            w.game_state.next_turn()?;
+            if !matches!(ended, game_state::CheckGameEnded::NotEnded) {
+                break;
+            }
+        }
+        if got {
+            break;
+        }
+        tries += 1;
+        let secs = t_slot.elapsed().as_secs();
+        if !cg.quiet && secs > ticked {
+            ticked = secs;
+            writeln!(
+                boxed_stdout_or_stderr(),
+                "census: board slot {b} after {secs}s, {tries} games, none stopped in window [{low_tiles},{high_tiles}]"
+            )
+            .ok();
+        }
+    }
+
+    // the board's unseen tiles: every tile the board does not hold
+    w.unseen_tally.clone_from_slice(cg.base_freqs);
+    for &t in w.game_state.board_tiles.iter() {
+        if t != 0 {
+            let base = t & !((t as i8) >> 7) as u8;
+            w.unseen_tally[base as usize] = w.unseen_tally[base as usize].saturating_sub(1);
+        }
+    }
+
+    // the best score placing exactly each multiset, 0 where it can only be
+    // exchanged
+    w.sheet.iter_mut().for_each(|v| *v = 0);
+    let num_blanks_eff = (w.unseen_tally[0] as usize).min(rack_size);
+    let ts = std::time::Instant::now();
+    let n_cand = build_sheet_spell_once(
+        &mut w.move_generator,
+        &w.game_state.board_tiles,
+        SpellTables {
+            game_config,
+            graphs: cg.graphs,
+            klv: cg.klv0,
+            lat,
+        },
+        SpellPool {
+            unseen_tally: &w.unseen_tally,
+            num_blanks_eff,
+            rack_size,
+            phase: BoardPhase::Midgame,
+        },
+        &mut w.movegen_rack,
+        &mut w.blank_deltas,
+        &mut w.sheet,
+    )?;
+    if log_first {
+        writeln!(
+            boxed_stdout_or_stderr(),
+            "  step1 sheet: {} tiles in pool -> {} candidate plays (unstored) in {:?}",
+            w.movegen_rack.len(),
+            n_cand,
+            ts.elapsed(),
+        )
+        .ok();
+    }
+
+    let ts = std::time::Instant::now();
+    w.num_board.fill(0);
+    w.den_board.fill(0);
+    w.ways_board.fill(0);
+    let pool: usize = w.unseen_tally.iter().map(|&c| c as usize).sum();
+    let board = census::ApportionBoard {
+        sheet: &w.sheet,
+        leave: cg.leave,
+        leave_max: cg.leave_max,
+        unseen: &w.unseen_tally,
+    };
+    let mode = || census::ApportionMode {
+        zeta: pool >= cg.zeta_pool_min,
+        null_leave: cg.null_leave,
+        scatter: cg.scatter,
+    };
+    if cg.completion_weights {
+        let narrow = census::apportion_fused_completions::<i64>(
+            lat,
+            cg.add_table,
+            &board,
+            census::ApportionOut {
+                num: &mut w.num_board,
+                den: &mut w.den_board,
+                ways: &mut w.ways_board,
+            },
+            &mut w.maxsheet,
+            mode(),
+        )?;
+        if !narrow {
+            w.wide_board.resize(lo, 0);
+            w.wide_board.fill(0);
+            assert!(census::apportion_fused_completions::<i128>(
+                lat,
+                cg.add_table,
+                &board,
+                census::ApportionOut {
+                    num: &mut w.wide_board,
+                    den: &mut w.den_board,
+                    ways: &mut w.ways_board,
+                },
+                &mut w.maxsheet,
+                mode(),
+            )?);
+        }
+        // each multiset's mean on this board, in the buffer: below the full
+        // racks, over the racks completing it; a full rack its best, where
+        // drawable
+        let (below, full) = w.maxsheet.split_at_mut(lo);
+        for (idx, slot) in below.iter_mut().enumerate() {
+            let den = w.den_board[idx];
+            *slot = if den == 0 {
+                census::UNPLAYABLE.raw()
+            } else if narrow {
+                census::ApportionSum::mean(w.num_board[idx], den)?
+            } else {
+                census::ApportionSum::mean(w.wide_board[idx], den)?
+            };
+        }
+        for (slot, &ways) in full.iter_mut().zip(&w.ways_board) {
+            if ways == 0 {
+                *slot = census::UNPLAYABLE.raw();
+            }
+        }
+        if log_first {
+            writeln!(
+                boxed_stdout_or_stderr(),
+                "  step3 full-rack: {:?}",
+                ts.elapsed()
+            )
+            .ok();
+        }
+        let mut g = shared.lock().unwrap();
+        let CensusSums {
+            sums,
+            counts,
+            completed,
+            valued,
+        } = &mut *g;
+        *valued += sum_census_board(
+            &w.maxsheet,
+            cg.empty_rank,
+            cg.per_board_centering,
+            sums,
+            counts,
+        );
+        *completed += 1;
+        if !cg.quiet {
+            writeln!(
+                boxed_stdout_or_stderr(),
+                "census: board {}/{} done ({}s), {} of {} leaves valued so far",
+                *completed,
+                boards,
+                cg.t0.elapsed().as_secs(),
+                *valued,
+                cg.possible,
+            )
+            .ok();
+        }
+    } else {
+        // each full rack drawable from the unseen tiles (ways, its ways to be
+        // drawn) and its best equity (maxsheet); the shorter multisets' sums
+        // the walk also makes are not read
+        census::apportion_fused::<i64>(
+            lat,
+            cg.add_table,
+            &board,
+            census::ApportionOut {
+                num: &mut w.num_board,
+                den: &mut w.den_board,
+                ways: &mut w.ways_board,
+            },
+            &mut w.maxsheet,
+            mode(),
+        )?;
+        if log_first {
+            writeln!(
+                boxed_stdout_or_stderr(),
+                "  step3 full-rack: {:?}",
+                ts.elapsed()
+            )
+            .ok();
+        }
+        let mut g = shared.lock().unwrap();
+        let CensusSums {
+            sums,
+            counts,
+            completed,
+            valued,
+        } = &mut *g;
+        for (k, &ways) in w.ways_board.iter().enumerate() {
+            if ways > 0 {
+                *valued += u64::from(counts[k] == 0);
+                sums[k] += i64::from(w.maxsheet[lo + k]);
+                counts[k] += 1;
+            }
+        }
+        *completed += 1;
+        if !cg.quiet {
+            writeln!(
+                boxed_stdout_or_stderr(),
+                "census: board {}/{} done ({}s), {} of {} full racks sampled so far",
+                *completed,
+                boards,
+                cg.t0.elapsed().as_secs(),
+                *valued,
+                cg.possible,
+            )
+            .ok();
+        }
+    }
+    Ok(())
+}
+
+// a generation's boards from `from` up to `to`, on the workers' threads, each
+// taking the next board until none is left or a thread fails, into its sums
+#[inline]
+fn census_boards<N: kwg::Node + Sync + Send>(
+    cg: &CensusGen<'_, N>,
+    workers: &mut [CensusWorker],
+    from: u64,
+    to: u64,
+    shared: &std::sync::Mutex<CensusSums>,
+) -> error::Returns<()> {
+    let order = &BoardOrder::new(from, to, cg.board_span);
+    let next_board = &std::sync::atomic::AtomicU64::new(0);
+    let failed = &std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| -> error::Returns<()> {
+        let handles = workers
+            .iter_mut()
+            .map(|w| {
+                s.spawn(move || -> error::Returns<()> {
+                    loop {
+                        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Ok(());
+                        }
+                        let i = next_board.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= to - from {
+                            return Ok(());
+                        }
+                        if let Err(e) = census_board(cg, w, order.board(i), to, shared) {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            return Err(e);
+                        }
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().unwrap()?;
+        }
+        Ok(())
+    })
+}
+
+// out, a share a thread: f(the index of a share's first, the share)
+#[inline]
+fn census_shares<T: Send>(
+    out: &mut [T],
+    threads: usize,
+    f: impl Fn(usize, &mut [T]) -> error::Returns<()> + Sync,
+) -> error::Returns<()> {
+    let share = out.len().div_ceil(threads.max(1)).max(1);
+    let f = &f;
+    std::thread::scope(|s| {
+        let handles = out
+            .chunks_mut(share)
+            .enumerate()
+            .map(|(c, chunk)| s.spawn(move || f(c * share, chunk)))
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().unwrap()?;
+        }
+        Ok(())
+    })
+}
+
+// whether the tiles hold each multiset of the lattice
+#[inline]
+fn census_held(
+    lat: &census::MultisetLattice,
+    freqs: &[u8],
+    threads: usize,
+) -> error::Returns<Vec<bool>> {
+    let mut held = lat.dense(false)?;
+    census_shares(&mut held, threads, |from, share| {
+        let mut tally = vec![0u8; lat.num_letters()];
+        for (j, slot) in share.iter_mut().enumerate() {
+            lat.unrank_into(from + j, &mut tally)?;
+            *slot = tally.iter().zip(freqs).all(|(&c, &f)| c <= f);
+        }
+        Ok(())
+    })?;
+    Ok(held)
+}
+
+// below a multiset's own samples, the least its racks' samples must number for
+// its value to stand alone, else its neighbors' join them (generate)
+const SMOOTH_MIN: u64 = 50;
+
+// generate's leaves (generate_leaves, generate-full) from a census
+// generation's full racks, on the lattice: each multiset the bag holds, from a
+// tile to a full rack, the mean of its full racks sampled, each its own mean,
+// weighted by the draws completing the multiset to it from the bag less the
+// multiset; below SMOOTH_MIN samples among its racks, its neighbors' sums
+// (generate_neighbors) join its own; then less the empty multiset's. In
+// points, NaN where none; and how many it smooths
+#[inline]
+fn census_generate(
+    lat: &census::MultisetLattice,
+    add: &census::AddTable,
+    bag: &[u8],
+    held: &[bool],
+    (sums, counts): (&[i64], &[u64]),
+    threads: usize,
+) -> error::Returns<(Vec<f64>, u64)> {
+    let n = lat.num_letters();
+    let lo = lat.full_rack_start();
+    let rack_size = lat.rack_size();
+    let bag_size: usize = bag.iter().map(|&c| c as usize).sum();
+    // each multiset's sums over its full racks sampled, of their means and of
+    // their weights: a full rack's its mean and 1; below, the average over the
+    // bag's next tile (dynamic_leaves_of_pool), which keeps each ratio
+    let mut sum = lat.dense([0f64; 2])?;
+    for (k, (&s, &c)) in sums.iter().zip(counts).enumerate() {
+        if c > 0 {
+            sum[lo + k] = [s as f64 / f64::from(equity::SCALE) / c as f64, 1.0];
+        }
+    }
+    for size in (0..rack_size).rev() {
+        let (start, end) = (lat.size_start(size), lat.size_start(size + 1));
+        let (head, up) = sum.split_at_mut(end);
+        let up = &*up;
+        let left = bag_size.saturating_sub(size).max(1) as f64;
+        census_shares(&mut head[start..], threads, |from, share| {
+            let mut tally = vec![0u8; n];
+            for (j, slot) in share.iter_mut().enumerate() {
+                let idx = start + from + j;
+                if !held[idx] {
+                    continue;
+                }
+                lat.unrank_into(idx, &mut tally)?;
+                let mut acc = [0f64; 2];
+                for t in 0..n {
+                    let r = bag[t] - tally[t];
+                    if r != 0 {
+                        let [m, w] = up[add.add(idx, t) - end];
+                        acc[0] += f64::from(r) * m;
+                        acc[1] += f64::from(r) * w;
+                    }
+                }
+                *slot = [acc[0] / left, acc[1] / left];
+            }
+            Ok(())
+        })?;
+    }
+    // each multiset's samples among its full racks
+    let mut support = lat.dense(0u64)?;
+    support[lo..].copy_from_slice(counts);
+    for t in 0..n {
+        match add.letter(t) {
+            Some(to) => {
+                for (idx, &sp) in to.iter().enumerate().rev() {
+                    support[idx] += support[sp as usize];
+                }
+            }
+            None => {
+                for idx in (0..lo).rev() {
+                    support[idx] += support[add.add(idx, t)];
+                }
+            }
+        }
+    }
+    let empty = lat.size_start(0);
+    let [m0, w0] = sum[empty];
+    if w0 == 0.0 {
+        return Err("no rack was sampled".into());
+    }
+    let mean_equity = m0 / w0;
+    let mut value = lat.dense(f64::NAN)?;
+    let smoothed = std::sync::atomic::AtomicU64::new(0);
+    let first = lat.size_start(1);
+    census_shares(&mut value[first..], threads, |from, share| {
+        let mut tally = vec![0u8; n];
+        let mut own = 0u64;
+        for (j, slot) in share.iter_mut().enumerate() {
+            let idx = first + from + j;
+            if !held[idx] {
+                continue;
+            }
+            let [m, w] = sum[idx];
+            let v = if w > 0.0 && support[idx] >= SMOOTH_MIN {
+                m / w
+            } else {
+                // its own few samples and its neighbors': each multiset a tile
+                // other than a blank short and another such tile more
+                lat.unrank_into(idx, &mut tally)?;
+                let (mut sm, mut sw) = (m, w);
+                for a in 1..n {
+                    if tally[a] == 0 {
+                        continue;
+                    }
+                    tally[a] -= 1;
+                    let short = lat.rank(&tally)? as usize;
+                    tally[a] += 1;
+                    for b in (1..n).filter(|&b| b != a) {
+                        let [bm, bw] = sum[add.add(short, b)];
+                        sm += bm;
+                        sw += bw;
+                    }
+                }
+                if sw > 0.0 {
+                    own += 1;
+                    sm / sw
+                } else {
+                    f64::NAN
+                }
+            };
+            *slot = v - mean_equity;
+        }
+        smoothed.fetch_add(own, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    })?;
+    Ok((value, smoothed.into_inner()))
+}
+
+// each multiset's mean over the boards that valued it, less the empty
+// multiset's, in points, as generate --leave-rows reads them from the summary;
+// NaN where no board valued it
+#[inline]
+fn census_board_means(
+    lat: &census::MultisetLattice,
+    sums: &[i64],
+    counts: &[u64],
+) -> error::Returns<Vec<f64>> {
+    let empty = lat.size_start(0);
+    if counts[empty] == 0 {
+        return Err("no rack was sampled".into());
+    }
+    let mean = |idx: usize| sums[idx] as f64 / f64::from(equity::SCALE) / counts[idx] as f64;
+    let mean_equity = mean(empty);
+    let mut value = lat.dense(f64::NAN)?;
+    for idx in lat.size_start(1)..lat.len() {
+        if counts[idx] > 0 {
+            value[idx] = mean(idx) - mean_equity;
+        }
+    }
+    Ok(value)
+}
+
+// each multiset the bag holds still without a value, by size from two tiles to
+// max_keep, takes the mean over its tiles of the multiset without that tile,
+// those with values, as generate fills them in: how many it fills
+#[inline]
+fn census_fill_in(
+    lat: &census::MultisetLattice,
+    held: &[bool],
+    value: &mut [f64],
+    max_keep: usize,
+) -> error::Returns<u64> {
+    let n = lat.num_letters();
+    let mut tally = vec![0u8; n];
+    let mut filled = 0u64;
+    for size in 2..=max_keep {
+        for idx in lat.size_start(size)..lat.size_start(size + 1) {
+            if !held[idx] || !value[idx].is_nan() {
+                continue;
+            }
+            lat.unrank_into(idx, &mut tally)?;
+            let (mut vn, mut vd) = (0.0f64, 0i64);
+            // its last tile first, as generate takes them
+            for t in (0..n).rev() {
+                let c = tally[t];
+                if c == 0 {
+                    continue;
+                }
+                tally[t] -= 1;
+                let v = value[lat.rank(&tally)? as usize];
+                tally[t] += 1;
+                if !v.is_nan() {
+                    for _ in 0..c {
+                        vn += v;
+                        vd += 1;
+                    }
+                }
+            }
+            if vd > 0 {
+                value[idx] = vn / vd as f64;
+                filled += 1;
+            }
+        }
+    }
+    Ok(filled)
+}
+
+// each value as buildlex takes it from the text generate writes
+// (klv::value_text_into, then f32::from_str); NaN where none
+#[inline]
+fn census_values_f32(value: &[f64], threads: usize) -> error::Returns<Vec<f32>> {
+    let mut out = vec![f32::NAN; value.len()];
+    census_shares(&mut out, threads, |from, share| {
+        let mut text = String::new();
+        for (j, slot) in share.iter_mut().enumerate() {
+            let v = value[from + j];
+            if v.is_finite() {
+                klv::value_text_into(v, &mut text);
+                *slot = f32::from_str(&text)?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+// a multiset's tiles, as a rack
+#[inline]
+fn census_rack_text(alphabet: &alphabet::Alphabet, tally: &[u8], out: &mut String) {
+    out.clear();
+    for (t, &c) in tally.iter().enumerate() {
+        for _ in 0..c {
+            out.push_str(alphabet.of_rack(t as u8).unwrap());
+        }
+    }
+}
+
+// a census generation's summary, as autoplay-summarize writes one: a totals
+// row, then each multiset sampled, the sum of its values in points and their
+// count. sums and counts start at the lattice's `from`: at the full racks, the
+// totals row sums theirs; at the empty multiset (with completion_weights, each
+// multiset's mean on each board), the totals row is its own. And how many rows
+// follow the totals
+#[inline]
+fn census_summary_bytes(
+    lat: &census::MultisetLattice,
+    alphabet: &alphabet::Alphabet,
+    (sums, counts, from): (&[i64], &[u64], usize),
+    threads: usize,
+) -> error::Returns<(Vec<u8>, usize)> {
+    let mut totals = csv::Writer::from_writer(Vec::new());
+    let rows_from = if from == 0 {
+        totals.serialize(("", sums[0] as f64 / f64::from(equity::SCALE), counts[0]))?;
+        1
+    } else {
+        let mut total_points = 0f64;
+        let mut total_count = 0u64;
+        for (&sum, &count) in sums.iter().zip(counts) {
+            if count > 0 {
+                total_points += sum as f64 / f64::from(equity::SCALE);
+                total_count += count;
+            }
+        }
+        totals.serialize(("", total_points, total_count))?;
+        from
+    };
+    let mut bytes = totals.into_inner().map_err(|e| e.into_error())?;
+    let rows = rows_from..lat.len();
+    let share = rows.len().div_ceil(threads.max(1)).max(1);
+    let shares = std::thread::scope(|s| {
+        let handles = rows
+            .step_by(share)
+            .map(|first| {
+                s.spawn(move || -> error::Returns<(Vec<u8>, usize)> {
+                    let mut out = csv::Writer::from_writer(Vec::new());
+                    let mut tally = vec![0u8; lat.num_letters()];
+                    let mut rack = String::new();
+                    let mut written = 0usize;
+                    for idx in first..(first + share).min(lat.len()) {
+                        let k = idx - from;
+                        if counts[k] == 0 {
+                            continue;
+                        }
+                        lat.unrank_into(idx, &mut tally)?;
+                        census_rack_text(alphabet, &tally, &mut rack);
+                        out.serialize((
+                            &rack,
+                            sums[k] as f64 / f64::from(equity::SCALE),
+                            counts[k],
+                        ))?;
+                        written += 1;
+                    }
+                    Ok((out.into_inner().map_err(|e| e.into_error())?, written))
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<error::Returns<Vec<_>>>()
+    })?;
+    let mut num_rows = 0usize;
+    for (share_bytes, written) in shares {
+        bytes.extend_from_slice(&share_bytes);
+        num_rows += written;
+    }
+    Ok((bytes, num_rows))
+}
+
+// a table's leaves as generate writes them: each multiset the bag holds with a
+// value, from a tile to max_keep, shorter first and each size by its tiles,
+// and its value; and how many
+#[inline]
+fn census_leaves_csv(
+    lat: &census::MultisetLattice,
+    alphabet: &alphabet::Alphabet,
+    value: &[f64],
+    max_keep: usize,
+    threads: usize,
+) -> error::Returns<(Vec<u8>, usize)> {
+    // within a size, the lattice ranks a multiset's tiles in falling order
+    let order = (1..=max_keep)
+        .flat_map(|size| (lat.size_start(size)..lat.size_start(size + 1)).rev())
+        .filter(|&idx| !value[idx].is_nan())
+        .collect::<Vec<_>>();
+    let share = order.len().div_ceil(threads.max(1)).max(1);
+    let shares = std::thread::scope(|s| {
+        let handles = order
+            .chunks(share)
+            .map(|part| {
+                s.spawn(move || -> error::Returns<Vec<u8>> {
+                    let mut out = csv::Writer::from_writer(Vec::new());
+                    let mut tally = vec![0u8; lat.num_letters()];
+                    let mut rack = String::new();
+                    let mut text = String::new();
+                    for &idx in part {
+                        lat.unrank_into(idx, &mut tally)?;
+                        census_rack_text(alphabet, &tally, &mut rack);
+                        klv::value_text_into(value[idx], &mut text);
+                        out.serialize((&rack, &text))?;
+                    }
+                    Ok(out.into_inner().map_err(|e| e.into_error())?)
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<error::Returns<Vec<_>>>()
+    })?;
+    Ok((shares.concat(), order.len()))
+}
+
+// a table's klv2, its leaves those of the layout (the bag's, up to its size),
+// or, when some of those have no value, those with one
+#[inline]
+fn census_table_klv2(
+    lat: &census::MultisetLattice,
+    layout: &CensusKlvLayout,
+    values: &[f32],
+    max_keep: usize,
+) -> error::Returns<(Vec<u8>, usize)> {
+    let take = |order: &[u32]| {
+        order
+            .iter()
+            .map(|&idx| values[idx as usize])
+            .collect::<Vec<_>>()
+    };
+    let all = take(&layout.order);
+    if all.iter().all(|v| !v.is_nan()) {
+        return Ok((census_klv2_of(layout, &all), all.len()));
+    }
+    let valued = census_klv2_layout(lat, &|idx| !values[idx].is_nan(), max_keep)?;
+    let some = take(&valued.order);
+    Ok((census_klv2_of(&valued, &some), some.len()))
+}
+
+// the fewest boards that any full rack the tiles can make is valued on, from
+// each full rack's count, the lattice's first full rack first
+#[inline]
+fn least_full_rack_boards(
+    lat: &census::MultisetLattice,
+    full_counts: &[u64],
+    freqs: &[u8],
+) -> error::Returns<u64> {
+    let lo = lat.full_rack_start();
+    let mut tally = vec![0u8; lat.num_letters()];
+    let mut least = None::<u64>;
+    for (k, &c) in full_counts.iter().enumerate() {
+        lat.unrank_into(lo + k, &mut tally)?;
+        if tally.iter().zip(freqs).all(|(&have, &freq)| have <= freq) {
+            least = Some(least.map_or(c, |l| l.min(c)));
+        }
+    }
+    Ok(least.unwrap_or(0))
+}
+
+// how many boards the last generation adds when its least-covered full rack has
+// `least` of the `min_boards` it wants after `boards`: as many as that rack's
+// rate says it needs and at least one a thread, but never more than have been
+// run, since a rate read off a rack seen on few boards (or none) is rough, and
+// the next round reads it again off twice the boards
+#[inline]
+fn census_more_boards(boards: u64, least: u64, min_boards: u64, threads: u64) -> u64 {
+    if least >= min_boards {
+        return 0;
+    }
+    let want =
+        (u128::from(boards) * u128::from(min_boards - least)).div_ceil(u128::from(least.max(1)));
+    (want.min(u128::from(boards)) as u64).max(threads)
+}
+
+// a board's means added into the census's sums and counts, each less the
+// board's own fresh-rack mean (the empty leave's) when centering: how many
+// multisets it values for the first time
+#[inline]
+fn sum_census_board(
+    means: &[i32],
+    empty_rank: usize,
+    per_board_centering: bool,
+    sums: &mut [i64],
+    counts: &mut [u64],
+) -> u64 {
+    let empty = means[empty_rank];
+    let baseline = if per_board_centering && empty != census::UNPLAYABLE.raw() {
+        i64::from(empty)
+    } else {
+        0
+    };
+    let mut newly_valued = 0;
+    for ((sum, count), &mean) in sums.iter_mut().zip(counts).zip(means) {
+        if mean != census::UNPLAYABLE.raw() {
+            newly_valued += u64::from(*count == 0);
+            *sum += i64::from(mean) - baseline;
+            *count += 1;
+        }
+    }
+    newly_valued
+}
+
+// the multisets of up to a rack the tiles can make at all, each letter at most
+// its freq: by size, the coefficients of a product of one polynomial a letter
+#[inline]
+fn census_possible_multisets(freqs: &[u8], rack_size: usize) -> usize {
+    let mut ways = vec![0usize; rack_size + 1];
+    ways[0] = 1;
+    for &freq in freqs {
+        for size in (1..=rack_size).rev() {
+            for k in 1..=(freq as usize).min(size) {
+                ways[size] += ways[size - k];
+            }
+        }
+    }
+    ways.iter().sum()
+}
+
+#[inline]
+fn generate_census_leaves<N: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
-    arc_klv0: std::sync::Arc<klv::Klv<L>>,
-    arc_klv1: std::sync::Arc<klv::Klv<L>>,
+    (arc_klv0, arc_klv1): KlvPair,
     CensusParams {
         board_counts,
         seed,
@@ -4088,27 +4901,15 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
     let pool_min = racks_tiles + 1;
     let low_tiles = num_tiles.saturating_sub(pool_max);
     let high_tiles = num_tiles.saturating_sub(pool_min);
-    // the boards' targets repeat with this period (target, below)
+    // the boards' targets repeat with this period (census_board)
     let board_span = if high_tiles <= low_tiles {
         1
     } else {
         (high_tiles - low_tiles + 1) as u64
     };
 
-    let gens = board_counts.len();
-
-    let max_boards = board_counts.iter().copied().max().unwrap_or(1).max(1);
-    let multigen = gens > 1;
-
-    let sheet_reuse = multigen;
-
-    let (live_after, sheet_cache_len) = census_sheet_reuse_plan(&board_counts)?;
-
-    let sheet_cache_len = if sheet_reuse { sheet_cache_len } else { 0 };
-
     census::check_letters(num_letters)?;
     let lat = census::MultisetLattice::new(num_letters, rack_size)?;
-    let empty_rank = lat.rank(&vec![0u8; num_letters])? as usize;
     writeln!(
         boxed_stdout_or_stderr(),
         "census: lattice {} leaves (letters {num_letters}, rack_size {rack_size}), \
@@ -4144,27 +4945,13 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
     let base_freqs: Vec<u8> = (0..alphabet.len()).map(|t| alphabet.freq(t)).collect();
 
     let seed = seed_or_random(seed)?;
-
-    // each multiset's leave from klv0, from one walk of its leaves
-    let mut leave_cur = lat.dense(0i32)?;
-    census::fill_lattice_klv_leaves(&lat, &mut leave_cur, &arc_klv0);
-    let mut tally_buf = vec![0u8; num_letters];
-
-    let census_run_epoch = run_stamp();
-    let apportion = if completion_weights {
+    writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
+    if completion_weights {
         writeln!(
             boxed_stdout_or_stderr(),
             "census: weighting draws after setting aside each leave",
         )?;
-        census::apportion_fused_completions::<i64>
-    } else {
-        census::apportion_fused::<i64>
-    };
-    let apportion_wide = if completion_weights {
-        census::apportion_fused_completions::<i128>
-    } else {
-        census::apportion_fused::<i128>
-    };
+    }
     if per_board_centering {
         writeln!(
             boxed_stdout_or_stderr(),
@@ -4172,689 +4959,200 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
         )?;
     }
 
-    // the leaves as the means found them, before the rounding to whole
-    // millipoints the next generation plays with: what the census writes
-    let leave_exact =
-        std::sync::Mutex::new(leave_cur.iter().map(|&v| f64::from(v)).collect::<Vec<_>>());
-    // each multiset's best leave among its subsets, where every board that
-    // scatters starts: the same for a generation's boards, so worked out once a
-    // generation
-    let leave_max_lock = std::sync::RwLock::new(if scatter {
-        let mut leave_max = lat.dense(0i32)?;
-        census::subset_max_transform(&lat, &add_table, &leave_cur, &mut leave_max);
-        leave_max
-    } else {
-        Vec::new()
-    });
-    let leave_lock = std::sync::RwLock::new(leave_cur);
-
-    let num_threads = threads.max(1).min(usize::try_from(max_boards)?);
-
+    let gens = board_counts.len();
+    let run_epoch = run_stamp();
     let lat_len = lat.len();
-
-    let globally_possible_count = census_possible_multisets(&base_freqs, rack_size);
-    let next_board = std::sync::atomic::AtomicU64::new(0);
-    // --min-boards: the last generation's board count, which its top-up raises,
-    // and whether the threads go on sampling
-    let last_boards = std::sync::atomic::AtomicU64::new(board_counts[gens - 1]);
-    let more_boards = std::sync::atomic::AtomicBool::new(false);
-
-    // each multiset's sum of its boards' means, whole millipoints each, and its
-    // count, for the generation running; the boards it has done, and how many
-    // multisets it has valued; and whether any generation valued each
-    let shared = std::sync::Mutex::new((
-        vec![0i64; lat_len],
-        vec![0u64; lat_len],
-        0u64,
-        0u64,
-        if multigen {
-            vec![false; lat_len]
-        } else {
-            Vec::new()
-        },
-    ));
-
-    let barrier = std::sync::Barrier::new(num_threads);
-    // a thread that fails sets this; every thread then stops at the next
-    // barrier instead of leaving the others waiting there
-    let failed = std::sync::atomic::AtomicBool::new(false);
-
-    let sheet_cache: Vec<SheetCacheSlot> = (0..sheet_cache_len)
-        .map(|_| std::sync::Mutex::new(None))
-        .collect();
+    let lo = lat.full_rack_start();
+    let empty_rank = lat.rank(&vec![0u8; num_letters])? as usize;
+    let possible = if completion_weights {
+        census_possible_multisets(&base_freqs, rack_size)
+    } else {
+        census_possible_full_racks(&base_freqs, rack_size)
+    };
+    let max_boards = board_counts.iter().copied().max().unwrap_or(1).max(1);
+    let num_threads = threads.max(1).min(usize::try_from(max_boards)?);
     writeln!(
         boxed_stdout_or_stderr(),
         "census: {num_threads} threads over {board_counts:?} boards/gen"
     )?;
 
-    let graphs = &wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::None)?;
-    std::thread::scope(|s| -> error::Returns<()> {
-        let mut handles = Vec::with_capacity(num_threads);
-        for _ in 0..num_threads {
-            handles.push(s.spawn(|| -> error::Returns<()> {
-                let mut error = None;
-
-                let mut game_state = game_state::GameState::new(&game_config);
-                let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-                // the games that reach each board play only their top plays
-                let mut game_generator = BulkGenerator::new(&game_config, false);
-                let mut sheet = vec![census::UNPLAYABLE.raw(); lat_len];
-
-                let mut blank_deltas = Vec::<(u8, i32)>::new();
-
-                let lo = lat.full_rack_start();
-                let mut num_board = vec![0i64; lo];
-                let mut den_board = vec![0u64; lo];
-                let mut ways_board = vec![0u64; lat_len - lo];
-                // a board's sums when i64 cannot hold them, made the first
-                // time a board's do not fit
-                let mut wide_board = Vec::<i128>::new();
-
-                let mut maxsheet = vec![0i32; lat_len];
-
-                let mut unseen_tally = vec![0u8; num_letters];
-                let mut movegen_rack = Vec::<u8>::new();
-                let mut final_scores = vec![0; game_config.num_players() as usize];
-
-
-                let mut value_board = |move_generator: &mut movegen::KurniaMoveGenerator,
-                                       game_state: &game_state::GameState,
-                                       leave: &[i32],
-                                       leave_max: &[i32],
-                                       null_leave: bool,
-                                       log_first: bool,
-                                       cache_slot: Option<&SheetCacheSlot>,
-                                       reuse: bool,
-                                       cur_boards: u64| -> error::Returns<()> {
-
-                    if reuse {
-                        let g = cache_slot.unwrap().lock().unwrap();
-                        let (cs, cu) = g.as_ref().expect("sheet-reuse: gen 0 must cache");
-                        sheet.copy_from_slice(cs);
-                        unseen_tally.copy_from_slice(cu);
-                    } else {
-
-                    unseen_tally.clone_from_slice(&base_freqs);
-                    for &t in game_state.board_tiles.iter() {
-                        if t != 0 {
-                            let base = t & !((t as i8) >> 7) as u8;
-                            unseen_tally[base as usize] =
-                                unseen_tally[base as usize].saturating_sub(1);
-                        }
-                    }
-
-
-                    sheet.iter_mut().for_each(|v| *v = 0);
-
-                    let num_blanks_eff = (unseen_tally[0] as usize).min(rack_size);
-                    let ts = std::time::Instant::now();
-
-                    let n_cand = build_sheet_spell_once(
-                        move_generator,
-                        &game_state.board_tiles,
-                        SpellTables {
-                            game_config: &game_config,
-                            graphs,
-                            klv: &arc_klv0,
-                            lat: &lat,
-                        },
-                        SpellPool {
-                            unseen_tally: &unseen_tally,
-                            num_blanks_eff,
-                            rack_size,
-                            phase: BoardPhase::Midgame,
-                        },
-                        &mut movegen_rack,
-                        &mut blank_deltas,
-                        &mut sheet,
-                    )?;
-                    if log_first {
-                        writeln!(boxed_stdout_or_stderr(),
-                            "  step1 sheet: {} tiles in pool -> {} candidate plays (unstored) in {:?}",
-                            movegen_rack.len(),
-                            n_cand,
-                            ts.elapsed(),).ok();
-                    }
-
-                    if let Some(slot) = cache_slot {
-                        *slot.lock().unwrap() = Some((sheet.clone(), unseen_tally.clone()));
-                    }
-                    }
-
-
-                    let ts = std::time::Instant::now();
-                    num_board.fill(0);
-                    den_board.fill(0);
-                    ways_board.fill(0);
-
-                    let pool: usize = unseen_tally.iter().map(|&c| c as usize).sum();
-                    let board = census::ApportionBoard {
-                        sheet: &sheet,
-                        leave,
-                        leave_max,
-                        unseen: &unseen_tally,
-                    };
-                    let mode = || census::ApportionMode {
-                        zeta: pool >= zeta_pool_min,
-                        null_leave,
-                        scatter,
-                    };
-                    let narrow = apportion(
-                        &lat,
-                        &add_table,
-                        &board,
-                        census::ApportionOut {
-                            num: &mut num_board,
-                            den: &mut den_board,
-                            ways: &mut ways_board,
-                        },
-                        &mut maxsheet,
-                        mode(),
-                    )?;
-                    if !narrow {
-                        wide_board.resize(lo, 0);
-                        wide_board.fill(0);
-                        assert!(apportion_wide(
-                            &lat,
-                            &add_table,
-                            &board,
-                            census::ApportionOut {
-                                num: &mut wide_board,
-                                den: &mut den_board,
-                                ways: &mut ways_board,
-                            },
-                            &mut maxsheet,
-                            mode(),
-                        )?);
-                    }
-                    // each multiset's mean on this board, in the buffer
-                    let contrib = &mut maxsheet;
-                    let (below, full) = contrib.split_at_mut(lo);
-                    for (idx, slot) in below.iter_mut().enumerate() {
-                        let den = den_board[idx];
-                        *slot = if den == 0 {
-                            census::UNPLAYABLE.raw()
-                        } else if narrow {
-                            census::ApportionSum::mean(num_board[idx], den)?
-                        } else {
-                            census::ApportionSum::mean(wide_board[idx], den)?
-                        };
-                    }
-                    for (slot, &ways) in full.iter_mut().zip(&ways_board) {
-                        if ways == 0 {
-                            *slot = census::UNPLAYABLE.raw();
-                        }
-                    }
-                    if log_first {
-                        writeln!(boxed_stdout_or_stderr(),
-                            "  step3 full-rack: {:?}",
-                            ts.elapsed(),).ok();
-                    }
-
-
-                    let mut g = shared.lock().unwrap();
-                    let (sum, cnt, completed, valued, _ever) = &mut *g;
-                    *valued += sum_census_board(
-                        contrib,
-                        empty_rank,
-                        per_board_centering,
-                        sum,
-                        cnt,
-                    );
-                    *completed += 1;
-                    if !quiet {
-                        writeln!(boxed_stdout_or_stderr(),
-                            "census: board {}/{} done ({}s), {} of {} leaves valued so far",
-                            *completed,
-                            cur_boards,
-                            t0.elapsed().as_secs(),
-                            *valued,
-                            globally_possible_count,).ok();
-                    }
-                    Ok(())
-                };
-
-
-                let mut gen_idx = 0;
-
-                let mut num_boards = board_counts[gen_idx];
-                // where the boards being taken start: a generation's first, or
-                // the first a top-up adds
-                let mut batch_from = 0u64;
-
-                let mut prior_max_boards = 0u64;
-                loop {
-
-                    {
-                        let leave = leave_lock.read().unwrap();
-                        let leave_max = leave_max_lock.read().unwrap();
-
-                        let null_leave = leave.iter().all(|&x| x == 0);
-                        let order = BoardOrder::new(batch_from, num_boards, board_span);
-                        'boards: loop {
-                            if failed.load(std::sync::atomic::Ordering::Relaxed) {
-                                break;
-                            }
-                            let i = next_board.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            if i >= num_boards {
-                                break;
-                            }
-                            let b = order.board(i - batch_from);
-                    let mut rng = GameRng::seed_from_u64(census_mix64(
-                        seed.wrapping_add(census_mix64(b)),
-                    ));
-
-                    let reuse_board = sheet_reuse
-                        && b < prior_max_boards
-                        && b < board_counts[gen_idx];
-                    if !reuse_board {
-
-                    let target = if high_tiles <= low_tiles {
-                        low_tiles
-                    } else {
-
-                        low_tiles + ((b % board_span) as usize)
-                    };
-
-                    let mut tries = 0u64;
-                    let t_slot = std::time::Instant::now();
-                    let mut ticked = 0u64;
-                    loop {
-                        game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
-                        let mut got = false;
-                        loop {
-                            let fill =
-                                game_state.board_tiles.iter().filter(|&&t| t != 0).count();
-                            if fill >= target {
-
-                                got = fill <= high_tiles;
-                                break;
-                            }
-                            game_state.players[game_state.turn as usize]
-                                .rack
-                                .sort_unstable();
-                            let board_snapshot = &movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, graphs, if game_state.turn == 0 {
-                                    &arc_klv0
-                                } else {
-                                    &arc_klv1
-                                });
-                            game_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
-                                board_snapshot,
-                                rack: &game_state.current_player().rack,
-                                max_gen: 1,
-                                num_exchanges_by_this_player: game_state
-                                    .current_player()
-                                    .num_exchanges,
-                                pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                                dynamic_leaves: None,
-                            })?;
-                            let ended = match game_state
-                                .play(&game_config, &mut rng, &game_generator.plays()[0].play)
-                                .and_then(|()| {
-                                    game_state.check_game_ended(&game_config, &mut final_scores)
-                                }) {
-                                Ok(ended) => ended,
-                                Err(e) => {
-                                    error = Some(e);
-                                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                                    break 'boards;
-                                }
-                            };
-                            if let Err(e) = game_state.next_turn() {
-                                error = Some(e);
-                                failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                                break 'boards;
-                            }
-                            if !matches!(ended, game_state::CheckGameEnded::NotEnded) {
-                                break;
-                            }
-                        }
-                        if got {
-                            break;
-                        }
-                        tries += 1;
-                        let secs = t_slot.elapsed().as_secs();
-                        if !quiet && secs > ticked {
-                            ticked = secs;
-                            writeln!(boxed_stdout_or_stderr(),
-                                "census: board slot {b} after {secs}s, {tries} games, none stopped in window [{low_tiles},{high_tiles}]").ok();
-                        }
-                    }
-                    }
-                    if let Err(e) = value_board(
-                        &mut move_generator,
-                        &game_state,
-                        &leave,
-                        &leave_max,
-                        null_leave,
-                        !quiet && b == 0,
-
-                        if sheet_reuse && (reuse_board || b < live_after[gen_idx] as u64) {
-                            match usize::try_from(b) {
-                                Ok(index) => Some(&sheet_cache[index]),
-                                Err(e) => {
-                                    error = Some(e.into());
-                                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                                    break 'boards;
-                                }
-                            }
-                        } else {
-                            None
-                        },
-                        reuse_board,
-                        num_boards,
-                    ) {
-                        error = Some(e);
-                        failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                        break 'boards;
-                    }
-                    }
-                    }
-
-                    if min_boards > 0 && gen_idx + 1 == gens {
-                        if barrier.wait().is_leader()
-                            && !failed.load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            let top_up = (|| -> error::Returns<()> {
-                            let g = shared.lock().unwrap();
-                            let least = least_full_rack_boards(&lat, &g.1, &base_freqs)?;
-                            let boards = last_boards.load(std::sync::atomic::Ordering::Relaxed);
-                            let more =
-                                census_more_boards(boards, least, min_boards, num_threads as u64);
-                            let said = if more > 0 {
-                                format!(
-                                    "census: the least-covered full rack is valued on {least} of {min_boards} {} after {boards}: {more} {} more",
-                                    plural(min_boards, "board", "boards"),
-                                    plural(more, "board", "boards"),
-                                )
-                            } else {
-                                format!(
-                                    "census: every full rack the tiles can deal is valued on {min_boards} {} or more ({least} the fewest) after {boards}",
-                                    plural(min_boards, "board", "boards"),
-                                )
-                            };
-                            writeln!(boxed_stdout_or_stderr(), "{said}").ok();
-                            last_boards.store(boards + more, std::sync::atomic::Ordering::Relaxed);
-                            more_boards.store(more > 0, std::sync::atomic::Ordering::Relaxed);
-                            // each thread's last take went past the boards done,
-                            // so the boards added start where those end
-                            next_board.store(boards, std::sync::atomic::Ordering::Relaxed);
-                            Ok(())
-                            })();
-                            if let Err(e) = top_up {
-                                error = Some(e);
-                                failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                            }
-                        }
-                        barrier.wait();
-                        if more_boards.load(std::sync::atomic::Ordering::Relaxed)
-                            && !failed.load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            batch_from = num_boards;
-                            num_boards = last_boards.load(std::sync::atomic::Ordering::Relaxed);
-                            continue;
-                        }
-                    }
-
-                    if multigen {
-                        let mut leads = false;
-                        if barrier.wait().is_leader()
-                            && !failed.load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            leads = true;
-
-                            {
-                                let mut g = shared.lock().unwrap();
-                                let (sum, cnt, completed, valued, ever) = &mut *g;
-                                let mut lv = leave_lock.write().unwrap();
-                                let base = if cnt[empty_rank] > 0 {
-                                    sum[empty_rank] as f64 / cnt[empty_rank] as f64
-                                } else {
-                                    0.0
-                                };
-                                let mut exact = leave_exact.lock().unwrap();
-                                for idx in 0..lat_len {
-                                    if cnt[idx] > 0 {
-                                        ever[idx] = true;
-                                        exact[idx] = sum[idx] as f64 / cnt[idx] as f64 - base;
-                                        match checked_rounded_millipoints(exact[idx]) {
-                                            Ok(value) => lv[idx] = value,
-                                            Err(e) => {
-                                                error = Some(e);
-                                                failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                                                leads = false;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                                if leads && scatter && gen_idx + 1 < gens {
-                                    census::subset_max_transform(
-                                        &lat,
-                                        &add_table,
-                                        &lv,
-                                        &mut leave_max_lock.write().unwrap(),
-                                    );
-                                }
-                                if leads && !quiet {
-                                    writeln!(boxed_stdout_or_stderr(),
-                                        "census: gen {}/{} done ({}s), {} of {} leaves valued",
-                                        gen_idx + 1,
-                                        gens,
-                                        t0.elapsed().as_secs(),
-                                        *valued,
-                                        lat_len,).ok();
-                                }
-                                if leads && gen_idx + 1 < gens {
-
-                                    for idx in 0..lat_len {
-                                        sum[idx] = 0;
-                                        cnt[idx] = 0;
-                                    }
-                                    *completed = 0;
-                                    *valued = 0;
-                                    next_board
-                                        .store(0, std::sync::atomic::Ordering::Relaxed);
-                                }
-                            }
-
-                            for slot in sheet_cache.iter().skip(live_after[gen_idx]) {
-                                *slot.lock().unwrap() = None;
-                            }
-                        }
-                        barrier.wait();
-                        // the leader writes the snapshot of the leaves it set once
-                        // the others are on to the next generation: nothing it reads
-                        // changes before that one ends, which waits for the leader
-                        if leads {
-                            let ever = shared.lock().unwrap().4.clone();
-                            let lv = leave_lock.read().unwrap();
-                            let desired =
-                                format!("census-gen-{census_run_epoch}-{:02}.klv2", gen_idx + 1);
-                            match census_klv2_bytes(
-                                &lat,
-                                &|i| f64::from(lv[i]),
-                                0.0,
-                                &|i| ever[i],
-                                // a snapshot holds the full racks' values too
-                                true,
-                            )
-                            .and_then(|(bin, nk)| Ok((write_whole_claimed(&desired, &bin)?, nk)))
-                            {
-                                Ok((p, nk)) => { writeln!(boxed_stdout_or_stderr(),
- "census: persisted gen {} -> {p} ({nk} leaves)",
-                                    gen_idx + 1).ok(); },
-                                Err(e) => { writeln!(boxed_stdout_or_stderr(),
- "census: gen {} klv2 persist failed: {e}",
-                                    gen_idx + 1).ok(); },
-                            }
-                        }
-
-                        if gen_idx + 1 < gens && !failed.load(std::sync::atomic::Ordering::Relaxed) {
-
-                            prior_max_boards = prior_max_boards.max(num_boards);
-                            gen_idx += 1;
-                            num_boards = board_counts[gen_idx];
-                            batch_from = 0;
-                            continue;
-                        }
-                    }
-                    break;
-                }
-                match error {
-                    Some(e) => Err(e),
-                    None => Ok(()),
-                }
-            }));
-        }
-        for handle in handles {
-            handle.join().unwrap()?;
-        }
-        Ok(())
-    })?;
-
-    let (accum_sum, accum_cnt, _, _, ever) = shared.into_inner().unwrap();
-    let leave_exact = leave_exact.into_inner().unwrap();
-
-    let value_mp = |idx: usize| -> f64 {
-        if multigen {
-            leave_exact[idx]
-        } else if accum_cnt[idx] > 0 {
-            accum_sum[idx] as f64 / accum_cnt[idx] as f64
-        } else {
-            0.0
-        }
-    };
-    let baseline = value_mp(empty_rank);
-    let out_name = claim_output_path(&format!("census-leaves-{census_run_epoch}.csv"))?;
-
+    // every multiset the tiles hold, and a generation's table's klv2 but its
+    // values: each of them from a tile to a full rack
+    let held = census_held(&lat, &base_freqs, threads)?;
+    let full_layout = census_klv2_layout(&lat, &|idx| held[idx], rack_size)?;
     let max_keep = if full {
         rack_size
     } else {
         rack_size.saturating_sub(1)
     };
-    // each row's size, its leave (from one place to another in leaves_text),
-    // and its value
-    let mut rows: Vec<(usize, usize, usize, f64)> = Vec::new();
-    let mut leaves_text = String::new();
-    // the sizes kept: not the empty one (the baseline), nor a full rack unless
-    // full
-    for idx in lat.size_start(1)..lat.size_start(max_keep + 1) {
-        let valued = if multigen {
-            ever[idx]
+
+    let graphs =
+        &wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::Anagrams)?;
+    let mut workers = Vec::with_capacity(num_threads);
+    for _ in 0..num_threads {
+        workers.push(CensusWorker {
+            game_state: game_state::GameState::new(&game_config),
+            move_generator: movegen::KurniaMoveGenerator::new(&game_config),
+            game_generator: BulkGenerator::new(&game_config, false),
+            sheet: lat.dense(census::UNPLAYABLE.raw())?,
+            blank_deltas: Vec::new(),
+            num_board: vec![0i64; lo],
+            den_board: vec![0u64; lo],
+            ways_board: vec![0u64; lat_len - lo],
+            wide_board: Vec::new(),
+            maxsheet: lat.dense(0i32)?,
+            unseen_tally: vec![0u8; num_letters],
+            movegen_rack: Vec::new(),
+            final_scores: vec![0; game_config.num_players() as usize],
+        });
+    }
+    // where a generation's sums start in the lattice
+    let sums_from = if completion_weights { 0 } else { lo };
+
+    let mut klvs = (arc_klv0, arc_klv1);
+    for (g, &gen_boards) in board_counts.iter().enumerate() {
+        let gen_seed = seed.wrapping_add(g as u64);
+        // each multiset's leave from seat 1's leaves, from one walk of them
+        let mut leave = lat.dense(0i32)?;
+        census::fill_lattice_klv_leaves(&lat, &mut leave, &klvs.0);
+        let leave_max = if scatter {
+            let mut leave_max = lat.dense(0i32)?;
+            census::subset_max_transform(&lat, &add_table, &leave, &mut leave_max);
+            leave_max
         } else {
-            accum_cnt[idx] > 0
+            Vec::new()
         };
-        if !valued {
-            continue;
-        }
-        lat.unrank_into(idx, &mut tally_buf)?;
-        let size: usize = tally_buf.iter().map(|&c| c as usize).sum();
-        let centered_points = (value_mp(idx) - baseline) / f64::from(equity::SCALE);
-        let start = leaves_text.len();
-        for (t, &c) in tally_buf.iter().enumerate() {
-            for _ in 0..c {
-                leaves_text.push_str(alphabet.of_rack(t as u8).unwrap());
+        let cg = CensusGen {
+            game_config: &game_config,
+            graphs,
+            lat: &lat,
+            add_table: &add_table,
+            klv0: &klvs.0,
+            klv1: &klvs.1,
+            leave: &leave,
+            leave_max: &leave_max,
+            null_leave: leave.iter().all(|&x| x == 0),
+            scatter,
+            zeta_pool_min,
+            base_freqs: &base_freqs,
+            seed: gen_seed,
+            window: (low_tiles, high_tiles),
+            board_span,
+            completion_weights,
+            per_board_centering,
+            empty_rank,
+            possible,
+            quiet,
+            t0,
+        };
+        let shared = std::sync::Mutex::new(CensusSums {
+            sums: vec![0i64; lat_len - sums_from],
+            counts: vec![0u64; lat_len - sums_from],
+            completed: 0,
+            valued: 0,
+        });
+        let mut boards = gen_boards;
+        census_boards(&cg, &mut workers, 0, boards, &shared)?;
+        if g + 1 == gens && min_boards > 0 {
+            loop {
+                let more = {
+                    let g = shared.lock().unwrap();
+                    let least =
+                        least_full_rack_boards(&lat, &g.counts[lo - sums_from..], &base_freqs)?;
+                    let more = census_more_boards(boards, least, min_boards, num_threads as u64);
+                    if more > 0 {
+                        writeln!(
+                            boxed_stdout_or_stderr(),
+                            "census: the least-covered full rack is valued on {least} of {min_boards} {} after {boards}: {more} {} more",
+                            plural(min_boards, "board", "boards"),
+                            plural(more, "board", "boards"),
+                        )?;
+                    } else {
+                        writeln!(
+                            boxed_stdout_or_stderr(),
+                            "census: every full rack drawable from the tiles is valued on {min_boards} {} or more ({least} the fewest) after {boards}",
+                            plural(min_boards, "board", "boards"),
+                        )?;
+                    }
+                    more
+                };
+                if more == 0 {
+                    break;
+                }
+                census_boards(&cg, &mut workers, boards, boards + more, &shared)?;
+                boards += more;
             }
         }
-        rows.push((size, start, leaves_text.len(), centered_points));
-    }
-    let leave = |&(_, start, end, _): &(usize, usize, usize, f64)| &leaves_text[start..end];
-    rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| leave(a).cmp(leave(b))));
-    let mut csv_out = csv::Writer::from_path(&out_name)?;
-    let mut value_text = String::new();
-    for row in &rows {
-        klv::value_text_into(row.3, &mut value_text);
-        csv_out.serialize((leave(row), &value_text))?;
-    }
-    csv_out.flush()?;
-    writeln!(
-        boxed_stdout_or_stderr(),
-        "census: wrote {} leaves to {} in {}s (baseline {:.3} pts)",
-        rows.len(),
-        out_name,
-        t0.elapsed().as_secs(),
-        baseline / f64::from(equity::SCALE),
-    )?;
+        let CensusSums { sums, counts, .. } = shared.into_inner().unwrap();
 
-    let is_valued = |idx: usize| {
-        if multigen {
-            ever[idx]
+        // the generation's table, every leave the tiles hold up to a full rack
+        let (mut value, smoothed) = if completion_weights {
+            (census_board_means(&lat, &sums, &counts)?, 0)
         } else {
-            accum_cnt[idx] > 0
-        }
-    };
-    let (klv_bin, n_klv) = census_klv2_bytes(&lat, &value_mp, baseline, &is_valued, full)?;
-    let klv_name =
-        write_whole_claimed(&format!("census-leaves-{census_run_epoch}.klv2"), &klv_bin)?;
-    writeln!(
-        boxed_stdout_or_stderr(),
-        "census: wrote klv2 to {klv_name} ({n_klv} leaves)"
-    )?;
+            census_generate(
+                &lat,
+                &add_table,
+                &base_freqs,
+                &held,
+                (&sums, &counts),
+                threads,
+            )?
+        };
+        let filled = census_fill_in(&lat, &held, &mut value, rack_size)?;
+        let values = census_values_f32(&value, threads)?;
+        let (bin, num_leaves) = census_table_klv2(&lat, &full_layout, &values, rack_size)?;
+        let (summary, num_rows) =
+            census_summary_bytes(&lat, alphabet, (&sums, &counts, sums_from), threads)?;
+        let table_name =
+            write_whole_claimed(&format!("census-gen-{run_epoch}-{:02}.klv2", g + 1), &bin)?;
+        let summary_name = write_whole_claimed(
+            &if g + 1 < gens {
+                format!("census-gen-{run_epoch}-{:02}.csv", g + 1)
+            } else {
+                format!("census-summary-{run_epoch}.csv")
+            },
+            &summary,
+        )?;
+        writeln!(
+            boxed_stdout_or_stderr(),
+            "census: gen {}/{gens} done ({}s), seed {gen_seed}, {boards} {}: {num_leaves} leaves to {table_name} (smoothed {smoothed}, filled in {filled}), {num_rows} {} summarized to {summary_name}",
+            g + 1,
+            t0.elapsed().as_secs(),
+            plural(boards, "board", "boards"),
+            plural(num_rows as u64, "row", "rows"),
+        )?;
 
-    let summary_name = claim_output_path(&format!("census-summary-{census_run_epoch}.csv"))?;
-    let mut summary_out = std::io::BufWriter::new(std::fs::File::create(&summary_name)?);
-    let full_racks = lat.full_rack_start()..lat.len();
-    let mut total_points = 0f64;
-    let mut total_count = 0u64;
-    for idx in full_racks.clone() {
-        if accum_cnt[idx] > 0 {
-            total_points += accum_sum[idx] as f64 / f64::from(equity::SCALE);
-            total_count += accum_cnt[idx];
+        if g + 1 < gens {
+            // the next generation plays with the table as a read of its file
+            // takes it
+            let next = klv::kbwg_from_bytes_alloc(bin)?;
+            game_config.check_klv(&next)?;
+            let next = std::sync::Arc::new(next);
+            klvs = (std::sync::Arc::clone(&next), next);
+            continue;
         }
-    }
-    let mut totals = csv::Writer::from_writer(Vec::new());
-    totals.serialize(("", total_points, total_count))?;
-    summary_out.write_all(&totals.into_inner().map_err(|e| e.into_error())?)?;
-    let share = full_racks.len().div_ceil(threads.max(1));
-    let (accum_sum, accum_cnt, lat) = (&accum_sum, &accum_cnt, &lat);
-    let shares = std::thread::scope(|s| {
-        let handles = full_racks
-            .step_by(share)
-            .map(|from| {
-                s.spawn(move || -> error::Returns<(Vec<u8>, usize)> {
-                    let mut out = csv::Writer::from_writer(Vec::new());
-                    let mut tally = vec![0u8; num_letters];
-                    let mut rack = String::new();
-                    let mut racks = 0usize;
-                    for idx in from..(from + share).min(lat.len()) {
-                        if accum_cnt[idx] == 0 {
-                            continue;
-                        }
-                        lat.unrank_into(idx, &mut tally)?;
-                        rack.clear();
-                        for (t, &c) in tally.iter().enumerate() {
-                            for _ in 0..c {
-                                rack.push_str(alphabet.of_rack(t as u8).unwrap());
-                            }
-                        }
-                        out.serialize((
-                            &rack,
-                            accum_sum[idx] as f64 / f64::from(equity::SCALE),
-                            accum_cnt[idx],
-                        ))?;
-                        racks += 1;
-                    }
-                    Ok((out.into_inner().map_err(|e| e.into_error())?, racks))
-                })
-            })
-            .collect::<Vec<_>>();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
-            .collect::<error::Returns<Vec<_>>>()
-    })?;
-    let mut num_racks = 0usize;
-    for (bytes, racks) in shares {
-        summary_out.write_all(&bytes)?;
-        num_racks += racks;
-    }
-    summary_out.flush()?;
-    writeln!(
-        boxed_stdout_or_stderr(),
-        "census: wrote the last generation's summary to {summary_name} ({num_racks} full racks)"
-    )?;
 
+        // the last generation's table again, up to max_keep tiles: as csv, and
+        // as klv2
+        let (leaves_csv, num_rows) = census_leaves_csv(&lat, alphabet, &value, max_keep, threads)?;
+        let csv_name = write_whole_claimed(&format!("census-leaves-{run_epoch}.csv"), &leaves_csv)?;
+        writeln!(
+            boxed_stdout_or_stderr(),
+            "census: wrote {num_rows} leaves to {csv_name} in {}s",
+            t0.elapsed().as_secs(),
+        )?;
+        let (bin, num_leaves) = if max_keep == rack_size {
+            (bin, num_leaves)
+        } else {
+            let layout = census_klv2_layout(&lat, &|idx| held[idx], max_keep)?;
+            census_table_klv2(&lat, &layout, &values, max_keep)?
+        };
+        let klv_name = write_whole_claimed(&format!("census-leaves-{run_epoch}.klv2"), &bin)?;
+        writeln!(
+            boxed_stdout_or_stderr(),
+            "census: wrote klv2 to {klv_name} ({num_leaves} leaves)"
+        )?;
+    }
     Ok(())
 }
 
@@ -4987,7 +5285,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         return Err("no rack was sampled".into());
     }
 
-    let smooth_min = 50;
+    let smooth_min = SMOOTH_MIN;
     let mut ev_map = fash::MyHashMap::<bites::Bites, _>::default();
     let mut alphabet_freqs = (0..game_config.alphabet().len())
         .map(|tile| game_config.alphabet().freq(tile))
@@ -11635,27 +11933,6 @@ fn compare_seats<
 mod tests {
     use super::*;
 
-    const SHEET_PLANS: &[(&[u64], &[usize], usize)] = &[
-        (&[400, 100, 300], &[300, 300, 0], 300),
-        (&[400, 300, 100], &[300, 100, 0], 300),
-        (&[256, 256, 256, 256], &[256, 256, 256, 0], 256),
-        (&[256, 512, 1024], &[1024, 1024, 0], 512),
-        (&[256, 256, 256, 2048], &[2048, 2048, 2048, 0], 256),
-        (&[200, 1000, 400, 300], &[1000, 400, 300, 0], 400),
-        (&[200, 1000, 400, 700, 350], &[1000, 700, 700, 350, 0], 700),
-        (&[256], &[0], 0),
-    ];
-
-    #[test]
-    #[inline]
-    fn census_sheet_reuse_plan_looks_past_the_next_generation() {
-        for &(counts, want_live, want_len) in SHEET_PLANS {
-            let (live_after, cache_len) = census_sheet_reuse_plan(counts).unwrap();
-            assert_eq!(live_after, want_live, "live_after for {counts:?}");
-            assert_eq!(cache_len, want_len, "cache_len for {counts:?}");
-        }
-    }
-
     #[test]
     #[inline]
     fn compare_reports_combine_by_their_blocks() {
@@ -11707,54 +11984,72 @@ WCMP_P1_SCORE 402.000000
 
     #[test]
     #[inline]
-    fn census_sheet_reuse_plan_never_reads_an_uncached_slot() {
-        for &(counts, _, want_len) in SHEET_PLANS {
-            let (live_after, cache_len) = census_sheet_reuse_plan(counts).unwrap();
-            let mut cached = fash::MyHashSet::<usize>::default();
-            let mut prior_max = 0usize;
-            let mut high_water = 0usize;
-            for (g, &n) in counts.iter().enumerate() {
-                for b in 0..n as usize {
-                    if b < prior_max {
-                        assert!(
-                            cached.contains(&b),
-                            "{counts:?} gen {g} reuses slot {b} but it was never cached"
-                        );
-                    } else if b < live_after[g] {
-                        cached.insert(b);
-                        high_water = high_water.max(b + 1);
-                    }
-                }
-                cached.retain(|&b| b < live_after[g]);
-                prior_max = prior_max.max(n as usize);
-            }
-            assert!(
-                high_water <= cache_len,
-                "{counts:?} cached slot {high_water} past cache_len {cache_len}"
-            );
-
-            assert_eq!(high_water, want_len, "cache_len not tight for {counts:?}");
-            assert!(
-                cached.is_empty(),
-                "{counts:?} kept sheets after the last gen"
+    fn census_counts_the_full_racks_the_tiles_can_make() {
+        for (freqs, rack_size) in [
+            (vec![2u8, 0, 3, 7], 5),
+            (vec![1, 1, 1], 7),
+            (vec![9, 2, 2, 4, 12], 7),
+            (vec![0], 3),
+        ] {
+            let lat = census::MultisetLattice::new(freqs.len(), rack_size).unwrap();
+            let mut tally = vec![0u8; freqs.len()];
+            let held = (lat.full_rack_start()..lat.len())
+                .filter(|&idx| {
+                    lat.unrank_into(idx, &mut tally).unwrap();
+                    tally.iter().zip(&freqs).all(|(&c, &f)| c <= f)
+                })
+                .count();
+            assert_eq!(
+                census_possible_full_racks(&freqs, rack_size),
+                held,
+                "{freqs:?}"
             );
         }
     }
 
     #[test]
     #[inline]
-    fn census_counts_only_the_full_racks_the_tiles_can_deal() {
+    fn parse_board_counts_expands_repeats() {
+        assert_eq!(parse_board_counts("256").unwrap(), vec![256]);
+        assert_eq!(
+            parse_board_counts("100,200,200,300,500,500,500").unwrap(),
+            vec![100, 200, 200, 300, 500, 500, 500]
+        );
+
+        assert_eq!(
+            parse_board_counts("100,2x200,300,3x500").unwrap(),
+            vec![100, 200, 200, 300, 500, 500, 500]
+        );
+        assert_eq!(
+            parse_board_counts("4x256").unwrap(),
+            vec![256, 256, 256, 256]
+        );
+
+        assert_eq!(
+            parse_board_counts("100, 2x200").unwrap(),
+            vec![100, 200, 200]
+        );
+        assert!(parse_board_counts("").is_err());
+        assert!(parse_board_counts("abc").is_err());
+        assert!(parse_board_counts("1,,2").is_err());
+    }
+
+    #[test]
+    #[inline]
+    fn census_counts_only_the_full_racks_drawable_from_the_tiles() {
         // three letters, racks of two; the tiles hold one of the first, two of
-        // the second, and none of the third, so only {0,1} and {1,1} are dealt
+        // the second, and none of the third, so only {0,1} and {1,1} are
+        // drawable
         let lat = census::MultisetLattice::new(3, 2).unwrap();
-        let mut cnt = vec![0u64; lat.len()];
-        cnt[lat.rank(&[1, 1, 0]).unwrap() as usize] = 5;
-        cnt[lat.rank(&[0, 2, 0]).unwrap() as usize] = 7;
-        // a rack the tiles cannot deal, and a shorter one, are left out
-        cnt[lat.rank(&[2, 0, 0]).unwrap() as usize] = 1;
-        cnt[lat.rank(&[0, 1, 0]).unwrap() as usize] = 2;
+        let lo = lat.full_rack_start();
+        let at = |tally: &[u8]| lat.rank(tally).unwrap() as usize - lo;
+        let mut cnt = vec![0u64; lat.len() - lo];
+        cnt[at(&[1, 1, 0])] = 5;
+        cnt[at(&[0, 2, 0])] = 7;
+        // a rack the tiles cannot make is left out
+        cnt[at(&[2, 0, 0])] = 1;
         assert_eq!(least_full_rack_boards(&lat, &cnt, &[1, 2, 0]).unwrap(), 5);
-        cnt[lat.rank(&[0, 2, 0]).unwrap() as usize] = 3;
+        cnt[at(&[0, 2, 0])] = 3;
         assert_eq!(least_full_rack_boards(&lat, &cnt, &[1, 2, 0]).unwrap(), 3);
     }
 
@@ -11795,26 +12090,15 @@ WCMP_P1_SCORE 402.000000
                 held,
                 "{freqs:?}"
             );
-        }
-    }
-
-    #[test]
-    #[inline]
-    fn board_order_takes_every_board_once_the_emptiest_first() {
-        for (from, to, span) in [
-            (0, 0, 1),
-            (0, 10, 1),
-            (0, 256, 72),
-            (8, 16, 5),
-            (16, 32, 7),
-            (3, 4, 9),
-            (100, 300, 72),
-        ] {
-            let order = BoardOrder::new(from, to, span);
-            let got = (0..to - from).map(|k| order.board(k)).collect::<Vec<_>>();
-            let mut want = (from..to).collect::<Vec<_>>();
-            want.sort_by_key(|&b| (b % span, b));
-            assert_eq!(got, want, "{from}..{to} span {span}");
+            assert_eq!(
+                census_held(&lat, &freqs, 3)
+                    .unwrap()
+                    .iter()
+                    .filter(|&&h| h)
+                    .count(),
+                held,
+                "{freqs:?}"
+            );
         }
     }
 
@@ -11839,6 +12123,125 @@ WCMP_P1_SCORE 402.000000
         );
         assert_eq!(sums, [0, 3_000]);
         assert_eq!(counts, [2, 1]);
+    }
+
+    // the english tiles with racks of four, a lattice small enough to test on
+    #[inline]
+    fn english_racks_of_four() -> game_config::GameConfig {
+        game_config::Options {
+            preset: "english",
+            tiles: None,
+            board: None,
+            rack_size: Some(4),
+            jumbled: false,
+            woadwage: false,
+            players: None,
+            bingo_bonus: Some("4:50"),
+            zeros_to_end: None,
+            passes_to_end: None,
+            exchange_limit: None,
+            exchanges: None,
+        }
+        .make_game_config(&|path| Err(format!("no {path} to read").into()))
+        .unwrap()
+    }
+
+    // what generate (generate-full when full) writes from a summary
+    #[inline]
+    fn generated(summary: &[u8], full: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        let reader = csv::ReaderBuilder::new()
+            .has_headers(false)
+            .from_reader(summary);
+        let writer = csv::Writer::from_writer(&mut out);
+        if full {
+            generate_leaves::<_, _, true>(english_racks_of_four(), reader, writer, true)
+        } else {
+            generate_leaves::<_, _, false>(english_racks_of_four(), reader, writer, true)
+        }
+        .unwrap();
+        out
+    }
+
+    #[test]
+    #[inline]
+    fn the_census_generates_the_leaves_generate_does() {
+        let game_config = english_racks_of_four();
+        let alphabet = game_config.alphabet();
+        let rack_size = game_config.rack_size() as usize;
+        let lat = census::MultisetLattice::new(alphabet.len() as usize, rack_size).unwrap();
+        let add = census::AddTable::new_with_threads(&lat, 2).with_letter_passes(2);
+        let bag = (0..alphabet.len())
+            .map(|t| alphabet.freq(t))
+            .collect::<Vec<_>>();
+        let held = census_held(&lat, &bag, 2).unwrap();
+        let lo = lat.full_rack_start();
+        // one full rack in nine never sampled, nor any with both blanks, the
+        // rest 1 to 96 times: some leaves smooth, and those of both blanks (a
+        // blank has no neighbors) fill in
+        let mut sums = vec![0i64; lat.len() - lo];
+        let mut counts = vec![0u64; lat.len() - lo];
+        let mut tally = vec![0u8; lat.num_letters()];
+        for (k, (sum, count)) in sums.iter_mut().zip(&mut counts).enumerate() {
+            lat.unrank_into(lo + k, &mut tally).unwrap();
+            if held[lo + k] && k % 9 != 0 && tally[0] < 2 {
+                *count = 1 + (k as u64 * 7919) % 96;
+                *sum = ((k as i64 * 104_729) % 60_000 - 20_000) * *count as i64;
+            }
+        }
+        let (summary, _) = census_summary_bytes(&lat, alphabet, (&sums, &counts, lo), 2).unwrap();
+        let reader = alphabet::AlphabetReader::new_for_racks(alphabet);
+        let mut rack = Vec::new();
+        let (mut smoothed_some, mut filled_some) = (false, false);
+        for full in [false, true] {
+            let max_keep = rack_size - usize::from(!full);
+            let (mut value, smoothed) =
+                census_generate(&lat, &add, &bag, &held, (&sums, &counts), 2).unwrap();
+            let filled = census_fill_in(&lat, &held, &mut value, max_keep).unwrap();
+            smoothed_some |= smoothed > 0;
+            filled_some |= filled > 0;
+            let text = String::from_utf8(generated(&summary, full)).unwrap();
+            let mut rows = 0;
+            for line in text.lines() {
+                let (leave, v) = line.split_once(',').unwrap();
+                parse_rack(&reader, leave, &mut rack).unwrap();
+                tally.fill(0);
+                rack.iter().for_each(|&t| tally[t as usize] += 1);
+                let want = f64::from_str(v).unwrap();
+                let got = value[lat.rank(&tally).unwrap() as usize];
+                assert!(
+                    want.is_nan() && got.is_nan()
+                        || (want - got).abs() <= 1e-9 * want.abs().max(1.0),
+                    "{leave}: generate {want}, census {got}"
+                );
+                rows += 1;
+            }
+            let kept = (lat.size_start(1)..lat.size_start(max_keep + 1))
+                .filter(|&idx| held[idx])
+                .count();
+            assert_eq!(rows, kept);
+        }
+        assert!(smoothed_some && filled_some);
+    }
+
+    #[test]
+    #[inline]
+    fn board_order_takes_every_board_once_the_emptiest_first() {
+        for (from, to, span) in [
+            (0, 0, 1),
+            (0, 10, 1),
+            (0, 256, 72),
+            (8, 16, 5),
+            (16, 32, 7),
+            (3, 4, 9),
+            (100, 300, 72),
+        ] {
+            let order = BoardOrder::new(from, to, span);
+            let got = (0..to - from).map(|k| order.board(k)).collect::<Vec<_>>();
+            let mut want = (from..to).collect::<Vec<_>>();
+            want.sort_by_key(|&b| (b % span, b));
+            assert_eq!(got, want, "{from}..{to} span {span}");
+        }
     }
 
     #[test]
@@ -12147,33 +12550,6 @@ WCMP_P1_SCORE 402.000000
             [vec![1, 20, 5], vec![5, 1, 20], vec![20, 5, 1]]
         );
         assert!(found(&[5, 5]).is_empty());
-    }
-
-    #[test]
-    #[inline]
-    fn parse_board_counts_expands_repeats() {
-        assert_eq!(parse_board_counts("256").unwrap(), vec![256]);
-        assert_eq!(
-            parse_board_counts("100,200,200,300,500,500,500").unwrap(),
-            vec![100, 200, 200, 300, 500, 500, 500]
-        );
-
-        assert_eq!(
-            parse_board_counts("100,2x200,300,3x500").unwrap(),
-            vec![100, 200, 200, 300, 500, 500, 500]
-        );
-        assert_eq!(
-            parse_board_counts("4x256").unwrap(),
-            vec![256, 256, 256, 256]
-        );
-
-        assert_eq!(
-            parse_board_counts("100, 2x200").unwrap(),
-            vec![100, 200, 200]
-        );
-        assert!(parse_board_counts("").is_err());
-        assert!(parse_board_counts("abc").is_err());
-        assert!(parse_board_counts("1,,2").is_err());
     }
 
     #[test]
