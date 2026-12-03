@@ -5091,6 +5091,27 @@ mod tests {
 
     #[test]
     #[inline]
+    fn a_move_added_to_a_sim_in_another_spelling_is_the_same_candidate() {
+        let mut session = session();
+        for line in &GAME[..4] {
+            run(&mut session, line).unwrap();
+        }
+        for spellings in [
+            &["exch AE", "exch EA"][..],
+            &["H8 TEA", "H8 .EA", "H8 (T)EA"],
+        ] {
+            run(&mut session, &format!("sim add {}", spellings[0])).unwrap();
+            let candidates = session.sim.as_ref().unwrap().move_generator.plays.len();
+            for spelling in &spellings[1..] {
+                run(&mut session, &format!("sim add {spelling}")).unwrap();
+                let sim = session.sim.as_ref().unwrap();
+                assert_eq!(sim.move_generator.plays.len(), candidates, "{spelling}");
+            }
+        }
+    }
+
+    #[test]
+    #[inline]
     fn rules_change_the_tiles_and_end_the_game() {
         // a preset by name: the game ends (its tiles were the old rules'), the
         // next game deals the new alphabet's tiles, and the log replays the
