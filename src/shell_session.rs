@@ -1507,6 +1507,25 @@ impl Session {
                     );
                     self.keep_endgame_solver(solver)?;
                     let solved = solved?;
+                    // the solve takes the mover's whole rack: a given rack
+                    // known only in part was topped up from the bag, said on
+                    // the line
+                    let mover = state.turn as usize;
+                    let mut drawn = state.players[mover].rack.clone();
+                    for tile in &self.state.players[mover].rack {
+                        if let Some(at) = drawn.iter().position(|t| t == tile) {
+                            drawn.swap_remove(at);
+                        }
+                    }
+                    drawn.sort_unstable();
+                    let topped_up = if drawn.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ", for its rack topped up with {}",
+                            self.game_config.alphabet().fmt_rack(&drawn)
+                        )
+                    };
                     let best = match &solved.best_move {
                         Some(play) => play
                             .fmt(&movegen::BoardSnapshot::new(
@@ -1520,7 +1539,7 @@ impl Session {
                     };
                     writeln!(
                         std::io::stdout(),
-                        "the side to move's best move is {best}: win% {:.4}, expected game margin {}{}",
+                        "the side to move's best move is {best}: win% {:.4}, expected game margin {}{}{topped_up}",
                         solved.win_pct * 100.0,
                         solved.expected_margin,
                         if solved.exact { "" } else { " (provisional)" },
