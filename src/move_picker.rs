@@ -16,6 +16,7 @@ struct Candidate {
     win_rate_stats: stats::Stats,
     first_iter: u64,
     objectives: Vec<f64>, // from first_iter on, NaN while retired
+    pinned: bool,         // never retired for its results, only dropped
 }
 
 pub const DEFAULT_NUM_SIM_ITERS: u64 = 1000;
@@ -396,7 +397,7 @@ pub fn behind_paired(
 
 // compare each candidate with the leader (the highest mean) on the iterations
 // both were rolled out: a candidate retires when its objective minus the
-// leader's is below 0 even at the top of its interval
+// leader's is below 0 even at the top of its interval, unless it is pinned
 #[inline(always)]
 fn retire_paired(candidates: &mut Vec<Candidate>, retired: &mut Vec<Candidate>, z: f64) {
     let mut lead = candidates
@@ -408,13 +409,15 @@ fn retire_paired(candidates: &mut Vec<Candidate>, retired: &mut Vec<Candidate>, 
     let mut write = 0;
     for read in 0..candidates.len() {
         let (candidate, leader) = (&candidates[read], &candidates[lead]);
-        if !behind_paired(
-            &candidate.objectives,
-            candidate.first_iter,
-            &leader.objectives,
-            leader.first_iter,
-            z,
-        ) {
+        if candidate.pinned
+            || !behind_paired(
+                &candidate.objectives,
+                candidate.first_iter,
+                &leader.objectives,
+                leader.first_iter,
+                z,
+            )
+        {
             candidates.swap(write, read);
             if lead == write {
                 lead = read;
@@ -435,13 +438,13 @@ fn limit_surviving_candidates(
     max_candidates_allowed: usize,
 ) {
     while candidates.len() > max_candidates_allowed {
-        let idx = candidates
-            .iter()
-            .enumerate()
+        let Some((idx, _)) = (candidates.iter().enumerate())
+            .filter(|(_, candidate)| !candidate.pinned)
             .map(|(i, candidate)| (i, candidate.stats.ci_max(-z)))
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
-            .unwrap()
-            .0;
+        else {
+            break;
+        };
         retired.push(candidates.swap_remove(idx));
     }
 }
@@ -869,6 +872,7 @@ impl<
                 win_rate_stats: stats::Stats::new(),
                 first_iter: 1,
                 objectives: self.spare_objectives.pop().unwrap_or_default(),
+                pinned: false,
             });
         }
         candidates
@@ -913,8 +917,29 @@ impl<
             win_rate_stats: stats::Stats::new(),
             first_iter: self.iters_done + 1,
             objectives: self.spare_objectives.pop().unwrap_or_default(),
+            pinned: false,
         });
         stream_id
+    }
+
+    // keep the candidate in this stream in the sim whatever its results, until
+    // it is dropped; false for a stream not in the sim
+    #[inline]
+    pub fn pin_stream(&mut self, stream_id: u64) -> bool {
+        match (self.candidates.iter_mut()).find(|candidate| candidate.stream_id == stream_id) {
+            Some(candidate) => {
+                candidate.pinned = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[inline(always)]
+    pub fn pinned_stream_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        (self.candidates.iter())
+            .filter(|candidate| candidate.pinned)
+            .map(|candidate| candidate.stream_id)
     }
 
     #[inline]
@@ -927,7 +952,8 @@ impl<
             .iter()
             .position(|candidate| candidate.stream_id == stream_id)
         {
-            let candidate = self.candidates.remove(pos);
+            let mut candidate = self.candidates.remove(pos);
+            candidate.pinned = false;
             self.retired.push(candidate);
             true
         } else {
@@ -3615,6 +3641,7 @@ mod tests {
             win_rate_stats: stats::Stats::new(),
             first_iter,
             objectives: values.to_vec(),
+            pinned: false,
         }
     }
 
@@ -3716,6 +3743,30 @@ mod tests {
         );
         assert_eq!(retired.len(), 1);
         assert_eq!(retired[0].play_index, 1);
+    }
+
+    #[test]
+    #[inline]
+    fn a_pinned_candidate_is_never_retired_for_its_results() {
+        let candidates = || {
+            let mut candidates = vec![
+                candidate_from(0, &[20.0, 20.0].repeat(50)),
+                candidate_from(1, &[1.0, 1.0].repeat(50)),
+                candidate_from(2, &[2.0, 2.0].repeat(50)),
+            ];
+            candidates[1].pinned = true;
+            candidates
+        };
+        let mut kept = candidates();
+        let mut retired = Vec::new();
+        retire_paired(&mut kept, &mut retired, 1.96);
+        assert_eq!(
+            kept.iter().map(|c| c.play_index).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        let mut kept = candidates();
+        limit_surviving_candidates(&mut kept, &mut retired, 1.96, 1);
+        assert_eq!(kept.iter().map(|c| c.play_index).collect::<Vec<_>>(), [1]);
     }
 
     #[test]
