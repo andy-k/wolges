@@ -7896,8 +7896,9 @@ impl std::fmt::Display for PegUnsupported {
 // a position with tiles in the bag to search: the mover, the board, the mover's
 // rack, the tiles they cannot see (a count per tile), how many of those are in
 // the bag (the rest on the opponent's rack), the mover's lead, the passes and
-// scoreless turns so far, each player's exchanges, and what the search takes
-// each player to know
+// scoreless turns so far, each player's exchanges, what the search takes each
+// player to know, and the tiles of the unseen the mover knows are on the
+// opponent's rack (none, or a phony's taken back)
 #[derive(Clone)]
 pub struct PegBagPosition {
     pub mover: u8,
@@ -7909,6 +7910,7 @@ pub struct PegBagPosition {
     pub scoreless: [u16; 2],
     pub exchanges: [i16; 2],
     pub model: PegModel,
+    pub opponent_known: Vec<u8>,
 }
 
 // what a search with tiles in the bag takes each player to know once the first
@@ -8051,12 +8053,23 @@ impl PegBagProgress {
         // are taken at their full lengths, once the limit has room for them
         let rack_len = unseen - position.bag_size;
         let counts = position.unseen_tally.len();
+        // the opponent's rack holds what the mover knows of it, and the rest
+        // of it is split from the rest of the unseen, each split weighed by
+        // its own deals
+        let mut known = vec![0u8; counts];
+        for &tile in &position.opponent_known {
+            known[tile as usize] += 1;
+        }
+        let pool = (position.unseen_tally.iter().zip(&known))
+            .map(|(&unseen, &known)| unseen - known)
+            .collect::<Vec<_>>();
+        let rest_len = rack_len - position.opponent_known.len();
         let walk = (counts + 1) * std::mem::size_of::<usize>() + 2 * counts;
         let Some(walking) = reserve_in(memory, walk) else {
             return Ok(None);
         };
         let mut num_splits = 0;
-        each_split(&position.unseen_tally, rack_len, &mut |_, _, _| {
+        each_split(&pool, rest_len, &mut |_, _, _| {
             num_splits += 1;
         });
         drop(walking);
@@ -8071,21 +8084,22 @@ impl PegBagProgress {
         splits.try_reserve_exact(kept)?;
         let mut moves_at = (Vec::new(), Vec::new());
         let mut i = 0;
-        each_split(&position.unseen_tally, rack_len, &mut |rack, bag, ways| {
-            let tiles = |rack: &[u8]| {
-                let mut tiles = Vec::with_capacity(rack_len);
-                tiles.extend(
-                    (0u8..)
-                        .zip(rack)
-                        .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
-                );
-                tiles
-            };
+        each_split(&pool, rest_len, &mut |rest, bag, ways| {
+            let rack =
+                || {
+                    let mut tiles = Vec::with_capacity(rack_len);
+                    tiles.extend((0u8..).zip(rest).zip(&known).flat_map(
+                        |((tile, &count), &known)| {
+                            std::iter::repeat_n(tile, count as usize + known as usize)
+                        },
+                    ));
+                    tiles
+                };
             if i == 0 {
-                moves_at = (tiles(rack), bag.to_vec());
+                moves_at = (rack(), bag.to_vec());
             }
             if i % n == k {
-                splits.push((tiles(rack), bag.to_vec(), ways));
+                splits.push((rack(), bag.to_vec(), ways));
             }
             i += 1;
         });
@@ -17927,6 +17941,7 @@ mod tests {
             scoreless: [0, 0],
             exchanges: [0, 0],
             model: super::PegModel::RandomDraws,
+            opponent_known: Vec::new(),
         }
     }
 
@@ -19571,6 +19586,25 @@ mod tests {
                 assert_eq!(walked, split, "pool {pool:?}, n {n}");
             }
         }
+    }
+
+    // a tile the mover knows is on the opponent's rack is on it in every
+    // split; the rest of that rack is split from the rest of the unseen, each
+    // split weighed by its own deals
+    #[test]
+    fn a_tile_known_on_the_opponents_rack_is_in_every_split() {
+        let gc = game_config::make_english_game_config();
+        let dim = gc.board_layout().dim();
+        let board = vec![0u8; dim.rows as usize * dim.cols as usize];
+        let mut unseen = vec![0u8; gc.alphabet().len() as usize];
+        (unseen[1], unseen[2], unseen[3]) = (2, 1, 1);
+        let mut position = bag_position(&board, &[5; 7], &unseen, 2, equity::Equity::new(0));
+        let whole = super::PegBagProgress::new(position.clone(), super::PegBagChoices::WHOLE);
+        assert_eq!(whole.unwrap().splits(), (4, 6));
+        position.opponent_known = vec![2];
+        let known = super::PegBagProgress::new(position, super::PegBagChoices::WHOLE).unwrap();
+        assert_eq!(known.splits(), (2, 3));
+        assert!(known.splits.iter().all(|(rack, _, _)| rack.contains(&2)));
     }
 
     // the position after its mover places play, before they draw, a copy

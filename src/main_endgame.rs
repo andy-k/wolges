@@ -1840,6 +1840,7 @@ fn solve_position<N: kwg::Node>(
                     scoreless: solving.scoreless,
                     exchanges: [0, 0],
                     model: solving.peg_model.clone(),
+                    opponent_known: Vec::new(),
                 },
                 endgame::PegBagChoices {
                     estimates: solving.peg_estimates,
