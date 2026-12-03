@@ -6270,6 +6270,7 @@ struct WoadwageScratch {
     found: Vec<JumbledWoadwageFound>,
     placed: Vec<u8>,
     subsets: SubsetScratch,
+    cuts: CutScratch,
 }
 
 impl WoadwageScratch {
@@ -6283,6 +6284,52 @@ impl WoadwageScratch {
             found: Vec::new(),
             placed: Vec::new(),
             subsets: SubsetScratch::new(),
+            cuts: CutScratch::new(),
+        }
+    }
+}
+
+// the most tiles a play places
+const CUT_TILES: usize = crate::racks::MAX_RACK_SIZE as usize;
+
+// one way to fill a jumble's holes (a part of a span cut in two): its tiles in
+// hole order (a blank's with 0x80), what they score there, and that less the
+// opening's penalty; the best of the ways that place the same tiles
+struct CutEntry {
+    tiles: [u8; CUT_TILES],
+    raw: i32,
+    value: i32,
+    blanks: u8,
+}
+
+// a part (left..right) of a span, weighed under the span's word multiplier,
+// and where its entries lie
+struct CutPart {
+    left: i8,
+    right: i8,
+    word_multiplier: i32,
+    entries: std::ops::Range<usize>,
+}
+
+// what keeps a part's entries apart: the natural tiles placed (ascending, 0
+// past them) and how many blanks
+type CutTiles = ([u8; CUT_TILES], u8);
+
+struct CutScratch {
+    holes: Vec<i8>,
+    parts: Vec<CutPart>,
+    entries: Vec<CutEntry>,
+    by_tiles: crate::fash::MyHashMap<CutTiles, usize>,
+}
+
+impl CutScratch {
+    #[inline(always)]
+    fn new() -> Self {
+        Self {
+            holes: Vec::new(),
+            parts: Vec::new(),
+            entries: Vec::new(),
+            by_tiles: crate::fash::MyHashMap::default(),
         }
     }
 }
@@ -6703,8 +6750,9 @@ fn stops_walk(threshold: i32) -> bool {
     threshold == equity::Equity::INFINITY.raw()
 }
 
-// BAG_TERM: the generator's, as leave_value_of's. jumbled only: a span's
-// multiset is one word's, so the caller never gives it a jumbled woadwage game
+// BAG_TERM: the generator's, as leave_value_of's. a span's multiset is one
+// word's, so of a jumbled woadwage game it walks only the plays of one jumble
+// (for a pool's sheet, beside jumbled_woadwage_cuts)
 #[inline]
 fn gen_jumbled_place_moves<
     'a,
@@ -6849,6 +6897,7 @@ fn gen_jumbled_place_moves_walk<
         word_multiplier: i32,
         leave_idx: u32,
     }
+
     #[inline(always)]
     fn record<
         const BAG_TERM: bool,
@@ -8182,6 +8231,15 @@ fn gen_jumbled_woadwage_place_moves<
         );
         return;
     }
+    if params.jumbled.walk == JUMBLED_BEST_PER_RACK_TILES {
+        // a pool's sheet (the census's, inference's): a pool's orders are far
+        // too many to walk, so its plays of two jumbles pair each cut's two
+        // parts, and its plays of one are the jumbled walk's own
+        if jumbled_woadwage_cuts(&mut *params, single_tile_plays, opening) {
+            gen_jumbled_place_moves::<BAG_TERM, _, _, _>(params, single_tile_plays, opening);
+        }
+        return;
+    }
     let alphabet = params.board_snapshot.game_config.alphabet();
     let anchor = params.anchor;
     let leftmost = params.leftmost;
@@ -8265,6 +8323,460 @@ fn gen_jumbled_woadwage_place_moves<
         }
     }
     env.params.woadwage.found = found;
+}
+
+// a pool's jumbled woadwage plays of two jumbles, the spans as the arrangement
+// walk's: each cut of each span pairs its parts' entries (cut_part) whose
+// tiles the pool holds together, each pair offered once; false once the walk
+// is to stop (out of memory, or as the callback says)
+fn jumbled_woadwage_cuts<
+    CallbackType: FnMut(i8, &[u8], i32, i32) -> i32,
+    N: kwg::Node,
+    L: kwg::Node,
+>(
+    params: &mut GenPlaceMovesParams<'_, CallbackType, N, L>,
+    single_tile_plays: bool,
+    opening: Option<bool>,
+) -> bool {
+    let alphabet_len = params.board_snapshot.game_config.alphabet().len();
+    let usable = if params.rack_tally[0] > 0 {
+        (u64::MAX >> (64 - u32::from(alphabet_len))) & !1
+    } else {
+        params.rack_bits
+    };
+    let mut c = std::mem::replace(&mut params.woadwage.cuts, CutScratch::new());
+    c.parts.clear();
+    c.entries.clear();
+    let anchor = params.anchor;
+    let leftmost = params.leftmost;
+    let rightmost = params.rightmost;
+    let num_max_played = params.num_max_played;
+    let mut going = true;
+    let mut empties = 0u8;
+    let mut idx_l = anchor;
+    while going && idx_l >= leftmost {
+        if params.board_strip[idx_l as usize] == 0 {
+            if params.allowed_strip[idx_l as usize] == 1 {
+                break;
+            }
+            empties += 1;
+            if empties > num_max_played {
+                break;
+            }
+        }
+        if idx_l == leftmost || params.board_strip[idx_l as usize - 1] == 0 {
+            c.holes.clear();
+            let mut is_unique = single_tile_plays;
+            let mut idx = idx_l;
+            loop {
+                let num_played = c.holes.len() as u8;
+                if (idx >= rightmost || params.board_strip[idx as usize] == 0)
+                    && idx > anchor
+                    && idx - idx_l >= 2
+                    && num_played > u8::from(!is_unique)
+                    && num_played >= params.num_min_played
+                {
+                    going = cut_span(params, &mut c, opening, idx_l, idx);
+                    if !going {
+                        break;
+                    }
+                }
+                if idx >= rightmost {
+                    break;
+                }
+                if params.board_strip[idx as usize] == 0 {
+                    if num_played >= num_max_played {
+                        break;
+                    }
+                    let allowed = params.allowed_strip[idx as usize];
+                    if allowed & !1 & usable == 0 {
+                        break;
+                    }
+                    is_unique |= allowed & 1 == 0;
+                    c.holes.push(idx);
+                }
+                idx += 1;
+            }
+        }
+        idx_l -= 1;
+    }
+    params.woadwage.cuts = c;
+    going
+}
+
+// the span idx_left..idx_right (its holes in c.holes) cut each way in two
+// jumbles; false once the walk is to stop
+fn cut_span<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kwg::Node>(
+    params: &mut GenPlaceMovesParams<'_, CallbackType, N, L>,
+    c: &mut CutScratch,
+    opening: Option<bool>,
+    idx_left: i8,
+    idx_right: i8,
+) -> bool {
+    let game_config = params.board_snapshot.game_config;
+    let num_played = c.holes.len();
+    let mut word_multiplier = 1i32;
+    let mut perpendicular = 0i32;
+    let mut board = 0i32;
+    for idx in idx_left as usize..idx_right as usize {
+        if params.board_strip[idx] == 0 {
+            word_multiplier *= i32::from(params.remaining_word_multipliers_strip[idx]);
+            perpendicular += params.perpendicular_scores_strip[idx];
+        } else {
+            board += params.face_value_scores_strip[idx];
+        }
+    }
+    let fixed = board * word_multiplier
+        + perpendicular
+        + i32::from(game_config.num_played_bonus(num_played as u8)) * equity::SCALE;
+    let pool_blanks = params.rack_tally[0];
+    let mut counts = [0u8; MAX_ALPHABET_LEN];
+    let mut going = true;
+    for cut in idx_left + 1..idx_right {
+        let Some(first) = cut_part(params, c, opening, idx_left, cut, word_multiplier) else {
+            going = false;
+            break;
+        };
+        if first.is_empty() {
+            continue;
+        }
+        let Some(second) = cut_part(params, c, opening, cut, idx_right, word_multiplier) else {
+            going = false;
+            break;
+        };
+        let split = c.holes.partition_point(|&idx| idx < cut);
+        let (holes_first, holes_second) = c.holes.split_at(split);
+        'firsts: for i in first {
+            let one = &c.entries[i];
+            for &tile in &one.tiles[..holes_first.len()] {
+                if tile & 0x80 == 0 {
+                    counts[tile as usize] += 1;
+                }
+            }
+            for (&idx, &tile) in holes_first.iter().zip(&one.tiles) {
+                params.word_strip_buffer[idx as usize] = tile;
+            }
+            for j in second.clone() {
+                let two = &c.entries[j];
+                if one.blanks + two.blanks > pool_blanks {
+                    continue;
+                }
+                let tiles = &two.tiles[..holes_second.len()];
+                let mut held = true;
+                for &tile in tiles {
+                    if tile & 0x80 == 0 {
+                        counts[tile as usize] += 1;
+                        held &= counts[tile as usize] <= params.rack_tally[tile as usize];
+                    }
+                }
+                for &tile in tiles {
+                    if tile & 0x80 == 0 {
+                        counts[tile as usize] -= 1;
+                    }
+                }
+                if !held {
+                    continue;
+                }
+                let seen = params.jumbled.seen;
+                params.jumbled.seen += 1;
+                if !params.jumbled.window.contains(&seen) {
+                    continue;
+                }
+                for (&idx, &tile) in holes_second.iter().zip(tiles) {
+                    params.word_strip_buffer[idx as usize] = tile;
+                }
+                params.threshold = (params.callback)(
+                    idx_left,
+                    &params.word_strip_buffer[idx_left as usize..idx_right as usize],
+                    fixed + one.raw + two.raw,
+                    0,
+                );
+                if stops_walk(params.threshold) {
+                    going = false;
+                    break 'firsts;
+                }
+            }
+            for &tile in &one.tiles[..holes_first.len()] {
+                if tile & 0x80 == 0 {
+                    counts[tile as usize] -= 1;
+                }
+            }
+        }
+        if !going {
+            break;
+        }
+    }
+    counts.fill(0);
+    for &idx in &c.holes {
+        params.word_strip_buffer[idx as usize] = 0;
+    }
+    going
+}
+
+// the entries of the part left..right of a span weighed under its word
+// multiplier: none when the part is no jumble, one with no tiles when the
+// board fills it, else each multiset the kad completes from the part's board
+// letters with as many tiles as the part has holes, each blank choice the pool
+// allows, in its best arrangement, the best kept for each tiles placed; None
+// when out of memory
+fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kwg::Node>(
+    params: &mut GenPlaceMovesParams<'_, CallbackType, N, L>,
+    c: &mut CutScratch,
+    opening: Option<bool>,
+    left: i8,
+    right: i8,
+    word_multiplier: i32,
+) -> Option<std::ops::Range<usize>> {
+    if let Some(part) = c
+        .parts
+        .iter()
+        .find(|p| (p.left, p.right, p.word_multiplier) == (left, right, word_multiplier))
+    {
+        return Some(part.entries.clone());
+    }
+    let game_config = params.board_snapshot.game_config;
+    let alphabet = game_config.alphabet();
+    let alphabet_len = alphabet.len();
+    let kwg = params.board_snapshot.vocab.words();
+    let danger = opening.map(|down| game_config.board_layout().danger_stars(down));
+    let mut forced = [0u8; MAX_ALPHABET_LEN];
+    let mut holes = [0i8; CUT_TILES];
+    let mut num_holes = 0;
+    for idx in left..right {
+        let tile = params.board_strip[idx as usize];
+        if tile == 0 {
+            holes[num_holes] = idx;
+            num_holes += 1;
+        } else {
+            forced[(tile & 0x7f) as usize] += 1;
+        }
+    }
+    let start = c.entries.len();
+    if num_holes == 0 {
+        if kwg.accepts_alpha_of_len(&forced[..alphabet_len as usize], alphabet_len) {
+            if c.entries.try_reserve(1).is_err() {
+                return None;
+            }
+            c.entries.push(CutEntry {
+                tiles: [0; CUT_TILES],
+                raw: 0,
+                value: 0,
+                blanks: 0,
+            });
+        }
+    } else {
+        let max_size = params.num_max_played;
+        let (lists, kept) = params.jumbled.find(&forced, max_size as usize);
+        if !kept {
+            collect_multisets(
+                &mut Collect {
+                    kwg,
+                    alphabet_len,
+                    forced: &forced,
+                    rack_tally: params.rack_tally,
+                    max_size,
+                    out: params.jumbled,
+                },
+                0,
+                1,
+                params.rack_tally[0],
+                0,
+            );
+            if !params.jumbled.splits.out_of_memory {
+                params.jumbled.put_found(max_size as usize);
+            }
+        }
+        if params.jumbled.splits.out_of_memory {
+            return None;
+        }
+        let holes = &holes[..num_holes];
+        let mut hole_weights = [0i32; CUT_TILES];
+        let mut hole_allowed = [0u64; CUT_TILES];
+        let mut hole_danger = [false; CUT_TILES];
+        for (k, &idx) in holes.iter().enumerate() {
+            let idx = idx as usize;
+            hole_weights[k] = i32::from(params.remaining_tile_multipliers_strip[idx])
+                * (word_multiplier + i32::from(params.perpendicular_word_multipliers_strip[idx]));
+            hole_allowed[k] = params.allowed_strip[idx];
+            hole_danger[k] = danger.is_some_and(|danger| danger[idx]);
+        }
+        c.by_tiles.clear();
+        for which in params.jumbled.list(lists + num_holes) {
+            let at = params.jumbled.by_size[which];
+            let fill = CutFill {
+                weights: &hole_weights[..num_holes],
+                allowed: &hole_allowed[..num_holes],
+                danger: &hole_danger[..num_holes],
+                alphabet,
+                rack_tally: params.rack_tally,
+                letters: &params.jumbled.multisets[at..at + num_holes],
+            };
+            if !cut_designate(c, &fill, &mut [0u8; CUT_TILES], 0, 0) {
+                return None;
+            }
+        }
+    }
+    if c.parts.try_reserve(1).is_err() {
+        return None;
+    }
+    c.parts.push(CutPart {
+        left,
+        right,
+        word_multiplier,
+        entries: start..c.entries.len(),
+    });
+    Some(start..c.entries.len())
+}
+
+// a part's holes and the letters (ascending) to fill them from the pool: on
+// each hole, what a tile's score is worth, the letters it allows, and whether
+// the opening's penalty falls on a vowel there
+struct CutFill<'a> {
+    weights: &'a [i32],
+    allowed: &'a [u64],
+    danger: &'a [bool],
+    alphabet: &'a alphabet::Alphabet,
+    rack_tally: &'a [u8],
+    letters: &'a [u8],
+}
+
+// each choice of blanks for the runs of letters from from on: a run's letters
+// past the pool's own are blanks, and more may be while the pool has blanks
+// left; blanks[i] counts those of the run starting at i. each choice goes to
+// cut_place. false when out of memory
+fn cut_designate(
+    c: &mut CutScratch,
+    fill: &CutFill<'_>,
+    blanks: &mut [u8; CUT_TILES],
+    from: usize,
+    blanks_used: u8,
+) -> bool {
+    let letters = fill.letters;
+    if from == letters.len() {
+        return cut_place(c, fill, blanks, blanks_used);
+    }
+    let letter = letters[from];
+    let mut end = from;
+    while end < letters.len() && letters[end] == letter {
+        end += 1;
+    }
+    let count = (end - from) as u8;
+    let fewest = count.saturating_sub(fill.rack_tally[letter as usize]);
+    for blank in fewest..=count {
+        if blanks_used + blank > fill.rack_tally[0] {
+            break;
+        }
+        blanks[from] = blank;
+        if !cut_designate(c, fill, blanks, end, blanks_used + blank) {
+            return false;
+        }
+    }
+    true
+}
+
+// one blank choice's best arrangement in the holes, kept if it is its tiles'
+// best so far; false when out of memory
+fn cut_place(
+    c: &mut CutScratch,
+    fill: &CutFill<'_>,
+    blanks: &[u8; CUT_TILES],
+    num_blanks: u8,
+) -> bool {
+    let (alphabet, letters) = (fill.alphabet, fill.letters);
+    let place = fill;
+    let n = letters.len();
+    // the tiles, a run's blanks first, and each one's score
+    let mut tiles = [0u8; CUT_TILES];
+    let mut scores = [0i32; CUT_TILES];
+    let mut naturals = [0u8; CUT_TILES];
+    let mut num_naturals = 0;
+    let mut i = 0;
+    while i < n {
+        let letter = letters[i];
+        let mut end = i;
+        while end < n && letters[end] == letter {
+            end += 1;
+        }
+        for k in i..end {
+            let blank = k - i < usize::from(blanks[i]);
+            tiles[k] = if blank { letter | 0x80 } else { letter };
+            scores[k] = alphabet.scaled_score(if blank { 0 } else { letter }).raw();
+            if !blank {
+                naturals[num_naturals] = letter;
+                num_naturals += 1;
+            }
+        }
+        i = end;
+    }
+    let worth = |k: usize, j: usize| -> Option<i32> {
+        let tile = tiles[k] & 0x7f;
+        (place.allowed[j] & (1 << tile) != 0).then(|| {
+            scores[k] * place.weights[j]
+                - if place.danger[j] && alphabet.is_vowel(tile) {
+                    equity::OPENING_HOTSPOT_PENALTY
+                } else {
+                    0
+                }
+        })
+    };
+    // the best assignment of tiles to holes, a tile at a time over the sets of
+    // holes filled
+    let full = (1usize << n) - 1;
+    let mut best = [i32::MIN; 1 << CUT_TILES];
+    let mut last = [0u8; 1 << CUT_TILES];
+    best[0] = 0;
+    for mask in 0..full {
+        if best[mask] == i32::MIN {
+            continue;
+        }
+        let k = mask.count_ones() as usize;
+        for j in 0..n {
+            if mask & (1 << j) != 0 {
+                continue;
+            }
+            if let Some(worth) = worth(k, j) {
+                let next = mask | (1 << j);
+                if best[mask] + worth > best[next] {
+                    best[next] = best[mask] + worth;
+                    last[next] = j as u8;
+                }
+            }
+        }
+    }
+    if best[full] == i32::MIN {
+        return true;
+    }
+    let mut placed = [0u8; CUT_TILES];
+    let mut raw = 0;
+    let mut mask = full;
+    while mask != 0 {
+        let j = usize::from(last[mask]);
+        let k = mask.count_ones() as usize - 1;
+        placed[j] = tiles[k];
+        raw += scores[k] * place.weights[j];
+        mask ^= 1 << j;
+    }
+    let entry = CutEntry {
+        tiles: placed,
+        raw,
+        value: best[full],
+        blanks: num_blanks,
+    };
+    match c.by_tiles.get(&(naturals, num_blanks)) {
+        Some(&at) => {
+            if entry.value > c.entries[at].value {
+                c.entries[at] = entry;
+            }
+        }
+        None => {
+            if c.entries.try_reserve(1).is_err() || c.by_tiles.try_reserve(1).is_err() {
+                return false;
+            }
+            c.by_tiles.insert((naturals, num_blanks), c.entries.len());
+            c.entries.push(entry);
+        }
+    }
+    true
 }
 
 struct SubsetScratch {
