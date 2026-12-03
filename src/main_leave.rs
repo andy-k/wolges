@@ -996,6 +996,11 @@ struct SummaryInOut {
 struct Generate {
     summary: String,
     leaves: String,
+    #[arg(
+        long,
+        help = "read each row as a leave already valued, as census --completion-weights writes them, not as a full rack to split"
+    )]
+    leave_rows: bool,
     #[arg(long, help = "print no progress")]
     quiet: bool,
 }
@@ -1879,6 +1884,7 @@ fn run(
                 .has_headers(false)
                 .from_reader(make_reader(&a.summary)?),
             csv::Writer::from_writer(make_writer(&a.leaves)?),
+            a.leave_rows,
             a.quiet,
         ),
         Task::GenerateFull(a) => generate_leaves::<_, _, true>(
@@ -1887,6 +1893,7 @@ fn run(
                 .has_headers(false)
                 .from_reader(make_reader(&a.summary)?),
             csv::Writer::from_writer(make_writer(&a.leaves)?),
+            a.leave_rows,
             a.quiet,
         ),
         Task::Study(a) => {
@@ -5169,6 +5176,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
     game_config: game_config::GameConfig,
     mut csv_in: csv::Reader<Readable>,
     mut csv_out: csv::Writer<W>,
+    leave_rows: bool,
     quiet: bool,
 ) -> error::Returns<()> {
     let mut stdout_or_stderr = boxed_stdout_or_stderr();
@@ -5212,10 +5220,13 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
             .or_insert(thing);
     }
     drop(csv_in);
-    // ("", total_equity, row_count) must exist.
-    full_rack_map
-        .remove([][..].into())
-        .ok_or("input file does not include totals line")?;
+    // ("", total_equity, row_count) must exist; of leave rows, it is the empty
+    // leave's own, kept as such
+    if !leave_rows {
+        full_rack_map
+            .remove([][..].into())
+            .ok_or("input file does not include totals line")?;
+    }
 
     let leave_size = game_config.rack_size() - 1 + u8::from(IS_FULL_RACK);
 
@@ -5223,7 +5234,11 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
     let mut subrack_map = fash::MyHashMap::<bites::Bites, Cumulate>::default();
 
     let mut subrack_support = fash::MyHashMap::<bites::Bites, u64>::default();
-    {
+    if leave_rows {
+        // each row a leave already valued, its own sum and count: nothing to
+        // split, nor to smooth
+        subrack_map = full_rack_map;
+    } else {
         let word_prob = prob::WordProbability::new(game_config.alphabet());
         let mut full_rack_tally = vec![0u8; rack_tally.len()];
         let mut subrack_tally = vec![0u8; rack_tally.len()];
@@ -5296,7 +5311,8 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
     generate_exchanges(&mut ExchangeEnv {
         found_exchange_move: |rack_bytes: &[u8]| {
             let mut new_v = if let Some(v) = subrack_map.get(rack_bytes) {
-                if subrack_support.get(rack_bytes).copied().unwrap_or(0) >= smooth_min {
+                if leave_rows || subrack_support.get(rack_bytes).copied().unwrap_or(0) >= smooth_min
+                {
                     v.equity / v.count as f64
                 } else {
                     // perform smoothing if there are too few samples.
@@ -5305,7 +5321,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
             } else {
                 f64::NAN
             };
-            if new_v.is_nan() {
+            if new_v.is_nan() && !leave_rows {
                 rack_tally.iter_mut().for_each(|m| *m = 0);
                 rack_bytes
                     .iter()
@@ -12148,16 +12164,22 @@ WCMP_P1_SCORE 402.000000
 
     // what generate (generate-full when full) writes from a summary
     #[inline]
-    fn generated(summary: &[u8], full: bool) -> Vec<u8> {
+    fn generated(summary: &[u8], leave_rows: bool, full: bool) -> Vec<u8> {
         let mut out = Vec::new();
         let reader = csv::ReaderBuilder::new()
             .has_headers(false)
             .from_reader(summary);
         let writer = csv::Writer::from_writer(&mut out);
         if full {
-            generate_leaves::<_, _, true>(english_racks_of_four(), reader, writer, true)
+            generate_leaves::<_, _, true>(english_racks_of_four(), reader, writer, leave_rows, true)
         } else {
-            generate_leaves::<_, _, false>(english_racks_of_four(), reader, writer, true)
+            generate_leaves::<_, _, false>(
+                english_racks_of_four(),
+                reader,
+                writer,
+                leave_rows,
+                true,
+            )
         }
         .unwrap();
         out
@@ -12200,7 +12222,7 @@ WCMP_P1_SCORE 402.000000
             let filled = census_fill_in(&lat, &held, &mut value, max_keep).unwrap();
             smoothed_some |= smoothed > 0;
             filled_some |= filled > 0;
-            let text = String::from_utf8(generated(&summary, full)).unwrap();
+            let text = String::from_utf8(generated(&summary, false, full)).unwrap();
             let mut rows = 0;
             for line in text.lines() {
                 let (leave, v) = line.split_once(',').unwrap();
@@ -12222,6 +12244,40 @@ WCMP_P1_SCORE 402.000000
             assert_eq!(rows, kept);
         }
         assert!(smoothed_some && filled_some);
+    }
+
+    #[test]
+    #[inline]
+    fn the_census_takes_its_leave_rows_as_generate_does() {
+        let game_config = english_racks_of_four();
+        let alphabet = game_config.alphabet();
+        let rack_size = game_config.rack_size() as usize;
+        let lat = census::MultisetLattice::new(alphabet.len() as usize, rack_size).unwrap();
+        let bag = (0..alphabet.len())
+            .map(|t| alphabet.freq(t))
+            .collect::<Vec<_>>();
+        let held = census_held(&lat, &bag, 2).unwrap();
+        // every multiset the tiles hold valued on 1 to 40 boards, the empty
+        // one on 64, but one in seven of two tiles or more, which fill in
+        let mut sums = vec![0i64; lat.len()];
+        let mut counts = vec![0u64; lat.len()];
+        for (idx, (sum, count)) in sums.iter_mut().zip(&mut counts).enumerate() {
+            if held[idx] && (idx < lat.size_start(2) || idx % 7 != 0) {
+                *count = if idx == 0 { 64 } else { 1 + idx as u64 % 40 };
+                *sum = ((idx as i64 * 7919) % 50_000 - 25_000) * *count as i64;
+            }
+        }
+        let (summary, _) = census_summary_bytes(&lat, alphabet, (&sums, &counts, 0), 2).unwrap();
+        for full in [false, true] {
+            let max_keep = rack_size - usize::from(!full);
+            let mut value = census_board_means(&lat, &sums, &counts).unwrap();
+            assert!(census_fill_in(&lat, &held, &mut value, max_keep).unwrap() > 0);
+            let (leaves, _) = census_leaves_csv(&lat, alphabet, &value, max_keep, 2).unwrap();
+            assert_eq!(
+                String::from_utf8(leaves).unwrap(),
+                String::from_utf8(generated(&summary, true, full)).unwrap()
+            );
+        }
     }
 
     #[test]
@@ -12585,6 +12641,7 @@ WCMP_P1_SCORE 402.000000
                 .has_headers(false)
                 .from_reader(summary.as_bytes()),
             csv::Writer::from_writer(Vec::new()),
+            false,
             true,
         );
         assert_eq!(
