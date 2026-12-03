@@ -77,24 +77,6 @@ fn make_writer(filename: &str) -> Result<Box<dyn std::io::Write>, std::io::Error
 }
 
 #[inline]
-fn census_snapshot_name(path: &str) -> Option<(String, usize)> {
-    let name = std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    name.strip_prefix("census-gen-")
-        .and_then(|r| r.strip_suffix(".klv2"))
-        .and_then(|r| r.split_once('-'))
-        .filter(|(rid, _)| u64::from_str_radix(rid, 16).is_ok())
-        .and_then(|(rid, gg)| Some((rid.to_owned(), gg.parse::<usize>().ok()?)))
-}
-
-#[inline]
-fn continued_seed(seed: Option<u64>, state_seed: u64) -> u64 {
-    seed.unwrap_or(state_seed)
-}
-
-#[inline]
 fn part_path(path: &str) -> String {
     format!("{path}.part")
 }
@@ -489,29 +471,11 @@ struct Census {
     seed: Option<u64>,
     #[arg(
         long,
-        value_name = "SNAPSHOT",
-        help = "continue from this census-gen-<stamp>-<generation>.klv2"
-    )]
-    resume: Option<String>,
-    #[arg(
-        long,
         value_name = "N",
         default_value_t = 0,
         help = "keep the last generation sampling boards until every full rack the tiles can deal is valued on N boards"
     )]
     min_boards: u64,
-    #[arg(
-        long,
-        help = "also write where the census stands after its generations as census-state-<stamp>.bin, which --continue reads"
-    )]
-    keep_state: bool,
-    #[arg(
-        long = "continue",
-        value_name = "STATE",
-        conflicts_with = "resume",
-        help = "run the generations given after those of the census that wrote this census-state-<stamp>.bin, with its leaves and its seed unless one is given, as if they had ended its own: continuing 3x256,2048 with 2x100 runs what 3x256,2048,2x100 runs"
-    )]
-    continue_state: Option<String>,
     #[arg(
         long,
         help = "also write the full-length leaves (what dynamic leaves read)"
@@ -1364,10 +1328,7 @@ fn run(
                     board_counts,
                     seed: a.seed,
                     threads,
-                    resume: a.resume,
                     min_boards: a.min_boards,
-                    keep_state: a.keep_state,
-                    continue_state: a.continue_state,
                     full: a.full,
                     completion_weights: a.completion_weights,
                     per_board_centering: a.per_board_centering,
@@ -3980,157 +3941,11 @@ struct CensusParams {
     board_counts: Vec<u64>,
     seed: Option<u64>,
     threads: usize,
-    resume: Option<String>,
     min_boards: u64,
-    keep_state: bool,
-    continue_state: Option<String>,
     full: bool,
     completion_weights: bool,
     per_board_centering: bool,
     quiet: bool,
-}
-
-// where a census stands after its generations, as --keep-state writes it and
-// --continue reads it, every number low byte first: the number of letters and
-// the rack size, a byte each; the tiles' counts, a byte a letter; the seed and
-// the generations run, u64s; then runs of one value a multiset, in the
-// lattice's order: i32s (the leaves a next generation values its boards with,
-// in thousandths of a point), f64s (each leave before its rounding to them,
-// which the census writes), and bytes (1 if a generation valued it, else 0).
-// The runs fill the rest, so their size gives the number of multisets, which
-// must be the lattice's.
-struct CensusState {
-    num_letters: usize,
-    rack_size: usize,
-    freqs: Vec<u8>,
-    seed: u64,
-    gens: u64,
-    leave: Vec<i32>,
-    exact: Vec<f64>,
-    ever: Vec<bool>,
-}
-
-#[inline]
-fn census_state_bytes(st: &CensusState) -> Vec<u8> {
-    let n = st.leave.len();
-    let mut bin = Vec::with_capacity(2 + st.freqs.len() + 8 + 8 + n * 13);
-    bin.extend([st.num_letters as u8, st.rack_size as u8]);
-    bin.extend_from_slice(&st.freqs);
-    bin.extend_from_slice(&st.seed.to_le_bytes());
-    bin.extend_from_slice(&st.gens.to_le_bytes());
-    for v in &st.leave {
-        bin.extend_from_slice(&v.to_le_bytes());
-    }
-    for v in &st.exact {
-        bin.extend_from_slice(&v.to_le_bytes());
-    }
-    bin.extend(st.ever.iter().map(|&v| u8::from(v)));
-    bin
-}
-
-#[inline]
-fn census_state_from_bytes(bytes: &[u8], what: &str) -> error::Returns<CensusState> {
-    fn take<'a>(
-        bytes: &'a [u8],
-        at: &mut usize,
-        len: usize,
-        what: &str,
-    ) -> error::Returns<&'a [u8]> {
-        let s = at
-            .checked_add(len)
-            .and_then(|end| bytes.get(*at..end))
-            .ok_or_else(|| format!("{what} ends early: not a whole census state"))?;
-        *at += len;
-        Ok(s)
-    }
-    fn word(bytes: &[u8], at: &mut usize, what: &str) -> error::Returns<u64> {
-        Ok(u64::from_le_bytes(take(bytes, at, 8, what)?.try_into()?))
-    }
-    let mut at = 0;
-    let num_letters = take(bytes, &mut at, 1, what)?[0] as usize;
-    let rack_size = take(bytes, &mut at, 1, what)?[0] as usize;
-    let freqs = take(bytes, &mut at, num_letters, what)?.to_vec();
-    let seed = word(bytes, &mut at, what)?;
-    let gens = word(bytes, &mut at, what)?;
-    // the bytes each multiset takes across the runs
-    let per = 4 + 8 + 1;
-    let rest = bytes.len() - at;
-    if !rest.is_multiple_of(per) {
-        return Err(format!("{what} is not a whole census state").into());
-    }
-    let n = rest / per;
-    let leave = take(bytes, &mut at, n * 4, what)?
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&c| i32::from_le_bytes(c))
-        .collect();
-    let exact = take(bytes, &mut at, n * 8, what)?
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|&c| f64::from_le_bytes(c))
-        .collect();
-    let ever = take(bytes, &mut at, n, what)?
-        .iter()
-        .map(|&v| v != 0)
-        .collect();
-    Ok(CensusState {
-        num_letters,
-        rack_size,
-        freqs,
-        seed,
-        gens,
-        leave,
-        exact,
-        ever,
-    })
-}
-
-// a generation snapshot's means before their rounding to whole millipoints,
-// written beside it: one f64 a leave, low byte first, for the leaves the
-// snapshot holds (each multiset of 1 to rack_size tiles a generation up to it
-// valued) in the lattice's order. --resume reads them back, so that a leave no
-// later generation values is written as one unbroken run writes it.
-#[inline]
-fn census_means_path(snapshot: &str) -> String {
-    format!(
-        "{}.means",
-        snapshot.strip_suffix(".klv2").unwrap_or(snapshot)
-    )
-}
-
-#[inline]
-fn census_means_bytes(lat: &census::MultisetLattice, ever: &[bool], exact: &[f64]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for idx in (lat.size_start(1)..lat.len()).filter(|&idx| ever[idx]) {
-        bytes.extend_from_slice(&exact[idx].to_le_bytes());
-    }
-    bytes
-}
-
-// the means census_means_bytes wrote, read into exact at the leaves ever marks
-#[inline]
-fn census_means_from_bytes(
-    lat: &census::MultisetLattice,
-    ever: &[bool],
-    bytes: &[u8],
-    exact: &mut [f64],
-    what: &str,
-) -> error::Returns<()> {
-    let held = (lat.size_start(1)..lat.len()).filter(|&idx| ever[idx]);
-    let num_held = held.clone().count();
-    if bytes.len() != num_held * 8 {
-        return Err(format!(
-            "{what} holds {} bytes, not 8 for each of the snapshot's {num_held} leaves",
-            bytes.len()
-        )
-        .into());
-    }
-    for (idx, value) in held.zip(bytes.as_chunks::<8>().0) {
-        exact[idx] = f64::from_le_bytes(*value);
-    }
-    Ok(())
 }
 
 // a board's means added into the census's sums and counts, each less the
@@ -4245,30 +4060,6 @@ impl BoardOrder {
 }
 
 #[inline]
-fn resume_snapshot_leaves<L: kwg::Node>(
-    lat: &census::MultisetLattice,
-    bytes: &[u8],
-    resume_klv: &klv::Klv<L>,
-    rack_size: usize,
-    tally_buf: &mut [u8],
-    (leave_cur, ever): (&mut [i32], &mut [bool]),
-) -> error::Returns<()> {
-    for (leave, _) in klv::read_leaves_alloc::<L>(bytes)? {
-        if leave.len() > rack_size {
-            continue;
-        }
-        tally_buf.fill(0);
-        for &tile in leave.iter() {
-            tally_buf[tile as usize] += 1;
-        }
-        let idx = lat.rank(tally_buf)? as usize;
-        leave_cur[idx] = resume_klv.leave_value_from_tally(tally_buf).raw();
-        ever[idx] = true;
-    }
-    Ok(())
-}
-
-#[inline]
 fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
@@ -4278,10 +4069,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
         board_counts,
         seed,
         threads,
-        resume,
         min_boards,
-        keep_state,
-        continue_state,
         full,
         completion_weights,
         per_board_centering,
@@ -4305,45 +4093,6 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
         1
     } else {
         (high_tiles - low_tiles + 1) as u64
-    };
-
-    // --continue: the generations given, after those of the census that wrote
-    // the state, as if they had ended that census's own spec: its seed, its
-    // leaves, and which of them its generations valued
-    let continued = match &continue_state {
-        Some(path) => {
-            if path.ends_with(".part") {
-                wolges::return_error!(format!("{path} is a part file, not a census state"))
-            }
-            let st = census_state_from_bytes(&read_input(path)?, path)?;
-            writeln!(
-                boxed_stdout_or_stderr(),
-                "census: continuing {path}: {} {} done, {} more, seed {}",
-                st.gens,
-                plural(st.gens, "generation", "generations"),
-                board_counts.len(),
-                continued_seed(seed, st.seed)
-            )?;
-            Some(st)
-        }
-        None => None,
-    };
-    // the generations a continued census has done stand first in its spec, with
-    // no boards, so that the next one is numbered as the one it follows
-    let resumed_gens = usize::try_from(continued.as_ref().map_or(0, |st| st.gens))?;
-    let (board_counts, seed) = match &continued {
-        Some(st) => {
-            let mut counts = Vec::new();
-            counts.try_reserve_exact(
-                resumed_gens
-                    .checked_add(board_counts.len())
-                    .ok_or("too many census generations")?,
-            )?;
-            counts.resize(resumed_gens, 0);
-            counts.extend(board_counts);
-            (counts, Some(continued_seed(seed, st.seed)))
-        }
-        None => (board_counts, seed),
     };
 
     let gens = board_counts.len();
@@ -4401,66 +4150,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
     census::fill_lattice_klv_leaves(&lat, &mut leave_cur, &arc_klv0);
     let mut tally_buf = vec![0u8; num_letters];
 
-    let (start_gen, census_run_epoch, resumed) = if let Some(path) = resume {
-        let Some((rid, num)) = census_snapshot_name(&path) else {
-            wolges::return_error!(format!(
-                "--resume wants a census-gen-<stamp>-<generation>.klv2 snapshot, got {path}"
-            ))
-        };
-        // a snapshot is a klv2 file, its leaves' graph a kwg's
-        let mut bytes = read_input(&path)?;
-        klv::repack_in_place::<kwg::Node22, L>(&mut bytes)?;
-        let resume_klv = klv::Klv::<L>::from_bytes_alloc(&bytes)?;
-        game_config.check_klv(&resume_klv)?;
-        // the snapshot holds every leave its generation or an earlier one
-        // valued: those take its values and count as valued, and every other
-        // multiset keeps leave0's value, all as in one unbroken run
-        let mut ever = lat.dense(false)?;
-        resume_snapshot_leaves(
-            &lat,
-            &bytes,
-            &resume_klv,
-            rack_size,
-            &mut tally_buf,
-            (&mut leave_cur, &mut ever),
-        )?;
-        let mut exact = leave_cur.iter().map(|&v| f64::from(v)).collect::<Vec<_>>();
-        let means = census_means_path(&path);
-        match read_input(&means) {
-            Ok(bytes) => census_means_from_bytes(&lat, &ever, &bytes, &mut exact, &means)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => writeln!(
-                boxed_stdout_or_stderr(),
-                "census: no {means}: a leave no later generation values is written in the snapshot's whole millipoints"
-            )?,
-            Err(e) => return Err(e.into()),
-        }
-        writeln!(
-            boxed_stdout_or_stderr(),
-            "census: resuming from {path} (gen {num} done) -> starting gen {}",
-            num + 1
-        )?;
-        (num, rid, Some((ever, exact)))
-    } else if let Some(st) = continued {
-        // a continued census values its boards with the stored leaves, on the
-        // same lattice and tiles, and writes the stored means where none of its
-        // own generations values a multiset
-        if st.num_letters != num_letters || st.rack_size != rack_size || st.freqs != base_freqs {
-            return Err("the census state is of other tiles or another rack size".into());
-        }
-        if st.leave.len() != lat.len() {
-            return Err(format!(
-                "the census state holds {} multisets, not the lattice's {}",
-                st.leave.len(),
-                lat.len()
-            )
-            .into());
-        }
-        leave_cur.copy_from_slice(&st.leave);
-        (resumed_gens, run_stamp(), Some((st.ever, st.exact)))
-    } else {
-        (0, run_stamp(), None)
-    };
-    let (resumed_ever, resumed_exact) = resumed.unzip();
+    let census_run_epoch = run_stamp();
     let apportion = if completion_weights {
         writeln!(
             boxed_stdout_or_stderr(),
@@ -4482,20 +4172,10 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
         )?;
     }
 
-    if start_gen >= gens {
-        writeln!(
-            boxed_stdout_or_stderr(),
-            "census: {start_gen} of {gens} {} done, none left to run",
-            plural(gens as u64, "generation", "generations"),
-        )?;
-        return Ok(());
-    }
-
     // the leaves as the means found them, before the rounding to whole
     // millipoints the next generation plays with: what the census writes
-    let leave_exact = std::sync::Mutex::new(
-        resumed_exact.unwrap_or_else(|| leave_cur.iter().map(|&v| f64::from(v)).collect()),
-    );
+    let leave_exact =
+        std::sync::Mutex::new(leave_cur.iter().map(|&v| f64::from(v)).collect::<Vec<_>>());
     // each multiset's best leave among its subsets, where every board that
     // scatters starts: the same for a generation's boards, so worked out once a
     // generation
@@ -4528,7 +4208,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
         0u64,
         0u64,
         if multigen {
-            resumed_ever.unwrap_or_else(|| vec![false; lat_len])
+            vec![false; lat_len]
         } else {
             Vec::new()
         },
@@ -4735,7 +4415,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
                 };
 
 
-                let mut gen_idx = start_gen;
+                let mut gen_idx = 0;
 
                 let mut num_boards = board_counts[gen_idx];
                 // where the boards being taken start: a generation's first, or
@@ -4991,31 +4671,21 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
                             let lv = leave_lock.read().unwrap();
                             let desired =
                                 format!("census-gen-{census_run_epoch}-{:02}.klv2", gen_idx + 1);
-                            let p = match census_klv2_bytes(
+                            match census_klv2_bytes(
                                 &lat,
                                 &|i| f64::from(lv[i]),
                                 0.0,
                                 &|i| ever[i],
-                                true, // resume snapshots stay full
+                                // a snapshot holds the full racks' values too
+                                true,
                             )
                             .and_then(|(bin, nk)| Ok((write_whole_claimed(&desired, &bin)?, nk)))
                             {
                                 Ok((p, nk)) => { writeln!(boxed_stdout_or_stderr(),
  "census: persisted gen {} -> {p} ({nk} leaves)",
-                                    gen_idx + 1).ok(); p },
-                                Err(e) => { writeln!(boxed_stdout_or_stderr(),
- "census: gen {} klv2 persist failed: {e}",
-                                    gen_idx + 1).ok(); desired },
-                            };
-                            let q = census_means_path(&p);
-                            let bytes =
-                                census_means_bytes(&lat, &ever, &leave_exact.lock().unwrap());
-                            match write_whole(&q, &bytes) {
-                                Ok(q) => { writeln!(boxed_stdout_or_stderr(),
- "census: persisted gen {} means -> {q}",
                                     gen_idx + 1).ok(); },
                                 Err(e) => { writeln!(boxed_stdout_or_stderr(),
- "census: gen {} means persist failed: {e}",
+ "census: gen {} klv2 persist failed: {e}",
                                     gen_idx + 1).ok(); },
                             }
                         }
@@ -5044,7 +4714,6 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
     })?;
 
     let (accum_sum, accum_cnt, _, _, ever) = shared.into_inner().unwrap();
-    let leave_final = leave_lock.into_inner().unwrap();
     let leave_exact = leave_exact.into_inner().unwrap();
 
     let value_mp = |idx: usize| -> f64 {
@@ -5186,48 +4855,6 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send
         "census: wrote the last generation's summary to {summary_name} ({num_racks} full racks)"
     )?;
 
-    if keep_state {
-        // what a next generation starts from: after generations, the leaves,
-        // means, and valued multisets the last left; after one alone, which
-        // leaves its input's as they were, those its means make, as a
-        // generation's end makes them
-        let (leave, exact, ever) = if multigen {
-            (leave_final, leave_exact, ever)
-        } else {
-            let base = if accum_cnt[empty_rank] > 0 {
-                accum_sum[empty_rank] as f64 / accum_cnt[empty_rank] as f64
-            } else {
-                0.0
-            };
-            let mut leave = leave_final;
-            let mut exact = leave_exact;
-            for idx in 0..lat_len {
-                if accum_cnt[idx] > 0 {
-                    exact[idx] = accum_sum[idx] as f64 / accum_cnt[idx] as f64 - base;
-                    leave[idx] = checked_rounded_millipoints(exact[idx])?;
-                }
-            }
-            (leave, exact, accum_cnt.iter().map(|&c| c > 0).collect())
-        };
-        let state_name = write_whole_claimed(
-            &format!("census-state-{census_run_epoch}.bin"),
-            &census_state_bytes(&CensusState {
-                num_letters,
-                rack_size,
-                freqs: base_freqs,
-                seed,
-                gens: gens as u64,
-                leave,
-                exact,
-                ever,
-            }),
-        )?;
-        writeln!(
-            boxed_stdout_or_stderr(),
-            "census: wrote its state after {gens} {} to {state_name}",
-            plural(gens as u64, "generation", "generations")
-        )?;
-    }
     Ok(())
 }
 
@@ -12193,45 +11820,6 @@ WCMP_P1_SCORE 402.000000
 
     #[test]
     #[inline]
-    fn census_state_reads_back_as_written() {
-        let st = CensusState {
-            num_letters: 3,
-            rack_size: 2,
-            freqs: vec![1, 2, 0],
-            seed: u64::MAX,
-            gens: 4,
-            leave: vec![0, -1500, 2500, i32::MIN, i32::MAX],
-            exact: vec![0.0, -1500.25, 2500.0, f64::MIN_POSITIVE, 1e15],
-            ever: vec![false, true, true, false, true],
-        };
-        let bytes = census_state_bytes(&st);
-        // the letters, the rack size, three tiles' counts, the seed, the
-        // generations, then five multisets
-        assert_eq!(bytes.len(), 1 + 1 + 3 + 8 + 8 + 5 * (4 + 8 + 1));
-        let back = census_state_from_bytes(&bytes, "state").unwrap();
-        assert_eq!(
-            (back.num_letters, back.rack_size, &back.freqs[..]),
-            (3, 2, &[1, 2, 0][..])
-        );
-        assert_eq!((back.seed, back.gens), (st.seed, 4));
-        assert_eq!(back.leave, st.leave);
-        assert_eq!(
-            back.exact.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            st.exact.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
-        );
-        assert_eq!(back.ever, st.ever);
-        // cut short, run on, or not a state at all: refused
-        assert!(census_state_from_bytes(&bytes[..bytes.len() - 1], "state").is_err());
-        let mut longer = bytes.clone();
-        longer.push(0);
-        assert!(census_state_from_bytes(&longer, "state").is_err());
-        let mut other = bytes.clone();
-        other[0] ^= 1;
-        assert!(census_state_from_bytes(&other, "state").is_err());
-    }
-
-    #[test]
-    #[inline]
     fn census_centers_a_leave_on_the_boards_that_value_it() {
         let mut sums = [0, 0];
         let mut counts = [0, 0];
@@ -12251,51 +11839,6 @@ WCMP_P1_SCORE 402.000000
         );
         assert_eq!(sums, [0, 3_000]);
         assert_eq!(counts, [2, 1]);
-    }
-
-    #[test]
-    #[inline]
-    fn census_means_read_back_at_the_leaves_written() {
-        // 3 letters, racks of 2: the empty multiset, 3 of 1 tile, and 6 of 2
-        let lat = census::MultisetLattice::new(3, 2).unwrap();
-        assert_eq!(
-            (lat.size_start(1), lat.size_start(2), lat.len()),
-            (1, 4, 10)
-        );
-        let mut ever = vec![false; lat.len()];
-        for idx in [0, 1, 4, 9] {
-            ever[idx] = true;
-        }
-        let exact = (0..lat.len())
-            .map(|idx| idx as f64 * -1.25 + 0.1)
-            .collect::<Vec<_>>();
-        let bytes = census_means_bytes(&lat, &ever, &exact);
-        // the empty multiset is no leave of a snapshot's
-        assert_eq!(bytes.len(), 3 * 8);
-        let mut back = vec![7.5; lat.len()];
-        census_means_from_bytes(&lat, &ever, &bytes, &mut back, "means").unwrap();
-        for idx in 0..lat.len() {
-            let want = if idx != 0 && ever[idx] {
-                exact[idx]
-            } else {
-                7.5
-            };
-            assert_eq!(back[idx].to_bits(), want.to_bits());
-        }
-        // cut short or run on: refused
-        let short = &bytes[..bytes.len() - 1];
-        assert!(census_means_from_bytes(&lat, &ever, short, &mut back, "means").is_err());
-        let mut longer = bytes.clone();
-        longer.extend_from_slice(&[0; 8]);
-        assert!(census_means_from_bytes(&lat, &ever, &longer, &mut back, "means").is_err());
-        assert_eq!(
-            census_means_path("census-gen-6ae6-04.klv2"),
-            "census-gen-6ae6-04.means"
-        );
-        assert_eq!(
-            census_means_path("dir/census-gen-6ae6-04_1.klv2"),
-            "dir/census-gen-6ae6-04_1.means"
-        );
     }
 
     #[test]
@@ -13262,170 +12805,6 @@ WCMP_P1_SCORE 402.000000
     }
 
     #[test]
-    fn a_resumed_census_passes_over_a_leave_longer_than_the_rack() {
-        let leaves: [bites::Bites; 3] = [[1][..].into(), [1, 2][..].into(), [1, 2, 2][..].into()];
-        let leaves_kwg = build::build(
-            build::BuildContent::DawgOnly,
-            build::BuildLayout::Wolges,
-            build::BuildOrder::Sorted,
-            &leaves,
-        )
-        .unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&((leaves_kwg.len() / 4) as u32).to_le_bytes());
-        bytes.extend_from_slice(&leaves_kwg);
-        bytes.extend_from_slice(&(leaves.len() as u32).to_le_bytes());
-        for v in [1.0f32, 2.0, 3.0] {
-            bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        let resume_klv = klv::Klv::<kwg::Node22>::from_bytes_alloc(&bytes).unwrap();
-        let lat = census::MultisetLattice::new(3, 2).unwrap();
-        let mut leave_cur = lat.dense(0i32).unwrap();
-        let mut ever = lat.dense(false).unwrap();
-        resume_snapshot_leaves(
-            &lat,
-            &bytes,
-            &resume_klv,
-            2,
-            &mut [0u8; 3],
-            (&mut leave_cur, &mut ever),
-        )
-        .unwrap();
-        assert_eq!(ever.iter().filter(|&&e| e).count(), 2);
-        let at = |tally: &[u8]| leave_cur[lat.rank(tally).unwrap() as usize];
-        assert_eq!(at(&[0, 1, 0]), equity::Points::new(1).scaled().raw());
-        assert_eq!(at(&[0, 1, 1]), equity::Points::new(2).scaled().raw());
-    }
-
-    #[test]
-    fn a_census_resumed_at_its_last_generation_runs_none() {
-        let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
-        let game_config = game_config::GameConfig::Static(game_config::StaticGameConfig {
-            rack_size: 2,
-            ..english
-        });
-        let leaves: [bites::Bites; 1] = [[1][..].into()];
-        let leaves_kwg = build::build(
-            build::BuildContent::DawgOnly,
-            build::BuildLayout::Wolges,
-            build::BuildOrder::Sorted,
-            &leaves,
-        )
-        .unwrap();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&((leaves_kwg.len() / 4) as u32).to_le_bytes());
-        bytes.extend_from_slice(&leaves_kwg);
-        bytes.extend_from_slice(&1u32.to_le_bytes());
-        bytes.extend_from_slice(&1.0f32.to_le_bytes());
-        let dir = format!(
-            "{}/target/census_resume-{}",
-            env!("CARGO_MANIFEST_DIR"),
-            std::process::id()
-        );
-        std::fs::create_dir_all(&dir).unwrap();
-        let snapshot = format!("{dir}/census-gen-6ae6-01.klv2");
-        std::fs::write(&snapshot, &bytes).unwrap();
-        let mut words = ["AE", "AT", "TA"]
-            .iter()
-            .map(|word| word.bytes().map(|c| c - b'A' + 1).collect::<Vec<u8>>()[..].into())
-            .collect::<Vec<bites::Bites>>();
-        words.sort_unstable();
-        let kwg_bytes = build::build(
-            build::BuildContent::Gaddawg,
-            build::BuildLayout::Wolges,
-            build::BuildOrder::Sorted,
-            &words,
-        )
-        .unwrap();
-        let klv = std::sync::Arc::new(klv::Klv::<kwg::Node24>::empty().unwrap());
-        generate_census_leaves(
-            game_config,
-            kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
-            klv.clone(),
-            klv,
-            CensusParams {
-                board_counts: vec![1],
-                seed: Some(1),
-                threads: 1,
-                resume: Some(snapshot.clone()),
-                min_boards: 0,
-                keep_state: false,
-                continue_state: None,
-                full: false,
-                completion_weights: false,
-                per_board_centering: false,
-                quiet: true,
-            },
-        )
-        .unwrap();
-        std::fs::remove_file(&snapshot).unwrap();
-        std::fs::remove_dir(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_continued_census_takes_another_seed() {
-        assert_eq!(continued_seed(None, 5), 5);
-        assert_eq!(continued_seed(Some(6), 5), 6);
-        let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
-        let game_config = game_config::GameConfig::Static(game_config::StaticGameConfig {
-            rack_size: 2,
-            ..english
-        });
-        let alphabet = game_config.alphabet();
-        let lat = census::MultisetLattice::new(alphabet.len() as usize, 2).unwrap();
-        let state = CensusState {
-            num_letters: alphabet.len() as usize,
-            rack_size: 2,
-            freqs: (0..alphabet.len()).map(|t| alphabet.freq(t)).collect(),
-            seed: 5,
-            gens: 1,
-            leave: vec![0; lat.len()],
-            exact: vec![0.0; lat.len()],
-            ever: vec![false; lat.len()],
-        };
-        let dir = format!(
-            "{}/target/census_continue-{}",
-            env!("CARGO_MANIFEST_DIR"),
-            std::process::id()
-        );
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = format!("{dir}/census-state.bin");
-        std::fs::write(&path, census_state_bytes(&state)).unwrap();
-        let mut words: Vec<wolges::bites::Bites> = vec![[1u8, 20][..].into(), [20u8, 1][..].into()];
-        words.sort_unstable();
-        let kwg_bytes = build::build(
-            build::BuildContent::Gaddawg,
-            build::BuildLayout::Wolges,
-            build::BuildOrder::Sorted,
-            &words,
-        )
-        .unwrap();
-        let klv = std::sync::Arc::new(klv::Klv::<kwg::Node24>::empty().unwrap());
-        let continued = generate_census_leaves(
-            game_config,
-            kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
-            klv.clone(),
-            klv,
-            CensusParams {
-                board_counts: Vec::new(),
-                seed: Some(6),
-                threads: 1,
-                resume: None,
-                min_boards: 0,
-                keep_state: false,
-                continue_state: Some(path.clone()),
-                full: false,
-                completion_weights: false,
-                per_board_centering: false,
-                quiet: true,
-            },
-        );
-        std::fs::remove_file(&path).unwrap();
-        std::fs::remove_dir(&dir).unwrap();
-        continued.unwrap();
-    }
-
-    #[test]
     fn openness_moves_takes_one_candidate() {
         let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
         let game_config = game_config::GameConfig::Static(game_config::StaticGameConfig {
@@ -13955,23 +13334,6 @@ WCMP_P1_SCORE 402.000000
             let _ = win_pct::WinPctTable::from_csv(b);
         });
 
-        let lat = census::MultisetLattice::new(3, 2).unwrap();
-        let st = CensusState {
-            num_letters: 3,
-            rack_size: 2,
-            freqs: vec![2, 3, 4],
-            seed: 7,
-            gens: 2,
-            leave: (0..lat.len() as i32).collect(),
-            exact: (0..lat.len()).map(|i| i as f64 * 0.5).collect(),
-            ever: (0..lat.len()).map(|i| i % 2 == 0).collect(),
-        };
-        let state_bytes = census_state_bytes(&st);
-        assert!(census_state_from_bytes(&state_bytes, "state").is_ok());
-        each_mangling(&state_bytes, &mut rng, &mut |b| {
-            let _ = census_state_from_bytes(b, "state");
-        });
-
         let mut tiles = String::from("?\t?\t2\t0\t0\t0\t0\n");
         for i in 1..5 {
             tiles.push_str(&format!("T{i}\tt{i}\t1\t{i}\t0\t0\t0\n"));
@@ -13980,21 +13342,6 @@ WCMP_P1_SCORE 402.000000
         each_mangling(tiles.as_bytes(), &mut rng, &mut |b| {
             let _ = alphabet::Alphabet::new_static_from_text(&String::from_utf8_lossy(b));
         });
-    }
-
-    #[test]
-    fn a_resume_takes_no_part_file() {
-        assert_eq!(
-            census_snapshot_name("dir/census-gen-6ae6-04.klv2"),
-            Some(("6ae6".to_owned(), 4))
-        );
-        let part = part_path("dir/census-gen-6ae6-04.klv2");
-        assert_eq!(part, "dir/census-gen-6ae6-04.klv2.part");
-        assert_eq!(census_snapshot_name(&part), None);
-        assert_eq!(
-            census_means_path("dir/census-gen-6ae6-04.klv2"),
-            "dir/census-gen-6ae6-04.means"
-        );
     }
 
     fn write_whole_dir(name: &str) -> String {
