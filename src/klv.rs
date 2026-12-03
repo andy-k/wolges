@@ -416,8 +416,8 @@ impl<L: kwg::Node> Klv<L> {
     }
 
     // these leaves with every full rack's setup from them
-    // (racks::RackTable::build's, or a file of one read), which a generation
-    // then reads for a full rack in place of walking the leaves' graph
+    // (racks::RackTable::from_krt's), which a generation then reads for a full
+    // rack in place of walking the leaves' graph
     #[inline]
     pub fn with_racks(self, racks: racks::RackTable) -> Self {
         Self {
@@ -972,27 +972,6 @@ impl MultiLeaves {
         );
     }
 
-    pub(crate) fn init_for_ranked_rack(
-        &mut self,
-        rack_tally: &[u8],
-        table: &racks::RackTable,
-        ranked: &[i32],
-    ) {
-        let (dense, size, _) = self.set_digits(rack_tally, self.dense_most());
-        debug_assert!(dense);
-        self.leave_values.resize(size as usize, 0);
-        let mut digits = [(0, 0, 0); racks::MAX_RACK_SIZE as usize];
-        for (&tile, digit) in self.unique_tiles.iter().zip(&mut digits) {
-            let MultiLeavesDigit { count, place_value } = self.digits[tile as usize];
-            *digit = (tile, count, place_value);
-        }
-        table.subrack_values(
-            &digits[..self.unique_tiles.len()],
-            ranked,
-            &mut self.leave_values,
-        );
-    }
-
     pub(crate) fn init_shared_graph<L: kwg::Node>(
         &mut self,
         rack_tally: &[u8],
@@ -1146,7 +1125,7 @@ impl MultiLeaves {
     }
 
     // init's with use_klv and no adjustment, for a rack whose leaves a rack
-    // table holds (racks::RackTable::get's, little-endian i32s by leave index,
+    // table holds (racks::RackTable::get's, native-endian i32s by leave index,
     // as init walked them): the digits as init makes them, the leaves as given,
     // and each leave index's tiles played, the rack's less those it keeps
     #[inline(always)]
@@ -1178,7 +1157,7 @@ impl MultiLeaves {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|value| i32::from_le_bytes(*value)),
+                .map(|value| i32::from_ne_bytes(*value)),
         );
         self.num_playeds.clear();
         if COUNT_PLAYED {

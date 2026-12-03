@@ -116,10 +116,10 @@ fn main() -> error::Returns<()> {
     };
     let klv = std::sync::Arc::new(match &cli.racks {
         None => klv,
-        Some(path) => klv.with_racks(racks::RackTable::from_bytes_alloc(
-            &game_config,
-            run_line::read_input(path)?,
-        )?),
+        Some(path) => {
+            let table = racks::RackTable::from_krt(&klv, &run_line::read_input(path)?);
+            klv.with_racks(table)
+        }
     });
     game_config.check_klv(&klv)?;
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(

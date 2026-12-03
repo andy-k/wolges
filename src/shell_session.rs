@@ -788,10 +788,11 @@ impl Session {
                         };
                         let klv = match racks {
                             None => klv,
-                            Some(racks) => klv.with_racks(racks::RackTable::from_bytes_alloc(
-                                self.game_config,
-                                run_line::read_input(racks)?,
-                            )?),
+                            Some(racks) => {
+                                let table =
+                                    racks::RackTable::from_krt(&klv, &run_line::read_input(racks)?);
+                                klv.with_racks(table)
+                            }
                         };
                         self.game_config.check_klv(&klv)?;
                         let klv: &'static _ = Box::leak(Box::new(std::sync::Arc::new(klv)));

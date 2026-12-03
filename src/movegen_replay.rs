@@ -80,14 +80,13 @@ impl Engine {
         };
         let (kwg, klv) = if let Some(path) = &args.racks {
             std::thread::scope(|scope| -> error::Returns<_> {
-                let racks = std::thread::Builder::new().spawn_scoped(scope, || {
-                    racks::RackTable::from_bytes_alloc(&game, run_line::read_input(path)?)
-                })?;
+                let krt = std::thread::Builder::new()
+                    .spawn_scoped(scope, || run_line::read_input(path))?;
                 let loaded = load();
-                let racks = racks.join().map_err(|_| "rack table loader panicked");
+                let krt = krt.join().map_err(|_| "rack table reader panicked");
                 let (kwg, klv) = loaded?;
-                let klv = klv.with_racks(racks??);
-                Ok((kwg, klv))
+                let table = racks::RackTable::from_krt(&klv, &krt??);
+                Ok((kwg, klv.with_racks(table)))
             })?
         } else {
             load()?

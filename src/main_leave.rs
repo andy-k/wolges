@@ -331,10 +331,10 @@ fn read_klv_pair(
     Ok((klv0, klv1))
 }
 
-// as read_klv_pair, and with a rack table (a file of RackTable's) for each
-// seat that names one, racks0 seat 0's and racks1 seat 1's. Seats that read
-// the same leaves with the same table (or none) share them, as read_klv_pair
-// shares leaves
+// as read_klv_pair, and with a rack table (a .krt the racks task wrote) for
+// each seat that names one, racks0 seat 0's and racks1 seat 1's. Seats that
+// read the same leaves with the same table (or none) share them, as
+// read_klv_pair shares leaves
 #[inline]
 fn read_klv_pair_with_racks(
     game_config: &game_config::GameConfig,
@@ -364,10 +364,10 @@ fn read_klv_with_racks(
     let klv = read_klv(game_config, path)?;
     Ok(match racks {
         None => klv,
-        Some(racks) => klv.with_racks(racks::RackTable::from_bytes_alloc(
-            game_config,
-            read_input(racks)?,
-        )?),
+        Some(racks) => {
+            let table = racks::RackTable::from_krt(&klv, &read_input(racks)?);
+            klv.with_racks(table)
+        }
     })
 }
 
@@ -535,7 +535,7 @@ struct Census {
 struct Racks {
     #[arg(help = "the leaves")]
     klv: String,
-    #[arg(help = "the file to write, about 1.6 GB for an English bag of 100 and racks of 7")]
+    #[arg(help = "the .krt to write, about 313 MB for an English bag of 100 and racks of 7")]
     out: String,
 }
 
@@ -556,19 +556,19 @@ struct Compare {
     #[arg(
         long,
         value_name = "FILE",
-        help = "read a full rack's leaves and subracks' order from this file the racks task wrote from the seats' leaves: both seats'"
+        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: both seats'"
     )]
     racks: Option<String>,
     #[arg(
         long,
         value_name = "FILE",
-        help = "read a full rack's leaves and subracks' order from this file the racks task wrote from the seats' leaves: seat 0's (player 1's)"
+        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: seat 0's (player 1's)"
     )]
     racks0: Option<String>,
     #[arg(
         long,
         value_name = "FILE",
-        help = "read a full rack's leaves and subracks' order from this file the racks task wrote from the seats' leaves: seat 1's (player 2's)"
+        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: seat 1's (player 2's)"
     )]
     racks1: Option<String>,
     #[arg(
@@ -753,7 +753,7 @@ struct HarvestBoards {
     #[arg(
         long,
         value_name = "FILE",
-        help = "read a full rack's leaves and subracks' order from this file the racks task wrote from the leaves"
+        help = "read a full rack's subracks' order from this .krt the racks task wrote from the leaves"
     )]
     racks: Option<String>,
     #[arg(
@@ -1085,7 +1085,7 @@ enum Task {
     #[command(about = "play game pairs between two seats, each with its own leaves and picker")]
     Compare(Compare),
     #[command(
-        about = "write every full rack's leaves and subracks' order from these leaves, which compare and harvest-boards read with --racks"
+        about = "write every full rack's subracks' order from these leaves as a .krt, which compare and harvest-boards read with --racks and these leaves"
     )]
     Racks(Racks),
     #[command(about = "combine compare reports by summing their games")]
@@ -1521,9 +1521,8 @@ fn run(
         Task::Racks(a) => {
             game_config.supports(game_config::Op::Tables)?;
             let klv = read_klv(&game_config, &a.klv)?;
-            let table = racks::RackTable::build(&klv, &game_config, threads)?;
             let mut out = std::io::BufWriter::new(std::fs::File::create(&a.out)?);
-            table.write(&mut out)?;
+            racks::RackTable::write_krt(&klv, &game_config, &mut out)?;
             out.flush()?;
             Ok(())
         }
@@ -13676,15 +13675,13 @@ WCMP_P1_SCORE 402.000000
         let leaves_path = format!("{dir}/leaves.klv2");
         std::fs::write(&leaves_path, &klv_bytes).unwrap();
         let mut table = Vec::new();
-        racks::RackTable::build(
+        racks::RackTable::write_krt(
             &read_klv(&game_config, &leaves_path).unwrap(),
             &game_config,
-            1,
+            &mut table,
         )
-        .unwrap()
-        .write(&mut table)
         .unwrap();
-        let racks_path = format!("{dir}/leaves.racks");
+        let racks_path = format!("{dir}/leaves.krt");
         std::fs::write(&racks_path, table).unwrap();
         let boards_path = format!("{dir}/boards");
         for lean in [false, true] {

@@ -7,6 +7,11 @@ pub const MAX_RACK_SIZE: u8 = u8::BITS as u8;
 const LEAVE_BYTES: usize = std::mem::size_of::<i32>();
 const SUBRACK_BYTES: usize = LEAVE_BYTES + std::mem::size_of::<u8>();
 
+// a subrack's state in the walk of the full racks: its size above SIZE_SHIFT,
+// and below it its leave_index by the reversed alphabet
+const SIZE_SHIFT: u32 = u64::BITS - u8::BITS;
+const INDEX_MASK: u64 = (1 << SIZE_SHIFT) - 1;
+
 // every full rack's setup as a generation makes it from a klv, made once: the
 // leave of each part of the rack it keeps, by MultiLeaves's leave index, and
 // the order the table walk takes its subracks in (movegen::subrack_order's),
@@ -17,8 +22,54 @@ pub struct RackTable {
     rack_size: u8,
     counts: Box<[u8]>, // each tile's count in the bag, the blank's first
     ways: Box<[u64]>,  // the racks of k tiles that tiles t on can make, at t * (rack_size + 1) + k
-    data: Box<[u8]>,   // the index, then each rack's leaves (i32, little-endian) and order (u8)
+    data: Box<[u8]>,   // the index, then each rack's leaves (i32), order (u8)
     data_start: usize, // past the index, by rank where each rack's setup ends past it (u64)
+}
+
+// each subrack's leave as the walk reaches it, for a klv whose runs ascend
+// (then one walk of the klv finds each leave as MultiLeaves's walk of a rack
+// does): those of fewer than rack_size tiles by the reversed alphabet's
+// leave_index (rev), and each full rack's own by rank (full), which the walk
+// reads in turn
+struct Ranked {
+    rev: Box<[i32]>,
+    full: Box<[i32]>,
+}
+
+impl Ranked {
+    #[inline(always)]
+    fn leave(&self, state: u64) -> i32 {
+        self.rev[(state & INDEX_MASK) as usize]
+    }
+
+    // a rack's order from its subracks' states, as subrack_order sorts them:
+    // by tiles played (a bucket each), then leave descending, then leave
+    // index. The empty and the full subrack are each alone in their bucket, so
+    // their leaves are not looked up
+    #[inline(always)]
+    fn order(
+        &self,
+        rack_size: usize,
+        states: &[u64],
+        buckets: &mut [Vec<u64>],
+        orders: &mut Vec<u8>,
+    ) {
+        let last = states.len() - 1;
+        for (leave_idx, &state) in states.iter().enumerate() {
+            let value = if leave_idx == 0 || leave_idx == last {
+                0
+            } else {
+                self.leave(state)
+            };
+            buckets[rack_size - (state >> SIZE_SHIFT) as usize]
+                .push(u64::from(!(value as u32 ^ i32::MIN as u32)) << u8::BITS | leave_idx as u64);
+        }
+        for bucket in buckets {
+            bucket.sort_unstable();
+            orders.extend(bucket.iter().map(|&key| key as u8));
+            bucket.clear();
+        }
+    }
 }
 
 impl RackTable {
@@ -38,6 +89,22 @@ impl RackTable {
             }
         }
         ways.into_boxed_slice()
+    }
+
+    // the full racks of rack_size tiles a bag of these counts deals, no setups
+    fn of_bag(rack_size: u8, counts: Box<[u8]>) -> Self {
+        Self {
+            ways: Self::ways_of::<false>(&counts, rack_size),
+            rack_size,
+            counts,
+            data: Box::new([]),
+            data_start: 0,
+        }
+    }
+
+    // the same, the tiles in reverse order
+    fn reversed(&self) -> Self {
+        Self::of_bag(self.rack_size, self.counts.iter().rev().copied().collect())
     }
 
     // the full racks the bag can deal
@@ -71,6 +138,7 @@ impl RackTable {
     }
 
     // the full rack of this rank, into rack_tally
+    #[cfg(test)]
     fn unrank(&self, mut rank: u64, rack_tally: &mut [u8]) {
         let width = self.rack_size as usize + 1;
         let mut left = self.rack_size as usize;
@@ -94,12 +162,6 @@ impl RackTable {
     #[inline(always)]
     fn leaves_before(&self, k: usize) -> usize {
         self.ways[..k].iter().sum::<u64>() as usize
-    }
-
-    // the racks of at most rack_size tiles the bag can deal
-    #[inline(always)]
-    fn num_leaves(&self) -> usize {
-        self.leaves_before(self.rack_size as usize + 1)
     }
 
     // the racks before a rack of n tiles, within those of n, from the c of tile
@@ -136,281 +198,236 @@ impl RackTable {
         Some(index)
     }
 
-    // each subrack's value of a rack, its tiles' digits (tile, count, place
-    // value) in tile order, read from the values of leave_index's racks
-    pub(crate) fn subrack_values(
-        &self,
-        digits: &[(u8, u8, u32)],
-        leaves: &[i32],
-        values: &mut [i32],
-    ) {
-        struct Gather<'a> {
-            table: &'a RackTable,
-            leaves: &'a [i32],
-            values: &'a mut [i32],
-        }
-
-        impl Gather<'_> {
-            fn smaller(
-                &mut self,
-                digits: &[(u8, u8, u32)],
-                kept: usize,
-                within: usize,
-                index: usize,
-            ) {
-                for (i, &(tile, count, place)) in digits.iter().enumerate().rev() {
-                    for ct in 1..=count as usize {
-                        let n = kept + ct;
-                        let rank = within + self.table.leave_step(tile as usize, n, ct);
-                        let index = index + ct * place as usize;
-                        self.values[index] = self.leaves[self.table.leaves_before(n) + rank];
-                        self.smaller(&digits[..i], n, rank, index);
-                    }
-                }
-            }
-        }
-
-        values[0] = 0;
-        Gather {
-            table: self,
-            leaves,
-            values,
-        }
-        .smaller(digits, 0, 0, 0);
-    }
-
-    // advance to the next rack in count order.
-    fn next_rack(&self, rack: &mut [u8]) {
-        let mut suffix = 0;
-        for i in (0..rack.len()).rev() {
-            if suffix != 0 && rack[i] < self.counts[i] {
-                rack[i] += 1;
-                suffix -= 1;
-                for (count, &most) in rack[i + 1..].iter_mut().zip(&self.counts[i + 1..]).rev() {
-                    *count = suffix.min(most);
-                    suffix -= *count;
-                }
-                return;
-            }
-            suffix += rack[i];
-        }
-        unreachable!("the last full rack has no next rack");
-    }
-
-    fn subracks_before(&self, rack_tally: &[u8], ways: &[u64]) -> u64 {
+    // what c of tile t add to a subrack's leave_index by the reversed
+    // alphabet, the subrack then holding left tiles up to t, at (t *
+    // (rack_size + 1) + left) * (rack_size + 1) + c: by the reversed alphabet,
+    // a tile's part of the index needs only its count and the earlier tiles',
+    // known as the walk reaches it, and the racks of fewer tiles before the
+    // subrack's grow by those of left less c tiles to left less 1
+    fn steps(&self) -> Box<[u64]> {
+        let tiles = self.counts.len();
         let width = self.rack_size as usize + 1;
-        let mut left = self.rack_size as usize;
-        let mut before = 0;
-        let mut prefix = 1;
-        for (tile, &count) in rack_tally.iter().enumerate() {
-            for earlier in 0..count as usize {
-                before += prefix * (earlier as u64 + 1) * ways[(tile + 1) * width + left - earlier];
+        let rev = self.reversed();
+        let mut steps = vec![0u64; tiles * width * width];
+        for t in 0..tiles {
+            for left in 0..width {
+                for c in 0..=left {
+                    steps[(t * width + left) * width + c] =
+                        (rev.leave_step(tiles - 1 - t, left, c) + self.leaves_before(left)
+                            - self.leaves_before(left - c)) as u64;
+                }
             }
-            prefix *= u64::from(count) + 1;
-            left -= count as usize;
         }
-        before
+        steps.into_boxed_slice()
     }
 
-    // the table for this config's bag and rack size from these leaves, made in
-    // threads runs of ranks at once
-    pub fn build<L: kwg::Node + Sync>(
+    // the leaves the walk gathers from klv, or none for a klv whose runs do
+    // not ascend: each rack's are then walked as MultiLeaves walks them
+    fn ranked<L: kwg::Node>(&self, klv: &klv::Klv<L>) -> Option<Ranked> {
+        if !klv.has_ordered_leave_runs() {
+            return None;
+        }
+        let rack_size = self.rack_size as usize;
+        let rev = self.reversed();
+        let full_start = self.leaves_before(rack_size);
+        let mut ranked = Ranked {
+            rev: vec![0; full_start].into_boxed_slice(),
+            full: vec![0; self.ways[rack_size] as usize].into_boxed_slice(),
+        };
+        let mut rev_tally = vec![0u8; self.counts.len()];
+        klv.for_each_tally_leave_up_to(self.counts.len(), rack_size, |tally, value| {
+            if tally.iter().map(|&c| c as usize).sum::<usize>() == rack_size {
+                if let Some(index) = self.leave_index(tally) {
+                    ranked.full[index - full_start] = value;
+                }
+            } else {
+                for (to, &count) in rev_tally.iter_mut().rev().zip(tally) {
+                    *to = count;
+                }
+                if let Some(index) = rev.leave_index(&rev_tally) {
+                    ranked.rev[index] = value;
+                }
+            }
+        });
+        Some(ranked)
+    }
+
+    // every full rack by rank: its tally, and its subracks' states by leave
+    // index, each its size and its index made of steps' parts
+    fn walk(&self, steps: &[u64], f: impl FnMut(&[u8], &[u64])) {
+        struct Walk<'a, F> {
+            table: &'a RackTable,
+            steps: &'a [u64],
+            levels: Box<[Vec<u64>]>,
+            tally: Box<[u8]>,
+            f: F,
+        }
+
+        impl<F: FnMut(&[u8], &[u64])> Walk<'_, F> {
+            // the racks holding left more tiles from tile t on, the states of
+            // the tiles before t at levels[level]
+            fn go(&mut self, t: usize, left: usize, level: usize) {
+                if left == 0 {
+                    (self.f)(&self.tally, &self.levels[level]);
+                    return;
+                }
+                let table = self.table;
+                let width = table.rack_size as usize + 1;
+                if table.ways[t * width + left] == 0 {
+                    return;
+                }
+                self.go(t + 1, left, level);
+                let steps = self.steps;
+                let steps = &steps[t * width * width..(t + 1) * width * width];
+                for c in 1..=(table.counts[t] as usize).min(left) {
+                    // tile t is a slower digit than each before it: its count
+                    // outer, the earlier tiles' states inner
+                    let (before, after) = self.levels.split_at_mut(level + 1);
+                    let next = &mut after[0];
+                    next.clear();
+                    for k in 0..=c {
+                        next.extend(before[level].iter().map(|&state| {
+                            let size = (state >> SIZE_SHIFT) as usize + k;
+                            (size as u64) << SIZE_SHIFT
+                                | ((state & INDEX_MASK) + steps[size * width + k])
+                        }));
+                    }
+                    self.tally[t] = c as u8;
+                    self.go(t + 1, left - c, level + 1);
+                }
+                self.tally[t] = 0;
+            }
+        }
+
+        let rack_size = self.rack_size as usize;
+        let mut levels = (0..=rack_size)
+            .map(|_| Vec::with_capacity(1 << rack_size))
+            .collect::<Box<[_]>>();
+        levels[0].push(0);
+        Walk {
+            table: self,
+            steps,
+            levels,
+            tally: vec![0; self.counts.len()].into_boxed_slice(),
+            f,
+        }
+        .go(0, rack_size, 0);
+    }
+
+    // the .krt of these leaves for this config's bag and rack size: a byte
+    // each for the rack size, T, and each of the T tiles' counts in the bag
+    // (the blank's first); then by rank a byte for each rack, its subracks
+    // less one; then by rank each rack's order, its subracks' leave indices.
+    // It holds no leaves: a load gathers them from these
+    pub fn write_krt<L: kwg::Node>(
         klv: &klv::Klv<L>,
         game_config: &game_config::GameConfig,
-        threads: usize,
-    ) -> error::Returns<Self> {
+        out: &mut impl std::io::Write,
+    ) -> error::Returns<()> {
         game_config.supports(game_config::Op::Tables)?;
         let alphabet = game_config.alphabet();
-        let counts = (0..alphabet.len())
-            .map(|tile| alphabet.freq(tile))
-            .collect::<Box<[u8]>>();
-        let rack_size = game_config.rack_size();
-        let ways = Self::ways_of::<false>(&counts, rack_size);
-        let mut table = Self {
-            rack_size,
-            counts,
-            ways,
-            data: Box::new([]),
-            data_start: 0,
-        };
-        let num_racks = table.num_racks()?;
-        let threads = threads.max(1).min(num_racks.max(1));
-        let subrack_ways = Self::ways_of::<true>(&table.counts, rack_size);
-        let num_bytes = usize::try_from(subrack_ways[rack_size as usize] * SUBRACK_BYTES as u64)
-            .map_err(|_| "the rack table does not fit in memory")?;
-        let ranked = (!klv.is_empty() && klv.has_ordered_leave_runs())
-            .then(|| {
-                let mut values = Vec::new();
-                values.try_reserve_exact(table.num_leaves()).ok()?;
-                values.resize(table.num_leaves(), 0);
-                klv.for_each_tally_leave_up_to(
-                    table.counts.len(),
-                    rack_size as usize,
-                    |tally, val| {
-                        if let Some(index) = table.leave_index(tally) {
-                            values[index] = val;
-                        }
-                    },
-                );
-                Some(values)
-            })
-            .flatten();
-        let data_start = (num_racks.checked_mul(8))
-            .filter(|start| start.checked_add(num_bytes).is_some())
-            .ok_or("the rack table does not fit in memory")?;
-        let mut data = vec![0u8; data_start + num_bytes];
-        let (ends, setups) = data.split_at_mut(data_start);
-        let ends = ends.as_chunks_mut::<8>().0;
-        let build_rows = |from, mut at, ends: &mut [[u8; 8]], mut rows: &mut [u8]| {
-            let mut rack_tally = vec![0u8; table.counts.len()];
-            let mut multi_leaves = klv::MultiLeaves::new();
-            let mut keys = Vec::new();
-            let mut order = Vec::new();
-            table.unrank(from as u64, &mut rack_tally);
-            for (i, end) in ends.iter_mut().enumerate() {
-                if i != 0 {
-                    table.next_rack(&mut rack_tally);
-                }
-                if let Some(values) = &ranked {
-                    multi_leaves.init_for_ranked_rack(&rack_tally, &table, values);
-                } else {
-                    multi_leaves.init_for_rack_table(&rack_tally, klv);
-                }
-                let leaves = multi_leaves.leave_values();
-                let (row, later) = rows.split_at_mut(leaves.len() * SUBRACK_BYTES);
-                rows = later;
-                let (values, permutation) = row.split_at_mut(leaves.len() * LEAVE_BYTES);
-                for (to, value) in values
-                    .as_chunks_mut::<LEAVE_BYTES>()
-                    .0
-                    .iter_mut()
-                    .zip(leaves)
-                {
-                    *to = value.to_le_bytes();
-                }
-                movegen::subrack_order(&multi_leaves, &rack_tally, &mut keys, &mut order);
-                permutation.copy_from_slice(&order);
-                at += row.len();
-                *end = (at as u64).to_le_bytes();
+        let table = Self::of_bag(
+            game_config.rack_size(),
+            (0..alphabet.len())
+                .map(|tile| alphabet.freq(tile))
+                .collect(),
+        );
+        let rack_size = table.rack_size as usize;
+        let num_subracks =
+            usize::try_from(Self::ways_of::<true>(&table.counts, table.rack_size)[rack_size])?;
+        let mut ns = Vec::with_capacity(table.num_racks()?);
+        let mut orders = Vec::with_capacity(num_subracks);
+        let steps = table.steps();
+        match table.ranked(klv) {
+            Some(ranked) => {
+                let mut buckets = vec![Vec::new(); rack_size + 1];
+                table.walk(&steps, |_, states| {
+                    ns.push((states.len() - 1) as u8);
+                    ranked.order(rack_size, states, &mut buckets, &mut orders);
+                });
             }
-            debug_assert!(rows.is_empty());
-        };
-        if threads == 1 {
-            // the serial builder needs no thread support, including in wasm
-            if !ends.is_empty() {
-                build_rows(0, 0, ends, setups);
+            None => {
+                let mut multi_leaves = klv::MultiLeaves::new();
+                let (mut keys, mut order) = (Vec::new(), Vec::new());
+                table.walk(&steps, |tally, states| {
+                    ns.push((states.len() - 1) as u8);
+                    multi_leaves.init_for_rack_table(tally, klv);
+                    movegen::subrack_order(&multi_leaves, tally, &mut keys, &mut order);
+                    orders.extend_from_slice(&order);
+                });
             }
-        } else {
-            let per_thread = num_racks.div_ceil(threads);
-            let build_rows = &build_rows;
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(threads);
-                let mut remaining = setups;
-                let mut offset = 0;
-                let mut boundary_rack = vec![0u8; table.counts.len()];
-                for (worker, ends) in ends.chunks_mut(per_thread).enumerate() {
-                    let from = worker * per_thread;
-                    let until = from + ends.len();
-                    let end = if until < num_racks {
-                        table.unrank(until as u64, &mut boundary_rack);
-                        (table.subracks_before(&boundary_rack, &subrack_ways)
-                            * SUBRACK_BYTES as u64) as usize
-                    } else {
-                        num_bytes
-                    };
-                    let (rows, later) = remaining.split_at_mut(end - offset);
-                    remaining = later;
-                    let at = offset;
-                    offset = end;
-                    handles.push(scope.spawn(move || build_rows(from, at, ends, rows)));
-                }
-                handles
-                    .into_iter()
-                    .map(|handle| handle.join())
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .map_err(|_| "a thread making the rack table failed")?;
         }
-        table.data = data.into_boxed_slice();
-        table.data_start = data_start;
-        Ok(table)
-    }
-
-    // the file: by rank, where each rack's setup ends (u64, little-endian),
-    // then the setups; no header, its racks those this config's bag deals
-    pub fn write(&self, out: &mut impl std::io::Write) -> error::Returns<()> {
-        out.write_all(&self.data)?;
+        out.write_all(&[table.rack_size, alphabet.len()])?;
+        out.write_all(&table.counts)?;
+        out.write_all(&ns)?;
+        out.write_all(&orders)?;
         Ok(())
     }
 
-    // a file write made, for this config's bag and rack size
-    pub fn read(game_config: &game_config::GameConfig, bytes: &[u8]) -> error::Returns<Self> {
-        let (mut table, start) = Self::read_index(game_config, bytes)?;
-        table.data = bytes.into();
-        table.data_start = start;
-        Ok(table)
+    // a .krt's rack size, and each tile's count in the bag
+    #[inline(always)]
+    fn krt_header(krt: &[u8]) -> (u8, &[u8]) {
+        (krt[0], &krt[2..2 + krt[1] as usize])
     }
 
-    pub fn from_bytes_alloc(
-        game_config: &game_config::GameConfig,
-        bytes: Vec<u8>,
-    ) -> error::Returns<Self> {
-        let (mut table, start) = Self::read_index(game_config, &bytes)?;
-        table.data_start = start;
-        table.data = bytes.into_boxed_slice();
-        Ok(table)
-    }
-
-    fn read_index(
-        game_config: &game_config::GameConfig,
-        bytes: &[u8],
-    ) -> error::Returns<(Self, usize)> {
-        game_config.supports(game_config::Op::Tables)?;
-        let alphabet = game_config.alphabet();
-        let counts = (0..alphabet.len())
-            .map(|tile| alphabet.freq(tile))
-            .collect::<Box<[u8]>>();
-        let rack_size = game_config.rack_size();
-        let ways = Self::ways_of::<false>(&counts, rack_size);
-        let table = Self {
-            rack_size,
-            counts,
-            ways,
-            data: Box::new([]),
-            data_start: 0,
-        };
-        let num_racks = table.num_racks()?;
-        let ends_len = num_racks
-            .checked_mul(8)
-            .filter(|&len| len <= bytes.len())
-            .ok_or("the rack table is too short for this config's racks")?;
-        let (ends, data) = bytes.split_at(ends_len);
-        let mut from = 0u64;
-        for end in ends.as_chunks::<8>().0 {
-            let end = u64::from_le_bytes(*end);
-            let len = end
-                .checked_sub(from)
-                .ok_or("the rack table's setups do not follow each other")?;
-            if !len.is_multiple_of(SUBRACK_BYTES as u64)
-                || len / SUBRACK_BYTES as u64 > 1 << u8::BITS
-            {
-                return Err("the rack table holds a setup of no rack".into());
+    // the table a .krt holds, its leaves gathered from klv, the leaves it was
+    // written from
+    pub fn from_krt<L: kwg::Node>(klv: &klv::Klv<L>, krt: &[u8]) -> Self {
+        let (rack_size, counts) = Self::krt_header(krt);
+        let mut table = Self::of_bag(rack_size, counts.into());
+        let num_racks = table.ways[rack_size as usize] as usize;
+        let (ns, mut orders) = krt[2 + counts.len()..].split_at(num_racks);
+        let data_start = num_racks * 8;
+        let num_subracks = ns.iter().map(|&n| n as usize + 1).sum::<usize>();
+        let mut data = Vec::with_capacity(data_start + num_subracks * SUBRACK_BYTES);
+        let mut end = 0u64;
+        for &n in ns {
+            end += (u64::from(n) + 1) * SUBRACK_BYTES as u64;
+            data.extend_from_slice(&end.to_ne_bytes());
+        }
+        let steps = table.steps();
+        match table.ranked(klv) {
+            Some(ranked) => {
+                let mut rank = 0;
+                let mut row = [[0u8; LEAVE_BYTES]; 1 << MAX_RACK_SIZE];
+                table.walk(&steps, |_, states| {
+                    let n = states.len();
+                    for (to, &state) in row.iter_mut().zip(&states[..n - 1]) {
+                        *to = ranked.leave(state).to_ne_bytes();
+                    }
+                    row[n - 1] = ranked.full[rank].to_ne_bytes();
+                    rank += 1;
+                    data.extend_from_slice(row[..n].as_flattened());
+                    let (order, later) = orders.split_at(n);
+                    data.extend_from_slice(order);
+                    orders = later;
+                });
             }
-            from = end;
+            None => {
+                let mut multi_leaves = klv::MultiLeaves::new();
+                table.walk(&steps, |tally, states| {
+                    multi_leaves.init_for_rack_table(tally, klv);
+                    for value in multi_leaves.leave_values() {
+                        data.extend_from_slice(&value.to_ne_bytes());
+                    }
+                    let (order, later) = orders.split_at(states.len());
+                    data.extend_from_slice(order);
+                    orders = later;
+                });
+            }
         }
-        if from != data.len() as u64 {
-            return Err("the rack table's setups do not end where it does".into());
-        }
-        Ok((table, ends_len))
+        table.data = data.into_boxed_slice();
+        table.data_start = data_start;
+        table
     }
 
     // where the setup of the rack of this rank ends, past the index
     #[inline(always)]
     fn end(&self, rank: usize) -> usize {
-        u64::from_le_bytes(self.data[..self.data_start].as_chunks::<8>().0[rank]) as usize
+        u64::from_ne_bytes(self.data[..self.data_start].as_chunks::<8>().0[rank]) as usize
     }
 
-    // a full rack's setup: its leaves (i32, little-endian) and its subracks'
+    // a full rack's setup: its leaves (i32, native-endian) and its subracks'
     // order; none for a rack this table does not hold
     #[inline(always)]
     pub fn get(&self, rack_tally: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -424,18 +441,6 @@ impl RackTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn read_refuses_a_rack_too_large_for_a_table() {
-        let gc = game_config::make_hong_kong_english_game_config();
-        let error = RackTable::read(&gc, &[]).err().unwrap();
-        assert_eq!(
-            error.to_string(),
-            gc.supports(game_config::Op::Tables)
-                .unwrap_err()
-                .to_string()
-        );
-    }
 
     #[test]
     fn each_full_rack_has_its_own_rank() {
@@ -476,65 +481,115 @@ mod tests {
     }
 
     #[test]
-    fn a_full_racks_setup_is_what_the_walk_makes() {
-        // for full racks across the table, the leaves, tiles played, and
-        // subracks' order read from it are those init and subrack_order make;
-        // the table read back from its file is the same
+    fn a_krt_loads_the_table_the_walk_makes() {
+        // a .krt read with the leaves it was written from is, byte for byte,
+        // the table of each full rack's leaves as init walks them and order as
+        // subrack_order makes it, whose leaves init_from_leaves reads back:
+        // for leaves whose runs ascend, and for the same leaves with runs
+        // turned round. Ten tiles, one the bag has none of, and racks of 8, so
+        // some hold 8 kinds and have 256 subracks
+        use kwg::Node;
+        let alphabet = crate::alphabet::Alphabet::new_static_from_text(concat!(
+            "? ? 2 0 0 0 0\nA A 2 1 1 0 0\nB B 2 1 0 0 0\nC C 2 1 0 0 0\nD D 2 1 0 0 0\n",
+            "E E 0 1 1 0 0\nF F 2 1 0 0 0\nG G 2 1 0 0 0\nH H 2 1 0 0 0\nI I 3 1 1 0 0\n",
+        ))
+        .unwrap();
         let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
         let gc = game_config::GameConfig::Static(game_config::StaticGameConfig {
-            rack_size: 5,
+            alphabet,
+            rack_size: 8,
             ..english
         });
-        let tiles = gc.alphabet().len();
+        // the leaves of up to 2 tiles and some of each size to 8, a tile at
+        // most 3 times (some more than the bag has), their values often tied
         let mut leaves = Vec::new();
-        for a in 0..tiles {
-            leaves.push((vec![a], f32::from(a % 7) - 3.0));
-            for b in (a..tiles).step_by(5) {
-                leaves.push((vec![a, b], f32::from(a + 2 * b) % 9.0 - 4.5));
+        for code in 0..4u32.pow(10) {
+            let word = (0..10u8)
+                .flat_map(|t| std::iter::repeat_n(t, (code >> (2 * t)) as usize & 3))
+                .collect::<Vec<_>>();
+            if (1..=2).contains(&word.len()) || ((3..=8).contains(&word.len()) && code % 5 == 0) {
+                leaves.push(word);
             }
         }
-        leaves.sort_by(|x, y| x.0.cmp(&y.0));
-        let leaves = leaves
+        leaves.sort_unstable();
+        let valued = leaves
             .iter()
-            .map(|(tiles, value)| (&tiles[..], *value))
+            .map(|word| {
+                let hash = word.iter().fold(7u32, |a, &t| (a * 31 + u32::from(t)) % 97);
+                (&word[..], (hash % 9) as f32 - 4.0)
+            })
             .collect::<Vec<_>>();
-        let klv = klv::kbwg_from_bytes_alloc(klv::make_klv2(&leaves)).unwrap();
-        let table = RackTable::build(&klv, &gc, 4).unwrap();
-        let serial = RackTable::build(&klv, &gc, 1).unwrap();
-        assert!(serial.data_start == table.data_start && serial.data == table.data);
-        let mut file = Vec::new();
-        table.write(&mut file).unwrap();
-        let read_back = RackTable::read(&gc, &file).unwrap();
-        assert!(read_back.data_start == table.data_start && read_back.data == table.data);
-        let read_owned = RackTable::from_bytes_alloc(&gc, file.clone()).unwrap();
-        let mut rewritten = Vec::new();
-        read_owned.write(&mut rewritten).unwrap();
-        assert_eq!(rewritten, file);
-        let mut rack = vec![0u8; tiles as usize];
-        let mut walked = klv::MultiLeaves::new();
-        let mut read = klv::MultiLeaves::new();
-        let mut order = Vec::new();
-        let mut keys = Vec::new();
-        for rank in (0..table.num_racks().unwrap()).step_by(97) {
-            table.unrank(rank as u64, &mut rack);
-            assert_eq!(table.rank(&rack), Some(rank));
-            let (setup_leaves, given) = table.get(&rack).unwrap();
-            assert_eq!(read_owned.get(&rack), Some((setup_leaves, given)));
-            walked
-                .init(
-                    &rack,
-                    &klv,
-                    true,
-                    klv::AdjustLeave::Identity,
-                    walked.dense_most(),
-                    std::iter::empty(),
-                )
-                .unwrap();
-            read.init_from_leaves(&rack, setup_leaves, read.dense_most(), std::iter::empty());
-            assert_eq!(read.leave_values(), walked.leave_values());
-            assert_eq!(read.num_playeds(), walked.num_playeds());
-            movegen::subrack_order(&walked, &rack, &mut keys, &mut order);
-            assert_eq!(given, &order[..]);
+        let ascending = klv::make_klv2(&valued);
+        // each run entered only at its first node turned round: the same
+        // leaves, valued in another order
+        let mut turned = ascending.clone();
+        let nodes = (0..kwg::read_le_u32(&ascending, 0) as usize)
+            .map(|i| kwg::Node22::new(kwg::read_le_u32(&ascending, 4 + 4 * i)))
+            .collect::<Vec<_>>();
+        let mut entered = vec![false; nodes.len()];
+        for node in &nodes {
+            entered[node.arc_index() as usize] = true;
+        }
+        let mut start = 0;
+        for end in 0..nodes.len() {
+            if nodes[end].is_end() {
+                if !entered[start + 1..=end].contains(&true) {
+                    for (k, node) in nodes[start..=end].iter().rev().enumerate() {
+                        let at = 4 + 4 * (start + k);
+                        turned[at..at + 4].copy_from_slice(
+                            &kwg::Node22::pack(
+                                node.tile(),
+                                node.accepts(),
+                                start + k == end,
+                                node.arc_index(),
+                            )
+                            .unwrap()
+                            .to_le_bytes(),
+                        );
+                    }
+                }
+                start = end + 1;
+            }
+        }
+        for (bytes, runs_ascend) in [(ascending, true), (turned, false)] {
+            let klv = klv::kbwg_from_bytes_alloc(bytes).unwrap();
+            assert_eq!(klv.has_ordered_leave_runs(), runs_ascend);
+            let mut krt = Vec::new();
+            RackTable::write_krt(&klv, &gc, &mut krt).unwrap();
+            let table = RackTable::from_krt(&klv, &krt);
+            let num_racks = table.num_racks().unwrap();
+            let mut rack = vec![0u8; 10];
+            let (mut walked, mut read) = (klv::MultiLeaves::new(), klv::MultiLeaves::new());
+            let (mut keys, mut order) = (Vec::new(), Vec::new());
+            let (mut index, mut setups) = (Vec::new(), Vec::new());
+            for rank in 0..num_racks {
+                table.unrank(rank as u64, &mut rack);
+                walked
+                    .init(
+                        &rack,
+                        &klv,
+                        true,
+                        klv::AdjustLeave::Identity,
+                        walked.dense_most(),
+                        std::iter::empty(),
+                    )
+                    .unwrap();
+                movegen::subrack_order(&walked, &rack, &mut keys, &mut order);
+                for value in walked.leave_values() {
+                    setups.extend_from_slice(&value.to_ne_bytes());
+                }
+                setups.extend_from_slice(&order);
+                index.extend_from_slice(&(setups.len() as u64).to_ne_bytes());
+                let (leaves, _) = table.get(&rack).unwrap();
+                read.init_from_leaves(&rack, leaves, read.dense_most(), std::iter::empty());
+                assert_eq!(read.leave_values(), walked.leave_values());
+                assert_eq!(read.num_playeds(), walked.num_playeds());
+            }
+            assert!(table.data_start == index.len() && table.data[..index.len()] == index[..]);
+            assert!(table.data[index.len()..] == setups[..]);
+            assert_eq!(krt[..12], [8, 10, 2, 2, 2, 2, 2, 0, 2, 2, 2, 3]);
+            assert!(krt[12..12 + num_racks].contains(&255));
+            assert_eq!(krt.len(), 12 + num_racks + setups.len() / SUBRACK_BYTES);
         }
     }
 }

@@ -1171,10 +1171,13 @@ mod tests {
         assert!(three.supports(Op::Endgame).is_ok());
         let klv = klv::Klv::<kwg::Node24>::empty().unwrap();
         assert_eq!(
-            racks::RackTable::build(&klv, &make_hong_kong_english_game_config(), 1)
-                .err()
-                .unwrap()
-                .to_string(),
+            racks::RackTable::write_krt(
+                &klv,
+                &make_hong_kong_english_game_config(),
+                &mut Vec::new()
+            )
+            .unwrap_err()
+            .to_string(),
             "a rack table holds racks of at most 8 tiles"
         );
     }
