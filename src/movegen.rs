@@ -25477,6 +25477,7 @@ pub(crate) mod tests {
 
     mod bag_term {
         use super::*;
+        use game_config::GameRules;
 
         // the SEAT board, its snapshot's pieces, and the bag it leaves counted
         // from the tiles alone: 100 less the 4 on the board less two full racks
@@ -25494,10 +25495,12 @@ pub(crate) mod tests {
         ) -> Vec<(String, i32, Option<u8>)> {
             bag_term_plays_on(
                 BagTermPosition {
-                    jumbled: false,
+                    rules: &GameRules::Classic,
                     fen: BAG_TERM_FEN,
                     bag: BAG_TERM_BAG,
                     rack,
+                    tables: &Held::None,
+                    valued: false,
                 },
                 bag_term,
                 max_gen,
@@ -25506,42 +25509,67 @@ pub(crate) mod tests {
             )
         }
 
+        // the tables a vocab holds
+        enum Held {
+            None,
+            Anagrams,
+            RackLengths,
+        }
+
         struct BagTermPosition<'a> {
-            jumbled: bool,
+            rules: &'a GameRules,
             fen: &'a str,
             bag: i16,
             rack: &'a str,
+            tables: &'a Held,
+            valued: bool,
         }
 
         // as bag_term_plays, on the board given (its bag counted by the caller),
-        // by the jumbled rules or the classic
+        // by the rules given, with the tables given in the vocab, and with
+        // every leave 0 or valued (valued_klv_bytes); the async lean entry
+        // must generate what the lean one does
         fn bag_term_plays_on(
             BagTermPosition {
-                jumbled,
+                rules,
                 fen,
                 bag,
                 rack,
+                tables,
+                valued,
             }: BagTermPosition<'_>,
             bag_term: Option<BagTerm>,
             max_gen: usize,
             dense: bool,
             lean: bool,
         ) -> Vec<(String, i32, Option<u8>)> {
-            let gc = if jumbled {
-                game_config::make_jumbled_english_game_config()
-            } else {
-                game_config::make_english_game_config()
+            let gc = match rules {
+                GameRules::Classic => game_config::make_english_game_config(),
+                GameRules::Jumbled => game_config::make_jumbled_english_game_config(),
+                GameRules::Woadwage => game_config::make_woadwage_english_game_config(),
+                GameRules::JumbledWoadwage => {
+                    game_config::make_jumbled_woadwage_english_game_config()
+                }
             };
-            let kwg = std::sync::Arc::new(if jumbled {
-                test_kad(&gc, TEST_WORDS)
-            } else {
-                test_kwg(&gc)
+            let kwg = std::sync::Arc::new(match rules {
+                GameRules::Classic | GameRules::Woadwage => test_kwg(&gc),
+                GameRules::Jumbled | GameRules::JumbledWoadwage => test_kad(&gc, TEST_WORDS),
             });
-            let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
             let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
             let board = fen_parser.parse(fen).unwrap().to_vec();
             let rack = parse_test_rack(gc.alphabet(), rack);
-            let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
+            let klv = klv::kbwg_from_bytes_alloc(if valued {
+                valued_klv_bytes(&rack)
+            } else {
+                klv::EMPTY_KLV_BYTES.to_vec()
+            })
+            .unwrap();
+            let tables = match tables {
+                Held::None => Tables::None,
+                Held::Anagrams => Tables::Anagrams,
+                Held::RackLengths => Tables::RackLengths,
+            };
+            let vocab_view = crate::movegen::Vocab::new(&gc, &kwg, tables).unwrap();
             let snapshot = BoardSnapshot::new(&board, &gc, &vocab_view, &klv);
             fn generate<const BAG_TERM: bool>(
                 mut move_generator: KurniaMoveGenerator<u128, true, true, BAG_TERM>,
@@ -25550,6 +25578,28 @@ pub(crate) mod tests {
             ) -> (Vec<ValuedMove>, i32) {
                 if lean {
                     move_generator.gen_moves_unfiltered_lean(params).unwrap();
+                    let lean_plays = std::mem::take(&mut move_generator.plays);
+                    {
+                        let mut fut = std::pin::pin!(move_generator.gen_moves_filtered_async_lean(
+                            params,
+                            PlacePredicate::AcceptAll,
+                            klv::AdjustLeave::Identity,
+                            EquityPredicate::AcceptAll,
+                            || std::future::ready(()),
+                        ));
+                        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                        loop {
+                            if let std::task::Poll::Ready(result) = fut.as_mut().poll(&mut cx) {
+                                result.unwrap();
+                                break;
+                            }
+                        }
+                    }
+                    assert!(
+                        move_generator.plays == lean_plays,
+                        "async, at a cap of {}",
+                        params.max_gen
+                    );
                 } else {
                     move_generator.gen_moves_unfiltered(params).unwrap();
                 }
@@ -25597,6 +25647,50 @@ pub(crate) mod tests {
                 })
                 .collect()
         }
+
+        // each leave of the rack but the whole rack and none, valued by its
+        // tiles from -10 to 14 points (those two read 0): no two are 25 points
+        // apart
+        fn valued_klv_bytes(rack: &[u8]) -> Vec<u8> {
+            let mut leaves = (1..(1u32 << rack.len()) - 1)
+                .map(|mask| {
+                    let mut leave = (0..rack.len())
+                        .filter(|&i| mask & (1 << i) != 0)
+                        .map(|i| rack[i])
+                        .collect::<Vec<_>>();
+                    leave.sort_unstable();
+                    leave
+                })
+                .collect::<Vec<_>>();
+            leaves.sort_unstable();
+            leaves.dedup();
+            let valued = leaves
+                .iter()
+                .map(|leave| {
+                    let v = leave
+                        .iter()
+                        .fold(7i32, |a, &t| (a * 31 + i32::from(t)) % 97);
+                    (&leave[..], (v - 40) as f32 / 4.0)
+                })
+                .collect::<Vec<_>>();
+            klv::make_klv2(&valued)
+        }
+
+        // every arm: the tables' walk; the lean arm beside them, with none,
+        // and by the rack lengths' run letters (each lean entry with its async
+        // one); the jumbled walk; woadwage and its ordered join (a blank on
+        // the rack, at a cap of 1); and jumbled woadwage. Each by its rules,
+        // the tables in its vocab, the lean entry or the default, and a rack
+        const EVERY_ARM: [(GameRules, Held, bool, &str); 8] = [
+            (GameRules::Classic, Held::Anagrams, false, "AAEESTT"),
+            (GameRules::Classic, Held::Anagrams, true, "AAEESTT"),
+            (GameRules::Classic, Held::None, true, "AAEESTT"),
+            (GameRules::Classic, Held::RackLengths, true, "AAEESTT"),
+            (GameRules::Jumbled, Held::RackLengths, true, "AES?"),
+            (GameRules::Woadwage, Held::None, true, "AEST"),
+            (GameRules::Woadwage, Held::None, true, "AES?"),
+            (GameRules::JumbledWoadwage, Held::None, true, "AEST"),
+        ];
 
         // a term for each bag size a play of up to 7 tiles can leave, each its own
         fn every_bag_term() -> BagTerm {
@@ -25652,10 +25746,16 @@ pub(crate) mod tests {
                     let plays = |term: Option<BagTerm>, max_gen: usize| {
                         bag_term_plays_on(
                             BagTermPosition {
-                                jumbled,
+                                rules: if jumbled {
+                                    &GameRules::Jumbled
+                                } else {
+                                    &GameRules::Classic
+                                },
                                 fen,
                                 bag,
                                 rack,
+                                tables: &Held::None,
+                                valued: false,
                             },
                             term,
                             max_gen,
@@ -25717,30 +25817,58 @@ pub(crate) mod tests {
         #[test]
         #[inline]
         fn a_bag_term_never_prunes_the_best_play() {
-            // each count played in turn made the best by far, then the worst; a
-            // bound without the term would prune the play it lifts
-            for num_played in 1..=7i16 {
-                for sign in [1, -1] {
-                    let mut values = vec![0i32; 8];
-                    values[(7 - num_played) as usize] = sign * 500_000;
-                    let term = BagTerm::new(BAG_TERM_BAG - 7, values);
-                    for (dense, lean) in
-                        [(true, false), (false, false), (true, true), (false, true)]
-                    {
-                        let all =
-                            bag_term_plays(Some(term.clone()), "AAEESTT", usize::MAX, dense, lean);
-                        let best = all.iter().map(|p| p.1).max().unwrap();
-                        for max_gen in [1, 3] {
-                            let top =
-                                bag_term_plays(Some(term.clone()), "AAEESTT", max_gen, dense, lean);
-                            assert_eq!(top[0].1, best, "{num_played} {sign} {dense} {lean}");
-                            let mut want = all.iter().map(|p| p.1).collect::<Vec<_>>();
-                            want.sort_unstable_by(|a, b| b.cmp(a));
-                            assert_eq!(
-                                top.iter().map(|p| p.1).collect::<Vec<_>>(),
-                                want[..max_gen],
-                                "{num_played} {sign} {dense} {lean}"
-                            );
+            // each count played in turn made the best by far, then the worst,
+            // by a term past every gap between two leaves, on every arm: only
+            // the placements of that count move, by the term, and the best one
+            // and the best three are the full list's, play by play; a bound
+            // without the term would prune the play it lifts
+            for (arm, (rules, tables, lean, rack)) in EVERY_ARM.into_iter().enumerate() {
+                for dense in [true, false] {
+                    let plays = |term: Option<BagTerm>, max_gen: usize| {
+                        bag_term_plays_on(
+                            BagTermPosition {
+                                rules: &rules,
+                                fen: BAG_TERM_FEN,
+                                bag: BAG_TERM_BAG,
+                                rack,
+                                tables: &tables,
+                                valued: true,
+                            },
+                            term,
+                            max_gen,
+                            dense,
+                            lean,
+                        )
+                    };
+                    let without = plays(None, usize::MAX);
+                    assert!(without.iter().any(|p| p.2.is_some()), "arm {arm}");
+                    let without = without
+                        .into_iter()
+                        .map(|p| (p.0, p.1))
+                        .collect::<crate::fash::MyHashMap<_, _>>();
+                    for num_played in 1..=rack.len() as u8 {
+                        for sign in [1, -1] {
+                            let why = format!("arm {arm}, {dense} {num_played} {sign}");
+                            let mut values = vec![0i32; 8];
+                            values[7 - num_played as usize] = sign * 500_000;
+                            let term = BagTerm::new(BAG_TERM_BAG - 7, values);
+                            let all = plays(Some(term.clone()), usize::MAX);
+                            assert_eq!(all.len(), without.len(), "{why}");
+                            for (text, equity, n) in &all {
+                                let moved = if *n == Some(num_played) {
+                                    sign * 500_000
+                                } else {
+                                    0
+                                };
+                                assert_eq!(equity - without[text], moved, "{text} {why}");
+                            }
+                            for max_gen in [1, 3] {
+                                assert_eq!(
+                                    plays(Some(term.clone()), max_gen),
+                                    all[..max_gen],
+                                    "{max_gen} {why}"
+                                );
+                            }
                         }
                     }
                 }
@@ -25792,38 +25920,39 @@ pub(crate) mod tests {
         #[test]
         #[inline]
         fn a_bag_term_adds_nothing_once_the_bag_is_empty() {
-            let gc = game_config::make_english_game_config();
-            let kwg = std::sync::Arc::new(test_kwg(&gc));
-            let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
-            let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
-            // 90 tiles on the board: the bag is empty
-            let board = fen_parser
-                .parse("15/15/15/15/15/15/15/6SEAT5/15/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAA5")
-                .unwrap()
-                .to_vec();
-            let rack = parse_test_rack(gc.alphabet(), "AEST");
-            let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
-            let snapshot = BoardSnapshot::new(&board, &gc, &vocab_view, &klv);
-            let params = GenMovesParams {
-                board_snapshot: &snapshot,
-                rack: &rack,
-                max_gen: usize::MAX,
-                num_exchanges_by_this_player: 0,
-                pass_policy: PassPolicy::OnlyWhenForced,
-                dynamic_leaves: None,
-            };
-            let mut plain = KurniaMoveGenerator::new(&gc);
-            plain.gen_moves_unfiltered(&params).unwrap();
-            assert!(plain.num_tiles_in_bag() <= 0);
-            let mut with = KurniaMoveGenerator::with_bag_term(
-                &gc,
-                BagTerm::new(-7, vec![1_000_000; 15]),
-                &klv,
-            )
-            .unwrap();
-            with.gen_moves_unfiltered(&params).unwrap();
-            assert!(plain.plays.len() > 3);
-            assert!(with.plays == plain.plays);
+            // 89 tiles on the board: the bag is empty; a term for every bag a
+            // play can leave, either way, moves no play on any arm at any cap
+            const EMPTY_BAG_FEN: &str = "15/15/15/15/15/15/15/6SEAT5/15/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAA5";
+            const EMPTY_BAG: i16 = 100 - 89 - 2 * 7;
+            for (arm, (rules, tables, lean, rack)) in EVERY_ARM.into_iter().enumerate() {
+                for dense in [true, false] {
+                    for max_gen in [1, 3, usize::MAX] {
+                        let plays = |term: Option<BagTerm>| {
+                            bag_term_plays_on(
+                                BagTermPosition {
+                                    rules: &rules,
+                                    fen: EMPTY_BAG_FEN,
+                                    bag: EMPTY_BAG,
+                                    rack,
+                                    tables: &tables,
+                                    valued: true,
+                                },
+                                term,
+                                max_gen,
+                                dense,
+                                lean,
+                            )
+                        };
+                        let plain = plays(None);
+                        let why = format!("arm {arm}, {dense} {max_gen}");
+                        assert!(plain.iter().any(|p| p.2.is_some()), "{why}");
+                        for sign in [1, -1] {
+                            let term = BagTerm::new(EMPTY_BAG - 7, vec![sign * 1_000_000; 15]);
+                            assert_eq!(plays(Some(term)), plain, "{sign} {why}");
+                        }
+                    }
+                }
+            }
         }
 
         #[test]
