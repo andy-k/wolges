@@ -366,18 +366,46 @@ impl RackTable {
 
     // a .krt's rack size, and each tile's count in the bag
     #[inline(always)]
-    fn krt_header(krt: &[u8]) -> (u8, &[u8]) {
+    pub fn krt_header(krt: &[u8]) -> (u8, &[u8]) {
         (krt[0], &krt[2..2 + krt[1] as usize])
+    }
+
+    // the full racks a .krt's header deals, no setups, and the .krt past its
+    // header: by rank each rack's subracks less one, then the orders
+    #[inline(always)]
+    fn of_krt(krt: &[u8]) -> (Self, &[u8], &[u8]) {
+        let (rack_size, counts) = Self::krt_header(krt);
+        let table = Self::of_bag(rack_size, counts.into());
+        let (ns, orders) =
+            krt[2 + counts.len()..].split_at(table.ways[rack_size as usize] as usize);
+        (table, ns, orders)
+    }
+
+    // each rack a .krt holds, by rank: its tally, and its order, as many leave
+    // indices as the .krt says it has subracks
+    pub fn for_each_krt_rack(
+        krt: &[u8],
+        mut f: impl FnMut(&[u8], &[u8]) -> error::Returns<()>,
+    ) -> error::Returns<()> {
+        let (table, ns, mut orders) = Self::of_krt(krt);
+        let mut rank = 0;
+        let mut done = Ok(());
+        table.walk(&table.steps(), |tally, _| {
+            if done.is_ok() {
+                let (order, later) = orders.split_at(ns[rank] as usize + 1);
+                orders = later;
+                rank += 1;
+                done = f(tally, order);
+            }
+        });
+        done
     }
 
     // the table a .krt holds, its leaves gathered from klv, the leaves it was
     // written from
     pub fn from_krt<L: kwg::Node>(klv: &klv::Klv<L>, krt: &[u8]) -> Self {
-        let (rack_size, counts) = Self::krt_header(krt);
-        let mut table = Self::of_bag(rack_size, counts.into());
-        let num_racks = table.ways[rack_size as usize] as usize;
-        let (ns, mut orders) = krt[2 + counts.len()..].split_at(num_racks);
-        let data_start = num_racks * 8;
+        let (mut table, ns, mut orders) = Self::of_krt(krt);
+        let data_start = ns.len() * 8;
         let num_subracks = ns.iter().map(|&n| n as usize + 1).sum::<usize>();
         let mut data = Vec::with_capacity(data_start + num_subracks * SUBRACK_BYTES);
         let mut end = 0u64;
@@ -484,10 +512,11 @@ mod tests {
     fn a_krt_loads_the_table_the_walk_makes() {
         // a .krt read with the leaves it was written from is, byte for byte,
         // the table of each full rack's leaves as init walks them and order as
-        // subrack_order makes it, whose leaves init_from_leaves reads back:
-        // for leaves whose runs ascend, and for the same leaves with runs
-        // turned round. Ten tiles, one the bag has none of, and racks of 8, so
-        // some hold 8 kinds and have 256 subracks
+        // subrack_order makes it, whose leaves init_from_leaves reads back,
+        // and for_each_krt_rack gives each rack's order by its rank: for
+        // leaves whose runs ascend, and for the same leaves with runs turned
+        // round. Ten tiles, one the bag has none of, and racks of 8, so some
+        // hold 8 kinds and have 256 subracks
         use kwg::Node;
         let alphabet = crate::alphabet::Alphabet::new_static_from_text(concat!(
             "? ? 2 0 0 0 0\nA A 2 1 1 0 0\nB B 2 1 0 0 0\nC C 2 1 0 0 0\nD D 2 1 0 0 0\n",
@@ -587,9 +616,21 @@ mod tests {
             }
             assert!(table.data_start == index.len() && table.data[..index.len()] == index[..]);
             assert!(table.data[index.len()..] == setups[..]);
-            assert_eq!(krt[..12], [8, 10, 2, 2, 2, 2, 2, 0, 2, 2, 2, 3]);
+            assert_eq!(
+                RackTable::krt_header(&krt),
+                (8, &[2, 2, 2, 2, 2, 0, 2, 2, 2, 3][..])
+            );
             assert!(krt[12..12 + num_racks].contains(&255));
             assert_eq!(krt.len(), 12 + num_racks + setups.len() / SUBRACK_BYTES);
+            let mut rank = 0;
+            RackTable::for_each_krt_rack(&krt, |tally, order| {
+                assert_eq!(table.rank(tally), Some(rank));
+                assert_eq!(table.get(tally).unwrap().1, order);
+                rank += 1;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(rank, num_racks);
         }
     }
 }
