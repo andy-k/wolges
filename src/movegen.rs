@@ -13243,7 +13243,12 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         other: OtherLeaves<'_, L>,
     ) {
         if params.max_gen == 1 {
-            if params.board_snapshot.vocab.kad().is_some() && params.rack.contains(&0) {
+            // the join lists a rack's subracks first, which a census's pool
+            // (every unseen tile) has by the million; its sheet is spelled
+            if params.board_snapshot.vocab.kad().is_some()
+                && params.rack.contains(&0)
+                && !self.working_buffer.is_census
+            {
                 self.gen_moves_filtered_impl_kept::<KeptOne, D, true, W, N, L>(
                     params,
                     place_move_predicate,
