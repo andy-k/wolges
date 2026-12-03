@@ -5308,6 +5308,7 @@ mod tests {
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
         let mut seed = 407u64;
         let (mut racks_checked, mut played, mut inferred) = (0usize, 0usize, 0usize);
+        let mut two_blank_plays = 0usize;
         for jumbled in [false, true] {
             for side in [5i8, 7] {
                 let WoadwageToyRules(mut gc, kwg, explicit) = woadwage_toy_rules(side, jumbled);
@@ -5319,7 +5320,7 @@ mod tests {
                 let mut move_generator = movegen::KurniaMoveGenerator::new(&gc);
                 for board_tiles in woadwage_toy_boards(side, &explicit, &mut seed, 2, 4) {
                     let mut pool = vec![0u8; 27];
-                    pool[0] = (woadwage_rng(&mut seed) % 2) as u8;
+                    pool[0] = (woadwage_rng(&mut seed) % 3) as u8;
                     for count in &mut pool[1..5] {
                         *count = (woadwage_rng(&mut seed) % 3) as u8;
                     }
@@ -5366,6 +5367,7 @@ mod tests {
                                     .unwrap();
                             want = want.max(score);
                             played += 1;
+                            two_blank_plays += usize::from(tally[0] == 2);
                         }
                         let got = sheet[lat.rank(tally).unwrap() as usize];
                         assert_eq!(got, want, "{jumbled} {side} {rack:?} {board_tiles:?}");
@@ -5455,6 +5457,7 @@ mod tests {
         assert!(inferred > 0, "{inferred}");
         assert!(racks_checked > 0, "{racks_checked}");
         assert!(played > 0, "{played}");
+        assert!(two_blank_plays > 0, "{two_blank_plays}");
     }
 
     #[inline]
