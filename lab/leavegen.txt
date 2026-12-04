@@ -194,7 +194,8 @@ all, and its value is filled in from those neighbors outright. A rack the games
 covered properly keeps exactly the average they measured, untouched.
 
 Too thin means backed by fewer than 50 samples: that is where leave generate
-starts smoothing. A floor of 0 played level with 50 wherever the two were raced.
+starts smoothing. A floor of 0 played level with 50 wherever the two were
+raced.
 
 A leave is smoothed only when it is genuinely thin. The generator counts the
 sampled racks behind a leave -- its support -- and borrows from the neighbors
@@ -261,8 +262,8 @@ tiles left, a group of 13 tiles, 7-tile racks).
 Board sampling can force the rare tail too. leave gilles takes --min-samples N:
 after its games it plays further rounds of them, and at each snapshot values a
 block of the full racks still short of N samples, each at most once a board,
-until none is short. It also takes --resume with an earlier summary, as autoplay
-does.
+until none is short. It also takes --resume with an earlier summary, as
+autoplay does.
 
 
 HOW THE METHODS COMPARE
@@ -707,11 +708,11 @@ sounder than one left starved, and it costs nothing when the racks it targets
 are the ones self-play would have missed.
 
 A forced run can pick up where an earlier one stopped. autoplay-summarize and
-autoplay-summarize-only take --resume with an earlier summary: its samples count
-toward the min-samples target and are written out with the new ones, so topping
-up a finished run forces only the racks still short instead of replaying it.
-Give the resumed run a seed of its own; the earlier seed plays its first games
-again.
+autoplay-summarize-only take --resume with an earlier summary: its samples
+count toward the min-samples target and are written out with the new ones, so
+topping up a finished run forces only the racks still short instead of
+replaying it. Give the resumed run a seed of its own; the earlier seed plays
+its first games again.
 
 
 THE PER-RACK DECOMPOSE BECOMES THE DEFAULT
@@ -1101,17 +1102,17 @@ three stages in one command:
 
     ./genblend.sh [options] [count-per-gen]...
 
-The game options mean what they mean for genleaves.sh. Trailing counts, if given,
-spell out the self-play generations as games, or as games:samples-of-every-rack
-to force every rack to that many samples, defaulting to 10000000 10000000 --
-two generations of ten million games with no rack forced, the recipe "Mixing
-two tables beats either one" settles on; 100000000:500 100000000:1000 is the
-larger recipe it measured level with. Each stage is skipped if its result is
-already on disk, so an interrupted run carries on rather than replaying
-finished generations, and each generation's per-game log is deleted once its
-summary is renamed, because that log runs to hundreds of megabytes a
-generation, gigabytes at a hundred million games, and nothing downstream reads
-it.
+The game options mean what they mean for genleaves.sh. Trailing counts, if
+given, spell out the self-play generations as games, or as
+games:samples-of-every-rack to force every rack to that many samples,
+defaulting to 10000000 10000000 -- two generations of ten million games with no
+rack forced, the recipe "Mixing two tables beats either one" settles on;
+100000000:500 100000000:1000 is the larger recipe it measured level with. Each
+stage is skipped if its result is already on disk, so an interrupted run
+carries on rather than replaying finished generations, and each generation's
+per-game log is deleted once its summary is renamed, because that log runs to
+hundreds of megabytes a generation, gigabytes at a hundred million games, and
+nothing downstream reads it.
 
 Options, each written before the counts:
   --recipe LIST     board counts for the census stage (default 3x256,2048)

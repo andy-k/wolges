@@ -29,8 +29,10 @@ rustup-init
 #cargo run --release --bin buildlex -- klv --klv 1 leaves.csv leaves.klv
 cargo run --release --bin buildlex -- klv leaves.csv leaves.klv2
 cargo run --release --bin buildlex -- kwg CSW19.txt CSW19.kwg
-cargo run --release --bin buildlex -- macondo CSW19.kwg CSW19 CSW19.dawg CSW19.gaddag
-cargo run --release --bin buildlex -- kwg --words alphagrams CSW19.txt CSW19.kad
+cargo run --release --bin buildlex -- macondo CSW19.kwg CSW19 \
+  CSW19.dawg CSW19.gaddag
+cargo run --release --bin buildlex -- kwg --words alphagrams \
+  CSW19.txt CSW19.kad
 ```
 
 ## Running
