@@ -347,6 +347,10 @@ for full_arg in "$@"; do
     summary_file="$(ls -1td census-summary-* | head -1)"
     echo "$summary_file"
     mv -fv "$summary_file" "summary${num_processed}.csv"
+    # the census's own tables of the generation, written over each time
+    mv -fv "$(ls -1td census-gen-*.klv2 | head -1)" census-gen.klv2
+    mv -fv "$(ls -1td census-leaves-*.csv | head -1)" census-leaves.csv
+    mv -fv "$(ls -1td census-leaves-*.klv2 | head -1)" census-leaves.klv2
   elif [ "$gilles_mode" ]; then
     time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
     summary_file="$(ls -1td gilles-summary-* | head -1)"
