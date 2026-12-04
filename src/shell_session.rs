@@ -979,7 +979,10 @@ impl Session {
                 // for a challenge, what the last move's words say: the board
                 // before it and the move as played; the words challenged, the
                 // ones given (each a word it made), else every word it made;
-                // and whether they all stand
+                // and whether they all stand. A move the rules forbid (one a
+                // nonstandard game takes) does not stand, whatever its words;
+                // an exchange makes no word, and one the rules allow stands at
+                // no cost to the challenger
                 let challenged = if words[0] == "challenge" {
                     let game = self.game.as_ref().ok_or("no game: new first")?;
                     let turn = game.at.checked_sub(1).map(|at| &game.turns[at]);
@@ -996,9 +999,25 @@ impl Session {
                     if turn.bonus().is_some() {
                         return Err("the last move stood a challenge already".into());
                     }
-                    if !matches!(turn.play, movegen::Play::Place { .. }) {
+                    // a pass, or a turn lost, has nothing to challenge
+                    if matches!(&turn.play, movegen::Play::Exchange { tiles } if tiles.is_empty()) {
                         return Err("the last move made no word to challenge".into());
                     }
+                    let exchange = matches!(turn.play, movegen::Play::Exchange { .. });
+                    // the rules' checks, on the game as it stood before the
+                    // move
+                    let before = self.state_before_last()?;
+                    let forbidden = (self.play_scorer.validate_play(
+                        &movegen::BoardSnapshot::new(
+                            &before.board_tiles,
+                            self.game_config,
+                            self.walk_vocab()?,
+                            self.klv,
+                        ),
+                        &before,
+                        &turn.play,
+                    ))
+                    .is_err_and(|e| RULED_OUT.contains(&e.to_string().as_str()));
                     let board_before = &self
                         .moves_shown
                         .last()
@@ -1038,17 +1057,20 @@ impl Session {
                         }
                     }
                     let counted = if named.is_empty() { &made } else { &named };
-                    let stands = counted.iter().all(|word| !invalid.contains(word));
-                    Some((stands, counted.len(), named))
+                    let stands = !forbidden && counted.iter().all(|word| !invalid.contains(word));
+                    Some((stands, counted.len(), exchange, forbidden, named))
                 } else {
                     None
                 };
                 let words_stand = challenged.as_ref().map(|(stands, ..)| *stands);
+                // an exchange that stands costs the challenger nothing
+                let free = matches!(challenged, Some((true, _, true, ..)));
+                let forbidden = matches!(challenged, Some((_, _, _, true, _)));
                 let bonus = match (words[0].as_str(), args, &challenged) {
                     ("bonus", [points], _) => Some(points.parse::<i32>()?),
                     ("bonus", _, _) => return Err("bonus POINTS".into()),
                     ("withdraw", [_, ..], _) => return Err("withdraw takes nothing more".into()),
-                    (_, _, Some((true, count, _))) => match self.challenge_rule {
+                    (_, _, Some((true, count, false, ..))) => match self.challenge_rule {
                         ChallengeRule::Bonus { points, per_word } => Some(if per_word {
                             points.checked_mul(*count as i32).ok_or("too many points")?
                         } else {
@@ -1073,15 +1095,17 @@ impl Session {
                             named.iter().map(text).collect::<Vec<_>>().join(" ")
                         )
                     });
-                let withdraw = words[0] == "withdraw" || words_stand == Some(false);
+                let by_hand = words[0] == "withdraw";
+                let withdraw = by_hand || words_stand == Some(false);
                 // after the game's last move there is no turn to lose
                 let lose_turn = words_stand == Some(true)
+                    && !free
                     && self.challenge_rule == ChallengeRule::Double
                     && self.final_scores.is_none();
                 let made = self.game.as_ref().map_or(0, |game| game.at);
                 let seats = self.seats.len();
                 let loser = match (words_stand, self.challenge_rule.clone()) {
-                    (Some(true), ChallengeRule::Triple) => Some(made % seats),
+                    (Some(true), ChallengeRule::Triple) if !free => Some(made % seats),
                     (Some(false), ChallengeRule::Triple) => Some((made + 1) % seats),
                     _ => None,
                 };
@@ -1090,6 +1114,11 @@ impl Session {
                         std::io::stdout(),
                         "{}",
                         match (stands, self.challenge_rule.clone()) {
+                            _ if free => "it stands, at no cost to the challenger".to_string(),
+                            (false, ChallengeRule::Triple) if forbidden =>
+                                "against the rules: taken back, and its player loses the game"
+                                    .to_string(),
+                            (false, _) if forbidden => "against the rules: taken back".to_string(),
                             (false, ChallengeRule::Triple) =>
                                 "a phony: taken back, and its player loses the game".to_string(),
                             (false, _) => "a phony: taken back".to_string(),
@@ -1111,6 +1140,7 @@ impl Session {
                     // turn they lose, if they lose it; a game the challenge
                     // ends keeps no rack (it counts none)
                     let pending = game.rack.take();
+                    let nonstandard = game.nonstandard;
                     let turn = &mut game.turns[last];
                     if turn.loser().is_some() {
                         return Err("the game was lost on a challenge".into());
@@ -1119,8 +1149,18 @@ impl Session {
                         if turn.withdrawn() {
                             return Err("the last move was taken back already".into());
                         }
-                        if !matches!(turn.play, movegen::Play::Place { .. }) {
-                            return Err("only a move that placed tiles is taken back".into());
+                        // a pass, or a turn lost, has nothing to take back; an
+                        // exchange is taken back by hand only in a nonstandard
+                        // game (by a challenge, if the rules forbid it)
+                        match &turn.play {
+                            movegen::Play::Exchange { tiles } if tiles.is_empty() => {
+                                return Err("a pass has nothing to take back".into());
+                            }
+                            movegen::Play::Exchange { .. } if by_hand && !nonstandard => {
+                                let only = "only a move that placed tiles is taken back";
+                                return Err(format!("{only} {NONSTANDARD}").into());
+                            }
+                            _ => {}
                         }
                         turn.after.push(After::Withdraw);
                     }
@@ -2189,6 +2229,23 @@ impl Session {
         };
         replay.type_racks(&last_each(game.start.clone()))?;
         Ok((replay, rng))
+    }
+
+    // the state the last move shown was played in: the moves before it made
+    // again from the game's seed, as rebuild makes them, and its mover holding
+    // the rack they played it from
+    fn state_before_last(&self) -> error::Returns<game_state::GameState> {
+        let game = self.game.as_ref().ok_or("no game: new first")?;
+        let last = game.at.checked_sub(1).ok_or("no move before")?;
+        let (mut replay, mut rng) = self.dealt(game)?;
+        for turn in &game.turns[..last] {
+            let held = replay.ready_rack(self.game_config, turn)?;
+            replay.play_turn(self.game_config, &mut rng, turn)?;
+            replay.end_of_turn(self.game_config, turn, held)?;
+            replay.state.next_turn()?;
+        }
+        replay.ready_rack(self.game_config, &game.turns[last])?;
+        Ok(replay.state)
     }
 
     // rebuild the state after the moves shown from the game's seed, with the
@@ -5352,6 +5409,86 @@ mod tests {
 
     #[test]
     #[inline]
+    fn a_challenge_takes_back_a_move_the_rules_forbid() {
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        run(&mut session, "nonstandard on").unwrap();
+        // a first move off the star is taken back: a word (TE) or not (NO)
+        run(&mut session, "phony 1A NO").unwrap();
+        run(&mut session, "challenge").unwrap();
+        run(&mut session, "phony 1A TE").unwrap();
+        run(&mut session, "challenge").unwrap();
+        let turns = &session.game.as_ref().unwrap().turns;
+        assert!(turns[0].withdrawn() && turns[1].withdrawn());
+        assert_eq!(session.state.turn, 0);
+        // an exchange the rules allow stands at no cost to the challenger: no
+        // bonus to its player, and under double no turn lost
+        run(&mut session, "play exch O").unwrap();
+        run(&mut session, "challenge").unwrap();
+        let turn = &session.game.as_ref().unwrap().turns[2];
+        assert!(!turn.withdrawn() && turn.bonus().is_none());
+        assert_eq!(session.state.players[0].score.raw(), 0);
+        assert_eq!(session.state.turn, 1);
+        run(&mut session, "challenges double").unwrap();
+        run(&mut session, "play exch G").unwrap();
+        run(&mut session, "challenge").unwrap();
+        assert_eq!(session.game.as_ref().unwrap().turns.len(), 4);
+        assert_eq!(session.state.turn, 0, "player 1 kept the turn");
+        // withdraw takes an exchange back only in a nonstandard game, as it
+        // does a placement; the turn is gone; the rack and the bag are as
+        // before it
+        let alphabet = session.game_config.alphabet();
+        let rack = session.state.current_player().rack.clone();
+        let one = alphabet.fmt_rack(&rack[..1]).to_string();
+        let before = snapshot(&session);
+        run(&mut session, &format!("play exch {one}")).unwrap();
+        run(&mut session, "nonstandard off").unwrap();
+        let err = run(&mut session, "withdraw").unwrap_err().to_string();
+        let only = "only a move that placed tiles is taken back";
+        assert_eq!(err, format!("{only} {NONSTANDARD}"));
+        run(&mut session, "nonstandard on").unwrap();
+        run(&mut session, "withdraw").unwrap();
+        let after = snapshot(&session);
+        assert_eq!(
+            (&after.0, &after.1, &after.2),
+            (&before.0, &before.1, &before.2)
+        );
+        assert_eq!(after.3, 1);
+        // phony lays whole racks where the rules forbid until the bag holds
+        // under the seven an exchange needs
+        let mut at = (1..=15).flat_map(|row| ["A", "I"].map(move |col| format!("{row}{col}")));
+        while session.state.bag.len() >= 7 {
+            let rack = session.state.current_player().rack.clone();
+            let word = alphabet.fmt_rack(&rack).to_string().replace('?', "a");
+            let line = format!("phony {} {word}", at.next().unwrap());
+            run(&mut session, &line).unwrap();
+        }
+        let rack = session.state.current_player().rack.clone();
+        let one = alphabet.fmt_rack(&rack[..1]).to_string();
+        let before = snapshot(&session);
+        run(&mut session, &format!("phony exch {one}")).unwrap();
+        run(&mut session, "challenge").unwrap();
+        let after = snapshot(&session);
+        assert_eq!(
+            (&after.0, &after.1, &after.2),
+            (&before.0, &before.1, &before.2)
+        );
+        assert_ne!(after.3, before.3);
+        let turns = &session.game.as_ref().unwrap().turns;
+        assert!(turns.last().unwrap().withdrawn());
+        // its GCG gives the exchange, then takes it back, and reads back as
+        // the same game
+        let text = session.gcg_text().unwrap();
+        assert!(text.contains(&format!(" -{one} +0 ")), "{text}");
+        assert!(text.contains(" -- -0 "), "{text}");
+        let mut second = self::session();
+        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        assert_eq!(snapshot(&second), snapshot(&session));
+        assert_eq!(second.gcg_text().unwrap(), text);
+    }
+
+    #[test]
+    #[inline]
     fn a_sim_drops_every_candidate_and_takes_one_back() {
         let mut session = session();
         for line in &GAME[..2] {
@@ -7053,12 +7190,12 @@ mod tests {
         run(&mut session, "play 10H AT").unwrap();
         run(&mut session, "challenge").unwrap();
         assert_eq!(session.state.turn, 1, "player 1 lost the turn");
-        // a turn lost, or any move that placed no tiles, has no word to
-        // challenge, nor a phony to take back
+        // a turn lost, like a pass, has no word to challenge, nor anything to
+        // take back
         let error = run(&mut session, "challenge").unwrap_err().to_string();
         assert_eq!(error, "the last move made no word to challenge");
         let error = run(&mut session, "withdraw").unwrap_err().to_string();
-        assert_eq!(error, "only a move that placed tiles is taken back");
+        assert_eq!(error, "a pass has nothing to take back");
         // the log replays to the same game, and so does its GCG
         let mut second = Session::new(
             true,
