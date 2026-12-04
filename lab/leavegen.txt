@@ -1082,6 +1082,13 @@ Options, each written before the counts:
                 autoplay; each generation's table then also values the full
                 racks, and unless --full the last one's leaves without them
                 are written too, as leavesN-nonfull
+  --completion-weights  with --census, value each leave board by board
+                ("The exact per-board census"), each table made by generate
+                --leave-rows
+  --per-board-centering  with --census, subtract each board's empty-leave
+                mean before the boards are averaged
+  --min-boards N  with --census, sample the last generation given until every
+                full rack drawable from the tiles is valued on N boards
   --no-forcing  turn off autoplay's full-rack forcing, reverting to plain
                 natural sampling (ignored under --gilles and --census)
   --full        also write the full-length leaves (what dynamic leaves read)
