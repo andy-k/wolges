@@ -51,15 +51,15 @@ struct Turn {
 }
 
 // what can be done to a move after it is played: taking it back as a phony
-// (the turn then becomes a pass, with the board and the rack as before it, and
-// what was done to it before, an end declared, racks set, and time, is undone
-// with it); points to its player (a challenge's bonus); the game lost by a
-// player on a challenge of it; the game declared over (end); a player's rack
-// set (none for a player with no tiles); on the move that ended the game,
-// points a player lost for time; points its player was given beyond the
-// board's score, or short of it (a misscore); a note on it; and points a
-// player lost as a penalty after it (below 0 for points given), which a later
-// taking back leaves as they are
+// (the turn then becomes a pass; the board and the rack are as before it; an
+// end declared after it is undone with it, as are racks set); points to its
+// player (a challenge's bonus); the game lost by a player on a challenge of
+// it; the game declared over (end); a player's rack set (none for a player
+// with no tiles); points a player lost for time, at any point of the game,
+// counted only in its final scores (below 0 to give them back); points its
+// player was given beyond the board's score, or short of it (a misscore); a
+// note on it; and points a player lost as a penalty after it (below 0 for
+// points given). A taking back leaves time and penalties as they are
 #[derive(Clone, PartialEq)]
 enum After {
     Withdraw,
@@ -159,10 +159,10 @@ impl Turn {
         last_each(racks.collect())
     }
 
-    // what time cost each player
+    // what time cost each player (kept if it is taken back)
     fn time(&self) -> [i32; 2] {
         let mut time = [0; 2];
-        for after in self.since_withdrawn() {
+        for after in &self.after {
             if let After::Time(seat, points) = after {
                 time[*seat] += points;
             }
@@ -180,6 +180,27 @@ impl Turn {
         }
         lost
     }
+}
+
+// what time cost each player over these moves
+fn time_of(turns: &[Turn]) -> [i32; 2] {
+    let mut time = [0; 2];
+    for turn in turns {
+        for (sum, lost) in time.iter_mut().zip(turn.time()) {
+            *sum += lost;
+        }
+    }
+    time
+}
+
+// the final scores, the time these moves cost each player off them
+fn final_after_time(mut final_scores: Vec<i32>, turns: &[Turn]) -> error::Returns<Vec<i32>> {
+    for (score, lost) in final_scores.iter_mut().zip(time_of(turns)) {
+        *score = (equity::Points::new(lost).checked_scaled())
+            .and_then(|lost| score.checked_sub(lost.raw()))
+            .ok_or("score overflow")?;
+    }
+    Ok(final_scores)
 }
 
 // of racks set, in the order set, each seat's last
@@ -507,7 +528,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "time N POINTS",
-        "once the game is over, player N loses POINTS for time",
+        "player N loses POINTS for time from the final score (below 0 to give them back)",
     ),
     (
         "penalty N POINTS",
@@ -1263,7 +1284,8 @@ impl Session {
                 String::new()
             }
             "time" => {
-                const USAGE: &str = "time N POINTS";
+                // at any point of the game, counted in its final scores
+                const USAGE: &str = "time N POINTS (below 0 to give them back)";
                 let [n, points] = args else {
                     return Err(USAGE.into());
                 };
@@ -1272,12 +1294,6 @@ impl Session {
                     return Err(format!("player 1 to {}", self.seats.len()).into());
                 }
                 let points = points.parse::<i32>().map_err(|_| USAGE)?;
-                if points < 0 {
-                    return Err("time N POINTS: POINTS 0 or more".into());
-                }
-                if self.final_scores.is_none() {
-                    return Err("a time penalty comes only once the game is over".into());
-                }
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     let last = game.at.checked_sub(1).ok_or("no move before")?;
@@ -2363,7 +2379,9 @@ impl Session {
         let was = std::mem::replace(&mut self.state, replay.state);
         self.spare_state.set(Some(was));
         self.spare_shown = std::mem::replace(&mut self.moves_shown, moves_shown);
-        self.final_scores = final_scores;
+        let shown = &game.turns[..game.at];
+        let final_scores = final_scores.map(|scores| final_after_time(scores, shown));
+        self.final_scores = final_scores.transpose()?;
         self.loser = loser;
         Ok(())
     }
@@ -3432,6 +3450,10 @@ impl Session {
             }
             let mut standing = Vec::new();
             let seats = self.seats.len();
+            // a file giving a rack of a game not over (#rackN, #incomplete) is
+            // of a game not over
+            let gives_a_rack = |m: &GcgMove| matches!(m.kind, GcgKind::Rack | GcgKind::Incomplete);
+            let not_over = moves.iter().any(gives_a_rack);
             for gcg_move in moves {
                 let line_number = gcg_move.line_number;
                 // a move belongs to the side to move; a phony taken back or a
@@ -3448,8 +3470,10 @@ impl Session {
                         continue;
                     }
                     GcgKind::Lexicon(_) | GcgKind::Player(..) => continue,
+                    // a time line comes at a game's end, and may be all that
+                    // says it ended, unless the file is of a game not over
                     GcgKind::Time(lost) => {
-                        if self.final_scores.is_none() {
+                        if self.final_scores.is_none() && !not_over {
                             self.run_line("end").map_err(|e| on_line(line_number, &e))?;
                         }
                         (gcg_move.seat, format!("time {} {lost}", gcg_move.seat + 1))
@@ -3766,10 +3790,8 @@ impl Session {
                 let none = (0..board.players.len()).find(|&seat| {
                     board.players[seat].rack.is_empty() && (!replay.given[seat] || set_none(seat))
                 });
-                let time = last.time();
-                let total = |seat: usize| {
-                    equity::Equity::new(final_scores[seat]).descaled().raw() + time[seat]
-                };
+                // before time, which comes off after
+                let total = |seat: usize| equity::Equity::new(final_scores[seat]).descaled().raw();
                 let doubles = self.game_config.going_out_doubles();
                 for (seat, player) in board.players.iter().enumerate() {
                     let other = &board.players[1 - seat].rack;
@@ -3794,18 +3816,38 @@ impl Session {
                 }
             }
         }
-        if let (Some(at), Some(final_scores)) = (game.at.checked_sub(1), &self.final_scores) {
-            for (seat, &lost) in game.turns[at].time().iter().enumerate() {
-                if lost != 0 {
-                    text.push_str(&format!(
-                        ">{}: {} (time) -{} {}\n",
-                        nicknames[seat],
-                        alphabet.fmt_rack(&board.players[seat].rack),
-                        lost,
-                        equity::Equity::new(final_scores[seat]).descaled()
-                    ));
-                }
+        // time, at the end, whenever it was given: off the final score, or, in
+        // a game not over, off the score as it stands. A time line ends a game
+        // read in unless the file gives a rack of a game not over (#rackN,
+        // #incomplete), so a game not over that gives no rack says so with an
+        // empty one (#incomplete -)
+        let time = time_of(&game.turns[..game.at]);
+        for (seat, &spent) in time.iter().enumerate() {
+            if spent == 0 {
+                continue;
             }
+            let (held, total) = match &self.final_scores {
+                Some(final_scores) => (
+                    alphabet.fmt_rack(&board.players[seat].rack).to_string(),
+                    equity::Equity::new(final_scores[seat]).descaled().raw(),
+                ),
+                None => {
+                    let (given, held) = (self.racks_given[seat], &self.state.players[seat].rack);
+                    (
+                        rack_text(self.game_config, given, held, held).to_string(),
+                        self.state.players[seat].score.descaled().raw() - spent,
+                    )
+                }
+            };
+            text.push_str(&format!(
+                ">{}: {} (time) {:+} {}\n",
+                nicknames[seat], held, -spent, total
+            ));
+        }
+        let players = &self.state.players;
+        let no_rack = players.iter().all(|player| player.rack.is_empty());
+        if self.final_scores.is_none() && time.iter().any(|&spent| spent != 0) && no_rack {
+            text.push_str("#incomplete -\n");
         }
         Ok(text)
     }
@@ -4114,11 +4156,11 @@ fn solve_pre_endgame(
 // taken back as a phony; points to its player after a challenge; that its
 // player had no tiles at the end, so the other's rack counts to them; the rack
 // its player showed at the end; a player's rack in a game not over (#rack1,
-// #rack2), or the side to move's (#incomplete); once the game is over, the
-// points its player lost for time; the points its player lost as a penalty
-// (below 0 for points given); the lexicon the game was played with; a
-// player's nickname and full name (#player1, #player2); or a note on the line
-// before it
+// #rack2), or the side to move's (#incomplete); the points its player lost for
+// time, from the final score (below 0 for points given back); the points its
+// player lost as a penalty (below 0 for points given); the lexicon the game
+// was played with; a player's nickname and full name (#player1, #player2); or
+// a note on the line before it
 enum GcgKind {
     Play(String),
     Withdraw,
@@ -4311,8 +4353,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                     .parse::<i32>()
                     .ok()
                     .and_then(i32::checked_neg)
-                    .filter(|&lost| lost > 0)
-                    .ok_or_else(|| fail("a time penalty takes points"))?;
+                    .ok_or_else(|| fail("no score"))?;
                 (*rack, GcgKind::Time(lost), *score, *total)
             }
             [rack, "(penalty)", score, total] => {
@@ -4450,7 +4491,8 @@ impl Replay {
     // the bag left them none, or after the variant's scoreless turns; then the
     // tiles left count: a player with none (dealt, or set to none) gets twice
     // the other's, and the other loses nothing; otherwise each player loses
-    // their own. Either way, what time cost each player then comes off.
+    // their own. (What time cost each player comes off after, by the time of
+    // every move: final_after_time.)
     fn end_of_turn(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -4513,11 +4555,6 @@ impl Replay {
                         .ok_or("score overflow")?,
                 };
             }
-        }
-        for (score, &lost) in final_scores.iter_mut().zip(turn.time().iter()) {
-            *score = (equity::Points::new(lost).checked_scaled())
-                .and_then(|lost| score.checked_sub(lost.raw()))
-                .ok_or("score overflow")?;
         }
         Ok(Some(final_scores))
     }
@@ -6463,7 +6500,8 @@ mod tests {
         fourth.load_moves(&gcg_moves(&through).unwrap()).unwrap();
         assert_eq!(fourth.state.board_tiles, first.state.board_tiles);
         assert_eq!(scores(&fourth), scores(&first));
-        assert!(gcg_moves(">p1: ABC (time) +10 5").is_err());
+        // a time line can give points back
+        assert!(gcg_moves(">p1: ABC (time) +10 5").is_ok());
         assert!(gcg_moves(">p1: ABC 8G").is_err());
     }
 
@@ -6805,27 +6843,41 @@ mod tests {
     fn time_comes_off_a_final_score_and_goes_out_as_gcg_and_back() {
         let mut first = session();
         run(&mut first, "new 7").unwrap();
+        // no move yet to give it with
         assert!(run(&mut first, "time 1 10").is_err());
-        for _ in 0..6 {
+        // given before the end, it waits for the final score
+        run(&mut first, "play pass").unwrap();
+        run(&mut first, "time 1 4").unwrap();
+        assert!(first.final_scores.is_none());
+        for _ in 0..5 {
             run(&mut first, "play pass").unwrap();
         }
+        let points = |n| equity::Points::new(n).scaled().raw();
         let before = first.final_scores.clone().unwrap();
+        let mut plain = session();
+        run(&mut plain, "new 7").unwrap();
+        for _ in 0..6 {
+            run(&mut plain, "play pass").unwrap();
+        }
+        let plain = plain.final_scores.unwrap();
+        assert_eq!(before, [plain[0] - points(4), plain[1]]);
         run(&mut first, "time 2 10").unwrap();
         let timed = first.final_scores.clone();
         run(&mut first, "time 1 0").unwrap();
         assert_eq!(first.final_scores, timed);
-        for bad in ["time 3 10", "time 1 -1", "time 1"] {
+        // below 0, points given back
+        run(&mut first, "time 2 -3").unwrap();
+        assert_eq!(
+            first.final_scores,
+            Some(vec![before[0], before[1] - points(7)])
+        );
+        run(&mut first, "time 2 3").unwrap();
+        for bad in ["time 3 10", "time 1"] {
             assert!(run(&mut first, bad).is_err(), "{bad}");
         }
         let after = first.final_scores.clone().unwrap();
-        assert_eq!(
-            after,
-            [
-                before[0],
-                before[1] - equity::Points::new(10).scaled().raw()
-            ]
-        );
-        // kept with the move that ended the game, through back and forward
+        assert_eq!(after, [before[0], before[1] - points(10)]);
+        // kept through back and forward
         run(&mut first, "back").unwrap();
         assert!(first.final_scores.is_none());
         run(&mut first, "forward").unwrap();
@@ -6863,6 +6915,35 @@ mod tests {
         fourth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(fourth.final_scores, third.final_scores);
         assert_eq!(fourth.gcg_text().unwrap(), text);
+        // a game not over keeps its time in GCG too, and reads back not over
+        let mut fifth = session();
+        for line in GAME {
+            run(&mut fifth, line).unwrap();
+        }
+        run(&mut fifth, "time 1 5").unwrap();
+        let text = fifth.gcg_text().unwrap();
+        assert!(text.contains(" (time) -5 "), "{text}");
+        let mut sixth = session();
+        sixth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        assert!(sixth.final_scores.is_none());
+        assert_eq!(sixth.gcg_text().unwrap(), text);
+        // and with no rack known to give, it says it is not over
+        let mut seventh = session();
+        for line in [
+            "player 1 given",
+            "player 2 given",
+            "new 7",
+            "play 8G AT",
+            "time 2 3",
+        ] {
+            run(&mut seventh, line).unwrap();
+        }
+        let text = seventh.gcg_text().unwrap();
+        assert!(text.ends_with(" (time) -3 -3\n#incomplete -\n"), "{text}");
+        let mut eighth = session();
+        eighth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        assert!(eighth.final_scores.is_none());
+        assert_eq!(eighth.gcg_text().unwrap(), text);
     }
 
     #[test]
