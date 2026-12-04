@@ -45,7 +45,7 @@ options:
   --seed S      fix each generation's seed: S for the first, one more for
                 each after it (default: each picks one and prints it)
   --gilles      collect samples via gillesb board-sampling instead
-                of autoplay. counts take no :min_samples_per_rack.
+                of autoplay. each count is a number of games.
   --census      collect samples via census board sampling instead of
                 autoplay: a board from each game, every full rack drawable
                 from its unseen tiles valued on it. a count's :N keeps its
@@ -288,7 +288,7 @@ for full_arg in "$@"; do
   fi
   if [ "${full_arg}" != "${before_colon}" ]; then
     if [ "$gilles_mode" ]; then
-      echo "--gilles takes a plain game count, not ${full_arg}" >&2
+      echo "invalid number: ${full_arg}" >&2
       exit 1
     fi
     after_colon="${full_arg#*:}"
