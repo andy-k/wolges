@@ -2131,14 +2131,17 @@ impl PositionalTerm {
         }
     }
 
+    // a kind of square given twice takes the later value, as a later setting
+    // does (the sort keeps the order they were given in)
     pub fn new(mut values: Vec<SquareValue>) -> error::Returns<Self> {
-        values.sort_unstable_by_key(|&(key, _)| key);
-        if let Some(pair) = values.windows(2).find(|pair| pair[0].0 == pair[1].0) {
-            return_error!(format!(
-                "the positional value for {:?} is given twice",
-                pair[0].0
-            ));
-        }
+        values.sort_by_key(|&(key, _)| key);
+        values.dedup_by(|later, kept| {
+            let same = later.0 == kept.0;
+            if same {
+                kept.1 = later.1;
+            }
+            same
+        });
         Ok(Self {
             values: values.into_boxed_slice(),
         })
@@ -6027,13 +6030,16 @@ mod tests {
             "3 1 1 2 5\n",
             "x 1 1 2\n",
             "3 1 256 2\n",
-            "3 1 1 2\n3 1 1 4\n",
             "3 1 1 inf\n",
             "3 1 1 NaN\n",
             "3 1 1 3e9\n",
         ] {
             assert!(PositionalTerm::parse(refused).is_err(), "{refused:?}");
         }
+        // a kind of square given again takes its last value
+        let again = PositionalTerm::parse("3 1 1 2\n2 1 1 -1\n3 1 1 4\n3 1 1 -3\n").unwrap();
+        let want = vec![((2, 1, 1), -1000), ((3, 1, 1), -3000)];
+        assert_eq!(again.values, PositionalTerm::new(want).unwrap().values);
     }
 
     #[test]
