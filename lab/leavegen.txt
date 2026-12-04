@@ -1065,13 +1065,13 @@ The game is given the way leave takes it: --preset english (the default),
 options such as --tiles or --jumbled. The leave table is compiled with --tiles
 if given, else the preset's tiles. Each trailing number is one generation's
 game count, so three numbers means three generations; append :N to a count to
-have autoplay gather N samples of every rack that generation. The counts are
-the whole run's: the same command again, in the same directory, carries on at
-the first generation with no table yet, and more generations take the counts
-again with the new ones after them. With --seed and --no-forcing, each
-generation plays the same games however many threads run it, so a generation
-run again after a stop plays the games it would have played; forcing racks
-(the default) adds a number of games that varies with the threads' timing.
+have autoplay gather N samples of every rack that generation. Run again in
+the same directory, it goes on after the last table there: each count given is
+one more generation, seeded (with --seed) as a run that had not stopped would
+seed it. With --seed and --no-forcing, each generation plays the same games
+however many threads run it, so a generation run again after a stop plays the
+games it would have played; forcing racks (the default) adds a number of games
+that varies with the threads' timing.
 
 Options, each written before the counts:
   --threads N   worker threads for every leave run (default: every core)
