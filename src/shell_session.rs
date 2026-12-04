@@ -3070,7 +3070,7 @@ impl Session {
         let sim = self.sim.as_mut().ok_or("no sim: sim first")?;
         let index = Self::sim_index(sim, held).ok_or("not a candidate")?;
         if !sim.simmer.retire_stream(sim.stream_of[index]) {
-            return Err("not in the sim, or the last candidate in it".into());
+            return Err("not in the sim".into());
         }
         Ok(())
     }
@@ -5187,6 +5187,36 @@ mod tests {
         assert!(log_of(&first).last().unwrap().starts_with("play "));
         assert!(run(&mut first, "bot sim -1").is_err());
         assert!(run(&mut first, "bot think").is_err());
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_drops_every_candidate_and_takes_one_back() {
+        let mut session = session();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "sim 32").unwrap();
+        let sim = session.sim.as_ref().unwrap();
+        let texts = (sim.simmer.active_stream_ids())
+            .map(|s| session.play_text(&sim.move_generator.plays[s as usize].play))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(texts.len() > 1, "{texts:?}");
+        // the last candidate goes as the others do
+        for text in &texts {
+            run(&mut session, &format!("sim drop {text}")).unwrap();
+        }
+        let sim = session.sim.as_ref().unwrap();
+        assert_eq!(sim.simmer.active_stream_ids().count(), 0);
+        // a sim with no candidate in runs nothing and shows nothing
+        run(&mut session, "sim 16").unwrap();
+        run(&mut session, "sim show").unwrap();
+        assert!(run(&mut session, &format!("sim drop {}", texts[0])).is_err());
+        // one added back comes in with what it had
+        run(&mut session, &format!("sim add {}", texts[0])).unwrap();
+        let sim = session.sim.as_ref().unwrap();
+        assert_eq!(sim.simmer.active_stream_ids().count(), 1);
     }
 
     #[test]

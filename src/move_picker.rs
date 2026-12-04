@@ -991,9 +991,6 @@ impl<
 
     #[inline]
     pub fn retire_stream(&mut self, stream_id: u64) -> bool {
-        if self.candidates.len() < 2 {
-            return false;
-        }
         if let Some(pos) = self
             .candidates
             .iter()
