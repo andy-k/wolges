@@ -168,8 +168,9 @@ impl<'a> Tilt<'a> {
             let word_len = word.len();
             let this_wp = self.word_prob.word_draw_ways(word);
             let max_wp = self.max_prob_by_len[word_len];
-            // accept if importance[len] * p*(2-p) >= tilt_factor, p = this_wp / max_wp, cross
-            // multiplied so every term stays a non-negative integer.
+            // accept if importance[len] * p*(2-p) >= tilt_factor, p = this_wp
+            // / max_wp, cross multiplied so every term stays a non-negative
+            // integer.
             let imp = u128::from(self.length_importances[word_len]);
             let twp = u128::from(this_wp);
             let mwp = u128::from(max_wp);

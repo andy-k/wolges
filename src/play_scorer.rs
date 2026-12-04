@@ -482,8 +482,8 @@ impl PlayScorer {
                         recounted_score += multiplied_word_score;
                     }
                 }
-                // playing more tiles than a rack holds (from an overdrawn rack)
-                // earns a full rack's bonus
+                // playing more tiles than a rack holds (from an overdrawn
+                // rack) earns a full rack's bonus
                 let num_played_bonus =
                     game_config.num_played_bonus(num_played.min(game_config.rack_size()));
                 recounted_score += i32::from(num_played_bonus) * equity::SCALE;

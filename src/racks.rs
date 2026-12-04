@@ -164,8 +164,8 @@ impl RackTable {
         self.ways[..k].iter().sum::<u64>() as usize
     }
 
-    // the racks before a rack of n tiles, within those of n, from the c of tile
-    // t it holds, when it holds n less c of the tiles past t
+    // the racks before a rack of n tiles, within those of n, from the c of
+    // tile t it holds, when it holds n less c of the tiles past t
     #[inline(always)]
     fn leave_step(&self, t: usize, n: usize, c: usize) -> usize {
         let width = self.rack_size as usize + 1;

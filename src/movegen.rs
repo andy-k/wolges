@@ -493,8 +493,8 @@ impl Taken {
 }
 
 // the table walk's spans of a lane, kept until its inputs change: found by the
-// shadow pass with every letter on hand without limit, so they are every span a
-// rack can have; each with what of its bound needs no rack (rcs_placements)
+// shadow pass with every letter on hand without limit, so they are every span
+// a rack can have; each with what of its bound needs no rack (rcs_placements)
 #[derive(Default)]
 struct RcsLane {
     valid: bool,
@@ -561,9 +561,9 @@ fn next_rcs_owner() -> u64 {
 // what a tile placement adds to its equity for the bag it leaves: by the bag
 // size after the play (negative when it overdraws: the bag empties and the
 // mover keeps a short rack), values[b - lowest] in millipoints for b from
-// lowest on; a size outside the values adds none, and so does any play when the
-// bag is already empty. An exchange leaves the bag as it was and gets none. The
-// values are the caller's: there are none by default.
+// lowest on; a size outside the values adds none, and so does any play when
+// the bag is already empty. An exchange leaves the bag as it was and gets
+// none. The values are the caller's: there are none by default.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BagTerm {
     lowest: i16,
@@ -1518,8 +1518,8 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
                             &mut self.dynamic_kept,
                         );
                     }
-                    // each placement's leave with its bag term, so every bound read
-                    // from the leaves has it too
+                    // each placement's leave with its bag term, so every bound
+                    // read from the leaves has it too
                     if BAG_TERM {
                         self.multi_leaves.add_bag_terms();
                     }
@@ -2495,8 +2495,8 @@ fn gen_woadwage_cross_set<'a, N: kwg::Node, L: kwg::Node>(
 }
 
 // what the shadow asks of a span through board tiles before it keeps it: under
-// the tables it asks their key filter, under the lean arm nothing (its check is
-// (), and compiles away)
+// the tables it asks their key filter, under the lean arm nothing (its check
+// is (), and compiles away)
 trait SpanCheck {
     fn refuses(&mut self, idx_left: i8, idx_right: i8, num_played: u8) -> bool;
 }
@@ -2792,9 +2792,9 @@ impl TablePlaces for ByLayout {
     }
 }
 
-// the tables and their keys' kind, as fill_span_lane tells kept sums apart: the
-// tables' address, its low bit (an Anagrams is aligned past a byte) for nibble
-// keys
+// the tables and their keys' kind, as fill_span_lane tells kept sums apart:
+// the tables' address, its low bit (an Anagrams is aligned past a byte) for
+// nibble keys
 #[inline(always)]
 fn span_source<T: TablePlaces>(anagrams: &anagrams::Anagrams) -> usize {
     std::ptr::from_ref(anagrams) as usize | usize::from(T::NIBBLES)
@@ -2817,8 +2817,8 @@ impl TablePlaces for ByNibble {
 }
 
 // the lane's span sums filled, when a span through board tiles can be refused
-// by the key filter at shadow time (KeyCheck): the unblanked classic game under
-// the tables, whose memo is made at its first use
+// by the key filter at shadow time (KeyCheck): the unblanked classic game
+// under the tables, whose memo is made at its first use
 #[inline(always)]
 fn fill_key_check<
     'a,
@@ -3480,12 +3480,12 @@ fn gen_place_placements_impl<
     }
 }
 
-// the shadow pass above for an instance whose lane sets are narrower than u128,
-// an instance a set type: its text gen_place_placements_impl's with the set
-// type, its 0 and 1, and the lane's side D made parameters (the test
+// the shadow pass above for an instance whose lane sets are narrower than
+// u128, an instance a set type: its text gen_place_placements_impl's with the
+// set type, its 0 and 1, and the lane's side D made parameters (the test
 // the_u16_shadow_is_the_shadow holds it to that text). The instances in u128
-// keep the plain function: a macro's panics report its call site, so its bounds
-// checks would merge and its code would not be theirs.
+// keep the plain function: a macro's panics report its call site, so its
+// bounds checks would merge and its code would not be theirs.
 #[rustfmt::skip]
 macro_rules! shadow_pass {
     ($name:ident, $lane:ty, $zero:expr, $one:expr) => {
@@ -4095,8 +4095,8 @@ fn $name<
 shadow_pass!(gen_place_placements_impl_u16, u16, 0u16, 1u16);
 shadow_pass!(gen_place_placements_impl_u32, u32, 0u32, 1u32);
 
-// a lane's shadow pass in its instance's set type (W): in u16 sets, a span at a
-// time, else gen_place_placements
+// a lane's shadow pass in its instance's set type (W): in u16 sets, a span at
+// a time, else gen_place_placements
 #[inline(always)]
 fn shadow_lane<
     'a,
@@ -4274,8 +4274,8 @@ fn leave_value_of<const BAG_TERM: bool, L: kwg::Node>(
     }
 }
 
-// what a walk along a run of the word graph's nodes knows of the tiles ahead of
-// it in the run
+// what a walk along a run of the word graph's nodes knows of the tiles ahead
+// of it in the run
 trait RunLetters: Copy {
     // whether the run from node p on may hold a tile in candidates
     fn may_hold(self, p: u32, candidates: u64) -> bool;
@@ -4324,7 +4324,8 @@ impl RunLetters for () {
     }
 }
 
-// by node, the tiles from it to the end of its run (kwg::Kwg::compute_letter_bits)
+// by node, the tiles from it to the end of its run
+// (kwg::Kwg::compute_letter_bits)
 impl RunLetters for &[u64] {
     #[inline(always)]
     fn may_hold(self, p: u32, candidates: u64) -> bool {
@@ -4344,8 +4345,8 @@ macro_rules! strip_at {
         debug_assert!(i >= 0 && (i as usize) < strip.len());
         // safety: play_left reads at leftmost <= i <= anchor (left of its
         // square only while i > leftmost) and play_right at anchor < i <
-        // rightmost, a window gen_classic_place_moves_lean asserts lies in each
-        // strip it reads
+        // rightmost, a window gen_classic_place_moves_lean asserts lies in
+        // each strip it reads
         unsafe { strip.get_unchecked(i as usize) }
     }};
 }
@@ -4617,7 +4618,8 @@ fn gen_classic_place_moves_lean<
             }
             match run {
                 // the run's tiles known: each candidate's node is the count of
-                // the run's tiles below it past p, and the others are never read
+                // the run's tiles below it past p, and the others are never
+                // read
                 Some(run) => {
                     let mut hits = run & candidates;
                     while hits != 0 {
@@ -4988,8 +4990,8 @@ struct Subrack {
     blanks: u8,
 }
 
-// a memo visit's group not looked up yet (no group is at u32::MAX, as the arena
-// it indexes is shorter)
+// a memo visit's group not looked up yet (no group is at u32::MAX, as the
+// arena it indexes is shorter)
 const UNSEEN_GROUP: u32 = u32::MAX;
 
 // the places start..start + taken, a bit each, or none when they pass a u32's
@@ -5226,9 +5228,9 @@ fn walk_subracks<P: alphagram::KeyPlaces>(
     subracks: &mut Vec<Subrack>,
 ) {
     // each tile on the rack: its count; its place values in the leave's index,
-    // in the key (none for the blank), and in the key's part; whether it is the
-    // blank; and its first place in descending_scores (first_places: its taken
-    // copies hold the places from it on)
+    // in the key (none for the blank), and in the key's part; whether it is
+    // the blank; and its first place in descending_scores (first_places: its
+    // taken copies hold the places from it on)
     let mut tiles = [(0u8, 0u32, 0u128, 0u128, 0u8, 0u8); MAX_ALPHABET_LEN];
     let mut kept = [0u8; MAX_ALPHABET_LEN];
     let mut n = 0;
@@ -5783,10 +5785,10 @@ fn gen_classic_place_moves<
     if rightmost - leftmost < 2 {
         return;
     }
-    // the span's sums: two entries' difference in its lane's, as fill_span_lane
-    // fills them; its word multiplier, the product over the squares that keep
-    // one; and blank_ok, which only a subrack with a blank reads, found only
-    // for a rack with a blank
+    // the span's sums: two entries' difference in its lane's, as
+    // fill_span_lane fills them; its word multiplier, the product over the
+    // squares that keep one; and blank_ok, which only a subrack with a blank
+    // reads, found only for a rack with a blank
     let lo = &env.params.span_prefix[leftmost as usize];
     let hi = &env.params.span_prefix[rightmost as usize];
     let (word_multiplier, blank_ok) = if W::BITS == u16::BITS {
@@ -6017,8 +6019,8 @@ fn gen_classic_place_moves<
             return true;
         }
         if subrack.blanks >= 2 {
-            // the most of each tile a key counts (nibble keys read it, a layout
-            // holds its own)
+            // the most of each tile a key counts (nibble keys read it, a
+            // layout holds its own)
             let counts = env.source.layout().max_counts();
             let key_holds = env.places.holds(key, counts);
             let mut first = e.blank_ok & !1;
@@ -6062,10 +6064,10 @@ fn gen_classic_place_moves<
         true
     }
 
-    // a subrack of three blanks or more: the letters of all but the last blank,
-    // each no less than the one before and within what a word holds, then the
-    // last blank's by the blanked table, no less than the one before it, so
-    // each set of letters is found once
+    // a subrack of three blanks or more: the letters of all but the last
+    // blank, each no less than the one before and within what a word holds,
+    // then the last blank's by the blanked table, no less than the one before
+    // it, so each set of letters is found once
     #[cold]
     fn visit_blanks<
         T: TablePlaces,
@@ -6098,8 +6100,8 @@ fn gen_classic_place_moves<
             let letter = bits.trailing_zeros() as u8;
             bits &= bits - 1;
             let next = key + env.places.place_value(letter);
-            // past what a word holds of the letter, no word (and on nibble keys
-            // no exact key)
+            // past what a word holds of the letter, no word (and on nibble
+            // keys no exact key)
             if !env.places.holds(next, env.source.layout().max_counts()) {
                 continue;
             }
@@ -6223,13 +6225,13 @@ fn gen_classic_place_moves<
 
 // rack multisets completing a word with one set of forced letters, by size:
 // each set of forced letters a generation meets is walked once, its lists kept
-// in by_size from the start kept beside its letters, for the generation's other
-// spans with the same letters. The lists are held end to end in one buffer,
-// list i ending at size_ends[i], so that the room kept from walk to walk is
-// one walk's lists together, not each list's largest; a set's walk finds its
-// multisets (found, each with its size) and puts them in its lists at its end.
-// jumbled only: each span's multiset is one word's, so no jumbled woadwage
-// game walks it
+// in by_size from the start kept beside its letters, for the generation's
+// other spans with the same letters. The lists are held end to end in one
+// buffer, list i ending at size_ends[i], so that the room kept from walk to
+// walk is one walk's lists together, not each list's largest; a set's walk
+// finds its multisets (found, each with its size) and puts them in its lists
+// at its end. jumbled only: each span's multiset is one word's, so no jumbled
+// woadwage game walks it
 #[derive(Clone)]
 struct JumbledMultisets {
     multisets: Vec<u8>,
@@ -6925,8 +6927,8 @@ fn gen_jumbled_place_moves_walk<
             env.params.play_out_bonus,
             env.alphabet,
         );
-        // a play under the threshold is not offered, as the classic walk's; the
-        // census's sheet takes every play
+        // a play under the threshold is not offered, as the classic walk's;
+        // the census's sheet takes every play
         if !env.params.is_census && score + leave_value < env.params.threshold {
             return;
         }
@@ -7815,8 +7817,8 @@ fn gen_jumbled_place_moves_walk<
                                     + env.params.best_leave_values[num_played as usize];
                                 weighed = true;
                             }
-                            // its letters (ascending) as the rack holds them, a
-                            // blank for each past the rack's count
+                            // its letters (ascending) as the rack holds them,
+                            // a blank for each past the rack's count
                             let mut scores = [0i32; JUMBLED_BOUND_TILES];
                             let mut run_tile = u8::MAX;
                             let mut run_len = 0u8;
@@ -11226,10 +11228,10 @@ pub struct GenMovesParams<'a, N: kwg::Node, L: kwg::Node> {
 
 // a census of a board: for each multiset of tiles a play places, keyed as the
 // table walk keys a subrack (by nibbles or by the tables' layout), the best
-// score of such a play in each lane (rows first, then columns; NO_PLAY where it
-// has none). Each multiset is given a slot once, as it is first found: the
-// slots are found again by their keys in an open table, each slot's best scores
-// lying together, a lane each.
+// score of such a play in each lane (rows first, then columns; NO_PLAY where
+// it has none). Each multiset is given a slot once, as it is first found: the
+// slots are found again by their keys in an open table, each slot's best
+// scores lying together, a lane each.
 pub struct LaneCensus {
     nibbles: bool,
     lanes: usize,
@@ -11373,11 +11375,11 @@ impl LaneCensus {
     }
 }
 
-// a census of the board a generation is steered by, and the lanes changed since
-// it was taken: those are generated as ever; of the others, only those whose
-// best equity for the rack (the census's best score of a subrack there plus its
-// leave) is the best of theirs, for a rack without a blank while tiles remain
-// in the bag
+// a census of the board a generation is steered by, and the lanes changed
+// since it was taken: those are generated as ever; of the others, only those
+// whose best equity for the rack (the census's best score of a subrack there
+// plus its leave) is the best of theirs, for a rack without a blank while
+// tiles remain in the bag
 pub struct Steer<'a> {
     pub census: &'a LaneCensus,
     pub touched_rows: u128,
@@ -11730,8 +11732,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     }
 
     // puts back what save_board_state kept, for a generator of the same game;
-    // its next generation then brings up only the lanes where its board differs
-    // from the kept one
+    // its next generation then brings up only the lanes where its board
+    // differs from the kept one
     #[inline]
     pub fn restore_board_state(&mut self, state: &BoardState) {
         let w = &mut self.working_buffer;
@@ -11740,8 +11742,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         }
         // the squares where the board put back differs from the one the
         // generator last held. A played word reads 0 on the board's tiles, so
-        // such a square keeps no letter a walk left on it (init clears only the
-        // squares it sees change)
+        // such a square keeps no letter a walk left on it (init clears only
+        // the squares it sees change)
         let cols = w.board_cols as usize;
         let rows = w.prev_board_tiles.len() / cols.max(1);
         let keeps_lanes = !state.rcs_lanes.is_empty();
@@ -11754,7 +11756,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             if held != kept {
                 let (row, col) = (idx / cols, idx % cols);
                 // with no kept lanes, the table walk looks at these rows and
-                // columns again, its kept spans being of the board it last held
+                // columns again, its kept spans being of the board it last
+                // held
                 if !keeps_lanes {
                     w.rcs_pending_rows |= G::from(1) << row as u32;
                     w.rcs_pending_cols |= G::from(1) << col as u32;
@@ -11764,10 +11767,10 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             }
         }
         if keeps_lanes {
-            // the kept board's lanes, each of the inputs put back below (or not
-            // valid): a lane the generator holds a copy of stays, every other
-            // is copied, and the span sums of each one copied or marked are
-            // filled again
+            // the kept board's lanes, each of the inputs put back below (or
+            // not valid): a lane the generator holds a copy of stays, every
+            // other is copied, and the span sums of each one copied or marked
+            // are filled again
             let rows = state.rcs_lanes.len() - cols;
             if w.rcs_lanes.len() != state.rcs_lanes.len() {
                 w.rcs_lanes.clone_from(&state.rcs_lanes);
@@ -11977,9 +11980,9 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         (w.lane_rows, w.lane_cols) = previous_lanes;
     }
 
-    // as gen_moves_raw_all_unsorted, the place moves on the rows and columns in
-    // the masks only (bit i, row or column i): the moves a change to the board
-    // can touch, when the rest are known
+    // as gen_moves_raw_all_unsorted, the place moves on the rows and columns
+    // in the masks only (bit i, row or column i): the moves a change to the
+    // board can touch, when the rest are known
     #[inline(always)]
     pub fn gen_moves_raw_lanes_unsorted<'a, N: kwg::Node, L: kwg::Node>(
         &mut self,
@@ -12069,8 +12072,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
 
     // as gen_moves_raw_lanes_unsorted with no exchange made and a pass a
     // candidate, as an endgame searches, where each walk along a run of the
-    // word graph's nodes stops once run_letter_bits (by node, the tiles from it
-    // to the end of its run: kwg::Kwg::compute_letter_bits) leaves it no
+    // word graph's nodes stops once run_letter_bits (by node, the tiles from
+    // it to the end of its run: kwg::Kwg::compute_letter_bits) leaves it no
     // candidate; by the lean arm
     #[inline(always)]
     pub(crate) fn gen_moves_raw_lanes_unsorted_by_runs<'a, N: kwg::Node, L: kwg::Node>(
@@ -12695,12 +12698,12 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     }
 
     // every play of at most a rack's tiles placeable from the tiles of pool
-    // (blanks among them as 0). Each way of designating blanks is its own play.
-    // found(down, lane, idx, word, score) is called once for each play; word
-    // and score are as a Play::Place's. It runs the census walk that reads no
-    // leave. That walk spells each word once with a real tile before a blank.
-    // So each word is taken in its letters to score every designation the pool
-    // allows.
+    // (blanks among them as 0). Each way of designating blanks is its own
+    // play. found(down, lane, idx, word, score) is called once for each play;
+    // word and score are as a Play::Place's. It runs the census walk that
+    // reads no leave. That walk spells each word once with a real tile before
+    // a blank. So each word is taken in its letters to score every designation
+    // the pool allows.
     // one-word rules only: it walks the graph's words, so its caller never
     // gives it a woadwage game
     pub fn pool_plays<N: kwg::Node, L: kwg::Node>(
@@ -13432,11 +13435,11 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
 
     // the generation by the tables on the generator's own working state, keyed
     // by nibbles for its instance (a classic game on a square board of side D,
-    // u16 lane sets), else by its tables' layout (any board). A turn the tables
-    // do not play (a census sheet, a game its tables do not fit, a rack its
-    // subracks do not hold, or a rack of one tile, which the lean arm plays
-    // from the cross sets) is handed back before anything is generated, with
-    // the predicates, for the lean arm.
+    // u16 lane sets), else by its tables' layout (any board). A turn the
+    // tables do not play (a census sheet, a game its tables do not fit, a rack
+    // its subracks do not hold, or a rack of one tile, which the lean arm
+    // plays from the cross sets) is handed back before anything is generated,
+    // with the predicates, for the lean arm.
     // the best one kept in one slot, more of them in a heap
     #[inline(always)]
     fn gen_moves_tables<
@@ -13510,8 +13513,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         let board_layout = params.board_snapshot.game_config.board_layout();
         let dim = board_layout.dim();
 
-        // nibble keys: a classic game on a square board of the instance's side,
-        // its tables built for that side, checked before init, which is
+        // nibble keys: a classic game on a square board of the instance's
+        // side, its tables built for that side, checked before init, which is
         // compiled for the side
         if T::NIBBLES
             && !(dim.rows as usize == D
@@ -14232,11 +14235,11 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     }
 
     // the letters each square of the board takes, the cross sets a generation
-    // reads: for each square, row by row, those that make the run of tiles down
-    // through it a word, then those that make the run across one, a bit (1 <<
-    // tile) for each, and bit 0 when a tile is beside the square that way; 0
-    // when none is. A square of the board's own tiles is given too, and means
-    // nothing
+    // reads: for each square, row by row, those that make the run of tiles
+    // down through it a word, then those that make the run across one, a bit
+    // (1 << tile) for each, and bit 0 when a tile is beside the square that
+    // way; 0 when none is. A square of the board's own tiles is given too, and
+    // means nothing
     pub fn gen_hooks<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -14380,8 +14383,8 @@ impl PairedHasty {
     }
 }
 
-// the moves a capped generation keeps: in a heap, the worst on top; or, for the
-// best one alone, in one slot, with no heap work. Either is made from the
+// the moves a capped generation keeps: in a heap, the worst on top; or, for
+// the best one alone, in one slot, with no heap work. Either is made from the
 // generator's list, so its room is reused, and gives the moves back sorted
 trait Kept {
     fn from_vec(plays: Vec<ValuedMove>) -> Self;
@@ -14633,8 +14636,8 @@ impl<K: Kept> CappedMoves<'_, '_, K> {
 // and there are that many: for each count exchanged, the best exchange of that
 // many, its value exact (best_leave_values[k] is a real leave of the rack's
 // tiles but k, the k exchanged; the exchanges generated find it), and the pass
-// when it is pushed unconditionally (else a worse play takes its place); a walk
-// can start from it
+// when it is pushed unconditionally (else a worse play takes its place); a
+// walk can start from it
 #[inline(always)]
 fn sure_floor<N: kwg::Node, L: kwg::Node, G: LaneBits, const BAG_TERM: bool, S: BoardStore>(
     params: &GenMovesParams<'_, N, L>,
@@ -14658,7 +14661,8 @@ fn sure_floor<N: kwg::Node, L: kwg::Node, G: LaneBits, const BAG_TERM: bool, S: 
             .take(most + 1)
             .skip(1)
         {
-            // an exchange gets no bag term: take it back out, when there is one
+            // an exchange gets no bag term: take it back out, when there is
+            // one
             sure.push(equity::Equity::new(best_leave_value.saturating_sub(
                 i32::from(game_config.num_played_bonus(exchanged as u8)) * equity::SCALE
                     + if BAG_TERM {
@@ -14749,7 +14753,8 @@ fn kurnia_gen_exchange_moves<
     {
         let remaining = working_buffer.num_tiles_in_bag.max(0).cast_unsigned() as usize;
         if multi_leaves.is_dense() {
-            // the table's leaves have the bag term, which an exchange takes back
+            // the table's leaves have the bag term, which an exchange takes
+            // back
             if BAG_TERM {
                 let mut found_exchange_move = found_exchange_move;
                 multi_leaves.kurnia_gen_exchange_moves_unconditionally(
@@ -15247,7 +15252,8 @@ fn opening_lanes<G: LaneBits, const BAG_TERM: bool, S: BoardStore>(
 ) -> [Option<(bool, i8, i8)>; 2] {
     let star_row = board_layout.star_row();
     let star_col = board_layout.star_col();
-    // each lane a play may take: its way, its number, the star's place along it
+    // each lane a play may take: its way, its number, the star's place along
+    // it
     [
         (working_buffer.lane_rows & (G::from(1) << star_row as u32) != G::from(0))
             .then_some((false, star_row, star_col)),
@@ -15260,13 +15266,13 @@ fn opening_lanes<G: LaneBits, const BAG_TERM: bool, S: BoardStore>(
 // an empty board's place moves, made without the walk, which reads every lane
 // to find plays on the star's alone: on the lanes through the star the masks
 // hold, across its row and, where the layout is not the same both ways, down
-// its column. Each word the rack spells is read from the dawg once (a real tile
-// before a blank for each letter, as the walk takes them) and laid on every run
-// of open squares over the star, scored from the premiums; a play under the
-// threshold is not offered. A census spells each word as the walk does; a
-// jumbled game's lanes are filled by the walk's span filler. The cross sets are
-// made first, as the walk makes them, for the generation after; the opening's
-// penalty comes with each leave value found_place_move is given.
+// its column. Each word the rack spells is read from the dawg once (a real
+// tile before a blank for each letter, as the walk takes them) and laid on
+// every run of open squares over the star, scored from the premiums; a play
+// under the threshold is not offered. A census spells each word as the walk
+// does; a jumbled game's lanes are filled by the walk's span filler. The cross
+// sets are made first, as the walk makes them, for the generation after; the
+// opening's penalty comes with each leave value found_place_move is given.
 #[inline(always)]
 fn gen_empty_board_place_moves<
     'a,
@@ -16599,14 +16605,14 @@ fn kurnia_gen_raw_place_moves<
     working_buffer.raw_anchors = anchors;
 }
 
-// the moves of a rack of one tile, on the lanes in working_buffer's masks, with
-// no walk: a tile placed alone makes at most one word across and one down (its
-// letters in any order under jumbled rules), and its square's cross set each
-// way says which letters make that way's word (bit 0, whether a tile is beside
-// it that way) and what that way's tiles beside it score at face value. They
-// come as the classic raw walk finds them where the graph's runs ascend: lane
-// by lane, each lane's runs of tiles from the left, a run's square after it
-// (unless it is the one square between two runs, which the next run's walk
+// the moves of a rack of one tile, on the lanes in working_buffer's masks,
+// with no walk: a tile placed alone makes at most one word across and one down
+// (its letters in any order under jumbled rules), and its square's cross set
+// each way says which letters make that way's word (bit 0, whether a tile is
+// beside it that way) and what that way's tiles beside it score at face value.
+// They come as the classic raw walk finds them where the graph's runs ascend:
+// lane by lane, each lane's runs of tiles from the left, a run's square after
+// it (unless it is the one square between two runs, which the next run's walk
 // takes) and then its square before it, whose word takes in a run just beyond.
 // A down lane plays only a square no tile is beside across: the across lane
 // plays the others
@@ -16637,8 +16643,9 @@ fn kurnia_gen_one_tile_moves<
         return;
     };
     let tile = tile as u8;
-    // the letters the tile may be (a blank, any), its value before its square's
-    // multiplier, and the leave once it is played, as the walk has them
+    // the letters the tile may be (a blank, any), its value before its
+    // square's multiplier, and the leave once it is played, as the walk has
+    // them
     let (letters, value, blank_bit) = if tile == 0 {
         (
             (u64::MAX >> (64 - u32::from(alphabet.len()))) & !1,
@@ -16837,8 +16844,8 @@ fn bucket_by_equity<T: TablePlaces>(
 
 // a lane's spans as the shadow pass finds them with every letter on hand
 // without limit, in its order: gen_place_placements_impl_u16's anchors and
-// walks, with what the rack decides taken out (no square refuses a letter but a
-// dead one, no count runs out, and no bound is made), each span's fixed part
+// walks, with what the rack decides taken out (no square refuses a letter but
+// a dead one, no count runs out, and no bound is made), each span's fixed part
 // and multipliers (rcs_placements) recorded instead
 struct RcsGeometry<'a> {
     kept: &'a mut RcsLane,
@@ -16870,8 +16877,8 @@ struct RcsWalk {
 // the walk holds no more (the rest dropped or never read)
 const RCS_COPIED: usize = 8;
 
-// whether a kept lane's input is the lane's: as arrays of the board's side when
-// it is fixed, every element compared and folded without a branch
+// whether a kept lane's input is the lane's: as arrays of the board's side
+// when it is fixed, every element compared and folded without a branch
 #[inline(always)]
 fn same_lane<const D: usize, T: Copy + PartialEq>(kept: &[T], lane: &[T]) -> bool {
     if D != 0 && kept.len() == D && lane.len() == D {
@@ -16930,9 +16937,9 @@ impl RcsGeometry<'_> {
         });
     }
 
-    // the walk's list once it took idx (having had word_multiplier before): the
-    // square's multiplier put in its place, or, when the square changed the
-    // word multiplier, every taken square's again, sorted
+    // the walk's list once it took idx (having had word_multiplier before):
+    // the square's multiplier put in its place, or, when the square changed
+    // the word multiplier, every taken square's again, sorted
     #[inline(always)]
     fn list_took(
         &self,
@@ -17056,9 +17063,10 @@ impl RcsGeometry<'_> {
         }
     }
 
-    // the shadow pass's anchors, in its order (a lane holds at most 64 squares,
-    // so a walk at most 64 taken); the lists are the caller's, made once for
-    // every lane (a walk reads only the entries it wrote), their hooks set here
+    // the shadow pass's anchors, in its order (a lane holds at most 64
+    // squares, so a walk at most 64 taken); the lists are the caller's, made
+    // once for every lane (a walk reads only the entries it wrote), their
+    // hooks set here
     #[inline(never)]
     fn find(&mut self, lists: &mut RcsLists) {
         assert!(self.tiles.len() <= u64::BITS as usize);
@@ -17109,11 +17117,11 @@ impl RcsGeometry<'_> {
 // in rcs_lanes until the lane's inputs change, then found by the shadow pass
 // with every letter on hand without limit; a span the rack can fill (no
 // crossing square fits none of its tiles, unless it holds a blank) is bounded
-// by its fixed part, the rack's best scores on its multipliers, best first, and
-// the best leave of the tiles it plays. No play scores more: its tiles on any
-// of the span's squares score at most the best on the best. The span lengths a
-// rack's tiles cannot fill alone and the key check are asked as the shadow pass
-// asks them.
+// by its fixed part, the rack's best scores on its multipliers, best first,
+// and the best leave of the tiles it plays. No play scores more: its tiles on
+// any of the span's squares score at most the best on the best. The span
+// lengths a rack's tiles cannot fill alone and the key check are asked as the
+// shadow pass asks them.
 #[inline(always)]
 fn rcs_placements<
     const D: usize,
@@ -17253,8 +17261,8 @@ fn rcs_placements<
         let len = if down { dim.rows } else { dim.cols } as usize;
         let start = lane as usize * len;
         let end = start + len;
-        // the key check is asked only of a span through a board tile, so a lane
-        // with none needs no span sums for it (a walk fills its own)
+        // the key check is asked only of a span through a board tile, so a
+        // lane with none needs no span sums for it (a walk fills its own)
         let holds_tiles = if down {
             &working_buffer.transposed_board_tiles[start..end]
         } else {
@@ -17537,8 +17545,8 @@ fn kurnia_gen_place_moves_iter<
     };
     let max_rack_size = game_config.rack_size();
     let num_max_played = max_rack_size.min(working_buffer.num_tiles_on_rack);
-    // the key check's answers are asked afresh each generation of this arm, and
-    // its memo cleared when the generation number wraps
+    // the key check's answers are asked afresh each generation of this arm,
+    // and its memo cleared when the generation number wraps
     working_buffer.exist_turn = working_buffer.exist_turn.wrapping_add(1);
     if working_buffer.exist_turn == 0 {
         working_buffer.exist_memo.fill(ExistSlot::new());
@@ -17819,8 +17827,8 @@ fn kurnia_gen_place_moves_iter<
     // where the bucket being popped starts; the buckets are popped highest
     // first, each in no order, since the threshold only rises: a placement it
     // refuses is passed over, and the walk ends at a bucket whose highest
-    // equity it refuses. One call of the closure walks every placement (its one
-    // caller takes no item)
+    // equity it refuses. One call of the closure walks every placement (its
+    // one caller takes no item)
     let mut bucket_from = placement_order.len();
     working_buffer.span_memo.start_turn(found_placements.len());
     working_buffer.found_placements = found_placements;
@@ -18095,10 +18103,10 @@ fn prune_line<N: kwg::Node>(line: &mut PruneLine<'_, N>) {
     }
 }
 
-// the letters that, between the tiles before them along a line and those after,
-// make a run of tiles some word holds: those the gaddag leads to from its root
-// by the tiles after reversed, then the letter, then the tiles before reversed;
-// a bit (1 << letter) each
+// the letters that, between the tiles before them along a line and those
+// after, make a run of tiles some word holds: those the gaddag leads to from
+// its root by the tiles after reversed, then the letter, then the tiles before
+// reversed; a bit (1 << letter) each
 fn letters_between<N: kwg::Node>(kwg: &kwg::Kwg<N>, before: &[u8], after: &[u8]) -> u64 {
     let mut p = 1;
     for &tile in after.iter().rev() {
@@ -18189,9 +18197,10 @@ fn walk_lone_words<N: kwg::Node>(walk: &mut LoneWalk<'_, N>, mut p: i32, depth: 
 
 // the words of two letters or more the tiles not on the board spell alone, a
 // blank as any letter, that fit a shape from its first square on: a shape is a
-// run of squares of takes, (first, len), and the longest comes first. Each word
-// is added to found and marked in bits. The walk's tables are kept in buffers
-// from one prune to the next; each growth is taken within memory, if given
+// run of squares of takes, (first, len), and the longest comes first. Each
+// word is added to found and marked in bits. The walk's tables are kept in
+// buffers from one prune to the next; each growth is taken within memory, if
+// given
 fn lone_words<N: kwg::Node>(
     kwg: &kwg::Kwg<N>,
     available: &mut [u8],
@@ -18480,8 +18489,8 @@ impl FoundWords {
 // run of a line, the squares between an empty square or the edge and the next:
 // it holds every tile of the board in its run, and the rest of its tiles, at
 // least one, come from those not on the board. So, for each such run, each
-// alphagram as long as the run that holds its board tiles; and the words of the
-// tiles not on the board alone. Each is added to found (the prune's), once
+// alphagram as long as the run that holds its board tiles; and the words of
+// the tiles not on the board alone. Each is added to found (the prune's), once
 // however many runs take it, every growth taken within memory, if given
 fn gen_remaining_jumbled_words<
     'a,
@@ -19454,8 +19463,8 @@ pub(crate) mod tests {
         both_arms_agree(&gc, &[empty, one, two], LONG_RACKS);
     }
 
-    // a walk along a run that stops where the run letters leave it no candidate
-    // finds the plays a walk to the run's end finds, in its order
+    // a walk along a run that stops where the run letters leave it no
+    // candidate finds the plays a walk to the run's end finds, in its order
     #[inline]
     #[test]
     fn stopping_at_the_last_candidate_finds_the_same_plays() {
@@ -19532,11 +19541,11 @@ pub(crate) mod tests {
     }
 
     // a rack of one tile, its plays from the cross sets, plays what the walk
-    // finds, with its scores, on any lanes, under classic and jumbled rules, in
-    // every generation: raw (with the run letters or without), by the lean arm,
-    // and by the tables, on a fresh generator and on one whose cross sets a
-    // walk left. The walk is of the tile beside a Z, which no word here holds,
-    // so it plays the tile alone
+    // finds, with its scores, on any lanes, under classic and jumbled rules,
+    // in every generation: raw (with the run letters or without), by the lean
+    // arm, and by the tables, on a fresh generator and on one whose cross sets
+    // a walk left. The walk is of the tile beside a Z, which no word here
+    // holds, so it plays the tile alone
     #[inline]
     #[test]
     fn a_lone_tile_plays_what_the_walk_finds() {
@@ -20492,10 +20501,10 @@ pub(crate) mod tests {
         out
     }
 
-    // a capped generation by the tables, its walk started from the worst of the
-    // best plays sure to be pushed (an exchange of each count, the pass when
-    // unconditional), keeps what an uncapped one keeps first, over leaves that
-    // are not all 0 and a board that fills turn by turn
+    // a capped generation by the tables, its walk started from the worst of
+    // the best plays sure to be pushed (an exchange of each count, the pass
+    // when unconditional), keeps what an uncapped one keeps first, over leaves
+    // that are not all 0 and a board that fills turn by turn
     #[inline]
     #[test]
     fn a_capped_generation_from_a_floor_keeps_the_uncapped_head() {
@@ -20934,9 +20943,9 @@ pub(crate) mod tests {
     }
 
     // the letters that, put between the tiles before a square (nearest last)
-    // and those after it, make a word, each looked up from the graph's start (a
-    // jumbled graph's by its alphagram): a bit each, and bit 0 when there is a
-    // run of tiles to make a word with; 0 when there is none
+    // and those after it, make a word, each looked up from the graph's start
+    // (a jumbled graph's by its alphagram): a bit each, and bit 0 when there
+    // is a run of tiles to make a word with; 0 when there is none
     fn hooks_by_hand(
         kwg: &kwg::Kwg<kwg::Node24>,
         jumbled: bool,
@@ -24221,8 +24230,8 @@ pub(crate) mod tests {
     fn a_generator_reset_for_another_kwg_plays_as_a_new_one() {
         // a strip's walk keeps the kwg's nodes for the tiles on the board; a
         // generator reset for another kwg finds on the same board what a new
-        // generator finds, under anagrams keyed by their layout, anagrams keyed
-        // by nibbles, and the rack lengths
+        // generator finds, under anagrams keyed by their layout, anagrams
+        // keyed by nibbles, and the rack lengths
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(test_kwg(&gc));
         // the other kwg lacks every word with an S, so its nodes lie elsewhere
@@ -24281,9 +24290,9 @@ pub(crate) mod tests {
     fn nibble_keys_play_as_layout_keys() {
         // a classic game on a square board of 15 whose tiles fit nibbles is
         // keyed by nibbles, a board of 16 by the tables' layout; on the board
-        // of 15, as tiles go down, nibble keys find the moves layout keys find,
-        // for racks of no blank, one, and two, each generator reused from step
-        // to step
+        // of 15, as tiles go down, nibble keys find the moves layout keys
+        // find, for racks of no blank, one, and two, each generator reused
+        // from step to step
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(test_kwg(&gc));
         let nibbles = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
@@ -24339,9 +24348,9 @@ pub(crate) mod tests {
     #[inline]
     fn a_pools_plays_are_what_a_generation_from_it_places() {
         // on an empty board and then as tiles go down: the plays pool_plays
-        // finds from a pool are the placements of at most a rack's tiles that a
-        // generation with the pool as its rack finds. Each is found once. Pools
-        // with no blank and with blanks are both tried.
+        // finds from a pool are the placements of at most a rack's tiles that
+        // a generation with the pool as its rack finds. Each is found once.
+        // Pools with no blank and with blanks are both tried.
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(test_kwg(&gc));
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
@@ -24958,9 +24967,9 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_steered_generation_keeps_the_whole_ones_best() {
-        // a board's census over a pool, then racks of that pool: steered by it,
-        // with no lane touched or some, a generation keeps the move the whole
-        // one keeps, by nibble keys and by layout keys alike
+        // a board's census over a pool, then racks of that pool: steered by
+        // it, with no lane touched or some, a generation keeps the move the
+        // whole one keeps, by nibble keys and by layout keys alike
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(test_kwg(&gc));
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
@@ -25024,9 +25033,9 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn the_kept_spans_are_the_shadow_passs() {
-        // the spans kept for a lane under nibble keys are those the shadow pass
-        // finds with every letter on hand without limit, in its order, lane by
-        // lane as tiles go down a board of 15
+        // the spans kept for a lane under nibble keys are those the shadow
+        // pass finds with every letter on hand without limit, in its order,
+        // lane by lane as tiles go down a board of 15
         let gc = game_config::make_english_game_config();
         let dim = gc.board_layout().dim();
         let kwg = std::sync::Arc::new(test_kwg(&gc));
@@ -25242,8 +25251,8 @@ pub(crate) mod tests {
     #[inline]
     fn the_u16_shadow_is_the_shadow() {
         // shadow_pass's body is gen_place_placements_impl's text with the set
-        // type, its 0 and 1, and the lane's side as parameters: written back in
-        // the u128 instance's terms, it is that function, word for word
+        // type, its 0 and 1, and the lane's side as parameters: written back
+        // in the u128 instance's terms, it is that function, word for word
         let source = include_str!("movegen.rs");
         let plain_at = source
             .find("#[inline]\nfn gen_place_placements_impl<")
@@ -25278,9 +25287,9 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn racks_of_three_blanks_or_more_play_by_the_tables_as_by_the_walk() {
-        // super english deals four blanks: a rack of three or four plays by the
-        // tables what the lean arm's walk finds, on an empty board and on one
-        // with tiles
+        // super english deals four blanks: a rack of three or four plays by
+        // the tables what the lean arm's walk finds, on an empty board and on
+        // one with tiles
         let gc = game_config::make_super_english_game_config();
         let kwg = std::sync::Arc::new(test_kwg(&gc));
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
@@ -25316,9 +25325,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_generator_in_u32_plays_as_the_default_one() {
-        // the wasm's generator (its sets in u32, never jumping, with no copy of
-        // the lean arm for any side) plays what the default one plays on a board
-        // of 15 and on one of 21, reused turn after turn
+        // the wasm's generator (its sets in u32, never jumping, with no copy
+        // of the lean arm for any side) plays what the default one plays on a
+        // board of 15 and on one of 21, reused turn after turn
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
         let mut played = 0;
         for (gc, fens) in [
@@ -25748,9 +25757,10 @@ pub(crate) mod tests {
 
     // an empty board's moves made without the walk are the walk's: every play,
     // with its score and its equity (the opening's penalty taken), from every
-    // kind of generation, on boards of 15 and 21, on punctured and uneven ones,
-    // and under jumbled rules, by fresh generators and by one kept from board
-    // to board (the board after an empty one is played as a fresh one plays it)
+    // kind of generation, on boards of 15 and 21, on punctured and uneven
+    // ones, and under jumbled rules, by fresh generators and by one kept from
+    // board to board (the board after an empty one is played as a fresh one
+    // plays it)
     #[test]
     #[inline]
     fn an_empty_board_is_played_as_the_walk_plays_it() {
@@ -25800,11 +25810,11 @@ pub(crate) mod tests {
             let star_row = gc.board_layout().star_row();
             let star_col = gc.board_layout().star_col();
             // the first config takes every rack under every kind of tables;
-            // another takes some racks under the tables detected or under none.
-            // Under jumbled rules a long rack with a blank has too many
-            // arrangements to list again and again (and the tables are the rack
-            // lengths whatever is asked); a rack of 21 tiles has leaves too
-            // many to be dense
+            // another takes some racks under the tables detected or under
+            // none. Under jumbled rules a long rack with a blank has too many
+            // arrangements to list again and again (and the tables are the
+            // rack lengths whatever is asked); a rack of 21 tiles has leaves
+            // too many to be dense
             let first = ci == 0;
             let racks = if jumbled {
                 vec!["AEINRST", "CARTONS", "AE", "CAT", "?AT", "C?T", "?A"]
@@ -26108,12 +26118,13 @@ pub(crate) mod tests {
         use game_config::GameRules;
 
         // the SEAT board, its snapshot's pieces, and the bag it leaves counted
-        // from the tiles alone: 100 less the 4 on the board less two full racks
+        // from the tiles alone: 100 less the 4 on the board less two full
+        // racks
         const BAG_TERM_FEN: &str = "15/15/15/15/15/15/15/6SEAT5/15/15/15/15/15/15/15";
         const BAG_TERM_BAG: i16 = 100 - 4 - 2 * 7;
 
-        // every play of the rack on the SEAT board, by its text, with its equity;
-        // dense or not, and by the walk or the lean arm
+        // every play of the rack on the SEAT board, by its text, with its
+        // equity; dense or not, and by the walk or the lean arm
         fn bag_term_plays(
             bag_term: Option<BagTerm>,
             rack: &str,
@@ -26153,10 +26164,10 @@ pub(crate) mod tests {
             valued: bool,
         }
 
-        // as bag_term_plays, on the board given (its bag counted by the caller),
-        // by the rules given, with the tables given in the vocab, and with
-        // every leave 0 or valued (valued_klv_bytes); the async lean entry
-        // must generate what the lean one does
+        // as bag_term_plays, on the board given (its bag counted by the
+        // caller), by the rules given, with the tables given in the vocab, and
+        // with every leave 0 or valued (valued_klv_bytes); the async lean
+        // entry must generate what the lean one does
         fn bag_term_plays_on(
             BagTermPosition {
                 rules,
@@ -26320,7 +26331,8 @@ pub(crate) mod tests {
             (GameRules::JumbledWoadwage, Held::None, true, "AEST"),
         ];
 
-        // a term for each bag size a play of up to 7 tiles can leave, each its own
+        // a term for each bag size a play of up to 7 tiles can leave, each its
+        // own
         fn every_bag_term() -> BagTerm {
             BagTerm::new(
                 BAG_TERM_BAG - 7,
@@ -26355,9 +26367,9 @@ pub(crate) mod tests {
         #[test]
         #[inline]
         fn a_bag_term_adds_on_every_walk() {
-            // the empty board's walk, one tile's plays, the jumbled walk, and the
-            // classic: each placement gets its term, each exchange none, and the
-            // best few are the best few of every play
+            // the empty board's walk, one tile's plays, the jumbled walk, and
+            // the classic: each placement gets its term, each exchange none,
+            // and the best few are the best few of every play
             const EMPTY_FEN: &str = "15/15/15/15/15/15/15/15/15/15/15/15/15/15/15";
             for (jumbled, fen, bag, rack) in [
                 (false, EMPTY_FEN, 100 - 2 * 7, "AAEESTT"),
@@ -26506,8 +26518,9 @@ pub(crate) mod tests {
         #[test]
         #[inline]
         fn a_bag_term_below_every_placement_leaves_an_exchange_best() {
-            // a term that sinks every placement: the bound on exchanges must not
-            // carry it, or the exchanges are cut off by the placements' threshold
+            // a term that sinks every placement: the bound on exchanges must
+            // not carry it, or the exchanges are cut off by the placements'
+            // threshold
             let term = BagTerm::new(BAG_TERM_BAG - 7, vec![-500_000; 8]);
             for (dense, lean) in [(true, false), (false, false), (true, true), (false, true)] {
                 for max_gen in [1, 2, 5] {
@@ -26524,9 +26537,10 @@ pub(crate) mod tests {
         #[test]
         #[inline]
         fn a_bag_term_reads_the_board_not_a_rebuilt_bag() {
-            // the generator counts the bag from the board, as it is in the game
-            // (num_tiles_in_bag is asserted in bag_term_plays): a term keyed to
-            // one bag size lifts only the placements leaving it, here of 2 tiles
+            // the generator counts the bag from the board, as it is in the
+            // game (num_tiles_in_bag is asserted in bag_term_plays): a term
+            // keyed to one bag size lifts only the placements leaving it, here
+            // of 2 tiles
             let mut values = vec![0i32; 8];
             values[5] = 9000;
             let term = BagTerm::new(BAG_TERM_BAG - 7, values);

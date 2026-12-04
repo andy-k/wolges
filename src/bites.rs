@@ -101,8 +101,8 @@ impl Clone for Bites {
             // Heap, same length.
             // safety: the heap bytes are live as in deref, and &mut self makes
             // this the only borrow of them; source, borrowed at the same time,
-            // is another value, and its bytes are copied over these at the same
-            // length.
+            // is another value, and its bytes are copied over these at the
+            // same length.
             unsafe {
                 std::slice::from_raw_parts_mut(
                     u64::from_le_bytes(self.0[0..8].try_into().unwrap()) as *mut _,

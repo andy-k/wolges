@@ -28,14 +28,14 @@ fn count(size: usize, taken: bool) {
     }
 }
 
-// safety: every method hands its arguments, unchanged, to System's, which keeps
-// GlobalAlloc's contract, and returns what it returns; the counting beside it
-// allocates nothing and cannot unwind.
+// safety: every method hands its arguments, unchanged, to System's, which
+// keeps GlobalAlloc's contract, and returns what it returns; the counting
+// beside it allocates nothing and cannot unwind.
 unsafe impl GlobalAlloc for Counting {
     #[inline]
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // safety: the caller's layout, under the contract alloc's caller keeps,
-        // passed through.
+        // safety: the caller's layout, under the contract alloc's caller
+        // keeps, passed through.
         let p = unsafe { std::alloc::System.alloc(layout) };
         if !p.is_null() {
             count(layout.size(), true);
@@ -45,8 +45,8 @@ unsafe impl GlobalAlloc for Counting {
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // safety: the caller's layout, under the contract alloc's caller keeps,
-        // passed through.
+        // safety: the caller's layout, under the contract alloc's caller
+        // keeps, passed through.
         let p = unsafe { std::alloc::System.alloc_zeroed(layout) };
         if !p.is_null() {
             count(layout.size(), true);

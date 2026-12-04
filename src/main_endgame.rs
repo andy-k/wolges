@@ -385,8 +385,8 @@ enum PegModelArg {
 }
 
 // the solver's table reserved from the start, as --reserve-table-mb asks: held
-// to half the memory limit, as a growing table holds its old buckets beside the
-// new ones; none at 0
+// to half the memory limit, as a growing table holds its old buckets beside
+// the new ones; none at 0
 type AnySolver<'a, const TWO_SEATS: bool> =
     endgame::EndgameSolver<'a, kwg::Node24, kwg::Node24, false, u128, true, true, TWO_SEATS>;
 

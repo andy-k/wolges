@@ -29,8 +29,8 @@ impl std::ops::Deref for BitesStr {
         if self.0[self.0.len() - 1] & 0x80 == 0 {
             // Inline: slice the backing slice.
             // safety: new copied the first bytes, as many as the last byte
-            // says, from a &str, so they are UTF-8; clone_from writes them only
-            // as a new value made from another one's str.
+            // says, from a &str, so they are UTF-8; clone_from writes them
+            // only as a new value made from another one's str.
             unsafe { std::str::from_utf8_unchecked(&self.0[0..self.0[self.0.len() - 1] as usize]) }
         } else {
             // Heap: turn off msb for actual length.
@@ -97,8 +97,8 @@ impl Clone for BitesStr {
             // Heap, same length.
             // safety: the heap bytes are live as in deref, and &mut self makes
             // this the only borrow of them; source, borrowed at the same time,
-            // is another value, and its bytes are copied over these at the same
-            // length. They stay UTF-8: they become source's str.
+            // is another value, and its bytes are copied over these at the
+            // same length. They stay UTF-8: they become source's str.
             unsafe {
                 std::slice::from_raw_parts_mut(
                     u64::from_le_bytes(self.0[0..8].try_into().unwrap()) as *mut _,

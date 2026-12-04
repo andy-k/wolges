@@ -8,8 +8,8 @@ pub trait Node: Copy + Send + Sync {
     fn accepts(&self) -> bool;
     fn is_end(&self) -> bool;
     fn arc_index(&self) -> i32;
-    // the word a node with these fields is in this layout, or None where one of
-    // them does not fit it
+    // the word a node with these fields is in this layout, or None where one
+    // of them does not fit it
     fn pack(tile: u8, accepts: bool, is_end: bool, arc_index: i32) -> Option<u32>;
     // the empty klv of this layout kept in empties, made there at its first
     // use; None where none could be made
@@ -123,9 +123,9 @@ fn repack_node<Old: Node, New: Node>(node: u32) -> error::Returns<u32> {
 }
 
 // a graph's nodes rewritten in place from one layout to the other, the same
-// tile, flags, and arc in each; a node the new layout cannot hold stops it with
-// the nodes before it rewritten. A part node at the end is left as it is, for
-// from_bytes_alloc to refuse.
+// tile, flags, and arc in each; a node the new layout cannot hold stops it
+// with the nodes before it rewritten. A part node at the end is left as it is,
+// for from_bytes_alloc to refuse.
 #[inline(always)]
 pub fn repack_in_place<Old: Node, New: Node>(buf: &mut [u8]) -> error::Returns<()> {
     for node in buf.as_chunks_mut::<4>().0 {
@@ -335,8 +335,8 @@ impl<N: Node> Kwg<N> {
 
     // a graph read from a file of len bytes whose nodes are in Old's layout, a
     // piece at a time, each node put in this layout as it comes, so that the
-    // file's bytes are never held whole beside the nodes: read(at, piece) fills
-    // piece with the file's bytes from at on
+    // file's bytes are never held whole beside the nodes: read(at, piece)
+    // fills piece with the file's bytes from at on
     #[inline]
     pub fn from_reader<Old: Node>(
         len: usize,

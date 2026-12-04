@@ -7,8 +7,8 @@ use crate::move_picker::{PositionalTerm, TermBuffers};
 use endgame::Grow;
 use rand::prelude::*;
 
-// scores and leave values are millipoints; the sigmoid and its weightage are in
-// whole points, so a spread passes through here before either reads it.
+// scores and leave values are millipoints; the sigmoid and its weightage are
+// in whole points, so a spread passes through here before either reads it.
 #[inline(always)]
 pub fn spread_points(millipoints: i32) -> f64 {
     f64::from(millipoints) / f64::from(equity::SCALE)
@@ -22,8 +22,8 @@ pub fn win_prob_unfinished(final_spread: i32, num_unseen_tiles: usize) -> f64 {
     1.0 / (1.0 + (-spread_points(final_spread) / exp_width).exp())
 }
 
-// the per-candidate objective: the sim spread in points, plus the win probability
-// times its weightage.
+// the per-candidate objective: the sim spread in points, plus the win
+// probability times its weightage.
 #[inline(always)]
 pub fn sim_objective(sim_spread: i32, win_prob: f64, weightage: f64) -> f64 {
     spread_points(sim_spread) + win_prob * weightage
@@ -62,8 +62,8 @@ fn set_rack_tally_from_leave(rack_tally: &mut [u8], rack: &[u8], play: &movegen:
     };
 }
 
-// a generator whose state can be copied, so each candidate's rollout draws what
-// the shared generator would have drawn. chacha's generator is not Clone.
+// a generator whose state can be copied, so each candidate's rollout draws
+// what the shared generator would have drawn. chacha's generator is not Clone.
 pub trait CopyState {
     fn copy_state(&self) -> Self;
 }
@@ -85,8 +85,8 @@ impl CopyState for rand_xoshiro::Xoshiro256PlusPlus {
 // the generator a simmer draws with unless it is given another.
 pub type DefaultRng = rand_xoshiro::Xoshiro256PlusPlus;
 
-// a ply a rollout played after its candidate: the play's score, in millipoints,
-// and how many tiles it placed (none for an exchange or a pass)
+// a ply a rollout played after its candidate: the play's score, in
+// millipoints, and how many tiles it placed (none for an exchange or a pass)
 #[derive(Clone)]
 pub struct PlyPlayed {
     pub score: i32,
@@ -94,8 +94,8 @@ pub struct PlyPlayed {
 }
 
 // the leaves a seat may have kept, packed with their weights and shared (as an
-// inference's are by every sim given them), so that a weighted draw is a binary
-// search
+// inference's are by every sim given them), so that a weighted draw is a
+// binary search
 #[derive(Clone)]
 pub struct KeptLeaves {
     pub seat: u8,
@@ -271,8 +271,8 @@ pub struct Simmer<
 // the most tiles off the start board, blanks aside, a census is taken over
 const CENSUS_MAX_POOL: usize = 32;
 
-// the rollouts of a preparation that run before its census is taken: the census
-// pays for itself only over more than about as many
+// the rollouts of a preparation that run before its census is taken: the
+// census pays for itself only over more than about as many
 const CENSUS_AFTER: u64 = 1024;
 
 // a preparation's census (take_census), shared by the simmer and its clones,
@@ -557,10 +557,10 @@ impl<
         Ok(())
     }
 
-    // the start board's census over its tiles off it but the blanks, taken once
-    // a preparation by the default arm's rollout that comes after CENSUS_AFTER
-    // of them (of this simmer or of any clone prepared_clone made from it,
-    // which share it): in a classic game where they number at most
+    // the start board's census over its tiles off it but the blanks, taken
+    // once a preparation by the default arm's rollout that comes after
+    // CENSUS_AFTER of them (of this simmer or of any clone prepared_clone made
+    // from it, which share it): in a classic game where they number at most
     // CENSUS_MAX_POOL, when the arm has its tables. The later rollouts' plies,
     // and their replies at ply 1 on the start board, read from it each lane's
     // best equity for the rack, and need not generate those that cannot win.
@@ -704,8 +704,9 @@ impl<
             }
         }
         // put each seat's kept leave back on its rack first, seat by seat,
-        // taking it out of the bag before the shuffle: taking particular copies
-        // out of a shuffled bag would change the odds of what the rest deals
+        // taking it out of the bag before the shuffle: taking particular
+        // copies out of a shuffled bag would change the odds of what the rest
+        // deals
         for kept in &self.kept {
             let seat = kept.seat as usize;
             if seat == initial_turn || seat >= self.final_scores.len() {
@@ -930,18 +931,18 @@ impl<
         self.last_seen_leave_values.iter_mut().for_each(|m| *m = 0);
         self.plies_played.clear();
         self.reply_equity = None;
-        // a rollout that needs randomness snapshots the rng into a local copy, so the
-        // shared state stays put for the next candidate.
+        // a rollout that needs randomness snapshots the rng into a local copy,
+        // so the shared state stays put for the next candidate.
         let mut rollout_rng: Option<R> = None;
         let mut next_play = movegen::Play::Exchange {
             tiles: [][..].into(),
         };
         // once the bag is empty, keep playing past the horizon: with nothing
         // left to draw, the rollout plays out the endgame with the generator's
-        // endgame moves until the game ends. Once each seat the generator moves
-        // has had to pass in a row since tiles last moved, nothing can change;
-        // where passes can then never end the game under its rules, the rollout
-        // stops there whatever its horizon.
+        // endgame moves until the game ends. Once each seat the generator
+        // moves has had to pass in a row since tiles last moved, nothing can
+        // change; where passes can then never end the game under its rules,
+        // the rollout stops there whatever its horizon.
         let seats_moving = if self.opponents_pass {
             1
         } else {
@@ -981,8 +982,8 @@ impl<
                 && forced_passes < seats_moving))
             && (forced_passes < seats_moving || scoreless_ends)
         {
-            // whether the generator picks this ply's move: not the candidate's,
-            // nor a pass the opponents make by choice
+            // whether the generator picks this ply's move: not the
+            // candidate's, nor a pass the opponents make by choice
             let generated = ply > 0
                 && !(self.opponents_pass && self.game_state.turn != self.initial_game_state.turn);
             if ply == 0 {
@@ -1200,17 +1201,17 @@ impl<
         Ok(true)
     }
 
-    // the reply at ply 1, the opponent's move on the board after the candidate,
-    // while the bag holds tiles. The candidate changes only the lanes its zone
-    // touches: on every other lane the opponent's plays are those on the start
-    // board, found once an iteration lane by lane, best first, as far as a
-    // candidate needs them (exchanges apart, a forced pass ending them); the
-    // lanes the zone touches are generated on the board as it is, with the
-    // exchanges unless ply 1 is past the horizon, and a forced pass when
-    // nothing else. The better of the two by equity, then by the play's own
-    // order, is what a whole generation keeps, since of equal equities it
-    // keeps the smaller play whichever it finds first; a forced pass yields to
-    // any play.
+    // the reply at ply 1, the opponent's move on the board after the
+    // candidate, while the bag holds tiles. The candidate changes only the
+    // lanes its zone touches: on every other lane the opponent's plays are
+    // those on the start board, found once an iteration lane by lane, best
+    // first, as far as a candidate needs them (exchanges apart, a forced pass
+    // ending them); the lanes the zone touches are generated on the board as
+    // it is, with the exchanges unless ply 1 is past the horizon, and a forced
+    // pass when nothing else. The better of the two by equity, then by the
+    // play's own order, is what a whole generation keeps, since of equal
+    // equities it keeps the smaller play whichever it finds first; a forced
+    // pass yields to any play.
     #[inline]
     fn reply_at_ply_one<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
@@ -1429,8 +1430,8 @@ impl<
 
     // the equity of the opponent's reply at ply 1 in the last rollout, as the
     // generator valued it: the best move of the rack it was dealt, which
-    // infer::reply_to weighs over every rack. None when the rollout had no such
-    // reply: the opponents passing, or the bag empty after the candidate.
+    // infer::reply_to weighs over every rack. None when the rollout had no
+    // such reply: the opponents passing, or the bag empty after the candidate.
     #[inline(always)]
     pub fn reply_equity(&self) -> Option<equity::Equity> {
         self.reply_equity
@@ -1967,8 +1968,8 @@ mod tests {
     }
 
     // the bag emptied onto the board: the mover holds A and B (4 points) and
-    // the opponent Q (10 points); every other tile, a blank as A among them, is
-    // on the board, so the generator, which counts the bag from the board,
+    // the opponent Q (10 points); every other tile, a blank as A among them,
+    // is on the board, so the generator, which counts the bag from the board,
     // knows the bag is empty
     fn a_bag_emptied_onto_the_board(
         game_config: &game_config::GameConfig,
@@ -2045,8 +2046,8 @@ mod tests {
         assert!(game_ended);
         assert_eq!(simmer.game_state.zero_turns, 6);
 
-        // a game that ends on scoreless turns takes each player's own tiles off
-        // their score, so the mover is ahead by 6 points
+        // a game that ends on scoreless turns takes each player's own tiles
+        // off their score, so the mover is ahead by 6 points
         assert_eq!(simmer.final_equity_spread().unwrap(), 6 * equity::SCALE);
     }
 
@@ -2229,12 +2230,12 @@ mod tests {
     #[inline]
     fn a_rollout_with_no_horizon_ends_where_the_game_does() {
         // plies past any horizon, as many as there can be: with no words every
-        // ply passes. Under the english rules the sixth scoreless turn in a row
-        // ends the game. Under rules where passes never end a game, the rollout
-        // stops once each seat the generator moves has had to pass, whatever
-        // its horizon: two plies after the candidate whichever way the opponent
-        // passes. Each rack is valued as kept to the end with the game not
-        // over: our A and B against the opponent's Q.
+        // ply passes. Under the english rules the sixth scoreless turn in a
+        // row ends the game. Under rules where passes never end a game, the
+        // rollout stops once each seat the generator moves has had to pass,
+        // whatever its horizon: two plies after the candidate whichever way
+        // the opponent passes. Each rack is valued as kept to the end with the
+        // game not over: our A and B against the opponent's Q.
         let english = game_config::make_english_game_config();
         let mut endless = english.clone();
         let game_config::GameConfig::Static(rules) = &mut endless;
@@ -2295,9 +2296,10 @@ mod tests {
     #[test]
     #[inline]
     fn the_opponent_holds_every_unseen_tile_whatever_they_kept_once_the_bag_is_empty() {
-        // the opponent's move drew the bag empty, so every tile the mover cannot
-        // see is on the opponent's rack: a kept leave put back first, and the
-        // refill after it, give them those tiles again, whichever leave is drawn
+        // the opponent's move drew the bag empty, so every tile the mover
+        // cannot see is on the opponent's rack: a kept leave put back first,
+        // and the refill after it, give them those tiles again, whichever
+        // leave is drawn
         let game_config = game_config::make_english_game_config();
         let mut game_state = game_state::GameState::new(&game_config);
         let mut deal_rng = DefaultRng::seed_from_u64(2);
@@ -2983,9 +2985,10 @@ mod tests {
     #[inline]
     fn a_rollout_keeps_each_ply_it_played() {
         // after a rollout that did not end the game, each seat's score is its
-        // score before, plus the candidate's for the mover, plus the plies kept
-        // for that seat, which take turns from the seat after the mover; with
-        // tiles left in the bag it played the plies it was prepared to play
+        // score before, plus the candidate's for the mover, plus the plies
+        // kept for that seat, which take turns from the seat after the mover;
+        // with tiles left in the bag it played the plies it was prepared to
+        // play
         let game_config = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(kwg_of(&[1, 5, 9, 14, 18, 19, 20]));
         let no_tables = std::sync::Arc::new(anagrams::ArmTables::None);
@@ -3140,7 +3143,8 @@ mod tests {
                     rolled.push((plies, simmer.final_equity_spread().unwrap()));
                 }
                 assert_eq!(rolled[0], rolled[1], "seed {seed}");
-                // a rollout of four plies, two of which a sim of two never plays
+                // a rollout of four plies, two of which a sim of two never
+                // plays
                 if rolled[0].0.len() == 4 {
                     checked += 1;
                 }
@@ -3219,9 +3223,10 @@ mod tests {
     #[test]
     #[inline]
     fn a_rollout_keeps_the_equity_of_its_reply_at_ply_one() {
-        // with no leave values, the reply a rollout played at ply 1, on a board
-        // its candidate placed tiles on, is worth its score; a rollout whose
-        // opponents pass has no such reply, and keeps none from the one before
+        // with no leave values, the reply a rollout played at ply 1, on a
+        // board its candidate placed tiles on, is worth its score; a rollout
+        // whose opponents pass has no such reply, and keeps none from the one
+        // before
         let game_config = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(kwg_of(&[1, 5, 9, 14, 18, 19, 20]));
         let no_tables = std::sync::Arc::new(anagrams::ArmTables::None);

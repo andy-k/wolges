@@ -7,15 +7,15 @@ const FILTER_BLOCK_WORDS: usize = FILTER_BLOCK_BITS / 64;
 const FILTER_BLOCK_SHIFT: u32 = FILTER_BLOCK_BITS.trailing_zeros();
 // two probes a key: fewer cost more in false hits, more cost more to probe
 const FILTER_PROBES: usize = 2;
-// the bits a filter spends on each key; the blank filter gets fewer, since only
-// a rack with a blank reads it
+// the bits a filter spends on each key; the blank filter gets fewer, since
+// only a rack with a blank reads it
 const KEY_FILTER_BITS: usize = 32;
 const BLANK_FILTER_BITS: usize = 16;
 
 // the filters' hash is the high half of key * KEY_MUL (mod 2^128): three
 // multiplies side by side, where a mix chains two through six shifts and xors.
-// A key fixes its length, so the length takes no part. KEY_MUL is MurmurHash3's
-// two 64-bit finalizer constants side by side, public domain:
+// A key fixes its length, so the length takes no part. KEY_MUL is
+// MurmurHash3's two 64-bit finalizer constants side by side, public domain:
 // https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp
 const KEY_MUL: u128 = 0xff51_afd7_ed55_8ccd_c4ce_b9fe_1a85_ec53;
 
@@ -32,8 +32,8 @@ fn filter_hash(part: u128) -> u64 {
 }
 
 // a key's hash for a table that picks its slot by the low bits: the filters'
-// hash with its bytes swapped, so the low byte is the product's top byte, which
-// every bit of the key reaches
+// hash with its bytes swapped, so the low byte is the product's top byte,
+// which every bit of the key reaches
 #[inline(always)]
 pub fn key_hash(key: u128) -> u64 {
     part_hash(key_part(key))
@@ -64,8 +64,8 @@ fn filter_bytes(keys: usize, bits: usize) -> usize {
     filter_blocks(keys, bits) * FILTER_BLOCK_WORDS * std::mem::size_of::<u64>()
 }
 
-// the most tiles a play's word holds: no window is longer than the board, and a
-// rack's tiles alone spell no longer
+// the most tiles a play's word holds: no window is longer than the board, and
+// a rack's tiles alone spell no longer
 #[inline(always)]
 fn longest_play(game_config: &game_config::GameConfig) -> u8 {
     let dim = game_config.board_layout().dim();
@@ -74,8 +74,8 @@ fn longest_play(game_config: &game_config::GameConfig) -> u8 {
 
 // the bytes std's hash table of this capacity allocates: its slots, a power of
 // two keeping an eighth free (a quarter below eight), padded to where the
-// control bytes start, then a control byte a slot and a group's worth more (16,
-// the widest group)
+// control bytes start, then a control byte a slot and a group's worth more
+// (16, the widest group)
 #[inline(always)]
 fn table_bytes<T>(capacity: usize) -> usize {
     if capacity == 0 {
@@ -997,11 +997,12 @@ pub enum ArmTables {
 const NIBBLE_SIDES: [u8; 1] = [15];
 
 impl ArmTables {
-    // the tables of the arm the game config is detected for: with lean or for a
-    // jumbled game, the lean arm's; else tables keyed by nibbles where they fit
-    // the game (a classic game on a square board of a side in NIBBLE_SIDES),
-    // else by their layout; else none (the lean arm). A woadwage game, jumbled
-    // or not, has none: a joined pair is in no table of the graph's words
+    // the tables of the arm the game config is detected for: with lean or for
+    // a jumbled game, the lean arm's; else tables keyed by nibbles where they
+    // fit the game (a classic game on a square board of a side in
+    // NIBBLE_SIDES), else by their layout; else none (the lean arm). A
+    // woadwage game, jumbled or not, has none: a joined pair is in no table of
+    // the graph's words
     #[inline]
     pub fn build<N: kwg::Node>(
         kwg: &kwg::Kwg<N>,
@@ -1531,8 +1532,8 @@ mod tests {
     #[test]
     #[inline]
     fn either_keying_finds_the_same_words() {
-        // tables keyed by nibbles hand back for a set of tiles the words tables
-        // keyed by the layout do
+        // tables keyed by nibbles hand back for a set of tiles the words
+        // tables keyed by the layout do
         let gc = crate::game_config::make_english_game_config();
         let words = three_letter_words();
         let layout = test_layout();

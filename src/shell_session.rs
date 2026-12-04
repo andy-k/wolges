@@ -23,11 +23,11 @@ const DEFAULT_SIM_ITERATIONS: u64 = 1000;
 // how long endgame solves for when given no time, in seconds
 const DEFAULT_ENDGAME_SECONDS: f64 = 10.0;
 
-// a move of the game, with: the rack its mover was given before it, if any (for
-// a seat given, what it was known to hold plus what the move needed); whether
-// the mover's seat was given, so that they drew nothing anyone saw; whether its
-// exchange was of tiles no one saw (exch N); and what was done to it afterward,
-// in order
+// a move of the game, with: the rack its mover was given before it, if any
+// (for a seat given, what it was known to hold plus what the move needed);
+// whether the mover's seat was given, so that they drew nothing anyone saw;
+// whether its exchange was of tiles no one saw (exch N); and what was done to
+// it afterward, in order
 #[derive(Clone, PartialEq)]
 struct Turn {
     rack: Option<Vec<u8>>,
@@ -37,14 +37,14 @@ struct Turn {
     after: Vec<After>,
 }
 
-// what can be done to a move after it is played: taking it back as a phony (the
-// turn then becomes a pass, with the board and the rack as before it, and what
-// was done to it before, an end declared, racks set, and time, is undone with
-// it); points to its player (a challenge's bonus); the game lost by a player on
-// a challenge of it; the game declared over (end); a player's rack set (none
-// for a player with no tiles); on the move that ended the game, points a player
-// lost for time; points its player was given beyond the board's score, or short
-// of it (a misscore); and a note on it
+// what can be done to a move after it is played: taking it back as a phony
+// (the turn then becomes a pass, with the board and the rack as before it, and
+// what was done to it before, an end declared, racks set, and time, is undone
+// with it); points to its player (a challenge's bonus); the game lost by a
+// player on a challenge of it; the game declared over (end); a player's rack
+// set (none for a player with no tiles); on the move that ended the game,
+// points a player lost for time; points its player was given beyond the
+// board's score, or short of it (a misscore); and a note on it
 #[derive(Clone, PartialEq)]
 enum After {
     Withdraw,
@@ -60,8 +60,8 @@ enum After {
 // what a challenge of a move costs: under double, the challenger's turn if the
 // move stands; under bonus, a number of points to its player if it stands, per
 // word challenged or per challenge (single is a bonus of none, shown as +0);
-// under triple, the game, which ends, lost by the challenger if the move stands
-// and by its player (who takes it back) if it does not
+// under triple, the game, which ends, lost by the challenger if the move
+// stands and by its player (who takes it back) if it does not
 #[derive(Clone, PartialEq)]
 enum ChallengeRule {
     Double,
@@ -116,7 +116,8 @@ impl Turn {
         })
     }
 
-    // what was done to it since it was taken back, if it was: all of it, if not
+    // what was done to it since it was taken back, if it was: all of it, if
+    // not
     fn since_withdrawn(&self) -> &[After] {
         let from = self
             .after
@@ -168,8 +169,8 @@ fn last_each(racks: Vec<(usize, Vec<u8>)>) -> Vec<(usize, Vec<u8>)> {
 
 // a game: the bag dealt from its seed, the racks set before its first move (in
 // the order set, each seat's last one counting), its moves, how many of them
-// the board shows, a rack given to the side to move who has not played yet, and
-// the lines what-ifs cut away
+// the board shows, a rack given to the side to move who has not played yet,
+// and the lines what-ifs cut away
 struct Game {
     seed: u64,
     start: Vec<(usize, Vec<u8>)>,
@@ -215,7 +216,8 @@ struct ShownMove {
     hidden: bool,
 }
 
-// a game a what-if cut away: the racks set before its first move, and its moves
+// a game a what-if cut away: the racks set before its first move, and its
+// moves
 #[derive(Clone)]
 struct Line {
     start: Vec<(usize, Vec<u8>)>,
@@ -223,9 +225,9 @@ struct Line {
 }
 
 impl Game {
-    // drop the moves ahead of those shown, keeping the game as it was as a line
-    // to go back to: whole, since a later cut can take away the moves the line
-    // followed
+    // drop the moves ahead of those shown, keeping the game as it was as a
+    // line to go back to: whole, since a later cut can take away the moves the
+    // line followed
     fn cut(&mut self) {
         if self.at < self.turns.len() {
             self.lines.push(Line {
@@ -263,10 +265,10 @@ enum Seat {
 }
 
 // a sim of the position shown, run a command at a time: its candidates (the
-// move picker's field and any added) and each candidate's stream in the simmer.
-// Its budget is one no run reaches, so no cap prunes it: a candidate leaves
-// only by sim drop or by losing to the leader beyond any doubt, and sim add
-// takes either back.
+// move picker's field and any added) and each candidate's stream in the
+// simmer. Its budget is one no run reaches, so no cap prunes it: a candidate
+// leaves only by sim drop or by losing to the leader beyond any doubt, and sim
+// add takes either back.
 struct Sim {
     move_generator: movegen::KurniaMoveGenerator,
     simmer: move_picker::Simmer<'static, kwg::Node24, kwg::Node24, true>,
@@ -275,9 +277,9 @@ struct Sim {
     withdrawn: Vec<bool>, // each candidate's: played, then challenged off
 }
 
-// the tables a session plays with stay for its whole life (a file is read once,
-// by its path, and its anagram tables are built once), so that a sim, which
-// borrows them, can be kept between commands
+// the tables a session plays with stay for its whole life (a file is read
+// once, by its path, and its anagram tables are built once), so that a sim,
+// which borrows them, can be kept between commands
 // an endgame solver the shell keeps for a lexicon, made at its first use
 type ShellSolver = endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>;
 type AnySolver<const TWO_SEATS: bool> =
@@ -589,8 +591,8 @@ impl Session {
         memory: Option<endgame::MemoryLimit>,
         game_config: &'static std::sync::Arc<game_config::GameConfig>,
     ) -> error::Returns<Self> {
-        // no leave values, made once: "leaves -" and rules they do not fit both
-        // come back to this one
+        // no leave values, made once: "leaves -" and rules they do not fit
+        // both come back to this one
         let none: &'static _ = Box::leak(Box::new(std::sync::Arc::new(
             klv::Klv::<kwg::Node24>::empty()?,
         )));
@@ -642,8 +644,8 @@ impl Session {
 
     // run one command, its words split from line; after a typed one (not read
     // from a file by source, whose plays are all logged), each bot whose turn
-    // it is moves, if the game is at its last move, but not after an undo, or a
-    // bot would play again what was just taken back
+    // it is moves, if the game is at its last move, but not after an undo, or
+    // a bot would play again what was just taken back
     pub fn run(&mut self, line: &str, words: &[String], typed: bool) -> error::Returns<()> {
         self.run_one(line, words)?;
         if typed && words[0] != "undo" {
@@ -717,8 +719,8 @@ impl Session {
     // (new with the seed it used, a short command as its long form, bot as the
     // move it chose, gcg load as the commands it runs), but sim commands are
     // not (they are analysis, which any change to the game ends); a command
-    // that fails changes nothing, except gcg load, which keeps the game it made
-    // up to the line that failed
+    // that fails changes nothing, except gcg load, which keeps the game it
+    // made up to the line that failed
     fn run_one(&mut self, line: &str, words: &[String]) -> error::Returns<()> {
         // short commands run and are logged as their long forms
         let longer = match words[0].as_str() {
@@ -1071,9 +1073,9 @@ impl Session {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     let last = game.at.checked_sub(1).ok_or("no move before")?;
                     game.cut();
-                    // a rack given to the challenger stays theirs, for the turn
-                    // they lose, if they lose it; a game the challenge ends
-                    // keeps no rack (it counts none)
+                    // a rack given to the challenger stays theirs, for the
+                    // turn they lose, if they lose it; a game the challenge
+                    // ends keeps no rack (it counts none)
                     let pending = game.rack.take();
                     let turn = &mut game.turns[last];
                     if turn.loser().is_some() {
@@ -1424,11 +1426,11 @@ impl Session {
                     return Err("undo takes nothing more".into());
                 }
                 // undo the last thing done at the move shown: a rack given to
-                // the side to move and not yet played from; else the last thing
-                // done to the move after it was played; else the move itself,
-                // its turn gone and the rack it was given given again; else, at
-                // the start, the last rack set there. The moves after the one
-                // shown are kept as a line
+                // the side to move and not yet played from; else the last
+                // thing done to the move after it was played; else the move
+                // itself, its turn gone and the rack it was given given again;
+                // else, at the start, the last rack set there. The moves after
+                // the one shown are kept as a line
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     game.cut();
@@ -1940,8 +1942,8 @@ impl Session {
 
     // set a rack: the side to move's, for their move, while the game goes on;
     // anyone else's (or anyone's once the game is over), as it is after the
-    // moves shown (or before the first move, at the start). Set again, the rack
-    // is these tiles. A game lost on a challenge counts no rack.
+    // moves shown (or before the first move, at the start). Set again, the
+    // rack is these tiles. A game lost on a challenge counts no rack.
     fn type_rack(&mut self, seat: Option<usize>, tiles: Vec<u8>) -> error::Returns<()> {
         if self.loser.is_some() {
             return Err("the game was lost on a challenge: no rack counts".into());
@@ -2452,8 +2454,8 @@ impl Session {
         matches!(self.seats[seat], Seat::Bot(_))
     }
 
-    // a seat's rack as show prints it: a person's as its tiles (? for a blank),
-    // the computer's as an _ for each tile
+    // a seat's rack as show prints it: a person's as its tiles (? for a
+    // blank), the computer's as an _ for each tile
     fn rack_text(&self, seat: usize, rack: &[u8]) -> String {
         self.rack_shown(seat, rack).to_string()
     }
@@ -2601,8 +2603,8 @@ impl Session {
             return Err("the game is over".into());
         }
         // with the bag empty, both racks are known (a given seat's rack is all
-        // the unseen tiles, once they fit in it), so solve rather than sim; the
-        // solve reads no kept leaves, so none are inferred before it
+        // the unseen tiles, once they fit in it), so solve rather than sim;
+        // the solve reads no kept leaves, so none are inferred before it
         if let Some(ms) = sim_ms {
             let endgame_state = self.endgame_state();
             if endgame_state.bag.is_empty() {
@@ -2710,8 +2712,8 @@ impl Session {
 
     // the position shown with each other seat's rack topped up from the bag to
     // full (never past full; a rack given holds only what is known): a sim
-    // draws the opponent's rack again each iteration, as many tiles as it finds
-    // there
+    // draws the opponent's rack again each iteration, as many tiles as it
+    // finds there
     fn filled_state(&self) -> game_state::GameState {
         let mut state = self.state.clone();
         let to_move = state.turn as usize;
@@ -3008,9 +3010,9 @@ impl Session {
             .position(|(v, w)| v.play == *play && w == withdrawn)
     }
 
-    // make a move a candidate: a new one is rolled out from the next iteration,
-    // and one that is out (dropped, or retired by the sim) comes back with what
-    // it had; one already in stays as it is
+    // make a move a candidate: a new one is rolled out from the next
+    // iteration, and one that is out (dropped, or retired by the sim) comes
+    // back with what it had; one already in stays as it is
     fn sim_add(&mut self, held: (movegen::Play, bool)) -> error::Returns<()> {
         let walk = self.walk_vocab()?;
         // withdrawn, the rack stays whole: a pass's static equity
@@ -3116,8 +3118,8 @@ impl Session {
     }
 
     // list the sim's candidates, best mean first: the move, its means (win
-    // chance, and the change in spread in points), its rollouts, and whether it
-    // is still in (pinned in, for one sim pin keeps)
+    // chance, and the change in spread in points), its rollouts, and whether
+    // it is still in (pinned in, for one sim pin keeps)
     fn sim_show(&self, n: usize) -> error::Returns<()> {
         let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
         let board_snapshot = &movegen::BoardSnapshot::new(
@@ -3427,12 +3429,12 @@ impl Session {
     // the moves shown as GCG: a header (the players' nicknames and full names,
     // and the lexicon), then a line for each move (a tile played through as
     // '.', a blank in lowercase, an exchange as - and its tiles or - and how
-    // many, and a pass as -) and a line for each thing done to it; then, if the
-    // game is over, the racks it counted (the other's to the player with none,
-    // or each rack left against its player) and what time cost, else each rack
-    // as it is (#rack1, #rack2). GCG has no bag order or seed, and cannot say
-    // that a seat showing no _ is given, that an end counted no rack, or that a
-    // challenge lost the game.
+    // many, and a pass as -) and a line for each thing done to it; then, if
+    // the game is over, the racks it counted (the other's to the player with
+    // none, or each rack left against its player) and what time cost, else
+    // each rack as it is (#rack1, #rack2). GCG has no bag order or seed, and
+    // cannot say that a seat showing no _ is given, that an end counted no
+    // rack, or that a challenge lost the game.
     fn gcg_text(&self) -> error::Returns<String> {
         let game = self.game.as_ref().ok_or("no game: new first")?;
         let alphabet = self.game_config.alphabet();
@@ -3648,8 +3650,8 @@ impl Session {
         Ok(text)
     }
 
-    // a seat's names in GCG: its nickname and full name (pN and player N if not
-    // given)
+    // a seat's names in GCG: its nickname and full name (pN and player N if
+    // not given)
     fn gcg_name(&self, seat: usize) -> (String, String) {
         self.names[seat]
             .clone()
@@ -3713,9 +3715,9 @@ impl Session {
     }
 
     // write the words each move shown formed, one line a word, tab separated:
-    // the file's name, the move's number, its player's nickname, the word (with
-    // the tiles it played through, and a blank as its letter), main or cross (a
-    // hook), and "taken back" for a phony withdrawn
+    // the file's name, the move's number, its player's nickname, the word
+    // (with the tiles it played through, and a blank as its letter), main or
+    // cross (a hook), and "taken back" for a phony withdrawn
     fn write_words(&self, name: &str, out: &mut impl Write) -> error::Returns<()> {
         let Some(game) = &self.game else {
             return Ok(());
@@ -3976,10 +3978,10 @@ fn gcg_decode(bytes: &[u8]) -> error::Returns<String> {
 // read a GCG file's moves (a rack left empty is one no one saw), phonies taken
 // back, challenge bonuses, the racks its end counts, time penalties, the racks
 // of a game not over (#rack1 and #rack2, for the players #player1 and #player2
-// give, and #incomplete, for the side to move), the players' nicknames and full
-// names, a move's score as the board makes it (the note after a misscore), the
-// lexicon, and every other note (with the lines after it that are neither a
-// pragma nor a move, as more of it), skipping every other # line
+// give, and #incomplete, for the side to move), the players' nicknames and
+// full names, a move's score as the board makes it (the note after a
+// misscore), the lexicon, and every other note (with the lines after it that
+// are neither a pragma nor a move, as more of it), skipping every other # line
 fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
     let mut moves = Vec::new();
     let mut players = Vec::<String>::new();
@@ -4236,14 +4238,14 @@ impl Replay {
 
     // finish a move once it is played (held is how many tiles its mover held
     // before it): what the mover typed and kept stays typed; a seat given drew
-    // nothing anyone saw, so what it drew goes back in the bag and it keeps its
-    // leave; then the racks set after it apply. A challenge of it that lost the
-    // game ended the game, with the scores as they are. Else the game is over
-    // if it was declared over (end), if a dealt mover placed tiles and the bag
-    // left them none, or after the variant's scoreless turns; then the tiles
-    // left count: a player with none (dealt, or set to none) gets twice the
-    // other's, and the other loses nothing; otherwise each player loses their
-    // own. Either way, what time cost each player then comes off.
+    // nothing anyone saw, so what it drew goes back in the bag and it keeps
+    // its leave; then the racks set after it apply. A challenge of it that
+    // lost the game ended the game, with the scores as they are. Else the game
+    // is over if it was declared over (end), if a dealt mover placed tiles and
+    // the bag left them none, or after the variant's scoreless turns; then the
+    // tiles left count: a player with none (dealt, or set to none) gets twice
+    // the other's, and the other loses nothing; otherwise each player loses
+    // their own. Either way, what time cost each player then comes off.
     fn end_of_turn(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -4315,11 +4317,11 @@ impl Replay {
         Ok(Some(final_scores))
     }
 
-    // set racks, in any order, each then counted as typed: each rack's tiles go
-    // back in the bag first, then each new tile is taken from the bag, or else
-    // from a dealt rack that is not being set and holds a copy the shell drew
-    // (that rack drawing a replacement while the bag has one); never a typed
-    // tile, and never from a rack given
+    // set racks, in any order, each then counted as typed: each rack's tiles
+    // go back in the bag first, then each new tile is taken from the bag, or
+    // else from a dealt rack that is not being set and holds a copy the shell
+    // drew (that rack drawing a replacement while the bag has one); never a
+    // typed tile, and never from a rack given
     fn type_racks(&mut self, shown: &[(usize, Vec<u8>)]) -> error::Returns<()> {
         for (seat, _) in shown {
             let rack = std::mem::take(&mut self.state.players[*seat].rack);
@@ -4338,9 +4340,9 @@ impl Replay {
     }
 
     // take a tile out of the bag, or else out of a dealt rack (not one of
-    // these) holding a copy the shell drew (more copies than were typed), which
-    // draws a replacement while the bag has one: a typed tile outweighs one the
-    // shell drew, even with none left to draw
+    // these) holding a copy the shell drew (more copies than were typed),
+    // which draws a replacement while the bag has one: a typed tile outweighs
+    // one the shell drew, even with none left to draw
     fn take_tile(&mut self, not: &[usize], tile: u8) -> error::Returns<()> {
         let state = &mut self.state;
         if state.bag.remove_tile(tile).is_some() {
@@ -4685,8 +4687,8 @@ mod tests {
         // announced by its count; a pass as a pass
         assert_eq!(first.computer_says(&exchange).unwrap(), "play exch __");
         assert_eq!(first.computer_says(&pass).unwrap(), "play pass");
-        // listed by its count for the computer's seat, or for tiles no one saw;
-        // a person's exchange and a pass list as the play prints
+        // listed by its count for the computer's seat, or for tiles no one
+        // saw; a person's exchange and a pass list as the play prints
         let turn = |play: &movegen::Play, hidden| Turn {
             rack: None,
             given: false,
@@ -4925,8 +4927,8 @@ mod tests {
         }
         assert!(run(&mut second, "rack ?").is_err());
         assert!(run(&mut second, "rack E").is_ok());
-        // with the bag empty, a drawn tile is still taken, leaving its rack one
-        // short
+        // with the bag empty, a drawn tile is still taken, leaving its rack
+        // one short
         let game_config = second.game_config;
         let mut state = game_state::GameState::new(game_config);
         state.bag.set_from_iter(std::iter::empty());
@@ -4963,8 +4965,8 @@ mod tests {
             replay(&mut second, &line).unwrap();
         }
         assert_eq!(snapshot(&second), snapshot(&first));
-        // the seat is given, then the computer's, which draws a rack of its own
-        // to move with
+        // the seat is given, then the computer's, which draws a rack of its
+        // own to move with
         let mut third = session();
         for line in [
             "player 2 given",
@@ -4984,9 +4986,9 @@ mod tests {
             replay(&mut fourth, &line).unwrap();
         }
         assert_eq!(snapshot(&fourth), snapshot(&third));
-        // given for a pass, then dealt as a person's: with the game over before
-        // their next move, nothing is known of their rack, which counts nothing
-        // and has not gone out
+        // given for a pass, then dealt as a person's: with the game over
+        // before their next move, nothing is known of their rack, which counts
+        // nothing and has not gone out
         let mut fifth = session();
         for line in [
             "player 2 given",
@@ -5029,8 +5031,8 @@ mod tests {
         )
     }
 
-    // AT through the star, EA under it (making TE down), then TEA down column H
-    // from the T, the first mover's second A
+    // AT through the star, EA under it (making TE down), then TEA down column
+    // H from the T, the first mover's second A
     const GAME: &[&str] = &[
         "new 7",
         "rack AETAETE",
@@ -5257,7 +5259,8 @@ mod tests {
             sim.simmer.stream_count(*sim.stream_of.last().unwrap()),
             Some(16.0)
         );
-        // the game is untouched and nothing is logged; then a move ends the sim
+        // the game is untouched and nothing is logged; then a move ends the
+        // sim
         assert_eq!(snapshot(&session), before);
         assert_eq!(log_of(&session).len(), 2);
         run(&mut session, "play 8G AT").unwrap();
@@ -5570,8 +5573,8 @@ mod tests {
     #[test]
     #[inline]
     fn rules_drop_a_lexicon_or_leaves_with_tiles_they_lack() {
-        // a lexicon and leaves holding tile 30, polish's but past english's 27,
-        // stay under polish rules and go at a change to english
+        // a lexicon and leaves holding tile 30, polish's but past english's
+        // 27, stay under polish rules and go at a change to english
         use wolges::bites;
         let mut session = session();
         run(&mut session, "rules polish").unwrap();
@@ -5659,9 +5662,9 @@ mod tests {
             run(&mut first, line).unwrap();
         }
         let text = first.gcg_text().unwrap();
-        // the known tiles (given AT, plus the E their move needed) and an _ for
-        // each of the rest; an exchange of tiles no one saw, as how many; one
-        // typed, as its tiles; and no note
+        // the known tiles (given AT, plus the E their move needed) and an _
+        // for each of the rest; an exchange of tiles no one saw, as how many;
+        // one typed, as its tiles; and no note
         assert!(text.contains(">p2: ATE____ 9H EA +"), "{text}");
         assert!(text.contains(">p2: _______ -3 +0 "), "{text}");
         assert!(text.contains(">p2: AE_____ -AE +0 "), "{text}");
@@ -5694,8 +5697,8 @@ mod tests {
     #[inline]
     fn a_seat_given_with_no_line_comes_back_given_and_one_known_in_full_human() {
         // player 2 never moved, and the game is over: nothing of theirs was
-        // counted, and they have no line, so they come back given (dealt, their
-        // rack would count)
+        // counted, and they have no line, so they come back given (dealt,
+        // their rack would count)
         let mut first = session();
         for line in [
             "player 2 given",
@@ -5784,8 +5787,8 @@ mod tests {
     #[inline]
     fn a_phony_taken_back_is_a_pass_only_where_the_rules_say_so() {
         // two passes, a phony taken back, then passes until the game ends on
-        // four: the phony is the third where a challenge is a pass, and else it
-        // ends the run, which starts again after it
+        // four: the phony is the third where a challenge is a pass, and else
+        // it ends the run, which starts again after it
         for (challenges_are_passes, passes_after) in [(true, 1), (false, 4)] {
             let mut session = session_ending_on_passes(challenges_are_passes);
             for line in [
@@ -5988,8 +5991,8 @@ mod tests {
         assert_eq!(snapshot(&second), snapshot(&first));
         assert_eq!(second.gcg_text().unwrap(), text);
         let scores = |s: &Session| s.state.players.iter().map(|p| p.score).collect::<Vec<_>>();
-        // logged as the commands that made it: the players' names, a rack and a
-        // play for each move, then each rack as it is
+        // logged as the commands that made it: the players' names, a rack and
+        // a play for each move, then each rack as it is
         assert!(log_of(&second)[0].starts_with("new "));
         assert_eq!(
             log_of(&second)[1..3],
@@ -6081,8 +6084,8 @@ mod tests {
     fn a_gcg_reads_in_the_encoding_it_declares() {
         let latin1 = b"#character-encoding ISO-8859-1\n#player1 p1 Jos\xe9\n";
         assert!(gcg_decode(latin1).unwrap().contains("Jos\u{e9}"));
-        // with none declared and not UTF-8, ISO 8859-1; with UTF-8 declared, it
-        // must be valid UTF-8
+        // with none declared and not UTF-8, ISO 8859-1; with UTF-8 declared,
+        // it must be valid UTF-8
         assert!(gcg_decode(&latin1[31..]).unwrap().contains("Jos\u{e9}"));
         assert!(gcg_decode(b"#character-encoding UTF-8\nJos\xe9\n").is_err());
         let utf8 = "#character-encoding UTF-8\nJos\u{e9}\n";
@@ -6472,8 +6475,8 @@ mod tests {
         let mut session = session();
         run(&mut session, "new 7").unwrap();
         // the bag is empty: every tile but AT (the side to move's) and E is on
-        // the board, in rows from the top, so that neither rack can make a word
-        // on it
+        // the board, in rows from the top, so that neither rack can make a
+        // word on it
         let game_config = session.game_config;
         let alphabet = game_config.alphabet();
         let mut tiles = Vec::new();
@@ -6522,9 +6525,9 @@ mod tests {
             session.computer_move(Some(100.0)).unwrap(),
             movegen::Play::Exchange { tiles } if tiles.is_empty()
         ));
-        // with player 2's seat given and nothing known, the bag's one tile, all
-        // that is left, is theirs, also as the side to move (the position is
-        // set here, not rebuilt, so whose racks are given is set with it)
+        // with player 2's seat given and nothing known, the bag's one tile,
+        // all that is left, is theirs, also as the side to move (the position
+        // is set here, not rebuilt, so whose racks are given is set with it)
         session.seats[1] = Seat::Given;
         session.racks_given[1] = true;
         let e = std::mem::take(&mut session.state.players[1].rack);
@@ -6547,9 +6550,9 @@ mod tests {
     #[test]
     #[inline]
     fn the_computer_infers_nothing_for_a_solved_endgame() {
-        // the position of the test above, after the opponent passed: the bag is
-        // empty, and the board holds every tile but the side to move's AT and
-        // E; an inference would read that pass
+        // the position of the test above, after the opponent passed: the bag
+        // is empty, and the board holds every tile but the side to move's AT
+        // and E; an inference would read that pass
         let mut session = session();
         run(&mut session, "new 7").unwrap();
         let game_config = session.game_config;

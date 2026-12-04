@@ -5,8 +5,8 @@ use super::{game_config, movegen};
 // what a board shows at a glance. An anchor is an empty square a tile touches
 // (the star, on an empty board). A stretch is a run of a lane's squares a word
 // could fill exactly: nothing just past either end, at least one empty square
-// and at most rack_size, two squares or more, and an anchor or a tile inside --
-// every (dir, idx, left, right) a placement sees, each counted.
+// and at most rack_size, two squares or more, and an anchor or a tile inside
+// -- every (dir, idx, left, right) a placement sees, each counted.
 #[derive(Clone)]
 pub struct Glance {
     pub anchors: u32,

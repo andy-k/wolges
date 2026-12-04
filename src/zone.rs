@@ -173,8 +173,8 @@ pub(crate) fn place_lanes(
     (rows, cols)
 }
 
-// the rows and columns holding a square of a zone: the lanes whose plays a move
-// with that zone can change
+// the rows and columns holding a square of a zone: the lanes whose plays a
+// move with that zone can change
 #[inline(always)]
 pub fn zone_lanes(dim: &matrix::Dim, zone: &Squares) -> error::Returns<(u128, u128)> {
     let area = area(dim)?;

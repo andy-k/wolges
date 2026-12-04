@@ -592,9 +592,9 @@ fn run(
         "Total: {total_moves} moves, {total_elapsed:?}"
     )?;
 
-    // each arm timed alone, the production table arm (detected) among them: its
-    // own generator, warmed by an untimed pass over every case, then a timed
-    // pass; the tables were built above, outside every timer
+    // each arm timed alone, the production table arm (detected) among them:
+    // its own generator, warmed by an untimed pass over every case, then a
+    // timed pass; the tables were built above, outside every timer
     let mut cases = Vec::with_capacity(TEST_CASES.len());
     for case in TEST_CASES.iter() {
         let board_tiles = fen_parser.parse(case.fen)?.to_vec();

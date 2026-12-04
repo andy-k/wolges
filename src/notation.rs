@@ -56,8 +56,8 @@ pub fn parse_coord(coord: &str, dim: &matrix::Dim) -> Option<Coord> {
 // read the tiles of a place move's word at coord into v: 0 for a tile played
 // through, the tile itself for one placed. A tile already on the board is
 // written as '.' (preferred) or as itself, which must match it exactly, and a
-// run of them may be enclosed in parentheses; a placed tile must go on an empty
-// square.
+// run of them may be enclosed in parentheses; a placed tile must go on an
+// empty square.
 #[inline]
 pub fn read_place_word(
     plays_alphabet_reader: &alphabet::AlphabetReader,

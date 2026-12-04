@@ -147,8 +147,8 @@ fn main() -> error::Returns<()> {
     Ok(())
 }
 
-// shell_words::split, but with a backslash an ordinary character, as it is in a
-// Windows path (C:\a\b.txt): '...' and "..." group a word, with no escape in
+// shell_words::split, but with a backslash an ordinary character, as it is in
+// a Windows path (C:\a\b.txt): '...' and "..." group a word, with no escape in
 // either, and a # that begins a word begins a comment
 fn split_keeping_backslashes(line: &str) -> Result<Vec<String>, shell_words::ParseError> {
     enum At {
