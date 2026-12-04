@@ -1,6 +1,6 @@
 THE ENDGAME SOLVER: EXACT PLAY ONCE THE BAG IS EMPTY
 
-Every leave table in this repo (lab/leavegen.txt) values a KEPT rack by an
+Every leave table in this repo (lab/leavegen.txt) values a kept rack by an
 estimate, because the rest of the game is still unknown -- more tiles will be
 drawn, the opponent's rack is hidden. Once the tile bag is empty, neither of
 those is true any more: every tile still in play is either on the board or on a
@@ -8,14 +8,14 @@ rack, so with both racks known the whole rest of the game is just a finite,
 fully-visible sequence of plays and passes. Leave values stop applying at that
 point -- lab/leavegen.txt notes that with an empty bag no tiles are drawn, so
 the leave table is not consulted there; this file is about solving that fully-
-visible tail EXACTLY, by negamax game-tree search (search every legal reply, at
+visible tail exactly, by negamax game-tree search (search every legal reply, at
 each ply picking whichever line values best for the player to move, alternating
 who that is) with iterative deepening (search one ply deeper each pass, using
 the previous pass's answer to speed the next one up) all the way to the game's
 end.
 
 evaluate(player_idx) is the entry point that prints the search's per-depth
-progress. Callers that want the answer as DATA rather than printed lines get
+progress. Callers that want the answer as data rather than printed lines get
 two additions here: solve(player_idx) runs the identical search silently and
 returns just the final converged value, and collect_pv(player_idx, out) walks
 the best line the search found and pushes each ply's (equity, play) pair into a
@@ -71,13 +71,13 @@ TWO SEARCH SPEEDUPS
 Alpha-beta search (negamax with a window of values it can stop early outside)
 prunes a branch as soon as it proves that branch cannot beat what the search
 has already found elsewhere. Both speedups here only change how fast the search
-reaches the SAME answer, never what that answer is -- alpha-beta returns the
+reaches the same answer, never what that answer is -- alpha-beta returns the
 same value no matter how much of the tree it prunes away.
 
 Iterative deepening had been re-searching every depth from scratch with the
 widest possible window ((negative infinity, positive infinity)). Aspiration
 windows narrow that: from the second depth on, search first in a narrow band
-around the PREVIOUS depth's value, since the true value almost always lands
+around the previous depth's value, since the true value almost always lands
 close to it, which lets alpha-beta prune far more of the tree; only if the
 narrow search's result actually falls outside that band does the search widen
 and try again, so the final value is exactly what the full window would have

@@ -1,8 +1,8 @@
 THE SIMMER: PICKING A MOVE BY ROLLING OUT GAMES
 
-Every other file in lab/ values a LEAVE -- the tiles kept after one play --
+Every other file in lab/ values a leave -- the tiles kept after one play --
 with a table built ahead of time. The simmer is a different kind of tool: it
-picks a MOVE, right now, on a real board, by actually playing out the rest of
+picks a move, right now, on a real board, by actually playing out the rest of
 the game (or a fixed number of turns of it) many times from each candidate play
 and seeing which one comes out ahead on average. It is a 2-ply Monte Carlo
 rollout move picker: ply 0 is the candidate itself, ply 1 is the opponent's
@@ -46,7 +46,7 @@ runtime at all. Picking a move is now a plain synchronous function call.
 
 MEASURING THE SIMMER: A TWO-SEAT COMPARE
 
-lab/leavegen.txt's leave compare measures leave TABLES: each seat picks its
+lab/leavegen.txt's leave compare measures leave tables: each seat picks its
 move by one greedy look at the board with its own table. The same command
 measures the simmer: with --p0-picker simmer and --p1-picker simmer each seat
 picks its move by running the full rollout instead of a single greedy look, and
@@ -113,14 +113,14 @@ position in the list, which shifts as candidates are added or pruned), so a
 retired candidate can be named later even after the list has been reshuffled.
 Three operations use that id: add_play brings an already-generated play into
 the working set as a fresh candidate with zero samples; readmit_with_history
-brings a retired candidate back WITH its accumulated rollout statistics (its
+brings a retired candidate back with its accumulated rollout statistics (its
 old samples still count); readmit_fresh brings the same play back but throws
 its old statistics away and starts it at zero. retired_stream_ids and
 stream_count let a caller see what is sitting retired and check how many
 rollouts a given candidate already has.
 
 Candidates share each iteration's opponent draw (common random numbers, a
-variance-reduction technique: comparing candidates on the SAME hidden tiles
+variance-reduction technique: comparing candidates on the same hidden tiles
 removes noise that would otherwise come from comparing them on different
 draws), but each candidate's own rollout draws from a private snapshot of that
 shared state, so one candidate's tile exchanges never shift another's draws.
