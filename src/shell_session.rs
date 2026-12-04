@@ -272,6 +272,7 @@ struct Sim {
     simmer: move_picker::Simmer<'static, kwg::Node24, kwg::Node24, true>,
     made_for: [usize; 4], // the tables the simmer borrows, by address
     stream_of: Vec<u64>,
+    withdrawn: Vec<bool>, // each candidate's: played, then challenged off
 }
 
 // the tables a session plays with stay for its whole life (a file is read once,
@@ -523,8 +524,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "sim the position shown this many more iterations, 1000 if not given",
     ),
     (
-        "sim add MOVE [bonus POINTS]",
-        "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate; bonus adds POINTS to a placement's score",
+        "sim add MOVE [bonus POINTS | withdraw]",
+        "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate; bonus adds POINTS to a placement's score, withdraw takes it back as challenged off",
     ),
     ("sim drop MOVE", "take a candidate out of the sim"),
     (
@@ -1640,24 +1641,24 @@ impl Session {
                 };
             }
             "sim" => {
-                const USAGE: &str = "sim [ITERATIONS], sim add MOVE [bonus POINTS], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], or sim stop";
+                const USAGE: &str = "sim [ITERATIONS], sim add MOVE [bonus POINTS | withdraw], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], or sim stop";
                 match args.first().map(String::as_str) {
                     None => self.sim_run(DEFAULT_SIM_ITERATIONS)?,
                     Some("add") => {
-                        let play = self.read_sim_play(&args[1..])?;
-                        self.sim_add(play)?;
+                        let held = self.read_sim_play(&args[1..])?;
+                        self.sim_add(held)?;
                     }
                     Some("pin") => {
-                        let play = self.read_sim_play(&args[1..])?;
-                        self.sim_pin(play)?;
+                        let held = self.read_sim_play(&args[1..])?;
+                        self.sim_pin(held)?;
                     }
                     Some("against") => {
-                        let play = self.read_sim_play(&args[1..])?;
-                        self.sim_against(&play)?;
+                        let held = self.read_sim_play(&args[1..])?;
+                        self.sim_against(&held)?;
                     }
                     Some("drop") => {
-                        let play = self.read_sim_play(&args[1..])?;
-                        self.sim_drop(&play)?;
+                        let held = self.read_sim_play(&args[1..])?;
+                        self.sim_drop(&held)?;
                     }
                     Some("show") => {
                         let n = match &args[1..] {
@@ -2925,11 +2926,13 @@ impl Session {
             simmer.reseed(self.position_seed());
             simmer.begin_decision_of(&move_generator, &self.filled_state(), 0, &kept, &packed)?;
             let stream_of = (0..move_generator.plays.len() as u64).collect();
+            let withdrawn = vec![false; move_generator.plays.len()];
             self.sim = Some(Sim {
                 move_generator,
                 simmer,
                 made_for,
                 stream_of,
+                withdrawn,
             });
         }
         Ok(self.sim.as_mut().unwrap())
@@ -2969,19 +2972,21 @@ impl Session {
     // a move as the sim takes one: as play reads it, its words standing
     // whether or not the lexicon holds them (as a phony no one challenged
     // would); after a placement, "bonus N" adds N points to its score (a
-    // challenge's, or a misscoring's)
-    fn read_sim_play(&mut self, args: &[String]) -> error::Returns<movegen::Play> {
-        const USAGE: &str = "sim add MOVE, then bonus POINTS for a placement";
-        let (args, bonus) = match args {
+    // challenge's, or a misscoring's), or "withdraw" takes it back off the
+    // board as challenged off, scoring nothing. The wasm's sims take the same
+    fn read_sim_play(&mut self, args: &[String]) -> error::Returns<(movegen::Play, bool)> {
+        const USAGE: &str = "sim add MOVE, then withdraw, or bonus POINTS for a placement";
+        let (args, bonus, withdrawn) = match args {
             [rest @ .., b, points] if b == "bonus" => {
-                (rest, Some(points.parse::<i32>().map_err(|_| USAGE)?))
+                (rest, Some(points.parse::<i32>().map_err(|_| USAGE)?), false)
             }
-            _ => (args, None),
+            [rest @ .., w] if w == "withdraw" => (rest, None, true),
+            _ => (args, None, false),
         };
         let mut play = self.read_play(args, true)?;
-        match (&mut play, bonus) {
-            (_, None) => {}
-            (movegen::Play::Place { score, .. }, Some(points)) => {
+        match (&mut play, bonus, withdrawn) {
+            (_, None, false) => {}
+            (movegen::Play::Place { score, .. }, Some(points), false) => {
                 *score = equity::Equity::new(
                     points
                         .checked_mul(equity::SCALE)
@@ -2989,40 +2994,61 @@ impl Session {
                         .ok_or("too many points")?,
                 );
             }
+            (movegen::Play::Place { score, .. }, None, true) => *score = equity::Equity::ZERO,
+            // a pass or an exchange taken back: nothing moves, nothing scores
+            (movegen::Play::Exchange { .. }, None, true) => {}
             _ => return Err(USAGE.into()),
         }
-        Ok(play)
+        Ok((play, withdrawn))
+    }
+
+    // the candidate in the sim that is this move, so held
+    fn sim_index(sim: &Sim, (play, withdrawn): &(movegen::Play, bool)) -> Option<usize> {
+        (sim.move_generator.plays.iter().zip(&sim.withdrawn))
+            .position(|(v, w)| v.play == *play && w == withdrawn)
     }
 
     // make a move a candidate: a new one is rolled out from the next iteration,
     // and one that is out (dropped, or retired by the sim) comes back with what
     // it had; one already in stays as it is
-    fn sim_add(&mut self, play: movegen::Play) -> error::Returns<()> {
+    fn sim_add(&mut self, held: (movegen::Play, bool)) -> error::Returns<()> {
         let walk = self.walk_vocab()?;
-        let score = match &play {
+        // withdrawn, the rack stays whole: a pass's static equity
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let valued = if held.1 { &pass } else { &held.0 };
+        let score = match valued {
             movegen::Play::Place { score, .. } => *score,
             movegen::Play::Exchange { .. } => equity::Equity::ZERO,
         };
         let equity = self.play_scorer.compute_equity(
             &movegen::BoardSnapshot::new(&self.state.board_tiles, self.game_config, walk, self.klv),
             &self.state,
-            &play,
+            valued,
             move_filter::LEAVE_SCALE_DENOM,
             score.raw(),
         )?;
         let sim = self.sim_mut()?;
-        match sim.move_generator.plays.iter().position(|v| v.play == play) {
+        match Self::sim_index(sim, &held) {
             Some(index) => {
                 let stream = sim.stream_of[index];
                 sim.simmer.readmit_with_history(stream);
             }
             None => {
+                let (play, withdrawn) = held;
                 sim.move_generator.plays.push(movegen::ValuedMove {
                     equity: equity::Equity::new(equity),
                     play,
                 });
-                let stream = sim.simmer.add_play(sim.move_generator.plays.len() - 1);
+                let index = sim.move_generator.plays.len() - 1;
+                let stream = if withdrawn {
+                    sim.simmer.add_challenged_off_play(index)
+                } else {
+                    sim.simmer.add_play(index)
+                };
                 sim.stream_of.push(stream);
+                sim.withdrawn.push(withdrawn);
             }
         }
         Ok(())
@@ -3030,24 +3056,17 @@ impl Session {
 
     // add a candidate as sim add does, kept in the sim whatever its results
     // until sim drop takes it out
-    fn sim_pin(&mut self, play: movegen::Play) -> error::Returns<()> {
-        self.sim_add(play.clone())?;
+    fn sim_pin(&mut self, held: (movegen::Play, bool)) -> error::Returns<()> {
+        self.sim_add(held.clone())?;
         let sim = self.sim_mut()?;
-        let index = (sim.move_generator.plays.iter())
-            .position(|v| v.play == play)
-            .ok_or("not a candidate")?;
+        let index = Self::sim_index(sim, &held).ok_or("not a candidate")?;
         sim.simmer.pin_stream(sim.stream_of[index]);
         Ok(())
     }
 
-    fn sim_drop(&mut self, play: &movegen::Play) -> error::Returns<()> {
+    fn sim_drop(&mut self, held: &(movegen::Play, bool)) -> error::Returns<()> {
         let sim = self.sim.as_mut().ok_or("no sim: sim first")?;
-        let index = sim
-            .move_generator
-            .plays
-            .iter()
-            .position(|v| v.play == *play)
-            .ok_or("not a candidate")?;
+        let index = Self::sim_index(sim, held).ok_or("not a candidate")?;
         if !sim.simmer.retire_stream(sim.stream_of[index]) {
             return Err("not in the sim, or the last candidate in it".into());
         }
@@ -3058,11 +3077,9 @@ impl Session {
     // change in spread plus the win chance's weight, in points) less the
     // candidate MOVE's on the iterations both were rolled out, and how many
     // those were
-    fn sim_against(&self, play: &movegen::Play) -> error::Returns<()> {
+    fn sim_against(&self, held: &(movegen::Play, bool)) -> error::Returns<()> {
         let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
-        let index = (sim.move_generator.plays.iter())
-            .position(|v| v.play == *play)
-            .ok_or("not a candidate: sim add it first")?;
+        let index = Self::sim_index(sim, held).ok_or("not a candidate: sim add it first")?;
         let rows = (sim.simmer.against(sim.stream_of[index])).ok_or("not a candidate")?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
@@ -3076,15 +3093,26 @@ impl Session {
                 out,
                 "{:>3}. {:<24} {:>+8.2} over {:>7} iterations",
                 rank + 1,
-                sim.move_generator.plays[index]
-                    .play
-                    .fmt(board_snapshot)?
-                    .to_string(),
+                Self::sim_move_text(sim, index, board_snapshot)?,
                 diff.mean(),
                 diff.count(),
             )?;
         }
         Ok(())
+    }
+
+    // a candidate's move as the sim lists it: withdrawn, said so
+    fn sim_move_text(
+        sim: &Sim,
+        index: usize,
+        board_snapshot: &movegen::BoardSnapshot<'_, kwg::Node24, kwg::Node24>,
+    ) -> error::Returns<String> {
+        let text = sim.move_generator.plays[index].play.fmt(board_snapshot)?;
+        Ok(if sim.withdrawn[index] {
+            format!("{text} withdrawn")
+        } else {
+            text.to_string()
+        })
     }
 
     // list the sim's candidates, best mean first: the move, its means (win
@@ -3109,10 +3137,7 @@ impl Session {
                 out,
                 "{:>3}. {:<24} win {:>6.2}% spread {:>+8.2} rollouts {:>7} {}",
                 rank + 1,
-                sim.move_generator.plays[index]
-                    .play
-                    .fmt(board_snapshot)?
-                    .to_string(),
+                Self::sim_move_text(sim, index, board_snapshot)?,
                 100.0 * win_rate,
                 equity,
                 sim.simmer.stream_count(stream).unwrap_or(0.0),
@@ -5276,10 +5301,8 @@ mod tests {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        let play = session.read_sim_play(&words).unwrap();
-        (session.sim.as_ref().unwrap().move_generator.plays.iter())
-            .position(|v| v.play == play)
-            .unwrap()
+        let held = session.read_sim_play(&words).unwrap();
+        Session::sim_index(session.sim.as_ref().unwrap(), &held).unwrap()
     }
 
     #[test]
@@ -5343,6 +5366,61 @@ mod tests {
         run(&mut session, "sim show").unwrap();
         // a bonus is a placement's
         assert!(run(&mut session, "sim add exch AE bonus 5").is_err());
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_takes_a_play_withdrawn() {
+        let mut session = session();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        // a placement withdrawn, scoring nothing, beside itself standing and
+        // with five more points: each a candidate of its own
+        for line in [
+            "sim add 8G TEAT",
+            "sim add 8G TEAT bonus 5",
+            "sim add 8G TEAT withdraw",
+            "sim add pass",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        let standing = sim_index_of(&mut session, "8G TEAT");
+        let bonus = sim_index_of(&mut session, "8G TEAT bonus 5");
+        let withdrawn = sim_index_of(&mut session, "8G TEAT withdraw");
+        let pass = sim_index_of(&mut session, "pass");
+        let sim = session.sim.as_ref().unwrap();
+        let score = |index: usize| match &sim.move_generator.plays[index].play {
+            movegen::Play::Place { score, .. } => score.raw(),
+            movegen::Play::Exchange { .. } => 0,
+        };
+        assert!(score(standing) > 0);
+        assert_eq!(score(bonus), score(standing) + 5 * equity::SCALE);
+        assert_eq!(score(withdrawn), 0);
+        assert_eq!(
+            [standing, bonus, withdrawn].map(|index| sim.withdrawn[index]),
+            [false, false, true]
+        );
+        // each is rolled out on every iteration; withdrawn, as a play
+        // challenged off is: as the pass, iteration for iteration (simmer's
+        // a_play_challenged_off_rolls_out_as_a_pass_but_for_its_turns)
+        run(&mut session, "sim pin 8G TEAT withdraw").unwrap();
+        run(&mut session, "sim 8").unwrap();
+        let sim = session.sim.as_ref().unwrap();
+        for index in [standing, bonus, withdrawn, pass] {
+            assert_eq!(sim.simmer.stream_count(sim.stream_of[index]), Some(8.0));
+        }
+        let rows = sim.simmer.against(sim.stream_of[pass]).unwrap();
+        let (_, off) = rows.iter().find(|&&(index, _)| index == withdrawn).unwrap();
+        assert_eq!((off.mean(), off.count()), (0.0, 8.0));
+        run(&mut session, "sim against 8G TEAT withdraw").unwrap();
+        run(&mut session, "sim show").unwrap();
+        // a pass taken back is a candidate of its own beside the pass, as a
+        // placement withdrawn is beside itself standing
+        run(&mut session, "sim add pass withdraw").unwrap();
+        let pass_withdrawn = sim_index_of(&mut session, "pass withdraw");
+        assert_ne!(pass_withdrawn, pass);
+        assert!(session.sim.as_ref().unwrap().withdrawn[pass_withdrawn]);
     }
 
     #[test]
