@@ -31,6 +31,9 @@ const NONSTANDARD: &str = "(nonstandard on takes it)";
 const RULED_OUT: &[&str] = &[
     "not enough tiles to allow exchanges",
     "no exchanges left for this player",
+    "word is too short",
+    "word does not cover starting square",
+    "word is detached from existing tiles",
 ];
 
 // a move of the game, with: the rack its mover was given before it, if any
@@ -5312,6 +5315,39 @@ mod tests {
         let turn = session.game.as_ref().unwrap().turns.last().unwrap();
         assert!(matches!(&turn.play, movegen::Play::Exchange { tiles } if tiles[..] == rack[..1]));
         assert!(run(&mut session, "nonstandard maybe").is_err());
+    }
+
+    #[test]
+    #[inline]
+    fn a_nonstandard_game_takes_a_placement_the_rules_forbid() {
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        // seed 7 gives player 1 an N and two O's: play and phony each refuse a
+        // first move off the star, as they do a lone tile
+        for line in ["play 1A NO", "phony 1A NO"] {
+            let err = run(&mut session, line).unwrap_err().to_string();
+            assert_eq!(
+                err,
+                format!("word does not cover starting square {NONSTANDARD}")
+            );
+        }
+        let err = run(&mut session, "phony H8 O").unwrap_err().to_string();
+        assert_eq!(err, format!("word is too short {NONSTANDARD}"));
+        run(&mut session, "nonstandard on").unwrap();
+        run(&mut session, "phony H8 O").unwrap();
+        // player 2 gets G, E, and T: a move that touches nothing on the board
+        run(&mut session, "nonstandard off").unwrap();
+        let err = run(&mut session, "phony 1A GET").unwrap_err().to_string();
+        assert_eq!(
+            err,
+            format!("word is detached from existing tiles {NONSTANDARD}")
+        );
+        run(&mut session, "nonstandard on").unwrap();
+        run(&mut session, "phony 1A GET").unwrap();
+        assert_eq!(session.game.as_ref().unwrap().turns.len(), 2);
+        // what no board can hold is still refused: a tile on one already there
+        let err = run(&mut session, "phony 1A NO").unwrap_err().to_string();
+        assert!(err.contains("found on board"), "{err}");
     }
 
     #[test]

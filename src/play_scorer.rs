@@ -97,9 +97,6 @@ impl PlayScorer {
                 score,
             } => {
                 let word_len = word.len();
-                if word_len < 2 {
-                    return_error!("word is too short".into());
-                }
 
                 let (row, col) = if *down { (*idx, *lane) } else { (*lane, *idx) };
                 let board_layout = game_config.board_layout();
@@ -177,6 +174,12 @@ impl PlayScorer {
                 }
                 if num_played == 0 {
                     return_error!("word does not place a new tile".into());
+                }
+                // the rules' own checks follow, after every check of what a
+                // board can hold, so a move failing only these is one a game
+                // can still show
+                if word_len < 2 {
+                    return_error!("word is too short".into());
                 }
 
                 if !game_state.board_tiles.iter().any(|&tile| tile != 0) {
