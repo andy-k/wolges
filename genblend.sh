@@ -50,9 +50,10 @@ options:
                     place of cargo run --release --bin leave.
   the game, as leave takes it (see leave --help): --preset NAME|FILE (default
   english), --tiles NAME|FILE, --board NAME|FILE, --rack-size N, --jumbled,
-  --players N, --bingo-bonus TILES:POINTS,..., --zeros-to-end N,
-  --passes-to-end N, --exchange-limit N, --exchanges N|unlimited. buildlex
-  reads the leaves with --tiles, else the preset's tiles.
+  --woadwage (jumbled woadwage with --jumbled), --players N,
+  --bingo-bonus TILES:POINTS,..., --zeros-to-end N, --passes-to-end N,
+  --exchange-limit N, --exchanges N|unlimited. buildlex reads the leaves with
+  --tiles, else the preset's tiles.
 defaults, spelled out: the census recipe above, then two self-play generations
 of 10 million games each, with no rack forced, then a half-and-half blend.
 EOF
@@ -142,6 +143,10 @@ while [ "$#" -gt 0 ]; do
     --jumbled)
       jumbled=1
       game_options+=(--jumbled)
+      shift
+      ;;
+    --woadwage)
+      game_options+=(--woadwage)
       shift
       ;;
     --board | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --exchange-limit | --exchanges)
