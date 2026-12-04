@@ -23,6 +23,16 @@ const DEFAULT_SIM_ITERATIONS: u64 = 1000;
 // how long endgame solves for when given no time, in seconds
 const DEFAULT_ENDGAME_SECONDS: f64 = 10.0;
 
+// the end of a refusal that a nonstandard game would not make
+const NONSTANDARD: &str = "(nonstandard on takes it)";
+
+// the play checks a game can still break at a table, which a nonstandard game
+// lets stand
+const RULED_OUT: &[&str] = &[
+    "not enough tiles to allow exchanges",
+    "no exchanges left for this player",
+];
+
 // a move of the game, with: the rack its mover was given before it, if any
 // (for a seat given, what it was known to hold plus what the move needed);
 // whether the mover's seat was given, so that they drew nothing anyone saw;
@@ -170,7 +180,8 @@ fn last_each(racks: Vec<(usize, Vec<u8>)>) -> Vec<(usize, Vec<u8>)> {
 // a game: the bag dealt from its seed, the racks set before its first move (in
 // the order set, each seat's last one counting), its moves, how many of them
 // the board shows, a rack given to the side to move who has not played yet,
-// and the lines what-ifs cut away
+// the lines what-ifs cut away, and whether it takes what the rules forbid
+// (nonstandard on)
 struct Game {
     seed: u64,
     start: Vec<(usize, Vec<u8>)>,
@@ -178,6 +189,7 @@ struct Game {
     at: usize,
     rack: Option<Vec<u8>>,
     lines: Vec<Line>, // the games what-ifs cut away, each whole
+    nonstandard: bool,
 }
 
 // a copy made over another is made in its memory
@@ -191,6 +203,7 @@ impl Clone for Game {
             at: self.at,
             rack: self.rack.clone(),
             lines: self.lines.clone(),
+            nonstandard: self.nonstandard,
         }
     }
 
@@ -202,6 +215,7 @@ impl Clone for Game {
         self.at = source.at;
         self.rack.clone_from(&source.rack);
         self.lines.clone_from(&source.lines);
+        self.nonstandard = source.nonstandard;
     }
 }
 
@@ -440,6 +454,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("play exch TILES", "the side to move exchanges these tiles"),
     ("play pass", "the side to move passes"),
+    (
+        "nonstandard on|off",
+        "whether this game takes a move the rules forbid (off at first)",
+    ),
     (
         "phony MOVE",
         "like play, but words not in the lexicon are allowed (and listed)",
@@ -859,11 +877,24 @@ impl Session {
                         at: 0,
                         rack: None,
                         lines: Vec::new(),
+                        nonstandard: false,
                     });
                     Ok(())
                 })?;
                 self.show()?;
                 format!("new {seed}")
+            }
+            "nonstandard" => {
+                let on = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["on"] => true,
+                    ["off"] => false,
+                    _ => return Err("nonstandard on, or nonstandard off".into()),
+                };
+                self.change(|game| {
+                    game.as_mut().ok_or("no game: new first")?.nonstandard = on;
+                    Ok(())
+                })?;
+                String::new()
             }
             "rack" => {
                 const USAGE: &str = "rack TILES, or rack N TILES, - for none";
@@ -2275,12 +2306,25 @@ impl Session {
                         .into(),
                 ),
             };
+        let nonstandard = self.game.as_ref().is_some_and(|game| game.nonstandard);
         let board_snapshot =
             &movegen::BoardSnapshot::new(&self.state.board_tiles, self.game_config, walk, self.klv);
-        let mut play = self
-            .play_scorer
-            .validate_play(board_snapshot, &self.state, &play)?
-            .unwrap_or(play);
+        let mut play = if nonstandard
+            && matches!(&play, movegen::Play::Exchange { tiles } if !tiles.is_empty())
+        {
+            self.nonstandard_exchange(&play)?
+        } else {
+            match (self.play_scorer).validate_play(board_snapshot, &self.state, &play) {
+                Ok(valid) => valid.unwrap_or(play),
+                // what the rules forbid but a game can still show: a
+                // nonstandard game takes such a move as played
+                Err(e) => match (RULED_OUT.contains(&e.to_string().as_str()), nonstandard) {
+                    (true, true) => play,
+                    (true, false) => return Err(format!("{e} {NONSTANDARD}").into()),
+                    (false, _) => return Err(e),
+                },
+            }
+        };
         if let movegen::Play::Place { .. } = play {
             let recounted = self.play_scorer.compute_score(board_snapshot, &play);
             if let movegen::Play::Place { score, .. } = &mut play {
@@ -2305,6 +2349,31 @@ impl Session {
             writeln!(std::io::stdout(), "not in the lexicon: {words}")?;
         }
         Ok(play)
+    }
+
+    // an exchange as a nonstandard game takes it: the rules forbid one with
+    // too few tiles in the bag, or by a player with no exchanges left, but a
+    // game can still hold one, so it stands as played; what cannot be done at
+    // all, more tiles than the bag holds or a tile not on the rack, is still
+    // refused
+    fn nonstandard_exchange(&self, play: &movegen::Play) -> error::Returns<movegen::Play> {
+        let movegen::Play::Exchange { tiles } = play else {
+            return Ok(play.clone());
+        };
+        if tiles.len() > self.state.bag.len() {
+            return Err("cannot exchange more tiles than the bag holds".into());
+        }
+        let mut left = self.state.current_player().rack.clone();
+        for &tile in tiles.iter() {
+            let at = (left.iter().position(|&held| held == tile))
+                .ok_or("cannot exchange a tile not on rack")?;
+            left.swap_remove(at);
+        }
+        let mut sorted = tiles.to_vec();
+        sorted.sort_unstable();
+        Ok(movegen::Play::Exchange {
+            tiles: sorted[..].into(),
+        })
     }
 
     fn show(&self) -> error::Returns<()> {
@@ -3164,13 +3233,27 @@ impl Session {
         self.run_one(line, &words)
     }
 
+    // a GCG file's line, as run_line runs it; one only a nonstandard game
+    // takes turns nonstandard on first, then runs again
+    fn run_file_line(&mut self, line: &str) -> error::Returns<()> {
+        match self.run_line(line) {
+            Err(e) if e.to_string().ends_with(NONSTANDARD) => {
+                self.run_line("nonstandard on")?;
+                self.run_line(line)
+            }
+            result => result,
+        }
+    }
+
     // make a new game of a GCG file's moves, from a fresh seed: its lines are
     // run and logged as the commands they mean, a play as phony (a word not in
     // the lexicon stands until challenged), each checked against the score and
     // total the file gives; a seat is given if its rack shows an _ on any line
     // or it has no line, and not given otherwise; then the racks it gives as
-    // they stand. It stops at the first line that fails, keeping the game made
-    // so far
+    // they stand. A file records what happened. A line only a nonstandard game
+    // takes turns nonstandard on (logged), then runs again. The game is
+    // standard after. It stops at the first line that fails, keeping the game
+    // made so far
     fn load_moves(&mut self, moves: &[GcgMove]) -> error::Returns<()> {
         for gcg_move in moves {
             if let GcgKind::Lexicon(lexicon) = &gcg_move.kind
@@ -3296,7 +3379,8 @@ impl Session {
                     self.run_line(&format!("rack {known}"))
                         .map_err(|e| on_line(line_number, &e))?;
                 }
-                self.run_line(&what).map_err(|e| on_line(line_number, &e))?;
+                self.run_file_line(&what)
+                    .map_err(|e| on_line(line_number, &e))?;
                 if let GcgKind::Bonus(_) = gcg_move.kind
                     && !known.is_empty()
                 {
@@ -3366,6 +3450,9 @@ impl Session {
                 if !known.is_empty() {
                     self.run_line(&line).map_err(|e| on_line(line_number, &e))?;
                 }
+            }
+            if self.game.as_ref().is_some_and(|game| game.nonstandard) {
+                self.run_line("nonstandard off")?;
             }
             Ok(())
         })();
@@ -5187,6 +5274,44 @@ mod tests {
         assert!(log_of(&first).last().unwrap().starts_with("play "));
         assert!(run(&mut first, "bot sim -1").is_err());
         assert!(run(&mut first, "bot think").is_err());
+    }
+
+    #[test]
+    #[inline]
+    fn a_nonstandard_game_takes_an_exchange_the_rules_forbid() {
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        // six tiles left in the bag, under the seven an exchange needs (each
+        // change to the game deals it again, so again after one)
+        let six = |session: &mut Session| {
+            while session.state.bag.len() > 6 {
+                let tile = session.state.bag.as_slice()[0];
+                session.state.bag.remove_tile(tile).unwrap();
+            }
+        };
+        six(&mut session);
+        let alphabet = session.game_config.alphabet();
+        let rack = session.state.current_player().rack.clone();
+        let one = alphabet.fmt_rack(&rack[..1]).to_string();
+        let all = alphabet.fmt_rack(&rack).to_string();
+        for line in [format!("play exch {one}"), format!("phony exch {one}")] {
+            let err = run(&mut session, &line).unwrap_err().to_string();
+            assert_eq!(
+                err,
+                "not enough tiles to allow exchanges (nonstandard on takes it)"
+            );
+        }
+        run(&mut session, "nonstandard on").unwrap();
+        six(&mut session);
+        // more tiles than the bag holds cannot be exchanged at all
+        let err = run(&mut session, &format!("play exch {all}"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "cannot exchange more tiles than the bag holds");
+        run(&mut session, &format!("play exch {one}")).unwrap();
+        let turn = session.game.as_ref().unwrap().turns.last().unwrap();
+        assert!(matches!(&turn.play, movegen::Play::Exchange { tiles } if tiles[..] == rack[..1]));
+        assert!(run(&mut session, "nonstandard maybe").is_err());
     }
 
     #[test]
