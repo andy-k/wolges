@@ -306,7 +306,8 @@ mod tests {
     #[inline]
     fn cumulative_informs_all_leads() {
         let mut acc = WinPctAccumulator::new();
-        acc.record(60, 7, 7, 0, -45).unwrap(); // one game swung -45 from this state.
+        // one game swung -45 from this state.
+        acc.record(60, 7, 7, 0, -45).unwrap();
         let t = acc.finalize().unwrap();
 
         assert!(
@@ -428,7 +429,8 @@ mod tests {
         let mut acc = WinPctAccumulator::new();
         for &v in &[-120, -40, -5, 0, 5, 40, 120] {
             acc.record(50, 7, 7, 0, v).unwrap();
-            acc.record(80, 7, 6, 3, v / 2 + 3).unwrap(); // nonzero snapshot spread too.
+            // nonzero snapshot spread too.
+            acc.record(80, 7, 6, 3, v / 2 + 3).unwrap();
         }
         acc.record(20, 3, 7, 0, 15).unwrap(); // a row shorter than the others.
         let acc2 = WinPctAccumulator::from_csv(&csv_of(&acc)[..]).unwrap();

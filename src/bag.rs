@@ -5,7 +5,7 @@ use rand::prelude::*;
 
 pub struct Bag {
     tiles: Vec<u8>,
-    fc: usize, // front cursor: tiles[0..fc] is dead space, tiles[fc..] is playable
+    fc: usize,            // front cursor: only tiles[fc..] are in the bag
     canonical: Box<[u8]>, // initial tile sequence, for zero-alloc reset
 }
 
@@ -214,7 +214,8 @@ impl Bag {
             let mut old_ptr = self.fc + m;
             for wp in self.fc..self.fc + m + n {
                 if remaining_new == 0 {
-                    break; // old_ptr == wp; remaining old tiles are already in place.
+                    // old_ptr == wp; remaining old tiles are already in place.
+                    break;
                 }
                 if remaining_old > 0
                     && rng.random_range(0..remaining_new + remaining_old) >= remaining_new
@@ -259,7 +260,8 @@ impl Bag {
             let mut old_ptr = self.fc + n;
             for wp in (self.fc..final_len).rev() {
                 if remaining_new == 0 {
-                    break; // remaining old tiles at fc..old_ptr are already in place.
+                    // remaining old tiles at fc..old_ptr are already in place.
+                    break;
                 }
                 if remaining_old > 0
                     && rng.random_range(0..remaining_new + remaining_old) >= remaining_new

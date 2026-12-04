@@ -92,7 +92,7 @@ pub struct Klv<L: kwg::Node> {
     counts: Box<[u32]>,
     leaves: Box<[i32]>, // millipoints, converted from f32 at load time
     range: std::sync::OnceLock<(i32, i32)>,
-    racks: Option<Box<racks::RackTable>>, // every full rack's setup from these leaves, if given
+    racks: Option<Box<racks::RackTable>>, // full racks' setups, if given
 }
 
 // tables with matching graphs can share an index walk across different values.
@@ -717,7 +717,7 @@ pub struct MultiLeaves {
     digits: Vec<MultiLeavesDigit>, // len() == rack_tally.len()
     leave_values: Vec<i32>, // typically 2**7, can be shorter when duplicates
     num_playeds: Vec<u8>,  // same length as leave_values
-    dense_most: u32,       // the most leaves kept as a table (DENSE_LEAVES_MOST)
+    dense_most: u32,       // the most leaves kept as a table
     bag_terms: Vec<i32>,   // by tiles played, each placement's bag term
     pattern: Option<u8>,   // the key in RACK_PATTERNS that gave the digits
 }
@@ -1721,7 +1721,8 @@ impl MultiLeaves {
     #[inline(always)]
     pub fn pass_leave_value(&self) -> equity::Equity {
         if self.leave_values.is_empty() {
-            equity::Equity::ZERO // fallback; caller should use klv.leave_value_from_tally
+            // fallback; caller should use klv.leave_value_from_tally
+            equity::Equity::ZERO
         } else {
             equity::Equity::new(*self.leave_values.last().unwrap())
         }

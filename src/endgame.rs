@@ -216,7 +216,7 @@ struct Entry {
 // time and as a key of theirs is read or stored (a moved bucket is left empty)
 struct Table {
     buckets: Vec<[u64; 8]>,
-    held: usize,         // entries holding a position, the old buckets' included
+    held: usize,         // entries in use, the old buckets' too
     generation: u64,     // the solve storing now
     next: Vec<[u64; 8]>, // the bigger table while it is made empty
     target: usize,       // its buckets then
@@ -664,7 +664,7 @@ enum Child {
         index: u16,
         score: equity::Equity,
         play: movegen::Play,
-        scout: bool, // searched with a zero-width window, to be searched again past it
+        scout: bool, // searched first with a zero-width window
     }, // a move, placed
     Pass,  // the pass
     PassDone, // its moves and its pass done
@@ -1232,7 +1232,7 @@ enum PoolRoom {
 struct LanePool {
     deal: Deal,                      // its pool, none outside such a search
     places: [u8; 256],               // each tile's nibble; 0xff off the pool
-    moves: Vec<(movegen::Play, u8)>, // each move kept, with the tiles it places
+    moves: Vec<(movegen::Play, u8)>, // kept moves, with the tiles each places
     known: Vec<KeyTable>,            // each slot's moves' ids, by their hashes
     keys: KeyTable,                  // each lane key's list
     contents: KeyTable,              // each list, by its moves' hashes
@@ -1835,7 +1835,7 @@ fn out_bonus<const TWO_SEATS: bool>(two: &[i32; 2], any: &[i32], player_idx: u8)
 struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
     clock: Option<Clock>,             // the clock solves read, std's if none
     t0: Option<Started>,              // the solve's start, for its time limit
-    dur_movegen: std::time::Duration, // for progress, timed only while something listens
+    dur_movegen: std::time::Duration, // timed only for a progress listener
     movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     run_letter_bits: Option<std::sync::Arc<[u64]>>,
     board_tiles: Vec<u8>,  // the position searched, made and unmade in place
@@ -1846,59 +1846,59 @@ struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
     gains: Vec<i32>,
     root_seat: u8,
     key: u64,                      // its board's and racks' keys
-    lists: Vec<Vec<Candidate>>,    // the moves generated at each ply from the root
+    lists: Vec<Vec<Candidate>>,    // moves generated at each ply from the root
     orders: Vec<Vec<u128>>,        // each ply's sort keys (order_key)
-    zones: Vec<(u128, u128)>,      // the rows and columns each ply's move can change
-    spent: Vec<u32>,               // the rack places (last slots) of each ply's move
-    keeps: Vec<bool>,              // whether each ply's list has rack places (uses)
+    zones: Vec<(u128, u128)>,      // rows and columns a ply's move can change
+    spent: Vec<u32>,               // rack places (last slots) of a ply's move
+    keeps: Vec<bool>,              // whether each ply's list has rack places
     generated: u64,                // the lists generated, each list's serial
     serials: Vec<u64>,             // the serial of each ply's list
-    siblings: Vec<Siblings>,       // each ply's moves its parent's replies so far share
-    singles: Vec<(u64, Vec<u32>)>, // each list's one-tile moves by place, and its serial
+    siblings: Vec<Siblings>,       // a ply's moves its parent's replies share
+    singles: Vec<(u64, Vec<u32>)>, // serial and one-tile moves of a ply's list
     outs: Vec<OutReplies>,         // each ply's plays out by the opponent
-    out_skips: u64,                // the moves skipped so (OutReplies), over the solver's life
-    out_checks: u32,               // the skips a debug build checked by a solve of the reply
+    out_skips: u64,                // moves OutReplies skipped, over all solves
+    out_checks: u32,               // skips a debug build checked by a solve
     lane_pool: LanePool,
-    pool_walker: Option<(u32, movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>)>, // LanePool's walks, with its leaves' table bound, kept from solve to solve
-    next_deal: Deal, // where pool_lanes writes a search's deal, kept for the next
+    pool_walker: Option<(u32, movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>)>,
+    next_deal: Deal, // where pool_lanes writes a search's deal, reused
     #[cfg(test)]
     copied: usize, // the lanes copied from an earlier reply's list
     table: Table,
-    spare_table: Option<Box<Table>>, // the box the last table given back came in
-    can_grow: bool, // the memory limit has not yet refused the table more room this solve
-    max_depth: i8,  // this pass's depth, for progress
-    finished: i8,   // the deepest pass this solve finished, for the principal variation
+    spare_table: Option<Box<Table>>, // the box of the table last given back
+    can_grow: bool,                  // the table may still grow this solve
+    max_depth: i8,                   // this pass's depth, for progress
+    finished: i8,                    // the deepest pass this solve finished
     time_limit: Option<std::time::Duration>,
     state_limit: Option<usize>,
     memory_limit: Option<MemoryLimit>,
-    held_kept: usize,   // what a generated play holds beyond its list, for HeldBytes
+    held_kept: usize,   // the bytes a generated play holds beyond its list
     check_limits: bool, // from the second pass on, when a limit is set
     nodes: u64,         // this pass's nodes, to space the looks at the clock
     searched: u64,      // this solve's nodes, for progress
     cut_short: bool,    // a limit stopped this pass
     movegen_cut: bool,
-    memory_cut: bool,    // the memory limit, not time nor states, stopped this solve
-    in_bag: Option<u64>, // inside a search with a tile in the bag, its endgames so far
-    in_bag_moves: Option<(usize, usize)>, // and its root's moves valued, of all
+    memory_cut: bool,    // the memory limit, and no other, stopped this solve
+    in_bag: Option<u64>, // with a tile in the bag: endgames so far
+    in_bag_moves: Option<(usize, usize)>, // root moves valued so far, of all
     at_root: bool,       // the next node searched is the root of a pass
-    pass_best: u16,      // the root's best move in the last finished root search
+    pass_best: u16,      // the root's best move in the last finished search
     root_best: u16,      // the root's best move in the deepest finished pass
-    proven: Option<(u16, equity::Equity)>, // a move this pass found worth more than its first, and its value
-    answer: Option<(u16, equity::Equity)>, // the move and value a solve stopped partway answers with
-    frames: Vec<Frame>,                    // the search's stack, root first
-    pending: Option<(Enter, bool)>, // the node a limit stopped the search at, and whether the root
-    resumable: bool,                // a timed solve's pass, which a limit stops without unwinding
-    stopped: Option<(u64, u8, i8, equity::Equity, equity::Equity)>, // which pass the frames are, when one stopped
-    resumed: u64,            // the passes this solver went on with from a step before
+    proven: Option<(u16, equity::Equity)>, // a move proved to beat the first
+    answer: Option<(u16, equity::Equity)>, // a stopped solve's move and value
+    frames: Vec<Frame>,  // the search's stack, root first
+    pending: Option<(Enter, bool)>, // the node a limit stopped at, root or not
+    resumable: bool,     // a limit stops a pass without unwinding it
+    stopped: Option<(u64, u8, i8, equity::Equity, equity::Equity)>,
+    resumed: u64,            // passes resumed from an earlier step
     line: Option<Box<Line>>, // the line collect_pv read last
     refutations: Vec<Option<RefutingPlacement>>,
     two_tile_plays: Vec<movegen::ValuedMove>,
     cadence: u64,   // the nodes between looks at the clock, 1 to LIMIT_CADENCE
     next_look: u64, // the nodes this pass searches before the next look
-    last_look: std::time::Duration, // the time at the last look, from the solve's start
+    last_look: std::time::Duration, // time of the last look, from the start
     threads: usize, // the solve's threads, one lane each (1: the plain search)
-    verdicts: Vec<Option<(equity::Equity, bool)>>, // by split node's order: a bound on a failing move
-    helper_tables: Vec<Option<KeptTable>>,         // each lane's table, kept from pass to pass
+    verdicts: Vec<Option<(equity::Equity, bool)>>, // bounds on failing moves
+    helper_tables: Vec<Option<KeptTable>>, // lane tables kept across passes
 }
 
 impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G, JUMPS, ANY_SIDE> {
@@ -2182,7 +2182,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
 // finished
 pub struct Limits {
     pub time: Option<std::time::Duration>,
-    pub states: Option<usize>, // a solve stops once the table holds this many positions
+    pub states: Option<usize>, // a solve stops once the table holds this many
     pub memory: Option<MemoryLimit>,
     pub clock: Option<Clock>, // std's if none; a wasm32 page must give one
 }
@@ -2214,7 +2214,8 @@ fn cells_of<T: Clone>(n: Option<usize>, value: T) -> error::Returns<Vec<T>> {
     Ok(cells)
 }
 
-#[derive(Clone)] // each endgame of a search with a tile in the bag takes a copy
+// each endgame of a search with a tile in the bag takes a copy
+#[derive(Clone)]
 pub struct MemoryLimit {
     pub bytes: usize,
     pub held: fn() -> usize,
@@ -2507,13 +2508,13 @@ struct BagLimits {
     dur_movegen: std::cell::Cell<std::time::Duration>,
     endgames: std::cell::Cell<u64>,
     nodes: std::cell::Cell<u64>, // the nodes its endgames searched
-    moves: std::cell::Cell<Option<(usize, usize)>>, // the root's moves the pass valued, of all
+    moves: std::cell::Cell<Option<(usize, usize)>>, // root moves valued so far
     progress: std::cell::Cell<Option<ProgressFn>>,
-    depth: std::cell::Cell<i8>, // the pass's depth, or the end for a search of one pass
-    may_stop: std::cell::Cell<bool>, // a limit may stop the search: it has an answer
+    depth: std::cell::Cell<i8>, // the pass's depth, or to the end in one pass
+    may_stop: std::cell::Cell<bool>, // a limit may stop it: it has an answer
     stopped: std::cell::Cell<bool>, // a limit stopped it
-    refused: std::cell::Cell<bool>, // the memory limit stopped it, before it grew past it
-    memory_stopped: std::cell::Cell<bool>, // the limit that stopped it was the memory's
+    refused: std::cell::Cell<bool>, // stopped before passing the memory limit
+    memory_stopped: std::cell::Cell<bool>, // the memory limit stopped it
     estimates: bool,
 }
 
@@ -2708,7 +2709,7 @@ pub struct Solved {
     pub value: Option<equity::Equity>, // none when no move was proved
     pub depth: i8,
     pub exact: bool,
-    pub partway: Option<i8>, // the depth stopped in, when its proved move answers
+    pub partway: Option<i8>, // the stopped depth, if it proved the answer
     pub out_of_memory: bool,
     pub out_of_memory_in_moves: bool,
 }
@@ -2717,10 +2718,10 @@ pub struct Solved {
 // finished depth with that depth's value; with a tile in the bag, at every
 // node alone. The listener keeps the time, on its own clock
 pub struct Progress {
-    pub endgames: Option<u64>, // with a tile in the bag, the endgames searched so far
-    pub moves: Option<(usize, usize)>, // and the root's moves its pass has valued, of all
+    pub endgames: Option<u64>, // with a tile in the bag: endgames so far
+    pub moves: Option<(usize, usize)>, // root moves valued so far, of all
     pub depth: i8,
-    pub value: Option<equity::Equity>, // the depth's value, once it has finished
+    pub value: Option<equity::Equity>, // the depth's value, once finished
     pub movegen: std::time::Duration,
     pub nodes: u64,  // the solve's nodes so far
     pub held: usize, // the positions the table holds
@@ -2876,9 +2877,9 @@ fn gen_raw_all<
 pub struct KeptTable {
     table: Box<Table>,
     made_with: [usize; 3],
-    stopped: Option<Box<Stopped>>, // a timed solve's pass a limit stopped, for the next step
+    stopped: Option<Box<Stopped>>, // a pass a limit stopped, for the next step
     line: Option<Box<Line>>,       // the line its solver read last
-    cadence: u64,                  // its solver's nodes between looks at the clock
+    cadence: u64,                  // nodes between looks at the clock
 }
 
 impl KeptTable {
@@ -2966,14 +2967,14 @@ pub struct EndgameSolver<
     board_tiles: Vec<u8>,
     racks: [Vec<u8>; 2],
     seat_racks: Vec<Vec<u8>>,
-    scoreless: [u8; 2], // the passes and the zeros before the position to solve
+    scoreless: [u8; 2], // passes and zeros before the position
     root_moves: Option<&'a RootMoves>,
     root_priority: &'a [movegen::Play],
     work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE>,
     progress: Option<ProgressFn>, // its listener, apart from the buffer
-    helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE>>>, // each lane's, kept from pass to pass
-    kept_sub: Box<Option<KeptSolver<L, G, JUMPS, ANY_SIDE>>>, // bag searches', taken apart
-    kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>, // and their generator
+    helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE>>>, // kept across passes
+    kept_sub: Box<Option<KeptSolver<L, G, JUMPS, ANY_SIDE>>>, // bag searches'
+    kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_SEATS: bool>
@@ -7573,7 +7574,8 @@ impl<
             0
         });
         let stop = AtomicBool::new(false);
-        let refused = AtomicBool::new(false); // any thread's memory limit stopped it
+        // any thread's memory limit stopped it
+        let refused = AtomicBool::new(false);
         let memory_stopped = AtomicBool::new(false);
         let on_one_clock = limits.on_one_clock();
         let (order, moves) = (&state.order, &state.moves);
@@ -7987,7 +7989,7 @@ impl PegBagChoices {
 pub struct PegBagProgress {
     position: PegBagPosition,
     splits: Vec<(Vec<u8>, Vec<u8>, u64)>,
-    moves_at: (Vec<u8>, Vec<u8>), // the whole's first split, the moves made at it
+    moves_at: (Vec<u8>, Vec<u8>), // the whole's first split, for root moves
     part: (usize, usize),
     estimates: bool,
     root_moves: Option<RootMoves>,
@@ -7996,8 +7998,8 @@ pub struct PegBagProgress {
     state: PegBagState,
     endgames: u64,
     nodes: u64,
-    lanes: LanePool,       // the lane pool of its endgames on the thread solving it
-    arenas: Vec<BagArena>, // each thread's search's room, this one's first, kept
+    lanes: LanePool,       // its endgames' lane pool, on its thread
+    arenas: Vec<BagArena>, // each thread's search room, this thread's first
 }
 
 impl PegBagProgress {
@@ -8606,7 +8608,7 @@ struct PegBagRoot<'r, At: Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Ret
     splits: &'r [(Vec<u8>, Vec<u8>, u64)],
     at: &'r At,
     score_diff: f64,
-    arenas: &'r mut Vec<BagArena>, // each thread's, as PegBagProgress keeps them
+    arenas: &'r mut Vec<BagArena>, // each thread's, kept by PegBagProgress
     model: PegModel,
     cuts: bool,
 }
@@ -8889,7 +8891,7 @@ pub struct PegBagResult {
     pub moves: Vec<PegBagMove>,
     pub exact: bool,
     pub depth: i8,
-    pub out_of_memory: bool, // the memory limit stopped the search, before it grew past it
+    pub out_of_memory: bool, // the memory limit stopped the search
 }
 
 fn peg_bag_answer(state: &PegBagState, out_of_memory: bool) -> PegBagResult {
@@ -18594,7 +18596,8 @@ mod tests {
         put_word(&mut board, 7, 6, &[1, 20]); // AT
         let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];
         for tile in [3, 4, 5, 6, 7, 9, 11, 13] {
-            unseen_tally[tile] = 1; // C D E F G I K M: the opponent's seven, the bag's one
+            // C D E F G I K M: the opponent's seven, the bag's one
+            unseen_tally[tile] = 1;
         }
         let rack = [2, 10, 17, 22, 23, 24, 26]; // B J Q V W X Z
         let limits = super::Limits {
@@ -19411,7 +19414,8 @@ mod tests {
         let e = equity::Equity::new;
         let mut board = empty_board();
         put_word(&mut board, 7, 6, &[1, 20]); // AT
-        let (mover_rack, score_diff, bag_size) = (&[1u8, 1][..], e(2000), 2); // AA
+        // AA
+        let (mover_rack, score_diff, bag_size) = (&[1u8, 1][..], e(2000), 2);
         let (mut placements, mut drawn_one, mut drawn_two, mut unequal) = (0, 0, 0, 0);
         for unseen in [&[1u8, 2, 8][..], &[1, 8, 20, 20]] {
             let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];

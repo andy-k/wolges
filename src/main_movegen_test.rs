@@ -164,14 +164,14 @@ static TEST_CASES: &[TestCase] = &[
         rack: "AEINOST",
         max_gen: 15,
         pass_policy: movegen::PassPolicy::OnlyWhenForced,
-        num_exchanges_by_this_player: i16::MAX, // skip exchanges (bag likely too small)
+        num_exchanges_by_this_player: i16::MAX, // skip exchanges (small bag)
     },
     TestCase {
         fen: "15/15/15/15/15/15/15/4WORD7/15/15/15/15/15/15/15",
-        rack: "ABCDEFGHIJKLMNOPQRSTU", // more leaves than klv::DENSE_LEAVES_MOST
+        rack: "ABCDEFGHIJKLMNOPQRSTU", // too many leaves to keep as a table
         max_gen: 5,
         pass_policy: movegen::PassPolicy::OnlyWhenForced,
-        num_exchanges_by_this_player: i16::MAX, // skip exchanges for threat analysis
+        num_exchanges_by_this_player: i16::MAX, // no exchanges for threats
     },
     TestCase {
         fen: "15/15/15/15/15/15/15/4WORD7/15/15/15/15/15/15/15",

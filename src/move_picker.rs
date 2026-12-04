@@ -515,11 +515,11 @@ pub struct Simmer<
     quiet: bool,
     decision_t0: Option<std::time::Instant>, // set only when not quiet
     ticked: u64,
-    infer: Option<(infer::InferTables, movegen::KurniaMoveGenerator)>, // built at its first use
-    inferred: std::sync::Arc<infer::PackedLeaves>, // the opponent's kept leaves, in place
-    exchanged: Option<std::sync::Arc<infer::ExchangeRacks>>, // after its exchange, its racks, in place
-    infer_fuzz: (f64, f64), // the fuzz and prior mix its inference weighs with, the default unless set
-    rollout_klv: std::sync::Arc<klv::Klv<L>>, // the leaves its rollouts value with
+    infer: Option<(infer::InferTables, movegen::KurniaMoveGenerator)>,
+    inferred: std::sync::Arc<infer::PackedLeaves>, // opponent's kept leaves
+    exchanged: Option<std::sync::Arc<infer::ExchangeRacks>>,
+    infer_fuzz: (f64, f64), // the fuzz and prior mix its inference weighs with
+    rollout_klv: std::sync::Arc<klv::Klv<L>>,
     late_graph: Option<LateGraph>,
     late_board: Box<[u8]>, // the board the late graph was pruned for
     late_prune: LatePrune, // what each late graph is pruned with
@@ -2858,7 +2858,7 @@ impl<
         move_generator: &movegen::KurniaMoveGenerator,
         game_state: &game_state::GameState,
         iters: u64,
-        kept_leaves: &[(Vec<u8>, f64)], // the leaves the opponent may have kept, with weights
+        kept_leaves: &[(Vec<u8>, f64)], // leaves the opponent may have kept
     ) -> error::Returns<()> {
         self.begin_decision_of(move_generator, game_state, iters, kept_leaves, &[])
     }

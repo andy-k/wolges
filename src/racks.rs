@@ -21,9 +21,9 @@ const INDEX_MASK: u64 = (1 << SIZE_SHIFT) - 1;
 pub struct RackTable {
     rack_size: u8,
     counts: Box<[u8]>, // each tile's count in the bag, the blank's first
-    ways: Box<[u64]>,  // the racks of k tiles that tiles t on can make, at t * (rack_size + 1) + k
+    ways: Box<[u64]>,  // k-tile racks that tiles t on can make, by t then k
     data: Box<[u8]>,   // the index, then each rack's leaves (i32), order (u8)
-    data_start: usize, // past the index, by rank where each rack's setup ends past it (u64)
+    data_start: usize, // where the setups start, past the index of their ends
 }
 
 // each subrack's leave as the walk reaches it, for a klv whose runs ascend

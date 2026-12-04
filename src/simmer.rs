@@ -100,7 +100,7 @@ pub struct PlyPlayed {
 pub struct KeptLeaves {
     pub seat: u8,
     pub leaves: std::sync::Arc<infer::PackedLeaves>,
-    pub racks: Option<std::sync::Arc<infer::ExchangeRacks>>, // after an exchange
+    pub racks: Option<std::sync::Arc<infer::ExchangeRacks>>, // if it exchanged
 }
 
 impl KeptLeaves {
@@ -233,7 +233,7 @@ pub struct Simmer<
     num_tiles_that_matter: usize,
     win_prob_weightage: f64,
     wants_win_prob: bool,
-    opponents_pass: bool,      // every seat but the mover's passes in a rollout
+    opponents_pass: bool,      // the other seats pass in rollouts
     scoreless_end_start: bool, // scoreless turns end a game on the start board
     scoreless_end_tiled: bool, // zeros end one on a board with a tile
 
@@ -241,7 +241,7 @@ pub struct Simmer<
     last_seen_leave_values: Box<[i32]>,
     final_scores: Box<[i32]>,
     plies_played: Vec<PlyPlayed>, // the last rollout's, after its candidate
-    reply_equity: Option<equity::Equity>, // the last rollout's ply-1 reply, as reply_to values it
+    reply_equity: Option<equity::Equity>, // last rollout's ply-1 reply's value
     #[cfg(not(target_family = "wasm"))]
     preempty: Option<crate::move_filter::GenMoves<'static>>,
     positional: Option<PositionalTerm>,
@@ -249,20 +249,20 @@ pub struct Simmer<
     positional_buffers: (Vec<u8>, Vec<u8>),
 
     move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
-    start_board: movegen::BoardState, // the generator's there, once it has been
+    start_board: movegen::BoardState, // the generator's state on that board
     rack_tally: Box<[u8]>,
 
     kept: Vec<KeptLeaves>, // a seat's each, the mover's never
 
-    lane_bests: Vec<(movegen::ValuedMove, bool, i8)>, // the opponent's replies on the start board, best first, each with its lane
-    lane_rows_taken: u128,                            // the lanes those replies lie on
+    lane_bests: Vec<(movegen::ValuedMove, bool, i8)>, // each lane's best reply
+    lane_rows_taken: u128,                            // lanes of those replies
     lane_cols_taken: u128,
     lanes_exhausted: bool, // whether the lanes left hold no play
 
     census: std::sync::Arc<SharedCensus>, // the preparation's, its clones' too
     census_taken: Option<TakenCensus>,    // this simmer's, once taken
     spare_census: Option<TakenCensus>,    // one no other holds, for the next
-    census_tiles: (Vec<u8>, Vec<u8>),     // the tiles off the board, and the pool
+    census_tiles: (Vec<u8>, Vec<u8>),     // tiles off the board, and the pool
     room: endgame::Room,                  // the request's limit, for its lists
 
     rng: R,

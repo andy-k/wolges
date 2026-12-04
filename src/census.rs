@@ -2775,21 +2775,27 @@ mod tests {
         let sheet = run(&mut [(1, 10), (1, 4)], &[0, 2, 0, 0], 1, 100);
         assert_eq!(sheet[key(&[0, 2, 0, 0])], 100); // {A,A}
         assert_eq!(sheet[key(&[1, 1, 0, 0])], 96); // {blank,A}, dropped 4
-        assert_eq!(sheet[key(&[2, 0, 0, 0])], 0); // {blank,blank}: only 1 blank, unreached
+        // {blank,blank}: only 1 blank, unreached
+        assert_eq!(sheet[key(&[2, 0, 0, 0])], 0);
 
         let sheet = run(&mut [(1, 10), (1, 4)], &[0, 1, 0, 0], 2, 100);
         assert_eq!(sheet[key(&[0, 2, 0, 0])], 0); // {A,A} infeasible
-        assert_eq!(sheet[key(&[1, 1, 0, 0])], 96); // {blank,A}: drop the cheaper (4)
-        assert_eq!(sheet[key(&[2, 0, 0, 0])], 86); // {blank,blank}: drop both (4+10)
+        // {blank,A}: drop the cheaper (4)
+        assert_eq!(sheet[key(&[1, 1, 0, 0])], 96);
+        // {blank,blank}: drop both (4+10)
+        assert_eq!(sheet[key(&[2, 0, 0, 0])], 86);
 
         let sheet = run(&mut [(1, 8), (2, 5), (3, 3)], &[0, 0, 0, 0], 2, 70);
         assert!(sheet.iter().all(|&v| v == 0));
 
         let sheet = run(&mut [(1, 8), (2, 6)], &[0, 1, 1, 0], 1, 50);
         assert_eq!(sheet[key(&[0, 1, 1, 0])], 50); // {A,B} all real
-        assert_eq!(sheet[key(&[1, 0, 1, 0])], 42); // {blank,B}: A is the blank, drop 8
-        assert_eq!(sheet[key(&[1, 1, 0, 0])], 44); // {blank,A}: B is the blank, drop 6
-        assert_eq!(sheet[key(&[2, 0, 0, 0])], 0); // two blanks unreached (1 blank)
+        // {blank,B}: A is the blank, drop 8
+        assert_eq!(sheet[key(&[1, 0, 1, 0])], 42);
+        // {blank,A}: B is the blank, drop 6
+        assert_eq!(sheet[key(&[1, 1, 0, 0])], 44);
+        // two blanks unreached (1 blank)
+        assert_eq!(sheet[key(&[2, 0, 0, 0])], 0);
 
         let mut sheet = vec![0i32; lat.len()];
         record_blank_variants(
@@ -2810,7 +2816,8 @@ mod tests {
             1,
         )
         .unwrap();
-        assert_eq!(sheet[key(&[0, 2, 0, 0])], 120); // {A,A} from the better word
+        // {A,A} from the better word
+        assert_eq!(sheet[key(&[0, 2, 0, 0])], 120);
         assert_eq!(sheet[key(&[1, 1, 0, 0])], 116); // {blank,A} likewise
     }
 
