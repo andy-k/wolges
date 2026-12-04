@@ -1079,7 +1079,9 @@ Options, each written before the counts:
                 after it (default: each picks one and prints it)
   --gilles      collect samples by board sampling instead of self-play autoplay
   --census      collect samples by census board sampling instead of self-play
-                autoplay
+                autoplay; each generation's table then also values the full
+                racks, and unless --full the last one's leaves without them
+                are written too, as leavesN-nonfull
   --no-forcing  turn off autoplay's full-rack forcing, reverting to plain
                 natural sampling (ignored under --gilles and --census)
   --full        also write the full-length leaves (what dynamic leaves read)
