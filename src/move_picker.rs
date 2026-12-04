@@ -17,6 +17,7 @@ struct Candidate {
     first_iter: u64,
     objectives: Vec<f64>, // from first_iter on, NaN while retired
     pinned: bool,         // never retired for its results, only dropped
+    challenged_off: bool, // rolled out as taken back off the board
 }
 
 pub const DEFAULT_NUM_SIM_ITERS: u64 = 1000;
@@ -214,10 +215,14 @@ fn rollout_objective<N: kwg::Node, L: kwg::Node, R: rand::Rng + SeedableRng + si
     game_config: &game_config::GameConfig,
     graphs: &'_ movegen::Vocab<'_, N>,
     klv: &klv::Klv<L>,
-    play: &movegen::Play,
+    (play, challenged_off): (&movegen::Play, bool),
     table: Option<&win_pct::WinPctTable>,
 ) -> error::Returns<(f64, i32, f64)> {
-    let game_ended = simmer.simulate(game_config, graphs, klv, play)?;
+    let game_ended = if challenged_off {
+        simmer.simulate_challenged_off(game_config, graphs, klv)?
+    } else {
+        simmer.simulate(game_config, graphs, klv, play)?
+    };
     let final_spread = simmer.final_equity_spread()?;
     let win_prob = if simmer.wants_win_prob() {
         simmer.compute_win_prob(game_ended, final_spread, table)?
@@ -565,13 +570,14 @@ type LateGraph = (
 // a sim thread: where its jobs go (the iterations after lo up to hi, and the
 // decision's seed), where it says each is done, and what it works in: its
 // simmer, its rows, and the state each iteration is restored to; and what all
-// the threads share: the plays of the block they roll out, and the late graph
-// they roll out on while a run lends it to them
+// the threads share: the plays of the block they roll out (each with whether
+// it is challenged off), and the late graph they roll out on while a run lends
+// it to them
 type SimWorker<R> = (
     std::sync::mpsc::SyncSender<(u64, u64, u64)>,
     std::sync::mpsc::Receiver<error::Returns<()>>,
     std::sync::Arc<std::sync::Mutex<(simmer::Simmer<R>, SimRows, game_state::GameState)>>,
-    std::sync::Arc<std::sync::RwLock<Vec<movegen::Play>>>,
+    std::sync::Arc<std::sync::RwLock<Vec<(movegen::Play, bool)>>>,
     std::sync::Arc<std::sync::RwLock<Option<LateGraph>>>,
 );
 
@@ -634,10 +640,11 @@ struct RowsOf<'a, 'g, N: kwg::Node, L: kwg::Node> {
 }
 
 impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
-    // the rows of the iterations after lo up to hi for plays, in place of
-    // those held, on a simmer prepared as pristine is, which each iteration is
-    // restored to; the rows and the rollouts within the memory limit, the
-    // block refused out of memory where it has no room for them
+    // the rows of the iterations after lo up to hi for plays (each with
+    // whether it is rolled out challenged off), in place of those held, on a
+    // simmer prepared as pristine is, which each iteration is restored to; the
+    // rows and the rollouts within the memory limit, the block refused out of
+    // memory where it has no room for them
     #[inline]
     fn push_rows<const OBSERVE: bool, R: rand::Rng + SeedableRng + simmer::CopyState>(
         &self,
@@ -645,7 +652,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         pristine: &game_state::GameState,
         lo: u64,
         hi: u64,
-        plays: &[movegen::Play],
+        plays: &[(movegen::Play, bool)],
         rows: &mut SimRows,
     ) -> error::Returns<()> {
         rows.clear();
@@ -661,14 +668,14 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
             simmer.restore_prepared(pristine);
             simmer.reseed(mix(self.decision_seed, sim_iter));
             simmer.prepare_iteration(Some(stratum_at(self.decision_seed, sim_iter)))?;
-            for play in plays {
+            for &(ref play, challenged_off) in plays {
                 let (value, sim_spread, win_prob) = match &late {
                     Some(late) => rollout_objective(
                         simmer,
                         self.game_config,
                         late,
                         self.klv,
-                        play,
+                        (play, challenged_off),
                         self.win_pct_table,
                     )?,
                     None => rollout_objective(
@@ -676,7 +683,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                         self.game_config,
                         self.graphs,
                         self.klv,
-                        play,
+                        (play, challenged_off),
                         self.win_pct_table,
                     )?,
                 };
@@ -873,6 +880,7 @@ impl<
                 first_iter: 1,
                 objectives: self.spare_objectives.pop().unwrap_or_default(),
                 pinned: false,
+                challenged_off: false,
             });
         }
         candidates
@@ -918,7 +926,20 @@ impl<
             first_iter: self.iters_done + 1,
             objectives: self.spare_objectives.pop().unwrap_or_default(),
             pinned: false,
+            challenged_off: false,
         });
+        stream_id
+    }
+
+    // add_play's for a play challenged off the board: rolled out as one, it
+    // scores nothing and its tiles go back on the rack
+    // (simmer::Simmer::simulate_challenged_off)
+    #[inline]
+    pub fn add_challenged_off_play(&mut self, play_index: usize) -> u64 {
+        let stream_id = self.add_play(play_index);
+        if let Some(candidate) = self.candidates.last_mut() {
+            candidate.challenged_off = true;
+        }
         stream_id
     }
 
@@ -2376,7 +2397,7 @@ impl<
                         self.game_config,
                         late,
                         &self.rollout_klv,
-                        play,
+                        (play, candidate.challenged_off),
                         self.win_pct_table.map(|table| &**table),
                     )?,
                     None => rollout_objective(
@@ -2384,7 +2405,7 @@ impl<
                         self.game_config,
                         self.graphs,
                         &self.rollout_klv,
-                        play,
+                        (play, candidate.challenged_off),
                         self.win_pct_table.map(|table| &**table),
                     )?,
                 };
@@ -2456,9 +2477,30 @@ impl<
         })
     }
 
+    // the plays a block's indices name, each rolled out as the candidate of
+    // its play is: challenged off or not (each candidate its own play)
+    #[inline]
+    fn block_plays(
+        &self,
+        move_generator: &movegen::KurniaMoveGenerator,
+        plays: &[usize],
+    ) -> impl Iterator<Item = (movegen::Play, bool)> {
+        plays.iter().map(|&play_index| {
+            let challenged_off = (self.candidates.iter())
+                .find(|candidate| candidate.play_index == play_index)
+                .is_some_and(|candidate| candidate.challenged_off);
+            (
+                move_generator.plays[play_index].play.clone(),
+                challenged_off,
+            )
+        })
+    }
+
     // compute the rows of the iterations after lo up to hi for plays, on a
     // thread or a separate worker: each iteration is seeded by its index alone,
-    // so the rows are the same however a block is split
+    // so the rows are the same however a block is split. Each play is rolled
+    // out as its candidate is, so a separate worker's simmer holds the
+    // candidates too
     #[inline]
     pub fn block_rows(
         &self,
@@ -2474,9 +2516,7 @@ impl<
             equity: Vec::new(),
             win_rate: Vec::new(),
         };
-        let plays = (plays.iter())
-            .map(|&play_index| move_generator.plays[play_index].play.clone())
-            .collect::<Vec<_>>();
+        let plays = self.block_plays(move_generator, plays).collect::<Vec<_>>();
         (self.rows_of(self.late_graph.as_ref())).push_rows::<OBSERVE, R>(
             &mut simmer,
             &pristine,
@@ -2606,10 +2646,7 @@ impl<
                 {
                     let mut plays = plays.write().map_err(|_| stopped())?;
                     plays.clear();
-                    plays.extend(
-                        (block.plays.iter())
-                            .map(|&play_index| move_generator.plays[play_index].play.clone()),
-                    );
+                    plays.extend(self.block_plays(move_generator, &block.plays));
                 }
                 let block_len = (block.hi - block.lo) as usize;
                 let base = block_len / num_threads;
@@ -3668,6 +3705,7 @@ mod tests {
             first_iter,
             objectives: values.to_vec(),
             pinned: false,
+            challenged_off: false,
         }
     }
 
@@ -4008,6 +4046,115 @@ mod tests {
         // a block taken in out of its turn is refused
         let (block, rows) = stale.unwrap();
         assert!(blocked.absorb_block(&block, &rows).is_err());
+    }
+
+    // a play challenged off rolls out as one on threads and a block at a time
+    // as in the sequential loop: as a pass does, on every iteration
+    #[test]
+    #[inline]
+    fn a_play_challenged_off_rolls_out_so_on_threads_and_in_blocks() {
+        let game_config = std::sync::Arc::new(game_config::make_english_game_config());
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_lexicon().to_vec(), false).unwrap(),
+        );
+        let klv =
+            std::sync::Arc::new(klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap());
+        let arm_tables =
+            std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
+        let mut game_state = game_state::GameState::new(&game_config);
+        let mut deal_rng = simmer::DefaultRng::seed_from_u64(7);
+        game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
+        game_state.set_current_rack(&[1, 1, 5, 5, 20, 20, 0]);
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        gen_simmer_candidates(
+            &mut move_filter::GenMoves::Unfiltered,
+            &mut move_generator,
+            &movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &tabled, &klv),
+            &game_state.current_player().rack,
+            0,
+            SIMMER_FIELD,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        // run sequentially, on three threads, and a block at a time
+        let mut sims = [1, 3, 1].map(|sim_threads| {
+            let mut simmer = Simmer::<_, _, true>::new(
+                &game_config,
+                &tabled,
+                &klv,
+                SimmerParams {
+                    num_sim_iters: 16,
+                    num_sim_plies: 2,
+                    sim_threads,
+                    win_pct_table: None,
+                    quiet: true,
+                    memory: None,
+                },
+            )
+            .unwrap();
+            simmer.reseed(11);
+            simmer
+                .begin_decision(&move_generator, &game_state, 0, &[])
+                .unwrap();
+            simmer
+        });
+        // the field's first placement once more, to be withdrawn, and a pass,
+        // each kept in the sim
+        let placed = (move_generator.plays.iter())
+            .find(|valued_move| !places_no_tiles(&valued_move.play))
+            .unwrap()
+            .play
+            .clone();
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let withdrawn = move_generator.plays.len();
+        for play in [placed, pass] {
+            move_generator.plays.push(movegen::ValuedMove {
+                equity: equity::Equity::ZERO,
+                play,
+            });
+        }
+        let streams = sims.each_mut().map(|simmer| {
+            let off = simmer.add_challenged_off_play(withdrawn);
+            let pass = simmer.add_play(withdrawn + 1);
+            assert!(simmer.pin_stream(off) && simmer.pin_stream(pass));
+            off
+        });
+        let [sequential, threaded, blocked] = &mut sims;
+        sequential.resume(&move_generator, 16).unwrap();
+        threaded.resume(&move_generator, 16).unwrap();
+        // each block split in two, as two workers would roll it out
+        while let Some(block) = blocked.next_block(16) {
+            let mid = block.lo + (block.hi - block.lo) / 2;
+            let mut rows =
+                (blocked.block_rows(&move_generator, block.lo, mid, &block.plays)).unwrap();
+            rows.extend(
+                (blocked.block_rows(&move_generator, mid, block.hi, &block.plays)).unwrap(),
+            );
+            blocked.absorb_block(&block, &rows).unwrap();
+        }
+        for (run, (simmer, off)) in sims.iter().zip(streams).enumerate() {
+            let rows = simmer.against(off).unwrap();
+            let (_, pass_less) = (rows.iter())
+                .find(|&&(index, _)| index == withdrawn + 1)
+                .unwrap();
+            assert_eq!(
+                (pass_less.mean(), pass_less.count()),
+                (0.0, 16.0),
+                "run {run}"
+            );
+        }
+        assert_eq!(
+            sims[0].leaderboard(usize::MAX),
+            sims[1].leaderboard(usize::MAX)
+        );
+        assert_eq!(
+            sims[0].leaderboard(usize::MAX),
+            sims[2].leaderboard(usize::MAX)
+        );
     }
 
     #[test]

@@ -3325,7 +3325,7 @@ mod tests {
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut deal_rng = DefaultRng::seed_from_u64(seed);
                 game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
-                for plies in [0, 2] {
+                for (plies, lean) in [(0, true), (2, true), (0, false), (2, false)] {
                     let mut simmer = Simmer::new(&game_config).unwrap();
                     t_prepare(
                         &mut simmer,
@@ -3335,31 +3335,30 @@ mod tests {
                     )
                     .unwrap();
                     let pristine = simmer.prepared_state().clone();
+                    let graphs = crate::movegen::Vocab::bare(&kwg)
+                        .with_tables(Some(std::sync::Arc::clone(&no_tables)));
                     let mut after = Vec::new();
                     for challenged_off in [false, true] {
                         simmer.restore_prepared(&pristine);
                         simmer.reseed(seed);
                         t_prepare_iteration(&mut simmer, None).unwrap();
-                        if challenged_off {
-                            simmer
-                                .simulate_lean_challenged_off(
-                                    &game_config,
-                                    &crate::movegen::Vocab::bare(&kwg)
-                                        .with_tables(Some(std::sync::Arc::clone(&no_tables))),
-                                    &klv,
-                                )
-                                .unwrap();
-                        } else {
-                            t_simulate_lean(
-                                &mut simmer,
-                                &game_config,
-                                &crate::movegen::Vocab::bare(&kwg)
-                                    .with_tables(Some(std::sync::Arc::clone(&no_tables))),
-                                &klv,
-                                &pass,
-                            )
-                            .unwrap();
+                        match (challenged_off, lean) {
+                            (true, true) => simmer
+                                .simulate_lean_challenged_off(&game_config, &graphs, &klv)
+                                .map(|_| ()),
+                            (true, false) => simmer
+                                .simulate_challenged_off(&game_config, &graphs, &klv)
+                                .map(|_| ()),
+                            (false, true) => {
+                                t_simulate_lean(&mut simmer, &game_config, &graphs, &klv, &pass)
+                                    .map(|_| ())
+                            }
+                            (false, false) => {
+                                t_simulate(&mut simmer, &game_config, &graphs, &klv, &pass)
+                                    .map(|_| ())
+                            }
                         }
+                        .unwrap();
                         let state = &simmer.game_state;
                         after.push((
                             state.board_tiles.clone(),
@@ -3378,7 +3377,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 24);
+        assert_eq!(checked, 48);
     }
 
     #[test]
