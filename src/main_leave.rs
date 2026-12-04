@@ -1888,6 +1888,7 @@ fn run(
                 .from_reader(make_reader(&a.summary)?),
             csv::Writer::from_writer(make_writer(&a.leaves)?),
             a.leave_rows,
+            threads,
             a.quiet,
         ),
         Task::GenerateFull(a) => generate_leaves::<_, _, true>(
@@ -1897,6 +1898,7 @@ fn run(
                 .from_reader(make_reader(&a.summary)?),
             csv::Writer::from_writer(make_writer(&a.leaves)?),
             a.leave_rows,
+            threads,
             a.quiet,
         ),
         Task::Study(a) => {
@@ -5189,11 +5191,12 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
     mut csv_in: csv::Reader<Readable>,
     mut csv_out: csv::Writer<W>,
     leave_rows: bool,
+    threads: usize,
     quiet: bool,
 ) -> error::Returns<()> {
     let mut stdout_or_stderr = boxed_stdout_or_stderr();
 
-    let mut rack_tally = vec![0u8; game_config.alphabet().len() as usize];
+    let num_letters = game_config.alphabet().len() as usize;
     let mut exchange_buffer = Vec::with_capacity(game_config.rack_size() as usize);
     let mut rack_bytes = Vec::new();
     let rack_reader = alphabet::AlphabetReader::new_for_racks(game_config.alphabet());
@@ -5242,152 +5245,253 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
 
     let leave_size = game_config.rack_size() - 1 + u8::from(IS_FULL_RACK);
 
-    // subrack_map[subrack] = sum(full_rack_map[subrack + completion]).
-    let mut subrack_map = fash::MyHashMap::<bites::Bites, Cumulate>::default();
-
-    let mut subrack_support = fash::MyHashMap::<bites::Bites, u64>::default();
+    // subrack_map[subrack] = sum(full_rack_map[subrack + completion]), beside
+    // each subrack's support. The subracks are shared out among the threads by
+    // their hash (shard_of), each thread walking every rack in the map's order
+    // and summing only its own subracks, so that every sum adds up in the
+    // order one thread alone would add it.
+    let num_shards = if leave_rows { 1 } else { threads.max(1) };
+    let shard_of = |bytes: &[u8]| -> usize {
+        if num_shards == 1 {
+            return 0;
+        }
+        let folded = bytes.iter().fold(bytes.len() as u64, |h, &tile| {
+            h.rotate_left(8) ^ u64::from(tile)
+        });
+        // spread by the 64-bit golden ratio, as in
+        // https://prng.di.unimi.it/splitmix64.c
+        let h = folded.wrapping_mul(0x9e3779b97f4a7c15);
+        (((h >> 32) * num_shards as u64) >> 32) as usize
+    };
+    let mut subrack_maps = (0..num_shards)
+        .map(|_| fash::MyHashMap::<bites::Bites, (Cumulate, u64)>::default())
+        .collect::<Vec<_>>();
     if leave_rows {
         // each row a leave already valued, its own sum and count: nothing to
         // split, nor to smooth
-        subrack_map = full_rack_map;
+        subrack_maps[0] = full_rack_map
+            .into_iter()
+            .map(|(k, v)| (k, (v, 0)))
+            .collect();
     } else {
         let word_prob = prob::WordProbability::new(game_config.alphabet());
-        let mut full_rack_tally = vec![0u8; rack_tally.len()];
-        let mut subrack_tally = vec![0u8; rack_tally.len()];
-        for (idx, (k, fv)) in full_rack_map.iter().enumerate() {
-            rack_tally.iter_mut().for_each(|m| *m = 0);
-            k.iter().for_each(|&tile| rack_tally[tile as usize] += 1);
-            full_rack_tally.clone_from(&rack_tally);
-            generate_exchanges(&mut ExchangeEnv {
-                found_exchange_move: |subrack_bytes: &[u8]| {
-                    subrack_tally.iter_mut().for_each(|m| *m = 0);
-                    subrack_bytes
-                        .iter()
-                        .for_each(|&tile| subrack_tally[tile as usize] += 1);
-                    let w = word_prob.completion_draw_ways(
-                        &full_rack_tally,
-                        &subrack_tally,
-                        word_prob.bag(),
-                    );
-                    let (add_equity, add_count) = decompose_contribution(fv, w);
-                    subrack_map
-                        .entry(subrack_bytes.into())
-                        .and_modify(|v| {
-                            v.equity += add_equity;
-                            v.count += add_count;
-                        })
-                        .or_insert_with(|| Cumulate {
-                            equity: add_equity,
-                            count: add_count,
-                        });
-
-                    *subrack_support.entry(subrack_bytes.into()).or_insert(0u64) += fv.count;
-                },
-                rack_tally: &mut rack_tally,
-                min_len: 0,
-                max_len: leave_size,
-                exchange_buffer: &mut exchange_buffer,
-            });
-            let elapsed_time_secs = t0.elapsed().as_secs();
-            if !quiet && tick_periods.update(elapsed_time_secs) {
-                writeln!(
-                    stdout_or_stderr,
-                    "After {} seconds, have processed {} racks into {} unique subracks",
-                    elapsed_time_secs,
-                    idx + 1,
-                    subrack_map.len(),
-                )?;
+        let racks = full_rack_map.iter().collect::<Vec<_>>();
+        let unique = std::sync::atomic::AtomicUsize::new(0);
+        let periods = std::thread::scope(|s| -> error::Returns<u64> {
+            let (racks, unique, word_prob, shard_of) = (&racks, &unique, &word_prob, &shard_of);
+            let handles = subrack_maps
+                .iter_mut()
+                .enumerate()
+                .map(|(shard, subrack_map)| {
+                    // the first thread says how far it has walked
+                    let mut tick_periods =
+                        (shard == 0 && !quiet).then_some(move_picker::Periods(tick_periods.0));
+                    s.spawn(move || -> error::Returns<u64> {
+                        let mut rack_tally = vec![0u8; num_letters];
+                        let mut full_rack_tally = vec![0u8; num_letters];
+                        let mut subrack_tally = vec![0u8; num_letters];
+                        let mut exchange_buffer = Vec::with_capacity(leave_size as usize);
+                        for (idx, &(k, fv)) in racks.iter().enumerate() {
+                            rack_tally.iter_mut().for_each(|m| *m = 0);
+                            k.iter().for_each(|&tile| rack_tally[tile as usize] += 1);
+                            full_rack_tally.clone_from(&rack_tally);
+                            generate_exchanges(&mut ExchangeEnv {
+                                found_exchange_move: |subrack_bytes: &[u8]| {
+                                    if shard_of(subrack_bytes) != shard {
+                                        return;
+                                    }
+                                    subrack_tally.iter_mut().for_each(|m| *m = 0);
+                                    subrack_bytes
+                                        .iter()
+                                        .for_each(|&tile| subrack_tally[tile as usize] += 1);
+                                    let w = word_prob.completion_draw_ways(
+                                        &full_rack_tally,
+                                        &subrack_tally,
+                                        word_prob.bag(),
+                                    );
+                                    let (add_equity, add_count) = decompose_contribution(fv, w);
+                                    match subrack_map.get_mut(subrack_bytes) {
+                                        Some((v, support)) => {
+                                            v.equity += add_equity;
+                                            v.count += add_count;
+                                            *support += fv.count;
+                                        }
+                                        None => {
+                                            subrack_map.insert(
+                                                subrack_bytes.into(),
+                                                (
+                                                    Cumulate {
+                                                        equity: add_equity,
+                                                        count: add_count,
+                                                    },
+                                                    fv.count,
+                                                ),
+                                            );
+                                            unique.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        }
+                                    }
+                                },
+                                rack_tally: &mut rack_tally,
+                                min_len: 0,
+                                max_len: leave_size,
+                                exchange_buffer: &mut exchange_buffer,
+                            });
+                            if let Some(tick_periods) = &mut tick_periods {
+                                let elapsed_time_secs = t0.elapsed().as_secs();
+                                if tick_periods.update(elapsed_time_secs) {
+                                    writeln!(
+                                        boxed_stdout_or_stderr(),
+                                        "After {} seconds, have processed {} racks into {} unique subracks",
+                                        elapsed_time_secs,
+                                        idx + 1,
+                                        unique.load(std::sync::atomic::Ordering::Relaxed),
+                                    )?;
+                                }
+                            }
+                        }
+                        Ok(tick_periods.map_or(0, |p| p.0))
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut periods = 0;
+            for handle in handles {
+                periods = periods.max(handle.join().unwrap()?);
             }
-        }
+            Ok(periods)
+        })?;
+        tick_periods = move_picker::Periods(tick_periods.0.max(periods));
     }
-    writeln!(stdout_or_stderr, "{} unique subracks", subrack_map.len())?;
+    writeln!(
+        stdout_or_stderr,
+        "{} unique subracks",
+        subrack_maps.iter().map(|m| m.len()).sum::<usize>()
+    )?;
     // take out subrack_map[""] now before it gets smoothed.
-    let Cumulate {
-        equity: total_equity,
-        count: row_count,
-    } = subrack_map
-        .remove([][..].into())
+    let (
+        Cumulate {
+            equity: total_equity,
+            count: row_count,
+        },
+        _,
+    ) = subrack_maps[shard_of(&[])]
+        .remove(&[0u8; 0][..])
         .ok_or("empty-rack entry should not be missing")?;
     if row_count == 0 {
         return Err("no rack was sampled".into());
     }
 
     let smooth_min = SMOOTH_MIN;
-    let mut ev_map = fash::MyHashMap::<bites::Bites, _>::default();
+    // each subrack's value, found by its shard's thread, every thread walking
+    // every subrack in the same order
+    let mut ev_maps = (0..num_shards)
+        .map(|_| fash::MyHashMap::<bites::Bites, f64>::default())
+        .collect::<Vec<_>>();
     let mut alphabet_freqs = (0..game_config.alphabet().len())
         .map(|tile| game_config.alphabet().freq(tile))
         .collect::<Box<_>>();
-    let mut neighbor_buffer = Vec::with_capacity(game_config.rack_size() as usize);
-    let mut num_smoothed = 0u64;
-    let mut written = Ok(());
-    generate_exchanges(&mut ExchangeEnv {
-        found_exchange_move: |rack_bytes: &[u8]| {
-            let mut new_v = if let Some(v) = subrack_map.get(rack_bytes) {
-                if leave_rows || subrack_support.get(rack_bytes).copied().unwrap_or(0) >= smooth_min
-                {
-                    v.equity / v.count as f64
-                } else {
-                    // perform smoothing if there are too few samples.
-                    f64::NAN
-                }
-            } else {
-                f64::NAN
-            };
-            if new_v.is_nan() && !leave_rows {
-                rack_tally.iter_mut().for_each(|m| *m = 0);
-                rack_bytes
-                    .iter()
-                    .for_each(|&tile| rack_tally[tile as usize] += 1);
-                let mut equity = 0.0f64;
-                let mut count = 0u64;
-                // combine distinct neighbors with the few samples of self.
-                generate_neighbors(
-                    &rack_tally,
-                    0,
-                    false,
-                    false,
-                    &mut neighbor_buffer,
-                    &mut |neighbor_bytes: &[u8]| {
-                        if let Some(v) = subrack_map.get(neighbor_bytes) {
-                            equity += v.equity;
-                            count += v.count;
-                        }
-                    },
-                );
-                if count > 0 {
-                    new_v = equity / count as f64;
-                    num_smoothed += 1;
-                }
-            }
-            ev_map.insert(rack_bytes.into(), new_v);
-            let elapsed_time_secs = t0.elapsed().as_secs();
-            if !quiet && tick_periods.update(elapsed_time_secs) && written.is_ok() {
-                written = writeln!(
-                    stdout_or_stderr,
-                    "After {} seconds, have processed {} subracks and smoothed {}",
-                    elapsed_time_secs,
-                    ev_map.len(),
-                    num_smoothed,
-                );
-            }
-        },
-        rack_tally: &mut alphabet_freqs,
-        min_len: 1,
-        max_len: leave_size,
-        exchange_buffer: &mut exchange_buffer,
-    });
-    written?;
-    drop(neighbor_buffer);
+    let smoothed = std::sync::atomic::AtomicU64::new(0);
+    let periods = std::thread::scope(|s| -> error::Returns<u64> {
+        let (subrack_maps, smoothed, shard_of, alphabet_freqs) =
+            (&subrack_maps, &smoothed, &shard_of, &alphabet_freqs);
+        let handles = ev_maps
+            .iter_mut()
+            .enumerate()
+            .map(|(shard, ev_map)| {
+                // the first thread says how far it has walked
+                let mut tick_periods =
+                    (shard == 0 && !quiet).then_some(move_picker::Periods(tick_periods.0));
+                s.spawn(move || -> error::Returns<u64> {
+                    let subrack = |bytes: &[u8]| subrack_maps[shard_of(bytes)].get(bytes);
+                    let mut alphabet_freqs = alphabet_freqs.clone();
+                    let mut rack_tally = vec![0u8; num_letters];
+                    let mut exchange_buffer = Vec::with_capacity(leave_size as usize);
+                    let mut neighbor_buffer = Vec::with_capacity(leave_size as usize + 1);
+                    let mut walked = 0u64;
+                    let mut written = Ok(());
+                    generate_exchanges(&mut ExchangeEnv {
+                        found_exchange_move: |rack_bytes: &[u8]| {
+                            walked += 1;
+                            if shard_of(rack_bytes) == shard {
+                                let mut new_v = if let Some((v, support)) = subrack(rack_bytes) {
+                                    if leave_rows || *support >= smooth_min {
+                                        v.equity / v.count as f64
+                                    } else {
+                                        // perform smoothing if there are too few samples.
+                                        f64::NAN
+                                    }
+                                } else {
+                                    f64::NAN
+                                };
+                                if new_v.is_nan() && !leave_rows {
+                                    rack_tally.iter_mut().for_each(|m| *m = 0);
+                                    rack_bytes
+                                        .iter()
+                                        .for_each(|&tile| rack_tally[tile as usize] += 1);
+                                    let mut equity = 0.0f64;
+                                    let mut count = 0u64;
+                                    // combine distinct neighbors with the few samples of self.
+                                    generate_neighbors(
+                                        &rack_tally,
+                                        0,
+                                        false,
+                                        false,
+                                        &mut neighbor_buffer,
+                                        &mut |neighbor_bytes: &[u8]| {
+                                            if let Some((v, _)) = subrack(neighbor_bytes) {
+                                                equity += v.equity;
+                                                count += v.count;
+                                            }
+                                        },
+                                    );
+                                    if count > 0 {
+                                        new_v = equity / count as f64;
+                                        smoothed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                }
+                                ev_map.insert(rack_bytes.into(), new_v);
+                            }
+                            if let Some(tick_periods) = &mut tick_periods {
+                                let elapsed_time_secs = t0.elapsed().as_secs();
+                                if tick_periods.update(elapsed_time_secs) && written.is_ok() {
+                                    written = writeln!(
+                                        boxed_stdout_or_stderr(),
+                                        "After {} seconds, have processed {} subracks and smoothed {}",
+                                        elapsed_time_secs,
+                                        walked,
+                                        smoothed.load(std::sync::atomic::Ordering::Relaxed),
+                                    );
+                                }
+                            }
+                        },
+                        rack_tally: &mut alphabet_freqs,
+                        min_len: 1,
+                        max_len: leave_size,
+                        exchange_buffer: &mut exchange_buffer,
+                    });
+                    written?;
+                    Ok(tick_periods.map_or(0, |p| p.0))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut periods = 0;
+        for handle in handles {
+            periods = periods.max(handle.join().unwrap()?);
+        }
+        Ok(periods)
+    })?;
+    tick_periods = move_picker::Periods(tick_periods.0.max(periods));
+    let num_smoothed = smoothed.into_inner();
+    let num_values = ev_maps.iter().map(|m| m.len()).sum::<usize>();
     writeln!(
         stdout_or_stderr,
         "After {} seconds, have processed {} subracks and smoothed {} ({:.1}% below support floor {})",
         t0.elapsed().as_secs(),
-        ev_map.len(),
+        num_values,
         num_smoothed,
-        if ev_map.is_empty() {
+        if num_values == 0 {
             0.0
         } else {
-            100.0 * num_smoothed as f64 / ev_map.len() as f64
+            100.0 * num_smoothed as f64 / num_values as f64
         },
         smooth_min,
     )?;
@@ -5397,7 +5501,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         // no after-smoothing value, because of chicken-and-egg issue.
         // therefore value of empty rack might not be zero after all.
         let mean_equity = total_equity / row_count as f64;
-        for v in ev_map.values_mut() {
+        for v in ev_maps.iter_mut().flat_map(|m| m.values_mut()) {
             *v -= mean_equity;
         }
     }
@@ -5411,7 +5515,11 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         // if not, fill it in based on subracks one tile fewer.
         generate_exchanges(&mut ExchangeEnv {
             found_exchange_move: |rack_bytes: &[u8]| {
-                if ev_map.get(rack_bytes).unwrap_or(&f64::NAN).is_nan() {
+                if ev_maps[shard_of(rack_bytes)]
+                    .get(rack_bytes)
+                    .unwrap_or(&f64::NAN)
+                    .is_nan()
+                {
                     let mut vn = 0.0f64;
                     let mut vd = 0i64;
                     let mut process_subrack = |v: f64| {
@@ -5424,7 +5532,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                     // on duplicate tiles, count it that many times.
                     subrack_bytes.clear();
                     subrack_bytes.extend_from_slice(rack_bytes);
-                    let mut v = *ev_map
+                    let mut v = *ev_maps[shard_of(&subrack_bytes[..len_minus_one])]
                         .get(&subrack_bytes[..len_minus_one])
                         .unwrap_or(&f64::NAN);
                     process_subrack(v);
@@ -5434,7 +5542,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                         if c1 != c2 {
                             subrack_bytes[which_tile] = c2;
                             subrack_bytes[len_minus_one] = c1;
-                            v = *ev_map
+                            v = *ev_maps[shard_of(&subrack_bytes[..len_minus_one])]
                                 .get(&subrack_bytes[..len_minus_one])
                                 .unwrap_or(&f64::NAN);
                         }
@@ -5442,7 +5550,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                     }
                     if vd > 0 {
                         // just use straight average.
-                        ev_map.insert(rack_bytes.into(), vn / vd as f64);
+                        ev_maps[shard_of(rack_bytes)].insert(rack_bytes.into(), vn / vd as f64);
                         num_filled_in += 1;
                     } else if written.is_ok() {
                         written = writeln!(
@@ -5470,12 +5578,12 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         stdout_or_stderr,
         "After {} seconds, have processed {} subracks, smoothed {}, filled in {}",
         t0.elapsed().as_secs(),
-        ev_map.len(),
+        num_values,
         num_smoothed,
         num_filled_in,
     )?;
 
-    let mut kv = ev_map.into_iter().collect::<Vec<_>>();
+    let mut kv = ev_maps.into_iter().flatten().collect::<Vec<_>>();
     kv.sort_unstable_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
 
     let mut cur_rack_ser = String::new();
@@ -12174,22 +12282,36 @@ WCMP_P1_SCORE 402.000000
         .unwrap()
     }
 
-    // what generate (generate-full when full) writes from a summary
+    // what generate (generate-full when full) writes from a summary, on three
+    // threads
     #[inline]
     fn generated(summary: &[u8], leave_rows: bool, full: bool) -> Vec<u8> {
+        generated_on(summary, leave_rows, full, 3)
+    }
+
+    #[inline]
+    fn generated_on(summary: &[u8], leave_rows: bool, full: bool, threads: usize) -> Vec<u8> {
         let mut out = Vec::new();
         let reader = csv::ReaderBuilder::new()
             .has_headers(false)
             .from_reader(summary);
         let writer = csv::Writer::from_writer(&mut out);
         if full {
-            generate_leaves::<_, _, true>(english_racks_of_four(), reader, writer, leave_rows, true)
+            generate_leaves::<_, _, true>(
+                english_racks_of_four(),
+                reader,
+                writer,
+                leave_rows,
+                threads,
+                true,
+            )
         } else {
             generate_leaves::<_, _, false>(
                 english_racks_of_four(),
                 reader,
                 writer,
                 leave_rows,
+                threads,
                 true,
             )
         }
@@ -12235,6 +12357,15 @@ WCMP_P1_SCORE 402.000000
             smoothed_some |= smoothed > 0;
             filled_some |= filled > 0;
             let text = String::from_utf8(generated(&summary, false, full)).unwrap();
+            // the threads share the subracks out, the sums added as one adds
+            // them
+            for threads in [1, 2, 7] {
+                assert_eq!(
+                    generated_on(&summary, false, full, threads),
+                    text.as_bytes(),
+                    "{threads} threads"
+                );
+            }
             let mut rows = 0;
             for line in text.lines() {
                 let (leave, v) = line.split_once(',').unwrap();
@@ -12654,6 +12785,7 @@ WCMP_P1_SCORE 402.000000
                 .from_reader(summary.as_bytes()),
             csv::Writer::from_writer(Vec::new()),
             false,
+            1,
             true,
         );
         assert_eq!(
