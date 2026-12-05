@@ -20013,39 +20013,6 @@ pub(crate) mod tests {
         out
     }
 
-    #[inline]
-    fn valued_plays(fen: &str, rack: &str, max_gen: usize) -> Vec<String> {
-        let gc = game_config::make_english_game_config();
-        let kwg = std::sync::Arc::new(test_kwg(&gc));
-        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
-        let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
-        let board_tiles = fen_parser.parse(fen).unwrap().to_vec();
-        let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
-        let board_snapshot = BoardSnapshot::new(&board_tiles, &gc, &vocab_view, &klv);
-        let mut move_generator = KurniaMoveGenerator::new(&gc);
-        move_generator
-            .gen_moves_unfiltered(&GenMovesParams {
-                board_snapshot: &board_snapshot,
-                rack: &parse_test_rack(gc.alphabet(), rack),
-                max_gen,
-                num_exchanges_by_this_player: 0,
-                pass_policy: PassPolicy::OnlyWhenForced,
-                dynamic_leaves: None,
-            })
-            .unwrap();
-        move_generator
-            .plays
-            .iter()
-            .map(|p| {
-                format!(
-                    "{} {}",
-                    p.equity.raw(),
-                    p.play.fmt(&board_snapshot).unwrap()
-                )
-            })
-            .collect::<Vec<_>>()
-    }
-
     // a capped generation by the tables, its walk started from the worst of the
     // best plays sure to be pushed (an exchange of each count, the pass when
     // unconditional), keeps what an uncapped one keeps first, over leaves that
@@ -20287,21 +20254,203 @@ pub(crate) mod tests {
         assert!(cut.iter().all(|&n| n > 0), "{cut:?}");
     }
 
+    // boards where a play and its mirror tie: an empty one, and one whose
+    // tiles lie symmetric about its diagonal, as its premiums do
+    const TIE_BOARDS: [&str; 2] = [
+        "15/15/15/15/15/15/15/15/15/15/15/15/15/15/15",
+        "15/15/15/15/15/15/15/7EAT5/7A7/7T7/15/15/15/15/15",
+    ];
+
+    // the moves sharing a whole list's best equity, more than one
+    #[inline]
+    fn tied_at_the_top(all: &[ValuedMove], why: &str) -> usize {
+        let tied = all.iter().take_while(|p| p.equity == all[0].equity).count();
+        assert!(tied > 1, "{why}, no tie to cut");
+        tied
+    }
+
     #[inline]
     #[test]
     fn a_capped_generation_keeps_the_best_of_a_tie() {
-        let empty = "15/15/15/15/15/15/15/15/15/15/15/15/15/15/15";
-        let all = valued_plays(empty, "AEST", usize::MAX);
-        assert!(all.len() > 6);
-        let top_equity = all[0].split(' ').next().unwrap();
-        assert_eq!(
-            all[3].split(' ').next().unwrap(),
-            top_equity,
-            "no tie to cut"
-        );
-        assert_ne!(all[4].split(' ').next().unwrap(), top_equity);
-        for k in 1..=6 {
-            assert_eq!(valued_plays(empty, "AEST", k), all[..k], "cap of {k}");
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        for (rules, gc) in [
+            ("classic", game_config::make_english_game_config()),
+            ("jumbled", game_config::make_jumbled_english_game_config()),
+            ("woadwage", game_config::make_woadwage_english_game_config()),
+            (
+                "jumbled woadwage",
+                game_config::make_jumbled_woadwage_english_game_config(),
+            ),
+        ] {
+            let kwg = std::sync::Arc::new(match gc.game_rules() {
+                game_config::GameRules::Classic | game_config::GameRules::Woadwage => test_kwg(&gc),
+                game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => {
+                    test_kad(&gc, TEST_WORDS)
+                }
+            });
+            let vocab = Vocab::new(&gc, &kwg, Tables::None).unwrap();
+            let arms = [
+                None,
+                Some(anagrams::ArmTables::build(&kwg, &gc, true)),
+                Some(anagrams::ArmTables::build(&kwg, &gc, false)),
+                Some(anagrams::ArmTables::build_by_layout(&kwg, &gc)),
+            ]
+            .map(|tables| {
+                vocab.with_tables(tables.map(|tables| std::sync::Arc::new(tables.unwrap())))
+            });
+            let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
+            let mut move_generator = KurniaMoveGenerator::new(&gc);
+            for fen in TIE_BOARDS {
+                let board_tiles = fen_parser.parse(fen).unwrap().to_vec();
+                for rack in ["AEST", "?AT"] {
+                    let rack = parse_test_rack(gc.alphabet(), rack);
+                    for (arm, vocab) in arms.iter().enumerate() {
+                        let board_snapshot = BoardSnapshot::new(&board_tiles, &gc, vocab, &klv);
+                        let params = |max_gen| GenMovesParams {
+                            board_snapshot: &board_snapshot,
+                            rack: &rack,
+                            max_gen,
+                            num_exchanges_by_this_player: 0,
+                            pass_policy: PassPolicy::OnlyWhenForced,
+                            dynamic_leaves: None,
+                        };
+                        let mut generate = |max_gen, asynchronous| {
+                            let params = params(max_gen);
+                            if asynchronous {
+                                let mut fut =
+                                    std::pin::pin!(move_generator.gen_moves_filtered_async_lean(
+                                        &params,
+                                        PlacePredicate::AcceptAll,
+                                        klv::AdjustLeave::Identity,
+                                        EquityPredicate::AcceptAll,
+                                        || std::future::ready(()),
+                                    ));
+                                let mut cx =
+                                    std::task::Context::from_waker(std::task::Waker::noop());
+                                while fut.as_mut().poll(&mut cx).map(Result::unwrap).is_pending() {}
+                            } else {
+                                move_generator.gen_moves_unfiltered(&params).unwrap();
+                            }
+                            std::mem::take(&mut move_generator.plays)
+                        };
+                        let all = generate(usize::MAX, false);
+                        let why = format!("{rules}, {fen}, rack {rack:?}, arm {arm}");
+                        for k in 1..=tied_at_the_top(&all, &why) + 1 {
+                            let head = &all[..k.min(all.len())];
+                            assert!(generate(k, false)[..] == *head, "{why}, cap of {k}");
+                            if arm == 0 {
+                                assert!(generate(k, true)[..] == *head, "{why}, async, cap of {k}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    #[test]
+    fn a_steered_generation_keeps_the_best_of_a_tie() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(test_kwg(&gc));
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let rack = parse_test_rack(gc.alphabet(), "AEST");
+        let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
+        let mut move_generator = KurniaMoveGenerator::new(&gc);
+        for tables in [
+            anagrams::ArmTables::build(&kwg, &gc, false),
+            anagrams::ArmTables::build_by_layout(&kwg, &gc),
+        ] {
+            let tables = std::sync::Arc::new(tables.unwrap());
+            let vocab = Vocab::bare(&kwg).with_tables(Some(std::sync::Arc::clone(&tables)));
+            for fen in TIE_BOARDS {
+                let board_tiles = fen_parser.parse(fen).unwrap().to_vec();
+                let board_snapshot = BoardSnapshot::new(&board_tiles, &gc, &vocab, &klv);
+                let params = |max_gen| GenMovesParams {
+                    board_snapshot: &board_snapshot,
+                    rack: &rack,
+                    max_gen,
+                    num_exchanges_by_this_player: 0,
+                    pass_policy: PassPolicy::OnlyWhenForced,
+                    dynamic_leaves: None,
+                };
+                move_generator
+                    .gen_moves_unfiltered(&params(usize::MAX))
+                    .unwrap();
+                let all = std::mem::take(&mut move_generator.plays);
+                tied_at_the_top(&all, fen);
+                let census =
+                    move_generator.lane_census(&board_snapshot, tables.anagrams().unwrap(), &rack);
+                for (touched_rows, touched_cols) in [(0, 0), (1 << 7, 1 << 7)] {
+                    move_generator
+                        .gen_moves_unfiltered_lanes_steered(
+                            &params(1),
+                            !0,
+                            !0,
+                            &Steer {
+                                census: &census,
+                                touched_rows,
+                                touched_cols,
+                            },
+                        )
+                        .unwrap();
+                    assert!(
+                        move_generator.plays[..] == all[..1],
+                        "{fen}, touched {touched_rows:#x} {touched_cols:#x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[inline]
+    #[test]
+    fn two_leave_tables_keep_the_best_of_a_tie() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(test_kwg(&gc));
+        let [first, second] = [
+            klv::make_klv2(&[(&[0], 20.0)]),
+            klv::make_klv2(&[(&[19], 4.0)]),
+        ]
+        .map(|bytes| klv::kbwg_from_bytes_alloc(bytes).unwrap());
+        let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
+        let mut move_generator = KurniaMoveGenerator::new(&gc);
+        let mut paired = PairedHasty::default();
+        for lean in [false, true] {
+            let tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, lean).unwrap());
+            let vocab = Vocab::bare(&kwg).with_tables(Some(tables));
+            for fen in TIE_BOARDS {
+                let board_tiles = fen_parser.parse(fen).unwrap().to_vec();
+                for rack in ["AEST", "?AT"] {
+                    let rack = parse_test_rack(gc.alphabet(), rack);
+                    let snapshots = [&first, &second]
+                        .map(|klv| BoardSnapshot::new(&board_tiles, &gc, &vocab, klv));
+                    let params = |seat: usize, max_gen| GenMovesParams {
+                        board_snapshot: &snapshots[seat],
+                        rack: &rack,
+                        max_gen,
+                        num_exchanges_by_this_player: 0,
+                        pass_policy: PassPolicy::OnlyWhenForced,
+                        dynamic_leaves: None,
+                    };
+                    let best = move_generator
+                        .gen_best_moves_for_two_leaves(
+                            &params(0, 1),
+                            klv::LeavePair::new([&first, &second]),
+                            &mut paired,
+                            lean,
+                        )
+                        .unwrap();
+                    for (seat, best) in best.iter().enumerate() {
+                        move_generator
+                            .gen_moves_unfiltered(&params(seat, usize::MAX))
+                            .unwrap();
+                        let why = format!("{fen}, rack {rack:?}, lean {lean}, seat {seat}");
+                        tied_at_the_top(&move_generator.plays, &why);
+                        assert!(*best == move_generator.plays[0].play, "{why}");
+                    }
+                }
+            }
         }
     }
 
