@@ -719,6 +719,7 @@ pub struct MultiLeaves {
     num_playeds: Vec<u8>,  // same length as leave_values
     dense_most: u32,       // the most leaves kept as a table (DENSE_LEAVES_MOST)
     bag_terms: Vec<i32>,   // by tiles played, each placement's bag term
+    pattern: Option<u8>,   // the key in RACK_PATTERNS that gave the digits
 }
 
 // the most leaves a rack's tiles may have for them to be kept as a table, each
@@ -729,6 +730,119 @@ pub const DENSE_LEAVES_MOST: u32 = 1 << 20;
 
 // the bytes a table keeps for each leave: its value and the tiles played
 pub const LEAVE_BYTES: usize = std::mem::size_of::<i32>() + std::mem::size_of::<u8>();
+
+// the most tiles a rack holds for its pattern to be in RACK_PATTERNS: a rack
+// table's most
+const PATTERN_TILES: usize = racks::MAX_RACK_SIZE as usize;
+
+// what a rack's pattern decides for its leaves. The pattern is the counts of
+// the rack's kinds in order, kept as a bit at the last place of each kind's
+// run in the rack (1|3|1|2 is 0b1011001). It gives each kind's multiplier in a
+// leave's index (places; 1|3|1|2: 1, 2, 8, 16), the number of leaves (48), and
+// each leave's tiles played by its index (RACK_PATTERNS.played)
+struct Pattern {
+    places: [u32; PATTERN_TILES],
+    num_leaves: u32,
+    played_start: u32,
+}
+
+// the leaves of every pattern of up to PATTERN_TILES tiles, the empty rack's
+// included: a size's patterns are its compositions, whose leaves sum by the
+// first kind's count
+const fn pattern_leave_count() -> usize {
+    let mut totals = [0; PATTERN_TILES + 1];
+    totals[0] = 1;
+    let mut count = 1;
+    let mut size = 1;
+    while size <= PATTERN_TILES {
+        let mut first = 1;
+        while first <= size {
+            totals[size] += (first + 1) * totals[size - first];
+            first += 1;
+        }
+        count += totals[size];
+        size += 1;
+    }
+    count
+}
+
+struct Patterns {
+    entries: [Pattern; 1 << PATTERN_TILES],
+    played: [u8; pattern_leave_count()],
+}
+
+impl Patterns {
+    #[inline(always)]
+    fn get(&self, pattern: u8) -> &Pattern {
+        &self.entries[pattern as usize]
+    }
+
+    // each leave's tiles played, by its index
+    #[inline(always)]
+    fn played(&self, pattern: &Pattern) -> &[u8] {
+        let start = pattern.played_start as usize;
+        &self.played[start..start + pattern.num_leaves as usize]
+    }
+}
+
+static RACK_PATTERNS: Patterns = {
+    let mut patterns = Patterns {
+        entries: [const {
+            Pattern {
+                places: [0; PATTERN_TILES],
+                num_leaves: 0,
+                played_start: 0,
+            }
+        }; 1 << PATTERN_TILES],
+        played: [0; pattern_leave_count()],
+    };
+    let mut start = 0;
+    let mut gaps = 0usize;
+    while gaps < patterns.entries.len() {
+        let rack_size = if gaps == 0 {
+            0
+        } else {
+            gaps.ilog2() as usize + 1
+        };
+        let pattern = &mut patterns.entries[gaps];
+        pattern.played_start = start as u32;
+        let mut counts = [0usize; PATTERN_TILES];
+        let mut num_kinds = 0;
+        let mut leaves = 1;
+        let mut first = 0;
+        let mut end = 1;
+        while end <= rack_size {
+            if gaps & (1 << (end - 1)) != 0 {
+                counts[num_kinds] = end - first;
+                pattern.places[num_kinds] = leaves as u32;
+                leaves *= counts[num_kinds] + 1;
+                num_kinds += 1;
+                first = end;
+            }
+            end += 1;
+        }
+        pattern.num_leaves = leaves as u32;
+        // a leave's index takes the first kind fastest
+        let mut idx = 0;
+        while idx < leaves {
+            let mut rest = idx;
+            let mut played = rack_size;
+            let mut kind = 0;
+            while kind < num_kinds {
+                let radix = counts[kind] + 1;
+                played -= rest % radix;
+                rest /= radix;
+                kind += 1;
+            }
+            patterns.played[start + idx] = played as u8;
+            idx += 1;
+        }
+        start += leaves;
+        gaps += 1;
+    }
+    assert!(start == patterns.played.len());
+    patterns
+};
 
 impl Default for MultiLeaves {
     #[inline(always)]
@@ -747,6 +861,7 @@ impl Clone for MultiLeaves {
             num_playeds: self.num_playeds.clone(),
             dense_most: self.dense_most,
             bag_terms: self.bag_terms.clone(),
+            pattern: self.pattern,
         }
     }
 
@@ -758,6 +873,7 @@ impl Clone for MultiLeaves {
         self.num_playeds.clone_from(&source.num_playeds);
         self.dense_most = source.dense_most;
         self.bag_terms.clone_from(&source.bag_terms);
+        self.pattern = source.pattern;
     }
 }
 
@@ -774,6 +890,7 @@ impl MultiLeaves {
             list.clear();
             list.shrink_to_fit();
         }
+        self.pattern = None;
     }
 
     pub fn new() -> Self {
@@ -790,6 +907,7 @@ impl MultiLeaves {
             num_playeds: Vec::new(),
             dense_most,
             bag_terms: Vec::new(),
+            pattern: None,
         }
     }
 
@@ -845,7 +963,8 @@ impl MultiLeaves {
     }
 
     // the rack's unique tiles and their digits (each its count and its place
-    // value in the leave index): whether the leaves are dense (no more than
+    // value in the leave index, the place values its pattern's for a rack of
+    // up to PATTERN_TILES tiles): whether the leaves are dense (no more than
     // dense_most of them), how many, and the rack's tiles
     #[inline(always)]
     fn set_digits(&mut self, rack_tally: &[u8], dense_most: u32) -> (bool, u32, u8) {
@@ -868,27 +987,45 @@ impl MultiLeaves {
                 },
             );
         }
-        let mut place_value = 1u32;
         let mut num_tiles_on_rack = 0u8;
-        let mut dense = true;
+        let mut gaps = 0u8;
         for (tile, &count) in (0u8..).zip(rack_tally.iter()) {
             if count != 0 {
                 self.unique_tiles.push(tile);
-                if dense {
-                    self.digits[tile as usize] = MultiLeavesDigit { count, place_value };
-                    match place_value.checked_mul(u32::from(count) + 1) {
-                        Some(v) if v <= dense_most => {
-                            place_value = v;
-                        }
-                        _ => {
-                            dense = false;
-                        }
-                    }
-                }
                 num_tiles_on_rack += count;
+                if usize::from(num_tiles_on_rack) <= PATTERN_TILES {
+                    gaps |= 1 << (num_tiles_on_rack - 1);
+                }
             }
         }
-        (dense, place_value, num_tiles_on_rack)
+        if usize::from(num_tiles_on_rack) <= PATTERN_TILES {
+            let pattern = RACK_PATTERNS.get(gaps);
+            if pattern.num_leaves <= dense_most {
+                self.pattern = Some(gaps);
+                for (&tile, &place_value) in self.unique_tiles.iter().zip(&pattern.places) {
+                    let count = rack_tally[tile as usize];
+                    self.digits[tile as usize] = MultiLeavesDigit { count, place_value };
+                }
+                return (true, pattern.num_leaves, num_tiles_on_rack);
+            }
+        }
+        self.pattern = None;
+        let mut place_value = 1u32;
+        for &tile in &self.unique_tiles {
+            let count = rack_tally[tile as usize];
+            self.digits[tile as usize] = MultiLeavesDigit { count, place_value };
+            match place_value.checked_mul(u32::from(count) + 1) {
+                Some(v) if v <= dense_most => place_value = v,
+                _ => return (false, place_value, num_tiles_on_rack),
+            }
+        }
+        (true, place_value, num_tiles_on_rack)
+    }
+
+    // the rack's pattern, when its digits came from RACK_PATTERNS
+    #[inline(always)]
+    fn pattern(&self) -> Option<&'static Pattern> {
+        self.pattern.map(|pattern| RACK_PATTERNS.get(pattern))
     }
 
     // the rack's digits alone, with no leaves: for a caller that reads no leave
@@ -1019,7 +1156,13 @@ impl MultiLeaves {
                     slot.resize(place_value as usize, 0);
                 }
             }
-            if COUNT_PLAYED {
+            // the tiles played, by leave index: the rack's pattern's when it
+            // has one, so the walk writes none
+            let walk_counts_played = COUNT_PLAYED && self.pattern.is_none();
+            if let (true, Some(pattern)) = (COUNT_PLAYED, self.pattern()) {
+                self.num_playeds
+                    .extend_from_slice(RACK_PATTERNS.played(pattern));
+            } else if COUNT_PLAYED {
                 self.num_playeds.resize(place_value as usize, 0xff);
                 self.num_playeds[0] = num_tiles_on_rack;
             }
@@ -1096,25 +1239,24 @@ impl MultiLeaves {
                     }
                 }
             }
-            precompute_leaves::<COUNT_PLAYED, PAIRED, _>(
-                &mut Env {
-                    klv,
-                    unique_tiles: &self.unique_tiles,
-                    digits: &mut self.digits,
-                    leave_values: &mut self.leave_values,
-                    num_playeds: &mut self.num_playeds,
-                    paired,
-                },
-                if use_klv {
-                    klv.kwg.node_in_run(0).arc_index()
-                } else {
-                    0
-                },
-                0,
-                0,
-                0,
-                num_tiles_on_rack,
-            );
+            let env = &mut Env {
+                klv,
+                unique_tiles: &self.unique_tiles,
+                digits: &mut self.digits,
+                leave_values: &mut self.leave_values,
+                num_playeds: &mut self.num_playeds,
+                paired,
+            };
+            let root = if use_klv {
+                klv.kwg.node_in_run(0).arc_index()
+            } else {
+                0
+            };
+            if walk_counts_played {
+                precompute_leaves::<true, PAIRED, _>(env, root, 0, 0, 0, num_tiles_on_rack);
+            } else {
+                precompute_leaves::<false, PAIRED, _>(env, root, 0, 0, 0, num_tiles_on_rack);
+            }
 
             if !matches!(adjust_leave_value, AdjustLeave::Identity) {
                 self.leave_values
@@ -1160,7 +1302,10 @@ impl MultiLeaves {
                 .map(|value| i32::from_ne_bytes(*value)),
         );
         self.num_playeds.clear();
-        if COUNT_PLAYED {
+        if let (true, Some(pattern)) = (COUNT_PLAYED, self.pattern()) {
+            self.num_playeds
+                .extend_from_slice(RACK_PATTERNS.played(pattern));
+        } else if COUNT_PLAYED {
             self.num_playeds
                 .resize(self.leave_values.len(), num_tiles_on_rack);
             for &tile in &self.unique_tiles {
@@ -1610,6 +1755,55 @@ pub(crate) fn make_klv2(leaves: &[(&[u8], f32)]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_pattern_gives_the_multipliers_and_tiles_played_its_counts_make() {
+        // every rack of up to PATTERN_TILES tiles by its pattern: each kind's
+        // multiplier is the product of the counts before it plus one, and each
+        // leave's tiles played are the rack's less those its index keeps
+        let klv = Klv::<kwg::Node24>::empty().unwrap();
+        let mut leaves = MultiLeaves::new();
+        for rack_size in 0..=PATTERN_TILES {
+            for splits in 0..1usize << rack_size.saturating_sub(1) {
+                let mut rack = [0u8; PATTERN_TILES];
+                let mut tile = 0;
+                for at in 0..rack_size {
+                    rack[tile] += 1;
+                    tile += usize::from(splits & (1 << at) != 0);
+                }
+                leaves
+                    .init(
+                        &rack,
+                        &klv,
+                        false,
+                        AdjustLeave::Identity,
+                        leaves.dense_most(),
+                        std::iter::empty(),
+                    )
+                    .unwrap();
+                assert!(leaves.pattern().is_some(), "{rack:?}");
+                let mut place_value = 1;
+                let mut kinds = Vec::new();
+                for (tile, &count) in (0u8..).zip(&rack).filter(|&(_, &count)| count > 0) {
+                    assert_eq!(leaves.place_value(tile), place_value, "{rack:?}");
+                    kinds.push((u32::from(count) + 1, place_value));
+                    place_value *= u32::from(count) + 1;
+                }
+                assert_eq!(
+                    leaves.leave_values().len(),
+                    place_value as usize,
+                    "{rack:?}"
+                );
+                assert_eq!(leaves.num_playeds().len(), place_value as usize, "{rack:?}");
+                for (idx, &played) in (0u32..).zip(leaves.num_playeds()) {
+                    let kept = (kinds.iter())
+                        .map(|&(radix, place)| idx / place % radix)
+                        .sum::<u32>();
+                    assert_eq!(u32::from(played) + kept, rack_size as u32, "{rack:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_dense_walk_keeps_only_matching_leave_prefixes() {
@@ -2104,6 +2298,7 @@ mod tests {
             num_playeds: vec![3, 2, 1, 2, 1, 0],
             dense_most: DENSE_LEAVES_MOST,
             bag_terms: Vec::new(),
+            pattern: None,
         };
 
         let live_pool = [2u8, 2u8, 1u8]; // A, B, C still drawable
@@ -2172,6 +2367,7 @@ mod tests {
             num_playeds: ml.num_playeds.clone(),
             dense_most: DENSE_LEAVES_MOST,
             bag_terms: Vec::new(),
+            pattern: None,
         };
         short_bag.apply_dynamic_leaves(&replacing, &live_pool, 1);
         let keep_one_a = 1usize; // idx = keptA + 3 * keptB
@@ -2222,6 +2418,7 @@ mod tests {
             num_playeds: vec![3, 2, 1, 2, 1, 0],
             dense_most: DENSE_LEAVES_MOST,
             bag_terms: Vec::new(),
+            pattern: None,
         };
         let dyn_ref = DynamicLeavesRef {
             lat: &lat,
