@@ -337,7 +337,7 @@ two ways only differ in how much each rack is allowed to sway the leaves it
 feeds into.
 
 leave generate weights per rack; the head-to-head that settled it is below,
-under THE PER-RACK DECOMPOSE BECOMES THE DEFAULT.
+under "The per-rack decompose becomes the default".
 
 
 THE EXACT PER-BOARD CENSUS
@@ -1035,7 +1035,7 @@ manufactures rare racks by snapshotting midgame boards.
 
     ./genleaves.sh --gilles --preset english 2000000 2000000 2000000
 
-The genleaves.sh arguments are explained under RUNNING GENLEAVES.SH below.
+The genleaves.sh arguments are explained under "Running genleaves.sh" below.
 
 Self-play autoplay -- wolges's original baseline. It plays games and learns
 from the racks held.
@@ -1043,8 +1043,8 @@ from the racks held.
     ./genleaves.sh --preset english 2000000 2000000 2000000
 
 It forces the rare tail by default; add genleaves.sh's --no-forcing option for
-plain natural sampling. The genleaves.sh arguments are explained under RUNNING
-GENLEAVES.SH below.
+plain natural sampling. The genleaves.sh arguments are explained under "Running
+genleaves.sh" below.
 
 If you built your tables this way, genblend.sh is the step up from it: give it
 the same game options, and it adds the census, plays two self-play generations
@@ -1096,7 +1096,7 @@ Options, each written before the counts:
 
 RUNNING GENBLEND.SH
 
-genblend.sh builds the mixed table of MIXING TWO TABLES BEATS EITHER ONE, all
+genblend.sh builds the mixed table of "Mixing two tables beats either one", all
 three stages in one command:
 
     ./genblend.sh [options] [count-per-gen]...
@@ -1104,8 +1104,8 @@ three stages in one command:
 The game options mean what they mean for genleaves.sh. Trailing counts, if given,
 spell out the self-play generations as games, or as games:samples-of-every-rack
 to force every rack to that many samples, defaulting to 10000000 10000000 --
-two generations of ten million games with no rack forced, the recipe MIXING
-TWO TABLES BEATS EITHER ONE settles on; 100000000:500 100000000:1000 is the
+two generations of ten million games with no rack forced, the recipe "Mixing
+two tables beats either one" settles on; 100000000:500 100000000:1000 is the
 larger recipe it measured level with. Each stage is skipped if its result is
 already on disk, so an interrupted run carries on rather than replaying
 finished generations, and each generation's per-game log is deleted once its
