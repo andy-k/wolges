@@ -41,8 +41,7 @@ options:
                     more for each after it. Omitted means each picks one and
                     prints it.
   --threads N       worker threads for every leave run. Default every core.
-  --lean            play the self-play games with the lean arm (less memory,
-                    slower).
+  --lean            play the games with the lean arm (less memory, slower).
   --racks           before each self-play generation, make the rack table of
                     the leaves it plays with (leave racks, to leaves.krt,
                     written over each time; about 313 MB for an English bag)
@@ -293,7 +292,7 @@ fi
 # the census stamps its output with the run; copy it to a fixed name
 if [ ! -e census.klv2 ]; then
   time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
-    "$census_subcommand" "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+"$census_seed"}
+    "$census_subcommand" ${lean_mode:+--lean} "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+"$census_seed"}
   census_file="$(ls -1td census-leaves-*.klv2 2>/dev/null | head -1)"
   if [ ! "$census_file" ]; then
     echo "the census wrote no leave table" >&2
@@ -306,7 +305,7 @@ fi
 if [ "$census_blend" ]; then
   if [ ! -e census-weighted.klv2 ]; then
     time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
-      "$census_subcommand" --completion-weights "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+"$census_seed"}
+      "$census_subcommand" ${lean_mode:+--lean} --completion-weights "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+"$census_seed"}
     census_file="$(ls -1td census-leaves-*.klv2 2>/dev/null | head -1)"
     if [ ! "$census_file" ]; then
       echo "the census wrote no leave table" >&2

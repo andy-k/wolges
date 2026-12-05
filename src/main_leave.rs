@@ -491,6 +491,8 @@ struct Census {
         help = "subtract each board's fresh-rack mean before averaging leaves"
     )]
     per_board_centering: bool,
+    #[arg(long, help = "generate with the lean arm")]
+    lean: bool,
     #[arg(long, help = "print no progress")]
     quiet: bool,
 }
@@ -1336,6 +1338,7 @@ fn run(
                     full: a.full,
                     completion_weights: a.completion_weights,
                     per_board_centering: a.per_board_centering,
+                    lean: a.lean,
                     quiet: a.quiet,
                 },
             )
@@ -4013,6 +4016,7 @@ struct CensusParams {
     full: bool,
     completion_weights: bool,
     per_board_centering: bool,
+    lean: bool,
     quiet: bool,
 }
 
@@ -4893,6 +4897,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         full,
         completion_weights,
         per_board_centering,
+        lean,
         quiet,
     }: CensusParams,
 ) -> error::Returns<()> {
@@ -4993,14 +4998,21 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         rack_size.saturating_sub(1)
     };
 
-    let graphs =
-        &wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::Anagrams)?;
+    let graphs = &wolges::movegen::Vocab::new(
+        &game_config,
+        &kwg,
+        if lean {
+            wolges::movegen::Tables::RackLengths
+        } else {
+            wolges::movegen::Tables::Anagrams
+        },
+    )?;
     let mut workers = Vec::with_capacity(num_threads);
     for _ in 0..num_threads {
         workers.push(CensusWorker {
             game_state: game_state::GameState::new(&game_config),
             move_generator: movegen::KurniaMoveGenerator::new(&game_config),
-            game_generator: BulkGenerator::new(&game_config, false),
+            game_generator: BulkGenerator::new(&game_config, lean),
             sheet: lat.dense(census::UNPLAYABLE.raw())?,
             blank_deltas: Vec::new(),
             num_board: vec![0i64; lo],
