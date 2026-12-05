@@ -5161,6 +5161,33 @@ mod tests {
 
     #[test]
     #[inline]
+    fn a_given_seats_tiles_taken_back_stay_known_until_played() {
+        let mut session = session();
+        for line in &GAME[..3] {
+            run(&mut session, line).unwrap();
+        }
+        let rack = |session: &Session| {
+            let mut rack = session.state.players[1].rack.clone();
+            rack.sort_unstable();
+            rack
+        };
+        for line in ["player 2 given", "rack EEE", "phony H8 TEEE", "challenge"] {
+            run(&mut session, line).unwrap();
+        }
+        assert_eq!(rack(&session), [5, 5, 5]);
+        run(&mut session, "play pass").unwrap();
+        assert_eq!(rack(&session), [5, 5, 5]);
+        // a second phony taken back adds what it needed to what was known
+        for line in ["phony H8 TEEA", "challenge", "play pass"] {
+            run(&mut session, line).unwrap();
+        }
+        assert_eq!(rack(&session), [1, 5, 5, 5]);
+        run(&mut session, "play 9H EA").unwrap();
+        assert_eq!(rack(&session), [5, 5]);
+    }
+
+    #[test]
+    #[inline]
     fn a_sim_deals_a_seat_its_known_tiles_on_every_iteration() {
         // a given seat's phony challenged off leaves its tiles known on its
         // rack; a sim by the other seat deals them to it on every iteration
