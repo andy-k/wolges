@@ -347,8 +347,8 @@ fn hash_of(list: &[Listed]) -> u64 {
     hash
 }
 
-// leaves for every tile alone and for every two of the first few, values spread
-// up to twenty points either way, so exchanges compete with places
+// leaves for every tile alone and for every two of the first few, values
+// spread up to twenty points either way, so exchanges compete with places
 #[inline]
 fn some_leaves(gc: &game_config::GameConfig) -> klv::Klv<kwg::Node24> {
     let tiles = gc.alphabet().len();
@@ -722,8 +722,8 @@ fn corpus_output(picks: &[Pick]) -> String {
     ];
     let short_racks = ["AEINRST", "?SATIRE", "??TANS", "NNNNTTT", "AE", "?"];
     let bag = "AEINRSTCARTONSESTATER?CANTERSEATNRSAT?ESTRACN";
-    // a jumbled game takes any arrangement, so its lists run long: fewer blanks
-    // and a shorter game
+    // a jumbled game takes any arrangement, so its lists run long: fewer
+    // blanks and a shorter game
     let jumbled_racks = ["AEINRST", "?AT", "NNNNTTT", "AE", "?"];
     let jumbled_bag = "CARETSNIOTAE?S";
     let configs = [

@@ -1096,9 +1096,9 @@ impl GameConfig {
         self.check_leaves((lo.raw(), hi.raw()))
     }
 
-    // the tiles not on a board, by tile: what the game has, less what the board
-    // holds (a blank as tile 0); a board holding more of a tile than the game
-    // has is refused
+    // the tiles not on a board, by tile: what the game has, less what the
+    // board holds (a blank as tile 0); a board holding more of a tile than the
+    // game has is refused
     #[inline]
     pub fn tiles_off_board(&self, board_tiles: &[u8]) -> error::Returns<Vec<u8>> {
         let mut off_board = Vec::new();
@@ -1128,8 +1128,8 @@ impl GameConfig {
         Ok(())
     }
 
-    // takes a rack out of the tiles it is drawn from: no more tiles than a rack
-    // holds, and none of a tile they have run out of
+    // takes a rack out of the tiles it is drawn from: no more tiles than a
+    // rack holds, and none of a tile they have run out of
     #[inline]
     pub fn take_rack(&self, tiles: &mut [u8], rack: &[u8]) -> error::Returns<()> {
         if rack.len() > self.rack_size() as usize {
@@ -1220,8 +1220,8 @@ mod tests {
         assert!(!wider.fits_alphabet(27));
         assert!(gc.check_klv(&wider).is_err());
         assert!(make_polish_game_config().check_klv(&wider).is_ok());
-        // a value a klv holds, but no equity does once this game's best play is
-        // added to it
+        // a value a klv holds, but no equity does once this game's best play
+        // is added to it
         assert!(gc.check_klv(&load(&[(&[1], 2_000_000.0)])).is_ok());
         assert!(gc.check_klv(&load(&[(&[1], 2_147_000.0)])).is_err());
     }

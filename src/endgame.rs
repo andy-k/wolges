@@ -13,9 +13,9 @@ use std::{io::Write, num::NonZeroU32};
 // for their limits, at most
 const LIMIT_CADENCE: u64 = 64;
 
-// the time a timed search's nodes may take between looks at the clock: past it,
-// it looks twice as often, down to every node, and else half as often, up to
-// LIMIT_CADENCE
+// the time a timed search's nodes may take between looks at the clock: past
+// it, it looks twice as often, down to every node, and else half as often, up
+// to LIMIT_CADENCE
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
 
 // splitmix64's increment: https://prng.di.unimi.it/splitmix64.c
@@ -33,11 +33,11 @@ fn splitmix64(s: &mut u64) -> u64 {
 
 // a position's key is the XOR of the keys of its parts (zobrist hashing): each
 // tile on its square, each count of each tile in each rack, the second player
-// to move, and the scoreless turns before it (their counts, when any, or that a
-// pass is answered); with tiles in the bag, each count of each tile in it and
-// each player's exchanges so far too; for what one player knows (InfoSet), a
-// kind of its own with their lead. The index-th key is splitmix64's draw after
-// index others from state 0, so no table needs to hold them
+// to move, and the scoreless turns before it (their counts, when any, or that
+// a pass is answered); with tiles in the bag, each count of each tile in it
+// and each player's exchanges so far too; for what one player knows (InfoSet),
+// a kind of its own with their lead. The index-th key is splitmix64's draw
+// after index others from state 0, so no table needs to hold them
 #[inline(always)]
 fn zobrist(index: u64) -> u64 {
     let mut state = index.wrapping_mul(SPLITMIX64_GAMMA);
@@ -91,7 +91,8 @@ fn info_lead_key(lead: i32) -> u64 {
 // the scoreless turns before a node, as a pass there sees them: either the
 // counts the config checks (the position's own until the line places tiles;
 // none from then on) or that the line's move before was a pass. A pass
-// answering a pass ends the line, worth the game's end here whatever the counts
+// answering a pass ends the line, worth the game's end here whatever the
+// counts
 #[derive(Clone)]
 enum Scoreless {
     Counted { passes: u8, zeros: u8 },
@@ -132,8 +133,8 @@ impl Scoreless {
     }
 }
 
-// the key of a tile on a square; a blank is keyed apart from the tile it stands
-// for
+// the key of a tile on a square; a blank is keyed apart from the tile it
+// stands for
 #[inline(always)]
 fn square_key(square: usize, tile: u8) -> u64 {
     zobrist(SQUARE_KEYS | ((square as u64) << 8) | u64::from(tile))
@@ -209,10 +210,10 @@ struct Entry {
 // each, a cache line's size (not aligned to one). An entry is two words: the
 // position's key, then, from the low bits up, the value's bits, the best move,
 // the depth, the bound (none for an empty entry), and the generation of the
-// solve that stored it or last read it. While the table grows (grow), first the
-// bigger table, its room taken at once, is made empty a piece at a time; then,
-// once it is the table, the old buckets are moved into it a piece at a time and
-// as a key of theirs is read or stored (a moved bucket is left empty)
+// solve that stored it or last read it. While the table grows (grow), first
+// the bigger table, its room taken at once, is made empty a piece at a time;
+// then, once it is the table, the old buckets are moved into it a piece at a
+// time and as a key of theirs is read or stored (a moved bucket is left empty)
 struct Table {
     buckets: Vec<[u64; 8]>,
     held: usize,         // entries holding a position, the old buckets' included
@@ -439,9 +440,9 @@ impl Table {
         self.target != 0 || !self.old.is_empty()
     }
 
-    // the bytes of the buckets a growing table leaves: its own while the bigger
-    // table is made empty, then the old ones until they are moved; none when it
-    // is not growing
+    // the bytes of the buckets a growing table leaves: its own while the
+    // bigger table is made empty, then the old ones until they are moved; none
+    // when it is not growing
     #[inline(always)]
     fn leaving(&self) -> usize {
         let buckets = if self.target != 0 {
@@ -476,8 +477,8 @@ impl Table {
     }
 
     // a piece of the growing: empty buckets added to the bigger table, which
-    // then becomes the table; or old buckets moved into it, the old table freed
-    // once all are
+    // then becomes the table; or old buckets moved into it, the old table
+    // freed once all are
     #[inline(never)]
     fn advance(&mut self) {
         if self.target != 0 {
@@ -554,8 +555,8 @@ impl Table {
     }
 }
 
-// a position's value as a search found it, and whether no line below it was cut
-// short by the depth
+// a position's value as a search found it, and whether no line below it was
+// cut short by the depth
 struct Searched {
     value: equity::Equity,
     complete: bool,
@@ -592,9 +593,9 @@ impl Frame {
     // a node's frame before any of its moves is searched
     #[inline(always)]
     fn new(node: Enter, root: bool, key: u64, table_first: bool) -> Self {
-        // its first_is_best, at a pass's root: true when the first move searched
-        // was the last finished pass's best, so that a later move with a higher
-        // exact value outranks it at this depth
+        // its first_is_best, at a pass's root: true when the first move
+        // searched was the last finished pass's best, so that a later move
+        // with a higher exact value outranks it at this depth
         Self {
             node: node.clone(),
             root,
@@ -675,12 +676,12 @@ enum Advance {
     Done(Searched), // its value, its frame popped
 }
 
-// a pass a limit stopped in a timed solve, kept for the next step's solve to go
-// on from: the frames, the node it stopped at (and whether that was the root),
-// which pass (the position's key, the mover, the depth, and the window), the
-// move it proved, each ply's lists (which the frames read), and how many lists
-// were generated, so that a list the next step's solver generates gets a serial
-// none of those has
+// a pass a limit stopped in a timed solve, kept for the next step's solve to
+// go on from: the frames, the node it stopped at (and whether that was the
+// root), which pass (the position's key, the mover, the depth, and the
+// window), the move it proved, each ply's lists (which the frames read), and
+// how many lists were generated, so that a list the next step's solver
+// generates gets a serial none of those has
 struct Stopped {
     frames: Vec<Frame>,
     pending: (Enter, bool),
@@ -955,9 +956,9 @@ struct Out {
 // a node's plays out by the opponent, highest score first, found in its
 // children's lists: of, its list's serial; floor, the lists generated when its
 // last child was entered, so that the child's own list is told from an older
-// one. A play out its move leaves alone (no square of its zone filled) is still
-// the opponent's, at the same score, so the move is worth at most its score
-// minus that play's score minus twice the rack the mover keeps
+// one. A play out its move leaves alone (no square of its zone filled) is
+// still the opponent's, at the same score, so the move is worth at most its
+// score minus that play's score minus twice the rack the mover keeps
 struct OutReplies {
     of: u64,
     floor: u64,
@@ -1221,13 +1222,13 @@ enum PoolRoom {
 // the pool's version of a lane's moves, for a search with tiles in the bag:
 // made with the pool from the lane's tiles with its cross sets alone, every
 // tile off the board at the search's root, placing no more tiles than a rack
-// holds; so they hold for every endgame inside it, both players sharing them. A
-// lane key met twice has its moves as a list of ids into one table, each move
-// kept once, grouped by the tiles they place; a list made again is kept once. A
-// rack takes each group its tiles hold. The slots (the rows', then the
+// holds; so they hold for every endgame inside it, both players sharing them.
+// A lane key met twice has its moves as a list of ids into one table, each
+// move kept once, grouped by the tiles they place; a list made again is kept
+// once. A rack takes each group its tiles hold. The slots (the rows', then the
 // columns') hold the position searched's keys with their lists; a move placed
-// makes its zone's stale, taking it back puts them back. Past its budget, every
-// list is let go
+// makes its zone's stale, taking it back puts them back. Past its budget,
+// every list is let go
 struct LanePool {
     deal: Deal,                      // its pool, none outside such a search
     places: [u8; 256],               // each tile's nibble; 0xff off the pool
@@ -1567,8 +1568,8 @@ impl LanePool {
             }
             movegen::Play::Exchange { .. } => None,
         };
-        // the moves slot by slot, each slot's as walked: counted, then each put
-        // before the next one of its slot, last first
+        // the moves slot by slot, each slot's as walked: counted, then each
+        // put before the next one of its slot, last first
         starts.clear();
         starts.resize(slot_lists.len() + 1, 0);
         for valued in plays.iter() {
@@ -1662,9 +1663,9 @@ impl LanePool {
     }
 }
 
-// the sorted rack's slots a placement plays, as bits: of each tile's slots, the
-// first ones, or with last the last ones. Two moves, one by first slots and one
-// by last, fit the rack together when their bits do not overlap
+// the sorted rack's slots a placement plays, as bits: of each tile's slots,
+// the first ones, or with last the last ones. Two moves, one by first slots
+// and one by last, fit the rack together when their bits do not overlap
 #[inline(always)]
 fn rack_places(rack: &[u8], word: &[u8], last: bool) -> u32 {
     let mut places = 0u32;
@@ -1768,8 +1769,9 @@ fn order(list: &mut [Candidate], ordered: &mut [u128], first_place: usize, table
     }
 }
 
-// bring only the first move in order to the front of ordered, with index 0, the
-// rest left unsorted (most nodes cut off at their first move); ties as in order
+// bring only the first move in order to the front of ordered, with index 0,
+// the rest left unsorted (most nodes cut off at their first move); ties as in
+// order
 #[inline(always)]
 fn order_first(list: &mut [Candidate], ordered: &mut [u128]) {
     let Some(mut first) = (0..ordered.len()).min_by_key(|&i| ordered[i]) else {
@@ -2194,9 +2196,9 @@ impl Limits {
     };
 }
 
-// n of a value for each move and split of a bag search, n none if it overflowed
-// counting: an error, not a failed allocation, when the program cannot hold
-// them (a bag of many tiles can have more splits than the memory)
+// n of a value for each move and split of a bag search, n none if it
+// overflowed counting: an error, not a failed allocation, when the program
+// cannot hold them (a bag of many tiles can have more splits than the memory)
 fn cells_of<T: Clone>(n: Option<usize>, value: T) -> error::Returns<Vec<T>> {
     let refused = || -> error::BoxAnyError {
         error::new(format!(
@@ -2494,9 +2496,9 @@ impl Started {
 }
 
 // a search with a tile in the bag solves many endgames as one solve: its time
-// limit is one deadline for them all, on its clock, and its state limit applies
-// to the table they share (the solver's own, lent with what its earlier solves
-// found); the endgames take turns holding its one listener
+// limit is one deadline for them all, on its clock, and its state limit
+// applies to the table they share (the solver's own, lent with what its
+// earlier solves found); the endgames take turns holding its one listener
 struct BagLimits {
     time: Option<std::time::Duration>,
     states: Option<usize>,
@@ -2693,9 +2695,9 @@ fn reported_split_margin(margin: f64) -> equity::Equity {
 // a solve's answer: exact, or the value of the deepest search that finished
 // before a limit stopped it, or that of a move the stopped search found worth
 // more (partway is that search's depth)
-// a first move of the position to solve and its value (value_first_moves): none
-// when a limit stopped its first depth; exact when no line was cut short by the
-// depth
+// a first move of the position to solve and its value (value_first_moves):
+// none when a limit stopped its first depth; exact when no line was cut short
+// by the depth
 pub struct FirstMove {
     pub play: movegen::Play,
     pub value: Option<equity::Equity>,
@@ -2712,8 +2714,8 @@ pub struct Solved {
 }
 
 // how far a solve has got, sent to its listener at every node, and at each
-// finished depth with that depth's value; with a tile in the bag, at every node
-// alone. The listener keeps the time, on its own clock
+// finished depth with that depth's value; with a tile in the bag, at every
+// node alone. The listener keeps the time, on its own clock
 pub struct Progress {
     pub endgames: Option<u64>, // with a tile in the bag, the endgames searched so far
     pub moves: Option<(usize, usize)>, // and the root's moves its pass has valued, of all
@@ -2765,10 +2767,10 @@ impl std::fmt::Display for ProgressLine<'_> {
 type ProgressFn = Box<dyn FnMut(&Progress) -> error::Returns<()>>;
 
 // the raw moves of rack on the rows and columns in the masks, as the search
-// generates them: with no exchange made, a pass a candidate, and on the default
-// arm each walk along a run stopping at its last candidate. A solver made lean
-// generates by the lean arm alone, so that a build that runs only that arm (the
-// wasm) need not carry the other.
+// generates them: with no exchange made, a pass a candidate, and on the
+// default arm each walk along a run stopping at its last candidate. A solver
+// made lean generates by the lean arm alone, so that a build that runs only
+// that arm (the wasm) need not carry the other.
 #[inline(always)]
 fn gen_raw_lanes<
     const LEAN: bool,
@@ -2881,8 +2883,8 @@ pub struct KeptTable {
 
 impl KeptTable {
     // the table alone, for a solve of another position: a table's entries are
-    // keyed by the whole position and hold values from it on, so they serve any
-    // root, but a stopped pass and the line read last are the old root's
+    // keyed by the whole position and hold values from it on, so they serve
+    // any root, but a stopped pass and the line read last are the old root's
     pub fn for_another_root(self) -> Self {
         Self {
             stopped: None,
@@ -3018,9 +3020,10 @@ impl<
         run_letters: kwg::RunLetters<'a>,
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     ) -> error::Returns<Self> {
-        // the run letters, unless the tables are the lean arm's (rack lengths),
-        // which reads no more than the word graph, and only for a graph whose
-        // runs ascend, as a walk with them goes straight to a tile's node
+        // the run letters, unless the tables are the lean arm's (rack
+        // lengths), which reads no more than the word graph, and only for a
+        // graph whose runs ascend, as a walk with them goes straight to a
+        // tile's node
         let run_letter_bits = (run_letters.of(graphs.words())?)
             .filter(|_| graphs.rack_lengths().is_none())
             .cloned();
@@ -3271,9 +3274,9 @@ impl<
         self.init_after_scoreless_turns(board_tiles, racks, 0, 0);
     }
 
-    // as init, after this many passes and this many scoreless turns (the zeros,
-    // which count the passes too) as the game counts them: a line of the search
-    // ends when they reach the config's counts
+    // as init, after this many passes and this many scoreless turns (the
+    // zeros, which count the passes too) as the game counts them: a line of
+    // the search ends when they reach the config's counts
     pub fn init_after_scoreless_turns<const SEATS: usize>(
         &mut self,
         board_tiles: &[u8],
@@ -3332,7 +3335,8 @@ impl<
         !root || self.root_moves.is_none_or(|moves| moves.pass)
     }
 
-    // reset the position searched to the one to solve, computing its key afresh
+    // reset the position searched to the one to solve, computing its key
+    // afresh
     #[inline]
     fn reset_position(&mut self) {
         let alphabet = self.game_config.alphabet();
@@ -3652,7 +3656,8 @@ impl<
         }
     }
 
-    // the value for player_idx if both players pass now, each losing their rack
+    // the value for player_idx if both players pass now, each losing their
+    // rack
     #[inline(always)]
     fn both_pass_value(&self, player_idx: u8) -> equity::Equity {
         if !TWO_SEATS {
@@ -3678,11 +3683,11 @@ impl<
     }
 
     // the ceiling on what player_idx's last tile adds after their move from
-    // this ply (its zone set there): the larger of the both-pass value and that
-    // tile's highest single placement with the opponent's rack counted double.
-    // Placements on lanes the move left alone are read from this ply's list,
-    // made before the move; zone lanes are generated only when the best found
-    // so far, the both-pass value included, is at or under need
+    // this ply (its zone set there): the larger of the both-pass value and
+    // that tile's highest single placement with the opponent's rack counted
+    // double. Placements on lanes the move left alone are read from this ply's
+    // list, made before the move; zone lanes are generated only when the best
+    // found so far, the both-pass value included, is at or under need
     #[inline(always)]
     fn one_tile_bound(
         &mut self,
@@ -3955,8 +3960,8 @@ impl<
     }
 
     // a child of ply's node about to be entered: that node's plays out, kept
-    // while its list is the one they were found for, and the lists generated so
-    // far, past which the child's own list is numbered
+    // while its list is the one they were found for, and the lists generated
+    // so far, past which the child's own list is numbered
     #[inline(always)]
     fn enter_outs(&mut self, ply: usize) {
         let work_buffer = &mut self.work_buffer;
@@ -4042,9 +4047,9 @@ impl<
     }
 
     // the cap on player_idx's move from ply before it is placed: by the
-    // highest-scoring play out the node keeps that the move filled no square of
-    // the zone of (fills), its score minus that play's score minus twice the
-    // rack the mover keeps; with its slot, when no higher than alpha
+    // highest-scoring play out the node keeps that the move filled no square
+    // of the zone of (fills), its score minus that play's score minus twice
+    // the rack the mover keeps; with its slot, when no higher than alpha
     #[inline(always)]
     fn out_cap(
         &self,
@@ -4081,9 +4086,9 @@ impl<
     }
 
     // a debug build's check of a skip (out_cap), the move placed: the play out
-    // is one of the opponent's on the position after it, at its score, and, for
-    // the first few skips of a solver, a solve of the reply from there values
-    // the move at no more than the cap; true, as it asserts the rest
+    // is one of the opponent's on the position after it, at its score, and,
+    // for the first few skips of a solver, a solve of the reply from there
+    // values the move at no more than the cap; true, as it asserts the rest
     #[inline(never)]
     fn check_out_skip(
         &mut self,
@@ -4402,8 +4407,8 @@ impl<
         let mut push = |play: &movegen::Play, uses: u32, placed: usize| {
             add_placement(list, ordered, play, uses, placed, rack.len(), out_bonus)
         };
-        // the lanes walked that only the move two plies up changed are kept for
-        // the later replies to the same list
+        // the lanes walked that only the move two plies up changed are kept
+        // for the later replies to the same list
         let (keep_rows, keep_cols) = (only_rows & !copy_rows, only_cols & !copy_cols);
         #[cfg(debug_assertions)]
         let mut from_pool = Vec::new();
@@ -4582,13 +4587,13 @@ impl<
     }
 
     // the longest line from the position to solve, player_idx to move: a move
-    // that does not end it places tiles and leaves the mover some, or passes; a
-    // pass answering a pass ends it, as does a pass bringing the scoreless turns
-    // to the config's count, and a play out. A mover holding one tile can pass
-    // before and after every tile the other places, so its line can run a ply
-    // longer than any a mover holding more can make; a rack with no tiles can
-    // only pass, as a rack holding its last tile does short of ending the game,
-    // so it counts as one tile
+    // that does not end it places tiles and leaves the mover some, or passes;
+    // a pass answering a pass ends it, as does a pass bringing the scoreless
+    // turns to the config's count, and a play out. A mover holding one tile
+    // can pass before and after every tile the other places, so its line can
+    // run a ply longer than any a mover holding more can make; a rack with no
+    // tiles can only pass, as a rack holding its last tile does short of
+    // ending the game, so it counts as one tile
     #[inline(always)]
     fn longest_line(&self, player_idx: u8) -> usize {
         if !TWO_SEATS {
@@ -4681,7 +4686,8 @@ impl<
                 (max_depth + 2).min(longest as i8)
             };
             self.work_buffer.max_depth = max_depth;
-            // the first pass always finishes, so a solve cut short still has a value
+            // the first pass always finishes, so a solve cut short still has a
+            // value
             self.work_buffer.check_limits = max_depth > 1 && limited;
             self.work_buffer.nodes = 0;
             self.work_buffer.next_look = self.work_buffer.cadence;
@@ -4807,9 +4813,9 @@ impl<
             self.work_buffer.at_root = true;
             return self.negamax_eval(0, player_idx, depth, alpha, beta, self.entering());
         }
-        // a timed solve's pass: a stopped one of the same position and pass goes
-        // on where it stopped, its moves placed again on the board as it left
-        // them; any other is dropped. A limit keeps this one's frames
+        // a timed solve's pass: a stopped one of the same position and pass
+        // goes on where it stopped, its moves placed again on the board as it
+        // left them; any other is dropped. A limit keeps this one's frames
         let pass = (
             self.root_key(player_idx, self.entering()),
             player_idx,
@@ -4870,8 +4876,8 @@ impl<
         let center = i64::from(last_valuation.raw());
         let lo = equity::Equity::new(i32::try_from(center - width).unwrap_or(i32::MIN));
         let hi = equity::Equity::new(i32::try_from(center + width).unwrap_or(i32::MAX));
-        // a stopped search with the full window goes on as that, the narrow one
-        // having been searched
+        // a stopped search with the full window goes on as that, the narrow
+        // one having been searched
         let full = (self.work_buffer.stopped).is_some_and(|(_, mover, depth, alpha, beta)| {
             mover == player_idx
                 && depth == max_depth
@@ -5005,9 +5011,10 @@ impl<
 
     // solve_within, deepening on from a depth a solve of the same position on
     // this table finished, with the value it found there, as a page solving in
-    // steps does: the first pass is the next depth, which a limit may stop, and
-    // a solve stopped there answers from the depth it was given. A pass a limit
-    // stopped goes on where it stopped, the table (taken and given) carrying it
+    // steps does: the first pass is the next depth, which a limit may stop,
+    // and a solve stopped there answers from the depth it was given. A pass a
+    // limit stopped goes on where it stopped, the table (taken and given)
+    // carrying it
     #[inline(always)]
     pub fn solve_within_after(
         &mut self,
@@ -5027,12 +5034,12 @@ impl<
     }
 
     // the move for player_idx to play, lead being their score less the other's
-    // (a game is won when lead plus the value of the rest is above zero). Under
-    // a time or state limit, a quarter of it first asks whether any move wins;
-    // then the solve runs on the same table and clock, a tenth kept back once a
-    // move won. The solve's answer is played when it finished or no win was
-    // found; else the found win is kept: the answer if it is the winning move
-    // or a check in the tenth shows it wins, else the winning move
+    // (a game is won when lead plus the value of the rest is above zero).
+    // Under a time or state limit, a quarter of it first asks whether any move
+    // wins; then the solve runs on the same table and clock, a tenth kept back
+    // once a move won. The solve's answer is played when it finished or no win
+    // was found; else the found win is kept: the answer if it is the winning
+    // move or a check in the tenth shows it wins, else the winning move
     pub fn best_move_to_win(
         &mut self,
         player_idx: u8,
@@ -5140,8 +5147,8 @@ impl<
 
     // whether player_idx's move play from the position to solve is worth more
     // than margin: its reply asked depth by depth with a zero-width window,
-    // within the limits on the clock as it stands, the table kept; false unless
-    // the reply's search reaches the end of every line
+    // within the limits on the clock as it stands, the table kept; false
+    // unless the reply's search reaches the end of every line
     #[inline]
     fn move_wins(
         &mut self,
@@ -5214,12 +5221,12 @@ impl<
     }
 
     // every move of player_idx from the position to solve (each that places
-    // tiles, and the pass), each with its value: its own, less its reply's, the
-    // reply searched depth by depth with a full window on the table kept (warm
-    // from a solve before it), till no line is cut short by the depth (exact)
-    // or a limit stops it (the value of the last depth it finished, or none).
-    // Best first, by value, then as the solve's root orders them. The limits
-    // are on one clock for all of them
+    // tiles, and the pass), each with its value: its own, less its reply's,
+    // the reply searched depth by depth with a full window on the table kept
+    // (warm from a solve before it), till no line is cut short by the depth
+    // (exact) or a limit stops it (the value of the last depth it finished, or
+    // none). Best first, by value, then as the solve's root orders them. The
+    // limits are on one clock for all of them
     pub fn value_first_moves(
         &mut self,
         player_idx: u8,
@@ -5421,8 +5428,8 @@ impl<
         }
     }
 
-    // a node entered: its value at once (at depth 0, or from the table), or its
-    // frame pushed, its moves generated and ordered
+    // a node entered: its value at once (at depth 0, or from the table), or
+    // its frame pushed, its moves generated and ordered
     fn enter_node(&mut self, node: Enter, root: Option<bool>) -> error::Returns<Option<Searched>> {
         let Enter {
             ply,
@@ -5440,8 +5447,8 @@ impl<
             }));
         }
         // a pass's root, the only node that records moves for a solve stopped
-        // partway (the principal variation also searches from ply 0, never as a
-        // root)
+        // partway (the principal variation also searches from ply 0, never as
+        // a root)
         let root = root.unwrap_or_else(|| std::mem::take(&mut self.work_buffer.at_root));
 
         if self.progress.is_some() {
@@ -5449,8 +5456,8 @@ impl<
         }
         self.work_buffer.searched += 1;
 
-        // the table is looked at every node, the clock and the memory every few
-        // nodes, the fewer the slower they come (time_or_memory_passed)
+        // the table is looked at every node, the clock and the memory every
+        // few nodes, the fewer the slower they come (time_or_memory_passed)
         if self.work_buffer.check_limits {
             let work_buffer = &mut self.work_buffer;
             work_buffer.nodes += 1;
@@ -5467,9 +5474,9 @@ impl<
         }
 
         // a value stored deep enough answers when it is exact or a bound past
-        // the window; its move goes first either way. A bound inside the window
-        // does not narrow it, so what this search finds is bounded by the
-        // window alone, and a full window always finds the exact value
+        // the window; its move goes first either way. A bound inside the
+        // window does not narrow it, so what this search finds is bounded by
+        // the window alone, and a full window always finds the exact value
         let key = if root {
             self.root_key(player_idx, scoreless.clone())
         } else {
@@ -5747,9 +5754,9 @@ impl<
                 }
                 // for a move that brings its player to a last tile, its score
                 // plus one_tile_bound caps its value; a cap no higher than
-                // alpha is used as the value in place of the reply's search (an
-                // upper bound, as a fail low gives). Below the root only, where
-                // depth is at least 2
+                // alpha is used as the value in place of the reply's search
+                // (an upper bound, as a fail low gives). Below the root only,
+                // where depth is at least 2
                 let Enter { alpha, beta, .. } = self.work_buffer.frames[t].node;
                 // a remembered play out the move leaves alone caps it, as the
                 // reply's search would take that play at that value; a cap no
@@ -5846,10 +5853,11 @@ impl<
                 }));
             }
 
-            // the pass, unless a move placing tiles has already reached beta: it
-            // ends the line when it answers a pass or brings the scoreless turns
-            // to the config's count, each player losing their rack. The depth
-            // stays the same across a forced pass (no move placing tiles)
+            // the pass, unless a move placing tiles has already reached beta:
+            // it ends the line when it answers a pass or brings the scoreless
+            // turns to the config's count, each player losing their rack. The
+            // depth stays the same across a forced pass (no move placing
+            // tiles)
             let pass = self.allows_pass(self.work_buffer.frames[t].root);
             let frame = &mut self.work_buffer.frames[t];
             frame.next = next;
@@ -6317,14 +6325,14 @@ impl<
         self.work_buffer.pending = None;
     }
 
-    // the principal variation of the deepest pass that finished: each move with
-    // the value of the position it is played from, for its mover, read from the
-    // table to the end of the line or as deep as that pass went; a position the
-    // table cannot answer exactly is searched again with a full window, but
-    // while a stopped pass waits, it ends the line, as a search would replace
-    // entries the pass reads. A stopped solve's line starts with the move it
-    // answers with. The line read last is read again while the position, the
-    // mover, the deepest finished pass, and that move stay
+    // the principal variation of the deepest pass that finished: each move
+    // with the value of the position it is played from, for its mover, read
+    // from the table to the end of the line or as deep as that pass went; a
+    // position the table cannot answer exactly is searched again with a full
+    // window, but while a stopped pass waits, it ends the line, as a search
+    // would replace entries the pass reads. A stopped solve's line starts with
+    // the move it answers with. The line read last is read again while the
+    // position, the mover, the deepest finished pass, and that move stay
     #[inline]
     pub fn collect_pv(
         &mut self,
@@ -6350,8 +6358,8 @@ impl<
         Ok(())
     }
 
-    // what a line of player_idx to move is read for: the key of the position to
-    // solve, the mover, and the deepest finished pass
+    // what a line of player_idx to move is read for: the key of the position
+    // to solve, the mover, and the deepest finished pass
     #[inline]
     fn line_of(&mut self, player_idx: u8) -> (u64, u8, i8) {
         self.work_buffer.root_seat = player_idx;
@@ -6446,8 +6454,8 @@ impl<
                         tiles: [][..].into(),
                     },
                 ));
-                // a pass answering a pass, or bringing the scoreless turns to the
-                // config's count, ends the line
+                // a pass answering a pass, or bringing the scoreless turns to
+                // the config's count, ends the line
                 if self.pass_ends_the_line(scoreless.clone()) {
                     break;
                 }
@@ -6612,7 +6620,8 @@ impl<
         }
     }
 
-    // the game_config, kwg, and arm_tables this solver was made with, by address
+    // the game_config, kwg, and arm_tables this solver was made with, by
+    // address
     #[inline(always)]
     fn made_with(&self) -> [usize; 3] {
         [
@@ -6790,10 +6799,11 @@ impl<
         Ok(())
     }
 
-    // a search with tiles in the bag pools every tile off the board at its root
-    // (the mover's rack and the unseen ones): each endgame inside it, whatever
-    // the deal, takes its lanes' moves from the same lists (LanePool), each of
-    // its threads' pools held to its share of the memory limit (POOL_SHARE)
+    // a search with tiles in the bag pools every tile off the board at its
+    // root (the mover's rack and the unseen ones): each endgame inside it,
+    // whatever the deal, takes its lanes' moves from the same lists
+    // (LanePool), each of its threads' pools held to its share of the memory
+    // limit (POOL_SHARE)
     fn pool_lanes(
         &mut self,
         mover_rack: &[u8],
@@ -6854,9 +6864,9 @@ impl<
         )
     }
 
-    // the search with tiles in the bag that progress holds, going on from where
-    // the last solve given it stopped, its moves valued on this many threads
-    // (a wasm build runs one whatever is given)
+    // the search with tiles in the bag that progress holds, going on from
+    // where the last solve given it stopped, its moves valued on this many
+    // threads (a wasm build runs one whatever is given)
     #[inline]
     pub fn resume_peg(
         &mut self,
@@ -6942,8 +6952,8 @@ impl<
                 return Err(e);
             }
         };
-        // the endgames keep what they learn in this solver's table, lent to the
-        // one solving them, so each knows what the others found
+        // the endgames keep what they learn in this solver's table, lent to
+        // the one solving them, so each knows what the others found
         self.swap_tables(&mut sub)?;
         // the search's lane pool, kept with its progress between solves
         std::mem::swap(&mut sub.work_buffer.lane_pool, &mut progress.lanes);
@@ -7091,10 +7101,10 @@ impl<
 
     // the search with tiles in the bag, its endgames solved by sub. Deepening,
     // the first pass values the placements by score, highest first, then the
-    // other moves, and each later pass the moves best first by the pass before;
-    // a limit may stop it anywhere, and the answer is the best move of the
-    // deepest pass that valued every move, or, the first stopped, the best of
-    // those it valued, none before it valued one. A pass keeps what it has
+    // other moves, and each later pass the moves best first by the pass
+    // before; a limit may stop it anywhere, and the answer is the best move of
+    // the deepest pass that valued every move, or, the first stopped, the best
+    // of those it valued, none before it valued one. A pass keeps what it has
     // valued, so a solve resuming it goes on at the move it stopped at, and
     // the positions it valued below that move stay valued (state.searched)
     fn peg_bag_by(
@@ -7444,12 +7454,12 @@ impl<
     // a pass's moves from state.next on, valued on threads. Each thread takes
     // the next move and split not yet taken, the costliest by the pass before
     // first: a costly move's splits spread over the threads, and none is begun
-    // as the others end. This thread works with sub (its listener and the table
-    // lent to it); each other one works with a solver of its own, given the
-    // table it left the pass before (state.tables). They run on one clock,
-    // sharing what they value below the moves (state.searched). Whether a limit
-    // stopped the pass; the moves it valued in every split then go first in the
-    // order, so a solve resuming the pass goes on after them
+    // as the others end. This thread works with sub (its listener and the
+    // table lent to it); each other one works with a solver of its own, given
+    // the table it left the pass before (state.tables). They run on one clock,
+    // sharing what they value below the moves (state.searched). Whether a
+    // limit stopped the pass; the moves it valued in every split then go first
+    // in the order, so a solve resuming the pass goes on after them
     fn value_on_threads<At: Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()> + Sync>(
         sub: &mut Self,
         klv: &klv::Klv<L>,
@@ -7522,8 +7532,8 @@ impl<
             return Ok(true); // stopped, nothing valued
         };
         let next = AtomicUsize::new(0);
-        // the tasks (each a move's place in the rest of the order and a split),
-        // the costliest by the pass before first, ties in the order
+        // the tasks (each a move's place in the rest of the order and a
+        // split), the costliest by the pass before first, ties in the order
         let mut taking = cells_of(Some(tasks), 0usize)?;
         (taking.iter_mut().enumerate()).for_each(|(task, at)| *at = task);
         taking.retain(|&task| {
@@ -7573,8 +7583,8 @@ impl<
         let handing = AtomicUsize::new(0);
         // a thread's share: each move and split it valued (by its task, the
         // move's place in the rest of the order times the splits, plus the
-        // split's), with the value, the chance to win, whether it was exact, and
-        // the time it took; and whether a limit stopped it
+        // split's), with the value, the chance to win, whether it was exact,
+        // and the time it took; and whether a limit stopped it
         type Share = (Vec<(usize, f64, f64, bool, std::time::Duration)>, bool);
         let stopped_by = |limits: &BagLimits| {
             stop.store(true, Relaxed);
@@ -7665,7 +7675,8 @@ impl<
                 let floor = help.floor.load(Relaxed);
                 let floor = (floor != NO_FLOOR).then(|| f64::from_bits(floor));
                 let (info, work, splits) = &*work;
-                // the info set a root move handed over is a move below the root
+                // the info set a root move handed over is a move below the
+                // root
                 search.ply = 1;
                 margins.clear();
                 let helped = search.info_move(info, &work[j], splits, floor, &mut margins);
@@ -7893,12 +7904,12 @@ impl std::fmt::Display for PegUnsupported {
     }
 }
 
-// a position with tiles in the bag to search: the mover, the board, the mover's
-// rack, the tiles they cannot see (a count per tile), how many of those are in
-// the bag (the rest on the opponent's rack), the mover's lead, the passes and
-// scoreless turns so far, each player's exchanges, what the search takes each
-// player to know, and the tiles of the unseen the mover knows are on the
-// opponent's rack (none, or a phony's taken back)
+// a position with tiles in the bag to search: the mover, the board, the
+// mover's rack, the tiles they cannot see (a count per tile), how many of
+// those are in the bag (the rest on the opponent's rack), the mover's lead,
+// the passes and scoreless turns so far, each player's exchanges, what the
+// search takes each player to know, and the tiles of the unseen the mover
+// knows are on the opponent's rack (none, or a phony's taken back)
 #[derive(Clone)]
 pub struct PegBagPosition {
     pub mover: u8,
@@ -7914,14 +7925,14 @@ pub struct PegBagPosition {
 }
 
 // what a search with tiles in the bag takes each player to know once the first
-// move is made. InfoSets, the target: each player to move chooses blind, by the
-// mean over every split of what they cannot see (weighed by its deals) of the
-// other's value as the other then sees it, until the bag empties; the chance to
-// win counts first, then the mean margin. Not the whole game either: a player
-// infers nothing from the other's moves, and two blind players may want mixed
-// strategies. RandomDraws, a fast approximation: only the first move is blind,
-// both racks then known, each draw averaged over every set of tiles it may
-// bring
+// move is made. InfoSets, the target: each player to move chooses blind, by
+// the mean over every split of what they cannot see (weighed by its deals) of
+// the other's value as the other then sees it, until the bag empties; the
+// chance to win counts first, then the mean margin. Not the whole game either:
+// a player infers nothing from the other's moves, and two blind players may
+// want mixed strategies. RandomDraws, a fast approximation: only the first
+// move is blind, both racks then known, each draw averaged over every set of
+// tiles it may bring
 #[derive(Clone, PartialEq)]
 pub enum PegModel {
     InfoSets,
@@ -7969,10 +7980,10 @@ impl PegBagChoices {
     };
 }
 
-// a search with tiles in the bag that goes on across solves: each split of the tiles the
-// mover cannot see (the opponent's rack, the bag's counts, the deals giving
-// it), what it is, how far it has got, and the endgames and nodes its solves
-// searched on the thread solving it
+// a search with tiles in the bag that goes on across solves: each split of the
+// tiles the mover cannot see (the opponent's rack, the bag's counts, the deals
+// giving it), what it is, how far it has got, and the endgames and nodes its
+// solves searched on the thread solving it
 pub struct PegBagProgress {
     position: PegBagPosition,
     splits: Vec<(Vec<u8>, Vec<u8>, u64)>,
@@ -8899,8 +8910,8 @@ fn peg_bag_answer(state: &PegBagState, out_of_memory: bool) -> PegBagResult {
     }
 }
 
-// the best of these moves: the most wins, then the best mean margin, ties going
-// to the move found first
+// the best of these moves: the most wins, then the best mean margin, ties
+// going to the move found first
 fn peg_bag_best(reached: &[usize], valued: &[Option<PegBagValue>]) -> usize {
     let mut best = reached[0];
     for &i in &reached[1..] {
@@ -8971,7 +8982,8 @@ fn scoreless_turns_end(
             }))
 }
 
-// count the one-in-bag win and mean before clamping the reported margins to i32
+// count the one-in-bag win and mean before clamping the reported margins to
+// i32
 #[derive(Default)]
 struct PegOutcomes {
     deals: u64,
@@ -9029,9 +9041,9 @@ fn binom(n: usize, k: usize) -> u64 {
 
 // every way a pool of tiles (a count per tile) splits into n tiles and the
 // rest, to f: the n's counts, the rest's counts, and how many deals give that
-// split, the product, tile by tile, of the ways to choose the n's copies of it.
-// The splits of the tiles one player cannot see into the other's rack and the
-// bag, and those of the bag into a draw and what stays, are each this
+// split, the product, tile by tile, of the ways to choose the n's copies of
+// it. The splits of the tiles one player cannot see into the other's rack and
+// the bag, and those of the bag into a draw and what stays, are each this
 fn each_split(pool: &[u8], n: usize, f: &mut impl FnMut(&[u8], &[u8], u64)) {
     let mut cap = vec![0usize; pool.len() + 1];
     for t in (0..pool.len()).rev() {
@@ -9051,8 +9063,8 @@ fn each_split(pool: &[u8], n: usize, f: &mut impl FnMut(&[u8], &[u8], u64)) {
 
 // a position with tiles in the bag as a search with the racks known walks it:
 // the board, each rack (sorted), the bag's counts, the player to move, the
-// scoreless turns before it (the passes, the zeros, and whether the line's move
-// before was a pass), and each player's exchanges so far
+// scoreless turns before it (the passes, the zeros, and whether the line's
+// move before was a pass), and each player's exchanges so far
 #[derive(Clone, Default)]
 struct InBag {
     board: Vec<u8>,
@@ -9390,8 +9402,8 @@ impl InfoSet {
 
     // its key: the board's tiles, the mover's rack's counts, the mover, the
     // scoreless turns (and whether the move before was a pass), the exchanges
-    // made, and the lead (what the mover cannot see follows from the board with
-    // the rack), kept apart from a position's
+    // made, and the lead (what the mover cannot see follows from the board
+    // with the rack), kept apart from a position's
     fn key(&self) -> u64 {
         let mut key = zobrist(INFO_SETS);
         for (square, &tile) in self.board.iter().enumerate() {
@@ -9522,8 +9534,8 @@ struct TheirTurn {
 }
 
 // the moves at a position with tiles in the bag, in the order a tie between
-// them goes to the first: the pass, the placements as the generator finds them,
-// then the exchanges the bag allows, by how many tiles, then by tile
+// them goes to the first: the pass, the placements as the generator finds
+// them, then the exchanges the bag allows, by how many tiles, then by tile
 fn in_bag_moves<
     const LEAN: bool,
     N: kwg::Node,
@@ -10197,8 +10209,8 @@ impl<V: Clone> BagEntry<V> {
 // quarters of the entries would hold, it grows at once to twice as many, while
 // the program stays within its memory limit with the old ones still held, so
 // nothing is lost while it can grow. Refused, it keeps its size: a key not in
-// it takes the place of the first entry worth least on its way, and is not kept
-// when its first place is empty
+// it takes the place of the first entry worth least on its way, and is not
+// kept when its first place is empty
 #[derive(Clone)]
 struct BagTable<T> {
     entries: Vec<Option<(u64, T)>>,
@@ -10396,8 +10408,8 @@ impl BagValued {
         write(std::sync::Arc::make_mut(&mut shard))
     }
 
-    // for a deeper pass: the exact values kept, and the move found best at each
-    // other position, to be tried first there; a shard a copy shares made
+    // for a deeper pass: the exact values kept, and the move found best at
+    // each other position, to be tried first there; a shard a copy shares made
     // afresh in one walk, the copy keeping its own
     fn deepen(&mut self) {
         for shard in self.shards.iter_mut() {
@@ -10427,8 +10439,8 @@ impl BagValued {
 // place in that order it has reached (forward), one past the next a helper
 // takes from the end (back), and its floor as f64 bits (NO_FLOOR for none). A
 // helper values moves from the end into the shared table, so the task finds
-// them there; the task still values every move itself, so what it finds is what
-// it would find alone
+// them there; the task still values every move itself, so what it finds is
+// what it would find alone
 struct HandOver {
     work: std::sync::Mutex<Option<std::sync::Arc<HandOverWork>>>,
     open: std::sync::atomic::AtomicBool,
@@ -10596,12 +10608,12 @@ impl std::error::Error for NeedBagHeapValue {}
 
 // the search with tiles in the bag, under either model (PegModel): under
 // InfoSets each player to move chooses blind (info_value); under RandomDraws,
-// the fast approximation, both players know both racks; a draw is at random, so
-// a move's value is what it scores less the next mover's value over what the
-// draw may bring, each draw weighed by the deals that give it. Once a placement
-// empties the bag, sub solves the endgame. What it carries down, with the root
-// tasks' hand-overs on threads (by task, none off threads) and the one the
-// first info set it values opens
+// the fast approximation, both players know both racks; a draw is at random,
+// so a move's value is what it scores less the next mover's value over what
+// the draw may bring, each draw weighed by the deals that give it. Once a
+// placement empties the bag, sub solves the endgame. What it carries down,
+// with the root tasks' hand-overs on threads (by task, none off threads) and
+// the one the first info set it values opens
 struct BagSearch<
     's,
     'a,
@@ -10651,10 +10663,10 @@ impl<
         Ok(())
     }
 
-    // whether a move made at the position valued, its line leaving tiles in the
-    // bag, is valued by its equity (estimate): the passes estimating, one at
-    // its depth in the plies before the bag empties, the move the last of them
-    // it follows
+    // whether a move made at the position valued, its line leaving tiles in
+    // the bag, is valued by its equity (estimate): the passes estimating, one
+    // at its depth in the plies before the bag empties, the move the last of
+    // them it follows
     #[inline(always)]
     fn at_horizon(&self) -> bool {
         let depth = self.limits.depth.get();
@@ -10926,13 +10938,13 @@ impl<
         value
     }
 
-    // a position's value to its mover: the most any move gets them, a tie going
-    // to the move first in in_bag_moves's order. The move a shallower pass
-    // found best goes first, then the placements, highest score first; once one
-    // has a value, a placement that empties the bag is only asked whether its
-    // endgame is worth little enough for it to be the best, and is valued only
-    // if so (endgame_below); a pass or another placement is valued only if a
-    // bound leaves it room to be the best (cannot_beat)
+    // a position's value to its mover: the most any move gets them, a tie
+    // going to the move first in in_bag_moves's order. The move a shallower
+    // pass found best goes first, then the placements, highest score first;
+    // once one has a value, a placement that empties the bag is only asked
+    // whether its endgame is worth little enough for it to be the best, and is
+    // valued only if so (endgame_below); a pass or another placement is valued
+    // only if a bound leaves it room to be the best (cannot_beat)
     fn node(&mut self, pos: &mut InBag) -> error::Returns<f64> {
         // read even where the position has its value: a node may visit a
         // great many valued ones, each exchange times each draw, between two
@@ -11059,8 +11071,8 @@ impl<
                     if best.1 != usize::MAX
                         && word.iter().filter(|&&tile| tile != 0).count() >= bag_len =>
                 {
-                    // the best so far, or a tie with it coming first, needs the
-                    // next mover's endgame worth score - best at most
+                    // the best so far, or a tie with it coming first, needs
+                    // the next mover's endgame worth score - best at most
                     let room = f64::from(score.raw()) - best.0;
                     let most = if i < best.1 {
                         room.floor()
@@ -11085,10 +11097,10 @@ impl<
     }
 
     // whether a pass or a placement that leaves tiles in the bag cannot be the
-    // best at pos, without valuing it: it gets its mover at most what it scores
-    // less the least the next mover gets after each draw (least), worth less
-    // than the best so far, or no more with the best coming first. An exchange,
-    // or a pass that ends the game, is never ruled out this way
+    // best at pos, without valuing it: it gets its mover at most what it
+    // scores less the least the next mover gets after each draw (least), worth
+    // less than the best so far, or no more with the best coming first. An
+    // exchange, or a pass that ends the game, is never ruled out this way
     fn cannot_beat(
         &mut self,
         pos: &mut InBag,
@@ -11238,9 +11250,9 @@ impl<
         });
     }
 
-    // the endgame's value to its mover when it is below beta (a whole number of
-    // millipoints, as every endgame value is), else none: searched below beta
-    // alone, which stops sooner than a search for the value
+    // the endgame's value to its mover when it is below beta (a whole number
+    // of millipoints, as every endgame value is), else none: searched below
+    // beta alone, which stops sooner than a search for the value
     fn endgame_below(&mut self, pos: &InBag, beta: f64) -> error::Returns<Option<f64>> {
         if let Some(value) = self.played_out(pos) {
             return Ok((value < beta).then_some(value));
@@ -11356,11 +11368,11 @@ impl<
                 Ok(f64::from(score.raw()) - sum / total as f64)
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
-                // the game's end where the pass answers a pass the line made or
-                // brings the scoreless turns to the config's count, else the
-                // next mover's value. A pass answering a pass ends the line as
-                // an empty bag's endgame ends it: the position is as it was two
-                // plies back
+                // the game's end where the pass answers a pass the line made
+                // or brings the scoreless turns to the config's count, else
+                // the next mover's value. A pass answering a pass ends the
+                // line as an empty bag's endgame ends it: the position is as
+                // it was two plies back
                 if pos.a_pass_ends(self.gc) {
                     return Ok(pos.racks_lost(self.gc));
                 }
@@ -11375,9 +11387,9 @@ impl<
                 Ok(-theirs?)
             }
             movegen::Play::Exchange { tiles } => {
-                // over the draws of as many tiles from the bag, made before the
-                // tiles go back as GameState::play makes them: the game's end
-                // where the turn ends it, else the next mover's value
+                // over the draws of as many tiles from the bag, made before
+                // the tiles go back as GameState::play makes them: the game's
+                // end where the turn ends it, else the next mover's value
                 let zeros = if self.gc.exchanges_are_zeros() {
                     pos.zeros.saturating_add(1)
                 } else {
@@ -11543,12 +11555,12 @@ impl<
     // what the player to move at info gets under InfoSets (their chance to win
     // with their mean margin), choosing blind: the move whose mean over every
     // split of what they cannot see, weighed by its deals, is best, the chance
-    // first, then the margin, a tie going to the first in in_bag_moves's order.
-    // The move a shallower pass found best goes first, then the placements,
-    // highest score first; a move stops once the splits left cannot lift its
-    // chance to the best's (info_move). The chances come first, then the
-    // margins of the moves at the best chance alone, a split whose margin the
-    // chance's search left unfound solved whole
+    // first, then the margin, a tie going to the first in in_bag_moves's
+    // order. The move a shallower pass found best goes first, then the
+    // placements, highest score first; a move stops once the splits left
+    // cannot lift its chance to the best's (info_move). The chances come
+    // first, then the margins of the moves at the best chance alone, a split
+    // whose margin the chance's search left unfound solved whole
     fn info_value(&mut self, info: &InfoSet) -> error::Returns<(f64, f64)> {
         // read even where the info set has its value, as node does
         if self.heap.is_none() {
@@ -11693,8 +11705,8 @@ impl<
             let Some(win) = self.info_move(info, &moves[i], splits, floor, margins)? else {
                 continue;
             };
-            // only the moves at the best chance are read below: those the floor
-            // passes are let go as it rises, and none is kept below it
+            // only the moves at the best chance are read below: those the
+            // floor passes are let go as it rises, and none is kept below it
             if floor.is_none_or(|floor| win > floor) {
                 floor = Some(win);
                 valued.clear();
@@ -11845,10 +11857,11 @@ impl<
         Ok(Some(win / total))
     }
 
-    // a move's chance to win at info in one split, as info_split finds it, with
-    // its margin where that came too: a placement that empties the bag asks its
-    // endgame only whether the next mover's value leaves the mover a win or a
-    // tie (endgame_below), which finds the margin of either but not of a loss
+    // a move's chance to win at info in one split, as info_split finds it,
+    // with its margin where that came too: a placement that empties the bag
+    // asks its endgame only whether the next mover's value leaves the mover a
+    // win or a tie (endgame_below), which finds the margin of either but not
+    // of a loss
     fn info_split_chance(
         &mut self,
         info: &InfoSet,
@@ -11954,8 +11967,8 @@ impl<
                 Ok((1.0 - w, f64::from(score.raw()) - m))
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
-                // the game's end where the pass answers a pass the line made or
-                // brings the scoreless turns to the config's count
+                // the game's end where the pass answers a pass the line made
+                // or brings the scoreless turns to the config's count
                 let (passes, zeros) = (info.passes.saturating_add(1), info.zeros.saturating_add(1));
                 if info.answering || scoreless_turns_end(self.gc, Some(&info.board), passes, zeros)
                 {
@@ -12129,8 +12142,8 @@ mod tests {
     type ReferenceState = (u8, Vec<u8>, Vec<u8>, Vec<u8>, u8, u8, u8, u8, bool);
 
     // a reference solve's fixed parts, carried down its recursion, and the
-    // states it has valued, since the scoreless turns the config counts to make
-    // the pass lines many
+    // states it has valued, since the scoreless turns the config counts to
+    // make the pass lines many
     struct Reference<'s, N: kwg::Node, L: kwg::Node> {
         gc: &'s game_config::GameConfig,
         kwg: &'s std::sync::Arc<kwg::Kwg<N>>,
@@ -12139,13 +12152,13 @@ mod tests {
         memo: super::fash::MyHashMap<ReferenceState, f32>,
     }
 
-    // the value of the position for the mover, by a plain search with no table:
-    // passes and zeros are the scoreless turns so far, ending the game at the
-    // config's counts, and answering whether the game's last turn before the
-    // search was a pass, which a pass here answers and so ends the game. The
-    // search counts its own passes to the end, which values every position as
-    // ending a pass answering a pass does: the position is as it was two plies
-    // back
+    // the value of the position for the mover, by a plain search with no
+    // table: passes and zeros are the scoreless turns so far, ending the game
+    // at the config's counts, and answering whether the game's last turn
+    // before the search was a pass, which a pass here answers and so ends the
+    // game. The search counts its own passes to the end, which values every
+    // position as ending a pass answering a pass does: the position is as it
+    // was two plies back
     fn reference<N: kwg::Node, L: kwg::Node>(
         fixed: &mut Reference<'_, N, L>,
         board: &[u8],
@@ -12936,8 +12949,8 @@ mod tests {
     #[inline]
     fn every_first_move_is_valued_exactly_warm_or_cold() {
         // each first move's value, with no limit, is exact; the best is the
-        // solve's, none is more, and a solver warm from that solve values every
-        // move as a cold one does
+        // solve's, none is more, and a solver warm from that solve values
+        // every move as a cold one does
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -13927,10 +13940,10 @@ mod tests {
     #[inline]
     fn a_timed_solve_on_a_slow_clock_looks_at_every_node() {
         // a clock moving twice LOOK_EVERY at each read: each look finds more
-        // than LOOK_EVERY gone, so the looks come twice as often each time, and
-        // the next step's solver, given the table, looks from its first node on
-        // and stops a few nodes in, past its limit of sixteen LOOK_EVERY (a
-        // look every LIMIT_CADENCE nodes would search 64 first)
+        // than LOOK_EVERY gone, so the looks come twice as often each time,
+        // and the next step's solver, given the table, looks from its first
+        // node on and stops a few nodes in, past its limit of sixteen
+        // LOOK_EVERY (a look every LIMIT_CADENCE nodes would search 64 first)
         static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         fn slow() -> std::time::Duration {
             let reads = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -14208,8 +14221,8 @@ mod tests {
     #[inline]
     fn the_order_ignores_generation_order() {
         // the list reversed, or rotated, sorts the same: by valuation, ties by
-        // play, each index its place; a table move goes first and the rest keep
-        // their order
+        // play, each index its place; a table move goes first and the rest
+        // keep their order
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -14422,14 +14435,14 @@ mod tests {
     #[test]
     #[inline]
     fn every_table_copies_the_same_lanes() {
-        // no table read beside the word graph turns the lane copy off: with the
-        // anagrams, the rack lengths, or neither, each with and without the run
-        // letters, after each move and reply (a pass among them) a lane the
-        // reply leaves alone is copied when an earlier reply to the same list
-        // walked it, as many lanes as the moves' zones alone say, the same
-        // count under every table, each list equal to a full generation; and
-        // full solves copy lanes under every table, valuing every position the
-        // same
+        // no table read beside the word graph turns the lane copy off: with
+        // the anagrams, the rack lengths, or neither, each with and without
+        // the run letters, after each move and reply (a pass among them) a
+        // lane the reply leaves alone is copied when an earlier reply to the
+        // same list walked it, as many lanes as the moves' zones alone say,
+        // the same count under every table, each list equal to a full
+        // generation; and full solves copy lanes under every table, valuing
+        // every position the same
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -14546,7 +14559,8 @@ mod tests {
                     egs.work_buffer.copied, expected,
                     "{tables} letters={letters}: the lanes copied along the lines"
                 );
-                // full solves, the search choosing which lists keep rack places
+                // full solves, the search choosing which lists keep rack
+                // places
                 let mut solver = new_solver();
                 let values = positions
                     .iter()
@@ -14587,9 +14601,10 @@ mod tests {
     #[test]
     #[inline]
     fn one_tile_bound_equals_a_full_generation() {
-        // after each move that brings its player to a last tile, one_tile_bound
-        // is the better of both passing and a full generation's best play out,
-        // on both arms; for some the best is on the zone's lanes
+        // after each move that brings its player to a last tile,
+        // one_tile_bound is the better of both passing and a full generation's
+        // best play out, on both arms; for some the best is on the zone's
+        // lanes
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -14852,9 +14867,10 @@ mod tests {
     }
 
     // the endgame command solves on a graph of the words the board can still
-    // take, whatever the racks: on it the solver answers as on the whole graph,
-    // under classic rules and under jumbled ones, whose words lie on the board
-    // with their tiles in any order (so BATH through TA, from B and H)
+    // take, whatever the racks: on it the solver answers as on the whole
+    // graph, under classic rules and under jumbled ones, whose words lie on
+    // the board with their tiles in any order (so BATH through TA, from B and
+    // H)
     #[test]
     #[inline]
     fn a_graph_pruned_to_the_words_the_board_can_take_solves_as_the_whole() {
@@ -14970,12 +14986,12 @@ mod tests {
         words
     }
 
-    // a move placing tiles: down or across, its lane, its first square, and its
-    // tiles, 0 where it plays through one on the board
+    // a move placing tiles: down or across, its lane, its first square, and
+    // its tiles, 0 where it plays through one on the board
     type PlayAt<'w> = (bool, i8, i8, &'w [u8]);
 
-    // the words a move made, read on the board after it: its own along its line
-    // and each across it through a tile it placed, of two letters or more
+    // the words a move made, read on the board after it: its own along its
+    // line and each across it through a tile it placed, of two letters or more
     fn words_made(
         gc: &game_config::GameConfig,
         board: &[u8],
@@ -15008,10 +15024,10 @@ mod tests {
 
     // the word prune keeps every word a later move can make, however the tiles
     // not on the board come to the racks: on boards of random moves, crowded
-    // now and then by tiles of letters no word holds, and along lines of random
-    // moves from each, every word that every move of each rack drawn from the
-    // tiles left makes (its own and each across it) is one the prune of the
-    // line's first board keeps; and the prune gives each word once, in
+    // now and then by tiles of letters no word holds, and along lines of
+    // random moves from each, every word that every move of each rack drawn
+    // from the tiles left makes (its own and each across it) is one the prune
+    // of the line's first board keeps; and the prune gives each word once, in
     // ascending order
     #[test]
     #[inline]
@@ -15038,9 +15054,9 @@ mod tests {
         let mut mg = movegen::KurniaMoveGenerator::new(&gc);
         let mut seed = 1u64;
         let mut random = move |n: usize| (splitmix64(&mut seed) % n as u64) as usize;
-        // a rack drawn from the tiles left, its every move, and the board after
-        // one of them chosen at random with the rack's other tiles put back;
-        // None when the rack has no move
+        // a rack drawn from the tiles left, its every move, and the board
+        // after one of them chosen at random with the rack's other tiles put
+        // back; None when the rack has no move
         let mut step = |board: &mut Vec<u8>,
                         left: &mut Vec<u8>,
                         each_move: &mut dyn FnMut(&[u8], PlayAt<'_>)|
@@ -15159,9 +15175,9 @@ mod tests {
     }
 
     // on boards of random moves, each rack drawn from the tiles not on the
-    // board makes the same moves, scored and in the same order, on the graph of
-    // the words the board can still take with its own tables of either arm as
-    // on the whole graph with the whole graph's tables
+    // board makes the same moves, scored and in the same order, on the graph
+    // of the words the board can still take with its own tables of either arm
+    // as on the whole graph with the whole graph's tables
     #[test]
     #[inline]
     fn the_graph_a_board_can_still_take_generates_as_the_whole() {
@@ -15252,8 +15268,8 @@ mod tests {
                             "lean={lean}"
                         );
                         compared += 1;
-                        // the game goes on by the rack's first move that places
-                        // tiles, if it has one
+                        // the game goes on by the rack's first move that
+                        // places tiles, if it has one
                         let first =
                             whole_generator
                                 .plays
@@ -15415,7 +15431,8 @@ mod tests {
                 continue;
             }
 
-            // no time at all: the first depth always finishes, and is the answer
+            // no time at all: the first depth always finishes, and is the
+            // answer
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
@@ -15535,8 +15552,8 @@ mod tests {
             assert_eq!(egs.work_buffer.table.room(), 4);
             crowded += usize::from(finished.last().unwrap().2 > 4);
 
-            // one state past the first depth's: the search stops within a later
-            // pass, or after it, and answers a depth that finished
+            // one state past the first depth's: the search stops within a
+            // later pass, or after it, and answers a depth that finished
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
@@ -15550,8 +15567,9 @@ mod tests {
             let solved = egs.solve_within(0, &limits).unwrap();
             if !solved.exact {
                 cut += 1;
-                // the finished pass's value, or that of a move the stopped pass
-                // found worth more; either way the depth is the finished pass's
+                // the finished pass's value, or that of a move the stopped
+                // pass found worth more; either way the depth is the finished
+                // pass's
                 assert!(
                     finished.iter().any(|&(d, v, _)| d == solved.depth
                         && (Some(v) == solved.value
@@ -15650,8 +15668,8 @@ mod tests {
     #[test]
     #[inline]
     fn a_solve_fits_a_small_stack() {
-        // a solve recurses a frame a ply, never a frame a move, so it runs on a
-        // thread with far less stack than a main thread has (a test's own
+        // a solve recurses a frame a ply, never a frame a move, so it runs on
+        // a thread with far less stack than a main thread has (a test's own
         // thread has more, so this one asks for a small one): full racks, as
         // many plies as they hold
         let gc = game_config::make_english_game_config();
@@ -15757,9 +15775,9 @@ mod tests {
     #[inline]
     fn a_rack_of_seven_of_one_tile_or_six_and_a_blank_is_keyed_like_any_other() {
         // a rack's key is made of a key for each count of each tile it holds,
-        // so a rack holding every copy it can of one tile is keyed as any other
-        // is: made move by move it is the key made afresh, and racks that
-        // differ in one tile key apart
+        // so a rack holding every copy it can of one tile is keyed as any
+        // other is: made move by move it is the key made afresh, and racks
+        // that differ in one tile key apart
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -15926,8 +15944,8 @@ mod tests {
         table.finish();
         assert_eq!(table.held, 4);
         assert!((2..=5).all(|key| table.probe(key).is_some()));
-        // more buckets than memory can hold are refused, and the table is as it
-        // was, not the program stopped
+        // more buckets than memory can hold are refused, and the table is as
+        // it was, not the program stopped
         assert!(!table.grow(usize::MAX));
         assert!(!table.growing());
         assert_eq!((table.buckets.len(), table.held), (2, 4));
@@ -15964,8 +15982,8 @@ mod tests {
             .filter(|&i| table.probe(key(i)).is_some())
             .collect::<Vec<_>>();
         assert_eq!(kept.len(), held);
-        // the bigger table is made empty over more than one store, then the old
-        // buckets move over more than one
+        // the bigger table is made empty over more than one store, then the
+        // old buckets move over more than one
         assert!(table.grow(4 * super::EMPTY_PIECE));
         table.advance();
         assert!(table.growing() && table.old.is_empty());
@@ -16062,17 +16080,18 @@ mod tests {
         );
     }
 
-    // the memory held as a counting allocator counts it: every bucket the table
-    // holds, with the rest. The limit lets the table double to 4 GROW_AT_ONCE
-    // buckets, then grow to 6 of them, a growing that leaves no room. An
-    // allocation then stops no solve while the old buckets wait to be moved: a
-    // stopped solve stores nothing more, so the growing would never end. One
-    // passing what they free stops a solve both while the table grows and after
+    // the memory held as a counting allocator counts it: every bucket the
+    // table holds, with the rest. The limit lets the table double to 4
+    // GROW_AT_ONCE buckets, then grow to 6 of them, a growing that leaves no
+    // room. An allocation then stops no solve while the old buckets wait to be
+    // moved: a stopped solve stores nothing more, so the growing would never
+    // end. One passing what they free stops a solve both while the table grows
+    // and after
     #[test]
     #[inline]
     fn the_buckets_a_growing_table_leaves_stop_no_solve() {
-        // a limit reads one count here, its bytes moved by what is held, as the
-        // count would move under a fixed limit
+        // a limit reads one count here, its bytes moved by what is held, as
+        // the count would move under a fixed limit
         const READ: usize = usize::MAX / 2;
         let size = std::mem::size_of::<[u64; 8]>();
         let at_once = super::GROW_AT_ONCE;
@@ -16194,11 +16213,11 @@ mod tests {
     }
 
     // a solve in steps, as a wasm32 page runs one: each step a new solver,
-    // given the table the steps before kept, stopped once it holds 30 positions
-    // more. A step never answers from a shallower depth than one before it did,
-    // and the steps end with the position's value; also with the table kept to
-    // 256 buckets by a memory limit no solve passes, where once it is full each
-    // step's entries replace earlier steps'
+    // given the table the steps before kept, stopped once it holds 30
+    // positions more. A step never answers from a shallower depth than one
+    // before it did, and the steps end with the position's value; also with
+    // the table kept to 256 buckets by a memory limit no solve passes, where
+    // once it is full each step's entries replace earlier steps'
     #[test]
     #[inline]
     fn a_solve_in_steps_on_a_kept_table_never_answers_shallower() {
@@ -16606,9 +16625,9 @@ mod tests {
     }
 
     // a rack's slots, found once, give each word the places rack_places gives
-    // it, by first slots and by last: racks of one to seven tiles (many alike),
-    // each word some of their tiles in any order, a blank as any letter, with
-    // squares played through between them
+    // it, by first slots and by last: racks of one to seven tiles (many
+    // alike), each word some of their tiles in any order, a blank as any
+    // letter, with squares played through between them
     #[test]
     #[inline]
     fn a_racks_slots_place_as_rack_places_does() {
@@ -16687,9 +16706,9 @@ mod tests {
     #[test]
     #[inline]
     fn swap_tables_refuses_a_solver_of_another_game() {
-        // swap_tables lends the table to a solver of the same game_config, kwg,
-        // and arm_tables and takes it back; any other is refused, and nothing
-        // moves
+        // swap_tables lends the table to a solver of the same game_config,
+        // kwg, and arm_tables and takes it back; any other is refused, and
+        // nothing moves
         let gc = game_config::make_english_game_config();
         let other_gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
@@ -17020,8 +17039,8 @@ mod tests {
     #[inline]
     fn the_scoreless_turns_key_a_position_apart() {
         // none is no key, so a placement's state keys as the position alone;
-        // each count of turns keys apart from the others, and so does a pass to
-        // answer
+        // each count of turns keys apart from the others, and so does a pass
+        // to answer
         assert_eq!(
             super::Scoreless::Counted {
                 passes: 0,
@@ -17086,8 +17105,8 @@ mod tests {
     #[test]
     #[inline]
     fn after_a_pass_an_opponent_who_can_only_pass_ends_the_game() {
-        // the game's last turn a pass (one pass, one zero), whether a pass or a
-        // phony taken back where the config counts it as one: B, playing
+        // the game's last turn a pass (one pass, one zero), whether a pass or
+        // a phony taken back where the config counts it as one: B, playing
         // nothing, passes, which answers it and ends the game, each losing
         // their rack (the A and the T are 2, the B 3)
         let (value, line) = line_after_scoreless_turns([&[1, 20], &[2]], 1, 1, 1);
@@ -17116,9 +17135,9 @@ mod tests {
     #[inline]
     fn a_forced_pass_uses_no_depth() {
         // the other side's Z fits no word, so its every turn is a forced pass:
-        // a two-ply search sees the mover's two B plays (no word takes both) to
-        // the end, the full value; a pass costing a ply would stop after the
-        // first
+        // a two-ply search sees the mover's two B plays (no word takes both)
+        // to the end, the full value; a pass costing a ply would stop after
+        // the first
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -17307,10 +17326,11 @@ mod tests {
     #[test]
     #[inline]
     fn a_memory_stop_answers_from_a_finished_depth() {
-        // a memory limit alone skips the odd depths past the second, so a solve
-        // it stops must answer from the deepest finished depth, not the one
-        // before the stopped one. Here the memory reads past the limit from a
-        // chosen look on: at a table growth, within a pass, or after one
+        // a memory limit alone skips the odd depths past the second, so a
+        // solve it stops must answer from the deepest finished depth, not the
+        // one before the stopped one. Here the memory reads past the limit
+        // from a chosen look on: at a table growth, within a pass, or after
+        // one
         static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         use std::sync::atomic::Ordering::Relaxed;
@@ -17486,7 +17506,8 @@ mod tests {
                 // table past it from the solve before
                 let again = egs.solve_within(mover, &states(1)).unwrap();
                 assert_eq!(again.value, full.value, "[{name}] the first pass finished");
-                // stopped at the second pass's first node: the first pass's best
+                // stopped at the second pass's first node: the first pass's
+                // best
                 let mut egs = fresh(&pos);
                 let first = egs.solve_within(mover, &states(h1)).unwrap();
                 assert_eq!(egs.searched(), nodes, "[{name}] no node past the pass");
@@ -17822,10 +17843,10 @@ mod tests {
     fn playing_to_win_keeps_a_win_it_found() {
         // at margins about the exact value, under state limits that stop the
         // solve: wherever the margin's question, within the quarter of the
-        // limit best_move_to_win gives it, finds a win, the move played wins by
-        // exact value; no win is found where none exists. With no limit, a win
-        // is found exactly where one exists, its move wins, and the move played
-        // is a best one
+        // limit best_move_to_win gives it, finds a win, the move played wins
+        // by exact value; no win is found where none exists. With no limit, a
+        // win is found exactly where one exists, its move wins, and the move
+        // played is a best one
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -18321,10 +18342,10 @@ mod tests {
         assert_eq!(super::cells_of(Some(3), 7u8).unwrap(), [7, 7, 7]);
     }
 
-    // a bag search split into n parts, each solved on its own: each move's rows
-    // of all the parts together are the whole search's rows, and weighed by
-    // their deals give its chance to win and mean margin; so for a part count
-    // past the splits too, some parts then given none
+    // a bag search split into n parts, each solved on its own: each move's
+    // rows of all the parts together are the whole search's rows, and weighed
+    // by their deals give its chance to win and mean margin; so for a part
+    // count past the splits too, some parts then given none
     #[test]
     #[inline]
     fn a_bag_search_in_parts_merges_into_the_whole() {
@@ -18503,7 +18524,8 @@ mod tests {
         // nine in the bag: our B plays one tile and draws one, which leaves
         // eight, so exchanges lie below every move, the first included; a
         // search that waited for its first move's value before any limit could
-        // stop it ran on past its time. It stops at the time, answering no move
+        // stop it ran on past its time. It stops at the time, answering no
+        // move
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
@@ -18836,11 +18858,11 @@ mod tests {
         assert_eq!(resumed.expected_margin, whole.expected_margin);
     }
 
-    // inside the random-draws search a pass answering a pass the line made ends
-    // the line, as an empty bag's endgame ends it, whatever the scoreless
+    // inside the random-draws search a pass answering a pass the line made
+    // ends the line, as an empty bag's endgame ends it, whatever the scoreless
     // turns' counts: with no words, a pass inside it values one position (the
-    // other's, whose pass ends the game) where counting the six scoreless turns
-    // would value five, and the value is the game's end either way
+    // other's, whose pass ends the game) where counting the six scoreless
+    // turns would value five, and the value is the game's end either way
     #[test]
     #[inline]
     fn a_pass_answering_a_pass_inside_a_bag_search_ends_the_line() {
@@ -18899,11 +18921,11 @@ mod tests {
         assert_eq!(positions, 1);
     }
 
-    // a bag table keeps all it is given while it can grow, growing before three
-    // quarters of it would hold; refused room by the memory limit, a key not in
-    // it takes the place of the first entry worth least on its way there, a
-    // key's own entry takes its new value, and a key whose first place is empty
-    // is not kept
+    // a bag table keeps all it is given while it can grow, growing before
+    // three quarters of it would hold; refused room by the memory limit, a key
+    // not in it takes the place of the first entry worth least on its way
+    // there, a key's own entry takes its new value, and a key whose first
+    // place is empty is not kept
     #[test]
     #[inline]
     fn a_bag_table_keeps_all_while_it_grows_then_gives_up_the_least_worth() {
@@ -18932,9 +18954,9 @@ mod tests {
             table.keep(key, (key, 0), memory.clone(), worth);
         }
         assert!(table.entries.len() == 8 && table.held == 6);
-        // eight entries' bytes alone: the program would hold all of them, so no
-        // room to grow, and three hold at most. A key's first place is its top
-        // two bits
+        // eight entries' bytes alone: the program would hold all of them, so
+        // no room to grow, and three hold at most. A key's first place is its
+        // top two bits
         let memory = Some(super::MemoryLimit {
             bytes: eight,
             held: none_held,
@@ -19143,10 +19165,10 @@ mod tests {
         assert!(refused < checked, "every search was refused room");
     }
 
-    // where the config ends the game at one pass, the first pass ends it in each
-    // search, answering none: the mover's Q, which no word takes, can only pass,
-    // and the game's end loses it against the other's rack. Under the english
-    // rules the other moves next instead
+    // where the config ends the game at one pass, the first pass ends it in
+    // each search, answering none: the mover's Q, which no word takes, can
+    // only pass, and the game's end loses it against the other's rack. Under
+    // the english rules the other moves next instead
     #[test]
     #[inline]
     fn a_pass_ends_the_game_where_the_config_ends_it_at_one_pass() {
@@ -19191,9 +19213,9 @@ mod tests {
     }
 
     // where the game's last turn was a pass, the mover's pass answers it and
-    // ends the game in each search: the mover's Q, which no word takes, can only
-    // pass, and the game's end loses it against the other's rack. With no pass
-    // last, the other moves next instead
+    // ends the game in each search: the mover's Q, which no word takes, can
+    // only pass, and the game's end loses it against the other's rack. With no
+    // pass last, the other moves next instead
     #[test]
     #[inline]
     fn a_pass_answering_the_games_last_pass_ends_it() {
@@ -19233,9 +19255,9 @@ mod tests {
             }
         }
         // a game said to have had more passes in a row than the config lets
-        // happen, as a caller playing other rules may say, solves all the same,
-        // the mover's pass ending it at once: four passes end the game here,
-        // five are said
+        // happen, as a caller playing other rules may say, solves all the
+        // same, the mover's pass ending it at once: four passes end the game
+        // here, five are said
         let mut four_passes = gc.clone();
         let game_config::GameConfig::Static(rules) = &mut four_passes;
         rules.num_passes_to_end = 4;
@@ -19301,11 +19323,12 @@ mod tests {
     #[test]
     #[inline]
     fn a_bag_search_where_nobody_can_place_passes_to_the_end() {
-        // no words: every move is a pass, and each player loses their rack when
-        // the game ends (the search's line at the pass that answers one inside
-        // it, the game at the sixth scoreless turn, both its end alike). The
-        // mover's B (3 points) against the opponent's one tile: A or T (1) loses
-        // by 2, H (4) wins by 1, each split weighed by the deals that give it
+        // no words: every move is a pass, and each player loses their rack
+        // when the game ends (the search's line at the pass that answers one
+        // inside it, the game at the sixth scoreless turn, both its end
+        // alike). The mover's B (3 points) against the opponent's one tile: A
+        // or T (1) loses by 2, H (4) wins by 1, each split weighed by the
+        // deals that give it
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(b"\x00\x00\x40\x00".to_vec(), false).unwrap(),
@@ -19359,11 +19382,11 @@ mod tests {
     #[test]
     #[inline]
     fn a_placement_with_tiles_in_the_bag_is_valued_over_its_splits_and_draws() {
-        // each placement's share of wins and mean margin, found again apart from
-        // the search: over each split of the unseen tiles and each draw of the
-        // bag, the endgame once the draw empties the bag, else the one-in-bag
-        // value of the tile left, each solved on its own, weighed by the
-        // deals; a bag holding a tile twice weighs its draws unequally
+        // each placement's share of wins and mean margin, found again apart
+        // from the search: over each split of the unseen tiles and each draw
+        // of the bag, the endgame once the draw empties the bag, else the
+        // one-in-bag value of the tile left, each solved on its own, weighed
+        // by the deals; a bag holding a tile twice weighs its draws unequally
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
@@ -19526,8 +19549,9 @@ mod tests {
     }
 
     // the value to its mover of a position with tiles in the bag found with
-    // nothing ruled out: every move valued (bag_reference_move), the most kept;
-    // a position whose bag is empty is the endgame's, each other one valued once
+    // nothing ruled out: every move valued (bag_reference_move), the most
+    // kept; a position whose bag is empty is the endgame's, each other one
+    // valued once
     fn bag_reference<N: kwg::Node, L: kwg::Node>(
         r: &mut BagReference<'_, '_, N, L, f64>,
         pos: &super::InBag,
@@ -19620,8 +19644,8 @@ mod tests {
     }
 
     // a move's value to its mover, as bag_reference finds it: a placement's
-    // score less the next mover's value over each draw, weighed by the deals; a
-    // pass the game's end or less the next mover's value
+    // score less the next mover's value over each draw, weighed by the deals;
+    // a pass the game's end or less the next mover's value
     fn bag_reference_move<N: kwg::Node, L: kwg::Node>(
         r: &mut BagReference<'_, '_, N, L, f64>,
         pos: &super::InBag,
@@ -19837,8 +19861,8 @@ mod tests {
     }
 
     // what the player to move at info gets under InfoSets, found with nothing
-    // ruled out: every move's mean over every split (info_reference_split), the
-    // best kept, the chance to win first; each info set valued once
+    // ruled out: every move's mean over every split (info_reference_split),
+    // the best kept, the chance to win first; each info set valued once
     fn info_reference<N: kwg::Node, L: kwg::Node>(
         r: &mut BagReference<'_, '_, N, L, (f64, f64)>,
         info: &super::InfoSet,
@@ -19896,9 +19920,9 @@ mod tests {
         best
     }
 
-    // a move's chance to win and margin at info in one split, as info_reference
-    // finds it: the endgame once the bag empties, else the other's own view
-    // after the move, turned to the mover's
+    // a move's chance to win and margin at info in one split, as
+    // info_reference finds it: the endgame once the bag empties, else the
+    // other's own view after the move, turned to the mover's
     fn info_reference_split<N: kwg::Node, L: kwg::Node>(
         r: &mut BagReference<'_, '_, N, L, (f64, f64)>,
         info: &super::InfoSet,
@@ -19911,8 +19935,8 @@ mod tests {
         let mut pos = super::InBag::default();
         let limits = super::BagLimits::new(&super::Limits::NONE, None);
         info.at(&limits, other, bag, &mut pos).unwrap();
-        // what the other sees: their rack, and the mover's given tiles with the
-        // bag's
+        // what the other sees: their rack, and the mover's given tiles with
+        // the bag's
         let theirs =
             |board: &[u8], mine: &[u8], bag_len: usize, scoreless: [u8; 2], answering, lead| {
                 let mut unseen = bag.to_vec();
@@ -20188,17 +20212,17 @@ mod tests {
     #[test]
     #[inline]
     fn a_bag_search_exchanges_and_draws_at_random() {
-        // no words, exchanges legal with a tile in the bag; two passes in a row
-        // or three scoreless turns end the game, each player losing their rack.
-        // Worked by hand: our B (3) against one of A, H, T (1, 4, 1), the other
-        // two in the bag. Every turn is scoreless, so the third ends it; the
-        // last mover passes unless the bag's mean is less than their tile.
-        // Their A: our pass loses 2 (they pass back); our exchange of B draws H
-        // or T. On H they pass and we exchange again, losing 1 on average; on T
-        // all pass, for 0; so -0.5. Their H: our pass loses 1.5 (they
-        // exchange); our exchange wins 1. Their T: as their A. So the exchange
-        // has mean 0 and wins half the deals (ties half); the pass has mean
-        // -11/6 and wins 1/12
+        // no words, exchanges legal with a tile in the bag; two passes in a
+        // row or three scoreless turns end the game, each player losing their
+        // rack. Worked by hand: our B (3) against one of A, H, T (1, 4, 1),
+        // the other two in the bag. Every turn is scoreless, so the third ends
+        // it; the last mover passes unless the bag's mean is less than their
+        // tile. Their A: our pass loses 2 (they pass back); our exchange of B
+        // draws H or T. On H they pass and we exchange again, losing 1 on
+        // average; on T all pass, for 0; so -0.5. Their H: our pass loses 1.5
+        // (they exchange); our exchange wins 1. Their T: as their A. So the
+        // exchange has mean 0 and wins half the deals (ties half); the pass
+        // has mean -11/6 and wins 1/12
         let gc = game_config::make_exchange_test_game_config();
         let kwg = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(b"\x00\x00\x40\x00".to_vec(), false).unwrap(),
@@ -20651,8 +20675,8 @@ mod tests {
     #[inline]
     fn a_bag_search_whose_passes_estimate_ends_as_one_that_does_not() {
         // with no limit, a search whose passes estimate deepens until every
-        // line reaches the bag's end, and then answers exactly as one that does
-        // not estimate, under either model and on one thread or three
+        // line reaches the bag's end, and then answers exactly as one that
+        // does not estimate, under either model and on one thread or three
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),

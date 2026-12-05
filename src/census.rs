@@ -407,8 +407,8 @@ impl SplitCtx<'_> {
     }
 }
 
-// the best split of the rack whose nonzero letters are nz, (letter, count) with
-// the letters ascending and the counts summing to at most rack_size
+// the best split of the rack whose nonzero letters are nz, (letter, count)
+// with the letters ascending and the counts summing to at most rack_size
 #[inline(always)]
 fn best_split_of(lat: &MultisetLattice, sheet: &[i32], leave: &[i32], nz: &[(usize, u8)]) -> i32 {
     let mut best = UNPLAYABLE.raw();
@@ -424,8 +424,8 @@ fn best_split_of(lat: &MultisetLattice, sheet: &[i32], leave: &[i32], nz: &[(usi
     best
 }
 
-// the best leave among the sub-multisets of keep tiles of the rack given as its
-// tally: its value and its rank, the smallest rank among equal values (the
+// the best leave among the sub-multisets of keep tiles of the rack given as
+// its tally: its value and its rank, the smallest rank among equal values (the
 // first in the order each_tally_of_size walks them); the unplayable value and
 // no rank for a rack holding fewer than keep tiles, a tally the lattice does
 // not hold, or a leave table not the lattice's size
@@ -491,8 +491,8 @@ fn best_keep_wide(
 }
 
 // as SplitCtx, with kept tiles only: the letters are added high-to-low, and of
-// each from the fewest kept that the letters below can still make up for to the
-// most it holds, so every walk ends with exactly the tiles asked for kept
+// each from the fewest kept that the letters below can still make up for to
+// the most it holds, so every walk ends with exactly the tiles asked for kept
 struct KeepCtx<'a> {
     nz: &'a [(usize, u8)],
     below: &'a [usize],
@@ -550,9 +550,9 @@ pub fn best_equity_table(lat: &MultisetLattice, sheet: &[i32], leave: &[i32], ou
     }
 }
 
-// best_equity_table's answer for one rack of any size up to rack_size, given as
-// its tally; UNPLAYABLE for a tally the lattice does not hold, or for a sheet or
-// a leave table not the lattice's size (its reads are unchecked)
+// best_equity_table's answer for one rack of any size up to rack_size, given
+// as its tally; UNPLAYABLE for a tally the lattice does not hold, or for a
+// sheet or a leave table not the lattice's size (its reads are unchecked)
 #[inline]
 pub fn best_equity_of(
     lat: &MultisetLattice,
@@ -770,8 +770,8 @@ pub fn apportion_table<T: ApportionSum>(
             if i == 0 {
                 let sr = (self.lat.size_offset[s_s] + within_s) as usize;
                 // safety: sr ranks a sub-multiset of a full rack the lattice
-                // holds, so it is below lat.len(), the length of num and of den
-                // (apportion_table checks it).
+                // holds, so it is below lat.len(), the length of num and of
+                // den (apportion_table checks it).
                 unsafe {
                     self.num
                         .get_unchecked_mut(sr)
@@ -892,9 +892,9 @@ impl AddTable {
         self
     }
 
-    // for idx below the lattice's full_rack_start() and t below its num_letters
-    // (it panics past the table); the rank it returns is always the lattice's,
-    // below its len()
+    // for idx below the lattice's full_rack_start() and t below its
+    // num_letters (it panics past the table); the rank it returns is always
+    // the lattice's, below its len()
     #[inline(always)]
     pub fn add(&self, idx: usize, t: usize) -> usize {
         self.add[idx * self.num_letters + t] as usize
@@ -908,8 +908,8 @@ impl AddTable {
             && self.add.len() == lat.full_rack_start() * lat.num_letters()
     }
 
-    // add(idx, t) for every idx below the full racks, in order of idx, when the
-    // table was made with_letter_passes
+    // add(idx, t) for every idx below the full racks, in order of idx, when
+    // the table was made with_letter_passes
     #[inline(always)]
     pub fn letter(&self, t: usize) -> Option<&[u32]> {
         let rows = self.add.len() / self.num_letters;
@@ -1018,10 +1018,11 @@ fn scatter_words(
     let rack_size = lat.rack_size();
     let steps = lat.steps();
 
-    // a rack R is a played P with a kept K. The walk picks K a letter at a time
-    // and ranks K and R as it goes. At a letter, R's count is P's plus K's, and
-    // the tiles left for R from it on are P's from it on (p_rest) plus K's not
-    // yet picked; once K is whole, P's later letters add p_tail to R's rank
+    // a rack R is a played P with a kept K. The walk picks K a letter at a
+    // time and ranks K and R as it goes. At a letter, R's count is P's plus
+    // K's, and the tiles left for R from it on are P's from it on (p_rest)
+    // plus K's not yet picked; once K is whole, P's later letters add p_tail
+    // to R's rank
     struct Ctx<'a> {
         sp_val: i32,
         n: usize,
@@ -1125,8 +1126,8 @@ fn scatter_words(
     let mut from = [0u8; MAX_LETTERS + 1];
 
     for pj in 1..lat.len() {
-        // safety: pj runs below lat.len(), sheet's length (apportion_fused, the
-        // only caller, checks it).
+        // safety: pj runs below lat.len(), sheet's length (apportion_fused,
+        // the only caller, checks it).
         let sp_val = unsafe { *sheet.get_unchecked(pj) };
         if sp_val <= 0 {
             continue;
@@ -1228,8 +1229,8 @@ pub struct ApportionBoard<'a> {
 
 // where a board's apportioning goes: each multiset's sums of its full racks'
 // bests and deals, below the full racks (num, den: full_rack_start() long);
-// each full rack's deals (ways: the rest of the lattice long), its best then in
-// maxsheet, so a full rack's mean is its best
+// each full rack's deals (ways: the rest of the lattice long), its best then
+// in maxsheet, so a full rack's mean is its best
 pub struct ApportionOut<'a, T> {
     pub num: &'a mut [T],
     pub den: &'a mut [u64],
@@ -1336,8 +1337,8 @@ fn apportion_fused_with<T: ApportionSum, const COMPLETIONS: bool>(
     impl<T: ApportionSum> Ctx<'_, T> {
         fn rec_max(&self, i: usize, p_idx: usize, k_idx: usize, best: &mut i32) {
             if i == 0 {
-                // safety: p_idx and k_idx rank the played P and the kept K of a
-                // full rack R, built up from 0 by add, whose ranks are the
+                // safety: p_idx and k_idx rank the played P and the kept K of
+                // a full rack R, built up from 0 by add, whose ranks are the
                 // lattice's; so each is below lat.len(), the length of sheet
                 // and of leave (apportion_fused checks both).
                 let v = unsafe { *self.sheet.get_unchecked(p_idx) }
@@ -1504,7 +1505,8 @@ fn apportion_fused_with<T: ApportionSum, const COMPLETIONS: bool>(
             Ok(())
         }
 
-        // a multiset's sums gain those of its superset sp, short of a full rack
+        // a multiset's sums gain those of its superset sp, short of a full
+        // rack
         #[inline(always)]
         fn fold_one(&mut self, idx: usize, sp: usize) -> error::Returns<()> {
             let (sn, sd) = (self.num[sp], self.den[sp]);
@@ -1628,8 +1630,8 @@ impl DrawCtx<'_> {
     ) {
         if remaining == 0 {
             // safety: ridx is the start dynamic_leave_value was given (below
-            // lat.len(), it checks) or one of add's ranks, the lattice's; so it
-            // is below lat.len(), best's length (it checks that too).
+            // lat.len(), it checks) or one of add's ranks, the lattice's; so
+            // it is below lat.len(), best's length (it checks that too).
             let b = f64::from(unsafe { *self.best.get_unchecked(ridx) });
             *num += w * b;
             *den += w;
@@ -2134,8 +2136,8 @@ mod tests {
         );
     }
 
-    // every sub-multiset of left tiles of rack, in the order each_tally_of_size
-    // walks them: the first letter's count rising slowest
+    // every sub-multiset of left tiles of rack, in the order
+    // each_tally_of_size walks them: the first letter's count rising slowest
     fn each_sub(rack: &[u8], t: usize, left: usize, cur: &mut [u8], f: &mut impl FnMut(&[u8])) {
         if t == rack.len() {
             if left == 0 {
@@ -2351,11 +2353,11 @@ mod tests {
     #[inline]
     fn apportion_fused_matches_split() {
         // each way apportion_fused can go against apportion_table. The add
-        // table is by index alone or by letter too. The pool holds every letter
-        // or lacks one (whose superset pass is then skipped), and may hold a
-        // full rack of the last letter (each size's first multiset). Plays
-        // score up to 20,000 or 1,000 against leaves of -4,000 to 4,000, so a
-        // rack's best is a play, or often an exchange
+        // table is by index alone or by letter too. The pool holds every
+        // letter or lacks one (whose superset pass is then skipped), and may
+        // hold a full rack of the last letter (each size's first multiset).
+        // Plays score up to 20,000 or 1,000 against leaves of -4,000 to 4,000,
+        // so a rack's best is a play, or often an exchange
         let lat = MultisetLattice::new(4, 4).unwrap();
         for top in [20_000, 1_000] {
             let mut sheet = vec![0i32; lat.len()]; // >= 0, like a built sheet
@@ -2388,7 +2390,8 @@ mod tests {
                             let mut num_b = vec![0i64; lo];
                             let mut den_b = vec![0u64; lo];
                             let mut ways_b = vec![0u64; lat.len() - lo];
-                            // what a board before leaves there, never read back
+                            // what a board before leaves there, never read
+                            // back
                             maxsheet.fill(UNPLAYABLE.raw());
                             assert!(
                                 apportion_fused(
@@ -2667,8 +2670,8 @@ mod tests {
         }
     }
 
-    // record_blank_variants as plainly as it can be put: each count of blanks a
-    // letter's placed tiles can take, its cheapest tiles blanked first, the
+    // record_blank_variants as plainly as it can be put: each count of blanks
+    // a letter's placed tiles can take, its cheapest tiles blanked first, the
     // whole tally ranked
     fn record_blank_variants_by_rank(
         lat: &MultisetLattice,

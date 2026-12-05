@@ -127,8 +127,8 @@ impl std::ops::SubAssign for Equity {
 }
 
 // as the float it stood for prints itself: {} prints a whole number with no
-// decimals and a fraction with the few it needs, a precision that many; a width
-// pads it as it pads a number, on the left unless told otherwise
+// decimals and a fraction with the few it needs, a precision that many; a
+// width pads it as it pads a number, on the left unless told otherwise
 impl std::fmt::Display for Equity {
     #[inline(always)]
     fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

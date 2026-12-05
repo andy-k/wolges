@@ -592,12 +592,12 @@ impl StatesDefragger<'_> {
 }
 
 impl StatesDefragger<'_> {
-    // walks the lists reached from p's list, each from its head: enter on first
-    // reaching a list, leave once every list its arcs reach is left (leave gets
-    // what enter returned), the order of a recursion into each arc. A list that
-    // is another's tail is reached at that one's head, whose other arcs lead
-    // anywhere, so that recursion's depth grows with the word list, past a
-    // Windows main thread's 1 MB: the walk keeps its own stack.
+    // walks the lists reached from p's list, each from its head: enter on
+    // first reaching a list, leave once every list its arcs reach is left
+    // (leave gets what enter returned), the order of a recursion into each
+    // arc. A list that is another's tail is reached at that one's head, whose
+    // other arcs lead anywhere, so that recursion's depth grows with the word
+    // list, past a Windows main thread's 1 MB: the walk keeps its own stack.
     #[inline(always)]
     fn walk_lists(
         &mut self,
@@ -1323,10 +1323,10 @@ fn reorder_states(
         path: &'a mut Vec<(u32, u32, u32)>, // list, next posting, host waited on
     }
     impl Absorber<'_> {
-        // finds list i a host whose tail is free, or one whose tail can move on
-        // to a host of its own the same way, and so on. That path is kept on a
-        // stack here, not the call stack, since it can be as long as there are
-        // lists; it is tried in the order a recursion would try it.
+        // finds list i a host whose tail is free, or one whose tail can move
+        // on to a host of its own the same way, and so on. That path is kept
+        // on a stack here, not the call stack, since it can be as long as
+        // there are lists; it is tried in the order a recursion would try it.
         fn absorb(&mut self, tails: &mut [u32], i: u32) {
             let (states, movable, to_end_lens) = (self.states, self.movable, self.to_end_lens);
             let (postings, postings_starts) = (self.postings, self.postings_starts);

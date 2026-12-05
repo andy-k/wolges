@@ -1,9 +1,9 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 // the lines of a text: each ends at "\n", "\r\n", or a lone "\r" (the line
-// endings of unix, windows, and classic mac text), the ending left off, and the
-// last with or without one; as str::lines reads them, but for the lone "\r",
-// which it leaves on the line
+// endings of unix, windows, and classic mac text), the ending left off, and
+// the last with or without one; as str::lines reads them, but for the lone
+// "\r", which it leaves on the line
 #[inline]
 pub fn lines(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = text;

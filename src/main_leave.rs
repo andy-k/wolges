@@ -31,8 +31,8 @@ abcdefghijklmnopqrstuvwxyz\
 // implements Streams and CopyState.
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 
-// numbered streams of one seed: what a run's kth game draws depends on the seed
-// and k alone, whichever thread plays it.
+// numbered streams of one seed: what a run's kth game draws depends on the
+// seed and k alone, whichever thread plays it.
 trait Streams: SeedableRng {
     fn from_stream(seed: u64, stream: u64) -> Self;
 }
@@ -2881,11 +2881,12 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         },
     )?;
 
-    // --min-samples: after the games, rounds of further games, each snapshot of
-    // which values the next of the racks still short (at most once each),
+    // --min-samples: after the games, rounds of further games, each snapshot
+    // of which values the next of the racks still short (at most once each),
     // passing over them as often as their mean shortfall, until none is short.
-    // A snapshot takes as many as a group makes racks at most (group_size choose
-    // rack_size), so a forced snapshot costs no more than a sampled one.
+    // A snapshot takes as many as a group makes racks at most (group_size
+    // choose rack_size), so a forced snapshot costs no more than a sampled
+    // one.
     let group_racks = (1..=u64::from(rack_size)).fold(1u64, |ways, i| {
         ways * (group_size as u64 - u64::from(rack_size) + i) / i
     });
@@ -2974,7 +2975,8 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
 
                             let pool_count = (num_tiles as usize).saturating_sub(board_tiles_count);
                             if pool_count < pool_min {
-                                // the unseen pool cannot grow as tiles are placed
+                                // the unseen pool cannot grow as tiles are
+                                // placed
                                 break;
                             }
 
@@ -2983,8 +2985,9 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                 && (turn_idx - *base_turn.get_or_insert(turn_idx))
                                     .is_multiple_of(turn_stride);
                             if at_snapshot && forcing {
-                                // a block of the racks still short, consecutive
-                                // and so each at most once on this board
+                                // a block of the racks still short,
+                                // consecutive and so each at most once on this
+                                // board
                                 let board_snapshot = movegen::BoardSnapshot::new(
                                     &game_state.board_tiles,
                                     &game_config,
@@ -3329,8 +3332,8 @@ fn merge_rack_map(
 
 // a summary's samples added to a run's full-rack map: each rack's equity sum
 // and count, its tiles in the order a run keeps them, its totals line (the
-// empty rack) skipped; a rack that is not full is refused, since forcing counts
-// full racks only. Returns the samples and the racks read.
+// empty rack) skipped; a rack that is not full is refused, since forcing
+// counts full racks only. Returns the samples and the racks read.
 #[inline]
 fn read_summary_into<Readable: std::io::Read>(
     game_config: &game_config::GameConfig,
@@ -3596,10 +3599,10 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
     let rack_reader = alphabet::AlphabetReader::new_for_racks(game_config.alphabet());
     let mut full_rack_map = fash::MyHashMap::<bites::Bites, Cumulate>::default();
     // a playability file's losses, if its lines carry them (all lines alike):
-    // each word's own loss and move loss, summed, and each rack's, counted once
-    // for each file it appears in (every word of the rack there shows it), each
-    // file starting at its totals line; in millipoints, except move losses, in
-    // points
+    // each word's own loss and move loss, summed, and each rack's, counted
+    // once for each file it appears in (every word of the rack there shows
+    // it), each file starting at its totals line; in millipoints, except move
+    // losses, in points
     let playability = SORT_MODE != 'a';
     let mut fields = None;
     // a rack summary's sums (the rack mode), exactly
@@ -3948,11 +3951,11 @@ fn census_possible_full_racks(freqs: &[u8], rack_size: usize) -> usize {
     ways[rack_size]
 }
 
-// the order the threads take the boards from `from` up to `to` in, the emptiest
-// first: a board's tiles down rise with its number modulo the window's width
-// (span), and a board with fewer leaves a bigger pool, which costs more, so the
-// threads end together. starts[r] counts the boards taken before those of
-// remainder r
+// the order the threads take the boards from `from` up to `to` in, the
+// emptiest first: a board's tiles down rise with its number modulo the
+// window's width (span), and a board with fewer leaves a bigger pool, which
+// costs more, so the threads end together. starts[r] counts the boards taken
+// before those of remainder r
 struct BoardOrder {
     from: u64,
     span: u64,
@@ -4827,11 +4830,11 @@ fn least_full_rack_boards(
     Ok(least.unwrap_or(0))
 }
 
-// how many boards the last generation adds when its least-covered full rack has
-// `least` of the `min_boards` it wants after `boards`: as many as that rack's
-// rate says it needs and at least one a thread, but never more than have been
-// run, since a rate read off a rack seen on few boards (or none) is rough, and
-// the next round reads it again off twice the boards
+// how many boards the last generation adds when its least-covered full rack
+// has `least` of the `min_boards` it wants after `boards`: as many as that
+// rack's rate says it needs and at least one a thread, but never more than
+// have been run, since a rate read off a rack seen on few boards (or none) is
+// rough, and the next round reads it again off twice the boards
 #[inline]
 fn census_more_boards(boards: u64, least: u64, min_boards: u64, threads: u64) -> u64 {
     if least >= min_boards {
@@ -4952,8 +4955,8 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
 
     // up to this many multisets, filling every rack's best from the words each
     // spells beats searching each rack's splits. The cutoff sits between the
-    // lattices of the 27 to 29 letter alphabets, where it was timed faster, and
-    // the 33 letter ones, where it was slower. Both give the same values.
+    // lattices of the 27 to 29 letter alphabets, where it was timed faster,
+    // and the 33 letter ones, where it was slower. Both give the same values.
     let scatter = lat.len() <= 12_000_000;
 
     let base_freqs: Vec<u8> = (0..alphabet.len()).map(|t| alphabet.freq(t)).collect();
@@ -5624,8 +5627,8 @@ struct Target {
 // over every word of every rack it forms, a k-th of it going to each word it
 // forms, in points. The top, its tied top plays, and the word and rack bests
 // come from the game's own move generation, whose equity predicate tracks them
-// as each play is shown; a move's best comes from a generation that places only
-// plays forming none of its racks' words.
+// as each play is shown; a move's best comes from a generation that places
+// only plays forming none of its racks' words.
 struct Losses {
     jumbled: bool,
     seeker: movegen::KurniaMoveGenerator,
@@ -5686,8 +5689,8 @@ impl Losses {
     // a turn's move losses, by its k tied top plays: unless another tied top
     // play forms no word of any of its racks, a play's loss is the top equity
     // minus the best equity of a play forming no word of any of them, and a
-    // k-th of it goes to each word it forms. Tied top plays with the same racks
-    // share one move generation.
+    // k-th of it goes to each word it forms. Tied top plays with the same
+    // racks share one move generation.
     fn add_moves<N: kwg::Node, L: kwg::Node>(
         &mut self,
         params: &movegen::GenMovesParams<'_, N, L>,
@@ -5784,11 +5787,11 @@ impl Losses {
     // play the game makes, the first shown at the top. The predicate sees each
     // play in turn and tracks the top equity, the tied top plays, and the
     // targets (their words and racks), each with its best avoiding equity: a
-    // play above the top makes its own words and racks the targets (an existing
-    // target keeps its best; a new one starts at the old top); a play at the
-    // top adds its own, and raises each target it does not form to the top; a
-    // play below raises each target it does not form to its equity. The pass,
-    // shown only when nothing was kept, raises only targets nothing else
+    // play above the top makes its own words and racks the targets (an
+    // existing target keeps its best; a new one starts at the old top); a play
+    // at the top adds its own, and raises each target it does not form to the
+    // top; a play below raises each target it does not form to its equity. The
+    // pass, shown only when nothing was kept, raises only targets nothing else
     // avoids. Only plays at or below the floor, the lowest best, are kept, so
     // the cutoff drops only plays that could raise no best.
     fn play_turn<N: kwg::Node, L: kwg::Node>(
@@ -6014,9 +6017,9 @@ struct StudyParams<'a> {
     quiet: bool,
 }
 
-// find every word of the lexicon that uses all of a rack's tiles, given its key
-// (its tiles sorted); tally must be all zeros on entry (a tile's count at its
-// index), and is left so
+// find every word of the lexicon that uses all of a rack's tiles, given its
+// key (its tiles sorted); tally must be all zeros on entry (a tile's count at
+// its index), and is left so
 fn rack_words<N: kwg::Node>(
     kwg: &kwg::Kwg<N>,
     key: &[u8],
@@ -6193,16 +6196,16 @@ fn splits_in_two<N: kwg::Node>(
     }
 }
 
-// make four study lists from a playability run's word file, ranked by count, by
-// word loss, by rack loss, and by move loss (highest first, ties by the word):
-// the rack list adds racks, each with every word of its tiles in the lexicon,
-// until it holds a size's words, and the three word lists take that many words.
-// A list's bot plays the best equity among the plays whose words it all knows
-// (exchanges, and the pass when nothing else is legal, as they come) against
-// the bot of the whole lexicon, both keeping one play, for a number of
-// seat-swapped pairs per list and size, each pair dealt the same for every
-// list, from a seed other than the list run's. Prints each list's words, games,
-// and wins, a tie counting half.
+// make four study lists from a playability run's word file, ranked by count,
+// by word loss, by rack loss, and by move loss (highest first, ties by the
+// word): the rack list adds racks, each with every word of its tiles in the
+// lexicon, until it holds a size's words, and the three word lists take that
+// many words. A list's bot plays the best equity among the plays whose words
+// it all knows (exchanges, and the pass when nothing else is legal, as they
+// come) against the bot of the whole lexicon, both keeping one play, for a
+// number of seat-swapped pairs per list and size, each pair dealt the same for
+// every list, from a seed other than the list run's. Prints each list's words,
+// games, and wins, a tie counting half.
 fn study_lists<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
@@ -7600,8 +7603,8 @@ fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
     }
 }
 
-// the picker a seat moves with: the one it hands over to, once the bag is empty
-// and it has one, else its own
+// the picker a seat moves with: the one it hands over to, once the bag is
+// empty and it has one, else its own
 #[inline(always)]
 fn seat_driver<'d, 'a, N: kwg::Node, L: kwg::Node>(
     own: &'d mut move_picker::MovePicker<'a, N, L>,
@@ -8487,9 +8490,9 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
             if word.iter().all(|&t| t == 0) {
                 wolges::return_error!(format!("{s:?} places no tile"));
             }
-            // the word as written must be the whole word: one tile alone is its
-            // word only the other way, and a tile just before or after it would
-            // be part of it, so either would score the move wrong
+            // the word as written must be the whole word: one tile alone is
+            // its word only the other way, and a tile just before or after it
+            // would be part of it, so either would score the move wrong
             if word.len() < 2 {
                 wolges::return_error!(format!(
                     "{s:?}: write a one-tile move along the word it makes"
@@ -8733,8 +8736,8 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
     Ok(())
 }
 
-// one move the fit saw (game and turn): the racks the pool could have dealt the
-// mover, summed by the equity each gives up (gap ascending, each with its
+// one move the fit saw (game and turn): the racks the pool could have dealt
+// the mover, summed by the equity each gives up (gap ascending, each with its
 // racks' chance to be dealt; where they begin and end in the buckets' one
 // list), and the true rack's chance and gap
 struct FitMove {
@@ -8757,9 +8760,9 @@ enum MoveKind {
 }
 
 // the log of the chance that each true rack made its move, summed over the
-// moves: exp(-gap / fuzz) times the chance to be dealt, over the same for every
-// rack the pool could have dealt. At fuzz 0 it is minus infinity once a true
-// rack gave up more than the smallest gap.
+// moves: exp(-gap / fuzz) times the chance to be dealt, over the same for
+// every rack the pool could have dealt. At fuzz 0 it is minus infinity once a
+// true rack gave up more than the smallest gap.
 #[inline]
 fn fit_log_likelihood(moves: &[FitMove], buckets: &[(i32, f64)], fuzz: f64) -> f64 {
     let fuzz = fuzz * f64::from(equity::SCALE);
@@ -8788,10 +8791,10 @@ struct InferFitParams {
 }
 
 // play games, the mover against a hasty watcher, and at every move the mover
-// makes that leaves tiles in the bag after its own draw (the moves an inference
-// serves: one that draws the bag empty leaves the mover every unseen tile,
-// whatever they kept) weigh every rack the watcher cannot rule out, as infer
-// does; then the fuzz under which the true racks were likeliest
+// makes that leaves tiles in the bag after its own draw (the moves an
+// inference serves: one that draws the bag empty leaves the mover every unseen
+// tile, whatever they kept) weigh every rack the watcher cannot rule out, as
+// infer does; then the fuzz under which the true racks were likeliest
 #[inline]
 fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 'static>(
     game_config: game_config::GameConfig,
@@ -8965,8 +8968,8 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             None => &*play.insert(plays[0].play.clone()),
                         };
                         // the moves an inference serves: tiles are left in the
-                        // bag after the move's own draw (an exchange leaves the
-                        // bag as it was)
+                        // bag after the move's own draw (an exchange leaves
+                        // the bag as it was)
                         let num_placed = match play {
                             movegen::Play::Place { word, .. } => {
                                 word.iter().filter(|&&tile| tile != 0).count()
@@ -8974,7 +8977,8 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             movegen::Play::Exchange { .. } => 0,
                         };
                         if is_mover && num_placed < game_state.bag.len() {
-                            // what the watcher cannot see: the bag and the mover's rack
+                            // what the watcher cannot see: the bag and the
+                            // mover's rack
                             game_config.tiles_off_board_into(&game_state.board_tiles, &mut pool)?;
                             game_config.take_rack(&mut pool, &game_state.players[1].rack)?;
                             let (exchanged, move_value) =
@@ -9092,8 +9096,8 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
         }
         Ok((moves, all_buckets))
     })?;
-    // in game and turn order, whichever thread played them, so the sums are the
-    // same at any thread count
+    // in game and turn order, whichever thread played them, so the sums are
+    // the same at any thread count
     moves.sort_unstable_by_key(|m| m.at);
     let n = moves.len();
     if n == 0 {
@@ -9134,8 +9138,8 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
             (m.true_prior / buckets.iter().map(|&(_, s)| s).sum::<f64>()).ln()
         })
         .sum();
-    // fuzz is in points; the likelihood is read on a grid of 0.01 to 1000, then
-    // narrowed by golden sections around the grid's best
+    // fuzz is in points; the likelihood is read on a grid of 0.01 to 1000,
+    // then narrowed by golden sections around the grid's best
     let grid: Vec<f64> = (0..=250)
         .map(|i| 10f64.powf(-2.0 + f64::from(i) / 50.0))
         .collect();
@@ -9637,8 +9641,9 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                             .iter()
                             .take_while(|m| best - m.equity.raw() <= window)
                             .count();
-                        // the opponent's rack was dealt from the tiles the mover
-                        // cannot see, whichever move the mover makes: one pool
+                        // the opponent's rack was dealt from the tiles the
+                        // mover cannot see, whichever move the mover makes:
+                        // one pool
                         game_config.tiles_off_board_into(&game_state.board_tiles, &mut pool)?;
                         game_config.take_rack(&mut pool, &game_state.current_player().rack)?;
                         if !game_state.bag.is_empty()
@@ -12105,8 +12110,8 @@ WCMP_P1_SCORE 402.000000
         );
         assert!((totals.p0_score_sum - (461.55775 * 4000.0 + 400.0 * 20.0)).abs() < 1e-6);
         assert!((totals.p1_score_sum - (460.89025 * 4000.0 + 402.0 * 20.0)).abs() < 1e-6);
-        // a block from before the counts were written, one whose counts are not
-        // its games, and no block at all are each refused
+        // a block from before the counts were written, one whose counts are
+        // not its games, and no block at all are each refused
         assert!(CompareTotals::read("WCMP_P0_PCT 50.0000\nWCMP_GAMES 2\n".as_bytes()).is_err());
         assert!(
             CompareTotals::read(
@@ -12936,10 +12941,10 @@ WCMP_P1_SCORE 402.000000
     #[test]
     #[inline]
     fn weigh_racks_finds_the_racks_a_placed_move_could_come_from() {
-        // B played for 10: from BC (best: B, keeping C, 13) it gives up nothing;
-        // from AB (best: AB, 12; the move keeps A, 11) it gives up 1. Of the 6
-        // ways to deal 2 of AABC, 1 is BC and 2 are AB. Exchanging or not
-        // changes nothing here.
+        // B played for 10: from BC (best: B, keeping C, 13) it gives up
+        // nothing; from AB (best: AB, 12; the move keeps A, 11) it gives up 1.
+        // Of the 6 ways to deal 2 of AABC, 1 is BC and 2 are AB. Exchanging or
+        // not changes nothing here.
         let got = weigh_racks_of_aabc(true, MoveTiles::Placed(&[0, 1, 0]), 10_000);
         assert_eq!(got.len(), 2);
         assert_eq!((&got[0].0[..], got[0].2), (&[0u8, 1, 1][..], 0));

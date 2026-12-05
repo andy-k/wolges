@@ -582,10 +582,11 @@ fn parse_klv(klv_bytes: &[u8]) -> error::Returns<KlvParts<'_>> {
     })
 }
 
-// a leave table read here raw is first loaded by the library, which refuses one
-// that is cut short, is sized wrong, or loops, one with too few or too many
-// values for its leaves, and one with a value a leave cannot hold; the copy it
-// loads, its leaves' graph repacked into kbwg's layout, is the one read walks
+// a leave table read here raw is first loaded by the library, which refuses
+// one that is cut short, is sized wrong, or loops, one with too few or too
+// many values for its leaves, and one with a value a leave cannot hold; the
+// copy it loads, its leaves' graph repacked into kbwg's layout, is the one
+// read walks
 #[inline(always)]
 fn check_klv(klv_bytes: &[u8], alphabet: Option<&alphabet::Alphabet>) -> error::Returns<Vec<u8>> {
     let mut repacked = klv_bytes.to_vec();

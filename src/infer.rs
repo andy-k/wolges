@@ -301,8 +301,8 @@ impl LnBinom {
     }
 }
 
-// every tally of m tiles that avail holds, to f; cap[t] is how many tiles avail
-// holds from letter t on
+// every tally of m tiles that avail holds, to f; cap[t] is how many tiles
+// avail holds from letter t on
 #[inline]
 pub fn each_tally_of_size(
     avail: &[u8],
@@ -333,8 +333,8 @@ pub struct ObservedMove<'a> {
     pub value: i32,
 }
 
-// the board's half of an inference: what each multiset of the pool, played, can
-// score at best (the census sheet), and what each multiset is worth kept
+// the board's half of an inference: what each multiset of the pool, played,
+// can score at best (the census sheet), and what each multiset is worth kept
 pub struct InferSheet<'a> {
     pub lat: &'a census::MultisetLattice,
     pub sheet: &'a [i32],
@@ -365,10 +365,11 @@ pub fn count_tallies_of_size_in(avail: &[u8], m: usize, ways: &mut Vec<usize>) -
     ways[m]
 }
 
-// every tally of m tiles that avail holds, by the counts of its first k letters:
-// f(those counts, the tiles the letters after draw), each prefix once, in the
-// order each_tally_of_size reaches them; the tallies of a prefix are the ones
-// each_tally_of_size walks from letter k with cur holding the prefix
+// every tally of m tiles that avail holds, by the counts of its first k
+// letters: f(those counts, the tiles the letters after draw), each prefix
+// once, in the order each_tally_of_size reaches them; the tallies of a prefix
+// are the ones each_tally_of_size walks from letter k with cur holding the
+// prefix
 #[inline]
 pub fn each_prefix_of_size(
     avail: &[u8],
@@ -393,8 +394,8 @@ pub fn each_prefix_of_size(
     cur[t] = 0;
 }
 
-// weigh_racks weighs the racks on the threads it is given once they number this
-// many; fewer are weighed before as many threads could start
+// weigh_racks weighs the racks on the threads it is given once they number
+// this many; fewer are weighed before as many threads could start
 pub const WEIGH_ACROSS_THREADS_FROM: usize = 1024;
 
 // the buffers weigh_racks and weigh_racks_by_generation work in, kept from one
@@ -451,17 +452,17 @@ impl WeighScratch {
 // the threads end close together though the chunks are uneven
 const CHUNKS_A_THREAD: usize = 8;
 
-// every full rack the pool can deal that could have made the move, to f(rank of
-// the rack, ln of its chance to be dealt, the equity it gives up by making the
-// move, rank of the leave it keeps). The gap is the rack's best equity on the
-// board minus the move's: the move's value plus what it keeps, for a placed
-// move; the best that exchanging so many tiles keeps, for an exchange (the
-// first such leave in the lattice's order on a tie; nothing, for an exchange of
-// more tiles than a rack holds). The best is over the moves that are not a
-// pass, and the move itself: a hasty mover never passes while it can move, a
-// simmer may, so a pass gives up the rack's best move over keeping it all, and
-// nothing when the rack had no move. Weighed on this many threads when they are
-// many, in chunks, and handed to f in the one thread's order either way.
+// every full rack the pool can deal that could have made the move, to f(rank
+// of the rack, ln of its chance to be dealt, the equity it gives up by making
+// the move, rank of the leave it keeps). The gap is the rack's best equity on
+// the board minus the move's: the move's value plus what it keeps, for a
+// placed move; the best that exchanging so many tiles keeps, for an exchange
+// (the first such leave in the lattice's order on a tie; nothing, for an
+// exchange of more tiles than a rack holds). The best is over the moves that
+// are not a pass, and the move itself: a hasty mover never passes while it can
+// move, a simmer may, so a pass gives up the rack's best move over keeping it
+// all, and nothing when the rack had no move. Weighed on this many threads
+// when they are many, in chunks, and handed to f in the one thread's order.
 #[inline]
 pub fn weigh_racks(
     is: &InferSheet<'_>,
@@ -588,15 +589,15 @@ pub fn weigh_racks(
 const GENERATE_EACH_RACK_UPTO: usize = 2000;
 const GENERATE_EACH_RACK_UPTO_LEAN: usize = 800;
 
-// weigh_racks, single-threaded, each rack's best equity found by generating the
-// rack's own moves on the board instead of reading the census sheet (is's sheet
-// is not read): when the move leaves few tiles unseen there are few racks, and
-// generating each costs less than building the sheet. As there, the best is
-// over the moves that are not a pass; a rack with none (it can neither play nor
-// exchange) is valued as the sheet values it, the least it reads: the best
-// leave it could keep, from an entry no play reached. Made lean, by the lean
-// arm alone, so that a build that runs only that arm (the wasm) need not carry
-// the other.
+// weigh_racks, single-threaded, each rack's best equity found by generating
+// the rack's own moves on the board instead of reading the census sheet (is's
+// sheet is not read): when the move leaves few tiles unseen there are few
+// racks, and generating each costs less than building the sheet. As there, the
+// best is over the moves that are not a pass; a rack with none (it can neither
+// play nor exchange) is valued as the sheet values it, the least it reads: the
+// best leave it could keep, from an entry no play reached. Made lean, by the
+// lean arm alone, so that a build that runs only that arm (the wasm) need not
+// carry the other.
 #[inline]
 pub fn weigh_racks_by_generation<
     const LEAN: bool,
@@ -833,10 +834,11 @@ pub fn weigh_by_fuzz(racks: &[(u32, f64, i32)], fuzz: f64) -> Vec<(f64, f64, u32
         .collect()
 }
 
-// each leave the racks (the leave each kept, its gap, and the log of its chance
-// to be dealt) kept, in the lattice's order, with the sum of their weights as
-// weigh_by_fuzz gives them, added in the order the racks come; a rack of weight
-// 0 (fuzz 0 keeps only the racks closest to their best) adds nothing
+// each leave the racks (the leave each kept, its gap, and the log of its
+// chance to be dealt) kept, in the lattice's order, with the sum of their
+// weights as weigh_by_fuzz gives them, added in the order the racks come; a
+// rack of weight 0 (fuzz 0 keeps only the racks closest to their best) adds
+// nothing
 #[inline]
 fn weights_by_leave(racks: &[(u32, i32, f64)], fuzz: f64, weighed: &mut Vec<(u32, usize, f64)>) {
     let g0 = racks
@@ -2095,17 +2097,17 @@ fn carry_exchange<const LEAN: bool>(
     carried.size = rack_size;
 }
 
-// the leaves the mover could have kept, inferred from their move, each with its
-// weight (not normalized). The board is the one before the move, and the pool
-// is what the watcher could not see then: the tiles not on that board, less the
-// rack the watcher still holds. A rack keeps the tiles it did not place: all of
-// them for a pass, and for an exchange (whose size alone is seen) every leave
-// of that size it holds, each weighed by what it gives up against the rack's
-// best (by the lean arm, the one the table values most). Empty when there is
-// nothing to weigh: the bag is empty before the move, or its own draw empties
-// it (the mover then holds every unseen tile, whatever they kept), a pass
-// (unless InferOptions' weigh_passes), or no rack from the pool could have made
-// the move. The racks are weighed on this many threads.
+// the leaves the mover could have kept, inferred from their move, each with
+// its weight (not normalized). The board is the one before the move, and the
+// pool is what the watcher could not see then: the tiles not on that board,
+// less the rack the watcher still holds. A rack keeps the tiles it did not
+// place: all of them for a pass, and for an exchange (whose size alone is
+// seen) every leave of that size it holds, each weighed by what it gives up
+// against the rack's best (by the lean arm, the one the table values most).
+// Empty when there is nothing to weigh: the bag is empty before the move, or
+// its own draw empties it (the mover then holds every unseen tile, whatever
+// they kept), a pass (unless InferOptions' weigh_passes), or no rack from the
+// pool could have made the move. The racks are weighed on this many threads.
 #[inline]
 pub fn kept_leaves<
     N: kwg::Node,
@@ -2422,8 +2424,8 @@ fn kept_leaves_packed_impl<
     if placed.iter().zip(pool.iter()).any(|(&p, &u)| p > u) {
         return_error!("the move places tiles the watcher holds or the board has".into());
     }
-    // a move placing as many tiles as the bag holds draws it empty (an exchange
-    // leaves the bag as it was)
+    // a move placing as many tiles as the bag holds draws it empty (an
+    // exchange leaves the bag as it was)
     if exchanged.is_none() && placed.iter().map(|&c| c as usize).sum::<usize>() >= bag {
         return Ok(());
     }
@@ -2719,8 +2721,8 @@ struct ReplyTallies<'a> {
     kept: &'a [u8],
 }
 
-// the reply's sums over every full rack that holds the kept tiles (a tally) and
-// draws the rest from the pool less them, each rack's best reply as
+// the reply's sums over every full rack that holds the kept tiles (a tally)
+// and draws the rest from the pool less them, each rack's best reply as
 // best_equity_of gives it (its own leave, a pass, when it has no other); the
 // draws walked as weigh_racks walks them, on this many threads when they are
 // many
@@ -2835,10 +2837,10 @@ fn reply_sums(
 }
 
 // the opponent's reply to a move, the board the one before it and the rack the
-// mover's then: the opponent holds a full rack of what the mover could not see,
-// and may exchange when the bag the mover draws from still holds enough after.
-// Their rack is any full rack of that pool, by its chance to be dealt; or,
-// given the leaves their last move kept as kept_leaves weighs them, one of
+// mover's then: the opponent holds a full rack of what the mover could not
+// see, and may exchange when the bag the mover draws from still holds enough
+// after. Their rack is any full rack of that pool, by its chance to be dealt;
+// or, given the leaves their last move kept as kept_leaves weighs them, one of
 // those, by its weight, drawn to a full rack from the rest of the pool by the
 // draw's chance, as a sim draws it. None when there is no bag to reply from:
 // the pool holds no more than a rack, or the mover's draw empties the bag (an
@@ -3060,9 +3062,9 @@ mod tests {
 
     // the leaves a move keeps, seen either on an empty board by a player
     // holding an E, or on a board holding the first tiles in alphabet order,
-    // this many, by the player holding the Z: with 79 on it, every tile but the
-    // last 21 (3 S, then T to Z), so that only 20 are unseen and the inference
-    // is quick
+    // this many, by the player holding the Z: with 79 on it, every tile but
+    // the last 21 (3 S, then T to Z), so that only 20 are unseen and the
+    // inference is quick
     #[inline]
     fn leaves_after(on_board: usize, play: &movegen::Play, fuzz: f64) -> Vec<(Vec<u8>, f64)> {
         leaves_under(
@@ -3137,9 +3139,9 @@ mod tests {
             .collect()
     }
 
-    // a prior mix gives each leave that share of its weight by the chance to be
-    // dealt alone and the rest of its weight at the fuzz, each a share of its
-    // own total
+    // a prior mix gives each leave that share of its weight by the chance to
+    // be dealt alone and the rest of its weight at the fuzz, each a share of
+    // its own total
     #[test]
     fn a_prior_mix_blends_the_fuzz_with_the_chance_to_be_dealt() {
         let english = game_config::make_english_game_config();
@@ -3313,8 +3315,8 @@ mod tests {
         }
     }
 
-    // by default a pass infers nothing at any bag size, so its rack is dealt by
-    // plain draw chances; weigh_passes weighs each rack it could have kept
+    // by default a pass infers nothing at any bag size, so its rack is dealt
+    // by plain draw chances; weigh_passes weighs each rack it could have kept
     #[test]
     #[inline]
     fn a_pass_infers_nothing_unless_passes_are_weighed() {
@@ -4727,12 +4729,12 @@ mod tests {
         );
     }
 
-    // a leave's weight is its racks' weights added in the order the racks come:
-    // here each leave's first rack weighs 1 and its next three a little over
-    // half of 1's last place each, so that in that order each lifts the sum by a
-    // place, where the small ones first would lift it by two in all; a rack of
-    // weight 0 (at fuzz 0, past the smallest gap) adds no leave, a gap below 0
-    // counts as 0, and the leaves come in the lattice's order
+    // a leave's weight is its racks' weights added in the order the racks
+    // come: here each leave's first rack weighs 1 and its next three a little
+    // over half of 1's last place each, so that in that order each lifts the
+    // sum by a place, where the small ones first would lift it by two in all;
+    // a rack of weight 0 (at fuzz 0, past the smallest gap) adds no leave, a
+    // gap below 0 counts as 0, and the leaves come in the lattice's order
     #[test]
     #[inline]
     fn a_leaves_weight_adds_its_racks_weights_in_the_order_they_come() {
@@ -4758,9 +4760,9 @@ mod tests {
         assert_eq!(got, expected);
     }
 
-    // a pass keeps the whole rack, and at a fuzz too large for any gap to count
-    // each rack weighs its chance to be dealt: every rack of the 20 unseen
-    // tiles, each weighing the ways it is dealt over all the deals
+    // a pass keeps the whole rack, and at a fuzz too large for any gap to
+    // count each rack weighs its chance to be dealt: every rack of the 20
+    // unseen tiles, each weighing the ways it is dealt over all the deals
     #[test]
     #[inline]
     fn a_pass_at_a_vast_fuzz_weighs_each_rack_by_its_deals() {
@@ -4804,9 +4806,9 @@ mod tests {
     }
 
     // packed leaves keep each leave and weight in the order pushed (the empty
-    // leave, the blank, more tiles than a rack, any tile byte at all), refuse a
-    // weight below 0, infinite, or not a number, and draw the first leave whose
-    // running sum passes the draw, never one of weight 0
+    // leave, the blank, more tiles than a rack, any tile byte at all), refuse
+    // a weight below 0, infinite, or not a number, and draw the first leave
+    // whose running sum passes the draw, never one of weight 0
     #[test]
     #[inline]
     fn packed_leaves_keep_their_order_and_draw_by_weight() {
@@ -4910,9 +4912,9 @@ mod tests {
         kwg::kbwg_from_bytes_alloc(bytes.to_vec(), false).unwrap()
     }
 
-    // a board holding every tile but the pool's and the mover's: TEA across row
-    // 11 from its first column, and the rest filling the rows from the top (a
-    // blank as A), too far from TEA for a move near it to touch
+    // a board holding every tile but the pool's and the mover's: TEA across
+    // row 11 from its first column, and the rest filling the rows from the top
+    // (a blank as A), too far from TEA for a move near it to touch
     #[inline]
     fn reply_board(game_config: &game_config::GameConfig, pool: &[u8], mover: &[u8]) -> Vec<u8> {
         let alphabet = game_config.alphabet();
@@ -5005,8 +5007,8 @@ mod tests {
         sums.reply(sums.deals)
     }
 
-    // those racks' reply when the rack is a kept leave, by its weight, drawn to
-    // full from the rest of the pool: each rack weighed by every leave it
+    // those racks' reply when the rack is a kept leave, by its weight, drawn
+    // to full from the rest of the pool: each rack weighed by every leave it
     // holds, times the chance of drawing the rest
     #[inline]
     fn reply_by_kept(

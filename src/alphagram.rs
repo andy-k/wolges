@@ -131,8 +131,8 @@ impl KeyLayout {
 
     #[inline(always)]
     pub fn matches(&self, alphabet: &super::alphabet::Alphabet, board_dim: u8) -> bool {
-        // the counts Self::of would give; no layout is built (nor allocated) to
-        // ask
+        // the counts Self::of would give; no layout is built (nor allocated)
+        // to ask
         let blanks = alphabet.freq(0);
         let tiles = self.max_count.len().max(alphabet.len() as usize);
         (0..tiles).all(|tile| {

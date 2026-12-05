@@ -185,8 +185,8 @@ fn gen_simmer_field<N: kwg::Node, L: kwg::Node>(
 
 // https://doi.org/10.1145/2714064.2660195
 // https://prng.di.unimi.it/splitmix64.c
-// an iteration's draw depends only on (decision seed, iteration index), which is
-// what makes the parallel result independent of the thread count.
+// an iteration's draw depends only on (decision seed, iteration index), which
+// is what makes the parallel result independent of the thread count.
 #[inline(always)]
 fn mix(decision_seed: u64, sim_iter: u64) -> u64 {
     let mut z = decision_seed.wrapping_add(sim_iter.wrapping_mul(0x9e3779b97f4a7c15));
@@ -332,9 +332,9 @@ pub fn stitched_z(iterations: u64, alpha: f64) -> f64 {
     1.7 * ((2.0 * iterations as f64).ln().ln() + 0.72 * (5.2 / alpha).ln()).sqrt()
 }
 
-// a candidate's objective minus the leader's on each iteration both were rolled
-// out. Each list holds a candidate's objectives from its first iteration on,
-// NaN where it sat one out.
+// a candidate's objective minus the leader's on each iteration both were
+// rolled out. Each list holds a candidate's objectives from its first
+// iteration on, NaN where it sat one out.
 #[inline]
 pub fn paired_difference(
     objectives: &[f64],
@@ -459,12 +459,12 @@ fn limit_surviving_candidates(
 // grow fast with the bag, more so with a blank to place) while the graph saves
 // in proportion to the rollouts the budget runs. On one thread the two meet
 // where the bag holds 25 - 3000 / (budget + 200) tiles, the budget in
-// iterations, or seven fewer while a blank is off the board. That is where they
-// met over classic games in ten lexicons on both boards with racks of seven to
-// nine tiles, jumbled games too. Over threads the build runs alone while the
-// threads share the saving, so each thread's share of the budget counts: 28 -
-// 5250 / (share + 200), six fewer with a blank off, fit by the clock on two to
-// eight threads with budgets of 100 to 3000
+// iterations, or seven fewer while a blank is off the board. That is where
+// they met over classic games in ten lexicons on both boards with racks of
+// seven to nine tiles, jumbled games too. Over threads the build runs alone
+// while the threads share the saving, so each thread's share of the budget
+// counts: 28 - 5250 / (share + 200), six fewer with a blank off, fit by the
+// clock on two to eight threads with budgets of 100 to 3000
 #[inline]
 pub fn late_graph_pays(bag: usize, blank_off_board: bool, budget: u64, threads: usize) -> bool {
     if threads <= 1 {
@@ -1191,9 +1191,9 @@ fn rack_less(rack: &[u8], used: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-// of plays, best first, the first DEFT_FIELD within window of the best: the one
-// leaving the board the fewest bingo lanes, the earlier on a tie; each board
-// after one made in after
+// of plays, best first, the first DEFT_FIELD within window of the best: the
+// one leaving the board the fewest bingo lanes, the earlier on a tie; each
+// board after one made in after
 #[inline]
 fn lane_pick(
     game_config: &game_config::GameConfig,
@@ -1217,7 +1217,8 @@ fn lane_pick(
     pick.0
 }
 
-// with the bag empty and two players, the first of plays that goes out and wins
+// with the bag empty and two players, the first of plays that goes out and
+// wins
 #[inline]
 fn winning_out(
     game_config: &game_config::GameConfig,
@@ -1766,8 +1767,8 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
     // the tiles it leaves the other side, against the mover's best out it
     // leaves standing, or the mover stuck if it leaves none (the movegen's
     // penalty and twice the mover's rack). The plays on the board after it are
-    // those of the board as it is that it leaves standing off its zone's lanes,
-    // and those a generation of those lanes alone finds
+    // those of the board as it is that it leaves standing off its zone's
+    // lanes, and those a generation of those lanes alone finds
     #[inline]
     fn value_after(&self, scratch: &mut Scratch, i: usize) -> Option<i64> {
         let choice = &self.choices[i];
@@ -2086,11 +2087,11 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
 }
 
 // out in two, with the bag empty and two players: each of the mover's moves
-// valued against the other side's best reply, on footprints from one generation
-// of each rack on the board as it is; the moves that may open a second place
-// valued again with their leftover's real outs; and the best few valued again
-// on the board after each. Their best, when the play at fewest does not win by
-// its own value and that best beats it
+// valued against the other side's best reply, on footprints from one
+// generation of each rack on the board as it is; the moves that may open a
+// second place valued again with their leftover's real outs; and the best few
+// valued again on the board after each. Their best, when the play at fewest
+// does not win by its own value and that best beats it
 #[inline]
 fn out_in_two<N: kwg::Node, L: kwg::Node>(
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
@@ -2458,9 +2459,9 @@ impl<
     }
 
     // the next block to roll out: from the iterations done up to the next look
-    // or end, whichever is first, for the candidates still in; none once end is
-    // reached or fewer than two candidates are left. Its list of plays is made
-    // in the memory of the spare one, which a run puts back
+    // or end, whichever is first, for the candidates still in; none once end
+    // is reached or fewer than two candidates are left. Its list of plays is
+    // made in the memory of the spare one, which a run puts back
     #[inline]
     pub fn next_block(&mut self, end: u64) -> Option<SimBlock> {
         if self.candidates.len() < 2 || self.iters_done >= end {
@@ -2497,9 +2498,9 @@ impl<
     }
 
     // compute the rows of the iterations after lo up to hi for plays, on a
-    // thread or a separate worker: each iteration is seeded by its index alone,
-    // so the rows are the same however a block is split. Each play is rolled
-    // out as its candidate is, so a separate worker's simmer holds the
+    // thread or a separate worker: each iteration is seeded by its index
+    // alone, so the rows are the same however a block is split. Each play is
+    // rolled out as its candidate is, so a separate worker's simmer holds the
     // candidates too
     #[inline]
     pub fn block_rows(
@@ -2544,8 +2545,8 @@ impl<
     }
 
     // take in a whole block's rows, each candidate's in iteration order
-    // (combining variances is not associative in floating point), then the look
-    // at the block's end if it ends on one
+    // (combining variances is not associative in floating point), then the
+    // look at the block's end if it ends on one
     #[inline]
     pub fn absorb_block(&mut self, block: &SimBlock, rows: &SimRows) -> error::Returns<()> {
         let num_candidates = block.plays.len();
@@ -2605,8 +2606,8 @@ impl<
         Ok(())
     }
 
-    // split each block into contiguous ranges, one per thread, and put the rows
-    // back together in iteration order
+    // split each block into contiguous ranges, one per thread, and put the
+    // rows back together in iteration order
     #[cfg(not(target_family = "wasm"))]
     #[inline]
     fn run_iterations_parallel(
@@ -2764,10 +2765,10 @@ impl<
         Ok((job_tx, done_rx, kept, ours, our_late))
     }
 
-    // the leaves the opponent's last move says they kept, each with its weight,
-    // as the shell infers them, for a sim to draw their rack from (after an
-    // exchange, the whole racks its mover may hold now): the watcher is the
-    // side to move, holding this rack
+    // the leaves the opponent's last move says they kept, each with its
+    // weight, as the shell infers them, for a sim to draw their rack from
+    // (after an exchange, the whole racks its mover may hold now): the watcher
+    // is the side to move, holding this rack
     #[inline]
     pub fn kept_leaves(
         &mut self,
@@ -2944,7 +2945,8 @@ impl<
                 self.late_board.clone_from(&game_state.board_tiles);
                 words.clear();
                 let memory = self.memory.as_ref();
-                // a word too long to be held in its Bites takes its tiles' bytes
+                // a word too long to be held in its Bites takes its tiles'
+                // bytes
                 let mut refused = false;
                 let pruned = (generator
                     .get_or_insert_with(|| movegen::KurniaMoveGenerator::new(self.game_config)))
@@ -2988,9 +2990,9 @@ impl<
                         spare_kad.take(),
                     ),
                 };
-                // where the limit has no room for the prune or the graph, the sim
-                // goes on with the lexicon's own graph: the late one is for speed
-                // alone
+                // where the limit has no room for the prune or the graph, the
+                // sim goes on with the lexicon's own graph: the late one is
+                // for speed alone
                 let built = if refused {
                     None
                 } else {
@@ -3218,9 +3220,10 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
     }
 
     // as pick_a_move, given the opponent's last move: a sim then draws their
-    // rack from what that move says they kept, as the shell's sims do (with two
-    // players; the other pickers do not read it); carried is left holding what
-    // that inference carries to the watcher's next (nothing, if it made none)
+    // rack from what that move says they kept, as the shell's sims do (with
+    // two players; the other pickers do not read it); carried is left holding
+    // what that inference carries to the watcher's next (nothing, if it made
+    // none)
     #[inline(always)]
     pub fn pick_a_move_after(
         &mut self,
@@ -3995,8 +3998,8 @@ mod tests {
             threaded.leaderboard(usize::MAX)
         );
 
-        // the same decision a block at a time, each split in three uneven parts
-        // as three workers would roll them out
+        // the same decision a block at a time, each split in three uneven
+        // parts as three workers would roll them out
         let mut blocked = new_simmer(1);
         blocked
             .begin_decision(&move_generator, &game_state, 0, &[])
@@ -4179,7 +4182,8 @@ mod tests {
             assert!(at(most - 6, true), "{budget} {threads}");
             assert!(!at(most - 5, true), "{budget} {threads}");
         }
-        // a share of a few iterations pays at no bag with a blank off the board
+        // a share of a few iterations pays at no bag with a blank off the
+        // board
         assert!(!late_graph_pays(0, true, 100, 8));
     }
 
@@ -4569,8 +4573,8 @@ mod tests {
         ));
     }
 
-    // six moves on the empty board, best first, each scoring eighteen: within a
-    // point of the best, 1 and 2 leave the fewest bingo lanes; within two,
+    // six moves on the empty board, best first, each scoring eighteen: within
+    // a point of the best, 1 and 2 leave the fewest bingo lanes; within two,
     // still them
     #[inline]
     fn lanes_field(game_config: &game_config::GameConfig) -> (Vec<u8>, Vec<movegen::ValuedMove>) {
@@ -5256,8 +5260,9 @@ mod tests {
     }
 
     // a choice's value on footprints alone, reckoned reply by reply as
-    // value_after reckons it: the other side's moves the choice leaves standing
-    // against the mover's outs it leaves standing, all on the board as it is
+    // value_after reckons it: the other side's moves the choice leaves
+    // standing against the mover's outs it leaves standing, all on the board
+    // as it is
     #[inline]
     fn value_on_footprints_by_hand<N: kwg::Node, L: kwg::Node>(
         first: &OutInTwo<'_, N, L>,
@@ -5339,10 +5344,11 @@ mod tests {
         let board_snapshot =
             movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab_view, &klv);
         // on the bottom row, ATT (9, its T on a triple word) leaves the E no
-        // move, and the T it keeps no out on the board as it is but ATTT, which
-        // ATT itself opens (4): stuck there, 9 less the penalty and twice the
-        // T; hoping for an out as good as ATT, 9, twice the E, and 9 again; and
-        // with ATTT, 9, twice the E, and 4. ATTT at once (12) goes out
+        // move, and the T it keeps no out on the board as it is but ATTT,
+        // which ATT itself opens (4): stuck there, 9 less the penalty and
+        // twice the T; hoping for an out as good as ATT, 9, twice the E, and 9
+        // again; and with ATTT, 9, twice the E, and 4. ATTT at once (12) goes
+        // out
         let att = place(0, false, 14, 5, &[0, 0, 20], 9);
         let attt = place(0, false, 14, 5, &[0, 0, 20, 20], 12);
         let game_state = at_endgame_on(&game_config, 14, -15);
@@ -5470,8 +5476,8 @@ mod tests {
             movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab_view, &klv);
         // AT down column 5 (2) leaves the E its ATE along row 7 (6, on the
         // center's double word) and down column 5: 2 less 6 less twice the T
-        // kept. ATT along row 7 (6) leaves the E no move and the T its AT down:
-        // 6, twice the E, and 2
+        // kept. ATT along row 7 (6) leaves the E no move and the T its AT
+        // down: 6, twice the E, and 2
         let at_down = place(0, true, 5, 7, &[0, 20], 2);
         let att_along = place(0, false, 7, 5, &[0, 0, 20], 6).play;
         let game_state = at_endgame(&game_config, 0);
@@ -5605,7 +5611,8 @@ mod tests {
         assert!(found.is_some_and(|play| play == att_along));
     }
 
-    // deft with the bag empty: going out when that wins, else out in two's move
+    // deft with the bag empty: going out when that wins, else out in two's
+    // move
     #[test]
     #[inline]
     fn deft_plays_out_in_two_when_going_out_would_lose() {

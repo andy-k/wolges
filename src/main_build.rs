@@ -3,8 +3,8 @@
 use wolges::kwg::Node;
 use wolges::{alphabet, bites, build, equity, error, fash, klv, kwg, lexport, prob, text};
 
-// the words of a word list, a line each: a line ends at "\n", "\r\n", or a lone
-// "\r", and a word at its first blank; an empty line is no word
+// the words of a word list, a line each: a line ends at "\n", "\r\n", or a
+// lone "\r", and a word at its first blank; an empty line is no word
 #[inline]
 fn parse_machine_words(
     alphabet_reader: &alphabet::AlphabetReader,
@@ -72,8 +72,8 @@ fn trim_words(
 }
 
 // the first header records of a csv as they are, then those whose field at
-// column (0 the first) holds from min_len to max_len tiles, read and written by
-// the csv crate, so a quoted field counts unquoted
+// column (0 the first) holds from min_len to max_len tiles, read and written
+// by the csv crate, so a quoted field counts unquoted
 #[inline(always)]
 fn trim_csv<R: std::io::Read, W: std::io::Write>(
     alphabet_reader: &alphabet::AlphabetReader,
@@ -1479,7 +1479,8 @@ mod tests {
             )
             .map(|()| String::from_utf8(out).unwrap())
         };
-        // a summary's total line holds no tiles; a quoted leave counts unquoted
+        // a summary's total line holds no tiles; a quoted leave counts
+        // unquoted
         let leaves = ",0.5,7\n?,25.1\n\"QU\",-3\nAEINST,30\n";
         assert_eq!(trim(leaves, 0, 0, 0, 2).unwrap(), ",0.5,7\n?,25.1\nQU,-3\n");
         assert_eq!(trim(leaves, 0, 0, 2, 2).unwrap(), "QU,-3\n");

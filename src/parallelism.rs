@@ -4,8 +4,8 @@
 // when that count cannot be had. That is std's count, except on Windows, where
 // std counts one processor group's logical processors, 64 at most; there it is
 // the active processors of the groups this program's threads may run in, which
-// since Windows 11 and Windows Server 2022 is every group by default, and on an
-// older Windows the one group it started in.
+// since Windows 11 and Windows Server 2022 is every group by default, and on
+// an older Windows the one group it started in.
 #[inline]
 pub fn available() -> usize {
     #[cfg(windows)]

@@ -237,10 +237,10 @@ pub fn kbwg_from_bytes_alloc(buf: Vec<u8>) -> error::Returns<Klv<kwg::Node24>> {
     })
 }
 
-// a leave's value as a leave file writes it: ryu's digits, the fewest that read
-// back as this very number (a tie to the even one, as kwgc's printf takes it),
-// as csv would write them, but never with an exponent: 8.34465e-7 is written
-// 0.000000834465, as kwgc's read-klv writes it
+// a leave's value as a leave file writes it: ryu's digits, the fewest that
+// read back as this very number (a tie to the even one, as kwgc's printf takes
+// it), as csv would write them, but never with an exponent: 8.34465e-7 is
+// written 0.000000834465, as kwgc's read-klv writes it
 #[inline]
 pub fn value_text<F: ryu::Float>(value: F) -> String {
     let mut out = String::new();
@@ -290,9 +290,9 @@ pub fn value_text_into<F: ryu::Float>(value: F, out: &mut String) {
     }
 }
 
-// a klv2 value as the millipoints a leave is kept in; one that is not a number,
-// or too big for an i32 of them, is refused (`as` would make it 0 or the
-// nearest end of i32), as buildlex refuses it in a leave file. The refusal
+// a klv2 value as the millipoints a leave is kept in; one that is not a
+// number, or too big for an i32 of them, is refused (`as` would make it 0 or
+// the nearest end of i32), as buildlex refuses it in a leave file. The refusal
 // names the kind of value, not the value: writing an f32 would build float
 // formatting into the wasm, which never prints one otherwise.
 #[inline(always)]
@@ -336,10 +336,10 @@ impl<L: kwg::Node> Klv<L> {
         })
     }
 
-    // a klv or klv2 of len bytes whose leaves' graph is in Old's layout, read a
-    // piece at a time as kwg::Kwg::from_reader reads a graph, each value made
-    // the millipoints it is kept in as it comes: read(at, piece) fills piece
-    // with the file's bytes from at on
+    // a klv or klv2 of len bytes whose leaves' graph is in Old's layout, read
+    // a piece at a time as kwg::Kwg::from_reader reads a graph, each value
+    // made the millipoints it is kept in as it comes: read(at, piece) fills
+    // piece with the file's bytes from at on
     #[inline]
     pub fn from_reader<Old: kwg::Node>(
         len: usize,
@@ -1028,11 +1028,11 @@ impl MultiLeaves {
         self.pattern.map(|pattern| RACK_PATTERNS.get(pattern))
     }
 
-    // the rack's digits alone, with no leaves: for a caller that reads no leave
-    // value, as a raw generation. Each init takes the most leaves the rack may
-    // have to be kept as a table (dense_most) and the rack's bag terms by tiles
-    // played (index 0 must be 0: a pass or an exchange gets none), empty for
-    // none
+    // the rack's digits alone, with no leaves: for a caller that reads no
+    // leave value, as a raw generation. Each init takes the most leaves the
+    // rack may have to be kept as a table (dense_most) and the rack's bag
+    // terms by tiles played (index 0 must be 0: a pass or an exchange gets
+    // none), empty for none
     #[inline(always)]
     pub fn init_digits(
         &mut self,
@@ -1268,8 +1268,9 @@ impl MultiLeaves {
 
     // init's with use_klv and no adjustment, for a rack whose leaves a rack
     // table holds (racks::RackTable::get's, native-endian i32s by leave index,
-    // as init walked them): the digits as init makes them, the leaves as given,
-    // and each leave index's tiles played, the rack's less those it keeps
+    // as init walked them): the digits as init makes them, the leaves as
+    // given, and each leave index's tiles played, the rack's less those it
+    // keeps
     #[inline(always)]
     pub fn init_from_leaves(
         &mut self,
@@ -1396,10 +1397,10 @@ impl MultiLeaves {
             adjust_leave_value: AdjustLeave,
         }
 
-        // the list at q, its first leave at index base, as for_each_tally_leave
-        // walks it: a leave's value read by its index there, not looked up from
-        // the root again; a tile seen earlier in the list is not taken again,
-        // as get_word_index_of takes the first
+        // the list at q, its first leave at index base, as
+        // for_each_tally_leave walks it: a leave's value read by its index
+        // there, not looked up from the root again; a tile seen earlier in the
+        // list is not taken again, as get_word_index_of takes the first
         fn traverse<L: kwg::Node>(env: &mut Env<'_, L>, q: i32, base: u32) {
             if q <= 0 {
                 return;
@@ -1894,10 +1895,10 @@ mod tests {
         }
     }
 
-    // the best leave of each count kept as the walk finds it (each leave's value
-    // by its index in the walk) is the one a lookup of each kept tally from the
-    // root finds, over racks of blanks, of repeated letters, and a table that
-    // lacks some leaves
+    // the best leave of each count kept as the walk finds it (each leave's
+    // value by its index in the walk) is the one a lookup of each kept tally
+    // from the root finds, over racks of blanks, of repeated letters, and a
+    // table that lacks some leaves
     #[test]
     #[inline]
     fn the_best_leaves_by_index_are_those_by_lookup() {
@@ -2222,7 +2223,8 @@ mod tests {
             )
         );
 
-        // read_leaves_alloc refuses the same, and hands the rest on as they are
+        // read_leaves_alloc refuses the same, and hands the rest on as they
+        // are
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 2_200_000.0] {
             let bin = make_klv2(&[(&[1], 1.0), (&[2], bad)]);
             assert!(read_leaves_alloc::<kwg::Node22>(&bin).is_err(), "{bad}");

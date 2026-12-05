@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-// a raw sparse histogram of future swings per (bag, my, opp) count-state, so two
-// runs merge by adding counts. The reader symmetrizes each key, which is what
-// makes win%(0) exactly 0.5, then reverse-cumulates for an O(1) read.
+// a raw sparse histogram of future swings per (bag, my, opp) count-state, so
+// two runs merge by adding counts. The reader symmetrizes each key, which is
+// what makes win%(0) exactly 0.5, then reverse-cumulates for an O(1) read.
 
 use std::io::Write as _;
 
