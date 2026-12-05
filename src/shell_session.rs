@@ -428,6 +428,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "play 8D WORD",
         "the side to move plays WORD across from 8D (D8 for down)",
     ),
+    (
+        "play WORD [SCORE]",
+        "the side to move plays WORD where it goes (scoring SCORE), else lists the places",
+    ),
     ("play exch TILES", "the side to move exchanges these tiles"),
     ("play pass", "the side to move passes"),
     (
@@ -854,6 +858,8 @@ impl Session {
             }
             "play" | "phony" => {
                 let phony = words[0] == "phony";
+                let placed = self.placed_by_word(args, phony)?;
+                let args = &placed[..];
                 if self.game.is_some() && self.seats[self.state.turn as usize] == Seat::Given {
                     // what a player whose seat is given held: what they were
                     // known to hold, plus whatever the move needs that was not
@@ -1897,6 +1903,121 @@ impl Session {
         })
     }
 
+    // a place move typed as its word alone, or with its score too: where on
+    // the board the word goes. The one place, or the one with that score, is
+    // read as if typed with its coordinate; when more than one place fits, or
+    // none has the score, each place is listed with its score. A seat given
+    // may place any tiles; the mover's own may place only its rack's.
+    fn placed_by_word(&mut self, args: &[String], phony: bool) -> error::Returns<Vec<String>> {
+        let dim = self.game_config.board_layout().dim();
+        let (word, wanted) = match args {
+            [word] if word != "pass" && notation::parse_coord(word, dim).is_none() => (word, None),
+            [word, score] if word != "exch" && notation::parse_coord(word, dim).is_none() => (
+                word,
+                Some(
+                    score
+                        .parse::<i32>()
+                        .map_err(|_| "play WORD SCORE, SCORE a number")?,
+                ),
+            ),
+            _ => return Ok(args.to_vec()),
+        };
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        let given = self.seats[self.state.turn as usize] == Seat::Given;
+        let walk = self.walk_vocab()?;
+        let alphabet = self.game_config.alphabet();
+        let reader = alphabet::AlphabetReader::new_for_plays(alphabet);
+        let mut places = Vec::new();
+        let mut tiles = Vec::new();
+        for down in [false, true] {
+            for lane in 0..if down { dim.cols } else { dim.rows } {
+                for idx in 0..if down { dim.rows } else { dim.cols } {
+                    let coord = notation::Coord { down, lane, idx };
+                    if notation::read_place_word(
+                        &reader,
+                        &self.state.board_tiles,
+                        dim,
+                        &coord,
+                        word,
+                        &mut tiles,
+                    )
+                    .is_err()
+                    {
+                        continue;
+                    }
+                    let play = movegen::Play::Place {
+                        down,
+                        lane,
+                        idx,
+                        word: tiles[..].into(),
+                        score: equity::Equity::ZERO,
+                    };
+                    let mut state = self.state.clone();
+                    if given {
+                        let mut needed: Vec<u8> =
+                            tiles.iter().copied().filter(|&t| t != 0).collect();
+                        for tile in needed.iter_mut() {
+                            if *tile & 0x80 != 0 {
+                                *tile = 0;
+                            }
+                        }
+                        let rack = completed(&state.current_player().rack, &needed);
+                        state.players[state.turn as usize].rack = rack;
+                    }
+                    let board_snapshot = &movegen::BoardSnapshot::new(
+                        &self.state.board_tiles,
+                        self.game_config,
+                        walk,
+                        self.klv,
+                    );
+                    if self
+                        .play_scorer
+                        .validate_play(board_snapshot, &state, &play)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let mut invalid = false;
+                    self.play_scorer
+                        .find_invalid_words(board_snapshot, &play, |_: &[u8]| invalid = true);
+                    if invalid && !phony {
+                        continue;
+                    }
+                    let score =
+                        self.play_scorer.compute_score(board_snapshot, &play) / equity::SCALE;
+                    let at = if down {
+                        format!("{}{}", display::column(lane)?, idx + 1)
+                    } else {
+                        format!("{}{}", lane + 1, display::column(idx)?)
+                    };
+                    places.push((at, score));
+                }
+            }
+        }
+        let scoring: Vec<_> = places
+            .iter()
+            .filter(|(_, score)| wanted.is_none_or(|wanted| *score == wanted))
+            .collect();
+        if let [(at, _)] = scoring[..] {
+            return Ok(vec![at.clone(), word.clone()]);
+        }
+        if places.is_empty() {
+            return Err(format!("{word} goes nowhere on this board").into());
+        }
+        let listed = places
+            .iter()
+            .map(|(at, score)| format!("{at} {word} {score}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(match wanted {
+            Some(wanted) if scoring.is_empty() => format!("no place scores {wanted}: {listed}"),
+            _ => format!("{word} goes more than one place: {listed}"),
+        }
+        .into())
+    }
+
     // for a move as typed: the tiles it takes from its mover's rack, the move
     // to read, and whether those tiles are ones no one saw. A place move takes
     // its placed tiles (a blank as ?), and an exchange its tiles; exch N takes
@@ -2054,39 +2175,43 @@ impl Session {
             return Err("the game is over".into());
         }
         let walk = self.walk_vocab()?;
-        let play = match args {
-            [pass] if pass == "pass" => movegen::Play::Exchange {
-                tiles: [][..].into(),
-            },
-            [exch, tiles] if exch == "exch" => {
-                let (readers, v) = (&self.readers, &mut self.play_tiles);
-                readers.racks.set_word(tiles, v)?;
-                movegen::Play::Exchange {
-                    tiles: v[..].into(),
+        let play =
+            match args {
+                [pass] if pass == "pass" => movegen::Play::Exchange {
+                    tiles: [][..].into(),
+                },
+                [exch, tiles] if exch == "exch" => {
+                    let (readers, v) = (&self.readers, &mut self.play_tiles);
+                    readers.racks.set_word(tiles, v)?;
+                    movegen::Play::Exchange {
+                        tiles: v[..].into(),
+                    }
                 }
-            }
-            [coord, word] => {
-                let dim = self.game_config.board_layout().dim();
-                let coord = notation::parse_coord(coord, dim).ok_or("no such coordinate")?;
-                let v = &mut self.play_tiles;
-                notation::read_place_word(
-                    &self.readers.plays,
-                    &self.state.board_tiles,
-                    dim,
-                    &coord,
-                    word,
-                    v,
-                )?;
-                movegen::Play::Place {
-                    down: coord.down,
-                    lane: coord.lane,
-                    idx: coord.idx,
-                    word: v[..].into(),
-                    score: equity::Equity::ZERO,
+                [coord, word] => {
+                    let dim = self.game_config.board_layout().dim();
+                    let coord = notation::parse_coord(coord, dim).ok_or("no such coordinate")?;
+                    let v = &mut self.play_tiles;
+                    notation::read_place_word(
+                        &self.readers.plays,
+                        &self.state.board_tiles,
+                        dim,
+                        &coord,
+                        word,
+                        v,
+                    )?;
+                    movegen::Play::Place {
+                        down: coord.down,
+                        lane: coord.lane,
+                        idx: coord.idx,
+                        word: v[..].into(),
+                        score: equity::Equity::ZERO,
+                    }
                 }
-            }
-            _ => return Err("play 8D WORD, play D8 WORD, play exch TILES, or play pass".into()),
-        };
+                _ => return Err(
+                    "play 8D WORD, play D8 WORD, play WORD [SCORE], play exch TILES, or play pass"
+                        .into(),
+                ),
+            };
         let board_snapshot =
             &movegen::BoardSnapshot::new(&self.state.board_tiles, self.game_config, walk, self.klv);
         let mut play = self
@@ -4714,6 +4839,44 @@ mod tests {
         "play 9H EA",
         "play H8 TEA",
     ];
+
+    #[test]
+    #[inline]
+    fn a_play_given_by_its_word_and_score_finds_its_place() {
+        let mut by_coord = session();
+        for line in GAME {
+            run(&mut by_coord, line).unwrap();
+        }
+        let mut by_word = session();
+        for line in ["new 7", "rack AETAETE"] {
+            run(&mut by_word, line).unwrap();
+        }
+        // through the center square, four places score the same
+        let err = run(&mut by_word, "play AT 4").unwrap_err().to_string();
+        assert!(
+            err.contains("more than one place: 8G AT 4, 8H AT 4, H7 AT 4, H8 AT 4"),
+            "{err}"
+        );
+        assert!(
+            run(&mut by_word, "play QI")
+                .unwrap_err()
+                .to_string()
+                .contains("goes nowhere")
+        );
+        for line in ["play 8G AT", "rack TEATEAT"] {
+            run(&mut by_word, line).unwrap();
+        }
+        let err = run(&mut by_word, "play EA 9").unwrap_err().to_string();
+        assert!(err.starts_with("no place scores 9: "), "{err}");
+        assert!(err.contains("9H EA 5"), "{err}");
+        // with no score, every place; with its score, the one
+        let err = run(&mut by_word, "play TEA").unwrap_err().to_string();
+        assert!(err.contains("H8 TEA 3"), "{err}");
+        for line in ["play 9H EA", "play TEA 3"] {
+            run(&mut by_word, line).unwrap();
+        }
+        assert_eq!(by_word.gcg_text().unwrap(), by_coord.gcg_text().unwrap());
+    }
 
     #[test]
     #[inline]
