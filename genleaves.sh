@@ -50,7 +50,10 @@ options:
                 autoplay: a board from each game, every full rack drawable
                 from its unseen tiles valued on it. a count's :N keeps its
                 generation sampling until every full rack is valued on N
-                boards.
+                boards. each generation's table also values the full racks
+                (generate-full), which the next plays with; unless --full, the
+                last one's leaves without them are written too, as
+                leavesN-nonfull.
   --lean        play the games with the lean arm (less memory, slower)
   --racks       before each generation's games, make the rack table of the
                 leaves they play with (leave racks, to leaves.krt, written
@@ -275,7 +278,7 @@ if [ ! "$logs_mode" ]; then
   autoplay_subcommand="${autoplay_subcommand}-only"
   games_log_flag="--no-games-log"
 fi
-if [ "$full_mode" ]; then
+if [ "$full_mode" ] || [ "$census_mode" ]; then
   generate_subcommand="${generate_subcommand}-full"
 fi
 
@@ -308,7 +311,9 @@ if [ "$num_processed" -gt 0 ]; then
 fi
 shift "$num_processed"
 
+counts_left="$#"
 for full_arg in "$@"; do
+  counts_left=$[counts_left - 1]
   before_colon="${full_arg%%:*}"
   if [ "${full_arg}" != "${before_colon}" ]; then
     after_colon="${full_arg#*:}"
@@ -366,6 +371,12 @@ for full_arg in "$@"; do
   time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} "$effective_generate_subcommand" "summary${num_processed}.csv" "${last_leave}.csv"
   time cargo run --release --bin buildlex -- --tiles "$buildlex_tiles" klv --klv "$klv_format" "$last_leave".{csv,"$klv_ext"}
   zip -9v result.zip "summary${num_processed}.csv" "$last_leave".{csv,"$klv_ext"}
+  # the last census generation's leaves without the full racks, unless --full
+  if [ "$census_mode" ] && [ ! "$full_mode" ] && [ "$counts_left" -eq 0 ]; then
+    time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} generate "summary${num_processed}.csv" "${last_leave}-nonfull.csv"
+    time cargo run --release --bin buildlex -- --tiles "$buildlex_tiles" klv --klv "$klv_format" "$last_leave"-nonfull.{csv,"$klv_ext"}
+    zip -9v result.zip "$last_leave"-nonfull.{csv,"$klv_ext"}
+  fi
   last_leave="${last_leave}.${klv_ext}"
   let num_processed=num_processed+1
 done
