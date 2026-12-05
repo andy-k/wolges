@@ -532,6 +532,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "add MOVE as sim add does, kept in the sim whatever its results until sim drop",
     ),
     (
+        "sim against MOVE",
+        "show the candidates less the candidate MOVE, best first, on the iterations both ran",
+    ),
+    (
         "sim show [N]",
         "show the sim's N best candidates, 10 if not given",
     ),
@@ -1616,7 +1620,7 @@ impl Session {
                 };
             }
             "sim" => {
-                const USAGE: &str = "sim [ITERATIONS], sim add MOVE, sim drop MOVE, sim pin MOVE, sim show [N], or sim stop";
+                const USAGE: &str = "sim [ITERATIONS], sim add MOVE, sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], or sim stop";
                 match args.first().map(String::as_str) {
                     None => self.sim_run(DEFAULT_SIM_ITERATIONS)?,
                     Some("add") => {
@@ -1626,6 +1630,10 @@ impl Session {
                     Some("pin") => {
                         let play = self.read_play(&args[1..], false)?;
                         self.sim_pin(play)?;
+                    }
+                    Some("against") => {
+                        let play = self.read_play(&args[1..], false)?;
+                        self.sim_against(&play)?;
                     }
                     Some("drop") => {
                         let play = self.read_play(&args[1..], false)?;
@@ -2994,6 +3002,39 @@ impl Session {
             .ok_or("not a candidate")?;
         if !sim.simmer.retire_stream(sim.stream_of[index]) {
             return Err("not in the sim, or the last candidate in it".into());
+        }
+        Ok(())
+    }
+
+    // list the sim's candidates, best mean first, each with its objective (the
+    // change in spread plus the win chance's weight, in points) less the
+    // candidate MOVE's on the iterations both were rolled out, and how many
+    // those were
+    fn sim_against(&self, play: &movegen::Play) -> error::Returns<()> {
+        let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
+        let index = (sim.move_generator.plays.iter())
+            .position(|v| v.play == *play)
+            .ok_or("not a candidate: sim add it first")?;
+        let rows = (sim.simmer.against(sim.stream_of[index])).ok_or("not a candidate")?;
+        let board_snapshot = &movegen::BoardSnapshot::new(
+            &self.state.board_tiles,
+            self.game_config,
+            self.walk_vocab()?,
+            self.klv,
+        );
+        let mut out = std::io::stdout();
+        for (rank, (index, diff)) in rows.into_iter().enumerate() {
+            writeln!(
+                out,
+                "{:>3}. {:<24} {:>+8.2} over {:>7} iterations",
+                rank + 1,
+                sim.move_generator.plays[index]
+                    .play
+                    .fmt(board_snapshot)?
+                    .to_string(),
+                diff.mean(),
+                diff.count(),
+            )?;
         }
         Ok(())
     }
@@ -5179,6 +5220,26 @@ mod tests {
                 assert_eq!(sim.move_generator.plays.len(), candidates, "{spelling}");
             }
         }
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_shows_its_candidates_against_a_move() {
+        let mut session = session();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "sim 32").unwrap();
+        let sim = session.sim.as_ref().unwrap();
+        let leader = sim.simmer.best_so_far();
+        let rows = sim.simmer.against(sim.stream_of[leader]).unwrap();
+        // the leader less itself: nothing, on every iteration it ran
+        let (_, itself) = rows.iter().find(|&&(index, _)| index == leader).unwrap();
+        assert_eq!((itself.mean(), itself.count()), (0.0, 32.0));
+        let text = session
+            .play_text(&sim.move_generator.plays[leader].play)
+            .unwrap();
+        run(&mut session, &format!("sim against {text}")).unwrap();
     }
 
     #[test]
