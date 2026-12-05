@@ -54,6 +54,15 @@ options:
                 (generate-full), which the next plays with; unless --full, the
                 last one's leaves without them are written too, as
                 leavesN-nonfull.
+  --completion-weights  with --census, value each leave on each board by
+                the draws from that board's unseen tiles completing it after
+                setting it aside, averaged over the boards; generate then
+                takes the summaries' rows as leaves (--leave-rows)
+  --per-board-centering  with --census, subtract each board's fresh-rack
+                mean before averaging
+  --min-boards N  with --census, keep the last generation given sampling
+                boards until every full rack drawable from the tiles is valued
+                on N boards
   --lean        play the games with the lean arm (less memory, slower)
   --racks       before each generation's games, make the rack table of the
                 leaves they play with (leave racks, to leaves.krt, written
@@ -75,6 +84,9 @@ klv_format="2"
 logs_mode=""
 gilles_mode=""
 census_mode=""
+census_options=()
+min_boards=""
+leave_rows_flag=""
 no_forcing_mode=""
 lean_mode=""
 racks_mode=""
@@ -110,6 +122,19 @@ while [ "$#" -gt 0 ]; do
     --census)
       census_mode=1
       shift
+      ;;
+    --completion-weights)
+      census_options+=(--completion-weights)
+      leave_rows_flag="--leave-rows"
+      shift
+      ;;
+    --per-board-centering)
+      census_options+=(--per-board-centering)
+      shift
+      ;;
+    --min-boards)
+      min_boards="${2:?--min-boards needs a number}"
+      shift 2
       ;;
     --lean)
       lean_mode=1
@@ -342,13 +367,16 @@ for full_arg in "$@"; do
   fi
 
   if [ "$census_mode" ]; then
-    # a count's :N keeps its generation sampling boards until every full rack
-    # drawable from the tiles is valued on N boards
+    # --min-boards tops up the last generation given
     min_boards_flag=()
+    if [ "$min_boards" ] && [ "$counts_left" -eq 0 ]; then
+      min_boards_flag=(--min-boards "$min_boards")
+    fi
+    # a count's :N keeps its own generation sampling so
     if [ "${full_arg}" != "${before_colon}" ]; then
       min_boards_flag=(--min-boards "$after_colon")
     fi
-    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$census_subcommand" ${lean_mode:+--lean} "${min_boards_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$census_subcommand" ${lean_mode:+--lean} "${census_options[@]}" "${min_boards_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
     summary_file="$(ls -1td census-summary-* | head -1)"
     echo "$summary_file"
     mv -fv "$summary_file" "summary${num_processed}.csv"
@@ -368,12 +396,12 @@ for full_arg in "$@"; do
     mv -fv "summary-${log_file}" "summary${num_processed}.csv"
   fi
   last_leave="${leave_name}$[num_processed + 1]"
-  time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} "$effective_generate_subcommand" "summary${num_processed}.csv" "${last_leave}.csv"
+  time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} "$effective_generate_subcommand" ${leave_rows_flag:+"$leave_rows_flag"} "summary${num_processed}.csv" "${last_leave}.csv"
   time cargo run --release --bin buildlex -- --tiles "$buildlex_tiles" klv --klv "$klv_format" "$last_leave".{csv,"$klv_ext"}
   zip -9v result.zip "summary${num_processed}.csv" "$last_leave".{csv,"$klv_ext"}
   # the last census generation's leaves without the full racks, unless --full
   if [ "$census_mode" ] && [ ! "$full_mode" ] && [ "$counts_left" -eq 0 ]; then
-    time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} generate "summary${num_processed}.csv" "${last_leave}-nonfull.csv"
+    time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} generate ${leave_rows_flag:+"$leave_rows_flag"} "summary${num_processed}.csv" "${last_leave}-nonfull.csv"
     time cargo run --release --bin buildlex -- --tiles "$buildlex_tiles" klv --klv "$klv_format" "$last_leave"-nonfull.{csv,"$klv_ext"}
     zip -9v result.zip "$last_leave"-nonfull.{csv,"$klv_ext"}
   fi
