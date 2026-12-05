@@ -44,8 +44,8 @@ options:
   --lean            play the self-play games with the lean arm (less memory,
                     slower).
   --racks           before each self-play generation, make the rack table of
-                    the leaves it plays with (leave racks, to leaves.racks,
-                    written over each time; about 1.6 GB for an English bag)
+                    the leaves it plays with (leave racks, to leaves.krt,
+                    written over each time; about 313 MB for an English bag)
                     and play with it, faster on a classic game.
   --leave-bin PATH  run this leave binary (a profile-guided build, say) in
                     place of cargo run --release --bin leave.
@@ -348,8 +348,8 @@ for full_arg in "$@"; do
   # the rack table of the leaves this generation plays with
   racks_flag=()
   if [ "$racks_mode" ]; then
-    time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" leaves.racks
-    racks_flag=(--racks leaves.racks)
+    time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" leaves.krt
+    racks_flag=(--racks leaves.krt)
   fi
   time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
     "$autoplay_subcommand" --no-games-log ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
