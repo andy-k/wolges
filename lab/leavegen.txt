@@ -378,8 +378,10 @@ the mean of the best values of the full racks holding it, each weighted by the
 ways to draw the rest of that rack from the board's unseen tiles once the
 leave's own tiles are set aside. A leave's value is its mean over the boards
 that valued it, less the empty leave's. That census's summary holds a row for
-every leave, each row's mean its leave's. --per-board-centering, with it,
-subtracts each board's empty-leave mean before the boards are averaged.
+every leave, and leave generate --leave-rows reads it, each row's mean its
+leave's, with nothing split or smoothed. --per-board-centering, with it or
+without it, subtracts each board's empty-leave mean before the boards are
+averaged.
 
 The catalog the census hangs off is every subrack -- every group of tiles you
 could be holding, from nothing up to a full rack, where a tile may repeat (two
@@ -747,7 +749,8 @@ separate census runs merge through leave resummarize, and a summary decomposes
 into leaves through leave generate, as a board-sampling or autoplay summary
 does. With --completion-weights the summary holds every leave's row instead,
 the sum of its boards' means and the count of those boards (the empty leave's
-as the totals row): such summaries merge with each other.
+as the totals row): such summaries merge with each other, and leave generate
+--leave-rows makes their table.
 
 The census window's bounds -- the range of unseen-pool sizes it studies -- are
 derived from the game configuration rather than hand-picked for the English
