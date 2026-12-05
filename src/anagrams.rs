@@ -122,7 +122,7 @@ pub struct ArmScratch {
     marks: Vec<u8>,
     outs: AnagramsLists,
     layout: Option<alphagram::KeyLayout>,
-    keep: bool, // the build's buffers kept for a rebuild, else freed as counted
+    keep: bool, // build buffers kept for a rebuild, else freed
 }
 
 // the lists of an Anagrams, kept between builds
@@ -1580,7 +1580,8 @@ mod tests {
         use kwg::Node;
         let gc = crate::game_config::make_english_game_config();
         let words: Vec<crate::bites::Bites> =
-            vec![[19u8, 5, 1, 20][..].into(), [20u8, 5, 1][..].into()]; // SEAT, TEA
+            // SEAT, TEA
+            vec![[19u8, 5, 1, 20][..].into(), [20u8, 5, 1][..].into()];
         let bytes = crate::build::build(
             crate::build::BuildContent::Gaddawg,
             crate::build::BuildLayout::Wolges,

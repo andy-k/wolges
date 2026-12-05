@@ -25,7 +25,7 @@ pub struct StaticAlphabet {
     same_score_tile_bits: Box<[u64]>,
     tiles_by_descending_scores: Box<[u8]>,
     scores: [i8; 256], // by a tile's byte, a blank's (bit 7) the blank tile's
-    scaled_scores: [i32; 256], // the scores scaled as equity's, by the same bytes
+    scaled_scores: [i32; 256], // scores in equity's scale, by the same bytes
 }
 
 #[derive(Clone)]

@@ -168,7 +168,7 @@ struct LaneScaffold {
     square_ranks: Vec<u8>,
     multi_jumps: Vec<MultiJump>,
     square_keys: Vec<u64>,
-    ranked: Vec<bool>, // per aggregated word multiplier, whether its order is filled
+    ranked: Vec<bool>, // per word multiplier, whether its order is filled
 }
 
 impl LaneScaffold {
@@ -506,9 +506,9 @@ struct RcsLane {
     perpendicular_word_multipliers: Vec<i8>,
     perpendicular_scores: Vec<i32>,
     jumps: Vec<MultiJump>, // over its runs of tiles (fill_multi_jumps)
-    hooks: u64,            // its empty squares a cross word reaches, a bit each
+    hooks: u64,            // its empty squares a cross word reaches
     spans: Vec<RcsSpan>,
-    multipliers: Vec<Taken>, // each span's empty squares' with the square, descending, from its at
+    multipliers: Vec<Taken>, // spans' empty squares by multiplier, descending
 }
 
 // a copy into a lane reuses its vectors
@@ -546,7 +546,7 @@ struct RcsSpan {
     right: i8,
     num_played: u8,
     crossed: bool, // it holds a board tile
-    fixed: i32, // its board tiles' scores times its word multiplier, plus its cross words' board scores
+    fixed: i32,    // its board score times word multiplier, plus cross score
     at: u32,
 }
 
@@ -726,13 +726,13 @@ struct WorkingBuffer<G: LaneBits, const BAG_TERM: bool, S: BoardStore> {
     rack_tally: [u8; MAX_ALPHABET_LEN],
     word_buffer_for_across_plays: S::Of<u8>,  // r*c
     word_buffer_for_down_plays: S::Of<u8>,    // c*r
-    cross_score_for_across_plays: S::Of<i32>, // r*c (the cross word's tiles' score)
+    cross_score_for_across_plays: S::Of<i32>, // r*c (cross word tile score)
     cross_score_for_down_plays: S::Of<i32>,   // c*r
     cached_cross_set_for_across_plays: S::Of<CachedCrossSet>, // c*r
     cached_cross_set_for_down_plays: S::Of<CachedCrossSet>, // r*c
-    cross_set_buffer_for_across_plays: S::Of<CrossSetComputation>, // c*r (perpendicular strips)
-    cross_set_buffer_for_down_plays: S::Of<CrossSetComputation>, // r*c (perpendicular strips)
-    prev_board_tiles: S::Of<u8>,              // r*c (previous board tiles for dirty tracking)
+    cross_set_buffer_for_across_plays: S::Of<CrossSetComputation>, // c*r
+    cross_set_buffer_for_down_plays: S::Of<CrossSetComputation>, // r*c
+    prev_board_tiles: S::Of<u8>,              // r*c (the board init last saw)
     dirty_rows: G,
     dirty_cols: G,
     lane_rows: G,
@@ -741,19 +741,19 @@ struct WorkingBuffer<G: LaneBits, const BAG_TERM: bool, S: BoardStore> {
     remaining_word_multipliers_for_down_plays: S::Of<i8>,   // c*r
     remaining_tile_multipliers_for_across_plays: S::Of<i8>, // r*c (1 if tile placed)
     remaining_tile_multipliers_for_down_plays: S::Of<i8>,   // c*r
-    face_value_scores_for_across_plays: S::Of<i32>,         // r*c (premultiplied by SCALE)
-    face_value_scores_for_down_plays: S::Of<i32>,           // c*r (premultiplied by SCALE)
+    face_value_scores_for_across_plays: S::Of<i32>,         // r*c, millipoints
+    face_value_scores_for_down_plays: S::Of<i32>,           // c*r, millipoints
     perpendicular_word_multipliers_for_across_plays: S::Of<i8>, // r*c (0 if no perpendicularly adjacent tile)
     perpendicular_word_multipliers_for_down_plays: S::Of<i8>,   // c*r
     perpendicular_scores_for_across_plays: S::Of<i32>, // r*c (multiplied by perpendicular_word_multipliers)
     perpendicular_scores_for_down_plays: S::Of<i32>,   // c*r
-    allowed_for_across_plays: S::Of<u64>,              // r*c (unhooked_letters or a cross set)
+    allowed_for_across_plays: S::Of<u64>,              // r*c, cross sets
     allowed_for_down_plays: S::Of<u64>,                // c*r
     transposed_board_tiles: S::Of<u8>,                 // c*r
     num_tiles_on_board: u16,
-    board_tile_score: i32, // the board's tiles' face values, as init last found them
-    prev_tile_count: u16,  // num_tiles_on_board for prev_board_tiles (with no 0xff)
-    prev_tile_score: i32,  // board_tile_score for prev_board_tiles (with no 0xff)
+    board_tile_score: i32, // board tiles' face values, as init last saw
+    prev_tile_count: u16,  // num_tiles_on_board of prev_board_tiles, if known
+    prev_tile_score: i32,  // board_tile_score of prev_board_tiles, if known
     num_tiles_in_bag: i32, // negative when players also have less than full racks
     play_out_bonus: i32,
     bag_term: Option<BagTerm>, // the caller's, if any
@@ -771,38 +771,38 @@ struct WorkingBuffer<G: LaneBits, const BAG_TERM: bool, S: BoardStore> {
     subrack_order: Vec<u64>,
     subracks_spare: Vec<Subrack>,
     found_placements: Vec<PossiblePlacement>,
-    raw_anchors: Vec<(i8, i8, i8)>, // a lane's anchors, raw: (anchor, leftmost, rightmost)
+    raw_anchors: Vec<(i8, i8, i8)>, // raw anchors: anchor, leftmost, rightmost
     sure_plays: Vec<equity::Equity>, // sure_floor's, reused
     rcs_lanes: Vec<RcsLane>,        // the table walk's, rows then columns
     prune: PruneBuffers,            // gen_remaining_words's, reused
-    board_cols: u8,                 // the board's columns, for restore_board_state's lanes
-    longest_lane: usize,            // the board's rows or columns, whichever are more
-    grown_bytes: usize,             // what a play grows a raw list by, with its word
-    rcs_pending_rows: G,            // rows whose tiles changed since the table walk last looked
-    rcs_pending_cols: G,            // columns whose tiles changed since then
-    rcs_stale_rows: G,              // across lanes whose kept spans may be out of date
-    rcs_stale_cols: G,              // down lanes whose kept spans may be out of date
-    rcs_owner: u64,                 // this buffer's own, for its lanes' stamps (none other's)
-    rcs_rev: u64,                   // the lanes it has found, for their stamps
+    board_cols: u8,
+    longest_lane: usize, // the board's rows or columns, whichever are more
+    grown_bytes: usize,  // what a play grows a raw list by, with its word
+    rcs_pending_rows: G, // rows whose tiles changed since the last table walk
+    rcs_pending_cols: G, // columns whose tiles changed since then
+    rcs_stale_rows: G,   // across lanes whose kept spans may be out of date
+    rcs_stale_cols: G,   // down lanes whose kept spans may be out of date
+    rcs_owner: u64,      // this buffer's own number, for its lanes' stamps
+    rcs_rev: u64,        // the lanes it has found, for their stamps
     placement_order: Vec<(i32, u32)>,
     placement_scratch: Vec<(i32, u32)>,
     span_memo: SpanMemo,
     span_prefix: Box<[SpanPrefix]>, // r*(c+1), then c*(r+1): each lane's sums
     span_lanes: Box<[SpanLane]>,    // rows + cols, across lanes first
     span_turn: u32,                 // the generation's, for span_lanes
-    span_look_turn: u32,            // the generation the table walk last checked its lanes in
-    span_source: usize,             // the tables and keys span_lanes's kept sums are by
+    span_look_turn: u32,            // generation of the table walk's last look
+    span_source: usize,             // tables and keys span_lanes's sums use
     exist_memo: Box<[ExistSlot]>,   // key check answers, made at first use
     exist_turn: u32,                // the generation's, for exist_memo
-    anchor_left_bounds: Vec<i32>,   // per lean placement, two blocks by left edge
-    bounds_at: usize,               // the popped lean placement's block, or usize::MAX
+    anchor_left_bounds: Vec<i32>,   // per lean placement, bounds by left edge
+    bounds_at: usize,               // start of the popped placement's block
     used_letters_tally: Vec<u8>,
     woadwage: WoadwageScratch,
     jumbled: JumbledMultisets, // jumbled mode only
     ordered: ordered_join::Buffers,
     pool: PoolScratch,                          // the pool walks'
-    used_tile_scores_shadowl: ShadowScores,     // for shadow_play_left, premultiplied by SCALE
-    used_tile_scores_shadowr: ShadowScores,     // for shadow_play_right, premultiplied by SCALE
+    used_tile_scores_shadowl: ShadowScores,     // for shadow_play_left
+    used_tile_scores_shadowr: ShadowScores,     // for shadow_play_right
     rack_tally_shadowl: [u8; MAX_ALPHABET_LEN], // for shadow_play_left
     rack_tally_shadowr: [u8; MAX_ALPHABET_LEN], // for shadow_play_right
     anagrams_fit_config: bool,
@@ -4175,7 +4175,7 @@ struct GenPlaceMovesParams<
     board_snapshot: &'a BoardSnapshot<'a, N, L>,
     board_strip: &'a [u8],
     allowed_strip: &'a [u64],
-    cross_set_buffer_strip: &'a [CrossSetComputation], // cached GADDAG state per position
+    cross_set_buffer_strip: &'a [CrossSetComputation], // cached gaddag states
     remaining_word_multipliers_strip: &'a [i8],
     remaining_tile_multipliers_strip: &'a [i8],
     face_value_scores_strip: &'a [i32],
@@ -4195,7 +4195,7 @@ struct GenPlaceMovesParams<
     play_out_bonus: i32,
     jumbled: &'a mut JumbledMultisets, // jumbled mode only
     woadwage: &'a mut WoadwageScratch,
-    is_census: bool, // real-before-blank descent for the census's spell-once sheet build
+    is_census: bool, // real-before-blank descent for spell-once sheets
     threshold: i32,
     best_leave_values: &'a [i32], // by tiles played, the bonus included
 }
@@ -4381,8 +4381,8 @@ fn gen_classic_place_moves_lean<
         idx_left: i8,
         rack_bits: u64,
         letter_bits: u64,
-        left_bounds: &'a [i32], // by left edge, the best span bound at it, then at or before it
-        runs: R,                // a walk along a run stops where these leave it no candidate
+        left_bounds: &'a [i32], // best bound at each left edge, then up to it
+        runs: R,                // a walk stops where these leave no candidate
     }
     struct Accumulator {
         main_score: i32,
@@ -6267,8 +6267,8 @@ type JumbledWoadwageFound = (i8, i8, bites::Bites, i32, i32, bites::Bites);
 struct WoadwageScratch {
     stack: Vec<i32>,
     letters: Vec<u8>,    // the span's letters, board tiles' among them
-    prefixes: Vec<bool>, // by length, whether idx_left's span that long is a jumble
-    jumbles: crate::fash::MyHashMap<[u8; crate::census::MAX_LETTERS], bool>, // asked: counts, answer
+    prefixes: Vec<bool>, // whether idx_left's span of each length is a jumble
+    jumbles: crate::fash::MyHashMap<[u8; crate::census::MAX_LETTERS], bool>,
     found: Vec<JumbledWoadwageFound>,
     placed: Vec<u8>,
     subsets: SubsetScratch,
@@ -6884,14 +6884,14 @@ fn gen_jumbled_place_moves_walk<
         idx_left: i8,
         idx_right: i8, // exclusive
         num_played: u8,
-        unplaced: [u8; MAX_ALPHABET_LEN], // the multiset's letters not yet placed
+        unplaced: [u8; MAX_ALPHABET_LEN], // multiset letters not yet placed
         unplaced_bits: u64,
         square_bounded: bool,
         span_word_multiplier: i32,
         square_weights: [i32; JUMBLED_BOUND_SQUARES], // by place in the span
         span_leave: i32,
-        bound_weights: [i32; JUMBLED_BOUND_TILES], // fill_span's bound: empty squares' weights
-        bound_scores: [i32; JUMBLED_BOUND_TILES],  // and letters' scores, a step's first entries
+        bound_weights: [i32; JUMBLED_BOUND_TILES], // empty squares' weights
+        bound_scores: [i32; JUMBLED_BOUND_TILES],  // unplaced letters' scores
     }
     struct Accumulator {
         main_score: i32,
@@ -7980,9 +7980,9 @@ fn gen_jumbled_woadwage_place_moves<
         num_played: u8,
         idx_left: i8,
         opening: Option<bool>,
-        tally: [u8; crate::census::MAX_LETTERS], // the letters of idx_left..idx, each one's count
+        tally: [u8; crate::census::MAX_LETTERS], // letters in idx_left..idx
         once_per_score: bool,
-        left_bounds: &'a [i32], // by left edge, the best span bound at it, then at or before it
+        left_bounds: &'a [i32], // best bound at each left edge, then up to it
     }
     struct Accumulator {
         main_score: i32,
@@ -9444,7 +9444,7 @@ fn gen_woadwage_place_moves<
         alphabet: &'a alphabet::Alphabet,
         num_played: u8,
         idx_left: i8,
-        left_bounds: &'a [i32], // by left edge, the best span bound at it, then at or before it
+        left_bounds: &'a [i32], // best bound at each left edge, then up to it
     }
     struct Accumulator {
         main_score: i32,
@@ -11239,7 +11239,7 @@ pub struct LaneCensus {
     keys: Vec<u128>, // a slot's, or 0 (a play places tiles, so no key is 0)
     best: Vec<i32>,  // a slot's lanes, lanes a slot
     used: usize,
-    grown_from: (Vec<u128>, Vec<i32>), // a growth's old slots, a play's blank deltas
+    grown_from: (Vec<u128>, Vec<i32>), // a growth's old keys and best scores
     deltas: Vec<(u8, i32)>,
 }
 
@@ -11497,7 +11497,7 @@ pub struct BoardState {
     face_values: [Box<[i32]>; 2],
     perpendicular_word_multipliers: [Box<[i8]>; 2],
     perpendicular_scores: [Box<[i32]>; 2],
-    rcs_lanes: Vec<RcsLane>, // the walk's lanes, or none if changes were unread
+    rcs_lanes: Vec<RcsLane>, // the walk's lanes, empty if changes were unread
 }
 
 impl BoardState {

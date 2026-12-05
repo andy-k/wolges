@@ -445,7 +445,8 @@ mod tests {
             let mut game_state = GameState::new(game_config);
             game_state.players[0].score = equity::Equity::new(300 * equity::SCALE);
             game_state.players[1].score = equity::Equity::new(280 * equity::SCALE);
-            game_state.players[1].rack = vec![1, 5]; // A E: 1 point each in both
+            // A E: 1 point each in both
+            game_state.players[1].rack = vec![1, 5];
             let mut final_scores = [0i32; 2];
             assert!(matches!(
                 game_state

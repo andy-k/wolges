@@ -5643,9 +5643,9 @@ struct Losses {
     top: equity::Equity,
     tied: Vec<Vec<bites::Bites>>,  // the words each tied top play formed
     racks: Vec<Vec<bites::Bites>>, // the racks of each tied top play
-    tied_keys: Vec<Vec<bites::Bites>>, // the sorted tiles of the words each tied top play formed
+    tied_keys: Vec<Vec<bites::Bites>>, // tied top plays' words as sorted tiles
     tied_best: Vec<Option<equity::Equity>>, // best forming none, if exact
-    solved: Vec<(usize, equity::Equity)>, // by racks avoided: first tied top play
+    solved: Vec<(usize, equity::Equity)>, // best avoiding a tied play's racks
     move_loss: fash::MyHashMap<bites::Bites, f64>,
     spare: Vec<Vec<bites::Bites>>, // lists emptied, their memory kept
 }
@@ -6581,7 +6581,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                             let params = movegen::GenMovesParams {
                                 board_snapshot,
                                 rack: cur_rack,
-                                max_gen: 1, // plays that tie the top still reach the predicate
+                                max_gen: 1, // ties still reach the predicate
                                 num_exchanges_by_this_player: game_state
                                     .current_player()
                                     .num_exchanges,
@@ -11255,14 +11255,14 @@ struct CompareParams {
     p0_iters: u64,
     p1_iters: u64,
     turn_times: [Option<std::time::Duration>; 2],
-    fuzz_by_bag: [bool; 2], // each seat's simmer infers with infer::fitted_fuzz
-    rollout_pool: [bool; 2], // each seat's simmer values its rollouts' leaves from its decision's pool
+    fuzz_by_bag: [bool; 2],  // each seat's simmer uses infer::fitted_fuzz
+    rollout_pool: [bool; 2], // rollout leaves valued from the decision's pool
     preempty: [move_picker::PreemptyMode; 2], // by compare seat
     p0_window: i32,
     p1_window: i32,
     p0_endgame: Option<EndPicker>,
     p1_endgame: Option<EndPicker>,
-    positional: [Option<(String, move_picker::PositionalTerm)>; 2], // each seat's, with its file
+    positional: [Option<(String, move_picker::PositionalTerm)>; 2], // by seat
     quiet: bool,
 }
 

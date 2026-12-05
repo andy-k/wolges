@@ -983,7 +983,7 @@ fn weights_by_keep(
 // ways to draw each letter (a reply's, reusing the others for its tallies,
 // what the mover holds, and the board after the move)
 pub struct InferTables {
-    lat: std::sync::Arc<census::MultisetLattice>, // shared with the racks a sim deals
+    lat: std::sync::Arc<census::MultisetLattice>, // shared with a sim's racks
     leave: Vec<i32>,
     ln_binom: LnBinom,
     sheet: Vec<i32>,
@@ -993,10 +993,10 @@ pub struct InferTables {
     placed: Vec<u8>,
     avail: Vec<u8>,
     racks: Vec<(u32, i32, f64)>,
-    ranks: Vec<u32>, // each rack's own rank beside racks, where the lean arm carries an exchange
+    ranks: Vec<u32>, // each rack's own rank, for an exchange on the lean arm
     weighed: Vec<(u32, usize, f64)>,
-    mix: f64, // the share of an inference weighed by the chance to be dealt alone
-    mixed: (Vec<LeaveWeight>, Vec<LeaveWeight>, Carried), // that weighing, both mixed, its carry
+    mix: f64, // an inference's share weighed by the chance to be dealt alone
+    mixed: (Vec<LeaveWeight>, Vec<LeaveWeight>, Carried), // scratch for mixing
     kept: Vec<u8>,
     tiles: Vec<u8>,
     weigh: WeighScratch,

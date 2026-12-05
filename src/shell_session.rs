@@ -367,24 +367,24 @@ type Vocabs = (
 
 pub struct Session {
     game_config: &'static std::sync::Arc<game_config::GameConfig>,
-    spare_state: std::cell::Cell<Option<game_state::GameState>>, // the next deal's, none at first or after the rules change
-    played_line: String, // a computer's play as the command run and logged, kept
+    spare_state: std::cell::Cell<Option<game_state::GameState>>, // next deal's
+    played_line: String,       // the command line a computer's play is run as
     played_words: Vec<String>, // that command's words, kept from play to play
-    spare_unseen: std::cell::Cell<Vec<u8>>, // the tiles show last counted unseen
-    game_before: Option<Game>, // the game before the last change, its memory kept
+    spare_unseen: std::cell::Cell<Vec<u8>>, // the unseen tiles last shown
+    game_before: Option<Game>, // the game before the last change
     spare_shown: Vec<ShownMove>, // the boards and racks for the next rebuild
-    readers: Readers,    // the rules' alphabet's, made when the rules are
-    play_tiles: Vec<u8>, // a play's tiles as read, for the next
+    readers: Readers,          // the rules' alphabet's, made with the rules
+    play_tiles: Vec<u8>,       // a play's tiles as read, for the next
     kwg: Option<(String, &'static std::sync::Arc<kwg::Kwg<kwg::Node24>>)>,
     klv: &'static std::sync::Arc<klv::Klv<kwg::Node24>>,
     kwgs_read: fash::MyHashMap<String, &'static std::sync::Arc<kwg::Kwg<kwg::Node24>>>,
-    run_letters_found: fash::MyHashMap<usize, kwg::RunLetters<'static>>, // by graph's address
+    run_letters_found: fash::MyHashMap<usize, kwg::RunLetters<'static>>,
     klvs_read: fash::MyHashMap<String, &'static std::sync::Arc<klv::Klv<kwg::Node24>>>,
     vocabs_built: std::cell::RefCell<fash::MyHashMap<(String, usize), Vocabs>>,
     endgame_solvers: fash::MyHashMap<String, ShellSolver>, // by lexicon path
     seats_endgame_solvers: fash::MyHashMap<String, AnySolver<false>>,
     rules_made: fash::MyHashMap<String, &'static std::sync::Arc<game_config::GameConfig>>,
-    infer_tables: Option<([usize; 2], infer::InferTables)>, // for the rules' and klv's addresses, built at its first use
+    infer_tables: Option<([usize; 2], infer::InferTables)>, // built when used
     game: Option<Game>,
     state: game_state::GameState,
     moves_shown: Vec<ShownMove>,
@@ -394,7 +394,7 @@ pub struct Session {
     infer_generator: movegen::KurniaMoveGenerator,
     play_scorer: play_scorer::PlayScorer,
     sim: Option<Sim>, // of the position shown; any change to the game ends it
-    sim_generator: Option<movegen::KurniaMoveGenerator>, // an ended sim's, for the next
+    sim_generator: Option<movegen::KurniaMoveGenerator>, // an ended sim's
     sim_driver: Option<SimDriver>, // an ended sim's, for the next
     seats: [Seat; 2],
     racks_given: [bool; 2], // by seat, whether its current rack is given
@@ -404,7 +404,7 @@ pub struct Session {
     printing: bool,    // false while a file's game is read in
     log: Log,
     quiet: bool, // no progress printed while a sim or a solve runs
-    memory: Option<endgame::MemoryLimit>, // the memory an endgame solve stays within
+    memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
 }
 
 // each command as it is typed, and what it does, for help
@@ -3952,7 +3952,7 @@ struct GcgMove {
     kind: GcgKind,
     score: i32,
     total: i32,
-    correct: Option<i32>, // a move's score as the board makes it, if a note gives it
+    correct: Option<i32>, // the board's score for the move, if a note gives it
 }
 
 // decode a GCG file's text by the encoding it declares, UTF-8 or ISO 8859-1

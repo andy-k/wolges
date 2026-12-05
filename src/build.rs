@@ -342,7 +342,7 @@ struct PackedWord {
 struct PackedWords {
     tiles: Vec<u8>,
     words: Vec<PackedWord>,
-    path: Vec<u32>, // the dawg's nodes along path_tiles: the start, then each one's
+    path: Vec<u32>, // the dawg's node reached by each prefix of path_tiles
     path_tiles: Vec<u8>,
 }
 
@@ -575,7 +575,7 @@ struct StatesDefragger<'a> {
     to_end_lens: &'a [u32], // using u8 costs runtime.
     destination: &'a mut Vec<u32>,
     num_written: u32,
-    stack: &'a mut Vec<(u32, u32, u32)>, // walk_lists': head, next arc, entered
+    stack: &'a mut Vec<(u32, u32, u32)>, // walk_lists: head, next arc, entered
     memory: Option<&'a endgame::MemoryLimit>, // the walk's growths' limit
     refused: bool,                       // one refused: it places no more
     too_many_nodes: bool,
@@ -1320,7 +1320,7 @@ fn reorder_states(
         rarest_entries: &'a [u32],
         tried: &'a mut [u32], // stamped with the list being placed
         stamp: u32,
-        path: &'a mut Vec<(u32, u32, u32)>, // list, next posting, host waited on
+        path: &'a mut Vec<(u32, u32, u32)>, // list, next posting, host awaited
     }
     impl Absorber<'_> {
         // finds list i a host whose tail is free, or one whose tail can move
