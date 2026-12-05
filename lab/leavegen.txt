@@ -19,52 +19,28 @@ it may hold.
 
 TL;DR -- IF YOU JUST WANT A GOOD TABLE
 
-Run this. The census works out every leave's value exactly, one board at a
-time:
+Run this, in a folder holding the word graph:
 
   cargo run --release --bin leave -- census CSW24.kwg - - 3x256,2048
 
-That builds a competitive table with no tuning: three cheap generations of 256
-boards to settle the leaves, then one generation of 2048 boards to pin them
-down (3x256 is shorthand for three of them), iterated from the null starting
-tables (the two "-"). Every default is already the one to ship. Those counts
-are measured on this English word list, not universal constants; a different
-tile set wants its own sweep. The census builds faster than plain self-play or
-board sampling and plays at least as well, which is why it is the one to reach
-for. Those alternatives, and every lever that turned out not to help, are
-described below; the best current way to run each method is collected at the
-end of this file.
+The census values every full rack drawable from the unseen tiles exactly, on
+one board from each game, and turns those samples into a table the way
+self-play and board sampling do: summarize, generate, then play the next
+generation with the table just built, all in one process. Here that is four
+generations, three of 256 games and one of 2048, starting from the null table.
+Those counts were measured with the census before it became a sampler, on this
+English word list; a different tile set wants its own sweep.
 
-There is one table that measures stronger than that: the census table mixed
-half and half with a self-play table. One script builds it start to finish,
-and its defaults are the recipe that was measured:
+The table measured strongest was a census table mixed half and half with a
+self-play table, also measured with the census before it became a sampler. One
+script builds it start to finish:
 
   ./genblend.sh --preset english
 
-Reach for it when the table is one you mean to keep; reach for the census
-above when you want a good table now. Why the mixture wins is under MIXING TWO
-TABLES BEATS EITHER ONE below.
-
-The last generation's board count is the number that matters, and it is the
-only reason this costs more than the older recommendation of 4x256 (four
-generations of 256). Both are worth knowing. 4x256 finishes much sooner,
-because every board is fixed by its position in the run, so 4x256 builds 256
-boards and reuses them while 3x256,2048 must build all 2048 for its last
-generation. What the extra wait buys is about a hundredth of a percentage
-point: 4096 boards beat 256 by roughly 50.02 to 49.98 over five million game
-pairs, and 3x256,2048 edges 4x256 by a similar hair on every seed tried. Small
--- but it has landed the same way every time it has been measured, so 4x256 is
-not the best table, just a very close and much faster one. Reach for 4x256
-while iterating, and for 3x256,2048 when the table is one you mean to keep.
-Fewer than 2048 boards in the final generation gives the edge back.
-
-The 4x256 is shorthand for four generations of 256 boards. You can also write
-the counts out, one per generation, to let them differ -- 256,512,1024 runs
-three generations at those counts. Because every board is fixed by its position
-in the run, the larger generations reuse the boards the smaller ones already
-built: 256,512,1024 does the board work of a single 1024-board run, not the sum
-of the three. So a cheap early generation can settle the table before a costly
-last one pins it down, at no extra board cost.
+Why the mixture won is under "Mixing two tables beats either one" below. The
+other methods, and every lever that turned out not to help, are described
+below; the best current way to run each method is collected at the end of this
+file.
 
 
 GENERATING A TABLE BY SELF-PLAY
@@ -367,19 +343,43 @@ under THE PER-RACK DECOMPOSE BECOMES THE DEFAULT.
 THE EXACT PER-BOARD CENSUS
 
 Board sampling and the autoplay baseline both manufacture or observe racks and
-then average what those racks happened to be worth. A third method, called the
-census, takes the opposite approach: on a single board it goes through every
-possible holding exactly and works out what each leave is worth, with no racks
-sampled at all. leave census does this on one board, then repeats over many
-fresh boards and averages, and writes the result as a leave table:
+then average what those racks happened to be worth. A third sampler, called the
+census, takes every rack instead: on one board from each game it values every
+full rack drawable from the unseen tiles, exactly:
 
-  cargo run --release --bin leave -- census CSW24.kwg a.klv2 b.klv2 500
+  cargo run --release --bin leave -- census CSW24.kwg a.klv2 b.klv2 3x256,2048
 
-The two leave files are the tables the two players use while a game is played
-out to reach a board worth studying; the last number is how many boards to
-study. As with the other methods, starting from the null table (pass "-") the
-first pass values plays by their board score alone, and feeding the finished
-table back in as the input to the next pass refines it over generations.
+The two leave files are the tables the two players use while the first
+generation's games are played out to reach boards worth studying, and the
+census values each rack's keep with the first. The last argument is each
+generation's game count, a board from each game, KxN repeating N K times. A
+generation's samples become its table as a summary becomes one through leave
+generate, and the next generation plays its games and values its boards with
+that table, all in one process. genleaves.sh --census runs the same loop a
+generation a process, through leave generate itself ("Running genleaves.sh");
+the two agree to the last bits of a value, not bit for bit. As with the other
+methods, starting from the null table (pass "-") the first generation values
+plays by their board score alone.
+
+Every generation's table also values the full racks -- what keeping a whole
+rack, a pass, is worth -- and the next generation plays with it. Each
+generation is written as it finishes, its table as
+census-gen-<stamp>-<generation>.klv2 with its summary beside it (.csv; the last
+generation's as census-summary-<stamp>.csv), so a run stopped part way keeps
+every generation it finished. The last table is written again without the full
+racks, as census-leaves-<stamp>.klv2 and .csv (with them under --full). To add
+generations to a run, give one of its census-gen tables as both leave files,
+the counts to add, and the seed the next generation would have had (the first
+generation's plus the generations done): the run goes on exactly as one that
+had not stopped.
+
+With --completion-weights the census values each leave itself, board by board:
+the mean of the best values of the full racks holding it, each weighted by the
+ways to draw the rest of that rack from the board's unseen tiles once the
+leave's own tiles are set aside. A leave's value is its mean over the boards
+that valued it, less the empty leave's. That census's summary holds a row for
+every leave, each row's mean its leave's. --per-board-centering, with it,
+subtracts each board's empty-leave mean before the boards are averaged.
 
 The catalog the census hangs off is every subrack -- every group of tiles you
 could be holding, from nothing up to a full rack, where a tile may repeat (two
@@ -393,9 +393,9 @@ The catalog hardcodes nothing about English: the number of tile kinds and the
 rack size are both parameters, so the census works for any game variant.
 
 
-HOW THE CENSUS VALUES A LEAVE
+HOW THE CENSUS VALUES A RACK
 
-On one board the census works in three steps.
+On one board the census works in two steps.
 
 First it builds a play-value sheet: for every group of tiles you could play,
 the most points that playing exactly those tiles can score on this board. It
@@ -413,34 +413,22 @@ play-and-keep split -- pins down what the answer must be, and the fast version
 that fills the whole catalog is checked against that reference in the tests, so
 the fast path is proven right before it is trusted.
 
-Third, it values each leave. Take every full rack the board could deal, find
-the best it can do, weight it by how likely that rack is to be drawn from the
-unseen tiles, and hand a share of that value to every subrack the rack contains
--- so a leave's value is the total, over every full rack that contains it, of
-that rack's weighted value. Each subrack keeps a running numerator and
-denominator, and the leave is the numerator over the denominator. This is the
-complete attribution: every subrack of every rack is credited, including the
-heavy tiles a player rarely chooses to play but that still shape a rack's
-future. A full-length leave -- the full rack kept, that is, a pass -- is
-contained only in itself and takes its own best-rack value straight through. A
-leave that no rack the board can deal contains is left unvalued on that board.
-
-The result is measured exactly for every leave on the board rather than
-estimated from the racks that happened to come up. Each board contributes a
-running total and count per leave; after all the boards, every leave's average
-is taken, the whole table is shifted so the empty leave is worth zero (its
-value is the average best full-rack equity -- the natural baseline), and a
-(leave, value) row is written per leave. Rare holdings, which one board may not
-be able to complete, get covered by piling up boards: more boards mean less
-noise and more of the uncommon board situations reached.
-
-The table is written without the full-length leaves by default. Keeping a full
-rack (a pass) is almost never the best move mid-game, and the empty-bag endgame
-is scored with its own penalty rather than from the leave table, so dropping
-those rows gives a smaller, play-identical file; --full keeps them.
+Then it records, for every full rack drawable from the board's unseen tiles,
+that best as one sample of the rack. Over many boards the summary holds each
+full rack's total and count, as a self-play summary does, and the census makes
+leaves of it as leave generate does: each leave is weighted from the full racks
+that hold it by the ways to draw the rest of each rack ("The per-rack decompose
+becomes the default"), a leave with too few samples borrows from its neighbors
+("Smoothing"), and the empty leave is the zero the rest are measured from. Rare
+holdings, which one board may not be able to complete, get covered by piling up
+boards: more boards mean less noise and more of the uncommon board situations
+reached.
 
 
 HOW MANY GENERATIONS, AND WHY SOME TILES NEED MORE
+
+The numbers in this section were measured with the census before it became a
+sampler, when its generations valued the same boards again.
 
 Each generation values every rack against the leaves the generation before it
 produced, so each one reaches a turn further. The first pass knows what a tile
@@ -534,7 +522,7 @@ search descends over its tiles instead of recomputed at every play-and-keep
 split (measured at roughly eight times faster in profiling); and the array
 bounds-checks on lookups that are provably in range are dropped in release
 builds. Finally, the boards are valued in parallel across cores -- each board
-is independent, builds its own sheet, and contributes its per-leave totals
+is independent, builds its own sheet, and contributes its full racks' totals
 under a brief lock -- because a trustworthy table needs hundreds of boards and
 doing them one at a time was impractical. The result does not depend on the
 thread count: each board seeds its own random generator from the run's seed and
@@ -553,14 +541,14 @@ exist here yet.
 HOW THE CENSUS COMPARES
 
 The census's clear, immediate win is runtime, not a proven jump in play
-strength. It computes the exact one-move worth of every leave on a board and,
-with the passes above, does so fast enough to run across hundreds of boards on
-an ordinary many-core machine -- where board sampling and the autoplay baseline
-have to average over many manufactured or observed racks to get the same
-coverage. Like every real leave table, it beats the null table by a wide
-margin. Whether its exact per-board values play stronger than board sampling or
-the autoplay baseline, and by how much, is not something a fresh head-to-head
-settles at this point; the honest claim is the runtime one.
+strength. It computes the exact one-move worth of every full rack on a board
+and, with the passes above, does so fast enough to run across hundreds of
+boards on an ordinary many-core machine -- where board sampling and the
+autoplay baseline have to average over many manufactured or observed racks to
+get the same coverage. Like every real leave table, it beats the null table by
+a wide margin. Whether its exact per-board values play stronger than board
+sampling or the autoplay baseline, and by how much, is not something a fresh
+head-to-head settles at this point; the honest claim is the runtime one.
 
 
 CHOOSING BOARDS ACROSS THE GAME
@@ -704,17 +692,17 @@ reverts to plain natural-rack sampling; --gilles keeps its own board sampler
 and is never forced.
 
 On the per-rack decompose footing (each distinct rack weighted once, not once
-per occurrence), the forced autoplay table roughly ties board sampling.
-leave compare reports 50.0218 for the forced autoplay table against board
-sampling, confidence 73.1. That lead is about 0.02 pp above an even split,
-smaller than one standard error at a million pairs (about 0.035 pp), so it is a
-marginal positive that sits inside the noise -- consistently on the right side
-across the run, but not something this test can call apart from a tie. Against
-the census the same table reads 49.9774, confidence 73.9 -- again a tie. So
-forcing is a small, sub-noise improvement in coverage, not a step change; it is
-kept on because a leave built on a real forced play is sounder than one left
-starved, and it costs nothing when the racks it targets are the ones self-play
-would have missed.
+per occurrence), the forced autoplay table roughly ties board sampling. leave
+compare reports 50.0218 for the forced autoplay table against board sampling,
+confidence 73.1. That lead is about 0.02 pp above an even split, smaller than
+one standard error at a million pairs (about 0.035 pp), so it is a marginal
+positive that sits inside the noise -- consistently on the right side across
+the run, but not something this test can call apart from a tie. Against the
+census (before it became a sampler) the same table reads 49.9774, confidence
+73.9 -- again a tie. So forcing is a small, sub-noise improvement in coverage,
+not a step change; it is kept on because a leave built on a real forced play is
+sounder than one left starved, and it costs nothing when the racks it targets
+are the ones self-play would have missed.
 
 A forced run can pick up where an earlier one stopped. autoplay-summarize and
 autoplay-summarize-only take --resume with an earlier summary: its samples count
@@ -750,41 +738,28 @@ the per-rack default the self-play, board-sampling, and per-board census tables
 land much closer together.
 
 
-A GENERATION-AWARE, CONFIG-DERIVED CENSUS
+A CENSUS SUMMARY, AND A CONFIG-DERIVED WINDOW
 
-Three changes make the census safe to run across several generations and across
-tile-sets other than the classic English game, without touching the leaves it
-produces.
+A census writes what each generation found as a summary in the autoplay
+summary format: a totals row, then each full rack with the sum of its best-play
+equity over the boards it was drawable on and the count of those boards. So
+separate census runs merge through leave resummarize, and a summary decomposes
+into leaves through leave generate, as a board-sampling or autoplay summary
+does. With --completion-weights the summary holds every leave's row instead,
+the sum of its boards' means and the count of those boards (the empty leave's
+as the totals row): such summaries merge with each other.
 
-A multi-generation run may value a different number of boards per generation.
-The board-count specification "1,3", for instance, means one board in the first
-generation and three in the second. The shared cap on worker threads and the
-cache of one play-value sheet per board were both sized from the first
-generation's board count, so a later, larger generation was starved of threads
-and cache slots and could stall where the generations synchronize. Both are now
-sized from the largest generation instead. This changes only the thread count
-on uneven specifications; the leaves are identical, because each board seeds
-its own randomness from its own slot, so the result never depends on how many
-threads happened to run.
-
-Each census run also writes its last generation as a summary,
-census-summary-<stamp>.csv, in the autoplay summary format: a totals row, then
-each full rack with the sum of its best-play equity over the boards that dealt
-it and the count of those boards. So separate census runs merge through leave
-resummarize, and a merged summary decomposes into leaves through leave
-generate, as a board-sampling or autoplay summary does.
-
-Finally, the census window's bounds -- the range of unseen-pool sizes it
-studies -- are derived from the game configuration rather than hand-picked for
-the English game, so they carry over to any tile-set. The low end is the
-endgame floor established earlier: one more than the tiles both players hold at
-once, the smallest pool that still leaves a non-empty bag (below it the bag is
-empty and the leave table is not consulted). The high end is the tile count
-minus the tiles both players hold (boards with at least that many tiles already
-played). For the classic two-player English game this widens the default window
-from an unseen pool of 21 to 28 tiles out to 15 to 86. The method actually
-supports every board but the all-empty one; the default stops short of the
-near-empty opening boards because the value of leaves there is unsettled.
+The census window's bounds -- the range of unseen-pool sizes it studies -- are
+derived from the game configuration rather than hand-picked for the English
+game, so they carry over to any tile-set. The low end is the endgame floor
+established earlier: one more than the tiles both players hold at once, the
+smallest pool that still leaves a non-empty bag (below it the bag is empty and
+the leave table is not consulted). The high end is the tile count minus the
+tiles both players hold (boards with at least that many tiles already played).
+For the classic two-player English game this widens the default window from an
+unseen pool of 21 to 28 tiles out to 15 to 86. The method actually supports
+every board but the all-empty one; the default stops short of the near-empty
+opening boards because the value of leaves there is unsettled.
 
 
 VALUING A PLAY BY ITS CHANCE OF WINNING
@@ -963,6 +938,9 @@ leave, the weight saying how much of the second table to take:
 A leave only one of the two lists keeps that table's own value, since blending
 it against a zero the other table never claimed would be inventing a number.
 
+The numbers in this section were measured with the census before it became a
+sampler.
+
 At the midpoint the mixture beats both of its parents, which is the result
 worth keeping. Over five million game pairs against the census parent it takes
 50.1162 and 50.0950 on two seeds, and against the self-play parent 50.1017, all
@@ -972,7 +950,7 @@ of the midpoint (0.375 and 0.625) also beat both parents but by less, so 0.5 is
 where to sit rather than a knob to sweep again.
 
 Why it should work at all: the two methods are wrong in different directions.
-The census values every leave exactly, but only on the few hundred boards it
+The census values every rack exactly, but only on the few hundred boards it
 sampled for itself. Self-play visits boards the way games actually reach them,
 but learns each leave from a noisy average of the racks that happened to hold
 it. Averaging keeps what they agree on and splits the difference where the
@@ -1023,43 +1001,31 @@ half-and-half mix.
 
     ./genblend.sh --preset english
 
-Its defaults are the measured recipe; MIXING TWO TABLES BEATS EITHER ONE above
-has the numbers, and RUNNING GENBLEND.SH below has the options.
+Its defaults are the recipe measured with the census before it became a
+sampler; "Mixing two tables beats either one" above has the numbers, and
+"Running genblend.sh" below has the options.
 
-Census -- exact, and the one to use when minutes matter. It values every leave
-on a board exactly, then averages over many boards.
+Census -- exact, rack by rack. It values every full rack on a board exactly, on
+one board from each game, its generations in one process.
 
     cargo run --release --bin leave -- census CSW24.kwg - - 3x256,2048
 
-Three cheap generations of 256 boards settle the leaves, then one generation of
-2048 pins them down. There is a cheaper recipe worth knowing, and which you
-want depends on what the table is for:
-
-    cargo run --release --bin leave -- census CSW24.kwg - - 4x256
-
-4x256 finishes much sooner than 3x256,2048, because every board is fixed by its
-position in the run: 4x256 builds 256 boards and reuses them for its later
-generations, while 3x256,2048 must build all 2048 for its last one. The longer
-run buys about a hundredth of a percentage point -- 4096 boards beat 256 by
-about 50.02 to 49.98 over five million game pairs, and 3x256,2048 edges 4x256
-by a similar hair on every seed tried. That is a small edge, but it has fallen
-the same way every time it has been measured, so 4x256 is not quite the best
-table, only a very close and much faster one. Take 4x256 while iterating; take
-3x256,2048 for a table you intend to keep.
-
-Below 2048 boards in the final generation the edge goes away, and more
-generations do not pay -- a fifth measured no better than the third. Those
-counts are measured on this English word list, not universal constants, so a
+Three generations of 256 games, then one of 2048. Those counts were measured
+with the census before it became a sampler, on this English word list; a
 different tile set wants its own sweep rather than these numbers taken on
-faith.
+faith. genleaves.sh --census runs the same loop a generation a process.
 
 For dynamic leaves add --full to keep the full-length values.
 
 To be sure every rack is covered, add --min-boards N: once the last
 generation's boards are done, the census keeps sampling boards until every full
-rack the tiles can deal is valued on N boards or more. Each round adds as many
-boards as the least-covered rack's rate says it needs, but never more than have
-been run, and the census says how many boards that rack got.
+rack drawable from the tiles is valued on N boards or more. Each round adds as
+many boards as the least-covered rack's rate says it needs, but never more than
+have been run, and the census says how many boards that rack got.
+
+With --completion-weights ("The exact per-board census") the census took
+50.0581 against the census without it, over 3,000,000 game pairs at confidence
+99.78, both by this recipe; the mixed table above still beat it.
 
 Board sampling (gilles) -- sample-efficient, a touch slower, no stronger. It
 manufactures rare racks by snapshotting midgame boards.
@@ -1084,9 +1050,10 @@ into the strongest table measured.
 
 RUNNING GENLEAVES.SH
 
-The autoplay and board-sampling recipes above are driven by the genleaves.sh
-script, which runs the whole build loop (play a generation, summarize,
-decompose, compile, then play the next generation with the table just built):
+The autoplay, board-sampling, and census recipes above are driven by the
+genleaves.sh script, which runs the whole build loop (play a generation,
+summarize, decompose, compile, then play the next generation with the table
+just built):
 
     ./genleaves.sh [options] <count-per-gen>...
 
@@ -1108,8 +1075,10 @@ Options, each written before the counts:
   --seed S      fix each generation's seed: S for the first, one more for each
                 after it (default: each picks one and prints it)
   --gilles      collect samples by board sampling instead of self-play autoplay
+  --census      collect samples by census board sampling instead of self-play
+                autoplay
   --no-forcing  turn off autoplay's full-rack forcing, reverting to plain
-                natural sampling (ignored under --gilles)
+                natural sampling (ignored under --gilles and --census)
   --full        also write the full-length leaves (what dynamic leaves read)
   --klv N       the leave table written: 2 (klv2, the default), 1, or 16
 
@@ -1147,9 +1116,8 @@ Options, each written before the counts:
 OUTPUT FILE NAMES
 
 Output files carry a run stamp -- the wall-clock time at 1/65536-second
-resolution, in hex -- shared by a census run's snapshots
-(census-gen-<stamp>-<gen>.klv2), summary, and leaves, a board-sampling summary,
-a playability scan, and an autoplay pass's log, games, and summary, so a run's
+resolution, in hex -- shared by a census or board-sampling summary, a
+playability scan, and an autoplay pass's log, games, and summary, so a run's
 files stay grouped. Two runs started within the same 1/65536 second share a
 stamp; every file is created without overwriting an existing one, inserting a
 _1 (then _2) before the extension on a clash, so no run ever clobbers another's
