@@ -1381,7 +1381,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
             let rack_size = self.num_tiles_on_rack as usize;
             if (1..=RACK_SHAPE_MAX).contains(&rack_size) && board_snapshot.anagrams.is_some() {
                 let shape = rack_shape(&self.rack_tally, self.rack_bits, rack_size);
-                (shape.leave_indices.len() == order.len()).then_some(shape)
+                (shape.num_subracks == order.len()).then_some(shape)
             } else {
                 None
             }
@@ -1448,9 +1448,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
                 self.best_leave_values.extend(
                     shape.by_played[..=self.num_tiles_on_rack as usize]
                         .iter()
-                        .map(|&start| {
-                            values[shape.leave_indices[order[start as usize] as usize] as usize]
-                        }),
+                        .map(|&start| values[order[start as usize] as usize]),
                 );
             } else {
                 match setup {
@@ -5159,8 +5157,8 @@ fn sort_subracks(subracks: &[Subrack], order: &mut Vec<u64>) {
 }
 
 // a rack's subracks' order as a rack table keeps it (racks::RackTable): each
-// subrack's position in build_subracks's walk of them, in sort_subracks's
-// order; the rack's leaves are multi_leaves's
+// subrack's leave index (its position in build_subracks's walk of them), in
+// sort_subracks's order; the rack's leaves are multi_leaves's
 pub(crate) fn subrack_order(
     multi_leaves: &klv::MultiLeaves,
     rack_tally: &[u8],
@@ -5185,7 +5183,7 @@ pub(crate) fn subrack_order(
             keys.push(
                 u64::from(played) << PLAYED_SHIFT
                     | u64::from(!(value as u32 ^ i32::MIN as u32)) << SCORE_SHIFT
-                    | keys.len() as u64,
+                    | u64::from(leave_idx),
             );
         }
     }
@@ -5215,9 +5213,10 @@ pub(crate) fn subrack_order(
 
 // a rack's subracks in build_subracks's walk of them, each with its leave: the
 // rack's tiles in order, each one's count kept running from none to all, the
-// last tile's turning fastest, so a step keeps one more of the last tile with
-// room and none of each after it, and moves its key, the key's part (key_part
-// adds up), the leave's index, the tiles played, and the blanks by place values
+// first tile's turning fastest, so a step keeps one more of the first tile
+// with room and none of each before it, and moves its key, the key's part
+// (key_part adds up), the leave's index, the tiles played, and the blanks by
+// place values; the walk's position is the leave's index
 #[inline]
 fn walk_subracks<P: alphagram::KeyPlaces>(
     multi_leaves: &klv::MultiLeaves,
@@ -5277,12 +5276,11 @@ fn walk_subracks<P: alphagram::KeyPlaces>(
             num_played: played,
             blanks,
         });
-        let mut i = n;
+        let mut i = 0;
         loop {
-            if i == 0 {
+            if i == n {
                 return;
             }
-            i -= 1;
             let (count, place_value, key_place_value, part_place_value, blank, first) = tiles[i];
             if kept[i] < count {
                 kept[i] += 1;
@@ -5301,64 +5299,30 @@ fn walk_subracks<P: alphagram::KeyPlaces>(
             played += count;
             blanks += blank * count;
             taken_at |= taken_places(first, count);
+            i += 1;
         }
     }
 }
 
+// where each count played starts among a rack's subracks in sort_subracks's
+// order, by the rack's shape (its tiles' counts), and how many subracks it has
 #[derive(Clone)]
 struct RackShape<'a> {
     by_played: &'a [u32],
-    leave_indices: &'a [u8],
+    num_subracks: usize,
 }
 
 const RACK_SHAPE_MAX: usize = crate::racks::MAX_RACK_SIZE as usize;
 
-#[derive(Clone)]
-struct RackShapeEntry {
-    by_played: [u32; RACK_SHAPE_MAX + 2],
-    leave_start: usize,
-}
-
-const fn rack_shape_leave_count() -> usize {
-    let mut totals = [0; RACK_SHAPE_MAX + 1];
-    totals[0] = 1;
-    let mut count = 0;
-    let mut size = 1;
-    while size <= RACK_SHAPE_MAX {
-        let mut first = 1;
-        while first <= size {
-            totals[size] += (first + 1) * totals[size - first];
-            first += 1;
-        }
-        count += totals[size];
-        size += 1;
-    }
-    count
-}
-
-struct RackShapes {
-    entries: [RackShapeEntry; 1 << RACK_SHAPE_MAX],
-    leave_indices: [u8; rack_shape_leave_count()],
-}
-
-static RACK_SHAPES: RackShapes = {
-    let mut shapes = RackShapes {
-        entries: [const {
-            RackShapeEntry {
-                by_played: [0; RACK_SHAPE_MAX + 2],
-                leave_start: 0,
-            }
-        }; 1 << RACK_SHAPE_MAX],
-        leave_indices: [0; rack_shape_leave_count()],
-    };
-    let mut start = 0;
+// every rack shape's by_played, at the shape's gaps: a bit at the last place
+// of each tile's run in the rack
+static RACK_SHAPES: [[u32; RACK_SHAPE_MAX + 2]; 1 << RACK_SHAPE_MAX] = {
+    let mut shapes = [[0; RACK_SHAPE_MAX + 2]; 1 << RACK_SHAPE_MAX];
     let mut gaps = 1usize;
-    while gaps < shapes.entries.len() {
+    while gaps < shapes.len() {
         let rack_size = gaps.ilog2() as usize + 1;
-        let shape = &mut shapes.entries[gaps];
-        shape.leave_start = start;
+        let by_played = &mut shapes[gaps];
         let mut counts = [0usize; RACK_SHAPE_MAX];
-        let mut places = [1usize; RACK_SHAPE_MAX];
         let mut leaves = 1;
         let mut num_digits = 0;
         let mut first = 0;
@@ -5366,43 +5330,33 @@ static RACK_SHAPES: RackShapes = {
         while end <= rack_size {
             if gaps & (1 << (end - 1)) != 0 {
                 counts[num_digits] = end - first;
-                places[num_digits] = leaves;
                 leaves *= counts[num_digits] + 1;
                 num_digits += 1;
                 first = end;
             }
             end += 1;
         }
-
-        // the walk takes the last digit fastest, and leave indices take the
-        // first digit fastest. record each walk step's leave index.
         let mut walked = 0;
         while walked < leaves {
             let mut rest = walked;
-            let mut leave = 0;
             let mut played = rack_size;
-            let mut digit = num_digits;
-            while digit != 0 {
-                digit -= 1;
+            let mut digit = 0;
+            while digit < num_digits {
                 let radix = counts[digit] + 1;
-                let kept = rest % radix;
+                played -= rest % radix;
                 rest /= radix;
-                leave += kept * places[digit];
-                played -= kept;
+                digit += 1;
             }
-            shapes.leave_indices[start + walked] = leave as u8;
-            shape.by_played[played + 1] += 1;
+            by_played[played + 1] += 1;
             walked += 1;
         }
         let mut played = 1;
         while played <= rack_size + 1 {
-            shape.by_played[played] += shape.by_played[played - 1];
+            by_played[played] += by_played[played - 1];
             played += 1;
         }
-        start += leaves;
         gaps += 1;
     }
-    assert!(start == shapes.leave_indices.len());
     shapes
 };
 
@@ -5416,16 +5370,15 @@ fn rack_shape(rack_tally: &[u8], mut rack_bits: u64, rack_size: usize) -> RackSh
         end += rack_tally[tile] as usize;
         gaps |= 1 << (end - 1);
     }
-    let entry = &RACK_SHAPES.entries[gaps];
-    let count = entry.by_played[rack_size + 1] as usize;
+    let by_played = &RACK_SHAPES[gaps];
     RackShape {
-        by_played: &entry.by_played[..rack_size + 2],
-        leave_indices: &RACK_SHAPES.leave_indices[entry.leave_start..entry.leave_start + count],
+        by_played: &by_played[..rack_size + 2],
+        num_subracks: by_played[rack_size + 1] as usize,
     }
 }
 
 // a rack's subracks in sort_subracks's order, by played their starts: sorted,
-// or taken in the order a rack table gives (given, positions in the walk)
+// or taken in the order a rack table gives (given, leave indices)
 #[inline]
 fn build_subracks<P: alphagram::KeyPlaces>(
     multi_leaves: &klv::MultiLeaves,
@@ -18658,17 +18611,14 @@ pub(crate) mod tests {
                 let shape = rack_shape(&rack, bits, rack_size);
                 let mut starts = vec![0u32; rack_size + 2];
                 for (i, subrack) in walked.iter().enumerate() {
-                    assert_eq!(
-                        u32::from(shape.leave_indices[i]),
-                        subrack.leave_idx,
-                        "{gaps}"
-                    );
+                    assert_eq!(i as u32, subrack.leave_idx, "{gaps}");
                     starts[subrack.num_played as usize + 1] += 1;
                 }
                 for i in 1..starts.len() {
                     starts[i] += starts[i - 1];
                 }
                 assert_eq!(shape.by_played, starts, "{gaps}");
+                assert_eq!(shape.num_subracks, walked.len(), "{gaps}");
             }
         }
     }
