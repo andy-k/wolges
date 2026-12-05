@@ -7,7 +7,7 @@
 # made from that klv (leave racks KLV KRT), one on the tables arm reading it
 # (1000 pairs), the profiles merged with rustup's llvm-profdata (rustup
 # component add llvm-tools), then the final build. It writes only under
-# target/ and stops if target/pgo-raw is already there.
+# target/, over the profiles an earlier run left in target/pgo-raw.
 
 set -euo pipefail
 
@@ -26,11 +26,9 @@ if [ ! -x "$profdata" ]; then
   exit 2
 fi
 raw="${PWD}/target/pgo-raw"
-if [ -e "$raw" ]; then
-  echo "${raw} is already there: remove it first" >&2
-  exit 2
-fi
 mkdir -p "$raw"
+# the profiles of an earlier run, which the merge below would take in too
+rm -f "$raw"/*.profraw "$raw/merged.profdata"
 
 # RUSTFLAGS takes the place of .cargo/config.toml's rustflags, so
 # target-cpu=native is written in beside the profile flags.
