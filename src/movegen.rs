@@ -9341,7 +9341,13 @@ mod ordered_join {
             }
             b.rack.extend_from_slice(params.rack);
             b.rack.sort_unstable();
-            let rack_size = b.rack.len().min(lane_len);
+            // a play places at most a rack's tiles, so a pool given as the
+            // rack (the census sheet's) lists no subrack past that
+            let rack_size = b
+                .rack
+                .len()
+                .min(lane_len)
+                .min(usize::from(config.rack_size()));
             b.shift.clear();
             b.width.clear();
             if !room(memory, &mut b.shift, tiles) || !room(memory, &mut b.width, tiles) {
