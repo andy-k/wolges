@@ -189,7 +189,7 @@ SMOOTHING
 
 The generate step steadies the leaves it could not measure well. A rack seen
 only a handful of times has a noisy average, so its value is pulled toward what
-similar, better-sampled racks say; a rack no game ever dealt has no average at
+similar, better-sampled racks say; a rack no game ever drew has no average at
 all, and its value is filled in from those neighbors outright. A rack the games
 covered properly keeps exactly the average they measured, untouched.
 
@@ -211,7 +211,7 @@ visible rather than silent.
 
 FORCING HARD-TO-DRAW RACKS
 
-Self-play rarely deals a rack full of rare tiles, so the leaves that lean on
+Self-play rarely draws a rack full of rare tiles, so the leaves that lean on
 such racks are built from too few games. To cover them, autoplay can force a
 hard-to-draw rack onto a board and value its best play there. When a forced
 rack needs a tile the board has already used up, it is valued anyway -- its
@@ -229,7 +229,7 @@ change only how fast a run goes, never the table it produces.
 BOARD-SAMPLING LEAVES
 
 The board-sampling method, published by GillesB, manufactures racks instead of
-waiting for self-play to deal them. leave gilles plays greedy games and,
+waiting for self-play to draw them. leave gilles plays greedy games and,
 every few turns while a game is in its middle, takes a snapshot of the board.
 "Middle" means the number of tiles not yet on the board is between a quarter
 and three-quarters of the full set -- for the classic English game, between 25
@@ -657,7 +657,7 @@ pools, and off elsewhere.
 
 The rest of the sheet-and-valuation speedups are byte-identical reshuffles: the
 two full-rack passes are fused into one (each rack visited once, dropping a
-large per-worker value table), only the racks the board can actually deal are
+large per-worker value table), only the racks the unseen tiles can make are
 built (a big win late in the game, when most racks are undrawable), and on a
 full bag the per-rack hand-out of value is replaced by a fixed-cost set of
 passes over the table (the build switches to that path at an unseen pool of
@@ -667,7 +667,7 @@ be both exact and fast, which is its selling point over sampling.
 
 FORCING FULL RARE RACKS
 
-Self-play almost never deals a rack full of rare tiles, so the leaves that
+Self-play almost never draws a rack full of rare tiles, so the leaves that
 depend on such racks are built from too few games. Autoplay patches this by
 forcing: deliberately building and playing the cases that self-play starves, so
 their leaves rest on real plays rather than on nothing.
@@ -677,7 +677,7 @@ racks, looks each up in the rack tally, and targets any seen fewer than the
 min-samples count, recording each forced rack in the main rack tally exactly
 like a naturally drawn one. A rack that wants more copies of a tile than the
 whole bag holds is skipped -- it can never be completed, so forcing it would be
-wasted work. It also forces racks that this board cannot currently deal,
+wasted work. It also forces racks that the unseen tiles cannot currently make,
 building them with their tiles forced onto the board. A forced rack is built
 tile for tile and recorded keyed by the full rack, count one.
 
@@ -721,7 +721,7 @@ summary of sampled full racks into a per-leave table: per-occurrence folds in
 each rack's sampled count, while per-rack uses each distinct rack's average
 once, weighted only by ways(R, S), the ways to draw its missing tiles.
 Per-occurrence counts the draw frequency twice -- a rack already appears in the
-summary about as often as the bag deals it, so weighting that sample again by
+summary about as often as it is drawn, so weighting that sample again by
 its count squares the effect -- and it is exactly what let a force-covered rare
 rack pull hard on every short leave it shares with common racks. Per-rack has
 neither problem, because a rack's average enters once no matter how it got into
