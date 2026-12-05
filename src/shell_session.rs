@@ -523,8 +523,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "sim the position shown this many more iterations, 1000 if not given",
     ),
     (
-        "sim add MOVE",
-        "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate",
+        "sim add MOVE [bonus POINTS]",
+        "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate; bonus adds POINTS to a placement's score",
     ),
     ("sim drop MOVE", "take a candidate out of the sim"),
     (
@@ -1640,7 +1640,7 @@ impl Session {
                 };
             }
             "sim" => {
-                const USAGE: &str = "sim [ITERATIONS], sim add MOVE, sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], or sim stop";
+                const USAGE: &str = "sim [ITERATIONS], sim add MOVE [bonus POINTS], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], or sim stop";
                 match args.first().map(String::as_str) {
                     None => self.sim_run(DEFAULT_SIM_ITERATIONS)?,
                     Some("add") => {
@@ -2968,9 +2968,30 @@ impl Session {
 
     // a move as the sim takes one: as play reads it, its words standing
     // whether or not the lexicon holds them (as a phony no one challenged
-    // would)
+    // would); after a placement, "bonus N" adds N points to its score (a
+    // challenge's, or a misscoring's)
     fn read_sim_play(&mut self, args: &[String]) -> error::Returns<movegen::Play> {
-        self.read_play(args, true)
+        const USAGE: &str = "sim add MOVE, then bonus POINTS for a placement";
+        let (args, bonus) = match args {
+            [rest @ .., b, points] if b == "bonus" => {
+                (rest, Some(points.parse::<i32>().map_err(|_| USAGE)?))
+            }
+            _ => (args, None),
+        };
+        let mut play = self.read_play(args, true)?;
+        match (&mut play, bonus) {
+            (_, None) => {}
+            (movegen::Play::Place { score, .. }, Some(points)) => {
+                *score = equity::Equity::new(
+                    points
+                        .checked_mul(equity::SCALE)
+                        .and_then(|bonus| score.raw().checked_add(bonus))
+                        .ok_or("too many points")?,
+                );
+            }
+            _ => return Err(USAGE.into()),
+        }
+        Ok(play)
     }
 
     // make a move a candidate: a new one is rolled out from the next iteration,
@@ -5283,6 +5304,45 @@ mod tests {
         assert_eq!(sim.simmer.stream_count(sim.stream_of[phony]), Some(8.0));
         run(&mut session, "sim against 8G TEAT").unwrap();
         run(&mut session, "sim drop 8G TEAT").unwrap();
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_takes_a_bonus() {
+        let mut session = session();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        // a placement with five more points, and with two fewer, beside itself
+        // as scored: each a candidate of its own, each rolled out on every
+        // iteration
+        run(&mut session, "sim pin 8G TEAT").unwrap();
+        run(&mut session, "sim pin 8G TEAT bonus 5").unwrap();
+        run(&mut session, "sim pin 8G TEAT bonus -2").unwrap();
+        // no points more is the play as scored: the same candidate, added
+        // again
+        run(&mut session, "sim add 8G TEAT bonus 0").unwrap();
+        let plain = sim_index_of(&mut session, "8G TEAT");
+        let bonus = sim_index_of(&mut session, "8G TEAT bonus 5");
+        let fewer = sim_index_of(&mut session, "8G TEAT bonus -2");
+        assert_eq!(sim_index_of(&mut session, "8G TEAT bonus 0"), plain);
+        let sim = session.sim.as_ref().unwrap();
+        let score = |index: usize| match &sim.move_generator.plays[index].play {
+            movegen::Play::Place { score, .. } => score.raw(),
+            movegen::Play::Exchange { .. } => 0,
+        };
+        assert_eq!(score(bonus), score(plain) + 5 * equity::SCALE);
+        assert_eq!(score(fewer), score(plain) - 2 * equity::SCALE);
+        run(&mut session, "sim 8").unwrap();
+        let sim = session.sim.as_ref().unwrap();
+        for index in [plain, bonus, fewer] {
+            assert_eq!(sim.simmer.stream_count(sim.stream_of[index]), Some(8.0));
+        }
+        run(&mut session, "sim against 8G TEAT bonus 5").unwrap();
+        run(&mut session, "sim drop 8G TEAT bonus 5").unwrap();
+        run(&mut session, "sim show").unwrap();
+        // a bonus is a placement's
+        assert!(run(&mut session, "sim add exch AE bonus 5").is_err());
     }
 
     #[test]
