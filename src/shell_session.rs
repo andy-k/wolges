@@ -1477,11 +1477,18 @@ impl Session {
                 }
                 let state = self.endgame_state();
                 if !state.bag.is_empty() {
+                    // what is known of the opponent's rack, before any top-up
+                    let other = 1 - state.turn as usize;
+                    let opponent_known = if self.racks_given[other] {
+                        self.state.players[other].rack.clone()
+                    } else {
+                        Vec::new()
+                    };
                     let mut solver = self.take_solver::<true>()?;
                     let solved = solve_pre_endgame(
                         &mut solver,
                         self.game_config,
-                        &state,
+                        (&state, &opponent_known),
                         &endgame::Limits {
                             time: Some(std::time::Duration::from_secs_f64(seconds)),
                             states: None,
@@ -3728,7 +3735,7 @@ struct PreEndgame {
 fn solve_pre_endgame(
     solver: &mut endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>,
     game_config: &game_config::GameConfig,
-    state: &game_state::GameState,
+    (state, opponent_known): (&game_state::GameState, &[u8]),
     limits: &endgame::Limits,
     quiet: bool,
 ) -> error::Returns<PreEndgame> {
@@ -3757,6 +3764,7 @@ fn solve_pre_endgame(
             state.players[1].num_exchanges,
         ],
         model: endgame::PegModel::InfoSets,
+        opponent_known: opponent_known.to_vec(),
     };
     let solved = listened(solver, quiet, |solver| {
         solver.solve_peg(position, limits, threads)
@@ -6104,8 +6112,14 @@ mod tests {
             session.state = state;
             run(&mut session, "endgame 5").unwrap();
             let mut solver = session.take_solver::<true>().unwrap();
-            let solved =
-                solve_pre_endgame(&mut solver, game_config, &session.state, &limits, true).unwrap();
+            let solved = solve_pre_endgame(
+                &mut solver,
+                game_config,
+                (&session.state, &[]),
+                &limits,
+                true,
+            )
+            .unwrap();
             assert!(solved.exact);
             assert!(matches!(
                 &solved.best_move,

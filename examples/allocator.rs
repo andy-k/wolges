@@ -508,6 +508,7 @@ mod growth {
                         scoreless: [0, 0],
                         exchanges: [0, 0],
                         model: endgame::PegModel::RandomDraws,
+                        opponent_known: Vec::new(),
                     },
                     &NO_MEMORY_LIMIT,
                     1,
