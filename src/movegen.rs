@@ -9060,7 +9060,13 @@ fn gen_woadwage_place_moves<
                 continue;
             };
             for (spent, written) in [(tile, tile), (0, tile | 0x80)] {
-                if env.params.rack_tally[spent as usize] == 0 {
+                // the census spells each word once, a blank only past the
+                // letter's own tiles (its sheet weighs the other blanks)
+                if env.params.rack_tally[spent as usize] == 0
+                    || (spent == 0
+                        && env.params.is_census
+                        && env.params.rack_tally[tile as usize] > 0)
+                {
                     continue;
                 }
                 let tile_value = env.alphabet.scaled_score(spent).raw() * tile_multiplier;
