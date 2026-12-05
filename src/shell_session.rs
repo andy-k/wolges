@@ -1332,8 +1332,13 @@ impl Session {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     let last = game.at.checked_sub(1).ok_or("no move before")?;
                     let turn = &game.turns[last];
-                    if !matches!(turn.play, movegen::Play::Place { .. }) || turn.withdrawn() {
-                        return Err("only a move on the board can be misscored".into());
+                    let only = "only a move on the board can be misscored";
+                    if turn.withdrawn() {
+                        return Err(only.into());
+                    }
+                    // a pass or an exchange scores only in a nonstandard game
+                    if !matches!(turn.play, movegen::Play::Place { .. }) && !game.nonstandard {
+                        return Err(format!("{only} {NONSTANDARD}").into());
                     }
                     if points == 0 {
                         return Ok(());
@@ -2574,14 +2579,13 @@ impl Session {
                 if let Some(bonus) = turn.bonus() {
                     write!(out, ", {bonus:+} after a challenge")?;
                 }
-                if let movegen::Play::Place { score, .. } = &turn.play
-                    && turn.adjust() != 0
-                {
-                    write!(
-                        out,
-                        ", scored as {}",
-                        score.descaled().raw() + turn.adjust()
-                    )?;
+                if turn.adjust() != 0 {
+                    // a pass or an exchange scores nothing on the board
+                    let board = match &turn.play {
+                        movegen::Play::Place { score, .. } => score.descaled().raw(),
+                        movegen::Play::Exchange { .. } => 0,
+                    };
+                    write!(out, ", scored as {}", board + turn.adjust())?;
                 }
                 replay.play_turn(self.game_config, &mut rng, turn)?;
                 replay.end_of_turn(self.game_config, turn, held)?;
@@ -3499,10 +3503,16 @@ impl Session {
                         .map_err(|e| on_line(line_number, &e))?;
                 }
                 let game = self.game.as_ref().ok_or("no game")?;
-                if let (GcgKind::Play(_), movegen::Play::Place { score, .. }) =
-                    (&gcg_move.kind, &game.turns[game.at - 1].play)
-                {
-                    let board = score.descaled().raw();
+                // what the board makes of a move: a pass or an exchange scores
+                // nothing
+                let board = match (&gcg_move.kind, &game.turns[game.at - 1].play) {
+                    (GcgKind::Play(_), movegen::Play::Place { score, .. }) => {
+                        Some(score.descaled().raw())
+                    }
+                    (GcgKind::Play(_), movegen::Play::Exchange { .. }) => Some(0),
+                    _ => None,
+                };
+                if let Some(board) = board {
                     if let Some(correct) = gcg_move.correct
                         && correct != board
                     {
@@ -3521,7 +3531,7 @@ impl Session {
                             );
                             writeln!(std::io::stdout(), "{}", on_line(line_number, &said))?;
                         }
-                        self.run_line(&format!("adjust {adjust}"))
+                        self.run_file_line(&format!("adjust {adjust}"))
                             .map_err(|e| on_line(line_number, &e))?;
                     }
                 }
@@ -3653,7 +3663,7 @@ impl Session {
             // after its line (a note is about the line before it)
             let scored = score + turn.adjust();
             text.push_str(&format!(
-                ">{}: {} {} +{} {}\n",
+                ">{}: {} {} {:+} {}\n",
                 nicknames[mover],
                 rack,
                 play,
@@ -3682,9 +3692,16 @@ impl Session {
                 match after {
                     After::Withdraw => {
                         total -= scored;
+                        // the points taken back, - before them (-0 for none)
+                        // unless the move scored below 0
+                        let back = if scored < 0 {
+                            format!("+{}", -scored)
+                        } else {
+                            format!("-{scored}")
+                        };
                         text.push_str(&format!(
-                            ">{}: {} -- -{} {}\n",
-                            nicknames[mover], rack, scored, total
+                            ">{}: {} -- {back} {}\n",
+                            nicknames[mover], rack, total
                         ));
                     }
                     After::Bonus(points) => {
@@ -5555,6 +5572,39 @@ mod tests {
         assert_eq!(snapshot(&other), snapshot(&session));
         assert_eq!(other.gcg_text().unwrap(), text);
         assert!(run(&mut session, "penalty 3 1").is_err());
+    }
+
+    #[test]
+    #[inline]
+    fn a_nonstandard_game_misscores_a_pass_or_an_exchange() {
+        let mut session = session();
+        for line in GAME {
+            run(&mut session, line).unwrap();
+        }
+        // player 2 exchanges: a misscore of it waits for nonstandard on
+        run(&mut session, "play exch T").unwrap();
+        let only = "only a move on the board can be misscored";
+        let err = run(&mut session, "adjust -30").unwrap_err().to_string();
+        assert_eq!(err, format!("{only} {NONSTANDARD}"));
+        let score = |session: &Session| session.state.players[1].score.raw();
+        let before = score(&session);
+        run(&mut session, "nonstandard on").unwrap();
+        run(&mut session, "adjust -30").unwrap();
+        let points = equity::Points::new(30).scaled().raw();
+        assert_eq!(before - score(&session), points);
+        // player 1 passes, scoring 2
+        run(&mut session, "play pass").unwrap();
+        run(&mut session, "adjust 2").unwrap();
+        // its GCG gives each score, signed, with the board's in a note, and
+        // reads back in a game that turns nonstandard on for it
+        let text = session.gcg_text().unwrap();
+        assert!(text.contains(" -T -30 "), "{text}");
+        assert!(text.contains(" - +2 "), "{text}");
+        assert!(text.contains(&format!("{GCG_CORRECT}0\n")), "{text}");
+        let mut other = self::session();
+        other.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        assert_eq!(snapshot(&other), snapshot(&session));
+        assert_eq!(other.gcg_text().unwrap(), text);
     }
 
     #[test]
