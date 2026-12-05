@@ -1729,13 +1729,11 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
     match task {
         Task::Hash { input, out } => {
             let bytes = read_to_end(&mut make_reader(&input)?)?;
-            let mut hasher = fash::MyHasher::default();
-            std::hash::Hasher::write(&mut hasher, &bytes);
             writeln!(
                 make_writer(&out)?,
                 "{input:?}[{} bytes {:016x}]",
                 bytes.len(),
-                std::hash::Hasher::finish(&hasher)
+                wolges::digest::Digest::of(&bytes)
             )?;
             Ok(())
         }

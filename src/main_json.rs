@@ -33,6 +33,8 @@ struct Question {
     mut_arg("preset", |preset| preset.default_value("super-english"))
 )]
 struct Cli {
+    #[command(flatten)]
+    digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
     kbwg: bool,
     #[arg(long, help = "generate with the lean arm")]
@@ -50,6 +52,7 @@ struct Cli {
 
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
+    cli.digest.apply();
     let game_config = std::sync::Arc::new(cli.game.make_game_config()?);
     // of course this should be cached
     let klv = std::sync::Arc::new(if cli.klv == "-" {

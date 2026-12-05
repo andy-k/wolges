@@ -320,6 +320,8 @@ enum Task {
     arg_required_else_help = true
 )]
 struct Cli {
+    #[command(flatten)]
+    digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
     kbwg: bool,
     #[command(subcommand)]
@@ -330,6 +332,7 @@ struct Cli {
 
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
+    cli.digest.apply();
     let (check_mode, files) = match &cli.task {
         Task::Check(files) => (true, files),
         Task::Write(files) => (false, files),

@@ -224,13 +224,15 @@ struct DigestReader<R: std::io::Read> {
     path: String,
     inner: R,
     len: usize,
-    hasher: wolges::fash::MyHasher,
+    digest: Option<wolges::digest::Digest>,
 }
 
 impl<R: std::io::Read> std::io::Read for DigestReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
-        std::hash::Hasher::write(&mut self.hasher, &buf[..n]);
+        if let Some(digest) = &mut self.digest {
+            digest.write(&buf[..n]);
+        }
         self.len += n;
         Ok(n)
     }
@@ -238,7 +240,7 @@ impl<R: std::io::Read> std::io::Read for DigestReader<R> {
 
 impl<R: std::io::Read> Drop for DigestReader<R> {
     fn drop(&mut self) {
-        note_input(&self.path, self.len, &self.hasher);
+        note_input(&self.path, self.len, self.digest.as_ref());
     }
 }
 
@@ -248,7 +250,7 @@ fn digest_reader<R: std::io::Read + 'static>(path: &str, inner: R) -> Box<dyn st
         path: path.to_owned(),
         inner,
         len: 0,
-        hasher: wolges::fash::MyHasher::default(),
+        digest: run_line::digests().then(wolges::digest::Digest::default),
     })
 }
 
@@ -1226,6 +1228,8 @@ when low disk space, note that in bash:
     using resummarize also allows removing summary1.csv earlier."
 )]
 struct Cli {
+    #[command(flatten)]
+    digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
     kbwg: bool,
     #[arg(long, help = "worker threads [default: every core]")]
@@ -1975,6 +1979,7 @@ fn write_run_line(args: &[std::ffi::OsString]) -> error::Returns<()> {
 fn main() -> error::Returns<()> {
     let args = std::env::args_os().collect::<Vec<_>>();
     let cli: Cli = clap::Parser::parse_from(&args);
+    cli.digest.apply();
     let t0 = std::time::Instant::now();
     let game_config = cli.game.make_game_config()?;
     if cli.task.needs_two_players() && game_config.num_players() != 2 {

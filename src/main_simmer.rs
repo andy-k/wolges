@@ -75,6 +75,8 @@ impl Question {
     version = wolges::VERSION
 )]
 struct Cli {
+    #[command(flatten)]
+    digest: run_line::DigestArgs,
     #[arg(
         long,
         value_name = "GB",
@@ -108,6 +110,7 @@ struct Cli {
 
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
+    cli.digest.apply();
     let game_config = std::sync::Arc::new(cli.game.make_game_config()?);
     // of course this should be cached
     let klv = if cli.klv == "-" {
