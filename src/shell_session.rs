@@ -524,7 +524,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "sim add MOVE",
-        "add MOVE (as play takes it) to the sim as a candidate",
+        "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate",
     ),
     ("sim drop MOVE", "take a candidate out of the sim"),
     (
@@ -1644,19 +1644,19 @@ impl Session {
                 match args.first().map(String::as_str) {
                     None => self.sim_run(DEFAULT_SIM_ITERATIONS)?,
                     Some("add") => {
-                        let play = self.read_play(&args[1..], false)?;
+                        let play = self.read_sim_play(&args[1..])?;
                         self.sim_add(play)?;
                     }
                     Some("pin") => {
-                        let play = self.read_play(&args[1..], false)?;
+                        let play = self.read_sim_play(&args[1..])?;
                         self.sim_pin(play)?;
                     }
                     Some("against") => {
-                        let play = self.read_play(&args[1..], false)?;
+                        let play = self.read_sim_play(&args[1..])?;
                         self.sim_against(&play)?;
                     }
                     Some("drop") => {
-                        let play = self.read_play(&args[1..], false)?;
+                        let play = self.read_sim_play(&args[1..])?;
                         self.sim_drop(&play)?;
                     }
                     Some("show") => {
@@ -2964,6 +2964,13 @@ impl Session {
             t0.elapsed().as_secs_f64() * 1000.0
         )?;
         self.sim_show(10)
+    }
+
+    // a move as the sim takes one: as play reads it, its words standing
+    // whether or not the lexicon holds them (as a phony no one challenged
+    // would)
+    fn read_sim_play(&mut self, args: &[String]) -> error::Returns<movegen::Play> {
+        self.read_play(args, true)
     }
 
     // make a move a candidate: a new one is rolled out from the next iteration,
@@ -5240,6 +5247,42 @@ mod tests {
                 assert_eq!(sim.move_generator.plays.len(), candidates, "{spelling}");
             }
         }
+    }
+
+    // the candidate a sim move names, read as sim add reads it
+    fn sim_index_of(session: &mut Session, line: &str) -> usize {
+        let words = line
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let play = session.read_sim_play(&words).unwrap();
+        (session.sim.as_ref().unwrap().move_generator.plays.iter())
+            .position(|v| v.play == play)
+            .unwrap()
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_takes_a_phony() {
+        let mut session = session();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        // TEAT, of four letters, is no word of the tiny lexicon: it stands, as
+        // a phony no one challenged would, and is rolled out on every
+        // iteration
+        run(&mut session, "sim add 8G TEAT").unwrap();
+        run(&mut session, "sim pin 8G TEAT").unwrap();
+        run(&mut session, "sim 8").unwrap();
+        let phony = sim_index_of(&mut session, "8G TEAT");
+        let sim = session.sim.as_ref().unwrap();
+        assert!(matches!(
+            &sim.move_generator.plays[phony].play,
+            movegen::Play::Place { score, .. } if score.raw() > 0
+        ));
+        assert_eq!(sim.simmer.stream_count(sim.stream_of[phony]), Some(8.0));
+        run(&mut session, "sim against 8G TEAT").unwrap();
+        run(&mut session, "sim drop 8G TEAT").unwrap();
     }
 
     #[test]
