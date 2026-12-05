@@ -4,33 +4,88 @@
 
 use super::{error, matrix, movegen};
 
-// a board's squares as bits, for a board of up to SQUARE_WORDS * 64 of them
-pub const SQUARE_WORDS: usize = 8;
+// the words a set of squares holds in place: a cache line of them
+const INLINE_WORDS: usize = 64 / std::mem::size_of::<u64>();
 
+// a board's squares as bits, of a board of any size: the first words in place,
+// and the rest, for a bigger board, in a vector grown as its squares are set
+// (none, so allocating nothing, on a board the words in place hold)
 #[derive(Clone)]
-pub struct Squares(pub [u64; SQUARE_WORDS]);
+pub struct Squares {
+    inline: [u64; INLINE_WORDS],
+    rest: Option<Box<Rest>>,
+}
+
+// the words past those in place, behind one pointer
+struct Rest(Vec<u64>);
+
+impl Clone for Rest {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
 
 impl Squares {
-    pub const NONE: Self = Self([0; SQUARE_WORDS]);
+    pub const NONE: Self = Self {
+        inline: [0; INLINE_WORDS],
+        rest: None,
+    };
 
     #[inline(always)]
     pub fn set(&mut self, square: usize) {
-        self.0[square >> 6] |= 1 << (square & 63);
+        let w = square >> 6;
+        if w < INLINE_WORDS {
+            self.inline[w] |= 1 << (square & 63);
+        } else {
+            self.set_past(w - INLINE_WORDS, square & 63);
+        }
+    }
+
+    // a square past the words in place, in the rest grown to hold it
+    #[cold]
+    #[inline(never)]
+    fn set_past(&mut self, w: usize, bit: usize) {
+        let rest = self.rest.get_or_insert_with(|| Box::new(Rest(Vec::new())));
+        let rest = &mut rest.0;
+        if rest.len() <= w {
+            rest.resize(w + 1, 0);
+        }
+        rest[w] |= 1 << bit;
     }
 
     #[inline(always)]
     pub fn meets(&self, other: &Self) -> bool {
-        self.0.iter().zip(&other.0).any(|(a, b)| a & b != 0)
+        let (a, b) = (&self.inline, &other.inline);
+        a.iter().zip(b).any(|(x, y)| x & y != 0) || self.meets_past(other)
+    }
+
+    // whether the squares past the words in place meet: never while either set
+    // has none there
+    #[inline(always)]
+    fn meets_past(&self, other: &Self) -> bool {
+        match (&self.rest, &other.rest) {
+            (Some(a), Some(b)) => a.0.iter().zip(&b.0).any(|(x, y)| x & y != 0),
+            _ => false,
+        }
     }
 
     #[inline(always)]
     pub fn each(&self, mut f: impl FnMut(usize)) {
-        for (w, &bits) in self.0.iter().enumerate() {
-            let mut b = bits;
-            while b != 0 {
-                f(w * 64 + b.trailing_zeros() as usize);
-                b &= b - 1;
-            }
+        each_in(&self.inline, 0, &mut f);
+        if let Some(rest) = &self.rest {
+            each_in(&rest.0, INLINE_WORDS, &mut f);
+        }
+    }
+}
+
+// each square set in words, the first of them the word numbered first
+#[inline(always)]
+fn each_in(words: &[u64], first: usize, f: &mut impl FnMut(usize)) {
+    for (w, &bits) in words.iter().enumerate() {
+        let mut b = bits;
+        while b != 0 {
+            f((first + w) * 64 + b.trailing_zeros() as usize);
+            b &= b - 1;
         }
     }
 }
@@ -189,8 +244,8 @@ pub fn zone_lanes(dim: &matrix::Dim, zone: &Squares) -> error::Returns<(u128, u1
 fn area(dim: &matrix::Dim) -> error::Returns<usize> {
     let (rows, cols) = (usize::try_from(dim.rows)?, usize::try_from(dim.cols)?);
     let area = rows * cols;
-    if cols == 0 || rows == 0 || area > SQUARE_WORDS * u64::BITS as usize {
-        crate::return_error!("board dimensions do not fit the zone".to_string());
+    if cols == 0 || rows == 0 {
+        crate::return_error!("the board has no squares".to_string());
     }
     Ok(area)
 }

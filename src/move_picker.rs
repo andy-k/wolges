@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::zone::{Footprint, SQUARE_WORDS, Squares, footprint_on_board, zone_lanes_on_board};
+use super::zone::{Footprint, Squares, footprint_on_board, zone_lanes_on_board};
 use super::{
     anagrams, bites, build, endgame, equity, error, game_config, game_state, glance, infer, klv,
     kwg, move_filter, movegen, simmer, stats, text, win_pct,
@@ -1488,9 +1488,6 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         let game_config = board_snapshot.game_config;
         let dim = game_config.board_layout().dim();
         let area = dim.rows as usize * dim.cols as usize;
-        if area > SQUARE_WORDS * 64 {
-            return None;
-        }
         let mover = game_state.turn as usize;
         let rack = &game_state.players[mover].rack;
         let other_rack = &game_state.players[1 - mover].rack;
@@ -5147,12 +5144,18 @@ mod tests {
     fn a_footprint_holds_its_fills_and_the_first_empty_square_past_each_word() {
         let game_config = game_config::make_english_game_config();
         let dim = game_config.board_layout().dim();
+        // the squares of a list, in order, as a set lists them
         let squares = |list: &[(i8, i8)]| {
-            let mut s = Squares::NONE;
-            for &(row, col) in list {
-                s.set(dim.at_on_board(row, col));
-            }
-            s.0
+            let mut s = (list.iter())
+                .map(|&(row, col)| dim.at_on_board(row, col))
+                .collect::<Vec<_>>();
+            s.sort_unstable();
+            s
+        };
+        let listed = |s: &Squares| {
+            let mut v = Vec::new();
+            s.each(|square| v.push(square));
+            v
         };
         // AT on row 7 from column 5; an E and an A down column 4 from row 6,
         // the A making AAT along row 7
@@ -5161,9 +5164,9 @@ mod tests {
         let fp = footprint(dim, &board_tiles, &play).unwrap();
         let malformed = matrix::Dim { rows: 15, cols: -1 };
         assert!(zone_lanes(&malformed, &fp.zone).is_err());
-        assert_eq!(fp.fills.0, squares(&[(6, 4), (7, 4)]));
+        assert_eq!(listed(&fp.fills), squares(&[(6, 4), (7, 4)]));
         assert_eq!(
-            fp.zone.0,
+            listed(&fp.zone),
             squares(&[
                 (6, 4),
                 (7, 4),
@@ -5182,9 +5185,9 @@ mod tests {
         // edges
         let empty = vec![0u8; dim.rows as usize * dim.cols as usize];
         let fp = footprint(dim, &empty, &place(0, false, 0, 0, &[1, 20], 0).play).unwrap();
-        assert_eq!(fp.fills.0, squares(&[(0, 0), (0, 1)]));
+        assert_eq!(listed(&fp.fills), squares(&[(0, 0), (0, 1)]));
         assert_eq!(
-            fp.zone.0,
+            listed(&fp.zone),
             squares(&[(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)])
         );
         assert!(fp.on(1, 0) && !fp.on(!1, !0));
@@ -5192,12 +5195,12 @@ mod tests {
         // squares just inside the edges are in the zone
         let fp = footprint(dim, &empty, &place(0, false, 0, 1, &[1, 20], 0).play).unwrap();
         assert_eq!(
-            fp.zone.0,
+            listed(&fp.zone),
             squares(&[(0, 1), (0, 2), (0, 0), (0, 3), (1, 1), (1, 2)])
         );
         let fp = footprint(dim, &empty, &place(0, false, 14, 12, &[1, 20], 0).play).unwrap();
         assert_eq!(
-            fp.zone.0,
+            listed(&fp.zone),
             squares(&[(14, 12), (14, 13), (14, 11), (14, 14), (13, 12), (13, 13)])
         );
         // a move placing no tiles has none
@@ -5205,8 +5208,32 @@ mod tests {
             tiles: [0u8; 0][..].into(),
         };
         let fp = footprint(dim, &board_tiles, &pass).unwrap();
-        assert_eq!(fp.zone.0, Squares::NONE.0);
+        assert!(listed(&fp.zone).is_empty());
         assert!(!fp.on(!0, !0));
+    }
+
+    // a set of squares holds a board of any size: squares past the words it
+    // keeps in place too, and a board of 30 by 30 has lanes for its zones
+    #[test]
+    #[inline]
+    fn squares_hold_a_board_of_any_size() {
+        let mut far = Squares::NONE;
+        for square in [5, 600, 899] {
+            far.set(square);
+        }
+        let mut each = Vec::new();
+        far.each(|square| each.push(square));
+        assert_eq!(each, [5, 600, 899]);
+        let mut near = Squares::NONE;
+        near.set(899);
+        assert!(far.meets(&near) && near.meets(&far));
+        let mut other = Squares::NONE;
+        other.set(898);
+        other.set(6);
+        assert!(!far.meets(&other) && !other.meets(&far));
+        let dim = matrix::Dim { rows: 30, cols: 30 };
+        let (rows, cols) = zone_lanes(&dim, &far).unwrap();
+        assert_eq!((rows, cols), (1 | 1 << 20 | 1 << 29, 1 | 1 << 5 | 1 << 29));
     }
 
     // the words AT, ATE, and ATT, with ATTT as well when wanted
