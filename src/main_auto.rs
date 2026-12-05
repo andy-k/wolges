@@ -6,7 +6,7 @@ use std::io::{BufWriter, Write};
 use std::sync::{Arc, Mutex};
 use wolges::{
     alphabet, bag, bites, build, display, equity, error, fash, game_config, game_state,
-    game_timers, infer, klv, kwg, move_filter, move_picker, movegen, play_scorer, stats,
+    game_timers, infer, klv, kwg, move_filter, move_picker, movegen, play_scorer, racks, stats,
 };
 
 // its counting allocator and --max-memory; its endgame watching goes unused
@@ -47,6 +47,12 @@ struct Cli {
     kwg: String,
     #[arg(default_value = "lexbin/CSW24.klv2", help = "the leaves (- for none)")]
     klv: String,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "the rack table the leaves make (leave racks), read for each full rack in place of walking the leaves"
+    )]
+    racks: Option<String>,
     #[command(flatten)]
     game: game_args::GameArgs,
 }
@@ -100,10 +106,17 @@ fn main() -> error::Returns<()> {
         Some(path) => Some(Arc::new(Mutex::new(BufWriter::new(File::create(path)?)))),
         None => None,
     };
-    let klv = std::sync::Arc::new(if cli.klv == "-" {
+    let klv = if cli.klv == "-" {
         klv::Klv::<kwg::Node24>::empty()?
     } else {
         klv::kbwg_from_bytes_alloc(run_line::read_input(&cli.klv)?)?
+    };
+    let klv = std::sync::Arc::new(match &cli.racks {
+        None => klv,
+        Some(path) => klv.with_racks(racks::RackTable::from_bytes_alloc(
+            &game_config,
+            run_line::read_input(path)?,
+        )?),
     });
     game_config.check_klv(&klv)?;
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
