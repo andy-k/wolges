@@ -46,6 +46,11 @@ options:
                 each after it (default: each picks one and prints it)
   --gilles      collect samples via gillesb board-sampling instead
                 of autoplay. counts take no :min_samples_per_rack.
+  --census      collect samples via census board sampling instead of
+                autoplay: a board from each game, every full rack drawable
+                from its unseen tiles valued on it. a count's :N keeps its
+                generation sampling until every full rack is valued on N
+                boards.
   --lean        play the games with the lean arm (less memory, slower)
   --racks       before each generation's games, make the rack table of the
                 leaves they play with (leave racks, to leaves.krt, written
@@ -66,6 +71,7 @@ full_mode=""
 klv_format="2"
 logs_mode=""
 gilles_mode=""
+census_mode=""
 no_forcing_mode=""
 lean_mode=""
 racks_mode=""
@@ -96,6 +102,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --gilles)
       gilles_mode=1
+      shift
+      ;;
+    --census)
+      census_mode=1
       shift
       ;;
     --lean)
@@ -180,7 +190,7 @@ case "$klv_format" in
 esac
 
 forcing_on=""
-if [ -z "$gilles_mode" ] && [ -z "$no_forcing_mode" ]; then
+if [ -z "$gilles_mode" ] && [ -z "$census_mode" ] && [ -z "$no_forcing_mode" ]; then
   forcing_on=1
 fi
 
@@ -258,6 +268,7 @@ done
 
 autoplay_subcommand="autoplay-summarize"
 gilles_subcommand="gilles"
+census_subcommand="census"
 generate_subcommand="generate"
 games_log_flag=""
 if [ ! "$logs_mode" ]; then
@@ -320,12 +331,23 @@ for full_arg in "$@"; do
 
   # the rack table of the leaves this generation plays with
   racks_flag=()
-  if [ "$racks_mode" ] && [ "$last_leave" != "-" ]; then
+  if [ "$racks_mode" ] && [ -z "$census_mode" ] && [ "$last_leave" != "-" ]; then
     time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" leaves.krt
     racks_flag=(--racks leaves.krt)
   fi
 
-  if [ "$gilles_mode" ]; then
+  if [ "$census_mode" ]; then
+    # a count's :N keeps its generation sampling boards until every full rack
+    # drawable from the tiles is valued on N boards
+    min_boards_flag=()
+    if [ "${full_arg}" != "${before_colon}" ]; then
+      min_boards_flag=(--min-boards "$after_colon")
+    fi
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$census_subcommand" ${lean_mode:+--lean} "${min_boards_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
+    summary_file="$(ls -1td census-summary-* | head -1)"
+    echo "$summary_file"
+    mv -fv "$summary_file" "summary${num_processed}.csv"
+  elif [ "$gilles_mode" ]; then
     time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
     summary_file="$(ls -1td gilles-summary-* | head -1)"
     echo "$summary_file"
