@@ -24,10 +24,9 @@ pub const DEFAULT_NUM_SIM_ITERS: u64 = 1000;
 pub const DEFAULT_NUM_SIM_PLIES: usize = 4;
 // one point
 pub const DEFAULT_DEFT_WINDOW: i32 = equity::SCALE;
-// how many moves deft generates to choose among
+// how many moves deft generates to choose among while the bag holds more than
+// a rack (then every move)
 pub const DEFT_FIELD: usize = 8;
-// and how many once the bag holds a rack or less
-const DEFT_LATE_FIELD: usize = 64;
 // three points: how far below its best deft takes a move that leaves exactly
 // one tile in the bag
 const DEFT_ONE_WINDOW: i32 = 3 * equity::SCALE;
@@ -3352,7 +3351,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     board_snapshot,
                     rack,
                     game_state.current_player().num_exchanges,
-                    if late { DEFT_LATE_FIELD } else { DEFT_FIELD },
+                    if late { usize::MAX } else { DEFT_FIELD },
                     None,
                 )?;
                 if let Some(term) = positional {
@@ -5797,7 +5796,7 @@ mod tests {
                 &board_snapshot,
                 &game_state.players[mover].rack,
                 0,
-                DEFT_LATE_FIELD,
+                usize::MAX,
                 None,
             )
             .unwrap();
@@ -5865,7 +5864,7 @@ mod tests {
                 &board_snapshot,
                 &game_state.players[mover].rack,
                 0,
-                DEFT_LATE_FIELD,
+                usize::MAX,
                 None,
             )
             .unwrap();
@@ -5914,7 +5913,7 @@ mod tests {
                 &board_snapshot,
                 &game_state.players[mover].rack,
                 0,
-                DEFT_LATE_FIELD,
+                usize::MAX,
                 None,
             )
             .unwrap();
