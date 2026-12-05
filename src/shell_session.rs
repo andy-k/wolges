@@ -528,6 +528,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("sim drop MOVE", "take a candidate out of the sim"),
     (
+        "sim pin MOVE",
+        "add MOVE as sim add does, kept in the sim whatever its results until sim drop",
+    ),
+    (
         "sim show [N]",
         "show the sim's N best candidates, 10 if not given",
     ),
@@ -1612,13 +1616,16 @@ impl Session {
                 };
             }
             "sim" => {
-                const USAGE: &str =
-                    "sim [ITERATIONS], sim add MOVE, sim drop MOVE, sim show [N], or sim stop";
+                const USAGE: &str = "sim [ITERATIONS], sim add MOVE, sim drop MOVE, sim pin MOVE, sim show [N], or sim stop";
                 match args.first().map(String::as_str) {
                     None => self.sim_run(DEFAULT_SIM_ITERATIONS)?,
                     Some("add") => {
                         let play = self.read_play(&args[1..], false)?;
                         self.sim_add(play)?;
+                    }
+                    Some("pin") => {
+                        let play = self.read_play(&args[1..], false)?;
+                        self.sim_pin(play)?;
                     }
                     Some("drop") => {
                         let play = self.read_play(&args[1..], false)?;
@@ -2965,6 +2972,18 @@ impl Session {
         Ok(())
     }
 
+    // add a candidate as sim add does, kept in the sim whatever its results
+    // until sim drop takes it out
+    fn sim_pin(&mut self, play: movegen::Play) -> error::Returns<()> {
+        self.sim_add(play.clone())?;
+        let sim = self.sim_mut()?;
+        let index = (sim.move_generator.plays.iter())
+            .position(|v| v.play == play)
+            .ok_or("not a candidate")?;
+        sim.simmer.pin_stream(sim.stream_of[index]);
+        Ok(())
+    }
+
     fn sim_drop(&mut self, play: &movegen::Play) -> error::Returns<()> {
         let sim = self.sim.as_mut().ok_or("no sim: sim first")?;
         let index = sim
@@ -2981,7 +3000,7 @@ impl Session {
 
     // list the sim's candidates, best mean first: the move, its means (win
     // chance, and the change in spread in points), its rollouts, and whether it
-    // is still in
+    // is still in (pinned in, for one sim pin keeps)
     fn sim_show(&self, n: usize) -> error::Returns<()> {
         let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
         let board_snapshot = &movegen::BoardSnapshot::new(
@@ -2991,6 +3010,7 @@ impl Session {
             self.klv,
         );
         let active = sim.simmer.active_stream_ids().collect::<Vec<_>>();
+        let pinned = sim.simmer.pinned_stream_ids().collect::<Vec<_>>();
         let mut out = std::io::stdout();
         for (rank, (index, _objective, equity, win_rate)) in
             sim.simmer.leaderboard(n).into_iter().enumerate()
@@ -3007,7 +3027,9 @@ impl Session {
                 100.0 * win_rate,
                 equity,
                 sim.simmer.stream_count(stream).unwrap_or(0.0),
-                if active.contains(&stream) {
+                if pinned.contains(&stream) {
+                    "pinned"
+                } else if active.contains(&stream) {
                     "in"
                 } else {
                     "out"
@@ -5157,6 +5179,32 @@ mod tests {
                 assert_eq!(sim.move_generator.plays.len(), candidates, "{spelling}");
             }
         }
+    }
+
+    #[test]
+    #[inline]
+    fn a_pinned_candidate_stays_in_the_sim_until_dropped() {
+        let mut session = session();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "sim 32").unwrap();
+        let sim = session.sim.as_ref().unwrap();
+        let worst = sim.simmer.leaderboard(usize::MAX).last().unwrap().0;
+        let (text, stream) = (
+            session
+                .play_text(&sim.move_generator.plays[worst].play)
+                .unwrap(),
+            sim.stream_of[worst],
+        );
+        run(&mut session, &format!("sim pin {text}")).unwrap();
+        run(&mut session, "sim 64").unwrap();
+        let sim = session.sim.as_ref().unwrap();
+        assert!(sim.simmer.active_stream_ids().any(|s| s == stream));
+        assert!(sim.simmer.pinned_stream_ids().eq([stream]));
+        run(&mut session, &format!("sim drop {text}")).unwrap();
+        let sim = session.sim.as_ref().unwrap();
+        assert!(sim.simmer.pinned_stream_ids().next().is_none());
     }
 
     #[test]
