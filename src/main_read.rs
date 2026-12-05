@@ -1,6 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use wolges::{alphabet, alphagram, bites, error, fash, klv, kwg, prob, stats, text, woadwage};
+use wolges::{
+    alphabet, alphagram, bites, error, fash, klv, kwg, prob, racks, stats, text, woadwage,
+};
 
 use kwg::{read_le_u16, read_le_u32};
 use std::fmt::Write;
@@ -902,6 +904,75 @@ fn do_klv_anagram(
     Ok(())
 }
 
+// a rack table's (.krt) header: the rack size, the number of tile kinds, and
+// each kind's count in the bag
+#[inline]
+fn write_krt_header(
+    out: &mut impl std::io::Write,
+    rack_size: u8,
+    counts: &[u8],
+) -> error::Returns<()> {
+    write!(
+        out,
+        "rack size {rack_size}\ntile kinds {}\ntile counts",
+        counts.len()
+    )?;
+    for count in counts {
+        write!(out, " {count}")?;
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+// a tally's tiles: their labels with an alphabet, else their numbers joined by
+// commas
+#[inline]
+fn tally_tiles(
+    tiles: &mut String,
+    tally: &[u8],
+    alphabet: Option<&alphabet::Alphabet>,
+) -> error::Returns<()> {
+    tiles.clear();
+    for (tile, &count) in (0u8..).zip(tally) {
+        for _ in 0..count {
+            match alphabet {
+                Some(alphabet) => WolgesAlphabetLabelAllowBlank { alphabet }.label(tiles, tile)?,
+                None => {
+                    if !tiles.is_empty() {
+                        tiles.push(',');
+                    }
+                    write!(tiles, "{tile}")?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// a rack table's header, then a line a rack by rank: its rank, its tiles, its
+// subracks, and its order (their leave indices)
+#[inline]
+fn do_krt(
+    krt: &[u8],
+    alphabet: Option<&alphabet::Alphabet>,
+    out: &mut impl std::io::Write,
+) -> error::Returns<()> {
+    let (rack_size, counts) = racks::RackTable::krt_header(krt);
+    write_krt_header(out, rack_size, counts)?;
+    let mut rank = 0u64;
+    let mut tiles = String::new();
+    racks::RackTable::for_each_krt_rack(krt, |tally, order| {
+        tally_tiles(&mut tiles, tally, alphabet)?;
+        write!(out, "{rank} {tiles} {}", order.len())?;
+        for index in order {
+            write!(out, " {index}")?;
+        }
+        writeln!(out)?;
+        rank += 1;
+        Ok(())
+    })
+}
+
 #[inline]
 fn do_wg_dawg(
     bytes: &[u8],
@@ -1785,6 +1856,21 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             if r != klv_bytes.len() {
                 return Err("too many leaves".into());
             }
+            Ok(())
+        }
+        Task::Krt { krt, alphabet } => {
+            let alphabet = alphabet
+                .map(|name| {
+                    alphabet::make_alphabet_from(&name, &|path| Ok(std::fs::read_to_string(path)?))
+                })
+                .transpose()?;
+            let mut out = std::io::BufWriter::new(make_writer("-")?);
+            do_krt(
+                &read_to_end(&mut make_reader(&krt)?)?,
+                alphabet.as_ref(),
+                &mut out,
+            )?;
+            out.flush()?;
             Ok(())
         }
         Task::Kwg {
@@ -3126,6 +3212,15 @@ enum Task {
         #[arg(help = "the csv to write")]
         out: String,
     },
+    #[command(about = "read .krt (a rack table)")]
+    Krt {
+        #[arg(help = "the rack table")]
+        krt: String,
+        #[arg(
+            help = "bundled tiles or an alphabet file, as --tiles takes, to label the tiles with (tile numbers if none)"
+        )]
+        alphabet: Option<String>,
+    },
     #[command(about = "read kwg/kad file (dawg, or gaddag)")]
     Kwg {
         #[command(flatten)]
@@ -3435,6 +3530,28 @@ mod tests {
         assert_eq!(made(true, "with"), made(false, "without"));
         std::fs::remove_file(&words).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    #[inline]
+    fn a_rack_table_prints_a_line_a_rack() {
+        // racks of 2 from a bag of one tile 0 and two tile 1: by rank 1,1 (3
+        // subracks) and 0,1 (4), each with its order as it is held
+        let krt = [2, 2, 1, 2, 2, 3, 2, 1, 0, 3, 2, 1, 0];
+        let printed = |alphabet: Option<&alphabet::Alphabet>| {
+            let mut out = Vec::new();
+            do_krt(&krt, alphabet, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let header = "rack size 2\ntile kinds 2\ntile counts 1 2\n";
+        assert_eq!(
+            printed(Some(&alphabet::make_english_alphabet())),
+            format!("{header}0 AA 3 2 1 0\n1 ?A 4 3 2 1 0\n")
+        );
+        assert_eq!(
+            printed(None),
+            format!("{header}0 1,1 3 2 1 0\n1 0,1 4 3 2 1 0\n")
+        );
     }
 
     #[test]
