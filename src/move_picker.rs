@@ -2178,7 +2178,7 @@ impl PositionalTerm {
             };
             m.equity = sum;
         }
-        plays.sort_by_key(|m| std::cmp::Reverse(m.equity));
+        plays.sort_unstable();
         Ok(())
     }
 }
@@ -4317,6 +4317,34 @@ mod tests {
         }
     }
 
+    #[test]
+    #[inline]
+    fn a_tie_after_the_positional_term_goes_to_the_order_of_plays() {
+        // a term that values nothing leaves AT down and AT across tied, listed
+        // down first as a generator would list them after a term had lifted
+        // the down one; the tie goes to the order of plays, across first
+        let game_config = game_config::make_english_game_config();
+        let dim = game_config.board_layout().dim();
+        let board_tiles = vec![0u8; dim.rows as usize * dim.cols as usize];
+        let mut plays = vec![
+            place(5_000, true, 7, 7, &[1, 20], 4),
+            place(5_000, false, 7, 7, &[1, 20], 4),
+        ];
+        PositionalTerm::new(Vec::new())
+            .unwrap()
+            .add_to_plays(
+                &game_config,
+                &board_tiles,
+                &mut plays,
+                (&mut Vec::new(), &mut Vec::new()),
+            )
+            .unwrap();
+        assert!(matches!(
+            plays[0].play,
+            movegen::Play::Place { down: false, .. }
+        ));
+    }
+
     // six moves on the empty board, best first, each scoring eighteen: within a
     // point of the best, 1 and 2 leave the fewest bingo lanes; within two,
     // still them
@@ -5818,8 +5846,8 @@ mod tests {
             &mut Scratch::new(&game_config),
         )
         .unwrap();
-        assert!(plays[0] == place(15_000, false, 7, 7, &[1, 20], 4));
-        assert!(plays[1] == place(15_000, false, 7, 6, &[1, 20], 4));
+        assert!(plays[0] == place(15_000, false, 7, 6, &[1, 20], 4));
+        assert!(plays[1] == place(15_000, false, 7, 7, &[1, 20], 4));
         assert!(plays[2] == exchange);
         let huge = PositionalTerm::new(vec![((2, 1, 1), i32::MIN)]).unwrap();
         assert!(
