@@ -3352,8 +3352,9 @@ impl Session {
 
     // make a new game of a GCG file's moves, from a fresh seed: its lines are
     // run and logged as the commands they mean, a play as phony (a word not in
-    // the lexicon stands until challenged), each checked against the score and
-    // total the file gives; a seat is given if its rack shows an _ on any line
+    // the lexicon stands until challenged), each taking the score the file
+    // gives (one the board makes otherwise is a misscore), every total
+    // following the scores; a seat is given if its rack shows an _ on any line
     // or it has no line, and not given otherwise; then the racks it gives as
     // they stand. A file records what happened. A line only a nonstandard game
     // takes turns nonstandard on (logged), then runs again. The game is
@@ -3524,29 +3525,6 @@ impl Session {
                             .map_err(|e| on_line(line_number, &e))?;
                     }
                 }
-                let game = self.game.as_ref().ok_or("no game")?;
-                let turn = &game.turns[game.at - 1];
-                let score = match (&gcg_move.kind, &turn.play) {
-                    (GcgKind::Play(_), movegen::Play::Place { score, .. }) => {
-                        score.descaled().raw() + turn.adjust()
-                    }
-                    _ => gcg_move.score,
-                };
-                let total = match (&gcg_move.kind, &self.final_scores) {
-                    (GcgKind::Time(_), Some(final_scores)) => final_scores[seat],
-                    _ => self.state.players[seat].score.raw(),
-                };
-                let total = equity::Equity::new(total).descaled().raw();
-                if (score, total) != (gcg_move.score, gcg_move.total) {
-                    return Err(on_line(
-                        line_number,
-                        format_args!(
-                            "it scores {score} for a total of {total} here, {} for {} in the file",
-                            gcg_move.score, gcg_move.total
-                        ),
-                    )
-                    .into());
-                }
             }
             for gcg_move in standing {
                 let line_number = gcg_move.line_number;
@@ -3576,26 +3554,19 @@ impl Session {
     // read a GCG file's end, line by line, with the game over (end, if the
     // shell did not see it so): either its player has no tiles and the other's
     // rack counts to them, or its player's rack is left and counts against
-    // them. The rack is set (by rack, with - for none), and what it counts and
-    // the total are checked against the file's.
+    // them. The rack is set (by rack, with - for none); what it counts is the
+    // rules' count, whatever the file's line says, and the totals follow.
     fn load_end(&mut self, gcg_move: &GcgMove, kind: &GcgKind) -> error::Returns<()> {
         if self.final_scores.is_none() {
             self.run_line("end")?;
         }
         let seat = gcg_move.seat;
-        let (counted, sign) = match kind {
+        let counted = match kind {
             GcgKind::Out => {
                 self.run_line(&format!("rack {} -", seat + 1))?;
-                (
-                    1 - seat,
-                    if self.game_config.going_out_doubles() {
-                        2
-                    } else {
-                        1
-                    },
-                )
+                1 - seat
             }
-            GcgKind::Shown => (seat, -1),
+            GcgKind::Shown => seat,
             _ => return Ok(()),
         };
         let rack = match gcg_move.rack.as_str() {
@@ -3603,23 +3574,6 @@ impl Session {
             rack => rack,
         };
         self.run_line(&format!("rack {} {rack}", counted + 1))?;
-        let final_scores = self.final_scores.as_ref().ok_or("the game is not over")?;
-        let cost = self
-            .game_config
-            .alphabet()
-            .rack_score(&self.state.players[counted].rack)
-            .raw();
-        let (score, total) = (
-            sign * cost,
-            equity::Equity::new(final_scores[seat]).descaled().raw(),
-        );
-        if (score, total) != (gcg_move.score, gcg_move.total) {
-            return Err(format!(
-                "its rack counts {score} for a total of {total} here, {} for {} in the file",
-                gcg_move.score, gcg_move.total
-            )
-            .into());
-        }
         Ok(())
     }
 
@@ -4169,14 +4123,14 @@ const GCG_CORRECT: &str = "#note the correct score is ";
 
 // a line of a GCG file: its number, its player (by the order the players first
 // move; for #rackN, where #playerN's nickname moves, else player N), the rack,
-// what it does, and the score and total it gives
+// what it does, and the score it gives (its total is not read: totals follow
+// the scores)
 struct GcgMove {
     line_number: usize,
     seat: usize,
     rack: String,
     kind: GcgKind,
     score: i32,
-    total: i32,
     correct: Option<i32>, // the board's score for the move, if a note gives it
 }
 
@@ -4238,7 +4192,6 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                         rack: String::new(),
                         kind: GcgKind::Player(nickname.to_string(), full.join(" ")),
                         score: 0,
-                        total: 0,
                         correct: None,
                     });
                     continue;
@@ -4250,7 +4203,6 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                         rack: tiles.to_string(),
                         kind: GcgKind::Incomplete,
                         score: 0,
-                        total: 0,
                         correct: None,
                     });
                     continue;
@@ -4262,7 +4214,6 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                         rack: String::new(),
                         kind: GcgKind::Lexicon(name.to_string()),
                         score: 0,
-                        total: 0,
                         correct: None,
                     });
                     continue;
@@ -4296,7 +4247,6 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                 rack: rack.to_string(),
                 kind,
                 score: 0,
-                total: 0,
                 correct: None,
             });
             continue;
@@ -4338,7 +4288,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
         {
             tokens.insert(0, "_");
         }
-        let (rack, kind, score, total) = match tokens.as_slice() {
+        let (rack, kind, score, _total) = match tokens.as_slice() {
             [rack, "(time)", score, total] => {
                 let lost = score
                     .parse::<i32>()
@@ -4390,7 +4340,6 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
             rack: rack.to_string(),
             kind,
             score: score.parse().map_err(|_| fail("no score"))?,
-            total: total.parse().map_err(|_| fail("no total"))?,
             correct: None,
         });
     }
@@ -5073,12 +5022,11 @@ mod tests {
         again.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(again.final_scores, once.final_scores);
         assert_eq!(again.gcg_text().unwrap(), text);
-        // read where going out doubles, the line counts 2 for what doubles to
-        // 4
-        let error = session()
-            .load_moves(&gcg_moves(&text).unwrap())
-            .unwrap_err();
-        assert!(error.to_string().contains("its rack counts 4"), "{error}");
+        // read where going out doubles, the rules' count stands (4 where the
+        // line counts 2), and the totals follow it
+        let mut doubling = session();
+        doubling.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        assert_eq!(doubling.final_scores, doubled.final_scores);
     }
 
     #[test]
@@ -6323,12 +6271,11 @@ mod tests {
         third.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(third.final_scores, first.final_scores);
         assert!(log_of(&third).contains(&format!("rack 2 {shown}")));
-        // a cost the file gets wrong stops the load there
+        // a cost the file gets wrong gives way to the rules' count
         let wrong = text.replace(&line, &format!(">p2: {shown} ({shown}) -{} ", cost + 1));
-        let error = session()
-            .load_moves(&gcg_moves(&wrong).unwrap())
-            .unwrap_err();
-        assert!(error.to_string().contains("its rack counts"), "{error}");
+        let mut fourth = session();
+        fourth.load_moves(&gcg_moves(&wrong).unwrap()).unwrap();
+        assert_eq!(fourth.final_scores, first.final_scores);
     }
 
     #[test]
@@ -6450,17 +6397,15 @@ mod tests {
         );
         assert_eq!(log_of(&second).len(), 3 + 2 * 5 + 2);
         assert_eq!(log_of(&second)[3..5], ["rack AETAETE", "phony 8G AT"]);
-        // a total that disagrees with its score stops the load there (a score
-        // the board does not make is a misscore)
+        // a score changed in the file is taken (a score the board does not
+        // make is a misscore), and every total after it follows
         let wrong = text.replace("8G AT +4 4", "8G AT +5 4");
         let mut third = session();
-        let error = third.load_moves(&gcg_moves(&wrong).unwrap()).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("scores 5 for a total of 5 here, 5 for 4"),
-            "{error}"
-        );
+        third.load_moves(&gcg_moves(&wrong).unwrap()).unwrap();
+        let point = equity::Points::new(1).scaled().raw();
+        let score = |s: &Session| s.state.players[0].score.raw();
+        assert_eq!(score(&third) - score(&first), point);
+        assert!(third.gcg_text().unwrap().contains(" 8G AT +5 5\n"));
         // tiles played through in parentheses, as other programs write them,
         // even at the start of the word
         let through = text.replace(" H8 ..A +", " H8 (TE)A +");
