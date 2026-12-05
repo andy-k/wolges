@@ -57,7 +57,9 @@ struct Turn {
 // player on a challenge of it; the game declared over (end); a player's rack
 // set (none for a player with no tiles); on the move that ended the game,
 // points a player lost for time; points its player was given beyond the
-// board's score, or short of it (a misscore); and a note on it
+// board's score, or short of it (a misscore); a note on it; and points a
+// player lost as a penalty after it (below 0 for points given), which a later
+// taking back leaves as they are
 #[derive(Clone, PartialEq)]
 enum After {
     Withdraw,
@@ -68,6 +70,7 @@ enum After {
     Time(usize, i32),
     Adjust(i32),
     Note(String),
+    Penalty(usize, i32),
 }
 
 // what a challenge of a move costs: under double, the challenger's turn if the
@@ -165,6 +168,17 @@ impl Turn {
             }
         }
         time
+    }
+
+    // what penalties after it cost each player (kept if it is taken back)
+    fn penalty(&self) -> [i32; 2] {
+        let mut lost = [0; 2];
+        for after in &self.after {
+            if let After::Penalty(seat, points) = after {
+                lost[*seat] += points;
+            }
+        }
+        lost
     }
 }
 
@@ -494,6 +508,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "time N POINTS",
         "once the game is over, player N loses POINTS for time",
+    ),
+    (
+        "penalty N POINTS",
+        "player N loses POINTS now, as a penalty (below 0 to give points)",
     ),
     (
         "lost N",
@@ -1272,6 +1290,33 @@ impl Session {
                         .checked_add(points)
                         .ok_or("too many points")?;
                     turn.after.push(After::Time(n - 1, points));
+                    Ok(())
+                })?;
+                self.show()?;
+                String::new()
+            }
+            "penalty" => {
+                const USAGE: &str = "penalty N POINTS (below 0 to give points)";
+                let [n, points] = args else {
+                    return Err(USAGE.into());
+                };
+                let n = n.parse::<usize>().map_err(|_| USAGE)?;
+                if !(1..=self.seats.len()).contains(&n) {
+                    return Err(format!("player 1 to {}", self.seats.len()).into());
+                }
+                let points = points.parse::<i32>().map_err(|_| USAGE)?;
+                self.change(|game| {
+                    let game = game.as_mut().ok_or("no game: new first")?;
+                    let last = game.at.checked_sub(1).ok_or("no move before")?;
+                    if points == 0 {
+                        return Ok(());
+                    }
+                    game.cut();
+                    let turn = &mut game.turns[last];
+                    turn.penalty()[n - 1]
+                        .checked_add(points)
+                        .ok_or("too many points")?;
+                    turn.after.push(After::Penalty(n - 1, points));
                     Ok(())
                 })?;
                 self.show()?;
@@ -3362,12 +3407,13 @@ impl Session {
                         | GcgKind::Shown
                         | GcgKind::Rack
                         | GcgKind::Time(_)
+                        | GcgKind::Penalty(_)
                 ) {
                     lines[seat] = true;
                 }
                 if matches!(
                     gcg_move.kind,
-                    GcgKind::Play(_) | GcgKind::Rack | GcgKind::Time(_)
+                    GcgKind::Play(_) | GcgKind::Rack | GcgKind::Time(_) | GcgKind::Penalty(_)
                 ) {
                     unseen[seat] |= gcg_move.rack.contains('_');
                 }
@@ -3403,6 +3449,10 @@ impl Session {
                         }
                         (gcg_move.seat, format!("time {} {lost}", gcg_move.seat + 1))
                     }
+                    GcgKind::Penalty(lost) => (
+                        gcg_move.seat,
+                        format!("penalty {} {lost}", gcg_move.seat + 1),
+                    ),
                     GcgKind::Note(note) if note.is_empty() => continue,
                     GcgKind::Note(note) if made == 0 => {
                         let said = format!("a note before the first move, not kept: {note}");
@@ -3441,7 +3491,7 @@ impl Session {
                 }
                 self.run_file_line(&what)
                     .map_err(|e| on_line(line_number, &e))?;
-                if let GcgKind::Bonus(_) = gcg_move.kind
+                if let GcgKind::Bonus(_) | GcgKind::Penalty(_) = gcg_move.kind
                     && !known.is_empty()
                 {
                     self.run_line(&format!("rack {} {known}", seat + 1))
@@ -3602,7 +3652,7 @@ impl Session {
         }
         let (mut replay, mut rng) = self.dealt(game)?;
         let mut final_scores = None;
-        for turn in &game.turns[..game.at] {
+        for (at, turn) in game.turns[..game.at].iter().enumerate() {
             let held = replay.ready_rack(self.game_config, turn)?;
             let board = &mut replay.state;
             let mover = board.turn as usize;
@@ -3644,6 +3694,7 @@ impl Session {
             };
             let rack = rack_text(self.game_config, turn.given, known, held_tiles);
             let before = board.players[mover].score.descaled().raw();
+            let mut other = board.players[1 - mover].score.descaled().raw();
             // a misscore: the move as scored, then the board's score in a note
             // after its line (a note is about the line before it)
             let scored = score + turn.adjust();
@@ -3691,6 +3742,31 @@ impl Session {
                         ));
                     }
                     After::Note(note) => text.push_str(&format!("#note {note}\n")),
+                    // GCG has no line for a penalty: one shaped as its time
+                    // line, with its own word. Its rack: the mover's, as it is
+                    // now; the side to move's, as given for its next move (if
+                    // it was), which a rack typed for it sets
+                    After::Penalty(seat, points) => {
+                        let left_to = if *seat == mover {
+                            &mut total
+                        } else {
+                            &mut other
+                        };
+                        *left_to -= points;
+                        let next = game
+                            .turns
+                            .get(at + 1)
+                            .map_or(game.rack.as_ref(), |next| next.rack.as_ref());
+                        let held = match next {
+                            Some(given) if *seat != mover => given,
+                            _ => &replay.state.players[*seat].rack,
+                        };
+                        let held = rack_text(self.game_config, replay.given[*seat], held, held);
+                        text.push_str(&format!(
+                            ">{}: {} (penalty) {:+} {}\n",
+                            nicknames[*seat], held, -points, *left_to
+                        ));
+                    }
                     _ => {}
                 }
             }
@@ -4068,7 +4144,8 @@ fn solve_pre_endgame(
 // player had no tiles at the end, so the other's rack counts to them; the rack
 // its player showed at the end; a player's rack in a game not over (#rack1,
 // #rack2), or the side to move's (#incomplete); once the game is over, the
-// points its player lost for time; the lexicon the game was played with; a
+// points its player lost for time; the points its player lost as a penalty
+// (below 0 for points given); the lexicon the game was played with; a
 // player's nickname and full name (#player1, #player2); or a note on the line
 // before it
 enum GcgKind {
@@ -4080,6 +4157,7 @@ enum GcgKind {
     Rack,
     Incomplete,
     Time(i32),
+    Penalty(i32),
     Lexicon(String),
     Player(String, String),
     Note(String),
@@ -4256,7 +4334,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
         if let Some(first) = tokens.first()
             && (first.starts_with('-')
                 || first.bytes().any(|b| b.is_ascii_digit())
-                || ["(challenge)", "(time)"].contains(first))
+                || ["(challenge)", "(time)", "(penalty)"].contains(first))
         {
             tokens.insert(0, "_");
         }
@@ -4269,6 +4347,14 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                     .filter(|&lost| lost > 0)
                     .ok_or_else(|| fail("a time penalty takes points"))?;
                 (*rack, GcgKind::Time(lost), *score, *total)
+            }
+            [rack, "(penalty)", score, total] => {
+                let lost = score
+                    .parse::<i32>()
+                    .ok()
+                    .and_then(i32::checked_neg)
+                    .ok_or_else(|| fail("no score"))?;
+                (*rack, GcgKind::Penalty(lost), *score, *total)
             }
             [rack @ .., "(challenge)", score, total] if rack.len() < 2 => {
                 let bonus = score.parse().map_err(|_| fail("no score"))?;
@@ -4360,7 +4446,8 @@ struct Replay {
 
 impl Replay {
     // play a turn's move, or count it as challenged off if it was taken back;
-    // then give its bonus and its misscore to its mover
+    // then give its bonus and its misscore to its mover, and take its
+    // penalties off their players
     fn play_turn(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -4380,6 +4467,11 @@ impl Replay {
             .and_then(|bonus| state.players[mover].score.checked_add(bonus))
             .and_then(|score| score.checked_add(scaled(adjust)?))
             .ok_or("score overflow")?;
+        for (player, lost) in state.players.iter_mut().zip(turn.penalty()) {
+            player.score = scaled(lost)
+                .and_then(|lost| player.score.checked_sub(lost))
+                .ok_or("score overflow")?;
+        }
         Ok(())
     }
 
@@ -5485,6 +5577,36 @@ mod tests {
         second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&second), snapshot(&session));
         assert_eq!(second.gcg_text().unwrap(), text);
+    }
+
+    #[test]
+    #[inline]
+    fn a_penalty_takes_points_off_a_player_and_reads_back_from_gcg() {
+        let mut session = session();
+        for line in GAME {
+            run(&mut session, line).unwrap();
+        }
+        let score = |session: &Session, seat: usize| session.state.players[seat].score.raw();
+        let (first, second) = (score(&session, 0), score(&session, 1));
+        // 30 off player 1, as for an exchange the rules forbid found late, and
+        // 5 given back to player 2
+        run(&mut session, "penalty 1 30").unwrap();
+        run(&mut session, "penalty 2 -5").unwrap();
+        let points = |n| equity::Points::new(n).scaled().raw();
+        assert_eq!(first - score(&session, 0), points(30));
+        assert_eq!(score(&session, 1) - second, points(5));
+        // a move after them keeps them
+        run(&mut session, "play pass").unwrap();
+        assert_eq!(first - score(&session, 0), points(30));
+        // its GCG gives each after the move it followed, and reads back
+        let text = session.gcg_text().unwrap();
+        assert!(text.contains(" (penalty) -30 "), "{text}");
+        assert!(text.contains(" (penalty) +5 "), "{text}");
+        let mut other = self::session();
+        other.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        assert_eq!(snapshot(&other), snapshot(&session));
+        assert_eq!(other.gcg_text().unwrap(), text);
+        assert!(run(&mut session, "penalty 3 1").is_err());
     }
 
     #[test]
