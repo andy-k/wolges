@@ -6750,6 +6750,71 @@ fn gen_jumbled_place_moves<
     }
 }
 
+struct Collect<'a, N: kwg::Node> {
+    kwg: &'a kwg::Kwg<N>,
+    alphabet_len: u8,
+    forced: &'a [u8; MAX_ALPHABET_LEN],
+    rack_tally: &'a [u8],
+    max_size: u8,
+    out: &'a mut JumbledMultisets,
+}
+
+// letters in ascending order, as the kad is indexed
+fn collect_multisets<N: kwg::Node>(
+    c: &mut Collect<'_, N>,
+    mut p: i32,
+    letter: u8,
+    blanks_left: u8,
+    size: u8,
+) {
+    if letter >= c.alphabet_len {
+        if size != 0 && c.kwg.node_in_run(p).accepts() {
+            // the lists grow as the walk fills them, each growth reserved
+            // (kept from walk to walk, so they grow once); refused, the walk
+            // is out of memory
+            let out = &mut *c.out;
+            if (out.found.len() == out.found.capacity() && out.found.try_reserve(1).is_err())
+                || (out.multisets.capacity() - out.multisets.len() < out.current.len()
+                    && out.multisets.try_reserve(out.current.len()).is_err())
+            {
+                out.refuse();
+                return;
+            }
+            out.found.push(size);
+            out.multisets.extend_from_slice(&out.current);
+        }
+        return;
+    }
+    for _ in 0..c.forced[letter as usize] {
+        p = c.kwg.seek(p, letter);
+        if p <= 0 {
+            return;
+        }
+    }
+    collect_multisets(c, p, letter + 1, blanks_left, size);
+    // a blank may stand for a letter held or not
+    let held = c.rack_tally[letter as usize];
+    let most = (held + blanks_left).min(c.max_size - size);
+    let mut pushed = 0;
+    for taken in 1..=most {
+        p = c.kwg.seek(p, letter);
+        if p <= 0 {
+            break;
+        }
+        c.out.current.push(letter);
+        pushed += 1;
+        collect_multisets(
+            c,
+            p,
+            letter + 1,
+            blanks_left - taken.saturating_sub(held),
+            size + taken,
+        );
+    }
+    let len = c.out.current.len();
+    c.out.current.truncate(len - pushed);
+}
+
 #[inline]
 fn gen_jumbled_place_moves_walk<
     'a,
@@ -6784,71 +6849,6 @@ fn gen_jumbled_place_moves_walk<
         word_multiplier: i32,
         leave_idx: u32,
     }
-    struct Collect<'a, N: kwg::Node> {
-        kwg: &'a kwg::Kwg<N>,
-        alphabet_len: u8,
-        forced: &'a [u8; MAX_ALPHABET_LEN],
-        rack_tally: &'a [u8],
-        max_size: u8,
-        out: &'a mut JumbledMultisets,
-    }
-
-    // letters in ascending order, as the kad is indexed
-    fn collect_multisets<N: kwg::Node>(
-        c: &mut Collect<'_, N>,
-        mut p: i32,
-        letter: u8,
-        blanks_left: u8,
-        size: u8,
-    ) {
-        if letter >= c.alphabet_len {
-            if size != 0 && c.kwg.node_in_run(p).accepts() {
-                // the lists grow as the walk fills them, each growth reserved
-                // (kept from walk to walk, so they grow once); refused, the
-                // walk is out of memory
-                let out = &mut *c.out;
-                if (out.found.len() == out.found.capacity() && out.found.try_reserve(1).is_err())
-                    || (out.multisets.capacity() - out.multisets.len() < out.current.len()
-                        && out.multisets.try_reserve(out.current.len()).is_err())
-                {
-                    out.refuse();
-                    return;
-                }
-                out.found.push(size);
-                out.multisets.extend_from_slice(&out.current);
-            }
-            return;
-        }
-        for _ in 0..c.forced[letter as usize] {
-            p = c.kwg.seek(p, letter);
-            if p <= 0 {
-                return;
-            }
-        }
-        collect_multisets(c, p, letter + 1, blanks_left, size);
-        // a blank may stand for a letter held or not
-        let held = c.rack_tally[letter as usize];
-        let most = (held + blanks_left).min(c.max_size - size);
-        let mut pushed = 0;
-        for taken in 1..=most {
-            p = c.kwg.seek(p, letter);
-            if p <= 0 {
-                break;
-            }
-            c.out.current.push(letter);
-            pushed += 1;
-            collect_multisets(
-                c,
-                p,
-                letter + 1,
-                blanks_left - taken.saturating_sub(held),
-                size + taken,
-            );
-        }
-        let len = c.out.current.len();
-        c.out.current.truncate(len - pushed);
-    }
-
     #[inline(always)]
     fn record<
         const BAG_TERM: bool,
