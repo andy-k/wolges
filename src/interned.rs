@@ -1,0 +1,144 @@
+// Copyright (C) 2020-2026 Andy Kurnia.
+
+use super::fash;
+
+// byte strings, each held once, end to end in one buffer and numbered as they
+// come, found by their bytes through an open-addressed table of their numbers,
+// so that no string is a heap object of its own; cleared, it keeps its room
+pub struct Interned {
+    bytes: Vec<u8>,
+    ends: Vec<usize>, // where each string's bytes end
+    slots: Vec<u32>,  // a string's number + 1 (0: none), a power of 2 of them
+}
+
+impl Interned {
+    #[inline]
+    pub fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            ends: Vec::new(),
+            slots: Vec::new(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    // the string numbered id
+    #[inline(always)]
+    pub fn get(&self, id: usize) -> &[u8] {
+        let start = id.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.bytes[start..self.ends[id]]
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        self.ends.clear();
+        self.slots.fill(0);
+    }
+
+    // emptied, with no slots, each list's room let go
+    #[inline]
+    pub fn shrink(&mut self) {
+        self.bytes.clear();
+        self.bytes.shrink_to_fit();
+        self.ends.clear();
+        self.ends.shrink_to_fit();
+        self.slots.clear();
+        self.slots.shrink_to_fit();
+    }
+
+    // the slot holding key's number, or the empty one it would take
+    #[inline(always)]
+    fn slot(&self, key: &[u8]) -> usize {
+        let mask = self.slots.len() - 1;
+        let hash = std::hash::BuildHasher::hash_one(&fash::MyHasherDefault::default(), key);
+        let mut at = hash as usize & mask;
+        loop {
+            match self.slots[at] {
+                0 => return at,
+                n if self.get(n as usize - 1) == key => return at,
+                _ => at = (at + 1) & mask,
+            }
+        }
+    }
+
+    // key's number, if it is held
+    #[inline]
+    pub fn find(&self, key: &[u8]) -> Option<u32> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        self.slots[self.slot(key)].checked_sub(1)
+    }
+
+    // key's number, and whether it is new; none on a refused growth. The table
+    // is regrown before it is more than half full
+    #[inline]
+    pub fn add(&mut self, key: &[u8]) -> Option<(u32, bool)> {
+        if let Some(id) = self.find(key) {
+            return Some((id, false));
+        }
+        if 2 * (self.len() + 1) > self.slots.len() {
+            let mut slots = Vec::new();
+            let len = (2 * (self.len() + 1)).next_power_of_two();
+            slots.try_reserve_exact(len).ok()?;
+            slots.resize(len, 0);
+            for n in std::mem::replace(&mut self.slots, slots) {
+                if n != 0 {
+                    let at = self.slot(self.get(n as usize - 1));
+                    self.slots[at] = n;
+                }
+            }
+        }
+        self.bytes.try_reserve(key.len()).ok()?;
+        self.ends.try_reserve(1).ok()?;
+        let at = self.slot(key);
+        self.bytes.extend_from_slice(key);
+        self.ends.push(self.bytes.len());
+        self.slots[at] = self.ends.len() as u32;
+        Some((self.ends.len() as u32 - 1, true))
+    }
+}
+
+impl Default for Interned {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // strings numbered as they first come, each found again by its bytes, and
+    // none found once cleared, the numbers then given anew
+    #[test]
+    fn each_string_is_held_once_by_its_number() {
+        let mut interned = Interned::new();
+        assert_eq!(interned.find(b"cat"), None);
+        let words: [&[u8]; 4] = [b"cat", b"", b"cats", b"at"];
+        for (n, word) in (0..).zip(words) {
+            assert_eq!(interned.add(word), Some((n, true)));
+        }
+        for (n, word) in (0..).zip(words) {
+            assert_eq!(interned.add(word), Some((n, false)));
+            assert_eq!(interned.find(word), Some(n));
+            assert_eq!(interned.get(n as usize), word);
+        }
+        assert_eq!(interned.len(), words.len());
+        interned.clear();
+        assert!(interned.is_empty());
+        assert_eq!(interned.find(b"cat"), None);
+        assert_eq!(interned.add(b"at"), Some((0, true)));
+    }
+}
