@@ -81,6 +81,7 @@ impl HeldPlay {
 // what a change does to a candidate
 pub enum SimChange {
     Add,    // a play made one, rolled out from the next iteration on
+    Remove, // taken out, its rollouts forgotten
     Pause,  // held out, its rollouts kept
     Resume, // rolled out again from the next iteration on
 }
@@ -354,6 +355,9 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
                 win: stats::Stats::new(),
                 plies: Vec::new(),
             }),
+            (SimChange::Remove, Some(at)) => {
+                self.candidates.remove(at);
+            }
             (SimChange::Pause, Some(at)) => self.candidates[at].state = SimState::Paused,
             (SimChange::Resume, Some(at)) => self.candidates[at].state = SimState::Running,
             _ => {}
@@ -783,5 +787,57 @@ mod tests {
             sim.held(&game_config, &graphs, &klv, (&valued.play, 5, true))
                 .is_err()
         );
+    }
+
+    #[test]
+    #[inline]
+    fn a_removed_candidate_forgets_its_rollouts() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let graphs = movegen::Vocab::bare(&kwg);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 2, ([7, 7], 3));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &graphs,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 2,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let mut sim = sim_of(&game_config, &game_state, (Some(2), 4));
+        add_all(&mut sim, (&game_config, &graphs, &klv), &field.plays);
+        let step = |sim: &mut Sim, max: u64| {
+            sim.step::<false, _, _>(&game_config, &graphs, &klv, (max, None), || false)
+                .unwrap()
+        };
+        step(&mut sim, 4);
+        let first = sim
+            .held(
+                &game_config,
+                &graphs,
+                &klv,
+                (&field.plays[0].play, 0, false),
+            )
+            .unwrap();
+        assert_eq!(sim.change(SimChange::Remove, &first), "running");
+        assert_eq!(sim.candidates.len(), 1);
+        assert_eq!(sim.change(SimChange::Remove, &first), "absent");
+        assert_eq!(sim.change(SimChange::Add, &first), "absent");
+        assert_eq!(
+            (sim.candidates[1].first_iter, sim.candidates[1].wins.len()),
+            (5, 0)
+        );
+        step(&mut sim, 2);
+        assert_eq!(sim.candidates[0].objective.count(), 6.0);
+        assert_eq!(sim.candidates[1].objective.count(), 2.0);
     }
 }
