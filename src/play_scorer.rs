@@ -9,6 +9,20 @@ pub struct PlayScorer {
     word_iter: move_filter::LimitedVocabChecker,
 }
 
+// a play scored without being played (PlayScorer::score_play): refused, with
+// why it is no play on the board for the rack; or whether it was written as
+// the scorer writes it (an exchange's tiles in tile order, a play of one tile
+// along the way it makes a word), the play as the scorer writes it, its score
+// counted again, and its static equity, in thousandths of a point
+pub enum ScoredPlay {
+    Refused(error::BoxAnyError),
+    Scored {
+        canonical: bool,
+        play: movegen::Play,
+        equity: i32,
+    },
+}
+
 impl PlayScorer {
     pub fn new() -> Self {
         Self {
@@ -623,6 +637,49 @@ impl PlayScorer {
 
         Ok(recounted_equity)
     }
+
+    // play checked against the board, the side to move's rack, and the bag
+    // (validate_play), its score counted again (compute_score), and its static
+    // equity (compute_equity), without playing it; the words it makes that the
+    // lexicon lacks go in invalid, one after another, each ending where ends
+    // says
+    #[inline]
+    pub fn score_play<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        game_state: &game_state::GameState,
+        play: movegen::Play,
+        (invalid, ends): (&mut Vec<u8>, &mut Vec<usize>),
+    ) -> error::Returns<ScoredPlay> {
+        let adjusted = match self.validate_play(board_snapshot, game_state, &play) {
+            Ok(adjusted) => adjusted,
+            Err(e) => return Ok(ScoredPlay::Refused(e)),
+        };
+        let canonical = adjusted.is_none();
+        let mut play = adjusted.unwrap_or(play);
+        let score = self.compute_score(board_snapshot, &play);
+        if let movegen::Play::Place { score: counted, .. } = &mut play {
+            *counted = equity::Equity::new(score);
+        }
+        let equity = self.compute_equity(
+            board_snapshot,
+            game_state,
+            &play,
+            move_filter::LEAVE_SCALE_DENOM,
+            score,
+        )?;
+        invalid.clear();
+        ends.clear();
+        self.find_invalid_words(board_snapshot, &play, |word| {
+            invalid.extend_from_slice(word);
+            ends.push(invalid.len());
+        });
+        Ok(ScoredPlay::Scored {
+            canonical,
+            play,
+            equity,
+        })
+    }
 }
 
 impl Default for PlayScorer {
@@ -1046,5 +1103,91 @@ mod tests {
             }
         }
         assert_eq!(cases, 4 + 16 + 64 + 256 + 1024);
+    }
+
+    // with AT across from 8H, a T on 7J, and only AT, ATE, and TE in the
+    // lexicon: an exchange out of tile order is scored as the scorer writes
+    // it, as is an E on 8J written down (TE), which makes ATE across; AE down
+    // is no word; a tile not on the rack is no play
+    #[test]
+    fn a_play_is_scored_as_the_scorer_writes_it_without_being_played() {
+        const A: u8 = 1;
+        const E: u8 = 5;
+        const T: u8 = 20;
+        let game_config = game_config::make_english_game_config();
+        let words: [bites::Bites; 3] = [[A, T][..].into(), [A, T, E][..].into(), [T, E][..].into()];
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(
+                build::build(
+                    build::BuildContent::Gaddawg,
+                    build::BuildLayout::Wolges,
+                    build::BuildOrder::Sorted,
+                    &words,
+                )
+                .unwrap()
+                .to_vec(),
+                false,
+            )
+            .unwrap(),
+        );
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let mut game_state = game_state::GameState::new(&game_config);
+        game_state.board_tiles[7 * 15 + 7..][..2].copy_from_slice(&[A, T]);
+        game_state.board_tiles[6 * 15 + 9] = T;
+        game_state.players[0].rack = vec![T, A, E];
+        let vocab_view = crate::movegen::Vocab::bare(&kwg);
+        let board_snapshot =
+            movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &vocab_view, &klv);
+        let mut play_scorer = PlayScorer::new();
+        let (mut invalid, mut ends) = (Vec::new(), Vec::new());
+        let mut scored = |play| {
+            let scored = play_scorer
+                .score_play(
+                    &board_snapshot,
+                    &game_state,
+                    play,
+                    (&mut invalid, &mut ends),
+                )
+                .unwrap();
+            match scored {
+                ScoredPlay::Refused(e) => Err(e.to_string()),
+                ScoredPlay::Scored {
+                    canonical, play, ..
+                } => Ok((canonical, play, invalid.clone(), ends.clone())),
+            }
+        };
+        let exchange = |tiles: &[u8]| movegen::Play::Exchange {
+            tiles: tiles.into(),
+        };
+        let down = |lane, idx, word: &[u8]| movegen::Play::Place {
+            down: true,
+            lane,
+            idx,
+            word: word.into(),
+            score: equity::Equity::ZERO,
+        };
+        let Ok((false, play, invalid_words, _)) = scored(exchange(&[T, A])) else {
+            panic!("an exchange out of tile order is scored, written otherwise");
+        };
+        assert!(play == exchange(&[A, T]) && invalid_words.is_empty());
+        let ate = movegen::Play::Place {
+            down: false,
+            lane: 7,
+            idx: 7,
+            word: [0, 0, E][..].into(),
+            score: equity::Equity::new(5 * equity::SCALE),
+        };
+        let Ok((false, play, invalid_words, _)) = scored(down(9, 6, &[0, E])) else {
+            panic!("E written down beside AT is scored, written otherwise");
+        };
+        assert!(play == ate && invalid_words.is_empty());
+        let Ok((true, _, invalid_words, ends)) = scored(down(7, 7, &[0, E])) else {
+            panic!("AE down is scored as written");
+        };
+        assert_eq!((invalid_words, ends), (vec![A, E], vec![2]));
+        assert_eq!(
+            scored(exchange(&[A, A])).err().as_deref(),
+            Some("cannot exchange a tile not on rack")
+        );
     }
 }
