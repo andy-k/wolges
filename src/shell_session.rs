@@ -1654,6 +1654,7 @@ impl Session {
                         self.game_config,
                         (&state, &rack, &opponent_known),
                         (bag_size, unknown),
+                        endgame::PegBagRoots::Every,
                     )?;
                     let mut solver = self.take_solver::<true>()?;
                     let solved = solve_pre_endgame(
@@ -4195,11 +4196,12 @@ struct PreEndgame {
 // turn, scoreless turns, and exchanges), their rack as the search takes it,
 // and what is known of the other's, not yet begun: bag_size of the tiles they
 // cannot see off the other's rack, unknown of those on their own rack
-// (PegBagChoices::mover_unknown)
+// (PegBagChoices::mover_unknown), valuing roots
 fn pre_endgame_progress(
     game_config: &game_config::GameConfig,
     (state, rack, opponent_known): (&game_state::GameState, &[u8], &[u8]),
     (bag_size, unknown): (usize, usize),
+    roots: endgame::PegBagRoots,
 ) -> error::Returns<endgame::PegBagProgress> {
     let mover = state.turn as usize;
     let other = 1 - mover;
@@ -4230,8 +4232,9 @@ fn pre_endgame_progress(
         part: (0, 1),
         estimates: false,
         mover_unknown: unknown,
+        roots,
     };
-    endgame::PegBagProgress::new(position, choices)
+    endgame::PegBagProgress::new(game_config, position, choices)
 }
 
 // solve a pre-endgame (pre_endgame_progress's) within the limits, going on
@@ -7231,6 +7234,7 @@ mod tests {
                 game_config,
                 (state, &state.players[0].rack, &[]),
                 (state.bag.len(), 0),
+                endgame::PegBagRoots::Every,
             )
             .unwrap();
             let solved = solve_pre_endgame(&mut solver, &mut progress, &limits, true).unwrap();
@@ -7288,16 +7292,17 @@ mod tests {
         board
     }
 
-    // a pre-endgame of the board, not yet searched, every move to be valued
-    // whole: the side to move (player 1, level) holding rack, bag_size of the
-    // tiles they cannot see off the other's rack, unknown of those on their
-    // own rack, after these scoreless turns, under this model
+    // a pre-endgame of the board, not yet searched, the moves of roots to be
+    // valued whole: the side to move (player 1, level) holding rack, bag_size
+    // of the tiles they cannot see off the other's rack, unknown of those on
+    // their own rack, after these scoreless turns, under this model
     fn peg_progress(
         session: &Session,
         board: &[u8],
         (rack, bag_size, unknown): (&[u8], usize, usize),
         scoreless: [u16; 2],
         model: endgame::PegModel,
+        roots: endgame::PegBagRoots,
     ) -> endgame::PegBagProgress {
         let game_config = session.game_config;
         let mut unseen = game_config.tiles_off_board(board).unwrap();
@@ -7318,8 +7323,9 @@ mod tests {
             part: (0, 1),
             estimates: false,
             mover_unknown: unknown,
+            roots,
         };
-        (endgame::PegBagProgress::new(position, choices))
+        (endgame::PegBagProgress::new(game_config, position, choices))
             .and_then(|progress| progress.without_cuts())
             .unwrap()
     }
@@ -7354,8 +7360,9 @@ mod tests {
     ) -> Vec<(movegen::Play, f64, equity::Equity)> {
         let game_config = session.game_config;
         let model = endgame::PegModel::InfoSets;
-        let mut progress =
-            peg_progress(session, board, (rack, bag_size, unknown), scoreless, model);
+        let at = (rack, bag_size, unknown);
+        let every = endgame::PegBagRoots::Every;
+        let mut progress = peg_progress(session, board, at, scoreless, model, every);
         if let Some(only) = only {
             let mut state = game_state::GameState::new(game_config);
             state.board_tiles.copy_from_slice(board);
@@ -7387,6 +7394,34 @@ mod tests {
         let solved = solved.unwrap();
         assert!(solved.exact);
         solved
+    }
+
+    // a move's chance to win and mean margin in a pre-endgame as peg_progress
+    // makes it, valued as played, challenged off or not
+    fn peg_played(
+        session: &mut Session,
+        board: &[u8],
+        at: (&[u8], usize),
+        scoreless: [u16; 2],
+        model: endgame::PegModel,
+        (play, challenged_off): (&movegen::Play, bool),
+    ) -> (f64, equity::Equity) {
+        let played = endgame::PegBagRoots::Played(play.clone(), challenged_off);
+        let at = (at.0, at.1, 0);
+        let mut progress = peg_progress(session, board, at, scoreless, model, played);
+        let valued = peg_searched(session, &mut progress);
+        assert_eq!(valued.len(), 1);
+        (valued[0].1, valued[0].2)
+    }
+
+    // what player 2 gains in an endgame, to move from state
+    fn their_endgame(session: &mut Session, state: &game_state::GameState) -> equity::Equity {
+        let mut solver = session.take_endgame_solver::<true>(state).unwrap();
+        let solved = solve_endgame(&mut solver, state, &endgame::Limits::NONE, true);
+        session.keep_endgame_solver(solver).unwrap();
+        let solved = solved.unwrap();
+        assert!(solved.exact);
+        solved.value.unwrap()
     }
 
     #[test]
@@ -7464,8 +7499,10 @@ mod tests {
         run(&mut session, "endgame 5").unwrap();
         // its value is the search's with that tile dealt, as above
         let dealt = peg_values(&mut session, &board, (&[1], 2, 1), [0, 0], None);
-        let mut progress =
-            pre_endgame_progress(session.game_config, (&filled, &[1], &[]), (2, 1)).unwrap();
+        let parts = (&filled, &[1][..], &[][..]);
+        let every = endgame::PegBagRoots::Every;
+        let progress = pre_endgame_progress(session.game_config, parts, (2, 1), every);
+        let mut progress = progress.unwrap();
         let solved = pre_endgame_solved(&mut session, &mut progress);
         assert!(solved.best_move.as_ref() == Some(&dealt[0].0));
         assert_eq!(solved.win_pct, dealt[0].1);
@@ -7480,6 +7517,147 @@ mod tests {
         let full = session.endgame_state();
         assert_eq!(session.pre_endgame_rack(&full), (vec![1, 1], 1, 0));
         run(&mut session, "endgame 5").unwrap();
+    }
+
+    #[test]
+    #[inline]
+    fn a_pre_endgame_values_a_move_as_played() {
+        // the small pre-endgame above, the side to move holding A and E, one
+        // of A and T on the other's rack and the other in the bag: under
+        // either model, each move the search makes is worth as played what the
+        // search finds it worth
+        let mut session = session_of(|_| {});
+        let board = small_endgame_board(session.game_config, &[1, 1, 5, 20]);
+        let at = (&[1u8, 5][..], 1);
+        let models = [endgame::PegModel::InfoSets, endgame::PegModel::RandomDraws];
+        for model in models.clone() {
+            let every = endgame::PegBagRoots::Every;
+            let mut progress = peg_progress(
+                &session,
+                &board,
+                (at.0, at.1, 0),
+                [0, 0],
+                model.clone(),
+                every,
+            );
+            let all = peg_searched(&mut session, &mut progress);
+            for (play, win, margin) in &all {
+                let played = peg_played(
+                    &mut session,
+                    &board,
+                    at,
+                    [0, 0],
+                    model.clone(),
+                    (play, false),
+                );
+                assert_eq!(played, (*win, *margin));
+            }
+            // a placement scored five points more (a misscore, or a
+            // challenge's bonus) empties the bag, so the endgame after it is
+            // worth the same: five points more on every split
+            let (mut play, _, margin) = (all.iter())
+                .find(|(play, ..)| matches!(play, movegen::Play::Place { .. }))
+                .unwrap()
+                .clone();
+            if let movegen::Play::Place { score, .. } = &mut play {
+                *score += equity::Points::new(5).scaled();
+            }
+            let (_, more) = peg_played(
+                &mut session,
+                &board,
+                at,
+                [0, 0],
+                model.clone(),
+                (&play, false),
+            );
+            assert_eq!(more, margin + equity::Points::new(5).scaled());
+        }
+        // a phony that stood, 13A .AE. (an A and an E played between the A and
+        // the E on row 13): its score, less the other's endgame then, on each
+        // of the two splits
+        let phony = movegen::Play::Place {
+            down: false,
+            lane: 12,
+            idx: 0,
+            word: [0, 1, 5, 0][..].into(),
+            score: equity::Points::new(9).scaled(),
+        };
+        let mut after = game_state::GameState::new(session.game_config);
+        after.board_tiles.copy_from_slice(&board);
+        after.board_tiles[12 * 15 + 1] = 1;
+        after.board_tiles[12 * 15 + 2] = 5;
+        after.bag.set_from_iter(std::iter::empty());
+        after.turn = 1;
+        let mut known = (0.0, 0.0);
+        for (theirs, drawn) in [(1, 20), (20, 1)] {
+            after.players[0].rack = vec![drawn];
+            after.players[1].rack = vec![theirs];
+            let margin = 9000 - their_endgame(&mut session, &after).raw();
+            known.0 += match margin.cmp(&0) {
+                std::cmp::Ordering::Greater => 0.5,
+                std::cmp::Ordering::Equal => 0.25,
+                std::cmp::Ordering::Less => 0.0,
+            };
+            known.1 += f64::from(margin) / 2.0;
+        }
+        for model in models.clone() {
+            let (win, margin) =
+                peg_played(&mut session, &board, at, [0, 0], model, (&phony, false));
+            assert_eq!((win, f64::from(margin.raw())), known);
+        }
+        // a play challenged off is a pass where challenges count as passes;
+        // else not, so it ends no run of passes, but is one of the scoreless
+        // turns that end the game. The phony challenged off shows the A and E,
+        // which under RandomDraws, both racks known after the first move, is
+        // worth what a pass challenged off is
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let mut passing = session_of(|rules| rules.challenges_are_passes = true);
+        for model in models {
+            for scoreless in [[0, 0], [1, 1], [0, 5]] {
+                let off = |session: &mut Session, challenged_off| {
+                    let model = model.clone();
+                    peg_played(
+                        session,
+                        &board,
+                        at,
+                        scoreless,
+                        model,
+                        (&pass, challenged_off),
+                    )
+                };
+                assert_eq!(off(&mut passing, true), off(&mut passing, false));
+                let phony_off = (&phony, true);
+                let given = peg_played(
+                    &mut session,
+                    &board,
+                    at,
+                    scoreless,
+                    model.clone(),
+                    phony_off,
+                );
+                if model == endgame::PegModel::RandomDraws {
+                    assert_eq!(given, off(&mut session, true));
+                }
+                let (passed, challenged) = (off(&mut session, false), off(&mut session, true));
+                // after a pass, or after five scoreless turns, a pass ends the
+                // game, each rack lost (the other's A or T, one point, less
+                // the A and E); a play challenged off, after the five
+                let lost = equity::Points::new(-1).scaled();
+                match scoreless {
+                    [1, 1] => {
+                        assert_eq!(passed, (0.0, lost));
+                        assert!(challenged != passed);
+                    }
+                    [0, 5] => {
+                        assert_eq!(passed, (0.0, lost));
+                        assert_eq!(challenged, passed);
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     #[test]
