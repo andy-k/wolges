@@ -102,7 +102,10 @@ struct Cli {
         help = "the rack table the leaves make (leave racks), read for each full rack in place of walking the leaves"
     )]
     racks: Option<String>,
-    #[arg(help = "the simulation's seed; prints the one it picks if omitted")]
+    #[arg(
+        long,
+        help = "the simulation's seed; prints the one it picks if omitted"
+    )]
     seed: Option<u64>,
     #[command(flatten)]
     game: game_args::GameArgs,

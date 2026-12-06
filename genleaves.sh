@@ -365,7 +365,7 @@ for full_arg in "$@"; do
     if [ "${full_arg}" != "${before_colon}" ]; then
       min_boards_flag=(--min-boards "$after_colon")
     fi
-    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$census_subcommand" ${lean_mode:+--lean} "${census_options[@]}" "${min_boards_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$census_subcommand" ${lean_mode:+--lean} "${census_options[@]}" "${min_boards_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+--seed "$gen_seed"}
     summary_file="$(ls -1td census-summary-* | head -1)"
     echo "$summary_file"
     mv -fv "$summary_file" "summary${num_processed}.csv"
@@ -374,12 +374,12 @@ for full_arg in "$@"; do
     mv -fv "$(ls -1td census-leaves-*.csv | head -1)" census-leaves.csv
     mv -fv "$(ls -1td census-leaves-*.klv2 | head -1)" census-leaves.klv2
   elif [ "$gilles_mode" ]; then
-    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+"$gen_seed"}
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+--seed "$gen_seed"}
     summary_file="$(ls -1td gilles-summary-* | head -1)"
     echo "$summary_file"
     mv -fv "$summary_file" "summary${num_processed}.csv"
   else
-    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$autoplay_subcommand" ${games_log_flag:+"$games_log_flag"} ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$autoplay_subcommand" ${games_log_flag:+"$games_log_flag"} ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+--seed "$gen_seed"}
     log_file="$(ls -1td summary-log-* | head -1 | cut -f2- -d-)"
     echo "$log_file"
     mv -fv "summary-${log_file}" "summary${num_processed}.csv"
