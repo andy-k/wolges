@@ -512,6 +512,7 @@ mod growth {
                     },
                     &NO_MEMORY_LIMIT,
                     1,
+                    &[],
                 )
                 .unwrap()
                 .ok()
