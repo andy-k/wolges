@@ -652,6 +652,7 @@ pub struct Session {
     log: Log,
     quiet: bool, // no progress printed while a sim or a solve runs
     memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
+    sim_memory: Option<endgame::MemoryLimit>, // a sim's memory cap
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
     pause: &'static std::sync::atomic::AtomicBool, // stops a job's step
     pass_stop: &'static std::sync::atomic::AtomicBool, // a solve's, at a pass
@@ -926,7 +927,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "memory",
-        "say how many bytes the shell holds, as its allocator counts them",
+        "say how many bytes the shell holds, as its allocator counts them, and the caps on what an endgame and a sim take",
+    ),
+    (
+        "memory endgame GB",
+        "cap an endgame solve's memory at GB gigabytes (0 for no cap; --max-memory at first)",
+    ),
+    (
+        "memory sim GB",
+        "cap a sim's memory at GB gigabytes (0 for no cap, as at first), a sim under way starting again",
     ),
     ("log", "list the commands that built this session"),
     (
@@ -1053,6 +1062,7 @@ impl Session {
             log: Log::default(),
             quiet,
             memory,
+            sim_memory: None,
             kept_endgame: None,
             pause: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
             pass_stop: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
@@ -4205,7 +4215,7 @@ impl Session {
                 sim_threads: parallelism::available(),
                 win_pct_table: None,
                 quiet: true, // the shell prints its own lines
-                memory: None,
+                memory: self.sim_memory.clone(),
                 positional: None,
                 dynamic_root: None,
                 turn_time: None,
@@ -4536,7 +4546,7 @@ impl Session {
                         sim_threads: parallelism::available(),
                         win_pct_table: None,
                         quiet: true, // the shell prints its own lines
-                        memory: None,
+                        memory: self.sim_memory.clone(),
                         positional: None,
                         dynamic_root: None,
                         turn_time: None,
