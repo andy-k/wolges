@@ -1407,6 +1407,7 @@ mod tests {
                 memory: None,
                 positional: None,
                 dynamic_root: None,
+                turn_time: None,
             },
         )
         .unwrap();

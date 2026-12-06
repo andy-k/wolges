@@ -365,6 +365,7 @@ fn simulate(
             memory,
             positional: None,
             dynamic_root: None,
+            turn_time: None,
         },
     )?;
     let seed = match seed {

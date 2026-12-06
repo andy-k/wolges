@@ -718,6 +718,7 @@ pub struct SimmerParams<'a> {
     pub memory: Option<endgame::MemoryLimit>, // what the program stays within
     pub positional: Option<PositionalTerm>,   // weighs the field and rollouts
     pub dynamic_root: Option<klv::DynamicLeavesRef<'a>>,
+    pub turn_time: Option<std::time::Duration>,
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
@@ -781,7 +782,7 @@ impl<
             dynamic_root: params.dynamic_root,
             positional: params.positional,
             positional_buffers: (Vec::new(), Vec::new()),
-            turn_time: None,
+            turn_time: params.turn_time,
             turn_clock: None,
             timed_decisions: 0,
             decisions_without_rollouts: 0,
@@ -824,14 +825,6 @@ impl<
         {
             self.sim_threads = 1;
         }
-    }
-
-    // a decision's time budget, counted from before its candidates are
-    // generated; a rollout iteration or parallel block under way finishes
-    // first
-    pub fn with_turn_time(mut self, time: std::time::Duration) -> Self {
-        self.turn_time = Some(time);
-        self
     }
 
     #[inline(always)]
@@ -3972,6 +3965,7 @@ mod tests {
                     memory: None,
                     positional: None,
                     dynamic_root: None,
+                    turn_time: None,
                 },
             )
             .unwrap();
@@ -4093,6 +4087,7 @@ mod tests {
                     memory: None,
                     positional: None,
                     dynamic_root: None,
+                    turn_time: None,
                 },
             )
             .unwrap();
@@ -4165,6 +4160,7 @@ mod tests {
                     memory: None,
                     positional: None,
                     dynamic_root: None,
+                    turn_time: None,
                 },
             )
             .unwrap();
@@ -4245,6 +4241,7 @@ mod tests {
                 memory: None,
                 positional: None,
                 dynamic_root: None,
+                turn_time: None,
             },
         )
         .unwrap();
@@ -4336,6 +4333,7 @@ mod tests {
                     memory: None,
                     positional: None,
                     dynamic_root: None,
+                    turn_time: None,
                 },
             )
             .unwrap();
@@ -4481,6 +4479,7 @@ mod tests {
                     memory: None,
                     positional: None,
                     dynamic_root: None,
+                    turn_time: None,
                 },
             )
             .unwrap();
@@ -4553,6 +4552,7 @@ mod tests {
                     memory,
                     positional: None,
                     dynamic_root: None,
+                    turn_time: None,
                 },
             )
             .unwrap();
@@ -4648,6 +4648,7 @@ mod tests {
                     memory: None,
                     positional: None,
                     dynamic_root: None,
+                    turn_time: None,
                 },
             )
             .unwrap();
@@ -4726,6 +4727,7 @@ mod tests {
                 memory: None,
                 positional: None,
                 dynamic_root: None,
+                turn_time: None,
             },
         )
         .unwrap();
@@ -4899,6 +4901,7 @@ mod tests {
                 memory: None,
                 positional: None,
                 dynamic_root: None,
+                turn_time: None,
             },
         )
         .unwrap();
@@ -4985,6 +4988,7 @@ mod tests {
             memory: None,
             positional: None,
             dynamic_root: None,
+            turn_time: None,
         };
 
         // the leaves are the inference's own, as the shell asks for them
@@ -5136,6 +5140,7 @@ mod tests {
             memory: None,
             positional: None,
             dynamic_root: None,
+            turn_time: None,
         };
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut pickers = [0, 1].map(|_| {
@@ -6528,6 +6533,7 @@ mod tests {
             memory: None,
             positional: None,
             dynamic_root: None,
+            turn_time: None,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let vocab_view =
@@ -6600,6 +6606,7 @@ mod tests {
                 memory: None,
                 positional: term,
                 dynamic_root: None,
+                turn_time: None,
             };
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut simmer =
