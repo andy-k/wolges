@@ -620,6 +620,7 @@ pub struct Session {
     pruning: (Vec<wolges::bites::Bites>, wolges::build::Builder), // prune's
     infer_fuzz: f64,                 // how fast inferred racks grow unlikely
     weigh_passes: bool,              // whether an inference weighs a pass too
+    infer_scratch: inference::InferScratch,
     play_scorer: play_scorer::PlayScorer,
     sim: Option<Sim>, // of the position shown; any change to the game ends it
     sim_generator: Option<movegen::KurniaMoveGenerator>, // an ended sim's
@@ -971,6 +972,7 @@ impl Session {
             pruning: (Vec::new(), wolges::build::Builder::default()),
             infer_fuzz: infer::FUZZ,
             weigh_passes: false,
+            infer_scratch: inference::InferScratch::new(),
             play_scorer: play_scorer::PlayScorer::new(),
             sim: None,
             sim_generator: None,
@@ -4342,7 +4344,10 @@ impl Session {
 
     // into leaves, the keeps of the last mover's last move, each of its moves
     // inferred in turn from what the one before carried; that mover's seat and
-    // what its last move carried, or none before the first move
+    // what its last move carried, or none before the first move. A move taken
+    // back is inferred as the play it placed, and carries nothing to the next;
+    // the last move taken back, each leave holds its tiles as well, back on
+    // the rack
     fn infer_last_into(
         &mut self,
         leaves: &mut infer::PackedLeaves,
@@ -4353,6 +4358,9 @@ impl Session {
         let (mover, last_at) = (last.seat, self.moves_shown.len() - 1);
         let watcher_seat = self.state.turn as usize;
         let walk = self.walk_vocab()?;
+        // the move taken back at a place of the moves shown, if it was
+        let turns = self.game.as_ref().map_or(&[][..], |game| &game.turns[..]);
+        let withdrawn = |at: usize| turns.get(at).filter(|turn| turn.withdrawn());
         let tables = infer_tables_for(&mut self.infer_tables, self.game_config, self.klv)?;
         let (mut carried, mut next) = (infer::Carried::default(), infer::Carried::default());
         // the tiles the watcher has put back in the bag since the mover's last
@@ -4381,12 +4389,13 @@ impl Session {
             } else {
                 infer::Held::Any
             };
+            let play = withdrawn(at).map_or(&shown.play, |turn| &turn.play);
             infer::kept_leaves_carried_into(
                 tables,
                 &mut self.infer_generator,
                 &movegen::BoardSnapshot::new(&shown.board_before, self.game_config, walk, self.klv),
                 watcher,
-                (&shown.play, held),
+                (play, held),
                 infer::InferOptions {
                     fuzz: self.infer_fuzz,
                     threads: parallelism::available(),
@@ -4394,9 +4403,19 @@ impl Session {
                 },
                 (&mut *leaves, Some(&mut next)),
             )?;
+            if withdrawn(at).is_some() {
+                next.clear();
+            }
             std::mem::swap(&mut carried, &mut next);
             put_back.clear();
             known = true;
+        }
+        if let Some(turn) = withdrawn(last_at) {
+            let scratch = &mut self.infer_scratch;
+            wolges::inferred::placed_tiles(&turn.play, &mut scratch.placed);
+            let held = (&mut scratch.spare, &mut scratch.tiles);
+            wolges::inferred::with_placed_back(leaves, &scratch.placed, held)?;
+            std::mem::swap(leaves, &mut scratch.spare);
         }
         Ok(Some((mover, carried)))
     }
