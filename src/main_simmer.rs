@@ -92,9 +92,13 @@ struct Cli {
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
     // actually "NWL20"
-    #[arg(default_value = "lexbin/NWL23.kwg", help = "the word graph")]
+    #[arg(long, default_value = "lexbin/NWL23.kwg", help = "the word graph")]
     kwg: String,
-    #[arg(default_value = "lexbin/NWL23.klv2", help = "the leaves (- for none)")]
+    #[arg(
+        long,
+        default_value = "lexbin/NWL23.klv2",
+        help = "the leaves (- for none)"
+    )]
     klv: String,
     #[arg(
         long,
