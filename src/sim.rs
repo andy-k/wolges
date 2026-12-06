@@ -1,0 +1,787 @@
+// Copyright (C) 2020-2026 Andy Kurnia.
+
+use super::{
+    endgame, equity, error, game_config, game_state, klv, kwg, move_filter, move_picker, movegen,
+    play_scorer, simmer, stats,
+};
+
+// where a sim's candidate stands
+pub enum SimState {
+    Running, // rolled out every iteration
+    Paused,  // held out by the caller
+}
+
+impl SimState {
+    #[inline(always)]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Paused => "paused",
+        }
+    }
+}
+
+// a ply of a candidate's rollouts, over the rollouts that reached it: the
+// score made on it, in points, and whether that play took a whole rack
+pub struct SimPly {
+    pub score: stats::Stats,
+    pub bingo: stats::Stats,
+}
+
+impl SimPly {
+    #[inline(always)]
+    pub fn unreached() -> Self {
+        Self {
+            score: stats::Stats::new(),
+            bingo: stats::Stats::new(),
+        }
+    }
+}
+
+// a sim's candidate: the caller's id for it, if any, its play as the scorer
+// checked it, its score recounted, whether it was challenged off, its static
+// equity, where it stands, its rollout's chance to win and equity on each of
+// the sim's iterations from the one it joined at (NaN where it sat one out),
+// and the statistics of its rollouts: their objective, their change in spread
+// with the leaves left counted (the sim's equity, in points) and its two parts
+// (the change in spread in points alone, and the leaves left: the mover's less
+// the opponent's), the chance to win, and each ply's
+pub struct SimCandidate {
+    pub id: Option<u32>,
+    pub play: movegen::Play,
+    pub challenged_off: bool,
+    pub static_equity: f64,
+    pub state: SimState,
+    pub first_iter: u64,
+    pub wins: Vec<f64>,
+    pub equities: Vec<f64>,
+    pub objective: stats::Stats,
+    pub equity: stats::Stats,
+    pub spread: stats::Stats,
+    pub leaves: stats::Stats,
+    pub win: stats::Stats,
+    pub plies: Vec<SimPly>,
+}
+
+// a play as a sim holds it: checked and scored, its static equity, and whether
+// it was challenged off the board, which makes it a candidate of its own
+pub struct HeldPlay {
+    pub play: movegen::Play,
+    pub static_equity: f64,
+    pub challenged_off: bool,
+}
+
+impl HeldPlay {
+    #[inline(always)]
+    pub fn is(&self, candidate: &SimCandidate) -> bool {
+        candidate.play == self.play && candidate.challenged_off == self.challenged_off
+    }
+}
+
+// what a change does to a candidate
+pub enum SimChange {
+    Add,    // a play made one, rolled out from the next iteration on
+    Pause,  // held out, its rollouts kept
+    Resume, // rolled out again from the next iteration on
+}
+
+// a sim's position and rollouts: the board, the rack of the seat to move, each
+// seat's score, the seat to move, and the scoreless turns and the passes in a
+// row so far; the plies each rollout plays after its candidate (none: every
+// ply to the game's end; past them, while the bag is empty, it plays on to the
+// game's end), the seed its draws come from, and how its rollouts play
+pub struct SimParams<'a> {
+    pub board_tiles: &'a [u8],
+    pub rack: &'a [u8],
+    pub scores: &'a [equity::Equity],
+    pub turn: u8,
+    pub zero_turns: u16,
+    pub pass_turns: u16,
+    pub plies: Option<usize>,
+    pub seed: u64,
+    pub policy: simmer::RolloutPolicy,
+}
+
+// a sim a caller steps, stops, resumes, and changes: the position, each seat
+// but the mover's holding a full rack while the tiles unseen allow, drawn in
+// turn from them in tile order (a rollout draws it again from the tiles
+// unseen); the simmer prepared on it, and the state each iteration starts
+// from; the plies a rollout plays, the seed, the iterations so far, the
+// candidates in the order they joined, whether a step ran out of memory, a
+// step's rollouts and their plies, and the scorer plays are held by
+pub struct Sim<G: movegen::LaneBits = u128, const JUMPS: bool = true, const ANY_SIDE: bool = true> {
+    game_state: game_state::GameState,
+    simmer: simmer::Simmer<simmer::DefaultRng, G, JUMPS, ANY_SIDE>,
+    pristine: game_state::GameState,
+    plies: Option<usize>,
+    seed: u64,
+    iterations: u64,
+    pub candidates: Vec<SimCandidate>,
+    out_of_memory: bool,
+    rows: Vec<(f64, i32, f64, i32, i32, usize)>,
+    played: Vec<simmer::PlyPlayed>,
+    play_scorer: play_scorer::PlayScorer,
+}
+
+// one rollout of a play, as move_picker rolls one out, by the lean arm or the
+// other as the call says: its objective (the change in spread in points, plus
+// the chance to win weighted as the simmer weighs it), the change in spread,
+// and the chance to win, then that change in spread in its two parts (in
+// points alone, and the leaves left); its plies are the simmer's to read until
+// the next
+#[inline(always)]
+fn rollout<
+    const LEAN: bool,
+    N: kwg::Node,
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+>(
+    simmer: &mut simmer::Simmer<simmer::DefaultRng, G, JUMPS, ANY_SIDE>,
+    game_config: &game_config::GameConfig,
+    graphs: &movegen::Vocab<'_, N>,
+    klv: &klv::Klv<L>,
+    (play, challenged_off): (&movegen::Play, bool),
+) -> error::Returns<(f64, i32, f64, i32, i32)> {
+    let game_ended = match (LEAN, challenged_off) {
+        (true, true) => simmer.simulate_lean_challenged_off(game_config, graphs, klv)?,
+        (true, false) => simmer.simulate_lean(game_config, graphs, klv, play)?,
+        (false, true) => simmer.simulate_challenged_off(game_config, graphs, klv)?,
+        (false, false) => simmer.simulate(game_config, graphs, klv, play)?,
+    };
+    let final_spread = simmer.final_equity_spread()?;
+    let win = simmer.compute_win_prob(game_ended, final_spread, None)?;
+    let spread = (final_spread.checked_sub(simmer.initial_score_spread)).ok_or("score overflow")?;
+    let (points, leaves) = simmer.final_spread_and_leaves()?;
+    let points = (points.checked_sub(simmer.initial_score_spread)).ok_or("score overflow")?;
+    Ok((
+        simmer::sim_objective(spread, win, simmer.win_prob_weightage()),
+        spread,
+        win,
+        points,
+        leaves,
+    ))
+}
+
+impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS, ANY_SIDE> {
+    // a sim of the position, rolled out by the move generator given, with no
+    // candidates
+    pub fn new(
+        game_config: &game_config::GameConfig,
+        move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        params: SimParams<'_>,
+    ) -> error::Returns<Self> {
+        let SimParams {
+            board_tiles,
+            rack,
+            scores,
+            turn,
+            zero_turns,
+            pass_turns,
+            plies,
+            seed,
+            policy,
+        } = params;
+        let num_players = game_config.num_players() as usize;
+        let rack_size = game_config.rack_size() as usize;
+        if rack.len() > rack_size {
+            return Err(format!("rack: max {rack_size} tiles, found {} tiles", rack.len()).into());
+        }
+        if usize::from(turn) >= num_players {
+            return Err(format!("turn: must be >= 0 and < {num_players}, found {turn}").into());
+        }
+        if scores.len() != num_players {
+            return Err(format!(
+                "scores: length must be {num_players}, found {}",
+                scores.len()
+            )
+            .into());
+        }
+        let mut game_state = game_state::GameState::new(game_config);
+        if board_tiles.len() != game_state.board_tiles.len() {
+            return Err(format!(
+                "board: {} squares, found {}",
+                game_state.board_tiles.len(),
+                board_tiles.len()
+            )
+            .into());
+        }
+        let mut unseen = Vec::new();
+        game_config.tiles_off_board_into(board_tiles, &mut unseen)?;
+        game_config.take_rack(&mut unseen, rack)?;
+        game_state.turn = turn;
+        game_state.zero_turns = zero_turns;
+        game_state.pass_turns = pass_turns;
+        game_state.board_tiles.copy_from_slice(board_tiles);
+        let turn = usize::from(turn);
+        game_state.players[turn].rack.extend_from_slice(rack);
+        let mut left = unseen
+            .iter()
+            .map(|&count| usize::from(count))
+            .sum::<usize>();
+        game_state.bag.set_from_iter(
+            (0u8..)
+                .zip(unseen.iter())
+                .flat_map(|(tile, &count)| std::iter::repeat_n(tile, usize::from(count))),
+        );
+        for (i, &score) in scores.iter().enumerate() {
+            game_state.players[i].score = score;
+            if i != turn {
+                let drawn = rack_size.min(left);
+                left -= drawn;
+                (game_state.bag).replenish(&mut game_state.players[i].rack, drawn, i);
+            }
+        }
+        let mut simmer = simmer::Simmer::with_generator(game_config, move_generator, policy)?;
+        simmer.prepare(
+            game_config,
+            &game_state,
+            &simmer::SimChoices {
+                num_sim_plies: plies.unwrap_or(usize::MAX),
+                report_win_prob: true,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
+        )?;
+        let pristine = simmer.prepared_state().clone();
+        Ok(Self {
+            game_state,
+            simmer,
+            pristine,
+            plies,
+            seed,
+            iterations: 0,
+            candidates: Vec::new(),
+            out_of_memory: false,
+            rows: Vec::new(),
+            played: Vec::new(),
+            play_scorer: play_scorer::PlayScorer::new(),
+        })
+    }
+
+    // a play as the sim holds it, checked and scored as a scorer checks and
+    // scores it, with its static equity: refused only if it is no play on this
+    // position. A word the lexicon lacks stands, as a phony no one challenged
+    // would. Its bonus, in points, adds to its score. Challenged off, it
+    // scores nothing; the rack then stays whole, so its static equity is a
+    // pass's
+    pub fn held<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        graphs: &movegen::Vocab<'_, N>,
+        klv: &klv::Klv<L>,
+        (play, bonus, challenged_off): (&movegen::Play, i32, bool),
+    ) -> error::Returns<HeldPlay> {
+        if challenged_off && bonus != 0 {
+            return Err("a play challenged off scores nothing, so takes no bonus".into());
+        }
+        let board_snapshot =
+            &movegen::BoardSnapshot::new(&self.game_state.board_tiles, game_config, graphs, klv);
+        let scorer = &mut self.play_scorer;
+        let mut play = (scorer.validate_play(board_snapshot, &self.game_state, play)?)
+            .unwrap_or_else(|| play.clone());
+        let score = if challenged_off {
+            0
+        } else {
+            (bonus.checked_mul(equity::SCALE))
+                .and_then(|bonus| {
+                    scorer
+                        .compute_score(board_snapshot, &play)
+                        .checked_add(bonus)
+                })
+                .ok_or_else(|| format!("bonus: {bonus} points overflow the score"))?
+        };
+        if let movegen::Play::Place { score: scored, .. } = &mut play {
+            *scored = equity::Equity::new(score);
+        }
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let equity = scorer.compute_equity(
+            board_snapshot,
+            &self.game_state,
+            if challenged_off { &pass } else { &play },
+            move_filter::LEAVE_SCALE_DENOM,
+            score,
+        )?;
+        Ok(HeldPlay {
+            play,
+            static_equity: equity as f64 / equity::SCALE as f64,
+            challenged_off,
+        })
+    }
+
+    // the change to the candidate of the play held, if it is one (one added
+    // already in stays as it stands); where it stood before, "absent" if it
+    // was none
+    pub fn change(&mut self, change: SimChange, held: &HeldPlay) -> &'static str {
+        let at = self.candidates.iter().position(|c| held.is(c));
+        let was = at.map_or("absent", |at| self.candidates[at].state.name());
+        self.change_at(
+            change,
+            at,
+            None,
+            (&held.play, held.challenged_off, held.static_equity),
+        );
+        was
+    }
+
+    // the change to the candidate at, if any, or else to a play not yet one,
+    // with its id
+    pub fn change_at(
+        &mut self,
+        change: SimChange,
+        at: Option<usize>,
+        id: Option<u32>,
+        (play, challenged_off, static_equity): (&movegen::Play, bool, f64),
+    ) {
+        match (change, at) {
+            (SimChange::Add, None) => self.candidates.push(SimCandidate {
+                id,
+                play: play.clone(),
+                challenged_off,
+                static_equity,
+                state: SimState::Running,
+                first_iter: self.iterations + 1,
+                wins: Vec::new(),
+                equities: Vec::new(),
+                objective: stats::Stats::new(),
+                equity: stats::Stats::new(),
+                spread: stats::Stats::new(),
+                leaves: stats::Stats::new(),
+                win: stats::Stats::new(),
+                plies: Vec::new(),
+            }),
+            (SimChange::Pause, Some(at)) => self.candidates[at].state = SimState::Paused,
+            (SimChange::Resume, Some(at)) => self.candidates[at].state = SimState::Running,
+            _ => {}
+        }
+    }
+
+    // up to max iterations, until stop says so before one, while a candidate
+    // runs, within the memory given; each rolls out every running candidate on
+    // the same draws, by the lean arm or the other as the call says. The
+    // iterations stepped
+    pub fn step<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        graphs: &movegen::Vocab<'_, N>,
+        klv: &klv::Klv<L>,
+        (max, memory): (u64, Option<endgame::MemoryLimit>),
+        mut stop: impl FnMut() -> bool,
+    ) -> error::Returns<u64> {
+        let rack_size = game_config.rack_size();
+        let mut stepped = 0;
+        self.simmer.begin_within(memory.clone());
+        while stepped < max
+            && !self.out_of_memory
+            && (self.candidates.iter()).any(|c| matches!(c.state, SimState::Running))
+            && !stop()
+        {
+            if memory.as_ref().is_some_and(|memory| !memory.has_room(1)) {
+                self.out_of_memory = true;
+                break;
+            }
+            let iteration = self.iterations + 1;
+            let room = |held: &mut Vec<f64>, first_iter: u64| {
+                let more = ((iteration - first_iter) as usize + 1).saturating_sub(held.len());
+                if memory.is_some() {
+                    endgame::room_in(memory.as_ref(), held, more).is_ok()
+                } else {
+                    held.try_reserve(more).is_ok()
+                }
+            };
+            if !(self.candidates.iter_mut())
+                .filter(|c| matches!(c.state, SimState::Running))
+                .all(|c| room(&mut c.wins, c.first_iter) && room(&mut c.equities, c.first_iter))
+            {
+                self.out_of_memory = true;
+                break;
+            }
+            self.simmer.restore_prepared(&self.pristine);
+            self.simmer.reseed(move_picker::mix(self.seed, iteration));
+            (self.simmer).prepare_iteration(Some(move_picker::stratum_at(self.seed, iteration)))?;
+            self.rows.clear();
+            self.played.clear();
+            let mut refused = false;
+            for candidate in &self.candidates {
+                if !matches!(candidate.state, SimState::Running) {
+                    continue;
+                }
+                let (objective, spread, win, points, leaves) = rollout::<LEAN, _, _, _, _, _>(
+                    &mut self.simmer,
+                    game_config,
+                    graphs,
+                    klv,
+                    (&candidate.play, candidate.challenged_off),
+                )?;
+                let played = self.simmer.plies_played();
+                let num_plies = self.plies.map_or(played.len(), |p| played.len().min(p));
+                if self.simmer.out_of_memory()
+                    || endgame::room_in(memory.as_ref(), &mut self.played, num_plies).is_err()
+                    || endgame::room_in(memory.as_ref(), &mut self.rows, 1).is_err()
+                {
+                    refused = true;
+                    break;
+                }
+                self.played.extend_from_slice(&played[..num_plies]);
+                (self.rows).push((objective, spread, win, points, leaves, num_plies));
+            }
+            if refused
+                || !(self.candidates.iter_mut())
+                    .filter(|c| matches!(c.state, SimState::Running))
+                    .zip(&self.rows)
+                    .all(|(c, row)| {
+                        let more = row.5.saturating_sub(c.plies.len());
+                        endgame::room_in(memory.as_ref(), &mut c.plies, more).is_ok()
+                    })
+            {
+                self.out_of_memory = true;
+                break;
+            }
+            let mut row = self.rows.iter();
+            let mut at = 0;
+            for candidate in &mut self.candidates {
+                if !matches!(candidate.state, SimState::Running) {
+                    continue;
+                }
+                let Some(&(objective, spread, win, points, leaves, num_plies)) = row.next() else {
+                    break;
+                };
+                let equity = simmer::spread_points(spread);
+                let len = (iteration - candidate.first_iter) as usize;
+                candidate.wins.resize(len, f64::NAN);
+                candidate.wins.push(win);
+                candidate.equities.resize(len, f64::NAN);
+                candidate.equities.push(equity);
+                candidate.objective.update(objective);
+                candidate.equity.update(equity);
+                candidate.spread.update(simmer::spread_points(points));
+                candidate.leaves.update(simmer::spread_points(leaves));
+                candidate.win.update(win);
+                if candidate.plies.len() < num_plies {
+                    candidate.plies.resize_with(num_plies, SimPly::unreached);
+                }
+                for (ply, played) in
+                    (candidate.plies.iter_mut()).zip(&self.played[at..at + num_plies])
+                {
+                    ply.score.update(simmer::spread_points(played.score));
+                    ply.bingo
+                        .update(f64::from(u8::from(played.tiles == rack_size)));
+                }
+                at += num_plies;
+            }
+            self.iterations = iteration;
+            stepped += 1;
+        }
+        Ok(stepped)
+    }
+
+    #[inline(always)]
+    pub fn iterations(&self) -> u64 {
+        self.iterations
+    }
+
+    #[inline(always)]
+    pub fn out_of_memory(&self) -> bool {
+        self.out_of_memory
+    }
+
+    // what the chance to win weighs in a rollout's objective
+    #[inline(always)]
+    pub fn win_prob_weightage(&self) -> f64 {
+        self.simmer.win_prob_weightage()
+    }
+
+    // the plies a report lists: every ply of the sim's, one no rollout has
+    // reached yet as SimPly::unreached; a sim to the game's end, every ply a
+    // rollout reached
+    #[inline(always)]
+    pub fn listed_plies(&self) -> usize {
+        self.plies.unwrap_or_else(|| {
+            (self.candidates.iter())
+                .map(|c| c.plies.len())
+                .max()
+                .unwrap_or(0)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anagrams;
+    use crate::simmer::tests::{kwg_of_common_tiles, near_the_end};
+
+    // a sim of the position, rolled out plies deep from the seed's draws
+    #[inline]
+    fn sim_of(
+        game_config: &game_config::GameConfig,
+        game_state: &game_state::GameState,
+        (plies, seed): (Option<usize>, u64),
+    ) -> Sim {
+        let scores = [game_state.players[0].score, game_state.players[1].score];
+        Sim::new(
+            game_config,
+            movegen::KurniaMoveGenerator::new(game_config),
+            SimParams {
+                board_tiles: &game_state.board_tiles,
+                rack: &game_state.current_player().rack,
+                scores: &scores,
+                turn: game_state.turn,
+                zero_turns: game_state.zero_turns,
+                pass_turns: game_state.pass_turns,
+                plies,
+                seed,
+                policy: simmer::RolloutPolicy {
+                    positional: None,
+                    endgame_search: None,
+                    emptying_search: None,
+                },
+            },
+        )
+        .unwrap()
+    }
+
+    // the plays added as candidates
+    #[inline]
+    fn add_all<N: kwg::Node, L: kwg::Node>(
+        sim: &mut Sim,
+        (game_config, graphs, klv): (
+            &game_config::GameConfig,
+            &movegen::Vocab<'_, N>,
+            &klv::Klv<L>,
+        ),
+        plays: &[movegen::ValuedMove],
+    ) {
+        for valued in plays {
+            let held = sim
+                .held(game_config, graphs, klv, (&valued.play, 0, false))
+                .unwrap();
+            assert_eq!(sim.change(SimChange::Add, &held), "absent");
+        }
+    }
+
+    // each candidate's rollouts, as the sim holds them
+    #[inline]
+    fn rows_of(sim: &Sim) -> impl Iterator<Item = (u64, f64, f64, f64, f64, f64, usize)> + '_ {
+        sim.candidates.iter().map(|c| {
+            (
+                c.first_iter,
+                c.objective.mean(),
+                c.objective.variance(),
+                c.equity.mean(),
+                c.win.mean(),
+                c.spread.mean() + c.leaves.mean(),
+                c.plies.len(),
+            )
+        })
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_rolls_out_the_plays_it_is_given_alone_on_its_seeds_draws() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let tabled = movegen::Vocab::bare(&kwg).with_tables(Some(std::sync::Arc::new(
+            anagrams::ArmTables::build(&kwg, &game_config, false).unwrap(),
+        )));
+        let untabled = movegen::Vocab::bare(&kwg)
+            .with_tables(Some(std::sync::Arc::new(anagrams::ArmTables::None)));
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 5, ([7, 7], 9));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &tabled,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 3,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        assert_eq!(field.plays.len(), 3);
+        let tables = (&game_config, &tabled, &klv);
+        let mut whole = sim_of(&game_config, &game_state, (Some(2), 7));
+        assert!(whole.candidates.is_empty());
+        let step = |sim: &mut Sim, lean: bool, max: u64| {
+            if lean {
+                sim.step::<true, _, _>(&game_config, &untabled, &klv, (max, None), || false)
+            } else {
+                sim.step::<false, _, _>(&game_config, &tabled, &klv, (max, None), || false)
+            }
+            .unwrap()
+        };
+        assert_eq!(step(&mut whole, false, 8), 0);
+        add_all(&mut whole, tables, &field.plays);
+        assert_eq!(step(&mut whole, false, 8), 8);
+        assert_eq!(whole.iterations(), 8);
+        assert_eq!(whole.listed_plies(), 2);
+        for c in &whole.candidates {
+            assert_eq!(
+                (c.objective.count(), c.wins.len(), c.equities.len()),
+                (8.0, 8, 8)
+            );
+            assert_eq!(c.plies.len(), 2);
+            assert_eq!(c.plies[0].score.count(), 8.0);
+        }
+        for lean in [false, true] {
+            let mut split = sim_of(&game_config, &game_state, (Some(2), 7));
+            add_all(&mut split, tables, &field.plays);
+            assert_eq!(step(&mut split, lean, 3) + step(&mut split, lean, 5), 8);
+            assert!(rows_of(&split).eq(rows_of(&whole)), "lean {lean}");
+        }
+        let mut other = sim_of(&game_config, &game_state, (Some(2), 8));
+        add_all(&mut other, tables, &field.plays);
+        step(&mut other, false, 8);
+        assert!(!rows_of(&other).eq(rows_of(&whole)));
+        let mut calls = 0;
+        let stepped = whole
+            .step::<false, _, _>(&game_config, &tabled, &klv, (u64::MAX, None), || {
+                calls += 1;
+                calls > 5
+            })
+            .unwrap();
+        assert_eq!((stepped, whole.iterations()), (5, 13));
+    }
+
+    #[test]
+    #[inline]
+    fn a_paused_candidate_sits_out_with_its_rollouts_kept() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let tabled = movegen::Vocab::bare(&kwg).with_tables(Some(std::sync::Arc::new(
+            anagrams::ArmTables::build(&kwg, &game_config, false).unwrap(),
+        )));
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 2, ([7, 7], 3));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &tabled,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 2,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let mut sim = sim_of(&game_config, &game_state, (None, 3));
+        add_all(&mut sim, (&game_config, &tabled, &klv), &field.plays);
+        let step = |sim: &mut Sim, max: u64| {
+            sim.step::<false, _, _>(&game_config, &tabled, &klv, (max, None), || false)
+                .unwrap()
+        };
+        step(&mut sim, 4);
+        let first = sim
+            .held(
+                &game_config,
+                &tabled,
+                &klv,
+                (&field.plays[0].play, 0, false),
+            )
+            .unwrap();
+        assert_eq!(sim.change(SimChange::Pause, &first), "running");
+        step(&mut sim, 4);
+        assert_eq!(sim.candidates[0].objective.count(), 4.0);
+        assert_eq!(sim.candidates[1].objective.count(), 8.0);
+        assert_eq!(sim.change(SimChange::Resume, &first), "paused");
+        assert_eq!(sim.change(SimChange::Add, &first), "running");
+        assert_eq!(sim.candidates.len(), 2);
+        step(&mut sim, 2);
+        let wins = &sim.candidates[0].wins;
+        assert_eq!(wins.len(), 10);
+        assert!(
+            wins.iter()
+                .enumerate()
+                .all(|(i, w)| w.is_nan() == (4..8).contains(&i))
+        );
+        assert_eq!(sim.change(SimChange::Pause, &first), "running");
+        let second = sim
+            .held(
+                &game_config,
+                &tabled,
+                &klv,
+                (&field.plays[1].play, 0, false),
+            )
+            .unwrap();
+        assert_eq!(sim.change(SimChange::Pause, &second), "running");
+        assert_eq!(step(&mut sim, 4), 0);
+        let longest = sim.candidates.iter().map(|c| c.plies.len()).max().unwrap();
+        assert_eq!(sim.listed_plies(), longest);
+        assert!(longest > 2, "{longest} plies to the game's end");
+    }
+
+    #[test]
+    #[inline]
+    fn a_play_held_by_a_sim_scores_its_bonus_or_nothing_challenged_off() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let graphs = movegen::Vocab::bare(&kwg);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 2, ([7, 7], 3));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &graphs,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 1,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let valued = &field.plays[0];
+        let movegen::Play::Place { score, .. } = &valued.play else {
+            unreachable!()
+        };
+        let mut sim = sim_of(&game_config, &game_state, (Some(2), 1));
+        let held = sim
+            .held(&game_config, &graphs, &klv, (&valued.play, 0, false))
+            .unwrap();
+        assert!(held.play == valued.play && !held.challenged_off);
+        let with_bonus = sim
+            .held(&game_config, &graphs, &klv, (&valued.play, 5, false))
+            .unwrap();
+        let movegen::Play::Place { score: bonused, .. } = &with_bonus.play else {
+            unreachable!()
+        };
+        assert_eq!(bonused.raw(), score.raw() + 5 * equity::SCALE);
+        let off = sim
+            .held(&game_config, &graphs, &klv, (&valued.play, 0, true))
+            .unwrap();
+        let movegen::Play::Place { score: none, .. } = &off.play else {
+            unreachable!()
+        };
+        assert_eq!(none.raw(), 0);
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let passed = sim
+            .held(&game_config, &graphs, &klv, (&pass, 0, false))
+            .unwrap();
+        assert!(off.challenged_off && off.static_equity == passed.static_equity);
+        assert!(
+            sim.held(&game_config, &graphs, &klv, (&valued.play, 5, true))
+                .is_err()
+        );
+    }
+}

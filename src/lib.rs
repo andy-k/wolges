@@ -49,6 +49,7 @@ pub mod play_scorer;
 pub mod preempty;
 pub mod prob;
 pub mod racks;
+pub mod sim;
 pub mod simmer;
 pub mod stats;
 pub mod text;
