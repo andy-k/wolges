@@ -3148,8 +3148,8 @@ pub struct EndgameSolver<
     board_tiles: Vec<u8>,
     racks: [Vec<u8>; 2],
     seat_racks: Vec<Vec<u8>>,
-    scoreless: [u8; 2], // passes and zeros before the position
-    root_moves: Option<&'a RootMoves>,
+    scoreless: [u8; 2],            // passes and zeros before the position
+    root_moves: Option<RootMoves>, // the solve's, lent to it (rooted)
     root_priority: &'a [movegen::Play],
     work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE>,
     progress: Option<ProgressFn>, // its listener, apart from the buffer
@@ -3498,12 +3498,6 @@ impl<
         self.work_buffer.refutations.clear();
     }
 
-    // select the first plays checked for this empty-bag position
-    pub fn with_root_moves(mut self, root_moves: Option<&'a RootMoves>) -> Self {
-        self.root_moves = root_moves;
-        self
-    }
-
     // name the candidates to value first in a timed PEG or first-move solve
     pub fn with_root_priority(mut self, first: &'a [movegen::Play]) -> Self {
         self.root_priority = first;
@@ -3512,12 +3506,12 @@ impl<
 
     #[inline(always)]
     fn root_key(&self, player_idx: u8, scoreless: Scoreless) -> u64 {
-        self.node_key(player_idx, scoreless) ^ self.root_moves.map_or(0, |root| root.key)
+        self.node_key(player_idx, scoreless) ^ self.root_moves.as_ref().map_or(0, |root| root.key)
     }
 
     #[inline(always)]
     fn allows_pass(&self, root: bool) -> bool {
-        !root || self.root_moves.is_none_or(|moves| moves.pass)
+        !root || self.root_moves.as_ref().is_none_or(|moves| moves.pass)
     }
 
     // reset the position searched to the one to solve, computing its key
@@ -4357,7 +4351,7 @@ impl<
             &work_buffer.board_tiles,
             [&work_buffer.racks[0], &work_buffer.racks[1]],
         );
-        let replied = reply.solve(other)?;
+        let replied = reply.solve(other, &mut None)?;
         self.kept_reply = Some(reply);
         assert!(
             score - replied <= cap,
@@ -4370,7 +4364,7 @@ impl<
     // a root's requested placements. Two plies down makes its own list since
     // the requested placements cannot supply all the unchanged lanes
     fn generate_root(&mut self, player_idx: u8, keeps: bool) -> error::Returns<()> {
-        let Some(root) = self.root_moves else {
+        let Some(root) = &self.root_moves else {
             return self.generate(0, player_idx, keeps);
         };
         let work = &mut self.work_buffer;
@@ -4988,7 +4982,7 @@ impl<
                 self.report(Some(searched.value))?;
             }
             if verbose {
-                self.print_best_line(player_idx)?;
+                self.print_best_line_rooted(player_idx)?;
             }
 
             // no line was cut short by the depth, so the value is the
@@ -5162,6 +5156,20 @@ impl<
         made
     }
 
+    // what f makes with root_moves, the first plays its solve checks (none:
+    // every one), lent to the solver while it runs and then given back
+    #[inline(always)]
+    fn rooted<T>(
+        &mut self,
+        root_moves: &mut Option<RootMoves>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        std::mem::swap(&mut self.root_moves, root_moves);
+        let made = f(self);
+        std::mem::swap(&mut self.root_moves, root_moves);
+        made
+    }
+
     #[inline(always)]
     fn start_clock(&mut self, limits: &Limits) {
         self.work_buffer.clock = limits.clock;
@@ -5171,16 +5179,23 @@ impl<
 
     // solve within the limits, also printing each finished depth's best line
     #[inline(always)]
-    pub fn evaluate(&mut self, player_idx: u8, limits: &Limits) -> error::Returns<Solved> {
-        self.start_clock(limits);
-        self.run_id_loop(
-            player_idx,
-            true,
-            limits,
-            None,
-            false,
-            DEFAULT_ASPIRATION_WINDOW_POINTS,
-        )
+    pub fn evaluate(
+        &mut self,
+        player_idx: u8,
+        limits: &Limits,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<Solved> {
+        self.rooted(root_moves, |solver| {
+            solver.start_clock(limits);
+            solver.run_id_loop(
+                player_idx,
+                true,
+                limits,
+                None,
+                false,
+                DEFAULT_ASPIRATION_WINDOW_POINTS,
+            )
+        })
     }
 
     pub fn evaluate_on_threads(
@@ -5188,40 +5203,56 @@ impl<
         player_idx: u8,
         limits: &Limits,
         threads: usize,
+        root_moves: &mut Option<RootMoves>,
     ) -> error::Returns<Solved> {
         self.work_buffer.threads = threads;
-        let solved = self.evaluate(player_idx, limits);
+        let solved = self.evaluate(player_idx, limits, root_moves);
         self.work_buffer.threads = 1;
         solved
     }
 
     #[inline(always)]
-    pub fn solve(&mut self, player_idx: u8) -> error::Returns<equity::Equity> {
-        self.solve_within(player_idx, &Limits::NONE)?
+    pub fn solve(
+        &mut self,
+        player_idx: u8,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<equity::Equity> {
+        self.solve_within(player_idx, &Limits::NONE, root_moves)?
             .value
             .ok_or_else(|| "a solve without limits finished no depth".into())
     }
 
+    // solve within the limits, checking root_moves first (rooted)
     #[inline(always)]
-    pub fn solve_within(&mut self, player_idx: u8, limits: &Limits) -> error::Returns<Solved> {
-        self.start_clock(limits);
-        self.run_id_loop(
-            player_idx,
-            false,
-            limits,
-            None,
-            true,
-            DEFAULT_ASPIRATION_WINDOW_POINTS,
-        )
+    pub fn solve_within(
+        &mut self,
+        player_idx: u8,
+        limits: &Limits,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<Solved> {
+        self.rooted(root_moves, |solver| {
+            solver.start_clock(limits);
+            solver.run_id_loop(
+                player_idx,
+                false,
+                limits,
+                None,
+                true,
+                DEFAULT_ASPIRATION_WINDOW_POINTS,
+            )
+        })
     }
 
     pub fn solve_with_aspiration_window_points(
         &mut self,
         player_idx: u8,
         width: NonZeroU32,
+        root_moves: &mut Option<RootMoves>,
     ) -> error::Returns<Solved> {
-        self.start_clock(&Limits::NONE);
-        self.run_id_loop(player_idx, false, &Limits::NONE, None, false, width)
+        self.rooted(root_moves, |solver| {
+            solver.start_clock(&Limits::NONE);
+            solver.run_id_loop(player_idx, false, &Limits::NONE, None, false, width)
+        })
     }
 
     pub fn solve_within_on_threads(
@@ -5229,9 +5260,10 @@ impl<
         player_idx: u8,
         limits: &Limits,
         threads: usize,
+        root_moves: &mut Option<RootMoves>,
     ) -> error::Returns<Solved> {
         self.work_buffer.threads = threads;
-        let solved = self.solve_within(player_idx, limits);
+        let solved = self.solve_within(player_idx, limits, root_moves);
         self.work_buffer.threads = 1;
         solved
     }
@@ -5244,21 +5276,24 @@ impl<
         player_idx: u8,
         depth: NonZeroU8,
         limits: &Limits,
+        root_moves: &mut Option<RootMoves>,
     ) -> error::Returns<Solved> {
-        if limits.time.is_some() {
-            self.start_clock(limits);
-        }
-        self.work_buffer.deepest = i8::try_from(depth.get()).unwrap_or(COMPLETE);
-        let solved = self.run_id_loop(
-            player_idx,
-            false,
-            limits,
-            None,
-            false,
-            DEFAULT_ASPIRATION_WINDOW_POINTS,
-        );
-        self.work_buffer.deepest = COMPLETE;
-        solved
+        self.rooted(root_moves, |solver| {
+            if limits.time.is_some() {
+                solver.start_clock(limits);
+            }
+            solver.work_buffer.deepest = i8::try_from(depth.get()).unwrap_or(COMPLETE);
+            let solved = solver.run_id_loop(
+                player_idx,
+                false,
+                limits,
+                None,
+                false,
+                DEFAULT_ASPIRATION_WINDOW_POINTS,
+            );
+            solver.work_buffer.deepest = COMPLETE;
+            solved
+        })
     }
 
     // a table of as many buckets as fit in this many bytes from the start, in
@@ -5286,16 +5321,19 @@ impl<
         player_idx: u8,
         limits: &Limits,
         finished: (i8, equity::Equity),
+        root_moves: &mut Option<RootMoves>,
     ) -> error::Returns<Solved> {
-        self.start_clock(limits);
-        self.run_id_loop(
-            player_idx,
-            false,
-            limits,
-            Some(finished),
-            true,
-            DEFAULT_ASPIRATION_WINDOW_POINTS,
-        )
+        self.rooted(root_moves, |solver| {
+            solver.start_clock(limits);
+            solver.run_id_loop(
+                player_idx,
+                false,
+                limits,
+                Some(finished),
+                true,
+                DEFAULT_ASPIRATION_WINDOW_POINTS,
+            )
+        })
     }
 
     // the move for player_idx to play, lead being their score less the other's
@@ -5306,6 +5344,18 @@ impl<
     // was found; else the found win is kept: the answer if it is the winning
     // move or a check in the tenth shows it wins, else the winning move
     pub fn best_move_to_win(
+        &mut self,
+        player_idx: u8,
+        lead: equity::Equity,
+        limits: &Limits,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<Option<movegen::Play>> {
+        self.rooted(root_moves, |solver| {
+            solver.best_move_to_win_rooted(player_idx, lead, limits)
+        })
+    }
+
+    fn best_move_to_win_rooted(
         &mut self,
         player_idx: u8,
         lead: equity::Equity,
@@ -5337,7 +5387,7 @@ impl<
             DEFAULT_ASPIRATION_WINDOW_POINTS,
         )?;
         let mut line = Vec::new();
-        self.collect_pv(player_idx, &mut line)?;
+        self.collect_pv_rooted(player_idx, &mut line)?;
         let answer = line.into_iter().next().map(|(_, play)| play);
         let Some(winner) = winner.filter(|_| !solved.exact) else {
             return Ok(answer);
@@ -5497,6 +5547,17 @@ impl<
         &mut self,
         player_idx: u8,
         limits: &Limits,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<Vec<FirstMove>> {
+        self.rooted(root_moves, |solver| {
+            solver.value_first_moves_rooted(player_idx, limits)
+        })
+    }
+
+    fn value_first_moves_rooted(
+        &mut self,
+        player_idx: u8,
+        limits: &Limits,
     ) -> error::Returns<Vec<FirstMove>> {
         self.start_clock(limits);
         self.work_buffer.root_seat = player_idx;
@@ -5558,9 +5619,17 @@ impl<
     }
 
     // the moves player_idx's root searches in the position to solve (those of
-    // with_root_moves, where given), the pass last where it is one of them;
-    // none when the memory limit cut their generation
-    pub fn root_plays(&mut self, player_idx: u8) -> error::Returns<Option<Vec<movegen::Play>>> {
+    // root_moves, where given), the pass last where it is one of them; none
+    // when the memory limit cut their generation
+    pub fn root_plays(
+        &mut self,
+        player_idx: u8,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<Option<Vec<movegen::Play>>> {
+        self.rooted(root_moves, |solver| solver.root_plays_rooted(player_idx))
+    }
+
+    fn root_plays_rooted(&mut self, player_idx: u8) -> error::Returns<Option<Vec<movegen::Play>>> {
         self.reset_position();
         self.generate_root(player_idx, false)?;
         if self.work_buffer.movegen_cut {
@@ -5841,7 +5910,7 @@ impl<
         } = frame.node;
         let mut key = frame.key ^ scoreless.key() ^ zobrist(SECOND_TO_MOVE);
         if frame.root {
-            key ^= self.root_moves.map_or(0, |moves| moves.key);
+            key ^= self.root_moves.as_ref().map_or(0, |moves| moves.key);
         }
         let mut counts = [0; i8::MAX as usize + 1];
         for &tile in &self.work_buffer.racks[usize::from(player_idx)] {
@@ -6616,6 +6685,18 @@ impl<
         &mut self,
         player_idx: u8,
         out: &mut Vec<(equity::Equity, movegen::Play)>,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<()> {
+        self.rooted(root_moves, |solver| {
+            solver.collect_pv_rooted(player_idx, out)
+        })
+    }
+
+    #[inline]
+    fn collect_pv_rooted(
+        &mut self,
+        player_idx: u8,
+        out: &mut Vec<(equity::Equity, movegen::Play)>,
     ) -> error::Returns<()> {
         let stopped = self.take_paused_depth();
         let search = stopped.is_none();
@@ -6786,9 +6867,20 @@ impl<
     }
 
     #[inline]
-    pub fn print_best_line(&mut self, player_idx: u8) -> error::Returns<()> {
+    pub fn print_best_line(
+        &mut self,
+        player_idx: u8,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<()> {
+        self.rooted(root_moves, |solver| {
+            solver.print_best_line_rooted(player_idx)
+        })
+    }
+
+    #[inline]
+    fn print_best_line_rooted(&mut self, player_idx: u8) -> error::Returns<()> {
         let mut line = Vec::new();
-        self.collect_pv(player_idx, &mut line)?;
+        self.collect_pv_rooted(player_idx, &mut line)?;
         let mut board_tiles = self.board_tiles.clone();
         let mut racks = self.racks.clone();
         let mut seat_racks = self.seat_racks.clone();
@@ -13443,21 +13535,21 @@ mod tests {
         for (name, pos) in all_positions() {
             for mover in 0..gc.num_players() {
                 let mut stock = fresh(&pos);
-                let want = stock.solve(mover).unwrap();
+                let want = stock.solve(mover, &mut None).unwrap();
                 let mut pv = Vec::new();
                 let nodes = stock.searched();
-                stock.collect_pv(mover, &mut pv).unwrap();
+                stock.collect_pv(mover, &mut pv, &mut None).unwrap();
                 for width in [NonZeroU32::MIN, default_width, finite_edge, NonZeroU32::MAX] {
                     let mut solver = fresh(&pos);
                     let got = solver
-                        .solve_with_aspiration_window_points(mover, width)
+                        .solve_with_aspiration_window_points(mover, width, &mut None)
                         .unwrap();
                     assert!(got.exact, "{name} mover {mover} width {width}");
                     assert_eq!(got.value, Some(want), "{name} mover {mover} width {width}");
                     if width == default_width {
                         let mut explicit = Vec::new();
                         assert_eq!(solver.searched(), nodes);
-                        solver.collect_pv(mover, &mut explicit).unwrap();
+                        solver.collect_pv(mover, &mut explicit, &mut None).unwrap();
                         assert!(explicit.first().map(|(_, p)| p) == pv.first().map(|(_, p)| p));
                     }
                 }
@@ -13495,7 +13587,7 @@ mod tests {
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
             egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
             let solved = egs
-                .solve_within_on_threads(mover, &super::Limits::NONE, threads)
+                .solve_within_on_threads(mover, &super::Limits::NONE, threads, &mut None)
                 .unwrap();
             let orders = &egs.work_buffer.orders;
             let split_ply = usize::from(orders[0].is_empty());
@@ -13600,16 +13692,16 @@ mod tests {
             };
             for (kind, play) in [Some(pass), place].into_iter().enumerate() {
                 let Some(play) = play else { continue };
-                let root = super::RootMoves::checked(&snapshot, &state, vec![play]).unwrap();
-                let solve = |threads| {
+                let mut root =
+                    Some(super::RootMoves::checked(&snapshot, &state, vec![play]).unwrap());
+                let mut solve = |threads| {
                     let vocab = crate::movegen::Vocab::bare(&kwg);
                     let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&tables)));
-                    let mut solver = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled)
-                        .unwrap()
-                        .with_root_moves(Some(&root));
+                    let mut solver =
+                        EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                     solver.init(&pos.board, [&pos.racks[0], &pos.racks[1]]);
                     let result = solver
-                        .solve_within_on_threads(0, &super::Limits::NONE, threads)
+                        .solve_within_on_threads(0, &super::Limits::NONE, threads, &mut root)
                         .unwrap();
                     assert!(result.exact);
                     (result.value, solver.work_buffer.helper_tables.len())
@@ -13649,14 +13741,18 @@ mod tests {
                 let mut cold =
                     EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 cold.init(&pos.board, racks);
-                let cold_moves = cold.value_first_moves(mover, &super::Limits::NONE).unwrap();
+                let cold_moves = cold
+                    .value_first_moves(mover, &super::Limits::NONE, &mut None)
+                    .unwrap();
                 let vocab = crate::movegen::Vocab::bare(&kwg);
                 let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
                 let mut warm =
                     EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 warm.init(&pos.board, racks);
-                let want = warm.solve(mover).unwrap();
-                let warm_moves = warm.value_first_moves(mover, &super::Limits::NONE).unwrap();
+                let want = warm.solve(mover, &mut None).unwrap();
+                let warm_moves = warm
+                    .value_first_moves(mover, &super::Limits::NONE, &mut None)
+                    .unwrap();
                 assert!(!cold_moves.is_empty(), "[{name}] mover {mover}");
                 assert!(
                     cold_moves
@@ -13719,7 +13815,7 @@ mod tests {
                     let mut reply =
                         EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                     reply.init(&after, [&next[0][..], &next[1][..]]);
-                    let replied = reply.solve(mover ^ 1).unwrap();
+                    let replied = reply.solve(mover ^ 1, &mut None).unwrap();
                     assert_eq!(
                         first.value,
                         Some(*score - replied),
@@ -13737,7 +13833,7 @@ mod tests {
                 let mut reply =
                     EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 reply.init_after_scoreless_turns(&pos.board, racks, 1, 1);
-                let replied = reply.solve(mover ^ 1).unwrap();
+                let replied = reply.solve(mover ^ 1, &mut None).unwrap();
                 assert_eq!(
                     passed.value,
                     Some(equity::Equity::new(-replied.raw())),
@@ -13772,7 +13868,7 @@ mod tests {
                 let mut whole =
                     EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 whole.init(&pos.board, racks);
-                let want = whole.solve(mover).unwrap();
+                let want = whole.solve(mover, &mut None).unwrap();
                 let mut table = None;
                 let mut finished = None;
                 for step in 0.. {
@@ -13794,15 +13890,17 @@ mod tests {
                         ..super::Limits::NONE
                     };
                     let solved = match finished {
-                        Some(finished) => solver.solve_within_after(mover, &limits, finished),
-                        None => solver.solve_within(mover, &limits),
+                        Some(finished) => {
+                            solver.solve_within_after(mover, &limits, finished, &mut None)
+                        }
+                        None => solver.solve_within(mover, &limits, &mut None),
                     }
                     .unwrap();
                     resumed += solver.work_buffer.resumed;
                     let mut line = Vec::new();
-                    solver.collect_pv(mover, &mut line).unwrap();
+                    solver.collect_pv(mover, &mut line, &mut None).unwrap();
                     let mut again = Vec::new();
-                    solver.collect_pv(mover, &mut again).unwrap();
+                    solver.collect_pv(mover, &mut again, &mut None).unwrap();
                     assert!(again == line, "[{name}] mover {mover}");
                     table = Some(solver.take_table());
                     finished = Some((solved.depth, solved.value.unwrap()));
@@ -13848,9 +13946,9 @@ mod tests {
                     s.init(&pos.board, racks);
                     s
                 };
-                let want = new().solve(mover).unwrap();
+                let want = new().solve(mover, &mut None).unwrap();
                 let exact_firsts = new()
-                    .value_first_moves(mover, &super::Limits::NONE)
+                    .value_first_moves(mover, &super::Limits::NONE, &mut None)
                     .unwrap();
                 let mut tally = |k: usize, got: equity::Equity, want: equity::Equity| {
                     if got < want {
@@ -13879,11 +13977,11 @@ mod tests {
                         states: Some(states),
                         ..super::Limits::NONE
                     };
-                    let solved = new().solve_within(mover, &limits).unwrap();
+                    let solved = new().solve_within(mover, &limits, &mut None).unwrap();
                     if !solved.exact {
                         tally(1, solved.value.unwrap(), want);
                     }
-                    for first in new().value_first_moves(mover, &limits).unwrap() {
+                    for first in new().value_first_moves(mover, &limits, &mut None).unwrap() {
                         if let (false, Some(v)) = (first.exact, first.value) {
                             let w = exact_firsts.iter().find(|f| f.play == first.play).unwrap();
                             tally(2, v, w.value.unwrap());
@@ -14114,9 +14212,9 @@ mod tests {
                 let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
                 let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 egs.init(&board, racks);
-                let value = egs.solve(mover).unwrap();
+                let value = egs.solve(mover, &mut None).unwrap();
                 let mut line = Vec::new();
-                egs.collect_pv(mover, &mut line).unwrap();
+                egs.collect_pv(mover, &mut line, &mut None).unwrap();
                 skipped += egs.work_buffer.out_skips;
                 checks += u64::from(egs.work_buffer.out_checks);
                 let want = reference(&mut fixed, &board, &pos.racks, mover as usize, 0, 0, false);
@@ -14438,9 +14536,13 @@ mod tests {
                     let mut egs =
                         EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                     egs.init(board, [&racks[0][..], &racks[1][..]]);
-                    assert_eq!(egs.solve(mover).unwrap(), super::to_equity(want), "{what}");
+                    assert_eq!(
+                        egs.solve(mover, &mut None).unwrap(),
+                        super::to_equity(want),
+                        "{what}"
+                    );
                     let mut line = Vec::new();
-                    egs.collect_pv(mover, &mut line).unwrap();
+                    egs.collect_pv(mover, &mut line, &mut None).unwrap();
                     lines += line.len();
                     assert_a_best_line(&mut fixed, board, &racks, mover, &line, &what);
                     let vocab = crate::movegen::Vocab::bare(&kwg);
@@ -14448,7 +14550,11 @@ mod tests {
                     let mut lean =
                         EndgameSolver::<kwg::Node24, kwg::Node24, true>::new(&gc, &tabled).unwrap();
                     lean.init(board, [&racks[0][..], &racks[1][..]]);
-                    assert_eq!(lean.solve(mover).unwrap(), super::to_equity(want), "{what}");
+                    assert_eq!(
+                        lean.solve(mover, &mut None).unwrap(),
+                        super::to_equity(want),
+                        "{what}"
+                    );
                     solved += 1;
                 }
             }
@@ -14527,7 +14633,7 @@ mod tests {
                         let mut egs =
                             EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                         egs.init(board, [&racks[0][..], &racks[1][..]]);
-                        egs.solve(mover).unwrap()
+                        egs.solve(mover, &mut None).unwrap()
                     };
                     assert_eq!(
                         solve(&pruned),
@@ -14568,9 +14674,9 @@ mod tests {
                 let mut whole =
                     EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 whole.init(&pos.board, racks);
-                let want = whole.solve(mover).unwrap();
+                let want = whole.solve(mover, &mut None).unwrap();
                 let mut want_line = Vec::new();
-                whole.collect_pv(mover, &mut want_line).unwrap();
+                whole.collect_pv(mover, &mut want_line, &mut None).unwrap();
                 let mut table = None;
                 let mut finished = None;
                 for step in 0.. {
@@ -14588,14 +14694,16 @@ mod tests {
                         ..super::Limits::NONE
                     };
                     let solved = match finished {
-                        Some(finished) => solver.solve_within_after(mover, &limits, finished),
-                        None => solver.solve_within(mover, &limits),
+                        Some(finished) => {
+                            solver.solve_within_after(mover, &limits, finished, &mut None)
+                        }
+                        None => solver.solve_within(mover, &limits, &mut None),
                     }
                     .unwrap();
                     resumed += solver.work_buffer.resumed;
                     skipped += solver.work_buffer.out_skips;
                     let mut line = Vec::new();
-                    solver.collect_pv(mover, &mut line).unwrap();
+                    solver.collect_pv(mover, &mut line, &mut None).unwrap();
                     table = Some(solver.take_table());
                     finished = Some((solved.depth, solved.value.unwrap()));
                     stepped += 1;
@@ -14652,7 +14760,7 @@ mod tests {
                         assert!(solver.give_table(table).is_ok());
                     }
                     solver.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-                    let solved = solver.solve_within(mover, &limits).unwrap();
+                    let solved = solver.solve_within(mover, &limits, &mut None).unwrap();
                     if step == 1 && !solved.exact {
                         let nodes = solver.work_buffer.nodes;
                         assert!(nodes <= 16, "[{name}] mover {mover}: {nodes} nodes");
@@ -14695,8 +14803,8 @@ mod tests {
                 wide.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
                 narrow.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
                 assert_eq!(
-                    narrow.solve(mover).unwrap(),
-                    wide.solve(mover).unwrap(),
+                    narrow.solve(mover, &mut None).unwrap(),
+                    wide.solve(mover, &mut None).unwrap(),
                     "[{name}] mover {mover}"
                 );
                 solved += 1;
@@ -14728,8 +14836,10 @@ mod tests {
             solver
         };
         let mut full = make();
-        let best = full.solve(0).unwrap();
-        let first = full.value_first_moves(0, &super::Limits::NONE).unwrap();
+        let best = full.solve(0, &mut None).unwrap();
+        let first = full
+            .value_first_moves(0, &super::Limits::NONE, &mut None)
+            .unwrap();
         let pass = first
             .iter()
             .find(|p| matches!(&p.play, movegen::Play::Exchange { tiles } if tiles.is_empty()))
@@ -14746,19 +14856,20 @@ mod tests {
             vec![pass.play.clone()],
         )
         .unwrap();
-        let mut restricted = make().with_root_moves(Some(&root));
+        let mut root = Some(root);
+        let mut restricted = make();
         assert!(restricted.give_table(full.take_table()).is_ok());
-        assert_eq!(restricted.solve(0).unwrap(), pass.value.unwrap());
+        assert_eq!(restricted.solve(0, &mut root).unwrap(), pass.value.unwrap());
         let mut line = Vec::new();
-        restricted.collect_pv(0, &mut line).unwrap();
+        restricted.collect_pv(0, &mut line, &mut root).unwrap();
         assert!(line.first().is_some_and(|(_, play)| play == &pass.play));
         let selected = restricted
-            .value_first_moves(0, &super::Limits::NONE)
+            .value_first_moves(0, &super::Limits::NONE, &mut root)
             .unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].value, pass.value);
         assert!(full.give_table(restricted.take_table()).is_ok());
-        assert_eq!(full.solve(0).unwrap(), best);
+        assert_eq!(full.solve(0, &mut None).unwrap(), best);
     }
 
     #[test]
@@ -14780,11 +14891,13 @@ mod tests {
             &state.board_tiles,
             [&state.players[0].rack, &state.players[1].rack],
         );
-        let first = (solver.value_first_moves(0, &super::Limits::NONE).unwrap())
-            .into_iter()
-            .map(|first| first.play)
-            .collect::<Vec<_>>();
-        let plays = solver.root_plays(0).unwrap().unwrap();
+        let first = (solver
+            .value_first_moves(0, &super::Limits::NONE, &mut None)
+            .unwrap())
+        .into_iter()
+        .map(|first| first.play)
+        .collect::<Vec<_>>();
+        let plays = solver.root_plays(0, &mut None).unwrap().unwrap();
         assert!(
             matches!(plays.last(), Some(movegen::Play::Exchange { tiles }) if tiles.is_empty())
         );
@@ -14808,8 +14921,8 @@ mod tests {
             &state.board_tiles,
             [&state.players[0].rack, &state.players[1].rack],
         );
-        let mut restricted = restricted.with_root_moves(Some(&root));
-        assert!(restricted.root_plays(0).unwrap().unwrap() == plays[..1]);
+        let mut root = Some(root);
+        assert!(restricted.root_plays(0, &mut root).unwrap().unwrap() == plays[..1]);
     }
 
     #[test]
@@ -14831,10 +14944,12 @@ mod tests {
             &state.board_tiles,
             [&state.players[0].rack, &state.players[1].rack],
         );
-        let plays = (solver.value_first_moves(0, &super::Limits::NONE).unwrap())
-            .into_iter()
-            .map(|first| first.play)
-            .collect::<Vec<_>>();
+        let plays = (solver
+            .value_first_moves(0, &super::Limits::NONE, &mut None)
+            .unwrap())
+        .into_iter()
+        .map(|first| first.play)
+        .collect::<Vec<_>>();
         assert!(plays.len() >= 2);
         let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
         let snapshot = movegen::BoardSnapshot::new(&state.board_tiles, &gc, &vocab_view, &klv);
@@ -15246,7 +15361,7 @@ mod tests {
                     .iter()
                     .map(|(_, pos)| {
                         solver.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-                        solver.solve(0).unwrap()
+                        solver.solve(0, &mut None).unwrap()
                     })
                     .collect::<Vec<_>>();
                 runs.push((tables, letters, expected, solver.work_buffer.copied, values));
@@ -15498,7 +15613,7 @@ mod tests {
                         u16::from(passes),
                         u16::from(zeros),
                     );
-                    let solvev = egs.solve(0).unwrap();
+                    let solvev = egs.solve(0, &mut None).unwrap();
                     if solvev != super::to_equity(refv) {
                         disagreements += 1;
                         let ratio = if refv != 0.0 {
@@ -15633,7 +15748,7 @@ mod tests {
                     let mut egs =
                         EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                     egs.init(&board, racks);
-                    egs.solve(0).unwrap()
+                    egs.solve(0, &mut None).unwrap()
                 };
                 assert_eq!(solve(&pruned), solve(&whole), "[{rules} {racks:?}]");
             }
@@ -16046,7 +16161,7 @@ mod tests {
                 let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
                 let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 egs.init(&board, racks);
-                egs.solve(0).unwrap()
+                egs.solve(0, &mut None).unwrap()
             };
             assert_eq!(solve(&descending), solve(&built), "{racks:?}");
         }
@@ -16068,7 +16183,9 @@ mod tests {
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
             egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-            let full = egs.solve_within(0, &super::Limits::NONE).unwrap();
+            let full = egs
+                .solve_within(0, &super::Limits::NONE, &mut None)
+                .unwrap();
             assert!(full.exact, "[{name}] an unlimited solve is exact");
 
             // each depth a solve finishes under a limit never reached (an
@@ -16094,7 +16211,7 @@ mod tests {
                 stop: None,
             };
             let every = egs
-                .listening(heard, |egs| egs.solve_within(0, &never))
+                .listening(heard, |egs| egs.solve_within(0, &never, &mut None))
                 .unwrap();
             let finished = finished.lock().unwrap();
             assert!(
@@ -16125,7 +16242,7 @@ mod tests {
                 clock: None,
                 stop: None,
             };
-            let solved = egs.solve_within(0, &limits).unwrap();
+            let solved = egs.solve_within(0, &limits, &mut None).unwrap();
             assert!(
                 !solved.exact,
                 "[{name}] a zero time limit cuts the solve short"
@@ -16149,7 +16266,7 @@ mod tests {
                 clock: Some(|| std::time::Duration::ZERO),
                 stop: None,
             };
-            let solved = egs.solve_within(0, &limits).unwrap();
+            let solved = egs.solve_within(0, &limits, &mut None).unwrap();
             assert!(
                 solved.exact
                     && solved.value == full.value
@@ -16177,7 +16294,7 @@ mod tests {
                 clock: None,
                 stop: None,
             };
-            let solved = egs.solve_within(0, &limits).unwrap();
+            let solved = egs.solve_within(0, &limits, &mut None).unwrap();
             assert!(
                 !solved.exact,
                 "[{name}] a memory limit passed cuts the solve short"
@@ -16206,7 +16323,7 @@ mod tests {
                 clock: None,
                 stop: None,
             };
-            let solved = egs.solve_within(0, &limits).unwrap();
+            let solved = egs.solve_within(0, &limits, &mut None).unwrap();
             assert!(
                 solved.exact && (solved.depth, solved.value) == (full.depth, full.value),
                 "[{name}] a memory limit never reached answers as no limit"
@@ -16230,7 +16347,7 @@ mod tests {
                 clock: None,
                 stop: None,
             };
-            let solved = egs.solve_within(0, &limits).unwrap();
+            let solved = egs.solve_within(0, &limits, &mut None).unwrap();
             assert!(
                 solved.exact && solved.value == full.value,
                 "[{name}] a table that may not grow answers as an unlimited solve"
@@ -16251,7 +16368,7 @@ mod tests {
                 clock: None,
                 stop: None,
             };
-            let solved = egs.solve_within(0, &limits).unwrap();
+            let solved = egs.solve_within(0, &limits, &mut None).unwrap();
             if !solved.exact {
                 cut += 1;
                 // the finished pass's value, or that of a move the stopped
@@ -16335,7 +16452,7 @@ mod tests {
         let mut movegen = std::time::Duration::ZERO;
         for (_, pos) in &positions {
             egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-            egs.solve(0).unwrap();
+            egs.solve(0, &mut None).unwrap();
             movegen += egs.work_buffer.dur_movegen;
         }
         assert_eq!(movegen, std::time::Duration::ZERO, "no listener, no clock");
@@ -16344,7 +16461,7 @@ mod tests {
             |egs| {
                 for (_, pos) in &positions {
                     egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-                    egs.solve(0).unwrap();
+                    egs.solve(0, &mut None).unwrap();
                     movegen += egs.work_buffer.dur_movegen;
                 }
             },
@@ -16384,6 +16501,7 @@ mod tests {
                             clock: None,
                             stop: None,
                         },
+                        &mut None,
                     )
                     .unwrap();
                 })
@@ -16566,7 +16684,10 @@ mod tests {
             for egs in [&mut grown, &mut reserved] {
                 egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
             }
-            assert_eq!(reserved.solve(0).unwrap(), grown.solve(0).unwrap());
+            assert_eq!(
+                reserved.solve(0, &mut None).unwrap(),
+                grown.solve(0, &mut None).unwrap()
+            );
         }
         assert!(
             !reserved.reserve_table(bucket << 12),
@@ -16929,7 +17050,7 @@ mod tests {
                 let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
                 let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-                let full = egs.solve(0).unwrap();
+                let full = egs.solve(0, &mut None).unwrap();
                 let mut kept = None;
                 let mut deepest = 0;
                 for step in 1.. {
@@ -16949,7 +17070,7 @@ mod tests {
                         clock: None,
                         stop: None,
                     };
-                    let solved = egs.solve_within(0, &limits).unwrap();
+                    let solved = egs.solve_within(0, &limits, &mut None).unwrap();
                     kept = Some(egs.take_table());
                     assert!(
                         solved.depth >= deepest,
@@ -16986,7 +17107,7 @@ mod tests {
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
             egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-            let full = egs.solve(0).unwrap();
+            let full = egs.solve(0, &mut None).unwrap();
             let mut kept = None;
             let mut finished = None;
             for step in 1.. {
@@ -17015,8 +17136,8 @@ mod tests {
                 };
                 let solved = egs
                     .listening(heard, |egs| match finished {
-                        Some(finished) => egs.solve_within_after(0, &limits, finished),
-                        None => egs.solve_within(0, &limits),
+                        Some(finished) => egs.solve_within_after(0, &limits, finished, &mut None),
+                        None => egs.solve_within(0, &limits, &mut None),
                     })
                     .unwrap();
                 kept = Some(egs.take_table());
@@ -17210,15 +17331,15 @@ mod tests {
                             u16::from(scoreless),
                             u16::from(scoreless),
                         );
-                        let value = egs.solve(root as u8).unwrap();
+                        let value = egs.solve(root as u8, &mut None).unwrap();
                         assert_eq!(value, equity::Equity::new(expected), "{what}");
                         let firsts = egs
-                            .value_first_moves(root as u8, &super::Limits::NONE)
+                            .value_first_moves(root as u8, &super::Limits::NONE, &mut None)
                             .unwrap();
                         assert!(firsts.iter().all(|first| first.exact), "{what}");
                         assert_eq!(firsts[0].value, Some(value), "{what}");
                         let mut line = Vec::new();
-                        egs.collect_pv(root as u8, &mut line).unwrap();
+                        egs.collect_pv(root as u8, &mut line, &mut None).unwrap();
                         assert_eq!(line.first().map(|(v, _)| *v), Some(value), "{what}");
                         assert!(
                             firsts
@@ -17385,12 +17506,12 @@ mod tests {
         };
         egs.listening(listener, |egs| {
             egs.init(&board, [&[1, 2, 8], &[1, 20]]); // A B H, A T
-            egs.solve(0).unwrap();
+            egs.solve(0, &mut None).unwrap();
             assert!(egs.searched() > 1, "{} nodes", egs.searched());
             assert_eq!(egs.searched(), *heard.lock().unwrap());
             *heard.lock().unwrap() = 0;
             egs.init(&board, [&[1, 2, 8], &[1, 20]]);
-            egs.solve(0).unwrap();
+            egs.solve(0, &mut None).unwrap();
             assert_eq!(egs.searched(), *heard.lock().unwrap());
         });
     }
@@ -17417,7 +17538,7 @@ mod tests {
         let mut board = empty_board();
         put_word(&mut board, 7, 6, &[1, 20]); // AT
         egs.init(&board, [&[1, 2], &[8, 20]]); // A B, H T
-        egs.solve(0).unwrap();
+        egs.solve(0, &mut None).unwrap();
         let held = egs.work_buffer.table.held;
         assert!(held > 0, "the solve left nothing in the table");
         let vocab = crate::movegen::Vocab::bare(&kwg);
@@ -17478,7 +17599,7 @@ mod tests {
         let mut board = empty_board();
         put_word(&mut board, 7, 6, &[1, 20]); // AT
         egs.init(&board, [&[1, 2], &[8, 20]]); // A B, H T
-        let value = egs.solve(0).unwrap();
+        let value = egs.solve(0, &mut None).unwrap();
         let held = egs.work_buffer.table.held;
         assert!(held > 0, "the solve left nothing in the table");
         let mut kept = egs.take_table();
@@ -17528,7 +17649,7 @@ mod tests {
         );
         assert_eq!(same.work_buffer.table.held, held);
         same.init(&board, [&[1, 2], &[8, 20]]);
-        assert_eq!(same.solve(0).unwrap(), value);
+        assert_eq!(same.solve(0, &mut None).unwrap(), value);
     }
 
     #[test]
@@ -17549,8 +17670,8 @@ mod tests {
                 let tabled = vocab.with_tables(Some(std::sync::Arc::clone(arm_tables)));
                 let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-                let v = egs.solve(0).unwrap();
-                egs.collect_pv(0, &mut pv).unwrap();
+                let v = egs.solve(0, &mut None).unwrap();
+                egs.collect_pv(0, &mut pv, &mut None).unwrap();
 
                 let a = gc.alphabet();
                 let mut board = pos.board.clone();
@@ -17639,8 +17760,8 @@ mod tests {
                 let tabled = vocab.with_tables(Some(std::sync::Arc::clone(arm_tables)));
                 let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-                let v = egs.solve(0).unwrap();
-                egs.collect_pv(0, &mut pv).unwrap();
+                let v = egs.solve(0, &mut None).unwrap();
+                egs.collect_pv(0, &mut pv, &mut None).unwrap();
 
                 let a = gc.alphabet();
                 let board_pts: i32 = pos.board.iter().map(|&t| a.scaled_score(t).raw()).sum();
@@ -17770,9 +17891,9 @@ mod tests {
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
         egs.init_after_scoreless_turns(&empty_board(), racks, passes, zeros);
-        let value = egs.solve(player_idx).unwrap();
+        let value = egs.solve(player_idx, &mut None).unwrap();
         let mut pv = Vec::new();
-        egs.collect_pv(player_idx, &mut pv).unwrap();
+        egs.collect_pv(player_idx, &mut pv, &mut None).unwrap();
         let line = pv
             .into_iter()
             .map(|(_, play)| match play {
@@ -17842,7 +17963,7 @@ mod tests {
         let racks: [&[u8]; 2] = [&[2, 2], &[26]]; // B B, Z
         let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
         egs.init(&board, racks);
-        let whole = egs.solve(0).unwrap();
+        let whole = egs.solve(0, &mut None).unwrap();
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut fresh = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
@@ -17855,7 +17976,7 @@ mod tests {
         // the principal variation goes past the pass to the play out
         let mut line = Vec::new();
         fresh.work_buffer.finished = 2;
-        fresh.collect_pv(0, &mut line).unwrap();
+        fresh.collect_pv(0, &mut line, &mut None).unwrap();
         assert_eq!(line.len(), 3, "the line: a B, the pass, the other B");
     }
 
@@ -17897,7 +18018,7 @@ mod tests {
                     Ok(())
                 };
                 let solved = egs
-                    .listening(listener, |egs| egs.solve_within(mover, &never))
+                    .listening(listener, |egs| egs.solve_within(mover, &never, &mut None))
                     .unwrap();
                 assert!(
                     solved.exact,
@@ -17986,7 +18107,8 @@ mod tests {
                         Ok(())
                     };
                     egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-                    let solved = egs.listening(listener, |egs| egs.solve_within(mover, limits));
+                    let solved =
+                        egs.listening(listener, |egs| egs.solve_within(mover, limits, &mut None));
                     values.push(solved.unwrap().value);
                     depths.push(heard.lock().unwrap().clone());
                 }
@@ -18058,8 +18180,9 @@ mod tests {
                         }
                         Ok(())
                     };
-                    let whole =
-                        (egs.listening(listener, |egs| egs.solve_within(mover, limits))).unwrap();
+                    let whole = (egs
+                        .listening(listener, |egs| egs.solve_within(mover, limits, &mut None)))
+                    .unwrap();
                     let passes = heard.lock().unwrap().clone();
                     let last = passes.last().unwrap().0;
                     for depth in 1..=last + 1 {
@@ -18071,6 +18194,7 @@ mod tests {
                                 mover,
                                 std::num::NonZeroU8::new(depth.cast_unsigned()).unwrap(),
                                 limits,
+                                &mut None,
                             )
                             .unwrap();
                         let got = (to.value, to.depth, to.exact);
@@ -18147,7 +18271,7 @@ mod tests {
             LOOKS.store(0, Relaxed);
             FROM.store(from, Relaxed);
             let solved = egs
-                .listening(listener, |egs| egs.solve_within(0, &limits))
+                .listening(listener, |egs| egs.solve_within(0, &limits, &mut None))
                 .unwrap();
             if solved.exact {
                 continue;
@@ -18261,7 +18385,9 @@ mod tests {
                     Ok(())
                 };
                 let full = egs
-                    .listening(listener, |egs| egs.solve_within(mover, &states(usize::MAX)))
+                    .listening(listener, |egs| {
+                        egs.solve_within(mover, &states(usize::MAX), &mut None)
+                    })
                     .unwrap();
                 let passes = heard.lock().unwrap().clone();
                 assert!(
@@ -18274,15 +18400,15 @@ mod tests {
                 };
                 // the first pass finishes whatever the limit, even with the
                 // table past it from the solve before
-                let again = egs.solve_within(mover, &states(1)).unwrap();
+                let again = egs.solve_within(mover, &states(1), &mut None).unwrap();
                 assert_eq!(again.value, full.value, "[{name}] the first pass finished");
                 // stopped at the second pass's first node: the first pass's
                 // best
                 let mut egs = fresh(&pos);
-                let first = egs.solve_within(mover, &states(h1)).unwrap();
+                let first = egs.solve_within(mover, &states(h1), &mut None).unwrap();
                 assert_eq!(egs.searched(), nodes, "[{name}] no node past the pass");
                 let mut line = Vec::new();
-                egs.collect_pv(mover, &mut line).unwrap();
+                egs.collect_pv(mover, &mut line, &mut None).unwrap();
                 let Some((_, best)) = line.first().cloned() else {
                     continue;
                 };
@@ -18301,7 +18427,9 @@ mod tests {
                         Ok(())
                     };
                     let solved = egs
-                        .listening(listener, |egs| egs.solve_within(mover, &states(cap)))
+                        .listening(listener, |egs| {
+                            egs.solve_within(mover, &states(cap), &mut None)
+                        })
                         .unwrap();
                     // it stops at the first node to see the table at the limit
                     let held = held.lock().unwrap();
@@ -18312,7 +18440,7 @@ mod tests {
                     if solved.exact || solved.depth != 1 {
                         continue;
                     }
-                    egs.collect_pv(mover, &mut line).unwrap();
+                    egs.collect_pv(mover, &mut line, &mut None).unwrap();
                     let (value, play) = line.first().cloned().unwrap();
                     assert_eq!(
                         Some(value),
@@ -18647,11 +18775,16 @@ mod tests {
         {
             for mover in 0..2u8 {
                 let mut egs = fresh(&pos);
-                let exact = egs.solve(mover).unwrap();
+                let exact = egs.solve(mover, &mut None).unwrap();
                 let held = egs.work_buffer.table.held;
                 let mut egs = fresh(&pos);
                 let play = egs
-                    .best_move_to_win(mover, equity::Equity::new(0), &super::Limits::NONE)
+                    .best_move_to_win(
+                        mover,
+                        equity::Equity::new(0),
+                        &super::Limits::NONE,
+                        &mut None,
+                    )
                     .unwrap()
                     .unwrap();
                 assert_eq!(
@@ -18689,7 +18822,7 @@ mod tests {
                         );
                         let mut egs = fresh(&pos);
                         let play = egs
-                            .best_move_to_win(mover, lead, &states(cap))
+                            .best_move_to_win(mover, lead, &states(cap), &mut None)
                             .unwrap()
                             .unwrap();
                         if won.is_none() {
@@ -18701,9 +18834,9 @@ mod tests {
                         );
                         found += 1;
                         let mut alone = fresh(&pos);
-                        alone.solve_within(mover, &states(cap)).unwrap();
+                        alone.solve_within(mover, &states(cap), &mut None).unwrap();
                         let mut line = Vec::new();
-                        alone.collect_pv(mover, &mut line).unwrap();
+                        alone.collect_pv(mover, &mut line, &mut None).unwrap();
                         kept +=
                             usize::from(move_value(&mut fresh(&pos), mover, &line[0].1) <= margin);
                     }
@@ -18798,7 +18931,7 @@ mod tests {
         let peg = uncut_peg(&mut egs, position).unwrap().unwrap();
         egs.init(&board, [&mover_rack[..], &[5, 8, 19][..]]);
         let value = egs
-            .evaluate(0, &super::Limits::NONE)
+            .evaluate(0, &super::Limits::NONE, &mut None)
             .unwrap()
             .value
             .unwrap();
@@ -18881,7 +19014,7 @@ mod tests {
                 unseen_tally[tile as usize] += 1;
             }
             own.init_after_scoreless_turns(&board, [rack, other], 0, 0);
-            let value = own.solve(0).unwrap();
+            let value = own.solve(0, &mut None).unwrap();
             for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
                 for lead in [e(0), e(-3000), e(5000)] {
                     let mut position = bag_position(&board, rack, &unseen_tally, 0, lead);
@@ -19984,7 +20117,7 @@ mod tests {
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(gc, &tabled).unwrap();
             // the Q against the other's A with an empty bag
             egs.init(&board, [&[q][..], &[a][..]]);
-            let empty = egs.solve(0).unwrap();
+            let empty = egs.solve(0, &mut None).unwrap();
             assert_eq!(empty == e(-9000), ends);
             // two in the bag, the other holding one of the A, H, and T (1, 4,
             // and 1)
@@ -20027,7 +20160,7 @@ mod tests {
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
             // the Q against the other's A with an empty bag
             egs.init_after_scoreless_turns(&board, [&[q][..], &[a][..]], passes, 1);
-            let empty = egs.solve(0).unwrap();
+            let empty = egs.solve(0, &mut None).unwrap();
             assert_eq!(empty == e(-9000), ends);
             // two in the bag, the other holding one of the A, H, and T (1, 4,
             // and 1)
@@ -20057,7 +20190,7 @@ mod tests {
         let mut egs =
             EndgameSolver::<kwg::Node24, kwg::Node24>::new(&four_passes, &tabled).unwrap();
         egs.init_after_scoreless_turns(&board, [&[q][..], &[a][..]], 5, 5);
-        assert_eq!(egs.solve(0).unwrap(), e(-9000));
+        assert_eq!(egs.solve(0, &mut None).unwrap(), e(-9000));
         let mut position = bag_position(&board, &[q], &unseen_tally, 2, e(0));
         position.scoreless = [5, 5];
         let result = egs
@@ -20273,7 +20406,7 @@ mod tests {
                         let theirs = match left.iter().position(|&c| c != 0) {
                             None => {
                                 drawn_two += 1;
-                                own.solve(1).unwrap()
+                                own.solve(1, &mut None).unwrap()
                             }
                             Some(_) => {
                                 drawn_one += 1;
@@ -20351,7 +20484,7 @@ mod tests {
             let (passes, zeros) = (u16::from(pos.passes), u16::from(pos.zeros));
             r.own
                 .init_after_scoreless_turns(&pos.board, racks, passes, zeros);
-            return f64::from(r.own.solve(pos.mover).unwrap().raw());
+            return f64::from(r.own.solve(pos.mover, &mut None).unwrap().raw());
         }
         let key = pos.key();
         if let Some(&value) = r.known.get(&key) {
@@ -20787,7 +20920,7 @@ mod tests {
                         f64::from(-2 * gc.alphabet().scaled_rack_score(theirs).raw())
                     } else {
                         r.own.init(&placed.board, [&racks[0], &racks[1]]);
-                        f64::from(r.own.solve(info.mover ^ 1).unwrap().raw())
+                        f64::from(r.own.solve(info.mover ^ 1, &mut None).unwrap().raw())
                     };
                     let margin = f64::from(score.raw()) - ev;
                     return (super::beats(lead + margin, 0.0), margin);

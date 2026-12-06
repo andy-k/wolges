@@ -2922,7 +2922,7 @@ impl Session {
     {
         let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, true)?;
         let play = listened(&mut solver, self.quiet, None, |solver| {
-            solver.best_move_to_win(state.turn, lead, limits)
+            solver.best_move_to_win(state.turn, lead, limits, &mut None)
         });
         self.keep_endgame_solver(solver)?;
         play
@@ -5207,7 +5207,7 @@ impl Session {
         state: &game_state::GameState,
     ) -> error::Returns<Vec<String>> {
         let mut line = Vec::new();
-        solver.collect_pv(state.turn, &mut line)?;
+        solver.collect_pv(state.turn, &mut line, &mut None)?;
         let mut state = state.clone();
         let mut rng = GameRng::seed_from_u64(0);
         let mut text = Vec::new();
@@ -5517,7 +5517,7 @@ fn solve_endgame<const TWO_SEATS: bool>(
     printer: Option<&Printer>,
 ) -> error::Returns<endgame::Solved> {
     listened(solver, quiet, printer, |solver| {
-        solver.solve_within(state.turn, limits)
+        solver.solve_within(state.turn, limits, &mut None)
     })
 }
 
@@ -9203,7 +9203,7 @@ mod tests {
         for scoreless in [(0, 0), (1, 1)] {
             let state = small_endgame(&mut session, scoreless);
             let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
-            let firsts = solver.value_first_moves(0, &limits).unwrap();
+            let firsts = solver.value_first_moves(0, &limits, &mut None).unwrap();
             session.keep_endgame_solver(solver).unwrap();
             assert!(firsts.len() > 2, "{}", firsts.len());
             for first in firsts {
@@ -9620,7 +9620,7 @@ mod tests {
         assert!(solved.exact);
         // nothing can be played, so the side to move passes
         let mut line = Vec::new();
-        solver.collect_pv(0, &mut line).unwrap();
+        solver.collect_pv(0, &mut line, &mut None).unwrap();
         assert!(matches!(&line[0].1, movegen::Play::Exchange { tiles } if tiles.is_empty()));
         // the line as the moves list shows it, its players numbered as the
         // shell numbers them

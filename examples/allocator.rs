@@ -470,7 +470,7 @@ mod growth {
             let mut egs =
                 endgame::EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &vocab).unwrap();
             egs.init(&board, [&racks[0], &racks[1]]);
-            let solved = egs.solve_within(0, &NO_MEMORY_LIMIT).unwrap();
+            let solved = egs.solve_within(0, &NO_MEMORY_LIMIT, &mut None).unwrap();
             (solved.value, solved.exact, solved.out_of_memory)
         };
         let (want, largest) = largest_in(solve);
