@@ -8183,13 +8183,19 @@ impl<
         ) else {
             return Ok(true); // stopped, nothing valued
         };
-        let deal = &sub.work_buffer.lane_pool.deal.clone();
         let (other_endgames, other_nodes) = (&AtomicU64::new(0), &AtomicU64::new(0));
         // each other thread's table and lane pool as the pass before left them
         let mut kept = std::mem::take(&mut state.tables);
         kept.resize_with(threads - 1, || None);
         let mut pools = std::mem::take(&mut state.lanes);
         pools.resize_with(threads - 1, LanePool::new);
+        if !LEAN {
+            // the main solver's deal, read before its search takes sub
+            let (deal, most) = (&sub.work_buffer.lane_pool.deal, gc.rack_size());
+            for lanes in &mut pools {
+                lanes.adopt_deal(deal, most as usize);
+            }
+        }
         // and its solver and generator, made at its first pass and kept
         let mut helpers = std::mem::take(&mut sub.helpers);
         helpers.resize_with(threads - 1, || None);
@@ -8214,9 +8220,6 @@ impl<
                         let _ = own.give_table(table);
                     }
                     own.work_buffer.lane_pool = lanes;
-                    if !LEAN {
-                        own.pool_lanes_as(deal);
-                    }
                     let limits = BagLimits::on_the_clock(on_one_clock.clone());
                     let mut mg = match own.take_mg(&limits) {
                         Ok(mg) => mg,
