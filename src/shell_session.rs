@@ -1758,8 +1758,7 @@ impl Session {
                 String::new()
             }
             "play" | "phony" => {
-                let phony = words[0] == "phony";
-                let placed = self.placed_by_word(args, phony)?;
+                let placed = self.placed_by_word(args)?;
                 let args = &placed[..];
                 if self.game.is_some() && self.seats[self.state.turn as usize] == Seat::Given {
                     // what a player whose seat is given held: what they were
@@ -2927,11 +2926,12 @@ impl Session {
     }
 
     // a place move typed as its word alone, or with its score too: where on
-    // the board the word goes. The one place, or the one with that score, is
-    // read as if typed with its coordinate; when more than one place fits, or
-    // none has the score, each place is listed with its score. A seat given
-    // may place any tiles; the mover's own may place only its rack's.
-    fn placed_by_word(&mut self, args: &[String], phony: bool) -> error::Returns<Vec<String>> {
+    // the board the word goes, whether or not the words it forms are in the
+    // lexicon. The one place, or the one with that score, is read as if typed
+    // with its coordinate; when more than one place fits, or none has the
+    // score, each place is listed with its score. A seat given may place any
+    // tiles; the mover's own may place only its rack's.
+    fn placed_by_word(&mut self, args: &[String]) -> error::Returns<Vec<String>> {
         let dim = self.game_config.board_layout().dim();
         let (word, wanted) = match args {
             [word] if word != "pass" && notation::parse_coord(word, dim).is_none() => (word, None),
@@ -3000,12 +3000,6 @@ impl Session {
                         .validate_play(board_snapshot, &state, &play)
                         .is_err()
                     {
-                        continue;
-                    }
-                    let mut invalid = false;
-                    self.play_scorer
-                        .find_invalid_words(board_snapshot, &play, |_: &[u8]| invalid = true);
-                    if invalid && !phony {
                         continue;
                     }
                     let score =
@@ -6370,6 +6364,39 @@ mod tests {
             run(&mut by_word, line).unwrap();
         }
         assert_eq!(by_word.gcg_text().unwrap(), by_coord.gcg_text().unwrap());
+    }
+
+    #[test]
+    #[inline]
+    fn a_word_typed_alone_goes_where_it_fits_whatever_words_it_forms() {
+        // TEEE, four letters, so in no list of the tiny lexicon, fits one
+        // place, down from the T of AT: typed alone it is played there, and
+        // with its score too, but not with another score
+        let start = ["new 7", "rack AETAETE", "play 8G AT", "rack EEE"];
+        let mut alone = session();
+        for line in start.iter().chain(&["play TEEE"]) {
+            run(&mut alone, line).unwrap();
+        }
+        let played = alone.game.as_ref().unwrap().turns[1].play.clone();
+        let movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            score,
+            ..
+        } = &played
+        else {
+            panic!("not a placement");
+        };
+        assert_eq!((*down, *lane, *idx), (true, 7, 7));
+        let score = score.descaled().raw();
+        let mut scored = session();
+        for line in start {
+            run(&mut scored, line).unwrap();
+        }
+        assert!(run(&mut scored, &format!("play TEEE {}", score + 1)).is_err());
+        run(&mut scored, &format!("play TEEE {score}")).unwrap();
+        assert!(scored.game.as_ref().unwrap().turns[1].play == played);
     }
 
     #[test]
