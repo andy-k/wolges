@@ -17,6 +17,7 @@ mod inference;
 mod opponent_rack;
 mod prune;
 mod score;
+mod threats;
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 
@@ -619,8 +620,10 @@ pub struct Session {
     score_state: Option<game_state::GameState>, // score's, for a seat given
     score_words: (Vec<u8>, Vec<usize>), // score's missing words, each's end
     pruning: (Vec<wolges::bites::Bites>, wolges::build::Builder), // prune's
-    infer_fuzz: f64,                 // how fast inferred racks grow unlikely
-    weigh_passes: bool,              // whether an inference weighs a pass too
+    threats: Option<threats::HeldThreats>, // the last threats question asked
+    threats_room: Option<wolges::threats::ThreatsRoom<u128, true, true>>,
+    infer_fuzz: f64,    // how fast inferred racks grow unlikely
+    weigh_passes: bool, // whether an inference weighs a pass too
     infer_scratch: inference::InferScratch,
     play_scorer: play_scorer::PlayScorer,
     sim: Option<Sim>, // of the position shown; any change to the game ends it
@@ -881,6 +884,30 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "prune FILE",
         "write that graph, the lexicon's words the board shown can still take whatever the racks, to FILE, a new .kbwg file for lexicon to read",
     ),
+    (
+        "threats [MOVE] count N [squares]",
+        "list what the opponent may play next by score, over every rack they may hold, after the side to move plays MOVE (as play takes it), else what the side to move may play on the board shown: how many racks and plays, the best play's expected score, and the chance of a bingo; the N best plays, each with the chance their rack holds it; with squares, each square some play reaches with its best score, the chance of a play there scoring it, the expected best there, and the chance of any play there; weighed to the end, a line a second, Ctrl-C in a file sourced stopping it",
+    ),
+    (
+        "threats ... square SQUARE",
+        "the same, listing only the plays that place a tile on SQUARE (as 8H or H8)",
+    ),
+    (
+        "threats ... unseen TILES",
+        "the same, the tiles unseen these, as one who sees no rack counts them",
+    ),
+    (
+        "threats ... known TILES",
+        "the same, the opponent known to hold TILES",
+    ),
+    (
+        "threats ... kept LEAVE WEIGHT ...",
+        "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
+    ),
+    (
+        "threats show [count N] [square SQUARE] [squares]",
+        "list the last threats question again, as threats lists it",
+    ),
     ("log", "list the commands that built this session"),
     (
         "save FILE",
@@ -983,6 +1010,8 @@ impl Session {
             score_state: None,
             score_words: (Vec::new(), Vec::new()),
             pruning: (Vec::new(), wolges::build::Builder::default()),
+            threats: None,
+            threats_room: None,
             infer_fuzz: infer::FUZZ,
             weigh_passes: false,
             infer_scratch: inference::InferScratch::new(),
@@ -2608,6 +2637,7 @@ impl Session {
             "hooks" => return self.hooks(args, &mut std::io::stdout()),
             "score" => return self.score(args, &mut std::io::stdout()),
             "prune" => return self.prune(args, &mut std::io::stdout()),
+            "threats" => return self.threats_command(args, &mut std::io::stdout()),
             "gen" => {
                 let n = match args {
                     [] => DEFAULT_GEN_COUNT,
