@@ -1098,21 +1098,24 @@ RUNNING GENBLEND.SH
 genblend.sh builds the mixed table of "Mixing two tables beats either one", all
 three stages in one command:
 
-    ./genblend.sh [options] [count-per-gen]...
+    ./genblend.sh [options]
 
-The game options mean what they mean for genleaves.sh. Trailing counts, if
-given, spell out the self-play generations as games, or as
+The game options mean what they mean for genleaves.sh. --generations spells
+out the self-play generations, comma separated, each as games, or as
 games:samples-of-every-rack to force every rack to that many samples,
-defaulting to 10000000 10000000 -- two generations of ten million games with no
-rack forced, the recipe "Mixing two tables beats either one" settles on;
-100000000:500 100000000:1000 is the larger recipe it measured level with. Each
+defaulting to 10000000,10000000 -- two generations of ten million games with
+no rack forced, the recipe "Mixing two tables beats either one" settles on;
+100000000:500,100000000:1000 is the larger recipe it measured level with. Each
 stage is skipped if its result is already on disk, so an interrupted run
 carries on rather than replaying finished generations, and each generation's
 per-game log is deleted once its summary is renamed, because that log runs to
 hundreds of megabytes a generation, gigabytes at a hundred million games, and
 nothing downstream reads it.
 
-Options, each written before the counts:
+Options:
+  --generations N[:S],...
+                    the self-play generations, as above (default
+                    10000000,10000000)
   --recipe LIST     board counts for the census stage (default 3x256,2048)
   --weight W        how much of the self-play table the mix takes, 0 being the
                     census alone and 1 self-play alone (default 0.5)

@@ -13,15 +13,19 @@ usage 2: (a game whose word graph is a .kbwg)
   cp -ip ../.../DSW25.kbwg .
   ../genblend.sh --preset dutch
 usage 3: (spell out the self-play generations: games[:min_samples_per_rack])
-  ../genblend.sh --preset english 100000000:500 100000000:1000
+  ../genblend.sh --preset english --generations 100000000:500,100000000:1000
 usage 4: (a small run of every stage)
-  ../genblend.sh --recipe 64,256 --preset english 200000:100 200000:200
+  ../genblend.sh --recipe 64,256 --preset english --generations 200000:100,200000:200
 usage 5: (jumbled rules, whose word graph is a .kad)
   cp -ip ../.../CSW24.kad .
   ../genblend.sh --preset english --jumbled
 usage 6: (no self-play: the two censuses blended, W of the weighted one)
   ../genblend.sh --preset english --census-blend W
 options:
+  --generations N[:S],...
+                    the self-play generations, comma separated, each a game
+                    count N, or N:S to force every rack to S samples. Default
+                    10000000,10000000.
   --recipe LIST     board counts for the census, comma separated, each N or KxN
                     (K generations of N boards). Default 3x256,2048.
   --completion-weights  weight the census by draws after setting aside the
@@ -65,6 +69,8 @@ if [ "$#" -eq 0 ]; then
 fi
 
 recipe="3x256,2048"
+generations="10000000,10000000"
+generations_given=false
 weight="0.5"
 weight_given=false
 census_blend=""
@@ -82,9 +88,10 @@ racks_mode=""
 leave_bin=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --)
-      shift
-      break
+    --generations)
+      generations="${2:?--generations needs a list}"
+      generations_given=true
+      shift 2
       ;;
     --recipe)
       recipe="${2:?--recipe needs a board count list}"
@@ -157,12 +164,9 @@ while [ "$#" -gt 0 ]; do
       usage
       exit 0
       ;;
-    -*)
+    *)
       echo "unknown option $1" >&2
       exit 2
-      ;;
-    *)
-      break
       ;;
   esac
 done
@@ -195,8 +199,8 @@ if [ "$census_blend" ]; then
     echo "--census-blend plays no self-play: drop --seed" >&2
     exit 1
   fi
-  if [ "$#" -gt 0 ]; then
-    echo "--census-blend plays no self-play: drop the generations ($*)" >&2
+  if [ "$generations_given" = true ]; then
+    echo "--census-blend plays no self-play: drop --generations" >&2
     exit 1
   fi
 fi
@@ -222,8 +226,12 @@ if [ ! "$buildlex_tiles" ]; then
   fi
 fi
 
-if [ "$#" -eq 0 ] && [ ! "$census_blend" ]; then
-  set -- 10000000 10000000
+# the self-play generations, one a word, unless the census blend plays none
+if [ "$census_blend" ]; then
+  set --
+else
+  IFS=, read -r -a generation_list <<<"$generations"
+  set -- "${generation_list[@]}"
 fi
 
 kwg=""
