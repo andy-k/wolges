@@ -839,8 +839,8 @@ struct Position {
     board: String,
     #[arg(long, help = "the rack of the player to move, such as AEINRST")]
     rack: Option<String>,
-    #[arg(long, default_value_t = 10, help = "how many moves to list")]
-    moves: usize,
+    #[arg(long, help = "how many moves to list (every one if omitted)")]
+    moves: Option<usize>,
     #[arg(
         long,
         value_name = "FILE",
@@ -10088,13 +10088,13 @@ fn print_moves<N: kwg::Node, L: kwg::Node>(
     move_generator: &mut movegen::KurniaMoveGenerator,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     rack: &[u8],
-    num_moves: usize,
+    num_moves: Option<usize>,
     dynamic_leaves: Option<klv::DynamicLeavesRef<'_>>,
 ) -> error::Returns<()> {
     move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
         board_snapshot,
         rack,
-        max_gen: num_moves,
+        max_gen: num_moves.unwrap_or(usize::MAX),
         num_exchanges_by_this_player: 0,
         pass_policy: movegen::PassPolicy::OnlyWhenForced,
         dynamic_leaves,
@@ -10113,7 +10113,7 @@ fn print_moves<N: kwg::Node, L: kwg::Node>(
 struct PositionParams<'a> {
     fen: &'a str,
     rack: Option<&'a str>,
-    num_moves: usize,
+    num_moves: Option<usize>,
     dynamic_out: Option<&'a str>,
     threads: usize,
     lean: bool,
@@ -10307,11 +10307,15 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
         None
     };
     if let Some(rack) = rack {
+        let shown = match num_moves {
+            Some(n) => format!("the best {n} moves"),
+            None => "every move".to_string(),
+        };
         let board_snapshot = movegen::BoardSnapshot::new(&board_tiles, &game_config, vocab, &klv);
         let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
         writeln!(
             boxed_stdout_or_stderr(),
-            "rack {rack}: the best {num_moves} moves by the leaves"
+            "rack {rack}: {shown} by the leaves"
         )?;
         print_moves(
             &mut move_generator,
@@ -10323,7 +10327,7 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
         if let Some((lat, add, full_v)) = &lattice {
             writeln!(
                 boxed_stdout_or_stderr(),
-                "rack {rack}: the best {num_moves} moves by dynamic leaves"
+                "rack {rack}: {shown} by dynamic leaves"
             )?;
             print_moves(
                 &mut move_generator,
