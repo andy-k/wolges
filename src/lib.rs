@@ -58,6 +58,7 @@ pub mod sim;
 pub mod simmer;
 pub mod stats;
 pub mod text;
+pub mod threats;
 pub mod win_pct;
 pub mod woadwage;
 pub mod zone;
