@@ -54,10 +54,9 @@ two binaries with no arguments to see every option:
 
 The first step plays games and logs what happened. Each run writes a batch of
 games to a randomly named log file such as log-60abcdef; the name carries a
-run stamp, and two runs never overwrite each other's logs. These two are the
-same -- play with no leave table on either side:
+run stamp, and two runs never overwrite each other's logs. This plays with no
+leave table on either side:
 
-  cargo run --release --bin leave -- autoplay CSW24.kwg - -
   cargo run --release --bin leave -- autoplay CSW24.kwg - - 1000000
 
 The two arguments after the word graph are the tables for player 0 and player

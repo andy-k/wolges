@@ -361,7 +361,7 @@ struct SelfPlay {
     leave0: String,
     #[arg(help = "player 2's leaves (- for none)")]
     leave1: String,
-    #[arg(default_value_t = 1_000_000)]
+    #[arg(help = "the games to play")]
     games: u64,
     #[arg(
         default_value_t = 0,
