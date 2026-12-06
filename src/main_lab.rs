@@ -123,6 +123,7 @@ enum Task {
         klv: String,
         out: String,
         games: u64,
+        moves: usize,
         seed: Option<u64>,
         seeds: std::num::NonZeroU64,
         quiet: bool,
@@ -157,6 +158,7 @@ impl clap::FromArgMatches for Task {
                 klv: required(matches, "klv")?,
                 out: required(matches, "out")?,
                 games: required(matches, "games")?,
+                moves: required(matches, "moves")?,
                 seed: matches.get_one::<u64>("seed").copied(),
                 seeds: required(matches, "seeds")?,
                 quiet: matches.get_flag("quiet"),
@@ -190,7 +192,7 @@ impl clap::Subcommand for Task {
             )
             .subcommand(
                 clap::Command::new("positional-fit")
-                    .about("play hasty games, play each of deft's moves out by hasty at every turn with tiles in the bag, and fit the positional term's values to how each did against its equity")
+                    .about("play hasty games, at every turn with tiles in the bag play out by hasty each move within deft's window of the best and at least the best MOVES by equity, with every move tied with the last of them, and fit the positional term's values to how each did against its equity")
                     .arg(
                         clap::Arg::new("kwg")
                             .value_name("KWG")
@@ -218,6 +220,15 @@ impl clap::Subcommand for Task {
                             .required(true)
                             .value_parser(clap::value_parser!(u64))
                             .help("games a seed"),
+                    )
+                    .arg(
+                        clap::Arg::new("moves")
+                            .value_name("MOVES")
+                            .required(true)
+                            .value_parser(clap::value_parser!(usize))
+                            .help(
+                                "the fewest moves played out at a turn: the best by equity, with every move tied with the last of them",
+                            ),
                     )
                     .arg(
                         clap::Arg::new("seed")
@@ -379,6 +390,7 @@ fn run(
             klv: klv_path,
             out,
             games,
+            moves,
             seed,
             seeds,
             quiet,
@@ -392,6 +404,7 @@ fn run(
                 PositionalFitParams {
                     out,
                     num_games: games,
+                    min_moves: moves,
                     seed,
                     num_seeds: seeds.get(),
                     threads,
@@ -1923,23 +1936,20 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     Ok(())
 }
 
-#[inline]
-fn every_count_divides(field: usize) -> i64 {
-    (1..=field as i64).fold(1, |multiple, k| {
-        let (mut a, mut b) = (multiple, k);
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
-        multiple / a * k
-    })
+// a part's sums over its turns, kept by how many moves a turn weighs (k): a
+// move's values less the turn's means, times k, are integers, so their
+// products in pairs sum exactly; a fit divides each k's sums by k squared
+struct WithinSums {
+    columns: usize,
+    by_moves: Vec<(usize, MovesSums)>, // by k, the fewest moves first
+    rows: u64,
+    positions: u64,
 }
 
-struct WithinSums {
+struct MovesSums {
     xx: Vec<i128>,
     xy: Vec<i128>,
     yy: i128,
-    rows: u64,
-    positions: u64,
 }
 
 struct WithinScratch {
@@ -1950,32 +1960,52 @@ struct WithinScratch {
 impl WithinSums {
     fn new(columns: usize) -> Self {
         Self {
-            xx: vec![0; columns * columns],
-            xy: vec![0; columns],
-            yy: 0,
+            columns,
+            by_moves: Vec::new(),
             rows: 0,
             positions: 0,
         }
     }
 
+    // the sums of the turns weighing k moves, empty until one is added
+    #[inline]
+    fn of_moves(&mut self, k: usize) -> &mut MovesSums {
+        let n = self.columns;
+        let at = match self.by_moves.binary_search_by_key(&k, |&(moves, _)| moves) {
+            Ok(at) => at,
+            Err(at) => {
+                let empty = MovesSums {
+                    xx: vec![0; n * n],
+                    xy: vec![0; n],
+                    yy: 0,
+                };
+                self.by_moves.insert(at, (k, empty));
+                at
+            }
+        };
+        &mut self.by_moves[at].1
+    }
+
     fn add(&mut self, other: &Self) {
-        for (sum, part) in self.xx.iter_mut().zip(&other.xx) {
-            *sum += part;
+        for (k, theirs) in &other.by_moves {
+            let ours = self.of_moves(*k);
+            for (sum, part) in ours.xx.iter_mut().zip(&theirs.xx) {
+                *sum += part;
+            }
+            for (sum, part) in ours.xy.iter_mut().zip(&theirs.xy) {
+                *sum += part;
+            }
+            ours.yy += theirs.yy;
         }
-        for (sum, part) in self.xy.iter_mut().zip(&other.xy) {
-            *sum += part;
-        }
-        self.yy += other.yy;
         self.rows += other.rows;
         self.positions += other.positions;
     }
 
     #[inline]
-    fn add_position(&mut self, xs: &[i64], ys: &[i64], scale: i64, scratch: &mut WithinScratch) {
-        let n = self.xy.len();
+    fn add_position(&mut self, xs: &[i64], ys: &[i64], scratch: &mut WithinScratch) {
+        let n = self.columns;
         let k = ys.len();
-        debug_assert!(k > 0 && xs.len() == k * n && scale % k as i64 == 0);
-        let (scale, per) = (scale as i128, (scale / k as i64) as i128);
+        debug_assert!(k > 0 && xs.len() == k * n);
         let WithinScratch {
             column_sums,
             nonzero,
@@ -1988,22 +2018,24 @@ impl WithinSums {
             }
         }
         let y_sum = ys.iter().sum::<i64>() as i128;
+        let times = k as i128;
+        let sums = self.of_moves(k);
         for (row, &y) in xs.chunks_exact(n).zip(ys) {
             nonzero.clear();
             nonzero.extend((row.iter().zip(column_sums.iter()).enumerate()).filter_map(
                 |(j, (&x, &sum))| {
-                    let d = scale * x as i128 - per * sum as i128;
+                    let d = times * x as i128 - sum as i128;
                     (d != 0).then_some((j, d))
                 },
             ));
-            let dy = scale * y as i128 - per * y_sum;
+            let dy = times * y as i128 - y_sum;
             for (at, &(a, da)) in nonzero.iter().enumerate() {
-                self.xy[a] += da * dy;
+                sums.xy[a] += da * dy;
                 for &(b, db) in &nonzero[at..] {
-                    self.xx[a * n + b] += da * db;
+                    sums.xx[a * n + b] += da * db;
                 }
             }
-            self.yy += dy * dy;
+            sums.yy += dy * dy;
         }
         self.rows += k as u64;
         self.positions += 1;
@@ -2018,13 +2050,25 @@ struct WithinFit {
 }
 
 #[inline]
-fn fit_within(sums: &WithinSums, scale: i64) -> error::Returns<WithinFit> {
-    let n = sums.xy.len();
-    let square = scale as f64 * scale as f64;
-    let varies = (0..n).map(|j| sums.xx[j * n + j] != 0).collect::<Vec<_>>();
+fn fit_within(sums: &WithinSums) -> error::Returns<WithinFit> {
+    let n = sums.columns;
+    // the turns' values less their means, multiplied in pairs and summed: each
+    // k's exact sums divided by k squared, the fewest moves first
+    let (mut sum_xx, mut sum_xy, mut sum_yy) = (vec![0.0f64; n * n], vec![0.0f64; n], 0.0f64);
+    for (k, part) in &sums.by_moves {
+        let square = *k as f64 * *k as f64;
+        for (to, &from) in sum_xx.iter_mut().zip(&part.xx) {
+            *to += from as f64 / square;
+        }
+        for (to, &from) in sum_xy.iter_mut().zip(&part.xy) {
+            *to += from as f64 / square;
+        }
+        sum_yy += part.yy as f64 / square;
+    }
+    let varies = (0..n).map(|j| sum_xx[j * n + j] != 0.0).collect::<Vec<_>>();
     let on = (0..n).filter(|&j| varies[j]).collect::<Vec<_>>();
     let m = on.len();
-    let table = |a: usize, b: usize| sums.xx[a.min(b) * n + a.max(b)] as f64 / square;
+    let table = |a: usize, b: usize| sum_xx[a.min(b) * n + a.max(b)];
     // the Cholesky factor of the table of the columns that vary, row by row
     let mut lower = vec![0.0f64; m * m];
     let mut shares = vec![0.0f64; n];
@@ -2046,10 +2090,7 @@ fn fit_within(sums: &WithinSums, scale: i64) -> error::Returns<WithinFit> {
             lower[i * m + j] = (table(on[i], on[j]) - dot) / lower[j * m + j];
         }
     }
-    let xy = on
-        .iter()
-        .map(|&j| sums.xy[j] as f64 / square)
-        .collect::<Vec<_>>();
+    let xy = on.iter().map(|&j| sum_xy[j]).collect::<Vec<_>>();
     let mut solved = vec![0.0f64; m];
     for i in 0..m {
         let dot = (0..i).map(|k| lower[i * m + k] * solved[k]).sum::<f64>();
@@ -2061,7 +2102,7 @@ fn fit_within(sums: &WithinSums, scale: i64) -> error::Returns<WithinFit> {
             .sum::<f64>();
         solved[i] = (solved[i] - dot) / lower[i * m + i];
     }
-    let left = sums.yy as f64 / square - solved.iter().zip(&xy).map(|(w, v)| w * v).sum::<f64>();
+    let left = sum_yy - solved.iter().zip(&xy).map(|(w, v)| w * v).sum::<f64>();
     let variance = left / (sums.rows as f64 - sums.positions as f64 - m as f64);
     let mut weights = vec![0.0f64; n];
     let mut errors = vec![f64::NAN; n];
@@ -2264,6 +2305,7 @@ fn positional_rows<N: kwg::Node, L: kwg::Node>(
 struct PositionalFitParams {
     out: String,
     num_games: u64,
+    min_moves: usize,
     seed: Option<u64>,
     num_seeds: u64,
     threads: usize,
@@ -2278,6 +2320,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     PositionalFitParams {
         out,
         num_games,
+        min_moves,
         seed,
         num_seeds,
         threads,
@@ -2299,7 +2342,6 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let most_in_bag = (game_config.alphabet().num_tiles() as usize)
         .saturating_sub(game_config.num_players() as usize * rack_size);
     let num_bands = most_in_bag.div_ceil(rack_size).max(1);
-    let scale = every_count_divides(move_picker::DEFT_FIELD);
     let vocab =
         &wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::Anagrams)?;
     let t0 = std::time::Instant::now();
@@ -2308,12 +2350,17 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let tick = std::sync::atomic::AtomicU64::new(0);
     let weighed = std::sync::atomic::AtomicU64::new(0);
     let parts = num_seeds as usize * num_bands;
-    let sums = std::thread::scope(|s| -> error::Returns<Vec<WithinSums>> {
+    // each part's sums, shared by the threads: exact, so in any order
+    let sums = (0..parts)
+        .map(|_| std::sync::Mutex::new(WithinSums::new(columns.count())))
+        .collect::<Vec<_>>();
+    std::thread::scope(|s| -> error::Returns<()> {
         let mut thread_handles = Vec::new();
         for _ in 0..threads {
             let tables = (&game_config, vocab, &klv);
             let (claimed, tick, weighed, columns) = (&claimed, &tick, &weighed, &columns);
-            thread_handles.push(s.spawn(move || -> error::Returns<Vec<WithinSums>> {
+            let sums = &sums;
+            thread_handles.push(s.spawn(move || -> error::Returns<()> {
                 let (game_config, _, klv) = tables;
                 let mut candidates = movegen::KurniaMoveGenerator::new(game_config);
                 let mut game_state = game_state::GameState::new(game_config);
@@ -2332,7 +2379,6 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
             nonzero: Vec::new(),
         };
                 let mut play = None::<movegen::Play>;
-                let mut sums = (0..parts).map(|_| WithinSums::new(columns.count())).collect::<Vec<_>>();
                 let graphs = vocab;
                 loop {
                     let job = claimed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2347,24 +2393,20 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, klv);
                         let player = game_state.current_player();
                         if bag > 0 {
-                            candidates.gen_moves_unfiltered(&movegen::GenMovesParams {
-                                board_snapshot: &board_snapshot,
-                                rack: &player.rack,
-                                max_gen: move_picker::DEFT_FIELD,
-                                num_exchanges_by_this_player: player.num_exchanges,
-                                pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                                dynamic_leaves: None,
-                            })?;
+                            move_picker::gen_deft_window(
+                                &mut candidates,
+                                &board_snapshot,
+                                (&player.rack, player.num_exchanges),
+                                (move_picker::DEFAULT_DEFT_WINDOW, min_moves),
+                            )?;
                             if candidates.plays.len() >= 2 {
                                 let at = (&game_state, &rng);
                                 positional_rows(columns, tables, at, &candidates.plays, &mut work)?;
                                 let band = ((bag - 1) / rack_size).min(num_bands - 1);
-                                sums[seed_at as usize * num_bands + band].add_position(
-                                    &work.xs,
-                                    &work.ys,
-                                    scale,
-                                    &mut within,
-                                );
+                                sums[seed_at as usize * num_bands + band]
+                                    .lock()
+                                    .map_err(|_| "a positional-fit thread panicked")?
+                                    .add_position(&work.xs, &work.ys, &mut within);
                                 weighed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             }
                         }
@@ -2396,22 +2438,20 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         .ok();
                     }
                 }
-                Ok(sums)
+                Ok(())
             }));
         }
-        let mut merged = (0..parts)
-            .map(|_| WithinSums::new(columns.count()))
-            .collect::<Vec<_>>();
         for handle in thread_handles {
-            let theirs = handle
+            handle
                 .join()
                 .map_err(|_| "a positional-fit thread panicked")??;
-            for (sum, part) in merged.iter_mut().zip(&theirs) {
-                sum.add(part);
-            }
         }
-        Ok(merged)
+        Ok(())
     })?;
+    let sums = (sums.into_iter())
+        .map(|part| part.into_inner())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "a positional-fit thread panicked")?;
     let n = columns.count();
     let mut by_seed = (0..num_seeds as usize)
         .map(|_| WithinSums::new(n))
@@ -2425,9 +2465,9 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         by_band[i % num_bands].add(part);
         pooled.add(part);
     }
-    let fit = fit_within(&pooled, scale)?;
+    let fit = fit_within(&pooled)?;
     let seed_fits = (by_seed.iter())
-        .filter_map(|part| fit_within(part, scale).ok())
+        .filter_map(|part| fit_within(part).ok())
         .collect::<Vec<_>>();
     let points = equity::SCALE as f64;
     writeln!(
@@ -2474,7 +2514,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
             continue;
         }
         let (lo, hi) = (band * rack_size + 1, (band + 1) * rack_size);
-        match fit_within(part, scale) {
+        match fit_within(part) {
             Err(e) => writeln!(
                 boxed_stdout_or_stderr(),
                 "with {lo} to {hi} in the bag before the move: {} positions, no fit: {e}",
@@ -2924,6 +2964,7 @@ mod tests {
             PositionalFitParams {
                 out: out.clone(),
                 num_games: 1,
+                min_moves: 2,
                 seed: Some(1),
                 num_seeds: 1,
                 threads: 1,
@@ -2939,43 +2980,78 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 
-    #[test]
-    fn every_count_of_a_field_divides_its_scale() {
-        assert_eq!(every_count_divides(1), 1);
-        assert_eq!(every_count_divides(4), 12);
-        let scale = every_count_divides(move_picker::DEFT_FIELD);
-        assert!((1..=move_picker::DEFT_FIELD as i64).all(|k| scale % k == 0));
+    // whether two parts' sums are the same, number of moves by number of moves
+    fn same_sums(a: &WithinSums, b: &WithinSums) -> bool {
+        (a.rows, a.positions) == (b.rows, b.positions)
+            && a.by_moves.len() == b.by_moves.len()
+            && (a.by_moves.iter().zip(&b.by_moves))
+                .all(|((k, x), (l, y))| k == l && x.xx == y.xx && x.xy == y.xy && x.yy == y.yy)
+    }
+
+    // the rows of a position, its moves' values in three columns and how each
+    // did, from the weights 2 and -3 and the position's own offset
+    fn rows_of(position: i64, moves: usize) -> (Vec<i64>, Vec<i64>) {
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        for i in 0..moves as i64 {
+            let (a, b) = ((i * 7 + position) % 5, (i * i + 2 * position) % 4);
+            xs.extend([a, b, position]);
+            ys.push(1000 * position + 2 * a - 3 * b);
+        }
+        (xs, ys)
     }
 
     #[test]
     fn a_fit_within_positions_finds_the_weights_its_rows_were_made_with() {
-        let scale = every_count_divides(move_picker::DEFT_FIELD);
         let mut sums = WithinSums::new(3);
         let mut scratch = WithinScratch {
             column_sums: Vec::new(),
             nonzero: Vec::new(),
         };
+        // as many moves as a position has, however many
         for position in 0..60i64 {
-            let moves = 2 + position as usize % (move_picker::DEFT_FIELD - 1);
-            let (mut xs, mut ys) = (Vec::new(), Vec::new());
-            for i in 0..moves as i64 {
-                let (a, b) = ((i * 7 + position) % 5, (i * i + 2 * position) % 4);
-                xs.extend([a, b, position]);
-                ys.push(1000 * position + 2 * a - 3 * b);
-            }
-            sums.add_position(&xs, &ys, scale, &mut scratch);
+            let (xs, ys) = rows_of(position, 2 + position as usize % 29);
+            sums.add_position(&xs, &ys, &mut scratch);
         }
-        let fit = fit_within(&sums, scale).unwrap();
+        assert!(sums.by_moves.iter().any(|&(k, _)| k > 16));
+        let fit = fit_within(&sums).unwrap();
         assert!((fit.weights[0] - 2.0).abs() < 1e-9, "{}", fit.weights[0]);
         assert!((fit.weights[1] + 3.0).abs() < 1e-9, "{}", fit.weights[1]);
         assert_eq!((fit.weights[2], fit.varies[2]), (0.0, false));
         let mut orders = (WithinSums::new(3), WithinSums::new(3));
         orders
             .0
-            .add_position(&[1, 0, 0, 0, 1, 0], &[5, 7], scale, &mut scratch);
+            .add_position(&[1, 0, 0, 0, 1, 0], &[5, 7], &mut scratch);
         orders
             .1
-            .add_position(&[0, 1, 0, 1, 0, 0], &[7, 5], scale, &mut scratch);
-        assert!(orders.0.xx == orders.1.xx && orders.0.xy == orders.1.xy);
+            .add_position(&[0, 1, 0, 1, 0, 0], &[7, 5], &mut scratch);
+        assert!(same_sums(&orders.0, &orders.1));
+    }
+
+    // the sums are exact, so the positions give the same ones whichever part
+    // each is added to and in whatever order the parts are added up
+    #[test]
+    fn within_sums_are_the_same_however_the_positions_are_split() {
+        let mut scratch = WithinScratch {
+            column_sums: Vec::new(),
+            nonzero: Vec::new(),
+        };
+        let mut whole = WithinSums::new(3);
+        let mut halves = (WithinSums::new(3), WithinSums::new(3));
+        for position in 0..40i64 {
+            let (xs, ys) = rows_of(position, 2 + (position as usize * 5) % 13);
+            whole.add_position(&xs, &ys, &mut scratch);
+            let half = if position % 3 == 0 {
+                &mut halves.0
+            } else {
+                &mut halves.1
+            };
+            half.add_position(&xs, &ys, &mut scratch);
+        }
+        let (mut forward, mut backward) = (WithinSums::new(3), WithinSums::new(3));
+        forward.add(&halves.0);
+        forward.add(&halves.1);
+        backward.add(&halves.1);
+        backward.add(&halves.0);
+        assert!(same_sums(&whole, &forward) && same_sums(&whole, &backward));
     }
 }
