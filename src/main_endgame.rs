@@ -702,13 +702,14 @@ struct Cli {
                 reach, marked <=); on by default, off under a time limit"
     )]
     peg_cuts: Option<bool>,
-    #[arg(help = "path to a word graph built for the game")]
+    #[arg(long, help = "path to a word graph built for the game")]
     kwg_file: Option<String>,
-    #[arg(help = "board in FEN notation (quote it -- it contains '/')")]
+    #[arg(long, help = "board in FEN notation (quote it -- it contains '/')")]
     fen: Option<String>,
-    #[arg(help = "your tiles, e.g. ADENOOO (? for a blank)")]
+    #[arg(long, help = "your tiles, e.g. ADENOOO (? for a blank)")]
     rack: Option<String>,
     #[arg(
+        long,
         allow_negative_numbers = true,
         default_value_t = 0,
         help = "how many points you are AHEAD of the opponent right now (negative if you are \
