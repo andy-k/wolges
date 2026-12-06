@@ -414,6 +414,99 @@ struct KeptEndgame {
     searches: Vec<PlayedSearch>,
 }
 
+// how a job in the background says a line above the prompt: through
+// main_shell's line editor
+pub type Printer = std::sync::Arc<std::sync::Mutex<dyn FnMut(String) -> error::Returns<()> + Send>>;
+
+// what a job does: a sim or an endgame (with tiles in the bag, a pre-endgame),
+// as ps names it
+pub enum Work {
+    Sim,
+    Endgame,
+}
+
+impl Work {
+    fn kind(&self) -> &'static str {
+        match self {
+            Work::Sim => "sim",
+            Work::Endgame => "endgame",
+        }
+    }
+}
+
+// what main_shell hears while it waits: a line read, or a job's thread ended
+pub enum Event {
+    Read(rustyline::Result<String>),
+    Done,
+}
+
+// a job: its number, what it does, the position it is of (as ps says it, and
+// as an endgame command keeps it), how far it has got (its session says, as it
+// runs), whether a stop says nothing, the line it runs, its session's pause
+// flag, when it is to be stopped (timeout), whether it was stopped, and its
+// session, on its thread or held
+struct JobSlot {
+    number: usize,
+    kind: &'static str,
+    at: String,
+    of: EndgameOf,
+    how_far: std::sync::Arc<std::sync::Mutex<String>>,
+    hush: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    line: String,
+    stop: &'static std::sync::atomic::AtomicBool,
+    deadline: Option<std::time::Instant>,
+    stopped: bool,
+    run: Option<JobRun>,
+}
+
+// a job's thread, which gives back its session and the error it ended with
+type JobThread = std::thread::JoinHandle<(Box<Session>, Option<String>)>;
+
+enum JobRun {
+    Running(JobThread),
+    Held(Box<Session>),
+}
+
+// what a command says: to the terminal, or above the prompt while it shows, a
+// line at a time
+pub struct Out {
+    printer: Option<Printer>,
+    text: String,
+}
+
+impl Write for Out {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let Some(printer) = &self.printer else {
+            return std::io::stdout().write(buf);
+        };
+        self.text.push_str(&String::from_utf8_lossy(buf));
+        if let Some(end) = self.text.rfind('\n') {
+            let rest = self.text.split_off(end + 1);
+            let lines = std::mem::replace(&mut self.text, rest);
+            print_on(printer, lines).map_err(std::io::Error::other)?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match &self.printer {
+            Some(printer) if !self.text.is_empty() => {
+                print_on(printer, std::mem::take(&mut self.text)).map_err(std::io::Error::other)
+            }
+            Some(_) => Ok(()),
+            None => std::io::stdout().flush(),
+        }
+    }
+}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        // a line left unended, said as the command ends; nowhere to say a
+        // failure
+        self.flush().ok();
+    }
+}
+
 // the commands that built a session, in one String, each ending where ends
 // says, so that a command logged only grows them
 #[derive(Default)]
@@ -502,6 +595,18 @@ pub struct Session {
     quiet: bool, // no progress printed while a sim or a solve runs
     memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
+    pause: &'static std::sync::atomic::AtomicBool, // stops a job's step
+    printer: Option<Printer>, // main_shell's, for a job's lines
+    jobs: Vec<JobSlot>,
+    current: Option<usize>,    // the job sim and endgame commands act on (fg)
+    next_job: usize,           // the number the next job takes
+    spares: Vec<Box<Session>>, // the sessions of jobs killed, for the next
+    events: std::sync::mpsc::Sender<Event>,
+    inbox: std::sync::mpsc::Receiver<Event>,
+    live: bool, // whether the prompt shows, so that lines go above it
+    how_far: std::sync::Arc<std::sync::Mutex<String>>, // a job's, ps reads it
+    hush: std::sync::Arc<std::sync::atomic::AtomicBool>, // a stop says nothing
+    sim_left: u64, // the iterations the last sim run stopped short of
 }
 
 // each command as it is typed, and what it does, for help
@@ -628,7 +733,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "sim [ITERATIONS]",
-        "sim the position shown this many more iterations, 1000 if not given",
+        "sim the position shown this many more iterations, 1000 if not given, then name its best candidate (sim show N lists more): at a terminal, as a job, the current one going on where it is a sim of this position",
     ),
     (
         "sim add MOVE [bonus POINTS | withdraw]",
@@ -649,7 +754,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "sim stop",
-        "end the sim; any change to the game ends it too",
+        "end the sim (at a terminal, the current sim job)",
     ),
     (
         "sim endgame PLIES [BAG]",
@@ -660,8 +765,12 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "end the sim; in each sim after it, the side to move in a rollout with at most a rack's worth of tiles in the bag picks, of its MOVES best moves by equity, the one worth the most: a move that empties the bag by what follows it searched PLIES deep, on a draw of the tiles it cannot see, and any other by its equity; sim emptying off picks the best by equity, as at first",
     ),
     (
-        "endgame [SECONDS] [MOVE [bonus POINTS | withdraw]]",
-        "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame; within SECONDS, it stops there, and endgame again on the same position goes on from where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
+        "endgame [MOVE [bonus POINTS | withdraw]]",
+        "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
+    ),
+    (
+        "pause",
+        "stop the current job where it is, saying what it found so far: the same command again goes on where it stopped",
     ),
     (
         "show",
@@ -680,7 +789,33 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "save FILE",
         "write those commands to FILE, a new file, for source to run",
     ),
-    ("source FILE", "run the commands in FILE"),
+    (
+        "source FILE",
+        "run the commands in FILE as a job, a line at a time, each to its end unless it ends with &, the lines typed running between them (a file sourced while one runs waits for it)",
+    ),
+    (
+        "COMMAND &",
+        "in a file, run COMMAND as a job and go on to the next line",
+    ),
+    (
+        "ps",
+        "list the jobs: each one's number, what it does, its position, whether it runs, and how far it has got",
+    ),
+    ("kill N", "stop job N and let it go"),
+    (
+        "fg N",
+        "make job N the current one, which sim and endgame commands act on",
+    ),
+    (
+        "bg",
+        "let the line of a file that runs go on as a job, and the file go on",
+    ),
+    ("wait [N]", "wait for every job to end, or for job N"),
+    ("sleep SECONDS", "wait this many seconds"),
+    (
+        "timeout SECONDS COMMAND",
+        "run COMMAND, stopping its job after this many seconds",
+    ),
     (
         "gcg save FILE",
         "write the moves shown to FILE, a new GCG file (without the bag order or seed)",
@@ -694,6 +829,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "write to OUT, a new file, a line for each word each move of the GCG files (or a directory's .gcg files) formed",
     ),
     ("r, p, k, b", "short for rack, play, gen (kibitz), and show"),
+    ("z", "short for pause"),
     ("help", "this list"),
     ("exit", "leave the shell"),
 ];
@@ -703,12 +839,14 @@ impl Session {
         quiet: bool,
         memory: Option<endgame::MemoryLimit>,
         game_config: &'static std::sync::Arc<game_config::GameConfig>,
+        printer: Option<Printer>,
     ) -> error::Returns<Self> {
         // no leave values, made once: "leaves -" and rules they do not fit
         // both come back to this one
         let none: &'static _ = Box::leak(Box::new(std::sync::Arc::new(
             klv::Klv::<kwg::Node24>::empty()?,
         )));
+        let (events, inbox) = std::sync::mpsc::channel();
         Ok(Self {
             game_config,
             spare_state: Default::default(),
@@ -755,19 +893,614 @@ impl Session {
             quiet,
             memory,
             kept_endgame: None,
+            pause: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
+            printer,
+            jobs: Vec::new(),
+            current: None,
+            next_job: 1,
+            spares: Vec::new(),
+            events,
+            inbox,
+            live: false,
+            how_far: Default::default(),
+            hush: Default::default(),
+            sim_left: 0,
         })
     }
 
     // run one command, its words split from line; after a typed one (not read
     // from a file by source, whose plays are all logged), each bot whose turn
     // it is moves, if the game is at its last move, but not after an undo, or
-    // a bot would play again what was just taken back
-    pub fn run(&mut self, line: &str, words: &[String], typed: bool) -> error::Returns<()> {
-        self.run_one(line, words)?;
+    // a bot would play again what was just taken back. With a printer (at a
+    // terminal), a sim or an endgame runs as a job, on a thread of its own:
+    // the job's number, if the command started one or went on with one
+    pub fn run(
+        &mut self,
+        line: &str,
+        words: &[String],
+        typed: bool,
+    ) -> error::Returns<Option<usize>> {
+        let started = self.run_job(line, words)?;
+        if started.is_none() {
+            self.run_one(line, words)?;
+        }
         if typed && words[0] != "undo" {
             self.bots_move()?;
         }
+        Ok(started)
+    }
+
+    // where a job's thread, the line reader, and Ctrl-C say what happened
+    pub fn events(&self) -> std::sync::mpsc::Sender<Event> {
+        self.events.clone()
+    }
+
+    // what was said next, waited for no later than until
+    pub fn next_event(&self, until: Option<std::time::Instant>) -> Option<Event> {
+        match until {
+            None => self.inbox.recv().ok(),
+            Some(until) => {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                self.inbox.recv_timeout(left).ok()
+            }
+        }
+    }
+
+    // whether the prompt shows, so that what is said goes above it
+    pub fn prompt_shown(&mut self, shown: bool) {
+        self.live = shown;
+    }
+
+    // where a command says what it says: above the prompt while it shows
+    pub fn out(&self) -> Out {
+        Out {
+            printer: self.printer.clone().filter(|_| self.live),
+            text: String::new(),
+        }
+    }
+
+    // a command of a job, at a terminal: sim, sim ITERATIONS, and endgame
+    // start one, or go on with the current job where it does that and is of
+    // the position shown; the other sim commands and pause act on the current
+    // job. None for any other command, or with no printer: run here
+    fn run_job(&mut self, line: &str, words: &[String]) -> error::Returns<Option<usize>> {
+        if self.printer.is_none() {
+            return Ok(None);
+        }
+        let sub = words.get(1).map(String::as_str);
+        match (words[0].as_str(), sub) {
+            ("pause" | "z", None) => {
+                let n = (self.current)
+                    .filter(|&n| self.job_running(n))
+                    .ok_or("nothing runs in the background")?;
+                self.stop_job(n)?;
+                Ok(Some(n))
+            }
+            ("endgame", _) => self.start_job(Work::Endgame, line, words).map(Some),
+            ("sim", None) => self.start_job(Work::Sim, line, words).map(Some),
+            ("sim", Some(n)) if words.len() == 2 && n.parse::<u64>().is_ok() => {
+                self.start_job(Work::Sim, line, words).map(Some)
+            }
+            ("sim", Some("stop")) if words.len() == 2 => {
+                let n = self.current_of(&Work::Sim)?;
+                self.kill_job(n)?;
+                Ok(Some(n))
+            }
+            ("sim", Some("add" | "pin" | "drop" | "against" | "show")) => {
+                let n = match self.current_of(&Work::Sim) {
+                    Ok(n) => n,
+                    Err(_) if matches!(sub, Some("add" | "pin")) => self.new_job(&Work::Sim)?,
+                    Err(err) => return Err(err),
+                };
+                self.act_on_job(n, line, words)?;
+                Ok(Some(n))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    // the current job, if it does this work
+    fn current_of(&self, work: &Work) -> error::Returns<usize> {
+        let found = (self.current)
+            .and_then(|n| self.jobs.iter().find(|job| job.number == n))
+            .filter(|job| job.kind == work.kind());
+        match found {
+            Some(job) => Ok(job.number),
+            None => Err(format!("no {}: {} first", work.kind(), work.kind()).into()),
+        }
+    }
+
+    // start a job doing work, as line (its words split) says: the current job
+    // goes on with it where it does that work and is of the position shown
+    // (stopped first if it runs), else a new job of the position shown takes
+    // it, made the current one. Its number
+    pub fn start_job(&mut self, work: Work, line: &str, words: &[String]) -> error::Returns<usize> {
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        let of = self.endgame_of();
+        let same = (self.current_of(&work).ok())
+            .filter(|&n| (self.jobs.iter()).any(|job| job.number == n && job.of.same_as(&of)));
+        let n = match same {
+            Some(n) => n,
+            None => self.new_job(&work)?,
+        };
+        if self.job_running(n) {
+            self.stop_job(n)?;
+        }
+        self.spawn_job(n, line, words)?;
+        Ok(n)
+    }
+
+    // a new job, held, of the position shown, made the current one: a session
+    // of its own, as this one is but for what it keeps of its analysis
+    fn new_job(&mut self, work: &Work) -> error::Returns<usize> {
+        let mut session = match self.spares.pop() {
+            Some(session) => session,
+            None => Box::new(Session::new(
+                self.quiet,
+                self.memory.clone(),
+                self.game_config,
+                self.printer.clone(),
+            )?),
+        };
+        if let Err(err) = session.take_position_of(self) {
+            self.spares.push(session);
+            return Err(err);
+        }
+        let number = self.take_job_number();
+        let at = match &self.game {
+            Some(game) => format!(
+                "move {}, player {} to move",
+                game.at + 1,
+                self.state.turn + 1
+            ),
+            None => String::new(),
+        };
+        session.how_far.lock().map_err(|_| "a job failed")?.clear();
+        self.jobs.push(JobSlot {
+            number,
+            kind: work.kind(),
+            at,
+            of: self.endgame_of(),
+            how_far: session.how_far.clone(),
+            hush: session.hush.clone(),
+            line: String::new(),
+            stop: session.pause,
+            deadline: None,
+            stopped: false,
+            run: Some(JobRun::Held(session)),
+        });
+        self.current = Some(number);
+        Ok(number)
+    }
+
+    // this session made one of other's position, to analyze it apart: its
+    // rules, lexicon, leaves, game, seats, and settings
+    fn take_position_of(&mut self, other: &Self) -> error::Returns<()> {
+        if !std::ptr::eq(self.game_config, other.game_config) {
+            self.game_config = other.game_config;
+            self.readers = Readers::new(other.game_config);
+            self.move_generator = movegen::KurniaMoveGenerator::new(other.game_config);
+            self.infer_generator = movegen::KurniaMoveGenerator::new(other.game_config);
+            self.sim_generator = None;
+            self.sim_driver = None;
+            self.endgame_solvers.clear();
+            self.seats_endgame_solvers.clear();
+        }
+        self.end_sim();
+        self.kept_endgame = None;
+        self.kwg.clone_from(&other.kwg);
+        if let Some((_, kwg)) = &other.kwg {
+            let at = std::ptr::from_ref(*kwg).addr();
+            (self.run_letters_found)
+                .entry(at)
+                .or_insert_with(|| kwg.run_letters());
+            self.move_generator.reset_for_another_kwg();
+            self.infer_generator.reset_for_another_kwg();
+            if let Some(sim_generator) = &mut self.sim_generator {
+                sim_generator.reset_for_another_kwg();
+            }
+        }
+        if !std::ptr::eq(self.klv, other.klv) {
+            self.klv = other.klv;
+            self.infer_tables = None;
+        }
+        (self.vocabs_built.borrow_mut()).clone_from(&other.vocabs_built.borrow());
+        self.game.clone_from(&other.game);
+        for (seat, theirs) in self.seats.iter_mut().zip(&other.seats) {
+            *seat = match theirs {
+                Seat::Human => Seat::Human,
+                Seat::Given => Seat::Given,
+                Seat::Bot(ms) => Seat::Bot(*ms),
+            };
+        }
+        self.racks_given = other.racks_given;
+        self.public_view = other.public_view;
+        self.sim_endgame = (other.sim_endgame.as_ref()).map(|search| simmer::EndgameSearch {
+            plies: search.plies,
+            most_in_bag: search.most_in_bag,
+        });
+        self.sim_emptying = (other.sim_emptying.as_ref()).map(|search| simmer::EmptyingSearch {
+            moves: search.moves,
+            plies: search.plies,
+        });
+        self.quiet = other.quiet;
+        self.memory.clone_from(&other.memory);
+        self.printer.clone_from(&other.printer);
+        self.printing = false;
+        self.rebuild()?;
+        self.state.clone_from(&other.state);
         Ok(())
+    }
+
+    // whether job n's thread runs
+    pub fn job_running(&self, n: usize) -> bool {
+        let running = |job: &JobSlot| matches!(job.run, Some(JobRun::Running(_)));
+        self.jobs.iter().any(|job| job.number == n && running(job))
+    }
+
+    // whether any job's thread runs
+    pub fn any_running(&self) -> bool {
+        (self.jobs.iter()).any(|job| matches!(job.run, Some(JobRun::Running(_))))
+    }
+
+    // whether job n is one of these
+    pub fn has_job(&self, n: usize) -> bool {
+        self.jobs.iter().any(|job| job.number == n)
+    }
+
+    // the number the next job takes, taken (main_shell's files count too)
+    pub fn take_job_number(&mut self) -> usize {
+        self.next_job += 1;
+        self.next_job - 1
+    }
+
+    // job n's slot
+    fn job_slot(&mut self, n: usize) -> error::Returns<&mut JobSlot> {
+        let slot = self.jobs.iter_mut().find(|job| job.number == n);
+        Ok(slot.ok_or_else(|| format!("no job {n}"))?)
+    }
+
+    // run line on job n's session, held, on a thread of its own, the lines it
+    // says going above the prompt; main_shell hears when it ends
+    fn spawn_job(&mut self, n: usize, line: &str, words: &[String]) -> error::Returns<()> {
+        let events = self.events.clone();
+        let slot = self.job_slot(n)?;
+        let Some(JobRun::Held(mut session)) = slot.run.take() else {
+            return Err(format!("job {n} runs already").into());
+        };
+        slot.stopped = false;
+        slot.line.clear();
+        slot.line.push_str(line);
+        session.live = true;
+        let (line, words) = (line.to_string(), words.to_vec());
+        let thread = std::thread::Builder::new().spawn(move || {
+            let failed = (session.run_one(&line, &words).err()).map(|err| err.to_string());
+            // with main_shell gone, no one waits to hear it
+            events.send(Event::Done).ok();
+            (session, failed)
+        });
+        match thread {
+            Ok(thread) => {
+                slot.run = Some(JobRun::Running(thread));
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    // job n's thread joined, once it has ended (or waiting for it to, with
+    // wait), its session held; an error it ended with, said
+    fn join_job(&mut self, n: usize, wait: bool) -> error::Returns<()> {
+        let slot = self.job_slot(n)?;
+        let thread = match slot.run.take() {
+            Some(JobRun::Running(thread)) if wait || thread.is_finished() => thread,
+            run => {
+                slot.run = run;
+                return Ok(());
+            }
+        };
+        let (session, failed) = thread.join().map_err(|_| format!("job {n} failed"))?;
+        slot.run = Some(JobRun::Held(session));
+        if let Some(failed) = failed {
+            writeln!(self.out(), "job {n}: error: {failed}")?;
+        }
+        Ok(())
+    }
+
+    // every job whose thread has ended, joined
+    pub fn reap_jobs(&mut self) -> error::Returns<()> {
+        for at in 0..self.jobs.len() {
+            let n = self.jobs[at].number;
+            self.join_job(n, false)?;
+        }
+        Ok(())
+    }
+
+    // stop job n's thread where it is, as pause stops a command, its work kept
+    // to go on with (it says what it found so far)
+    pub fn stop_job(&mut self, n: usize) -> error::Returns<()> {
+        let slot = self.job_slot(n)?;
+        if matches!(slot.run, Some(JobRun::Running(_))) {
+            slot.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            slot.stopped = true;
+        }
+        let stop = slot.stop;
+        let joined = self.join_job(n, true);
+        stop.store(false, std::sync::atomic::Ordering::SeqCst);
+        joined
+    }
+
+    // job n stopped and gone, its session kept for a job after it
+    pub fn kill_job(&mut self, n: usize) -> error::Returns<()> {
+        self.stop_job(n)?;
+        let at = (self.jobs.iter().position(|job| job.number == n)).ok_or("no such job")?;
+        let slot = self.jobs.swap_remove(at);
+        if let Some(JobRun::Held(mut session)) = slot.run {
+            session.end_sim();
+            session.kept_endgame = None;
+            self.spares.push(session);
+        }
+        if self.current == Some(n) {
+            self.current = None;
+        }
+        Ok(())
+    }
+
+    // job n made the current one, which sim and endgame commands act on
+    pub fn fg_job(&mut self, n: usize) -> error::Returns<()> {
+        if !self.has_job(n) {
+            return Err(format!("no job {n}").into());
+        }
+        self.current = Some(n);
+        Ok(())
+    }
+
+    // job n to be stopped once this much time has passed
+    pub fn job_deadline(&mut self, n: usize, after: std::time::Duration) -> error::Returns<()> {
+        self.job_slot(n)?.deadline = Some(std::time::Instant::now() + after);
+        Ok(())
+    }
+
+    // the first time a job is to be stopped
+    pub fn next_deadline(&self) -> Option<std::time::Instant> {
+        let running = |job: &&JobSlot| matches!(job.run, Some(JobRun::Running(_)));
+        (self.jobs.iter().filter(running))
+            .filter_map(|job| job.deadline)
+            .min()
+    }
+
+    // each job whose time has passed, stopped
+    pub fn stop_late_jobs(&mut self) -> error::Returns<()> {
+        let now = std::time::Instant::now();
+        for at in 0..self.jobs.len() {
+            let job = &mut self.jobs[at];
+            if job.deadline.is_some_and(|deadline| deadline <= now) {
+                job.deadline = None;
+                let n = job.number;
+                self.stop_job(n)?;
+            }
+        }
+        Ok(())
+    }
+
+    // a row for each job, by its number, as ps lists it: what it does, the
+    // position, whether it runs, and how far it has got
+    pub fn job_rows(&mut self) -> error::Returns<Vec<(usize, String)>> {
+        self.reap_jobs()?;
+        let mut rows = Vec::with_capacity(self.jobs.len());
+        for job in &self.jobs {
+            let state = match &job.run {
+                Some(JobRun::Running(_)) => "running",
+                _ if job.stopped => "stopped",
+                _ => "done",
+            };
+            let how_far = job.how_far.lock().map_err(|_| "a job failed")?;
+            let current = if self.current == Some(job.number) {
+                "+"
+            } else {
+                " "
+            };
+            rows.push((
+                job.number,
+                format!(
+                    "{:>3}{current} {:<8} {}  {state}  {how_far}",
+                    job.number, job.kind, job.at
+                ),
+            ));
+        }
+        rows.sort_unstable_by_key(|(n, _)| *n);
+        Ok(rows)
+    }
+
+    // run line on job n's session, its thread stopped first (saying nothing)
+    // and set going again after: a sim for the iterations it had left, an
+    // endgame as it was
+    fn act_on_job(&mut self, n: usize, line: &str, words: &[String]) -> error::Returns<()> {
+        let running = self.job_running(n);
+        if running {
+            let hush = self.job_slot(n)?.hush.clone();
+            hush.store(true, std::sync::atomic::Ordering::SeqCst);
+            let stopped = self.stop_job(n);
+            hush.store(false, std::sync::atomic::Ordering::SeqCst);
+            stopped?;
+        }
+        let live = self.live;
+        let slot = self.job_slot(n)?;
+        let Some(JobRun::Held(session)) = &mut slot.run else {
+            return Err(format!("job {n} runs").into());
+        };
+        session.live = live;
+        let acted = session.run_one(line, words);
+        if running {
+            let again = match slot.kind {
+                "sim" if session.sim_left > 0 => Some(format!("sim {}", session.sim_left)),
+                "sim" => None,
+                _ => Some(slot.line.clone()),
+            };
+            if let Some(again) = again {
+                let words = again
+                    .split_whitespace()
+                    .map(String::from)
+                    .collect::<Vec<_>>();
+                self.spawn_job(n, &again, &words)?;
+            }
+        }
+        acted
+    }
+
+    // an endgame command's solve, valuing the move played too if given: of the
+    // endgame for the side to move to its end, or with tiles in the bag, of
+    // the pre-endgame, stopping at the memory cap or at the pause flag; the
+    // last endgame's solves, if they were of this position, go on where they
+    // stopped. What it found, and its progress (unless quiet) through the
+    // printer if given, else to the terminal's error stream
+    fn endgame_step(
+        &mut self,
+        played: Option<&(movegen::Play, bool)>,
+        printer: Option<&Printer>,
+    ) -> error::Returns<String> {
+        use std::fmt::Write as _;
+        let mut found = String::new();
+        let limits = endgame::Limits {
+            time: None,
+            states: None,
+            memory: self.memory.clone(),
+            clock: None,
+            stop: Some(self.pause),
+        };
+        // the last endgame's solves, if they were of this position, go on
+        // where they stopped, on the solver as they left it
+        let of = self.endgame_of();
+        let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
+        let renew = kept.is_none();
+        let mut kept = kept.map_or_else(Vec::new, |kept| kept.searches);
+        let state = self.endgame_state();
+        // the move played as the sim lists one: withdrawn, said so
+        let played_text = match played {
+            Some((play, withdrawn)) => {
+                let board_snapshot = &movegen::BoardSnapshot::new(
+                    &state.board_tiles,
+                    self.game_config,
+                    self.walk_vocab()?,
+                    self.klv,
+                );
+                let text = play.fmt(board_snapshot)?;
+                let withdrawn = if *withdrawn { " withdrawn" } else { "" };
+                format!("{text}{withdrawn}")
+            }
+            None => String::new(),
+        };
+        if !state.bag.is_empty() {
+            // what is known of the opponent's rack, before any top-up
+            let other = 1 - state.turn as usize;
+            let opponent_known = if self.racks_given[other] {
+                self.state.players[other].rack.clone()
+            } else {
+                Vec::new()
+            };
+            let (rack, bag_size, unknown) = self.pre_endgame_rack(&state);
+            // the best move's search, then the move played's, each with the
+            // move it values (none: the best move)
+            let mut searches = Vec::new();
+            for valuing in std::iter::once(None).chain(played.cloned().map(Some)) {
+                // one this position's last endgame kept goes on
+                if let Some(at) = kept.iter().position(|(its, _)| *its == valuing) {
+                    searches.push(kept.swap_remove(at));
+                    continue;
+                }
+                let roots = match &valuing {
+                    Some((play, withdrawn)) => played_roots((play, *withdrawn)),
+                    None => endgame::PegBagRoots::Every,
+                };
+                let search = pre_endgame_progress(
+                    self.game_config,
+                    (&state, &rack, &opponent_known),
+                    (bag_size, unknown),
+                    roots,
+                )?;
+                searches.push((valuing, search));
+            }
+            let mut solver = self.take_solver::<true>(renew)?;
+            let solved = (searches.iter_mut())
+                .map(|(_, search)| {
+                    solve_pre_endgame(&mut solver, search, &limits, self.quiet, printer)
+                })
+                .collect::<error::Returns<Vec<_>>>();
+            self.keep_endgame_solver(solver)?;
+            let solved = solved?;
+            // kept to go on with, beside those of other moves played kept
+            // before
+            searches.append(&mut kept);
+            self.kept_endgame = Some(KeptEndgame { of, searches });
+            let (solved, valued) = (&solved[0], solved.get(1));
+            // a given rack known only in part holds tiles no one knows, said
+            // on the line
+            let topped_up = match unknown {
+                0 => String::new(),
+                1 => ", for its rack topped up with 1 unknown tile".to_string(),
+                n => format!(", for its rack topped up with {n} unknown tiles"),
+            };
+            let best = match &solved.best_move {
+                Some(play) => play
+                    .fmt(&movegen::BoardSnapshot::new(
+                        &state.board_tiles,
+                        self.game_config,
+                        self.walk_vocab()?,
+                        self.klv,
+                    ))?
+                    .to_string(),
+                None => "none".to_string(),
+            };
+            writeln!(
+                found,
+                "the side to move's best move is {best}: win% {:.4}, expected game margin {}{}{topped_up}",
+                solved.win_pct * 100.0,
+                solved.expected_margin,
+                if solved.exact { "" } else { " (provisional)" },
+            )?;
+            if let Some(valued) = valued {
+                writeln!(
+                    found,
+                    "the move played, {played_text}: win% {:.4}, expected game margin {}{}",
+                    valued.win_pct * 100.0,
+                    valued.expected_margin,
+                    if valued.exact { "" } else { " (provisional)" },
+                )?;
+            }
+            return Ok(found);
+        }
+        let (solved, line) = if state.players.len() == 2 {
+            self.solve_and_line::<true>(&state, &limits, renew, printer)
+        } else {
+            self.solve_and_line::<false>(&state, &limits, renew, printer)
+        }?;
+        self.kept_endgame = Some(KeptEndgame {
+            of,
+            searches: Vec::new(),
+        });
+        let gains = |value: Option<equity::Equity>| {
+            value.map_or_else(|| "-".to_string(), |v| v.to_string())
+        };
+        writeln!(
+            found,
+            "the side to move gains {} on the spread from here, {}",
+            gains(solved.value),
+            how_solved(&solved, 0),
+        )?;
+        for line in line {
+            writeln!(found, "{line}")?;
+        }
+        if let Some(held) = played {
+            let (value, how) = self.played_endgame(&state, held, &limits, printer)?;
+            writeln!(
+                found,
+                "the move played, {played_text}: the side to move gains {} on the spread from here, {how}",
+                gains(value),
+            )?;
+        }
+        Ok(found)
     }
 
     // while the side to move is the computer's, the game is not over, and its
@@ -787,7 +1520,7 @@ impl Session {
             let play = self.computer_move(sim_ms)?;
             self.run_as_played(&play, |session, _| {
                 writeln!(
-                    std::io::stdout(),
+                    session.out(),
                     "player {}: {}",
                     mover + 1,
                     session.computer_says(&play)?
@@ -844,6 +1577,7 @@ impl Session {
             "p" => Some("play"),
             "k" => Some("gen"),
             "b" => Some("show"),
+            "z" => Some("pause"),
             _ => None,
         };
         if let Some(longer) = longer {
@@ -871,7 +1605,7 @@ impl Session {
                             )?)));
                         self.kwgs_read.insert(path.clone(), kwg);
                         writeln!(
-                            std::io::stdout(),
+                            self.out(),
                             "{}",
                             run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
                         )?;
@@ -917,7 +1651,7 @@ impl Session {
                         let klv: &'static _ = Box::leak(Box::new(std::sync::Arc::new(klv)));
                         self.klvs_read.insert(read_as, klv);
                         writeln!(
-                            std::io::stdout(),
+                            self.out(),
                             "{}",
                             run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
                         )?;
@@ -1206,7 +1940,7 @@ impl Session {
                 };
                 if let Some(stands) = words_stand {
                     writeln!(
-                        std::io::stdout(),
+                        self.out(),
                         "{}",
                         match (stands, self.challenge_rule.clone()) {
                             _ if free => "it stands, at no cost to the challenger".to_string(),
@@ -1446,7 +2180,7 @@ impl Session {
             }
             "lines" => {
                 let game = self.game.as_ref().ok_or("no game: new first")?;
-                let mut out = std::io::stdout();
+                let mut out = self.out();
                 if game.lines.is_empty() {
                     writeln!(
                         out,
@@ -1662,174 +2396,37 @@ impl Session {
                 let play = self.computer_move(sim_ms)?;
                 // run and logged as the move it chose, so that a replay makes
                 // the same move however the sim went
-                return self.run_as_played(&play, |_, line| {
-                    writeln!(std::io::stdout(), "bot: {line}")?;
+                return self.run_as_played(&play, |session, line| {
+                    writeln!(session.out(), "bot: {line}")?;
                     Ok(())
                 });
             }
             "endgame" => {
-                // a time to solve within, if the first word is one, then a
-                // move played to value too, as sim add takes one
-                let (seconds, played) = match args.split_first() {
-                    Some((first, rest)) => match first.parse::<f64>() {
-                        Ok(seconds) => (Some(seconds), rest),
-                        Err(_) => (None, args),
-                    },
-                    None => (None, args),
-                };
-                if seconds.is_some_and(|seconds| !(seconds.is_finite() && seconds >= 0.0)) {
-                    return Err("endgame SECONDS: SECONDS 0 or more".into());
-                }
                 if self.game.is_none() {
                     return Err("no game: new first".into());
                 }
                 if self.final_scores.is_some() {
                     return Err("the game is over".into());
                 }
-                let played = match played {
+                // a move played to value too, as sim add takes one
+                let played = match args {
                     [] => None,
                     played => Some(self.read_sim_play(played)?),
                 };
-                let limits = endgame::Limits {
-                    time: seconds.map(std::time::Duration::from_secs_f64),
-                    states: None,
-                    memory: self.memory.clone(),
-                    clock: None,
-                    stop: None,
-                };
-                // the last endgame's solves, if they were of this position, go
-                // on where they stopped, on the solver as they left it
-                let of = self.endgame_of();
-                let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
-                let renew = kept.is_none();
-                let mut kept = kept.map_or_else(Vec::new, |kept| kept.searches);
-                let state = self.endgame_state();
-                // the move played as the sim lists one: withdrawn, said so
-                let played_text = match &played {
-                    Some((play, withdrawn)) => {
-                        let board_snapshot = &movegen::BoardSnapshot::new(
-                            &state.board_tiles,
-                            self.game_config,
-                            self.walk_vocab()?,
-                            self.klv,
-                        );
-                        let text = play.fmt(board_snapshot)?;
-                        let withdrawn = if *withdrawn { " withdrawn" } else { "" };
-                        format!("{text}{withdrawn}")
-                    }
-                    None => String::new(),
-                };
-                if !state.bag.is_empty() {
-                    // what is known of the opponent's rack, before any top-up
-                    let other = 1 - state.turn as usize;
-                    let opponent_known = if self.racks_given[other] {
-                        self.state.players[other].rack.clone()
-                    } else {
-                        Vec::new()
-                    };
-                    let (rack, bag_size, unknown) = self.pre_endgame_rack(&state);
-                    // the best move's search, then the move played's, each
-                    // with the move it values (none: the best move)
-                    let mut searches = Vec::new();
-                    for valuing in std::iter::once(None).chain(played.iter().cloned().map(Some)) {
-                        // one this position's last endgame kept goes on
-                        if let Some(at) = kept.iter().position(|(its, _)| *its == valuing) {
-                            searches.push(kept.swap_remove(at));
-                            continue;
-                        }
-                        let roots = match &valuing {
-                            Some((play, withdrawn)) => played_roots((play, *withdrawn)),
-                            None => endgame::PegBagRoots::Every,
-                        };
-                        let search = pre_endgame_progress(
-                            self.game_config,
-                            (&state, &rack, &opponent_known),
-                            (bag_size, unknown),
-                            roots,
-                        )?;
-                        searches.push((valuing, search));
-                    }
-                    let mut solver = self.take_solver::<true>(renew)?;
-                    let solved = (searches.iter_mut())
-                        .map(|(_, search)| {
-                            solve_pre_endgame(&mut solver, search, &limits, self.quiet)
-                        })
-                        .collect::<error::Returns<Vec<_>>>();
-                    self.keep_endgame_solver(solver)?;
-                    let solved = solved?;
-                    // kept to go on with, beside those of other moves played
-                    // kept before
-                    searches.append(&mut kept);
-                    self.kept_endgame = Some(KeptEndgame { of, searches });
-                    let (solved, valued) = (&solved[0], solved.get(1));
-                    // a given rack known only in part holds tiles no one
-                    // knows, said on the line
-                    let topped_up = match unknown {
-                        0 => String::new(),
-                        1 => ", for its rack topped up with 1 unknown tile".to_string(),
-                        n => format!(", for its rack topped up with {n} unknown tiles"),
-                    };
-                    let best = match &solved.best_move {
-                        Some(play) => play
-                            .fmt(&movegen::BoardSnapshot::new(
-                                &state.board_tiles,
-                                self.game_config,
-                                self.walk_vocab()?,
-                                self.klv,
-                            ))?
-                            .to_string(),
-                        None => "none".to_string(),
-                    };
-                    writeln!(
-                        std::io::stdout(),
-                        "the side to move's best move is {best}: win% {:.4}, expected game margin {}{}{topped_up}",
-                        solved.win_pct * 100.0,
-                        solved.expected_margin,
-                        if solved.exact { "" } else { " (provisional)" },
-                    )?;
-                    if let Some(valued) = valued {
-                        writeln!(
-                            std::io::stdout(),
-                            "the move played, {played_text}: win% {:.4}, expected game margin {}{}",
-                            valued.win_pct * 100.0,
-                            valued.expected_margin,
-                            if valued.exact { "" } else { " (provisional)" },
-                        )?;
-                    }
-                    return Ok(());
-                }
-                let (solved, line) = if state.players.len() == 2 {
-                    self.solve_and_line::<true>(&state, &limits, renew)
-                } else {
-                    self.solve_and_line::<false>(&state, &limits, renew)
-                }?;
-                self.kept_endgame = Some(KeptEndgame {
-                    of,
-                    searches: Vec::new(),
-                });
-                let gains = |value: Option<equity::Equity>| {
-                    value.map_or_else(|| "-".to_string(), |v| v.to_string())
-                };
-                writeln!(
-                    std::io::stdout(),
-                    "the side to move gains {} on the spread from here, {}",
-                    gains(solved.value),
-                    how_solved(&solved, 0),
-                )?;
-                for line in line {
-                    writeln!(std::io::stdout(), "{line}")?;
-                }
-                if let Some(held) = &played {
-                    let (value, how) = self.played_endgame(&state, held, &limits)?;
-                    writeln!(
-                        std::io::stdout(),
-                        "the move played, {played_text}: the side to move gains {} on the spread from here, {how}",
-                        gains(value),
-                    )?;
+                let printer = self.printer.clone();
+                let found = self.endgame_step(played.as_ref(), printer.as_ref())?;
+                if self.said_on_stop() {
+                    write!(self.out(), "{found}")?;
                 }
                 return Ok(());
             }
             "show" => return self.show(),
+            "pause" => {
+                if !args.is_empty() {
+                    return Err("pause takes nothing more".into());
+                }
+                return Err("nothing runs in the background".into());
+            }
             "gen" => {
                 let n = match args {
                     [] => 10,
@@ -1847,7 +2444,7 @@ impl Session {
                 return self.best_replies(n);
             }
             "log" => {
-                let mut out = std::io::stdout();
+                let mut out = self.out();
                 for line in self.log.lines() {
                     writeln!(out, "{line}")?;
                 }
@@ -1944,7 +2541,7 @@ impl Session {
                             [n] => n.parse::<usize>()?,
                             _ => return Err(USAGE.into()),
                         };
-                        self.sim_show(n)?;
+                        self.sim_show(n, &mut self.out())?;
                     }
                     Some("stop") if args.len() == 1 => self.end_sim(),
                     Some(iterations) if args.len() == 1 => {
@@ -2025,14 +2622,14 @@ impl Session {
         {
             self.kwg = None;
             writeln!(
-                std::io::stdout(),
+                self.out(),
                 "the lexicon has tiles these rules do not: none now (lexicon FILE for another)"
             )?;
         }
         if game_config.check_klv(self.klv).is_err() {
             self.klv = self.klvs_read["-"];
             writeln!(
-                std::io::stdout(),
+                self.out(),
                 "the leave values do not fit these rules: none now (leaves FILE for others)"
             )?;
         }
@@ -2134,12 +2731,13 @@ impl Session {
         state: &game_state::GameState,
         limits: &endgame::Limits,
         renew: bool,
+        printer: Option<&Printer>,
     ) -> error::Returns<(endgame::Solved, Vec<String>)>
     where
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
         let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, renew)?;
-        let solved = solve_endgame(&mut solver, state, limits, self.quiet)
+        let solved = solve_endgame(&mut solver, state, limits, self.quiet, printer)
             .and_then(|solved| Ok((solved, self.endgame_line(&mut solver, state)?)));
         self.keep_endgame_solver(solver)?;
         solved
@@ -2159,6 +2757,7 @@ impl Session {
         state: &game_state::GameState,
         (play, withdrawn): &(movegen::Play, bool),
         limits: &endgame::Limits,
+        printer: Option<&Printer>,
     ) -> error::Returns<(Option<equity::Equity>, String)> {
         if state.players.len() != 2 {
             return Err("a move played is valued with two players".into());
@@ -2194,7 +2793,7 @@ impl Session {
         }
         after.next_turn()?;
         let mut solver = self.take_endgame_solver::<true>(&after, false)?;
-        let solved = solve_endgame(&mut solver, &after, limits, self.quiet);
+        let solved = solve_endgame(&mut solver, &after, limits, self.quiet, printer);
         self.keep_endgame_solver(solver)?;
         let solved = solved?;
         let gains = (solved.value)
@@ -2213,7 +2812,7 @@ impl Session {
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
         let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, true)?;
-        let play = listened(&mut solver, self.quiet, |solver| {
+        let play = listened(&mut solver, self.quiet, None, |solver| {
             solver.best_move_to_win(state.turn, lead, limits)
         });
         self.keep_endgame_solver(solver)?;
@@ -2687,7 +3286,7 @@ impl Session {
             if !phony {
                 return Err(format!("not in the lexicon: {words} (phony plays it anyway)").into());
             }
-            writeln!(std::io::stdout(), "not in the lexicon: {words}")?;
+            writeln!(self.out(), "not in the lexicon: {words}")?;
         }
         Ok(play)
     }
@@ -2721,7 +3320,7 @@ impl Session {
         if !self.printing {
             return Ok(());
         }
-        let mut out = std::io::stdout();
+        let mut out = self.out();
         let Some(game) = &self.game else {
             writeln!(out, "no game: new to start one")?;
             return Ok(());
@@ -2923,7 +3522,7 @@ impl Session {
                 pass_policy: movegen::PassPolicy::AsACandidate,
                 dynamic_leaves: None,
             })?;
-        let mut out = std::io::stdout();
+        let mut out = self.out();
         for (i, valued) in self.move_generator.plays.iter().enumerate() {
             writeln!(
                 out,
@@ -2963,8 +3562,8 @@ impl Session {
                 pass_policy: movegen::PassPolicy::AsACandidate,
                 dynamic_leaves: None,
             })?;
+        let mut out = self.out();
         let tables = infer_tables_for(&mut self.infer_tables, self.game_config, self.klv)?;
-        let mut out = std::io::stdout();
         for (i, valued) in self.move_generator.plays.iter().enumerate() {
             let equity = valued.equity.as_f64();
             let shown = valued.play.fmt(board_snapshot)?.to_string();
@@ -3117,7 +3716,7 @@ impl Session {
             iterations += step;
         }
         writeln!(
-            std::io::stdout(),
+            self.out(),
             "sim: {num_candidates} candidates, {iterations} iterations, {rollouts} rollouts, {} left in, {:.0} ms",
             simmer.active_stream_ids().count(),
             t0.elapsed().as_secs_f64() * 1000.0,
@@ -3429,35 +4028,109 @@ impl Session {
         Ok(self.sim.as_mut().unwrap())
     }
 
-    // run the sim this many more iterations, or until one candidate is left,
-    // in one run looked in on at each look (its rows are the same however the
-    // run is split), printing a line a second unless quiet
+    // run the sim this many more iterations, or until one candidate is left
+    // (its rows are the same however the run is split), to its end, or until
+    // the pause flag is raised; then what it found (sim_found)
     fn sim_run(&mut self, iterations: u64) -> error::Returns<()> {
-        let t0 = std::time::Instant::now();
-        let quiet = self.quiet;
+        self.sim_mut()?;
+        let (t0, mut done, mut ticked) = (std::time::Instant::now(), 0, 0);
+        let printer = self.printer.clone();
+        self.sim_step(iterations, &mut done, t0, &mut ticked, printer.as_ref())?;
+        self.sim_left = iterations - done;
+        if self.said_on_stop() {
+            let found = self.sim_found(iterations, done, t0)?;
+            write!(self.out(), "{found}")?;
+        }
+        Ok(())
+    }
+
+    // whether what a run found is said: unless a stop that says nothing
+    // stopped it
+    fn said_on_stop(&self) -> bool {
+        let seq_cst = std::sync::atomic::Ordering::SeqCst;
+        !(self.pause.load(seq_cst) && self.hush.load(seq_cst))
+    }
+
+    // the sim's iterations, a look at a time, until it has run iterations more
+    // (done counts them), until one candidate is left, or until the pause flag
+    // is raised; a line a second (unless quiet) on how far it is, through the
+    // printer if given, else to the terminal's error stream
+    fn sim_step(
+        &mut self,
+        iterations: u64,
+        done: &mut u64,
+        t0: std::time::Instant,
+        ticked: &mut u64,
+        printer: Option<&Printer>,
+    ) -> error::Returns<()> {
+        use std::fmt::Write as _;
+        let (quiet, pause, how_far) = (self.quiet, self.pause, self.how_far.clone());
         let Sim {
             move_generator,
             simmer,
             ..
-        } = self.sim_mut()?;
-        let mut ticked = 0;
-        simmer.resume_looking(move_generator, iterations, &mut |done, left| {
-            let secs = t0.elapsed().as_secs();
-            if !quiet && secs > ticked {
-                ticked = secs;
-                writeln!(
-                    std::io::stderr(),
-                    "sim: {done} of {iterations} more iterations, {left} left in, {secs} s"
-                )?;
-            }
-            Ok(())
-        })?;
-        writeln!(
-            std::io::stdout(),
-            "sim: {iterations} more iterations, {:.0} ms",
-            t0.elapsed().as_secs_f64() * 1000.0
-        )?;
-        self.sim_show(10)
+        } = self.sim.as_mut().ok_or("no sim: sim first")?;
+        while *done < iterations
+            && simmer.active_stream_ids().nth(1).is_some()
+            && !pause.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            let step = (iterations - *done).min(simmer.iters_to_next_look());
+            let before = *done;
+            simmer.resume_looking(move_generator, step, &mut |done, left| {
+                let secs = t0.elapsed().as_secs();
+                if !quiet && secs > *ticked {
+                    *ticked = secs;
+                    let done = before + done;
+                    let line = format!(
+                        "sim: {done} of {iterations} more iterations, {left} left in, {secs} s\n"
+                    );
+                    say_on(printer, line)?;
+                }
+                Ok(())
+            })?;
+            *done += step;
+            let mut how_far = how_far.lock().map_err(|_| "a job failed")?;
+            how_far.clear();
+            let left = simmer.active_stream_ids().count();
+            write!(how_far, "{done} of {iterations} iterations, {left} left in")?;
+        }
+        Ok(())
+    }
+
+    // what a sim run found, since t0: how many more iterations it ran (of how
+    // many, if it stopped short with more than one candidate in), in what
+    // time, and its best candidate
+    fn sim_found(
+        &mut self,
+        iterations: u64,
+        done: u64,
+        t0: std::time::Instant,
+    ) -> error::Returns<String> {
+        use std::fmt::Write as _;
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
+        let mut found = String::new();
+        if done < iterations && sim.simmer.active_stream_ids().nth(1).is_some() {
+            write!(
+                found,
+                "sim: {done} of {iterations} more iterations, {ms:.0} ms"
+            )?;
+        } else {
+            write!(found, "sim: {iterations} more iterations, {ms:.0} ms")?;
+        }
+        if let Some(&(index, ..)) = sim.simmer.leaderboard(1).first() {
+            let held_walk = self.walk_vocab()?;
+            let board_snapshot = &movegen::BoardSnapshot::new(
+                &self.state.board_tiles,
+                self.game_config,
+                held_walk,
+                self.klv,
+            );
+            let best = Self::sim_move_text(sim, index, board_snapshot)?;
+            write!(found, ", best {best}")?;
+        }
+        found.push('\n');
+        Ok(found)
     }
 
     // a move as the sim takes one: as play reads it, its words standing
@@ -3578,7 +4251,7 @@ impl Session {
             self.walk_vocab()?,
             self.klv,
         );
-        let mut out = std::io::stdout();
+        let mut out = self.out();
         for (rank, (index, diff)) in rows.into_iter().enumerate() {
             writeln!(
                 out,
@@ -3609,7 +4282,7 @@ impl Session {
     // list the sim's candidates, best mean first: the move, its means (win
     // chance, and the change in spread in points), its rollouts, and whether
     // it is still in (pinned in, for one sim pin keeps)
-    fn sim_show(&self, n: usize) -> error::Returns<()> {
+    fn sim_show(&self, n: usize, out: &mut impl Write) -> error::Returns<()> {
         let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
@@ -3619,7 +4292,6 @@ impl Session {
         );
         let active = sim.simmer.active_stream_ids().collect::<Vec<_>>();
         let pinned = sim.simmer.pinned_stream_ids().collect::<Vec<_>>();
-        let mut out = std::io::stdout();
         for (rank, (index, _objective, equity, win_rate)) in
             sim.simmer.leaderboard(n).into_iter().enumerate()
         {
@@ -3681,7 +4353,7 @@ impl Session {
                 && self.lexicon_name() != Some(lexicon.as_str())
             {
                 writeln!(
-                    std::io::stdout(),
+                    self.out(),
                     "the file's lexicon is {lexicon}, the session's {}",
                     self.lexicon_name().unwrap_or("none")
                 )?;
@@ -3778,7 +4450,7 @@ impl Session {
                     GcgKind::Note(note) if note.is_empty() => continue,
                     GcgKind::Note(note) if made == 0 => {
                         let said = format!("a note before the first move, not kept: {note}");
-                        writeln!(std::io::stdout(), "{}", on_line(line_number, &said))?;
+                        writeln!(self.out(), "{}", on_line(line_number, &said))?;
                         continue;
                     }
                     GcgKind::Note(note) => {
@@ -3846,7 +4518,7 @@ impl Session {
                                 "scored {} where the board makes {board}: a misscore",
                                 gcg_move.score
                             );
-                            writeln!(std::io::stdout(), "{}", on_line(line_number, &said))?;
+                            writeln!(self.out(), "{}", on_line(line_number, &said))?;
                         }
                         self.run_file_line(&format!("adjust {adjust}"))
                             .map_err(|e| on_line(line_number, &e))?;
@@ -4220,13 +4892,13 @@ impl Session {
             .write(true)
             .create_new(true)
             .open(out)?;
-        let mut session = Session::new(true, self.memory.clone(), self.game_config)?;
+        let mut session = Session::new(true, self.memory.clone(), self.game_config, None)?;
         if let Some((path, kwg)) = &self.kwg {
             session.use_kwg(path, kwg);
         }
         session.klv = self.klv;
         session.printing = false;
-        let mut stdout = std::io::stdout();
+        let mut stdout = self.out();
         for (k, file) in (1..).zip(&files) {
             let name = file.display().to_string();
             writeln!(stdout, "file {k} of {}: {name}", files.len())?;
@@ -4366,16 +5038,35 @@ fn vowels_consonants_blanks(alphabet: &alphabet::Alphabet, tiles: &[u8]) -> (usi
 fn listened<T, const TWO_SEATS: bool>(
     solver: &mut AnySolver<TWO_SEATS>,
     quiet: bool,
+    printer: Option<&Printer>,
     f: impl FnOnce(&mut AnySolver<TWO_SEATS>) -> T,
 ) -> T {
     if quiet {
         return f(solver);
     }
-    let watch = endgame_watch::ticking(|progress, elapsed| {
-        writeln!(std::io::stderr(), "endgame: {}", progress.after(elapsed))?;
-        Ok(())
+    let printer = printer.cloned();
+    let watch = endgame_watch::ticking(move |progress, elapsed| {
+        let line = format!("endgame: {}\n", progress.after(elapsed));
+        match &printer {
+            Some(printer) => print_on(printer, line),
+            None => Ok(write!(std::io::stderr(), "{line}")?),
+        }
     });
     solver.listening(watch, f)
+}
+
+// a line of a solve's progress: through the printer if given, else to the
+// terminal's error stream
+fn say_on(printer: Option<&Printer>, line: String) -> error::Returns<()> {
+    match printer {
+        Some(printer) => print_on(printer, line),
+        None => Ok(write!(std::io::stderr(), "{line}")?),
+    }
+}
+
+// text said through a printer
+fn print_on(printer: &Printer, text: String) -> error::Returns<()> {
+    (printer.lock().map_err(|_| "a printer failed")?)(text)
 }
 
 // solve the side to move's endgame, on a solver take_endgame_solver gave for
@@ -4386,8 +5077,9 @@ fn solve_endgame<const TWO_SEATS: bool>(
     state: &game_state::GameState,
     limits: &endgame::Limits,
     quiet: bool,
+    printer: Option<&Printer>,
 ) -> error::Returns<endgame::Solved> {
-    listened(solver, quiet, |solver| {
+    listened(solver, quiet, printer, |solver| {
         solver.solve_within(state.turn, limits)
     })
 }
@@ -4479,9 +5171,10 @@ fn solve_pre_endgame(
     progress: &mut endgame::PegBagProgress,
     limits: &endgame::Limits,
     quiet: bool,
+    printer: Option<&Printer>,
 ) -> error::Returns<PreEndgame> {
     let threads = parallelism::available();
-    let solved = listened(solver, quiet, |solver| {
+    let solved = listened(solver, quiet, printer, |solver| {
         solver.resume_peg(progress, limits, threads)
     })?
     .map(|result| PreEndgame {
@@ -5111,12 +5804,18 @@ mod tests {
     }
 
     fn session() -> Session {
+        session_printing_to(None)
+    }
+
+    // a session of the tiny lexicon, with the printer given, if any
+    fn session_printing_to(printer: Option<Printer>) -> Session {
         let mut session = Session::new(
             true,
             None,
             Box::leak(Box::new(std::sync::Arc::new(
                 game_config::make_english_game_config(),
             ))),
+            printer,
         )
         .unwrap();
         session.use_kwg(
@@ -5132,7 +5831,7 @@ mod tests {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        session.run(line, &words, true)
+        session.run(line, &words, true).map(|_| ())
     }
 
     // a line as source reads it from a file
@@ -5141,7 +5840,7 @@ mod tests {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        session.run(line, &words, false)
+        session.run(line, &words, false).map(|_| ())
     }
 
     // rules named again are the ones made before, so a long session switching
@@ -5370,8 +6069,13 @@ mod tests {
             going_out_doubles: false,
             ..english
         });
-        let mut session =
-            Session::new(true, None, Box::leak(Box::new(std::sync::Arc::new(rules)))).unwrap();
+        let mut session = Session::new(
+            true,
+            None,
+            Box::leak(Box::new(std::sync::Arc::new(rules))),
+            None,
+        )
+        .unwrap();
         session.use_kwg(
             "tiny",
             Box::leak(Box::new(std::sync::Arc::new(tiny_lexicon()))),
@@ -6024,6 +6728,14 @@ mod tests {
         }
         let before = snapshot(&session);
         run(&mut session, "sim 32").unwrap();
+        let found = session
+            .sim_found(32, 32, std::time::Instant::now())
+            .unwrap();
+        assert!(found.starts_with("sim: 32 more iterations, "), "{found}");
+        assert!(
+            found.contains(", best ") && found.lines().count() == 1,
+            "{found}"
+        );
         let sim = session.sim.as_ref().unwrap();
         let field = sim
             .move_generator
@@ -6745,8 +7457,13 @@ mod tests {
             num_zeros_to_end: 0,
             ..english
         });
-        let mut session =
-            Session::new(true, None, Box::leak(Box::new(std::sync::Arc::new(rules)))).unwrap();
+        let mut session = Session::new(
+            true,
+            None,
+            Box::leak(Box::new(std::sync::Arc::new(rules))),
+            None,
+        )
+        .unwrap();
         session.use_kwg(
             "tiny",
             Box::leak(Box::new(std::sync::Arc::new(tiny_lexicon()))),
@@ -7463,7 +8180,7 @@ mod tests {
             state.players[0].rack = vec![1, 20];
             state.players[1].rack = opponent.to_vec();
             session.state = state;
-            run(&mut session, "endgame 5").unwrap();
+            run(&mut session, "endgame").unwrap();
             let mut solver = session.take_solver::<true>(true).unwrap();
             let state = &session.state;
             let mut progress = pre_endgame_progress(
@@ -7473,7 +8190,8 @@ mod tests {
                 endgame::PegBagRoots::Every,
             )
             .unwrap();
-            let solved = solve_pre_endgame(&mut solver, &mut progress, &limits, true).unwrap();
+            let solved =
+                solve_pre_endgame(&mut solver, &mut progress, &limits, true, None).unwrap();
             assert!(solved.exact);
             assert!(matches!(
                 &solved.best_move,
@@ -7488,8 +8206,13 @@ mod tests {
         let game_config::GameConfig::Static(mut rules) = game_config::make_english_game_config();
         change(&mut rules);
         let rules = game_config::GameConfig::Static(rules);
-        let mut session =
-            Session::new(true, None, Box::leak(Box::new(std::sync::Arc::new(rules)))).unwrap();
+        let mut session = Session::new(
+            true,
+            None,
+            Box::leak(Box::new(std::sync::Arc::new(rules))),
+            None,
+        )
+        .unwrap();
         session.use_kwg(
             "tiny",
             Box::leak(Box::new(std::sync::Arc::new(tiny_lexicon()))),
@@ -7625,7 +8348,7 @@ mod tests {
         progress: &mut endgame::PegBagProgress,
     ) -> PreEndgame {
         let mut solver = session.take_solver::<true>(true).unwrap();
-        let solved = solve_pre_endgame(&mut solver, progress, &endgame::Limits::NONE, true);
+        let solved = solve_pre_endgame(&mut solver, progress, &endgame::Limits::NONE, true, None);
         session.keep_endgame_solver(solver).unwrap();
         let solved = solved.unwrap();
         assert!(solved.exact);
@@ -7653,7 +8376,7 @@ mod tests {
     // what player 2 gains in an endgame, to move from state
     fn their_endgame(session: &mut Session, state: &game_state::GameState) -> equity::Equity {
         let mut solver = session.take_endgame_solver::<true>(state, true).unwrap();
-        let solved = solve_endgame(&mut solver, state, &endgame::Limits::NONE, true);
+        let solved = solve_endgame(&mut solver, state, &endgame::Limits::NONE, true, None);
         session.keep_endgame_solver(solver).unwrap();
         let solved = solved.unwrap();
         assert!(solved.exact);
@@ -7732,7 +8455,7 @@ mod tests {
         let filled = session.endgame_state();
         assert_eq!(filled.bag.len(), 1);
         assert_eq!(session.pre_endgame_rack(&filled), (vec![1], 2, 1));
-        run(&mut session, "endgame 5").unwrap();
+        run(&mut session, "endgame").unwrap();
         // its value is the search's with that tile dealt, as above
         let dealt = peg_values(&mut session, &board, (&[1], 2, 1), [0, 0], None);
         let parts = (&filled, &[1][..], &[][..]);
@@ -7752,7 +8475,7 @@ mod tests {
         session.state.bag.set_from_iter([20]);
         let full = session.endgame_state();
         assert_eq!(session.pre_endgame_rack(&full), (vec![1, 1], 1, 0));
-        run(&mut session, "endgame 5").unwrap();
+        run(&mut session, "endgame").unwrap();
     }
 
     #[test]
@@ -7930,11 +8653,15 @@ mod tests {
             for first in firsts {
                 assert!(first.exact);
                 let mut held = (first.play, false);
-                let played = session.played_endgame(&state, &held, &limits).unwrap();
+                let played = session
+                    .played_endgame(&state, &held, &limits, None)
+                    .unwrap();
                 assert_eq!(played, (first.value, "exactly".to_string()));
                 if let movegen::Play::Place { score, .. } = &mut held.0 {
                     *score += three;
-                    let played = session.played_endgame(&state, &held, &limits).unwrap();
+                    let played = session
+                        .played_endgame(&state, &held, &limits, None)
+                        .unwrap();
                     assert_eq!(played.0, first.value.map(|value| value + three));
                 }
             }
@@ -7956,7 +8683,7 @@ mod tests {
         after.players[0].rack = vec![5];
         after.turn = 1;
         let theirs = their_endgame(&mut session, &after);
-        let played = session.played_endgame(&state, &(phony.clone(), false), &limits);
+        let played = session.played_endgame(&state, &(phony.clone(), false), &limits, None);
         assert_eq!(
             played.unwrap().0,
             Some(equity::Points::new(9).scaled() - theirs)
@@ -7967,7 +8694,7 @@ mod tests {
         lost.zero_turns = 1;
         lost.turn = 1;
         let theirs = their_endgame(&mut session, &lost);
-        let played = session.played_endgame(&state, &(phony.clone(), true), &limits);
+        let played = session.played_endgame(&state, &(phony.clone(), true), &limits, None);
         assert_eq!(played.unwrap().0, Some(-theirs));
         let mut passing = session_of(|rules| rules.challenges_are_passes = true);
         run(&mut passing, "new 7").unwrap();
@@ -7975,20 +8702,20 @@ mod tests {
         let pass = movegen::Play::Exchange {
             tiles: [][..].into(),
         };
-        let passed = passing.played_endgame(&state, &(pass, false), &limits);
-        let withdrawn = passing.played_endgame(&state, &(phony, true), &limits);
+        let passed = passing.played_endgame(&state, &(pass, false), &limits, None);
+        let withdrawn = passing.played_endgame(&state, &(phony, true), &limits, None);
         assert_eq!(withdrawn.unwrap(), passed.unwrap());
-        // as typed: its time first, if one is given
+        // as typed
         for line in [
-            "endgame 5 13A .AT.",
+            "endgame 13A .AT.",
             "endgame 13A .AT. bonus 2",
-            "endgame 5 13A .AT. withdraw",
-            "endgame 0 pass",
+            "endgame 13A .AT. withdraw",
+            "endgame pass",
         ] {
             run(&mut session, line).unwrap();
         }
-        assert!(run(&mut session, "endgame 5 13A .AT. bonus x").is_err());
-        assert!(run(&mut session, "endgame 5 13A .AT. more").is_err());
+        assert!(run(&mut session, "endgame 13A .AT. bonus x").is_err());
+        assert!(run(&mut session, "endgame 13A .AT. more").is_err());
     }
 
     // a session of a_pre_endgame_values_a_move_as_played's small pre-endgame,
@@ -8037,10 +8764,10 @@ mod tests {
             assert_eq!((solved.win_pct, solved.expected_margin), known);
         }
         for line in [
-            "endgame 5 13A .AE.",
+            "endgame 13A .AE.",
             "endgame 13A .AE. bonus -2",
-            "endgame 5 13A .AE. withdraw",
-            "endgame 5 pass",
+            "endgame 13A .AE. withdraw",
+            "endgame pass",
         ] {
             run(&mut session, line).unwrap();
         }
@@ -8062,7 +8789,7 @@ mod tests {
             stop: None,
         };
         let mut solver = session.take_endgame_solver::<true>(state, false).unwrap();
-        let solved = solve_endgame(&mut solver, state, &at_once, true);
+        let solved = solve_endgame(&mut solver, state, &at_once, true, None);
         session.keep_endgame_solver(solver).unwrap();
         let solved = solved.unwrap();
         (solved.exact, solved.value)
@@ -8081,23 +8808,36 @@ mod tests {
         assert!(kept.of.same_as(&session.endgame_of()));
         let answered = answered_at_once(&mut session, &state);
         let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
-        let whole = solve_endgame(&mut solver, &state, &endgame::Limits::NONE, true);
+        let whole = solve_endgame(&mut solver, &state, &endgame::Limits::NONE, true, None);
         session.keep_endgame_solver(solver).unwrap();
         let whole = whole.unwrap();
         assert!(whole.exact);
         assert_eq!(answered, (true, whole.value));
-        // given no time to spend, it stops past its first depth, and endgame
-        // again goes on with the solver it kept, to the same end
+        // paused at once, it stops past its first depth, and endgame again
+        // goes on with the solver it kept, to the same end
         let mut paused = self::session();
         run(&mut paused, "new 7").unwrap();
         small_endgame(&mut paused, (0, 0));
-        run(&mut paused, "endgame 0").unwrap();
+        run_paused(&mut paused, "endgame");
         assert!(!answered_at_once(&mut paused, &state).0);
         run(&mut paused, "endgame").unwrap();
         assert_eq!(answered_at_once(&mut paused, &state), (true, whole.value));
         // a change to the game lets the solves kept go
         run(&mut paused, "play pass").unwrap();
         assert!(paused.kept_endgame.is_none());
+    }
+
+    // run line with the pause flag raised, as a line typed raises it: an
+    // endgame's solve stops at once
+    fn run_paused(session: &mut Session, line: &str) {
+        session
+            .pause
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ran = run(session, line);
+        session
+            .pause
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        ran.unwrap();
     }
 
     // whether the best move's search the last endgame command kept is done,
@@ -8115,30 +8855,166 @@ mod tests {
     #[test]
     #[inline]
     fn a_pre_endgame_given_no_time_is_searched_to_its_end() {
-        // the small pre-endgame, given no time: searched to its end; given
-        // none to spend, it stops at once, and endgame again goes on with the
-        // search kept, to the same answer
+        // the small pre-endgame, given no time: searched to its end; paused at
+        // once, it stops, and endgame again goes on with the search kept, to
+        // the same answer
         let mut session = small_pre_endgame();
         run(&mut session, "endgame").unwrap();
         let whole = kept_best(&session);
         assert!(whole.0 && whole.1.is_some());
         let mut paused = small_pre_endgame();
-        run(&mut paused, "endgame 0").unwrap();
+        run_paused(&mut paused, "endgame");
         assert!(!kept_best(&paused).0);
         run(&mut paused, "endgame").unwrap();
         assert!(kept_best(&paused) == whole);
         // with a move played to value, the best move's search kept goes on,
         // done in no time, and the move played's begins; then each kept goes
         // on, also where endgame names the best move's alone
-        run(&mut paused, "endgame 0 13A .AE.").unwrap();
+        run_paused(&mut paused, "endgame 13A .AE.");
         assert!(kept_best(&paused) == whole);
         run(&mut paused, "endgame 13A .AE.").unwrap();
-        run(&mut paused, "endgame 0").unwrap();
+        run_paused(&mut paused, "endgame");
         assert!(kept_best(&paused) == whole);
         let searches = &paused.kept_endgame.as_ref().unwrap().searches;
         assert_eq!(searches.len(), 2);
         assert!(searches.iter().any(|(its, _)| its.is_some()));
         assert!(searches.iter().all(|(_, search)| search.is_done()));
+    }
+
+    // a session with a printer, as main_shell makes one at a terminal, so that
+    // a sim or an endgame typed runs in the background, and what the printer
+    // says
+    fn printing() -> (Session, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saying = said.clone();
+        let printer: Printer = std::sync::Arc::new(std::sync::Mutex::new(move |text| {
+            saying.lock().unwrap().push(text);
+            Ok(())
+        }));
+        (session_printing_to(Some(printer)), said)
+    }
+
+    // a line as typed, at a terminal: the job it started or went on with
+    fn run_typed(session: &mut Session, line: &str) -> Option<usize> {
+        let words = line
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        session.run(line, &words, true).unwrap()
+    }
+
+    // job n's session, once its thread has ended
+    fn job_after(session: &mut Session, n: usize) -> &mut Session {
+        session.join_job(n, true).unwrap();
+        match &mut session.job_slot(n).unwrap().run {
+            Some(JobRun::Held(job)) => job,
+            _ => unreachable!("joined"),
+        }
+    }
+
+    #[test]
+    #[inline]
+    fn an_endgame_typed_runs_as_a_job_until_paused() {
+        // the pause flag stops a solve as a limit would, its work kept, and
+        // endgame again goes on to the end
+        let seq_cst = std::sync::atomic::Ordering::SeqCst;
+        let mut whole = session();
+        run(&mut whole, "new 7").unwrap();
+        let state = small_endgame(&mut whole, (0, 0));
+        run(&mut whole, "endgame").unwrap();
+        let answer = answered_at_once(&mut whole, &state);
+        assert!(answer.0);
+        let mut paused = session();
+        run(&mut paused, "new 7").unwrap();
+        small_endgame(&mut paused, (0, 0));
+        paused.pause.store(true, seq_cst);
+        run(&mut paused, "endgame").unwrap();
+        paused.pause.store(false, seq_cst);
+        assert!(!answered_at_once(&mut paused, &state).0);
+        run(&mut paused, "endgame").unwrap();
+        assert_eq!(answered_at_once(&mut paused, &state), answer);
+        // typed with a printer, it runs as a job, its own session solving it;
+        // once it ends, what it found is said through the printer
+        let (mut typed, said) = printing();
+        run(&mut typed, "new 7").unwrap();
+        small_endgame(&mut typed, (0, 0));
+        let n = run_typed(&mut typed, "endgame").unwrap();
+        assert!(typed.kept_endgame.is_none());
+        let job = job_after(&mut typed, n);
+        assert_eq!(answered_at_once(job, &state), answer);
+        assert_eq!(said.lock().unwrap().len(), 1);
+        // stopped where it is, endgame again on the same position goes on with
+        // the same job; a change to the game ends no job, and endgame on
+        // another position is a job of its own
+        let (mut typed, said) = printing();
+        run(&mut typed, "new 7").unwrap();
+        small_endgame(&mut typed, (0, 0));
+        let n = typed.new_job(&Work::Endgame).unwrap();
+        let stop = typed.job_slot(n).unwrap().stop;
+        stop.store(true, seq_cst);
+        let words = ["endgame".to_string()];
+        typed.spawn_job(n, "endgame", &words).unwrap();
+        let job = job_after(&mut typed, n);
+        stop.store(false, seq_cst);
+        assert!(!answered_at_once(job, &state).0);
+        assert_eq!(run_typed(&mut typed, "endgame"), Some(n));
+        assert_eq!(answered_at_once(job_after(&mut typed, n), &state), answer);
+        assert_eq!(said.lock().unwrap().len(), 2);
+        assert!(run(&mut typed, "pause").is_err());
+        run(&mut typed, "play pass").unwrap();
+        assert!(typed.has_job(n));
+        small_endgame(&mut typed, (1, 0));
+        let other = run_typed(&mut typed, "endgame").unwrap();
+        assert_ne!(other, n);
+        job_after(&mut typed, other);
+        typed.kill_job(n).unwrap();
+        assert!(!typed.has_job(n) && typed.has_job(other));
+        // a pre-endgame, the same
+        let mut whole = small_pre_endgame();
+        run(&mut whole, "endgame").unwrap();
+        let (mut typed, said) = printing();
+        run(&mut typed, "new 7").unwrap();
+        typed.state = small_pre_endgame().state;
+        let n = run_typed(&mut typed, "endgame").unwrap();
+        let job = job_after(&mut typed, n);
+        assert!(kept_best(job) == kept_best(&whole));
+        assert_eq!(said.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_typed_runs_as_a_job() {
+        // typed with a printer, a sim runs as a job, its own session simming
+        // it; sim N again goes on with it while it is the current job and of
+        // the position shown, sim show reads it, and once it ends, what it
+        // found is said through the printer; a change to the game ends no job,
+        // and a sim of the new position is a job of its own
+        let rolled_out = |session: &Session| {
+            let sim = session.sim.as_ref().unwrap();
+            sim.simmer
+                .stream_count(sim.stream_of[sim.simmer.best_so_far()])
+        };
+        let (mut session, said) = printing();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        let n = run_typed(&mut session, "sim 32").unwrap();
+        assert_eq!(rolled_out(job_after(&mut session, n)), Some(32.0));
+        assert_eq!(said.lock().unwrap().len(), 1);
+        assert_eq!(run_typed(&mut session, "sim 16"), Some(n));
+        assert_eq!(rolled_out(job_after(&mut session, n)), Some(48.0));
+        assert_eq!(run_typed(&mut session, "sim show"), Some(n));
+        assert!(session.sim.is_none());
+        run(&mut session, GAME[2]).unwrap();
+        assert!(session.has_job(n));
+        let other = run_typed(&mut session, "sim 16").unwrap();
+        assert_ne!(other, n);
+        job_after(&mut session, other);
+        // fg makes a job the current one again; sim stop lets it go
+        session.fg_job(n).unwrap();
+        assert_eq!(run_typed(&mut session, "sim stop"), Some(n));
+        assert!(!session.has_job(n) && session.has_job(other));
+        assert!(run(&mut session, "sim show").is_err());
     }
 
     #[test]
@@ -8167,8 +9043,8 @@ mod tests {
         state.players[0].rack = vec![1, 20];
         state.players[1].rack = vec![5];
         session.state = state;
-        run(&mut session, "endgame 0").unwrap();
-        run(&mut session, "endgame 5").unwrap();
+        run_paused(&mut session, "endgame");
+        run(&mut session, "endgame").unwrap();
         let state = session.state.clone();
         let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
         let solved = solve_endgame(
@@ -8182,6 +9058,7 @@ mod tests {
                 stop: None,
             },
             false,
+            None,
         )
         .unwrap();
         assert!(solved.exact);
@@ -8208,16 +9085,16 @@ mod tests {
         let state = session.endgame_state();
         assert!(state.bag.is_empty());
         assert_eq!(state.players[1].rack, [5]);
-        run(&mut session, "endgame 5").unwrap();
+        run(&mut session, "endgame").unwrap();
         session.state.turn = 1;
         assert_eq!(session.endgame_state().players[1].rack, [5]);
-        run(&mut session, "endgame 5").unwrap();
+        run(&mut session, "endgame").unwrap();
         // both seats given: whose the tile is is not known, so there is no
         // endgame
         session.seats[0] = Seat::Given;
         session.racks_given[0] = true;
         assert!(!session.endgame_state().bag.is_empty());
-        run(&mut session, "endgame 5").unwrap();
+        run(&mut session, "endgame").unwrap();
     }
 
     #[test]
@@ -8548,6 +9425,7 @@ mod tests {
             Box::leak(Box::new(std::sync::Arc::new(
                 game_config::make_english_game_config(),
             ))),
+            None,
         )
         .unwrap();
         second.use_kwg("tiny", session.kwg().unwrap());
@@ -8565,6 +9443,7 @@ mod tests {
             Box::leak(Box::new(std::sync::Arc::new(
                 game_config::make_english_game_config(),
             ))),
+            None,
         )
         .unwrap();
         third.use_kwg("tiny", session.kwg().unwrap());
