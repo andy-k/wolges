@@ -619,6 +619,7 @@ pub struct Session {
     score_words: (Vec<u8>, Vec<usize>), // score's missing words, each's end
     pruning: (Vec<wolges::bites::Bites>, wolges::build::Builder), // prune's
     infer_fuzz: f64,                 // how fast inferred racks grow unlikely
+    weigh_passes: bool,              // whether an inference weighs a pass too
     play_scorer: play_scorer::PlayScorer,
     sim: Option<Sim>, // of the position shown; any change to the game ends it
     sim_generator: Option<movegen::KurniaMoveGenerator>, // an ended sim's
@@ -711,6 +712,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "infer fuzz FUZZ",
         "how fast, in points of equity, an inference makes a rack less likely as its best play beats the move by more (wolges's own until set)",
+    ),
+    (
+        "infer passes on|off",
+        "whether an inference weighs the racks for a pass too, as for a placement or an exchange (off at first)",
     ),
     (
         "progress on|off",
@@ -965,6 +970,7 @@ impl Session {
             score_words: (Vec::new(), Vec::new()),
             pruning: (Vec::new(), wolges::build::Builder::default()),
             infer_fuzz: infer::FUZZ,
+            weigh_passes: false,
             play_scorer: play_scorer::PlayScorer::new(),
             sim: None,
             sim_generator: None,
@@ -2405,6 +2411,10 @@ impl Session {
             }
             "infer" if args.first().is_some_and(|word| word == "fuzz") => {
                 self.infer_fuzz_setting(args)?;
+                String::new()
+            }
+            "infer" if args.first().is_some_and(|word| word == "passes") => {
+                self.infer_passes_setting(args)?;
                 String::new()
             }
             "infer" => {
@@ -4380,7 +4390,7 @@ impl Session {
                 infer::InferOptions {
                     fuzz: self.infer_fuzz,
                     threads: parallelism::available(),
-                    weigh_passes: false,
+                    weigh_passes: self.weigh_passes,
                 },
                 (&mut *leaves, Some(&mut next)),
             )?;
