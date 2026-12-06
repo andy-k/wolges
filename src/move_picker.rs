@@ -766,6 +766,7 @@ impl<
                 rng,
                 simmer::RolloutPolicy {
                     positional: params.positional.as_ref().map(PositionalTerm::copied),
+                    endgame_search: None,
                 },
             ),
             num_sim_iters: params.num_sim_iters,
