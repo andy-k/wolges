@@ -440,7 +440,7 @@ impl MsPrinter {
 struct GameStatePrinter<'a> {
     game_config: &'a game_config::GameConfig,
     game_state: &'a game_state::GameState,
-    clocks: Option<(Vec<i64>, i8)>,
+    clocks: Option<(&'a game_timers::GameTimers, std::time::Instant)>,
 }
 
 impl std::fmt::Display for GameStatePrinter<'_> {
@@ -457,14 +457,16 @@ impl<'a> GameStatePrinter<'a> {
     fn new(
         game_config: &'a game_config::GameConfig,
         game_state: &'a game_state::GameState,
-        game_timers: Option<&game_timers::GameTimers>,
+        game_timers: Option<&'a game_timers::GameTimers>,
     ) -> crate::error::Returns<Self> {
+        // each clock as at now, read again as it prints: one out of range is
+        // refused here, before anything prints
         let clocks = if let Some(game_timers) = game_timers {
             let now = std::time::Instant::now();
-            let clocks = (0..game_state.players.len())
-                .map(|turn| game_timers.get_timer_as_at(now, turn))
-                .collect::<crate::error::Returns<Vec<_>>>()?;
-            Some((clocks, game_timers.turn))
+            for turn in 0..game_state.players.len() {
+                game_timers.get_timer_as_at(now, turn)?;
+            }
+            Some((game_timers, now))
         } else {
             None
         };
@@ -503,8 +505,10 @@ impl<'a> GameStatePrinter<'a> {
                 player.score.descaled(),
                 self.game_config.alphabet().fmt_rack(&player.rack)
             )?;
-            if let Some((clocks, running)) = &self.clocks {
-                let clock_ms = clocks[i];
+            if let Some((game_timers, now)) = self.clocks {
+                let clock_ms = game_timers
+                    .get_timer_as_at(now, i)
+                    .map_err(|_| std::fmt::Error)?;
                 // the clocks right-aligned in a column past a full rack
                 write!(
                     f,
@@ -518,7 +522,7 @@ impl<'a> GameStatePrinter<'a> {
                 if adjustment != 0 {
                     write!(f, " ({adjustment})")?;
                 }
-                if usize::try_from(*running) == Ok(i) {
+                if usize::try_from(game_timers.turn) == Ok(i) {
                     // may differ from game_state.turn if timer is paused
                     write!(f, " (timer running)")?;
                 }
