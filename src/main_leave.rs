@@ -947,7 +947,7 @@ struct Playability {
     kwg: String,
     #[arg(help = "the leaves (- for none)")]
     leave: String,
-    #[arg(default_value_t = 1_000_000)]
+    #[arg(help = "the games to play")]
     games: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
