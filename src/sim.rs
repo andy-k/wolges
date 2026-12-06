@@ -93,7 +93,8 @@ pub enum SimChange {
 // row so far; the plies each rollout plays after its candidate (none: every
 // ply to the game's end; past them, while the bag is empty, it plays on to the
 // game's end), whether every seat but the mover's passes in them, the seed
-// their draws come from, and how they play
+// their draws come from, which part of how many the sim is (its iterations
+// part + 1, part + 1 + parts, and so on of one sim's), and how they play
 pub struct SimParams<'a> {
     pub board_tiles: &'a [u8],
     pub rack: &'a [u8],
@@ -105,6 +106,8 @@ pub struct SimParams<'a> {
     pub plies: Option<usize>,
     pub opponents_pass: bool,
     pub seed: u64,
+    pub part: u64,
+    pub parts: std::num::NonZeroU64,
     pub policy: simmer::RolloutPolicy,
 }
 
@@ -413,6 +416,8 @@ pub struct Sim<G: movegen::LaneBits = u128, const JUMPS: bool = true, const ANY_
     pristine: game_state::GameState,
     plies: Option<usize>,
     seed: u64,
+    part: u64,
+    parts: u64,
     iterations: u64,
     pub candidates: Vec<SimCandidate>,
     out_of_memory: bool,
@@ -482,8 +487,14 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
             plies,
             opponents_pass,
             seed,
+            part,
+            parts,
             policy,
         } = params;
+        let parts = parts.get();
+        if part >= parts {
+            return Err(format!("part: must be >= 0 and < parts={parts}, found {part}").into());
+        }
         let num_players = game_config.num_players() as usize;
         let rack_size = game_config.rack_size() as usize;
         if rack.len() > rack_size {
@@ -569,6 +580,8 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
             pristine,
             plies,
             seed,
+            part,
+            parts,
             iterations: 0,
             candidates: Vec::new(),
             out_of_memory: false,
@@ -723,8 +736,9 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
                 break;
             }
             self.simmer.restore_prepared(&self.pristine);
-            self.simmer.reseed(move_picker::mix(self.seed, iteration));
-            (self.simmer).prepare_iteration(Some(move_picker::stratum_at(self.seed, iteration)))?;
+            let sim_iter = (self.part + 1).wrapping_add(self.parts.wrapping_mul(iteration - 1));
+            self.simmer.reseed(move_picker::mix(self.seed, sim_iter));
+            (self.simmer).prepare_iteration(Some(move_picker::stratum_at(self.seed, sim_iter)))?;
             self.rows.clear();
             self.played.clear();
             let mut refused = false;
@@ -937,6 +951,24 @@ mod tests {
         opponent: OpponentTiles<'_>,
         (plies, opponents_pass, seed): (Option<usize>, bool, u64),
     ) -> error::Returns<Sim> {
+        sim_part(
+            game_config,
+            game_state,
+            opponent,
+            (plies, opponents_pass, seed),
+            (0, 1),
+        )
+    }
+
+    // the same, a part of so many
+    #[inline]
+    fn sim_part(
+        game_config: &game_config::GameConfig,
+        game_state: &game_state::GameState,
+        opponent: OpponentTiles<'_>,
+        (plies, opponents_pass, seed): (Option<usize>, bool, u64),
+        (part, parts): (u64, u64),
+    ) -> error::Returns<Sim> {
         let scores = [game_state.players[0].score, game_state.players[1].score];
         Sim::new(
             game_config,
@@ -952,6 +984,8 @@ mod tests {
                 plies,
                 opponents_pass,
                 seed,
+                part,
+                parts: std::num::NonZeroU64::new(parts).ok_or("parts: 0")?,
                 policy: simmer::RolloutPolicy {
                     positional: None,
                     endgame_search: None,
@@ -1519,5 +1553,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[inline]
+    fn a_sims_parts_roll_out_its_iterations_between_them() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let graphs = movegen::Vocab::bare(&kwg);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 8, ([7, 7], 9));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &graphs,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 2,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let none = || OpponentTiles {
+            known: &[],
+            kept: Vec::new(),
+            inferred: None,
+        };
+        let stepped = |part: u64, parts: u64, max: u64| {
+            let mut sim = sim_part(
+                &game_config,
+                &game_state,
+                none(),
+                (Some(2), false, 4),
+                (part, parts),
+            )
+            .unwrap();
+            add_all(&mut sim, (&game_config, &graphs, &klv), &field.plays);
+            sim.step::<false, _, _>(&game_config, &graphs, &klv, (max, None, None), || false)
+                .unwrap();
+            sim
+        };
+        let whole = stepped(0, 1, 9);
+        let parts = [stepped(0, 3, 3), stepped(1, 3, 3), stepped(2, 3, 3)];
+        for (at, c) in whole.candidates.iter().enumerate() {
+            for (i, win) in c.wins.iter().enumerate() {
+                let part = &parts[i % 3].candidates[at];
+                assert_eq!(win.to_bits(), part.wins[i / 3].to_bits());
+                assert_eq!(c.equities[i].to_bits(), part.equities[i / 3].to_bits());
+            }
+        }
+        assert!(
+            sim_part(
+                &game_config,
+                &game_state,
+                none(),
+                (Some(2), false, 4),
+                (3, 3)
+            )
+            .is_err()
+        );
     }
 }
