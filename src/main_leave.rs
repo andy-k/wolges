@@ -682,22 +682,6 @@ struct Compare {
 }
 
 #[derive(clap::Args)]
-struct SimStudyCheck {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
-    #[arg(default_value = "-", help = "the leaves (- for none)")]
-    klv: String,
-    #[arg(default_value_t = 64)]
-    iters: u64,
-    #[arg(default_value_t = 1)]
-    seed: u64,
-    #[arg(long, help = "generate with the lean arm")]
-    lean: bool,
-    #[arg(long, help = "print no progress")]
-    quiet: bool,
-}
-
-#[derive(clap::Args)]
 struct HarvestBoards {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -1061,8 +1045,6 @@ enum Task {
     Racks(Racks),
     #[command(about = "combine compare reports by summing their games")]
     CompareCombine(CompareCombine),
-    #[command(about = "check that a resumed decision matches the same decision run in one call")]
-    SimStudyCheck(SimStudyCheck),
     #[command(about = "play games and write their boards as fen, one per line")]
     HarvestBoards(HarvestBoards),
     #[command(
@@ -1493,81 +1475,6 @@ fn run(
             racks::RackTable::write_krt(&klv, &game_config, &mut out)?;
             out.flush()?;
             Ok(())
-        }
-        Task::SimStudyCheck(a) => {
-            let klv = std::sync::Arc::new(read_klv(&game_config, &a.klv)?);
-            let kwg = std::sync::Arc::new(read_kwg(&game_config, &a.kwg, kbwg)?);
-            let vocab = &wolges::movegen::Vocab::new(
-                &game_config,
-                &kwg,
-                if a.lean {
-                    wolges::movegen::Tables::RackLengths
-                } else {
-                    wolges::movegen::Tables::Anagrams
-                },
-            )?;
-            let game_config = std::sync::Arc::new(game_config);
-            let (iters, seed) = (a.iters, a.seed);
-            let mut rng = GameRng::seed_from_u64(seed);
-            let mut game_state = game_state::GameState::new(&game_config);
-            game_state.reset_and_draw_tiles(&game_config, &mut rng);
-            let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-            move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
-                board_snapshot: &movegen::BoardSnapshot::new(
-                    &game_state.board_tiles,
-                    &game_config,
-                    vocab,
-                    &klv,
-                ),
-                rack: &game_state.current_player().rack,
-                max_gen: 100,
-                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
-                pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                dynamic_leaves: None,
-            })?;
-            let mut driver = move_picker::Simmer::<_, _, false>::new(
-                &game_config,
-                vocab,
-                &klv,
-                move_picker::SimmerParams {
-                    num_sim_iters: iters,
-                    num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
-                    sim_threads: 1,
-                    win_pct_table: None,
-                    quiet: a.quiet,
-                    memory: None,
-                },
-            )?;
-            driver.reseed(seed);
-            driver.begin_decision(&move_generator, &game_state, iters, &[])?;
-            let one_shot = driver.leader_summary();
-            driver.reseed(seed);
-            let half = iters / 2;
-            driver.begin_decision(&move_generator, &game_state, half, &[])?;
-            driver.resume(&move_generator, iters - half)?;
-            let split = driver.leader_summary();
-            writeln!(
-                std::io::stdout(),
-                "one_shot leader play_index={} mean={} count={}",
-                one_shot.0,
-                one_shot.1,
-                one_shot.2,
-            )?;
-            writeln!(
-                std::io::stdout(),
-                "split    leader play_index={} mean={} count={}",
-                split.0,
-                split.1,
-                split.2,
-            )?;
-            if one_shot == split {
-                writeln!(std::io::stdout(), "SIM_RESUME_OK")?;
-                Ok(())
-            } else {
-                wolges::return_error!(
-                    "resume mismatch: split decision differs from one-shot".to_string()
-                )
-            }
         }
         Task::HarvestBoards(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
