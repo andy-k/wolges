@@ -692,6 +692,7 @@ struct HarvestBoards {
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(
+        long,
         default_value_t = 0,
         help = "also write every kth ply's board (0: each finished board only)"
     )]
