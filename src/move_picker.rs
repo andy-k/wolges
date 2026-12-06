@@ -2875,8 +2875,11 @@ impl<
             self.game_config,
             game_state,
             &simmer::SimChoices {
+                num_sim_plies: self.num_sim_plies,
+                report_win_prob: OBSERVE,
+                kept_leaves,
                 packed,
-                ..simmer::SimChoices::new(self.num_sim_plies, OBSERVE, kept_leaves)
+                opponents_pass: false,
             },
         )?;
         self.prepared_pristine
