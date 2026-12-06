@@ -13,6 +13,7 @@ use wolges::{
 };
 
 mod hooks;
+mod prune;
 mod score;
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
@@ -615,6 +616,7 @@ pub struct Session {
     hooks: Vec<wolges::hooks::Hook>, // the last hooks listed, for the next
     score_state: Option<game_state::GameState>, // score's, for a seat given
     score_words: (Vec<u8>, Vec<usize>), // score's missing words, each's end
+    pruning: (Vec<wolges::bites::Bites>, wolges::build::Builder), // prune's
     play_scorer: play_scorer::PlayScorer,
     sim: Option<Sim>, // of the position shown; any change to the game ends it
     sim_generator: Option<movegen::KurniaMoveGenerator>, // an ended sim's
@@ -846,6 +848,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "score MOVE ...",
         "check and score each MOVE (as play takes it) without playing it: its equity, the move as written to be played, and the words it makes that the lexicon lacks, or why it is no move",
     ),
+    (
+        "prune pays USES",
+        "say whether a graph of the lexicon pruned for the board shown pays for USES searches on it, as a sim decides for itself",
+    ),
+    (
+        "prune FILE",
+        "write that graph, the lexicon's words the board shown can still take whatever the racks, to FILE, a new .kbwg file for lexicon to read",
+    ),
     ("log", "list the commands that built this session"),
     (
         "save FILE",
@@ -947,6 +957,7 @@ impl Session {
             hooks: Vec::new(),
             score_state: None,
             score_words: (Vec::new(), Vec::new()),
+            pruning: (Vec::new(), wolges::build::Builder::default()),
             play_scorer: play_scorer::PlayScorer::new(),
             sim: None,
             sim_generator: None,
@@ -2557,6 +2568,7 @@ impl Session {
             }
             "hooks" => return self.hooks(args, &mut std::io::stdout()),
             "score" => return self.score(args, &mut std::io::stdout()),
+            "prune" => return self.prune(args, &mut std::io::stdout()),
             "gen" => {
                 let n = match args {
                     [] => DEFAULT_GEN_COUNT,
