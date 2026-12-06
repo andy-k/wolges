@@ -853,24 +853,6 @@ struct Position {
 }
 
 #[derive(clap::Args)]
-struct SimChunkCheck {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
-    #[arg(default_value = "-", help = "the leaves (- for none)")]
-    klv: String,
-    #[arg(default_value_t = 128)]
-    iters: u64,
-    #[arg(default_value_t = 1)]
-    seed: u64,
-    #[arg(default_value_t = 8)]
-    trials: u32,
-    #[arg(long, help = "generate with the lean arm")]
-    lean: bool,
-    #[arg(long, help = "print no progress")]
-    quiet: bool,
-}
-
-#[derive(clap::Args)]
 struct SimRecall {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -1101,10 +1083,6 @@ enum Task {
         about = "one board given as fen: the board, the tiles not on it, its words and its shape; with a rack, the rack's moves and dynamic leaves"
     )]
     Position(Position),
-    #[command(
-        about = "check that cutting one decision into randomly sized chunks of resume calls gives the same leaderboard as running it in one call"
-    )]
-    SimChunkCheck(SimChunkCheck),
     #[command(
         about = "on the positions of hasty games, sim each with a bigger field and budget as the reference: how often its best was not among the decision's candidates, and how often it was but lost, with the reference best's static rank"
     )]
@@ -1596,11 +1574,6 @@ fn run(
                     lean: a.lean,
                 },
             )
-        }
-        Task::SimChunkCheck(a) => {
-            let klv = read_klv(&game_config, &a.klv)?;
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
-            sim_chunk_check(game_config, kwg, klv, &a)
         }
         Task::SimRecall(a) => {
             let klv = std::sync::Arc::new(read_klv(&game_config, &a.klv)?);
@@ -7732,119 +7705,6 @@ fn count_nonplacing_plays(plays: &[movegen::ValuedMove]) -> usize {
         .iter()
         .filter(|valued_move| matches!(valued_move.play, movegen::Play::Exchange { .. }))
         .count()
-}
-
-#[inline]
-fn sim_chunk_check<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>(
-    game_config: game_config::GameConfig,
-    kwg: kwg::Kwg<N>,
-    klv: klv::Klv<L>,
-    &SimChunkCheck {
-        kwg: _,
-        klv: _,
-        iters,
-        seed,
-        trials,
-        lean,
-        quiet,
-    }: &SimChunkCheck,
-) -> error::Returns<()> {
-    if iters < 2 {
-        return Err("sim-chunk-check needs at least two iterations".into());
-    }
-    let (game_config, kwg, klv) = (
-        std::sync::Arc::new(game_config),
-        std::sync::Arc::new(kwg),
-        std::sync::Arc::new(klv),
-    );
-    let vocab = &if lean {
-        wolges::movegen::Vocab::bare(&kwg)
-    } else {
-        wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::None)?
-    };
-    let mut rng = GameRng::seed_from_u64(seed);
-    let mut game_state = game_state::GameState::new(&game_config);
-    game_state.reset_and_draw_tiles(&game_config, &mut rng);
-    let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-    move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
-        board_snapshot: &movegen::BoardSnapshot::new(
-            &game_state.board_tiles,
-            &game_config,
-            vocab,
-            &klv,
-        ),
-        rack: &game_state.current_player().rack,
-        max_gen: 100,
-        num_exchanges_by_this_player: game_state.current_player().num_exchanges,
-        pass_policy: movegen::PassPolicy::OnlyWhenForced,
-        dynamic_leaves: None,
-    })?;
-    let mut driver = move_picker::Simmer::<_, _, true>::new(
-        &game_config,
-        vocab,
-        &klv,
-        move_picker::SimmerParams {
-            num_sim_iters: iters,
-            num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
-            sim_threads: 1,
-            win_pct_table: None,
-            quiet,
-            memory: None,
-        },
-    )?;
-    driver.reseed(seed);
-    driver.begin_decision(&move_generator, &game_state, iters, &[])?;
-    let whole = driver.leaderboard(usize::MAX);
-    writeln!(
-        std::io::stdout(),
-        "one call of {iters}: {} candidates",
-        whole.len()
-    )?;
-
-    let mut mismatches = 0u32;
-    for trial in 0..trials {
-        let mut chunks = Vec::new();
-        let mut left = iters;
-        while left > 0 {
-            let take = rng.random_range(1..=left);
-            chunks.push(take);
-            left -= take;
-        }
-        driver.reseed(seed);
-        driver.begin_decision(&move_generator, &game_state, chunks[0], &[])?;
-        for &chunk in &chunks[1..] {
-            driver.resume(&move_generator, chunk)?;
-        }
-        let split = driver.leaderboard(usize::MAX);
-        if split == whole {
-            writeln!(
-                std::io::stdout(),
-                "trial {trial}: {} chunks {chunks:?} match",
-                chunks.len()
-            )?;
-        } else {
-            mismatches += 1;
-            writeln!(
-                boxed_stdout_or_stderr(),
-                "FAIL trial {trial}: {} chunks {chunks:?} disagree with the one-call run",
-                chunks.len(),
-            )?;
-            for (i, (a, b)) in whole.iter().zip(split.iter()).enumerate() {
-                if a != b {
-                    writeln!(
-                        boxed_stdout_or_stderr(),
-                        "  row {i}: one call {a:?} vs chunked {b:?}"
-                    )?;
-                }
-            }
-        }
-    }
-    if mismatches == 0 {
-        writeln!(std::io::stdout(), "SIM_CHUNK_OK")?;
-        Ok(())
-    } else {
-        wolges::return_error!(format!("{mismatches} of {trials} chunkings disagreed"))
-    }
 }
 
 #[derive(Debug, PartialEq)]

@@ -4117,6 +4117,86 @@ mod tests {
         );
     }
 
+    // a decision begun for a chunk of its iterations and resumed for the rest
+    // in chunks of random sizes, on one thread, ends as the same decision run
+    // in one call, each candidate's equity and win rate too
+    #[test]
+    #[inline]
+    fn a_decision_resumed_in_chunks_of_random_sizes_matches_the_same_run_in_one_call() {
+        let game_config = std::sync::Arc::new(game_config::make_english_game_config());
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_lexicon().to_vec(), false).unwrap(),
+        );
+        let klv =
+            std::sync::Arc::new(klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap());
+        let arm_tables =
+            std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
+        let mut game_state = game_state::GameState::new(&game_config);
+        let mut deal_rng = simmer::DefaultRng::seed_from_u64(7);
+        game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
+        game_state.set_current_rack(&[1, 1, 5, 5, 20, 20, 0]);
+        let tabled =
+            crate::movegen::Vocab::bare(&kwg).with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        gen_simmer_candidates(
+            &mut move_filter::GenMoves::Unfiltered,
+            &mut move_generator,
+            &movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &tabled, &klv),
+            &game_state.current_player().rack,
+            0,
+            SIMMER_FIELD,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let iters = 128;
+        let new_simmer = || {
+            let mut simmer = Simmer::<_, _, true>::new(
+                &game_config,
+                &tabled,
+                &klv,
+                SimmerParams {
+                    num_sim_iters: iters,
+                    num_sim_plies: 2,
+                    sim_threads: 1,
+                    win_pct_table: None,
+                    quiet: true,
+                    memory: None,
+                },
+            )
+            .unwrap();
+            simmer.reseed(11);
+            simmer
+        };
+        let mut whole = new_simmer();
+        whole
+            .begin_decision(&move_generator, &game_state, iters, &[])
+            .unwrap();
+        // it rolls out to its end, so each chunk has iterations to run
+        assert_eq!(whole.iters_done, iters);
+        let mut chunk_rng = simmer::DefaultRng::seed_from_u64(5);
+        for trial in 0..8 {
+            let mut chunks = Vec::new();
+            let mut left = iters;
+            while left > 0 {
+                let take = rand::RngExt::random_range(&mut chunk_rng, 1..=left);
+                chunks.push(take);
+                left -= take;
+            }
+            let mut chunked = new_simmer();
+            chunked
+                .begin_decision(&move_generator, &game_state, chunks[0], &[])
+                .unwrap();
+            for &chunk in &chunks[1..] {
+                chunked.resume(&move_generator, chunk).unwrap();
+            }
+            assert_eq!(
+                chunked.leaderboard(usize::MAX),
+                whole.leaderboard(usize::MAX),
+                "trial {trial}: {chunks:?}"
+            );
+        }
+    }
+
     // a play challenged off rolls out as one on threads and a block at a time
     // as in the sequential loop: as a pass does, on every iteration
     #[test]
