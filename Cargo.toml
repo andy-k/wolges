@@ -24,6 +24,7 @@ codegen-units = 1
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 csv = "1.4.0"
+ctrlc = { version = "3.5.4", optional = true }
 rand = { version = "0.10.4", features = ["chacha"] }
 rand_xoshiro = "0.8.2"
 rustyline = { version = "19.0.0", optional = true }
@@ -41,7 +42,7 @@ getrandom = { version = "0.4.3", features = ["wasm_js"] }
 # REPL crates, and those crates do not build for wasm32. Gating them keeps a
 # default `wolges` build wasm-friendly so downstreams (wolges-wasm) can depend
 # on the crate directly instead of vendoring modules.
-shell = ["dep:rustyline", "dep:rustyline-derive", "dep:shell-words"]
+shell = ["dep:ctrlc", "dep:rustyline", "dep:rustyline-derive", "dep:shell-words"]
 
 [[bin]]
 name = "auto"
