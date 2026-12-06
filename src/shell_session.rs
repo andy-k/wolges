@@ -649,10 +649,6 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "whether this game takes a move the rules forbid (off at first)",
     ),
     (
-        "phony MOVE",
-        "like play, but words not in the lexicon are allowed (and listed)",
-    ),
-    (
         "challenge [WORD ...]",
         "challenge the last move's words (only those given, if any): a phony is taken back, else the challenge rule applies",
     ),
@@ -1757,7 +1753,7 @@ impl Session {
                 self.type_rack(seat, rack)?;
                 String::new()
             }
-            "play" | "phony" => {
+            "play" => {
                 let placed = self.placed_by_word(args)?;
                 let args = &placed[..];
                 if self.game.is_some() && self.seats[self.state.turn as usize] == Seat::Given {
@@ -4338,8 +4334,8 @@ impl Session {
     }
 
     // make a new game of a GCG file's moves, from a fresh seed: its lines are
-    // run and logged as the commands they mean, a play as phony (a word not in
-    // the lexicon stands until challenged), each taking the score the file
+    // run and logged as the commands they mean (a word a play forms that the
+    // lexicon lacks stands until challenged), each taking the score the file
     // gives (one the board makes otherwise is a misscore), every total
     // following the scores; a seat is given if its rack shows an _ on any line
     // or it has no line, and not given otherwise; then the racks it gives as
@@ -4427,7 +4423,7 @@ impl Session {
                 // mover to move)
                 let made = self.game.as_ref().map_or(0, |game| game.at);
                 let (seat, what) = match &gcg_move.kind {
-                    GcgKind::Play(play) => (made % seats, format!("phony {play}")),
+                    GcgKind::Play(play) => (made % seats, format!("play {play}")),
                     GcgKind::Withdraw => ((made + 1) % seats, "withdraw".to_string()),
                     GcgKind::Bonus(bonus) => ((made + 1) % seats, format!("bonus {bonus}")),
                     GcgKind::Rack | GcgKind::Incomplete => {
@@ -6526,13 +6522,13 @@ mod tests {
         let rack = session.state.current_player().rack.clone();
         let one = alphabet.fmt_rack(&rack[..1]).to_string();
         let all = alphabet.fmt_rack(&rack).to_string();
-        for line in [format!("play exch {one}"), format!("phony exch {one}")] {
-            let err = run(&mut session, &line).unwrap_err().to_string();
-            assert_eq!(
-                err,
-                "not enough tiles to allow exchanges (nonstandard on takes it)"
-            );
-        }
+        let err = run(&mut session, &format!("play exch {one}"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "not enough tiles to allow exchanges (nonstandard on takes it)"
+        );
         run(&mut session, "nonstandard on").unwrap();
         six(&mut session);
         // more tiles than the bag holds cannot be exchanged at all
@@ -6551,31 +6547,29 @@ mod tests {
     fn a_nonstandard_game_takes_a_placement_the_rules_forbid() {
         let mut session = session();
         run(&mut session, "new 7").unwrap();
-        // seed 7 gives player 1 an N and two O's: play and phony each refuse a
-        // first move off the star, as they do a lone tile
-        for line in ["play 1A NO", "phony 1A NO"] {
-            let err = run(&mut session, line).unwrap_err().to_string();
-            assert_eq!(
-                err,
-                format!("word does not cover starting square {NONSTANDARD}")
-            );
-        }
-        let err = run(&mut session, "phony H8 O").unwrap_err().to_string();
+        // seed 7 gives player 1 an N and two O's: play refuses a first move
+        // off the star, as it does a lone tile
+        let err = run(&mut session, "play 1A NO").unwrap_err().to_string();
+        assert_eq!(
+            err,
+            format!("word does not cover starting square {NONSTANDARD}")
+        );
+        let err = run(&mut session, "play H8 O").unwrap_err().to_string();
         assert_eq!(err, format!("word is too short {NONSTANDARD}"));
         run(&mut session, "nonstandard on").unwrap();
-        run(&mut session, "phony H8 O").unwrap();
+        run(&mut session, "play H8 O").unwrap();
         // player 2 gets G, E, and T: a move that touches nothing on the board
         run(&mut session, "nonstandard off").unwrap();
-        let err = run(&mut session, "phony 1A GET").unwrap_err().to_string();
+        let err = run(&mut session, "play 1A GET").unwrap_err().to_string();
         assert_eq!(
             err,
             format!("word is detached from existing tiles {NONSTANDARD}")
         );
         run(&mut session, "nonstandard on").unwrap();
-        run(&mut session, "phony 1A GET").unwrap();
+        run(&mut session, "play 1A GET").unwrap();
         assert_eq!(session.game.as_ref().unwrap().turns.len(), 2);
         // what no board can hold is still refused: a tile on one already there
-        let err = run(&mut session, "phony 1A NO").unwrap_err().to_string();
+        let err = run(&mut session, "play 1A NO").unwrap_err().to_string();
         assert!(err.contains("found on board"), "{err}");
     }
 
@@ -6586,9 +6580,9 @@ mod tests {
         run(&mut session, "new 7").unwrap();
         run(&mut session, "nonstandard on").unwrap();
         // a first move off the star is taken back: a word (TE) or not (NO)
-        run(&mut session, "phony 1A NO").unwrap();
+        run(&mut session, "play 1A NO").unwrap();
         run(&mut session, "challenge").unwrap();
-        run(&mut session, "phony 1A TE").unwrap();
+        run(&mut session, "play 1A TE").unwrap();
         run(&mut session, "challenge").unwrap();
         let turns = &session.game.as_ref().unwrap().turns;
         assert!(turns[0].withdrawn() && turns[1].withdrawn());
@@ -6626,19 +6620,19 @@ mod tests {
             (&before.0, &before.1, &before.2)
         );
         assert_eq!(after.3, 1);
-        // phony lays whole racks where the rules forbid until the bag holds
+        // play lays whole racks where the rules forbid until the bag holds
         // under the seven an exchange needs
         let mut at = (1..=15).flat_map(|row| ["A", "I"].map(move |col| format!("{row}{col}")));
         while session.state.bag.len() >= 7 {
             let rack = session.state.current_player().rack.clone();
             let word = alphabet.fmt_rack(&rack).to_string().replace('?', "a");
-            let line = format!("phony {} {word}", at.next().unwrap());
+            let line = format!("play {} {word}", at.next().unwrap());
             run(&mut session, &line).unwrap();
         }
         let rack = session.state.current_player().rack.clone();
         let one = alphabet.fmt_rack(&rack[..1]).to_string();
         let before = snapshot(&session);
-        run(&mut session, &format!("phony exch {one}")).unwrap();
+        run(&mut session, &format!("play exch {one}")).unwrap();
         run(&mut session, "challenge").unwrap();
         let after = snapshot(&session);
         assert_eq!(
@@ -7113,14 +7107,14 @@ mod tests {
             rack.sort_unstable();
             rack
         };
-        for line in ["player 2 given", "rack EEE", "phony H8 TEEE", "challenge"] {
+        for line in ["player 2 given", "rack EEE", "play H8 TEEE", "challenge"] {
             run(&mut session, line).unwrap();
         }
         assert_eq!(rack(&session), [5, 5, 5]);
         run(&mut session, "play pass").unwrap();
         assert_eq!(rack(&session), [5, 5, 5]);
         // a second phony taken back adds what it needed to what was known
-        for line in ["phony H8 TEEA", "challenge", "play pass"] {
+        for line in ["play H8 TEEA", "challenge", "play pass"] {
             run(&mut session, line).unwrap();
         }
         assert_eq!(rack(&session), [1, 5, 5, 5]);
@@ -7139,7 +7133,7 @@ mod tests {
         }
         run(&mut session, "player 2 given").unwrap();
         run(&mut session, "rack EEE").unwrap();
-        run(&mut session, "phony H8 TEEE").unwrap();
+        run(&mut session, "play H8 TEEE").unwrap();
         run(&mut session, "challenge").unwrap();
         let (kept, packed) = session.sim_leaves().unwrap();
         assert!(packed.is_empty());
@@ -7397,7 +7391,7 @@ mod tests {
         second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert!(second.seats[1] == Seat::Given);
         assert_eq!(snapshot(&second), snapshot(&first));
-        assert!(log_of(&second).iter().any(|i| i == "phony exch 3"));
+        assert!(log_of(&second).iter().any(|i| i == "play exch 3"));
         assert_eq!(second.gcg_text().unwrap(), text);
         // back at their leave, the T: it is written as known, the rest as _
         run(&mut first, "back 4").unwrap();
@@ -7719,7 +7713,7 @@ mod tests {
             ["nickname 1 p1 player 1", "nickname 2 p2 player 2"]
         );
         assert_eq!(log_of(&second).len(), 3 + 2 * 5 + 2);
-        assert_eq!(log_of(&second)[3..5], ["rack AETAETE", "phony 8G AT"]);
+        assert_eq!(log_of(&second)[3..5], ["rack AETAETE", "play 8G AT"]);
         // a score changed in the file is taken (a score the board does not
         // make is a misscore), and every total after it follows
         let wrong = text.replace("8G AT +4 4", "8G AT +5 4");
@@ -7952,7 +7946,7 @@ mod tests {
         // under AT, the phony EAEE, making AE and TA too
         let after = |rule: &str| {
             let mut session = session();
-            let lines = [rule, "rack EAEE", "phony 9G EAEE"];
+            let lines = [rule, "rack EAEE", "play 9G EAEE"];
             for line in GAME[..3].iter().chain(&lines) {
                 run(&mut session, line).unwrap();
             }
@@ -8033,7 +8027,7 @@ mod tests {
         );
         assert_eq!(words(GAME), lines);
         // a phony taken back: its words, marked so
-        let phony = ["rack EEE", "phony H8 TEEE", "challenge"];
+        let phony = ["rack EEE", "play H8 TEEE", "challenge"];
         let text = words(&[&GAME[..3], &phony].concat());
         assert!(
             text.ends_with("g.gcg\t2\tp2\tTEEE\tmain\ttaken back\n"),
@@ -9413,7 +9407,7 @@ mod tests {
         run(&mut session, "rack EEE").unwrap();
         let before = snapshot(&session);
         // TEEE has four letters, and none of the tiny lexicon's words do
-        run(&mut session, "phony H8 TEEE").unwrap();
+        run(&mut session, "play H8 TEEE").unwrap();
         run(&mut session, "challenge").unwrap();
         let after = snapshot(&session);
         assert_eq!(
@@ -9506,7 +9500,7 @@ mod tests {
             "player 2 given",
             "new 7",
             "rack TEAT",
-            "phony 8G TEAT",
+            "play 8G TEAT",
             "end",
         ] {
             run(&mut session, line).unwrap();
@@ -9558,12 +9552,7 @@ mod tests {
         for line in &GAME[..3] {
             run(&mut second, line).unwrap();
         }
-        for line in [
-            "challenges triple",
-            "rack EEE",
-            "phony H8 TEEE",
-            "challenge",
-        ] {
+        for line in ["challenges triple", "rack EEE", "play H8 TEEE", "challenge"] {
             run(&mut second, line).unwrap();
         }
         assert_eq!(second.loser, Some(1));
@@ -9644,7 +9633,7 @@ mod tests {
         for line in &GAME[..3] {
             run(&mut second, line).unwrap();
         }
-        for line in ["rack EEE", "phony H8 TEEE", "rack 2 EE", "challenge"] {
+        for line in ["rack EEE", "play H8 TEEE", "rack 2 EE", "challenge"] {
             run(&mut second, line).unwrap();
         }
         assert!(second.game.as_ref().unwrap().turns[1].withdrawn());
