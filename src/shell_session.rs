@@ -618,7 +618,7 @@ pub struct Session {
     vocabs_built: std::cell::RefCell<fash::MyHashMap<(String, usize), Vocabs>>,
     endgame_solvers: fash::MyHashMap<String, ShellSolver>, // by lexicon path
     seats_endgame_solvers: fash::MyHashMap<String, AnySolver<false>>,
-    rules_made: fash::MyHashMap<String, &'static std::sync::Arc<game_config::GameConfig>>,
+    rules_made: fash::MyHashMap<(String, bool), &'static std::sync::Arc<game_config::GameConfig>>,
     infer_tables: Option<([usize; 2], infer::InferTables)>, // built when used
     game: Option<Game>,
     state: game_state::GameState,
@@ -680,8 +680,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks)",
     ),
     (
-        "rules NAME|FILE",
-        "play by a bundled preset's rules or a preset file's (tiles, board, rack size, ...), ending the game",
+        "rules NAME|FILE [jumbled]",
+        "play by a bundled preset's rules or a preset file's (tiles, board, rack size, ...), ending the game; with jumbled, its tiles and board under the jumbled rules, a word's letters played in any order",
     ),
     (
         "new [SEED]",
@@ -1852,10 +1852,13 @@ impl Session {
                 String::new()
             }
             "rules" => {
-                let [name] = args else {
-                    return Err("rules NAME|FILE".into());
+                let (name, jumbled) = match args {
+                    [name] => (name, false),
+                    [name, jumbled] if jumbled == "jumbled" => (name, true),
+                    _ => return Err("rules NAME|FILE [jumbled]".into()),
                 };
-                let game_config = match self.rules_made.get(name.as_str()) {
+                let key = (name.clone(), jumbled);
+                let game_config = match self.rules_made.get(&key) {
                     Some(&game_config) => game_config,
                     None => {
                         let game_config = game_config::Options {
@@ -1863,7 +1866,7 @@ impl Session {
                             tiles: None,
                             board: None,
                             rack_size: None,
-                            jumbled: false,
+                            jumbled,
                             woadwage: false,
                             players: None,
                             bingo_bonus: None,
@@ -1875,7 +1878,7 @@ impl Session {
                         .make_game_config(&|path| Ok(std::fs::read_to_string(path)?))?;
                         let game_config: &'static _ =
                             Box::leak(Box::new(std::sync::Arc::new(game_config)));
-                        self.rules_made.insert(name.clone(), game_config);
+                        self.rules_made.insert(key, game_config);
                         game_config
                     }
                 };
@@ -6611,6 +6614,28 @@ mod tests {
         run(&mut session, "rules english").unwrap();
         assert!(std::ptr::eq(session.game_config, english));
         assert_eq!(session.rules_made.len(), 2);
+    }
+
+    // english jumbled: the english tiles and board under the jumbled rules, a
+    // set apart from english's, named again the one made before
+    #[test]
+    fn rules_jumbled_are_their_presets_under_the_jumbled_rules() {
+        let mut session = session();
+        run(&mut session, "rules english").unwrap();
+        let english = session.game_config;
+        run(&mut session, "rules english jumbled").unwrap();
+        let jumbled = session.game_config;
+        assert!(!std::ptr::eq(jumbled, english));
+        assert!(matches!(
+            jumbled.game_rules(),
+            game_config::GameRules::Jumbled
+        ));
+        let dims = [jumbled, english].map(|rules| rules.board_layout().dim());
+        assert_eq!(dims.map(|dim| (dim.rows, dim.cols)), [(15, 15); 2]);
+        run(&mut session, "rules english").unwrap();
+        run(&mut session, "rules english jumbled").unwrap();
+        assert!(std::ptr::eq(session.game_config, jumbled));
+        assert!(run(&mut session, "rules english mixed").is_err());
     }
 
     #[test]
