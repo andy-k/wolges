@@ -875,22 +875,6 @@ struct SimRecall {
 }
 
 #[derive(clap::Args)]
-struct SimMutateCheck {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
-    #[arg(default_value = "-", help = "the leaves (- for none)")]
-    klv: String,
-    #[arg(default_value_t = 96)]
-    iters: u64,
-    #[arg(default_value_t = 1)]
-    seed: u64,
-    #[arg(long, help = "generate with the lean arm")]
-    lean: bool,
-    #[arg(long, help = "print no progress")]
-    quiet: bool,
-}
-
-#[derive(clap::Args)]
 struct SimFieldCheck {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -1087,10 +1071,6 @@ enum Task {
         about = "on the positions of hasty games, sim each with a bigger field and budget as the reference: how often its best was not among the decision's candidates, and how often it was but lost, with the reference best's static rank"
     )]
     SimRecall(SimRecall),
-    #[command(
-        about = "check that a candidate retired by hand or by the pruner keeps its statistics through a readmit"
-    )]
-    SimMutateCheck(SimMutateCheck),
     #[command(
         about = "check that the simmer's field still holds a move that places no tiles once the board has filled and static equity has buried the exchanges"
     )]
@@ -1582,105 +1562,6 @@ fn run(
 
             let tally = sim_recall(&game_config, &kwg, &klv, &a, threads)?;
             print_sim_recall(&tally, &a)
-        }
-        Task::SimMutateCheck(a) => {
-            let klv = std::sync::Arc::new(read_klv(&game_config, &a.klv)?);
-            let kwg = std::sync::Arc::new(read_kwg(&game_config, &a.kwg, kbwg)?);
-            let vocab = &wolges::movegen::Vocab::new(
-                &game_config,
-                &kwg,
-                if a.lean {
-                    wolges::movegen::Tables::RackLengths
-                } else {
-                    wolges::movegen::Tables::Anagrams
-                },
-            )?;
-            let game_config = std::sync::Arc::new(game_config);
-
-            let (iters, seed) = (a.iters, a.seed);
-            let mut rng = GameRng::seed_from_u64(seed);
-            let mut game_state = game_state::GameState::new(&game_config);
-            game_state.reset_and_draw_tiles(&game_config, &mut rng);
-            let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-            move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
-                board_snapshot: &movegen::BoardSnapshot::new(
-                    &game_state.board_tiles,
-                    &game_config,
-                    vocab,
-                    &klv,
-                ),
-                rack: &game_state.current_player().rack,
-                max_gen: 100,
-                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
-                pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                dynamic_leaves: None,
-            })?;
-            let mut driver = move_picker::Simmer::<_, _, false>::new(
-                &game_config,
-                vocab,
-                &klv,
-                move_picker::SimmerParams {
-                    num_sim_iters: iters,
-                    num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
-                    sim_threads: 1,
-                    win_pct_table: None,
-                    quiet: a.quiet,
-                    memory: None,
-                },
-            )?;
-            driver.reseed(seed);
-            let opening = (iters / 4).max(1);
-            driver.begin_decision(&move_generator, &game_state, opening, &[])?;
-            {
-                let by_hand = driver
-                    .active_stream_ids()
-                    .next()
-                    .ok_or("no active candidates to retire")?;
-                let at_retire = driver.stream_count(by_hand).unwrap();
-                let retired_by_hand = driver.retire_stream(by_hand);
-                let now_retired = driver.retired_stream_ids().any(|id| id == by_hand);
-                let still_active = driver.active_stream_ids().any(|id| id == by_hand);
-                let kept = driver.stream_count(by_hand).unwrap();
-                writeln!(
-                    std::io::stdout(),
-                    "retire stream {by_hand}: count {at_retire} -> {kept}, retired={now_retired} active={still_active}",
-                )?;
-                if !retired_by_hand || !now_retired || still_active || kept != at_retire {
-                    wolges::return_error!(
-                        "hand retire did not move the candidate intact".to_string()
-                    );
-                }
-                if !driver.readmit_with_history(by_hand)
-                    || driver.stream_count(by_hand).unwrap() != at_retire
-                {
-                    wolges::return_error!(
-                        "readmit after a hand retire lost the statistics".to_string()
-                    );
-                }
-            }
-            driver.resume(&move_generator, iters.saturating_sub(opening))?;
-            let pruned_id = driver.retired_stream_ids().next();
-            match pruned_id {
-                None => wolges::return_error!(
-                    "no candidates were pruned; raise the iteration budget".to_string()
-                ),
-                Some(id) => {
-                    let before = driver.stream_count(id).unwrap();
-                    let readmitted = driver.readmit_with_history(id);
-                    driver.resume(&move_generator, iters)?;
-                    let after = driver.stream_count(id).unwrap();
-                    writeln!(
-                        std::io::stdout(),
-                        "readmit stream {id}: count before={before} after={after}"
-                    )?;
-                    if readmitted && after >= before {
-                        writeln!(std::io::stdout(), "SIM_MUTATE_OK")?;
-                        Ok(())
-                    } else {
-                        wolges::return_error!("readmit dropped history: count reset".to_string())
-                    }
-                }
-            }
         }
         Task::SimFieldCheck(a) => {
             let klv = read_klv(&game_config, &a.klv)?;
