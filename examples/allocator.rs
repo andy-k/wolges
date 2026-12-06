@@ -454,7 +454,10 @@ mod growth {
             held: || 0,
             reserved: None,
         }),
-        ..endgame::Limits::NONE
+        time: None,
+        states: None,
+        clock: None,
+        stop: None,
     };
 
     #[test]

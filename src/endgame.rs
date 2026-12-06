@@ -14211,7 +14211,10 @@ mod tests {
                     solver.init(&pos.board, racks);
                     let limits = super::Limits {
                         states: Some(solver.work_buffer.table.held + 7),
-                        ..super::Limits::NONE
+                        time: None,
+                        memory: None,
+                        clock: None,
+                        stop: None,
                     };
                     let solved = match finished {
                         Some(finished) => {
@@ -14299,7 +14302,10 @@ mod tests {
                 for states in [1usize, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233] {
                     let limits = super::Limits {
                         states: Some(states),
-                        ..super::Limits::NONE
+                        time: None,
+                        memory: None,
+                        clock: None,
+                        stop: None,
                     };
                     let solved = new().solve_within(mover, &limits, &mut None).unwrap();
                     if !solved.exact {
@@ -14372,7 +14378,10 @@ mod tests {
                 .unwrap();
             let limits = super::Limits {
                 states: Some(62),
-                ..super::Limits::NONE
+                time: None,
+                memory: None,
+                clock: None,
+                stop: None,
             };
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
@@ -15056,7 +15065,10 @@ mod tests {
                     solver.init(&pos.board, racks);
                     let limits = super::Limits {
                         states: Some(solver.work_buffer.table.held + 7),
-                        ..super::Limits::NONE
+                        time: None,
+                        memory: None,
+                        clock: None,
+                        stop: None,
                     };
                     let solved = match finished {
                         Some(finished) => {
@@ -15110,7 +15122,9 @@ mod tests {
         let limits = super::Limits {
             time: Some(super::LOOK_EVERY * 16),
             clock: Some(slow),
-            ..super::Limits::NONE
+            states: None,
+            memory: None,
+            stop: None,
         };
         let mut stopped = 0usize;
         for (name, pos) in all_positions() {
@@ -19619,7 +19633,10 @@ mod tests {
         };
         let timed = super::Limits {
             time: Some(std::time::Duration::MAX),
-            ..super::Limits::NONE
+            states: None,
+            memory: None,
+            clock: None,
+            stop: None,
         };
         for estimates in [false, true] {
             for limits in [&super::Limits::NONE, &timed] {
@@ -20091,7 +20108,10 @@ mod tests {
                     &mut progress,
                     &super::Limits {
                         time: Some(std::time::Duration::ZERO),
-                        ..super::Limits::NONE
+                        states: None,
+                        memory: None,
+                        clock: None,
+                        stop: None,
                     },
                     threads,
                     &[],
@@ -22254,7 +22274,10 @@ mod tests {
         let mut solver = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
         let limits = super::Limits {
             time: Some(std::time::Duration::from_millis(5)),
-            ..super::Limits::NONE
+            states: None,
+            memory: None,
+            clock: None,
+            stop: None,
         };
         for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
             let mut position = bag_position(&board, &[1], &unseen, 1, equity::Equity::ZERO);
@@ -22304,7 +22327,10 @@ mod tests {
                     held: || usize::MAX,
                     reserved: None,
                 }),
-                ..super::Limits::NONE
+                time: None,
+                states: None,
+                clock: None,
+                stop: None,
             };
             let read = fresh
                 .resume_peg_best(&mut progress, &memory, 2, &[])
@@ -23013,7 +23039,9 @@ mod tests {
                 held: || usize::MAX,
                 reserved: None,
             }),
-            ..super::Limits::NONE
+            time: None,
+            clock: None,
+            stop: None,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
