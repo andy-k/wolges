@@ -679,8 +679,8 @@ enum Child {
     Move {
         index: u16,
         score: equity::Equity,
-        play: movegen::Play,
-        scout: bool, // searched first with a zero-width window
+        found: usize, // its place in its ply's list
+        scout: bool,  // searched first with a zero-width window
     }, // a move, placed
     Pass,  // the pass
     PassDone, // its moves and its pass done
@@ -3751,6 +3751,24 @@ impl<
         }
     }
 
+    // place player_idx's move at place found of ply's list, the list set aside
+    // while it is placed (place reads no list)
+    #[inline(always)]
+    fn place_listed(&mut self, player_idx: u8, ply: usize, found: usize) {
+        let list = std::mem::take(&mut self.work_buffer.lists[ply]);
+        self.place(player_idx, &list[found].play);
+        self.work_buffer.lists[ply] = list;
+    }
+
+    // unplace player_idx's move at place found of ply's list, as place_listed
+    // places it
+    #[inline(always)]
+    fn unplace_listed(&mut self, player_idx: u8, ply: usize, found: usize) {
+        let list = std::mem::take(&mut self.work_buffer.lists[ply]);
+        self.unplace(player_idx, &list[found].play);
+        self.work_buffer.lists[ply] = list;
+    }
+
     // the value for player_idx if both players pass now, each losing their
     // rack
     #[inline(always)]
@@ -4961,9 +4979,10 @@ impl<
         let enter = if self.work_buffer.stopped == Some(pass) && self.work_buffer.pending.is_some()
         {
             for t in 0..self.work_buffer.frames.len() {
-                if let Child::Move { play, .. } = &self.work_buffer.frames[t].child {
-                    let (play, mover) = (play.clone(), self.work_buffer.frames[t].node.player_idx);
-                    self.place(mover, &play);
+                let frame = &self.work_buffer.frames[t];
+                if let Child::Move { found, .. } = frame.child {
+                    let (mover, ply) = (frame.node.player_idx, frame.node.ply);
+                    self.place_listed(mover, ply, found);
                 }
             }
             self.work_buffer.resumed += 1;
@@ -5928,10 +5947,9 @@ impl<
                         self.out_cap(ply, player_idx, score, alpha, &fills, play)
                 {
                     debug_assert!({
-                        let play = play.clone();
-                        self.place(player_idx, &play);
+                        self.place_listed(player_idx, ply, found);
                         let checked = self.check_out_skip(ply, player_idx, k, score, cap);
-                        self.unplace(player_idx, &play);
+                        self.unplace_listed(player_idx, ply, found);
                         checked?
                     });
                     self.work_buffer.out_skips += 1;
@@ -5940,8 +5958,7 @@ impl<
                     }
                     continue;
                 }
-                let play = play.clone();
-                self.place(player_idx, &play);
+                self.place_listed(player_idx, ply, found);
                 let bound = if skip_outs {
                     let need = subtract_window_bound(alpha, score);
                     match self.work_buffer.racks[usize::from(player_idx)].len() {
@@ -5959,12 +5976,12 @@ impl<
                 let bound = match bound {
                     Ok(bound) => bound,
                     Err(error) => {
-                        self.unplace(player_idx, &play);
+                        self.unplace_listed(player_idx, ply, found);
                         return Err(error);
                     }
                 };
                 if bound <= alpha {
-                    self.unplace(player_idx, &play);
+                    self.unplace_listed(player_idx, ply, found);
                     if self.take_value(i, index, bound) {
                         break;
                     }
@@ -5991,7 +6008,7 @@ impl<
                 frame.child = Child::Move {
                     index,
                     score,
-                    play,
+                    found,
                     scout,
                 };
                 return Ok(Advance::Enter(Enter {
@@ -6369,12 +6386,19 @@ impl<
         frame.best.complete &= child.complete;
         match std::mem::replace(&mut frame.child, Child::Moves) {
             Child::Move {
-                index, score, play, ..
+                index,
+                score,
+                found,
+                ..
             } => {
                 let (mover, i) = (frame.node.player_idx, frame.next - 1);
                 let (ply, depth) = (frame.node.ply, frame.node.depth);
-                self.unplace(mover, &play);
-                self.harvest_outs(ply, depth, &play);
+                // the list set aside as place_listed sets it (harvest_outs
+                // reads the reply's list, not this one)
+                let list = std::mem::take(&mut self.work_buffer.lists[ply]);
+                self.unplace(mover, &list[found].play);
+                self.harvest_outs(ply, depth, &list[found].play);
+                self.work_buffer.lists[ply] = list;
                 if self.take_value(i, index, score.finite_sub(child.value)) {
                     self.work_buffer.frames.last_mut().unwrap().next = usize::MAX;
                 }
@@ -6439,14 +6463,19 @@ impl<
         frame.best.complete &= child.complete;
         match std::mem::replace(&mut frame.child, Child::Moves) {
             Child::Move {
-                index, score, play, ..
+                index,
+                score,
+                found,
+                ..
             } => {
                 let i = frame.next - 1;
                 let (ply, depth) = (frame.node.ply, frame.node.depth);
-                self.unplace(mover, &play);
+                let list = std::mem::take(&mut self.work_buffer.lists[ply]);
+                self.unplace(mover, &list[found].play);
                 if TWO_SEATS {
-                    self.harvest_outs(ply, depth, &play);
+                    self.harvest_outs(ply, depth, &list[found].play);
                 }
+                self.work_buffer.lists[ply] = list;
                 if self.take_value(i, index, after_reply(score, child.value)) {
                     self.work_buffer.frames.last_mut().unwrap().next = usize::MAX;
                 }
@@ -6481,8 +6510,8 @@ impl<
     fn unwind(&mut self, base: usize) {
         while self.work_buffer.frames.len() > base {
             let frame = self.work_buffer.frames.pop().unwrap();
-            if let Child::Move { play, .. } = frame.child {
-                self.unplace(frame.node.player_idx, &play);
+            if let Child::Move { found, .. } = frame.child {
+                self.unplace_listed(frame.node.player_idx, frame.node.ply, found);
             }
         }
         self.work_buffer.pending = None;
