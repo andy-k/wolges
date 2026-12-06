@@ -1,14 +1,21 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::Session;
-use wolges::{error, infer};
+use super::{Session, infer_tables_for};
+use std::io::Write;
+use wolges::{error, infer, inferred};
 
-// what inferring takes, kept from one inference to the next: the leaves of a
-// move taken back with its tiles, the tiles it placed, and a leave's tiles
+// what inferring and showing an inference take, kept from one to the next: the
+// leaves of a move taken back with its tiles, the tiles it placed, a leave's
+// tiles, the tiles unseen, each tile's chances, the counts they are dealt
+// from, and the likeliest leaves' places
 pub(super) struct InferScratch {
     pub(super) spare: infer::PackedLeaves,
     pub(super) placed: Vec<u8>,
     pub(super) tiles: Vec<u8>,
+    pub(super) unseen: Vec<u8>,
+    chances: Vec<(f64, f64)>,
+    left: Vec<u8>,
+    at: Vec<u32>,
 }
 
 impl InferScratch {
@@ -17,11 +24,108 @@ impl InferScratch {
             spare: infer::PackedLeaves::new(),
             placed: Vec::new(),
             tiles: Vec::new(),
+            unseen: Vec::new(),
+            chances: Vec::new(),
+            left: Vec::new(),
+            at: Vec::new(),
         }
     }
 }
 
 impl Session {
+    // the inference of the last mover's last move, as the position shown's sim
+    // and reply read it (none before the first move), made whole: its leaves'
+    // weights summing to 1, and after an exchange the racks its mover may
+    // hold; with that mover's seat and the move's place among the moves shown
+    pub(super) fn inferred(
+        &mut self,
+    ) -> error::Returns<Option<((usize, usize), inferred::Inferred)>> {
+        let mut leaves = infer::PackedLeaves::new();
+        let Some((mover, carried)) = self.infer_last_into(&mut leaves)? else {
+            return Ok(None);
+        };
+        let tables = infer_tables_for(&mut self.infer_tables, self.game_config, self.klv)?;
+        let made =
+            inferred::Inferred::of(tables, leaves, &carried, &[], &mut self.infer_scratch.tiles)?;
+        Ok(Some(((mover, self.moves_shown.len() - 1), made)))
+    }
+
+    // infer show N: the inference of the position shown, how many leaves it
+    // holds, its N likeliest, the likeliest first, and each tile's chance to
+    // be held after the move and its draw, beside its chance dealt from the
+    // tiles unseen alone, the tiles unseen being those its watcher cannot see:
+    // not on the board, nor, but for an annotator's (infer public), on the
+    // side to move's rack
+    pub(super) fn infer_show(
+        &mut self,
+        args: &[String],
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let [_, n] = args else {
+            return Err("infer show N".into());
+        };
+        let n = n.parse::<usize>().map_err(|_| "infer show N")?;
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        let Some(((seat, at), made)) = self.inferred()? else {
+            return Err("no move yet to infer".into());
+        };
+        let alphabet = self.game_config.alphabet();
+        let leaves = &made.leaves;
+        write!(
+            out,
+            "player {}'s move {}: {} leaves",
+            seat + 1,
+            at + 1,
+            leaves.len()
+        )?;
+        if made.racks.is_some() {
+            write!(out, ", and the whole racks they may hold after it")?;
+        }
+        writeln!(out)?;
+        let InferScratch {
+            unseen,
+            chances,
+            left,
+            at,
+            ..
+        } = &mut self.infer_scratch;
+        made.likeliest(n, at);
+        for (rank, &i) in at.iter().enumerate() {
+            let leave = leaves.leave(i as usize);
+            write!(
+                out,
+                "{:>3}. {:>7.3}% ",
+                rank + 1,
+                100.0 * leaves.weight(i as usize)
+            )?;
+            match leave {
+                [] => writeln!(out, "-")?,
+                leave => writeln!(out, "{}", alphabet.fmt_rack(leave))?,
+            }
+        }
+        (self.game_config).tiles_off_board_into(&self.state.board_tiles, unseen)?;
+        if !self.public_view {
+            (self.game_config).take_rack(unseen, &self.state.current_player().rack)?;
+        }
+        let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
+        let rack = (self.game_config.rack_size() as usize).min(num_unseen);
+        made.tile_chances(unseen, rack, (chances, left));
+        for (tile, &(held, prior)) in (0u8..).zip(chances.iter()) {
+            if held > 0.0 || prior > 0.0 {
+                writeln!(
+                    out,
+                    "{:>4} held {:>7.3}% prior {:>7.3}%",
+                    alphabet.of_rack(tile).unwrap_or("?"),
+                    100.0 * held,
+                    100.0 * prior
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     // infer fuzz FUZZ: how fast, in points of equity, a rack that could have
     // made a move grows less likely as its best play beats the move by more
     // (infer::FUZZ at first)
@@ -96,5 +200,33 @@ mod tests {
         for (leave, _) in &leaves {
             assert!(leave.contains(&1) && leave.contains(&20), "{leave:?}");
         }
+    }
+
+    // AT's inference as player 2 sees it: how many leaves, the two likeliest
+    // with their chances summing to no more than 1, and each tile's chances,
+    // the A's among them
+    #[test]
+    fn infer_show_lists_the_likeliest_leaves_and_each_tiles_chances() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AT"] {
+            run(&mut session, line).unwrap();
+        }
+        let mut out = Vec::new();
+        let args = ["show".to_string(), "2".to_string()];
+        session.infer_show(&args, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        let count = session.inferred().unwrap().unwrap().1.leaves.len();
+        assert_eq!(lines[0], format!("player 1's move 1: {count} leaves"));
+        assert!(
+            lines[1].starts_with("  1. ") && lines[2].starts_with("  2. "),
+            "{text}"
+        );
+        assert!(
+            lines.iter().any(|line| line.starts_with("   A held")),
+            "{text}"
+        );
+        assert!(run(&mut session, "infer show x").is_err());
+        assert!(run(&mut session, "infer show").is_err());
     }
 }
