@@ -341,9 +341,10 @@ struct Cli {
     tiles: String,
     #[arg(long, help = "the word graphs are kbwg")]
     kbwg: bool,
-    #[arg(default_value = "lexbin/CSW24.kwg", help = "the word graph")]
+    #[arg(long, default_value = "lexbin/CSW24.kwg", help = "the word graph")]
     kwg: String,
     #[arg(
+        long,
         default_value = "lexbin/NWL23.kwg",
         help = "the word graph of the boards made from the other word list"
     )]
