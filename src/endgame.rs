@@ -1401,6 +1401,15 @@ impl LanePool {
         }
     }
 
+    // as new makes it, for another search, its lists' buffers kept: no deal
+    // (the next one adopted lets every list go) and no lane key seen
+    fn renew(&mut self) {
+        self.deal.pool.clear();
+        self.deal.mover.clear();
+        self.deal.budget = 0;
+        self.seen.fill(0);
+    }
+
     // whether a lane key no list has was walked before: a key's first walk is
     // the rack's and its second the pool's, so a lane met once makes no list
     #[inline(always)]
@@ -1547,7 +1556,8 @@ impl LanePool {
 
     // the deal of a search, its racks holding at most most tiles; no pool when
     // it holds more kinds than Tiles has nibbles, or a rack more tiles than a
-    // nibble counts
+    // nibble counts. A deal of another search lets every list go, their
+    // buffers emptied in place when its budget is unbounded (no memory limit)
     fn adopt_deal(&mut self, deal: &Deal, most: usize) {
         if self.deal != *deal {
             self.deal.clone_from(deal);
@@ -1563,7 +1573,7 @@ impl LanePool {
             if kinds > Tiles::BITS / 4 || most > NIBBLE_MOST || deal.mover.len() > most {
                 self.deal.pool.clear();
             }
-            self.let_go(false);
+            self.let_go(deal.budget == usize::MAX);
         }
     }
 
@@ -3155,7 +3165,8 @@ pub struct EndgameSolver<
     helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE>>>, // kept across passes
     kept_sub: Box<Option<KeptSolver<L, G, JUMPS, ANY_SIDE>>>, // bag searches'
     kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
-    kept_reply: Option<Box<Self>>, // check_out_skip's
+    kept_peg: Option<Box<PegBagProgress>>, // solve_peg's, renewed for the next
+    kept_reply: Option<Box<Self>>,         // check_out_skip's
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_SEATS: bool>
@@ -3224,6 +3235,7 @@ impl<
             helpers: Vec::new(),
             kept_sub: Box::new(None),
             kept_mg: None,
+            kept_peg: None,
             kept_reply: None,
         })
     }
@@ -3329,6 +3341,7 @@ impl<
             helpers: Vec::new(),
             kept_sub: helper.kept_sub,
             kept_mg: helper.kept_mg,
+            kept_peg: None,
             kept_reply: None,
         };
         own.renew();
@@ -7221,12 +7234,16 @@ impl<
     where
         N: Sync,
     {
-        self.resume_peg(
-            &mut PegBagProgress::new(self.game_config, position, choices)?,
-            limits,
-            threads,
-            first,
-        )
+        let mut progress = match self.kept_peg.take() {
+            Some(mut progress) => {
+                progress.renew(self.game_config, position, choices)?;
+                progress
+            }
+            None => Box::new(PegBagProgress::new(self.game_config, position, choices)?),
+        };
+        let result = self.resume_peg(&mut progress, limits, threads, first);
+        self.kept_peg = Some(progress);
+        result
     }
 
     // the search with tiles in the bag that progress holds, going on from
@@ -7298,6 +7315,9 @@ impl<
         N: Sync,
     {
         let gc = self.game_config;
+        if std::mem::take(&mut progress.renewed) && limits.memory.is_some() {
+            progress.let_go_of_kept();
+        }
         if exchanges_without_forced_end(gc, &progress.position, progress.mover_unknown) {
             return Ok(Err(PegUnsupported::ExchangeWithoutForcedEnd));
         }
@@ -7522,6 +7542,8 @@ impl<
             nodes: _,
             lanes: _,
             arenas,
+            renewed: _,
+            split_lists: _,
         } = progress;
         let cuts = &*cuts;
         let tiles = gc.alphabet().len() as usize;
@@ -7551,44 +7573,82 @@ impl<
             // no pass grows them. Where the memory limit has no room for them
             // the search stops before it starts, nothing kept, and the next
             // step tries again
-            let lists = (|| -> error::Returns<_> {
-                let mut pos = InBag::default();
-                at(limits, opp_rack, bag, &mut pos)?;
-                let moves = if let Some(selected) = selected {
-                    let mut moves = list_in_room(limits, selected.plays.len())?;
+            let mut lists = (
+                std::mem::take(&mut state.moves),
+                std::mem::take(&mut state.order),
+                std::mem::take(&mut state.valued),
+                std::mem::take(&mut state.answered),
+                std::mem::take(&mut state.reached),
+                (
+                    std::mem::take(&mut state.ranked),
+                    std::mem::take(&mut state.places),
+                ),
+            );
+            // the position and the scratch the root's moves are made in: the
+            // first arena's kept ones, or under a memory limit, which counts
+            // what the program holds, ones made for this alone
+            let arena = &mut arenas[0];
+            let mut lent = arena.take_lists(0);
+            let (mut own_pos, mut own_scratch) = (InBag::default(), Vec::new());
+            let (pos, scratch) = if limits.memory.is_some() {
+                (&mut own_pos, &mut own_scratch)
+            } else {
+                (&mut arena.root, &mut lent.scratch)
+            };
+            let filled = (|| -> error::Returns<()> {
+                let (moves, order, valued, answered, reached, (ranked, places)) = &mut lists;
+                at(limits, opp_rack, bag, pos)?;
+                if let Some(selected) = selected {
+                    refill(limits, moves, selected.plays.len())?;
                     for play in &selected.plays {
                         let _word = limits.reserve(play_word_len(play))?;
                         moves.push(play.clone());
                     }
-                    moves
                 } else {
                     let bag_len = pos.bag_len() - *mover_unknown;
                     root_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-                        gc, graphs, klv, &mut *mg, &pos, bag_len, limits,
-                    )?
-                };
+                        gc,
+                        graphs,
+                        klv,
+                        &mut *mg,
+                        (pos, bag_len),
+                        (moves, scratch),
+                        limits,
+                    )?;
+                }
                 let n = moves.len();
-                Ok((
-                    moves,
-                    list_in_room(limits, n)?,
-                    list_in_room(limits, n)?,
-                    list_in_room(limits, n)?,
-                    list_in_room(limits, n)?,
-                    (list_in_room(limits, n)?, list_in_room(limits, n)?),
-                ))
+                refill(limits, order, n)?;
+                refill(limits, valued, n)?;
+                refill(limits, answered, n)?;
+                refill(limits, reached, n)?;
+                refill(limits, ranked, n)?;
+                refill(limits, places, n)
             })();
-            let (moves, mut order, mut valued, answered, reached, ranks) = match lists {
-                Ok(lists) => lists,
+            arena.give_lists(0, lent);
+            if let Err(e) = filled {
+                // nothing kept: the lists given back empty, as the state was
+                let (moves, order, valued, answered, reached, (ranked, places)) = lists;
+                (state.moves, state.order, state.valued) = (moves, order, valued);
+                (state.answered, state.reached) = (answered, reached);
+                (state.ranked, state.places) = (ranked, places);
+                state.moves.clear();
+                state.order.clear();
+                state.valued.clear();
+                state.answered.clear();
+                state.reached.clear();
+                state.ranked.clear();
+                state.places.clear();
                 // out of memory only when no other limit has passed, as passed
                 // notes it
-                Err(_) if limits.stopped.get() => {
+                if limits.stopped.get() {
                     return Ok(peg_bag_answer(
                         state,
                         !limits.other_passed(&sub.work_buffer.table),
                     ));
                 }
-                Err(e) => return Err(e),
-            };
+                return Err(e);
+            }
+            let (moves, mut order, mut valued, answered, reached, ranks) = lists;
             order.extend(0..moves.len());
             order.sort_unstable_by_key(|&i| {
                 let score = match &moves[i] {
@@ -7747,12 +7807,12 @@ impl<
                                 beat = Some(beat.map_or(halves, |beat| beat.max(halves)));
                                 if state.split_order.is_empty() && !value.cut {
                                     let found = &state.split_found;
-                                    if let Ok(mut order) = list_in_room(limits, splits.len()) {
+                                    let order = &mut state.split_order;
+                                    if refill(limits, order, splits.len()).is_ok() {
                                         order.extend(0..splits.len());
                                         order.sort_by(|&a, &b| {
                                             found[a].1.total_cmp(&found[b].1).then(a.cmp(&b))
                                         });
-                                        state.split_order = order;
                                     }
                                 }
                             }
@@ -8416,8 +8476,10 @@ pub struct PegBagProgress {
     state: PegBagState,
     endgames: u64,
     nodes: u64,
-    lanes: LanePool,       // its endgames' lane pool, on its thread
-    arenas: Vec<BagArena>, // each thread's search room, this thread's first
+    lanes: LanePool,         // its endgames' lane pool, on its thread
+    arenas: Vec<BagArena>,   // each thread's search room, this thread's first
+    renewed: bool,           // by renew, not yet solved
+    split_lists: SplitLists, // renew's
 }
 
 impl PegBagProgress {
@@ -8491,6 +8553,153 @@ impl PegBagProgress {
         choices: PegBagChoices,
         memory: Option<&MemoryLimit>,
     ) -> error::Returns<Option<Self>> {
+        let PegBagChoices {
+            part,
+            estimates,
+            cuts,
+            mover_unknown,
+            roots,
+        } = choices;
+        let mut shown = Vec::new();
+        let (root_moves, challenged_off) = Self::checked(
+            game_config,
+            &mut position,
+            (part, mover_unknown),
+            roots,
+            &mut shown,
+        )?;
+        let (mut splits, mut moves_at) = (Vec::new(), (Vec::new(), Vec::new()));
+        if !Self::split_into(
+            &position,
+            part,
+            memory,
+            &mut splits,
+            &mut moves_at,
+            &mut SplitLists::new(),
+        )? {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            position,
+            splits,
+            moves_at,
+            part,
+            estimates,
+            mover_unknown,
+            root_moves,
+            challenged_off,
+            shown,
+            steered: Vec::new(),
+            cuts,
+            state: Default::default(),
+            endgames: 0,
+            nodes: 0,
+            lanes: LanePool::new(),
+            arenas: Vec::new(),
+            renewed: false,
+            split_lists: SplitLists::new(),
+        }))
+    }
+
+    // the search of another position, as new makes it, in place: the lists of
+    // its splits, of its lane pool, and of its rooms kept for it (let go at
+    // its first solve under a memory limit, as new holds none)
+    pub fn renew(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        mut position: PegBagPosition,
+        choices: PegBagChoices,
+    ) -> error::Returns<()> {
+        let PegBagChoices {
+            part,
+            estimates,
+            cuts,
+            mover_unknown,
+            roots,
+        } = choices;
+        let (root_moves, challenged_off) = Self::checked(
+            game_config,
+            &mut position,
+            (part, mover_unknown),
+            roots,
+            &mut self.shown,
+        )?;
+        let Self {
+            position: was_position,
+            splits,
+            moves_at,
+            part: was_part,
+            estimates: was_estimates,
+            mover_unknown: was_unknown,
+            root_moves: was_roots,
+            challenged_off: was_off,
+            shown: _,
+            steered,
+            cuts: was_cuts,
+            state,
+            endgames,
+            nodes,
+            lanes,
+            arenas,
+            renewed,
+            split_lists,
+        } = self;
+        Self::split_into(&position, part, None, splits, moves_at, split_lists)?;
+        let tiles = game_config.alphabet().len() as usize;
+        if arenas.first().is_some_and(|arena| arena.tiles != tiles) {
+            arenas.clear();
+        }
+        *was_position = position;
+        (*was_part, *was_estimates, *was_cuts) = (part, estimates, cuts);
+        (*was_unknown, *was_roots, *was_off) = (mover_unknown, root_moves, challenged_off);
+        *steered = Vec::new();
+        state.renew();
+        (*endgames, *nodes) = (0, 0);
+        lanes.renew();
+        *renewed = true;
+        Ok(())
+    }
+
+    // a renewed search as new makes it, for its first solve under a memory
+    // limit, which counts what the program holds: what renew kept let go
+    fn let_go_of_kept(&mut self) {
+        let (mut splits, mut moves_at) = (Vec::new(), (Vec::new(), Vec::new()));
+        let lists = &mut SplitLists::new();
+        let split = Self::split_into(
+            &self.position,
+            self.part,
+            None,
+            &mut splits,
+            &mut moves_at,
+            lists,
+        );
+        if let Ok(true) = split {
+            (self.splits, self.moves_at) = (splits, moves_at);
+        }
+        self.state = Default::default();
+        self.lanes = LanePool::new();
+        self.arenas = Vec::new();
+        self.split_lists = SplitLists::new();
+    }
+
+    // the checks new makes of a search's position and choices (the part and
+    // the mover's unknown tiles), the mover's rack sorted: the root moves its
+    // roots give, and whether the move played was challenged off, the tiles it
+    // placed (shown, sorted, none for any other) written over shown
+    fn checked(
+        game_config: &game_config::GameConfig,
+        position: &mut PegBagPosition,
+        ((k, n), unknown): ((usize, usize), usize),
+        roots: PegBagRoots,
+        shown: &mut Vec<u8>,
+    ) -> error::Returns<(Option<RootMoves>, bool)> {
+        shown.clear();
+        if let PegBagRoots::Played(movegen::Play::Place { word, .. }, true) = &roots {
+            shown.try_reserve(word.len())?;
+            let placed = word.iter().filter(|&&tile| tile != 0);
+            shown.extend(placed.map(|&tile| held_tile(tile)));
+            shown.sort_unstable();
+        }
         let unseen = (position.unseen_tally.iter())
             .map(|&count| count as usize)
             .sum::<usize>();
@@ -8501,11 +8710,9 @@ impl PegBagProgress {
             )
             .into());
         }
-        let (k, n) = choices.part;
         if k >= n {
             return Err(format!("part: k below n, found {k} of {n}").into());
         }
-        let unknown = choices.mover_unknown;
         if unknown > position.bag_size {
             return Err(format!(
                 "mover_unknown: at most the {} tiles off the opponent's rack, found {unknown}",
@@ -8514,45 +8721,60 @@ impl PegBagProgress {
             .into());
         }
         position.mover_rack.sort_unstable();
-        // the tiles placed by a move challenged off (sorted, none for any
-        // other)
-        let mut shown = Vec::new();
-        if let PegBagRoots::Played(movegen::Play::Place { word, .. }, true) = &choices.roots {
-            shown.try_reserve(word.len())?;
-            let placed = word.iter().filter(|&&tile| tile != 0);
-            shown.extend(placed.map(|&tile| held_tile(tile)));
-            shown.sort_unstable();
-        }
-        let (root_moves, challenged_off) = match choices.roots {
+        Ok(match roots {
             PegBagRoots::Every => (None, false),
             PegBagRoots::Only(root) => (Some(root), false),
-            PegBagRoots::Played(play, off) => {
-                let root = Self::played_root(game_config, &position, play, off)?;
-                (Some(root), off)
-            }
-        };
-        // the part's splits (every n-th from the k-th), counted first, so that
-        // their list, each rack, each bag's counts, and the first split's copy
-        // are taken at their full lengths, once the limit has room for them
+            PegBagRoots::Played(play, off) => (
+                Some(Self::played_root(game_config, position, play, off)?),
+                off,
+            ),
+        })
+    }
+
+    // the part's splits of the position (every n-th from the k-th) and the
+    // whole's first, written over what splits and moves_at held; false,
+    // nothing written, where memory, if given, has no room for them all
+    fn split_into(
+        position: &PegBagPosition,
+        (k, n): (usize, usize),
+        memory: Option<&MemoryLimit>,
+        splits: &mut Vec<(Vec<u8>, Vec<u8>, u64)>,
+        moves_at: &mut (Vec<u8>, Vec<u8>),
+        lists: &mut SplitLists,
+    ) -> error::Returns<bool> {
+        let SplitLists {
+            known,
+            pool,
+            walk: walker,
+        } = lists;
+        let unseen = (position.unseen_tally.iter())
+            .map(|&count| count as usize)
+            .sum::<usize>();
+        // the part's splits, counted first, so that their list, each rack,
+        // each bag's counts, and the first split's copy are taken at their
+        // full lengths, once the limit has room for them
         let rack_len = unseen - position.bag_size;
         let counts = position.unseen_tally.len();
         // the opponent's rack holds what the mover knows of it, and the rest
         // of it is split from the rest of the unseen, each split weighed by
         // its own deals
-        let mut known = vec![0u8; counts];
+        known.clear();
+        known.resize(counts, 0);
         for &tile in &position.opponent_known {
             known[tile as usize] += 1;
         }
-        let pool = (position.unseen_tally.iter().zip(&known))
-            .map(|(&unseen, &known)| unseen - known)
-            .collect::<Vec<_>>();
+        pool.clear();
+        pool.extend(
+            (position.unseen_tally.iter().zip(known.iter()))
+                .map(|(&unseen, &known)| unseen - known),
+        );
         let rest_len = rack_len - position.opponent_known.len();
         let walk = (counts + 1) * std::mem::size_of::<usize>() + 2 * counts;
         let Some(walking) = reserve_in(memory, walk) else {
-            return Ok(None);
+            return Ok(false);
         };
         let mut num_splits = 0;
-        each_split(&pool, rest_len, &mut |_, _, _| {
+        each_split(pool, rest_len, walker, &mut |_, _, _| {
             num_splits += 1;
         });
         drop(walking);
@@ -8561,49 +8783,43 @@ impl PegBagProgress {
             .saturating_mul(std::mem::size_of::<(Vec<u8>, Vec<u8>, u64)>() + rack_len + counts)
             .saturating_add(walk);
         let Some(_splits) = reserve_in(memory, bytes) else {
-            return Ok(None);
+            return Ok(false);
         };
-        let mut splits: Vec<(Vec<u8>, Vec<u8>, u64)> = Vec::new();
-        splits.try_reserve_exact(kept)?;
-        let mut moves_at = (Vec::new(), Vec::new());
-        let mut i = 0;
-        each_split(&pool, rest_len, &mut |rest, bag, ways| {
-            let rack =
-                || {
-                    let mut tiles = Vec::with_capacity(rack_len);
-                    tiles.extend((0u8..).zip(rest).zip(&known).flat_map(
-                        |((tile, &count), &known)| {
-                            std::iter::repeat_n(tile, count as usize + known as usize)
-                        },
-                    ));
-                    tiles
-                };
+        splits.try_reserve_exact(kept.saturating_sub(splits.len()))?;
+        let rack = |rest: &[u8], tiles: &mut Vec<u8>| {
+            tiles.clear();
+            tiles.reserve_exact(rack_len);
+            tiles.extend((0u8..).zip(rest).zip(known.iter()).flat_map(
+                |((tile, &count), &known)| {
+                    std::iter::repeat_n(tile, count as usize + known as usize)
+                },
+            ));
+        };
+        let counted = |bag: &[u8], tally: &mut Vec<u8>| {
+            tally.clear();
+            tally.reserve_exact(bag.len());
+            tally.extend_from_slice(bag);
+        };
+        let (mut i, mut at) = (0, 0);
+        each_split(pool, rest_len, walker, &mut |rest, bag, ways| {
             if i == 0 {
-                moves_at = (rack(), bag.to_vec());
+                rack(rest, &mut moves_at.0);
+                counted(bag, &mut moves_at.1);
             }
             if i % n == k {
-                splits.push((rack(), bag.to_vec(), ways));
+                if at == splits.len() {
+                    splits.push((Vec::new(), Vec::new(), ways));
+                }
+                let split = &mut splits[at];
+                rack(rest, &mut split.0);
+                counted(bag, &mut split.1);
+                split.2 = ways;
+                at += 1;
             }
             i += 1;
         });
-        Ok(Some(Self {
-            position,
-            splits,
-            moves_at,
-            part: choices.part,
-            estimates: choices.estimates,
-            mover_unknown: unknown,
-            root_moves,
-            challenged_off,
-            shown,
-            steered: Vec::new(),
-            cuts: choices.cuts,
-            state: Default::default(),
-            endgames: 0,
-            nodes: 0,
-            lanes: LanePool::new(),
-            arenas: Vec::new(),
-        }))
+        splits.truncate(at);
+        Ok(true)
     }
 
     // the part it is, k of n (0 of 1 when whole)
@@ -9139,6 +9355,62 @@ const MARK_REACHED: u8 = 4;
 const MARK_TAKEN: u8 = 8;
 
 impl PegBagState {
+    // as Default makes it, for another search, its lists emptied in place
+    fn renew(&mut self) {
+        let Self {
+            moves,
+            order,
+            next,
+            valued,
+            took,
+            reached,
+            pass_exact,
+            depth,
+            searched,
+            tables,
+            lanes,
+            answer,
+            answered,
+            answered_searched,
+            done,
+            ranked,
+            places,
+            standing,
+            stale,
+            split_order,
+            split_found,
+            kept_splits,
+            best_splits,
+            best_splits_of,
+            others,
+            lost,
+            won,
+            cut,
+        } = self;
+        moves.clear();
+        order.clear();
+        valued.clear();
+        took.clear();
+        reached.clear();
+        answered.clear();
+        ranked.clear();
+        places.clear();
+        standing.clear();
+        stale.clear();
+        split_order.clear();
+        split_found.clear();
+        kept_splits.clear();
+        best_splits.clear();
+        tables.clear();
+        lanes.clear();
+        lost.clear();
+        won.clear();
+        cut.clear();
+        (*next, *pass_exact, *depth, *done, *others) = (0, false, 0, false, (0, 0));
+        (*answer, *answered_searched, *best_splits_of) = (None, None, None);
+        searched.empty();
+    }
+
     fn stand(&mut self, steered: &[(movegen::Play, u8)]) {
         if steered.is_empty() && self.standing.is_empty() {
             return;
@@ -9516,25 +9788,66 @@ fn binom(n: usize, k: usize) -> u64 {
     (0..k).fold(1u64, |ways, i| ways * (n - i) as u64 / (i + 1) as u64)
 }
 
+// each_split's lists, kept from walk to walk: the tiles the walk may yet take
+// from each tile on, and a split's two parts
+struct SplitWalk {
+    cap: Vec<usize>,
+    part: Vec<u8>,
+    rest: Vec<u8>,
+}
+
+impl SplitWalk {
+    const fn new() -> Self {
+        Self {
+            cap: Vec::new(),
+            part: Vec::new(),
+            rest: Vec::new(),
+        }
+    }
+}
+
+// split_into's lists, kept from search to search: the tiles the mover knows
+// are on the opponent's rack and the rest of the unseen (a count each), and
+// each_split's
+struct SplitLists {
+    known: Vec<u8>,
+    pool: Vec<u8>,
+    walk: SplitWalk,
+}
+
+impl SplitLists {
+    const fn new() -> Self {
+        Self {
+            known: Vec::new(),
+            pool: Vec::new(),
+            walk: SplitWalk::new(),
+        }
+    }
+}
+
 // every way a pool of tiles (a count per tile) splits into n tiles and the
 // rest, to f: the n's counts, the rest's counts, and how many deals give that
 // split, the product, tile by tile, of the ways to choose the n's copies of
 // it. The splits of the tiles one player cannot see into the other's rack and
 // the bag, and those of the bag into a draw and what stays, are each this
-fn each_split(pool: &[u8], n: usize, f: &mut impl FnMut(&[u8], &[u8], u64)) {
-    let mut cap = vec![0usize; pool.len() + 1];
+fn each_split(pool: &[u8], n: usize, walk: &mut SplitWalk, f: &mut impl FnMut(&[u8], &[u8], u64)) {
+    let SplitWalk { cap, part, rest } = walk;
+    cap.clear();
+    cap.resize(pool.len() + 1, 0);
     for t in (0..pool.len()).rev() {
         cap[t] = cap[t + 1] + pool[t] as usize;
     }
-    let mut part = vec![0u8; pool.len()];
-    let mut rest = vec![0u8; pool.len()];
-    infer::each_tally_of_size(pool, &cap, 0, n, &mut part, &mut |part| {
+    part.clear();
+    part.resize(pool.len(), 0);
+    rest.clear();
+    rest.resize(pool.len(), 0);
+    infer::each_tally_of_size(pool, cap, 0, n, part, &mut |part| {
         let mut ways = 1u64;
         for (t, (&p, &taken)) in pool.iter().zip(part).enumerate() {
             rest[t] = p - taken;
             ways *= binom(p as usize, taken as usize);
         }
-        f(part, &rest, ways);
+        f(part, rest, ways);
     });
 }
 
@@ -10253,24 +10566,22 @@ fn root_moves<
     graphs: &'_ movegen::Vocab<'_, N>,
     klv: &klv::Klv<L>,
     mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
-    pos: &InBag,
-    bag_len: usize,
+    (pos, bag_len): (&InBag, usize),
+    (moves, scratch): (&mut Vec<movegen::Play>, &mut Vec<u8>),
     limits: &BagLimits,
-) -> error::Returns<Vec<movegen::Play>> {
+) -> error::Returns<()> {
     let mover = pos.mover as usize;
     let (rack, made) = (&pos.racks[mover], pos.exchanges[mover]);
     let Some(ref memory) = limits.memory else {
-        let mut lists = PlyLists::default();
-        moves_of::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+        return moves_of::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
             mg,
             &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
             rack,
             made,
             bag_len,
-            (&mut lists.moves, &mut lists.scratch),
+            (moves, scratch),
             limits,
-        )?;
-        return Ok(lists.moves);
+        );
     };
     let cut = mg.gen_moves_raw_all_unsorted_held(
         &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
@@ -10291,10 +10602,14 @@ fn root_moves<
         .count();
     // the scratch each_exchange works in, then the pass, the placements, and
     // the exchanges, then each exchange's tiles
-    let mut scratch = list_in_room::<u8>(limits, 2 * gc.alphabet().len() as usize + rack.len())?;
+    refill(
+        limits,
+        scratch,
+        2 * gc.alphabet().len() as usize + rack.len(),
+    )?;
     let mut exchanges = 0;
-    each_exchange(gc, rack, made, bag_len, &mut scratch, |_| exchanges += 1);
-    let mut moves = list_in_room::<movegen::Play>(limits, 1 + places + exchanges)?;
+    each_exchange(gc, rack, made, bag_len, scratch, |_| exchanges += 1);
+    refill(limits, moves, 1 + places + exchanges)?;
     let _tiles = limits.reserve((exchanges + 1) * rack.len())?;
     moves.push(movegen::Play::Exchange {
         tiles: [][..].into(),
@@ -10305,12 +10620,12 @@ fn root_moves<
             .map(|vm| vm.play),
     );
     drop(plays);
-    each_exchange(gc, rack, made, bag_len, &mut scratch, |tiles| {
+    each_exchange(gc, rack, made, bag_len, scratch, |tiles| {
         moves.push(movegen::Play::Exchange {
             tiles: tiles.into(),
         })
     });
-    Ok(moves)
+    Ok(())
 }
 
 #[inline(always)]
@@ -10329,14 +10644,12 @@ fn growth<T>(v: &Vec<T>, more: usize) -> usize {
     }
 }
 
-// an empty list with room for n, under the memory limit: refused (the search
+// list emptied with room for n, under the memory limit: refused (the search
 // stopped) where it would take more than the room left
-fn list_in_room<T>(limits: &BagLimits, n: usize) -> error::Returns<Vec<T>> {
+fn refill<T>(limits: &BagLimits, list: &mut Vec<T>, n: usize) -> error::Returns<()> {
     let _list = limits.reserve(n.saturating_mul(std::mem::size_of::<T>()))?;
-    let mut list = Vec::new();
-    list.try_reserve_exact(n)
-        .map_err(|_| limits.stop_refused())?;
-    Ok(list)
+    list.clear();
+    list.try_reserve_exact(n).map_err(|_| limits.stop_refused())
 }
 
 // whether a player who has exchanged this many times may exchange with this
@@ -10874,6 +11187,12 @@ impl<T> BagTable<T> {
         }
     }
 
+    // nothing kept, every entry emptied in place
+    fn empty(&mut self) {
+        self.entries.iter_mut().for_each(|entry| *entry = None);
+        self.held = 0;
+    }
+
     // each value kept passed through f
     fn each_kept(&mut self, mut f: impl FnMut(T) -> T) {
         for entry in self.entries.iter_mut() {
@@ -10936,6 +11255,29 @@ impl BagValued {
     fn clear_pauses(&mut self) {
         self.pauses.clear();
         self.heap_pauses.clear();
+    }
+
+    // nothing valued, as new makes it, each shard emptied in place where no
+    // copy shares it
+    fn empty(&mut self) {
+        for shard in self.shards.iter_mut() {
+            let shard = shard.get_mut().unwrap();
+            match std::sync::Arc::get_mut(shard) {
+                Some(own) => {
+                    let BagShard {
+                        nodes,
+                        endgames,
+                        infos,
+                    } = own;
+                    nodes.empty();
+                    endgames.empty();
+                    infos.empty();
+                }
+                None => *shard = Default::default(),
+            }
+        }
+        self.under = Box::default();
+        self.clear_pauses();
     }
 
     // what read finds for key in the shard that holds it, else in the one
@@ -14312,9 +14654,12 @@ mod tests {
         let gc = fixed.gc;
         let draws = |n: usize| {
             let mut draws = Vec::new();
-            super::each_split(&pos.bag, n, &mut |drawn, _, ways| {
-                draws.push((drawn.to_vec(), ways))
-            });
+            super::each_split(
+                &pos.bag,
+                n,
+                &mut super::SplitWalk::new(),
+                &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways)),
+            );
             draws
         };
         let (mut sum, mut total) = (0.0, 0u64);
@@ -19015,6 +19360,65 @@ mod tests {
     }
 
     #[test]
+    fn a_renewed_bag_search_answers_as_a_new_one() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0; gc.alphabet().len() as usize];
+        for tile in [5, 8, 19, 20, 1] {
+            unseen_tally[tile] += 1;
+        }
+        let choices = || super::PegBagChoices {
+            part: (0, 1),
+            estimates: false,
+            cuts: true,
+            mover_unknown: 0,
+            roots: super::PegBagRoots::Every,
+        };
+        let limited = super::Limits {
+            time: None,
+            states: None,
+            memory: Some(super::MemoryLimit {
+                bytes: usize::MAX,
+                held: || 0,
+                reserved: None,
+            }),
+            clock: None,
+            stop: None,
+        };
+        let answer = |result: super::PegBagResult| {
+            let moves = (result.moves.into_iter())
+                .map(|m| (m.play, m.win_pct, m.expected_margin, m.exact, m.cut))
+                .collect::<Vec<_>>();
+            let best = (result.best_move, result.win_pct, result.expected_margin);
+            (best, result.exact, moves)
+        };
+        for limits in [&super::Limits::NONE, &limited] {
+            let mut renewed = None;
+            for (rack, bag) in [(&[1, 20][..], 2), (&[5, 1, 20][..], 3), (&[1, 20][..], 2)] {
+                let position = bag_position(&board, rack, &unseen_tally, bag, equity::Equity::ZERO);
+                let mut fresh = super::PegBagProgress::new(&gc, position.clone(), choices());
+                let want = egs.resume_peg(fresh.as_mut().unwrap(), limits, 1, &[]);
+                if let Some(progress) = renewed.as_mut() {
+                    super::PegBagProgress::renew(progress, &gc, position, choices()).unwrap();
+                } else {
+                    renewed = Some(super::PegBagProgress::new(&gc, position, choices()).unwrap());
+                }
+                let got = egs.resume_peg(renewed.as_mut().unwrap(), limits, 1, &[]);
+                let (got, want) = (got.unwrap().unwrap(), want.unwrap().unwrap());
+                assert!(answer(got) == answer(want), "rack {rack:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_bag_search_with_an_empty_bag_answers_as_the_endgame() {
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
@@ -20619,55 +21023,66 @@ mod tests {
                 // each split's draws, in the order the reference walks them,
                 // its own
                 let mut split_at = 0usize;
-                super::each_split(&unseen_tally, opp_len, &mut |opp, bag, ways| {
-                    let split_draws = &own_draws[split_at];
-                    split_at += 1;
-                    let mut draw_at = 0usize;
-                    let opp_rack = (0u8..)
-                        .zip(opp)
-                        .flat_map(|(t, &c)| std::iter::repeat_n(t, c as usize))
-                        .collect::<Vec<_>>();
-                    super::each_split(bag, n, &mut |drawn, left, draws| {
-                        let mut rack = kept.clone();
-                        for (t, &c) in (0u8..).zip(drawn) {
-                            rack.extend(std::iter::repeat_n(t, c as usize));
-                        }
-                        own.init(&placed, [&rack, &opp_rack]);
-                        let theirs = match left.iter().position(|&c| c != 0) {
-                            None => {
-                                drawn_two += 1;
-                                own.solve(1, &mut None).unwrap()
-                            }
-                            Some(_) => {
-                                drawn_one += 1;
-                                let pos = super::InBag {
-                                    board: placed.clone(),
-                                    racks: [rack, opp_rack.clone()],
-                                    bag: left.to_vec(),
-                                    mover: 1,
-                                    ..Default::default()
+                super::each_split(
+                    &unseen_tally,
+                    opp_len,
+                    &mut super::SplitWalk::new(),
+                    &mut |opp, bag, ways| {
+                        let split_draws = &own_draws[split_at];
+                        split_at += 1;
+                        let mut draw_at = 0usize;
+                        let opp_rack = (0u8..)
+                            .zip(opp)
+                            .flat_map(|(t, &c)| std::iter::repeat_n(t, c as usize))
+                            .collect::<Vec<_>>();
+                        super::each_split(
+                            bag,
+                            n,
+                            &mut super::SplitWalk::new(),
+                            &mut |drawn, left, draws| {
+                                let mut rack = kept.clone();
+                                for (t, &c) in (0u8..).zip(drawn) {
+                                    rack.extend(std::iter::repeat_n(t, c as usize));
+                                }
+                                own.init(&placed, [&rack, &opp_rack]);
+                                let theirs = match left.iter().position(|&c| c != 0) {
+                                    None => {
+                                        drawn_two += 1;
+                                        own.solve(1, &mut None).unwrap()
+                                    }
+                                    Some(_) => {
+                                        drawn_one += 1;
+                                        let pos = super::InBag {
+                                            board: placed.clone(),
+                                            racks: [rack, opp_rack.clone()],
+                                            bag: left.to_vec(),
+                                            mover: 1,
+                                            ..Default::default()
+                                        };
+                                        super::to_equity(exhaustive_bag_reference(
+                                            &mut fixed, &mut known, &pos,
+                                        )
+                                            as f32)
+                                    }
                                 };
-                                super::to_equity(exhaustive_bag_reference(
-                                    &mut fixed, &mut known, &pos,
-                                ) as f32)
-                            }
-                        };
-                        if draws > 1 {
-                            unequal += 1;
-                        }
-                        let value = f64::from(score.raw()) - f64::from(theirs.raw()) + lead;
-                        let drawn_here = &split_draws[draw_at];
-                        draw_at += 1;
-                        assert_eq!(drawn_here.ways, draws);
-                        assert!((f64::from(drawn_here.margin.raw()) - value).abs() <= 1.0);
-                        assert_eq!(drawn_here.win, super::beats(value, 0.0));
-                        let w = (ways * draws) as f64;
-                        sum += w * value;
-                        wins += w * super::beats(value, 0.0);
-                        total += ways * draws;
-                    });
-                    assert_eq!(draw_at, split_draws.len());
-                });
+                                if draws > 1 {
+                                    unequal += 1;
+                                }
+                                let value = f64::from(score.raw()) - f64::from(theirs.raw()) + lead;
+                                let drawn_here = &split_draws[draw_at];
+                                draw_at += 1;
+                                assert_eq!(drawn_here.ways, draws);
+                                assert!((f64::from(drawn_here.margin.raw()) - value).abs() <= 1.0);
+                                assert_eq!(drawn_here.win, super::beats(value, 0.0));
+                                let w = (ways * draws) as f64;
+                                sum += w * value;
+                                wins += w * super::beats(value, 0.0);
+                                total += ways * draws;
+                            },
+                        );
+                        assert_eq!(draw_at, split_draws.len());
+                    },
+                );
                 assert_eq!(split_at, own_draws.len());
                 let case = (
                     unseen, bag_size, mover_rack, score_diff, *down, *lane, *idx, *score,
@@ -20750,9 +21165,12 @@ mod tests {
         for pool in pools {
             for n in 0..=pool.iter().map(|&count| count as usize).sum::<usize>() + 1 {
                 let mut split = Vec::new();
-                super::each_split(pool, n, &mut |drawn, _, ways| {
-                    split.push((drawn.to_vec(), ways))
-                });
+                super::each_split(
+                    pool,
+                    n,
+                    &mut super::SplitWalk::new(),
+                    &mut |drawn, _, ways| split.push((drawn.to_vec(), ways)),
+                );
                 let mut walked = Vec::new();
                 let mut drawn = vec![0u8; pool.len()];
                 let mut more = super::first_draw(pool, n, &mut drawn);
@@ -20832,9 +21250,12 @@ mod tests {
                 let n = (word.iter().filter(|&&tile| tile != 0).count()).min(pos.bag_len());
                 let (mut sum, mut total) = (0.0, 0u64);
                 let mut draws = Vec::new();
-                super::each_split(&pos.bag, n, &mut |drawn, _, ways| {
-                    draws.push((drawn.to_vec(), ways))
-                });
+                super::each_split(
+                    &pos.bag,
+                    n,
+                    &mut super::SplitWalk::new(),
+                    &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways)),
+                );
                 for (drawn, ways) in draws {
                     let mut next = placed.clone();
                     next.draw(&drawn);
@@ -20886,9 +21307,12 @@ mod tests {
                 }
                 let (mut sum, mut total) = (0.0, 0u64);
                 let mut draws = Vec::new();
-                super::each_split(&pos.bag, n.min(pos.bag_len()), &mut |drawn, _, ways| {
-                    draws.push((drawn.to_vec(), ways))
-                });
+                super::each_split(
+                    &pos.bag,
+                    n.min(pos.bag_len()),
+                    &mut super::SplitWalk::new(),
+                    &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways)),
+                );
                 for (drawn, ways) in draws {
                     let mut next = placed.clone();
                     next.draw(&drawn);
@@ -21081,6 +21505,7 @@ mod tests {
         super::each_split(
             &info.unseen,
             unseen - info.bag_len,
+            &mut super::SplitWalk::new(),
             &mut |rack, bag, ways| {
                 let mut rack = super::tiles_of(rack);
                 rack.extend_from_slice(&info.known);
@@ -22098,9 +22523,12 @@ mod tests {
                 unseen_tally[tile as usize] += 1;
             }
             let mut deals = Vec::new();
-            super::each_split(&unseen_tally, unknown, &mut |drawn, _, ways| {
-                deals.push((drawn.to_vec(), ways))
-            });
+            super::each_split(
+                &unseen_tally,
+                unknown,
+                &mut super::SplitWalk::new(),
+                &mut |drawn, _, ways| deals.push((drawn.to_vec(), ways)),
+            );
             let total = deals.iter().map(|&(_, ways)| ways).sum::<u64>() as f64;
             for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
                 for (estimates, depth) in [(false, super::COMPLETE), (true, 1), (true, 2)] {
@@ -22293,9 +22721,12 @@ mod tests {
             // dealt it, weighed by the deals giving each
             let (unknown, _) = solve(&mut egs, &position, (&shown, 1));
             let mut deals = Vec::new();
-            super::each_split(&unseen_tally, 1, &mut |drawn, _, ways| {
-                deals.push((drawn.to_vec(), ways))
-            });
+            super::each_split(
+                &unseen_tally,
+                1,
+                &mut super::SplitWalk::new(),
+                &mut |drawn, _, ways| deals.push((drawn.to_vec(), ways)),
+            );
             let (mut w, mut m, mut total) = (0.0, 0.0, 0.0);
             for (drawn, ways) in &deals {
                 let mut held = position.clone();
