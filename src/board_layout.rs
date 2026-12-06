@@ -74,7 +74,7 @@ fn del() -> Premium {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StaticBoardLayout {
     premiums: Box<[Premium]>,
     dim: matrix::Dim,
@@ -554,7 +554,10 @@ pub fn make_standard_board_layout() -> BoardLayout {
         dim: matrix::Dim { rows: 15, cols: 15 },
         star_row: 7,
         star_col: 7,
-        ..Default::default()
+        transposed_premiums: Box::new([]),
+        danger_star_across: Box::new([]),
+        danger_star_down: Box::new([]),
+        is_symmetric: false,
     })
 }
 
@@ -792,7 +795,10 @@ pub fn make_punctured_board_layout() -> BoardLayout {
         dim: matrix::Dim { rows: 15, cols: 15 },
         star_row: 7,
         star_col: 7,
-        ..Default::default()
+        transposed_premiums: Box::new([]),
+        danger_star_across: Box::new([]),
+        danger_star_down: Box::new([]),
+        is_symmetric: false,
     })
 }
 
@@ -1248,7 +1254,10 @@ pub fn make_super_board_layout() -> BoardLayout {
         dim: matrix::Dim { rows: 21, cols: 21 },
         star_row: 10,
         star_col: 10,
-        ..Default::default()
+        transposed_premiums: Box::new([]),
+        danger_star_across: Box::new([]),
+        danger_star_down: Box::new([]),
+        is_symmetric: false,
     })
 }
 
