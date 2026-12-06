@@ -3066,6 +3066,7 @@ pub struct EndgameSolver<
     helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE>>>, // kept across passes
     kept_sub: Box<Option<KeptSolver<L, G, JUMPS, ANY_SIDE>>>, // bag searches'
     kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
+    kept_reply: Option<Box<Self>>, // check_out_skip's
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_SEATS: bool>
@@ -3135,6 +3136,7 @@ impl<
             helpers: Vec::new(),
             kept_sub: Box::new(None),
             kept_mg: None,
+            kept_reply: None,
         })
     }
 
@@ -3240,6 +3242,7 @@ impl<
             helpers: Vec::new(),
             kept_sub: helper.kept_sub,
             kept_mg: helper.kept_mg,
+            kept_reply: None,
         };
         own.renew();
         Ok(own)
@@ -4222,13 +4225,22 @@ impl<
             return Ok(true);
         }
         work_buffer.out_checks += 1;
-        let mut reply = Self::with_generator(
-            self.game_config,
-            self.graphs,
-            self.run_letters.clone(),
-            movegen::KurniaMoveGenerator::new_in(self.game_config),
-        )
-        .unwrap();
+        // the replies' solver, kept from one check to the next
+        let mut reply = match self.kept_reply.take() {
+            Some(mut reply) => {
+                reply.renew_for_another_solve(0);
+                reply
+            }
+            None => Box::new(
+                Self::with_generator(
+                    self.game_config,
+                    self.graphs,
+                    self.run_letters.clone(),
+                    movegen::KurniaMoveGenerator::new_in(self.game_config),
+                )
+                .unwrap(),
+            ),
+        };
         // the reply skips too, but solves no replies of its own to check its
         // skips, lest the checks nest
         reply.work_buffer.out_checks = u32::MAX;
@@ -4238,6 +4250,7 @@ impl<
             [&work_buffer.racks[0], &work_buffer.racks[1]],
         );
         let replied = reply.solve(other)?;
+        self.kept_reply = Some(reply);
         assert!(
             score - replied <= cap,
             "a skipped move is worth {} past its cap {cap}",
