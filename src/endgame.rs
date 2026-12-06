@@ -7,7 +7,10 @@ use super::{
     bites, display, equity, error, fash, game_config, game_state, infer, klv, kwg, matrix, movegen,
     play_scorer, zone,
 };
-use std::{io::Write, num::NonZeroU32};
+use std::{
+    io::Write,
+    num::{NonZeroU8, NonZeroU32},
+};
 
 // how many nodes the search visits between looks at the clock and the memory,
 // for their limits, at most
@@ -1897,6 +1900,7 @@ struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
     next_look: u64, // the nodes this pass searches before the next look
     last_look: std::time::Duration, // time of the last look, from the start
     threads: usize, // the solve's threads, one lane each (1: the plain search)
+    deepest: i8,    // where a solve stops deepening, short of the end
     verdicts: Vec<Option<(equity::Equity, bool)>>, // bounds on failing moves
     helper_tables: Vec<Option<KeptTable>>, // lane tables kept across passes
 }
@@ -1973,6 +1977,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
             next_look: 1,
             last_look: std::time::Duration::ZERO,
             threads: 1,
+            deepest: COMPLETE,
             verdicts: Vec::new(),
             helper_tables: Vec::new(),
         }
@@ -4664,27 +4669,31 @@ impl<
     ) -> error::Returns<Solved> {
         let mut last_valuation = None;
         let longest = self.longest_line(player_idx);
+        // the deepest pass: the longest line's, or one short of it where a
+        // solve to a depth stops (solve_within_to_depth)
+        let deepest = longest.min(self.work_buffer.deepest as usize);
         self.begin_search(limits);
         // under a time or state limit, every depth is searched, so a stopped
         // solve answers from the latest. A memory limit rarely stops a solve
         // (the table reuses its room), so without the other two, each pass
-        // after the second goes two plies deeper, up to the longest line
+        // after the second goes two plies deeper, up to the deepest pass
         let limited = limits.time.is_some() || limits.states.is_some() || limits.memory.is_some();
         let every_depth = limits.time.is_some() || limits.states.is_some();
         let mut max_depth = 0i8;
         // deepening on from a depth a solve before it finished on this table,
-        // with the value found there: short of the longest line, so that the
-        // pass reaching every line's end is searched
+        // with the value found there: short of the deepest pass, to search it
         if let Some((depth, value)) = finished {
-            max_depth = depth.clamp(0, longest as i8 - 1);
+            max_depth = depth.clamp(0, deepest as i8 - 1);
             self.work_buffer.finished = max_depth;
             last_valuation = Some(value);
         }
-        while (max_depth as usize) < longest {
+        // whether the last pass cut no line short by its depth
+        let mut complete = false;
+        while (max_depth as usize) < deepest {
             max_depth = if every_depth || max_depth < 2 {
                 max_depth + 1
             } else {
-                (max_depth + 2).min(longest as i8)
+                (max_depth + 2).min(deepest as i8)
             };
             self.work_buffer.max_depth = max_depth;
             // the first pass always finishes, so a solve cut short still has a
@@ -4755,11 +4764,12 @@ impl<
 
             // no line was cut short by the depth, so the value is the
             // position's
-            if searched.complete {
+            complete = searched.complete;
+            if complete {
                 break;
             }
             // a pass that ended past a limit is the last
-            if (max_depth as usize) < longest && self.past_a_limit() {
+            if (max_depth as usize) < deepest && self.past_a_limit() {
                 return Ok(Solved {
                     value: Some(searched.value),
                     depth: max_depth,
@@ -4770,10 +4780,11 @@ impl<
                 });
             }
         }
+        // the longest line's pass cuts no line short
         Ok(Solved {
             value: last_valuation,
             depth: self.work_buffer.max_depth,
-            exact: true,
+            exact: complete || deepest == longest,
             partway: None,
             out_of_memory: false,
             out_of_memory_in_moves: false,
@@ -4990,6 +5001,31 @@ impl<
         self.work_buffer.threads = threads;
         let solved = self.solve_within(player_idx, limits);
         self.work_buffer.threads = 1;
+        solved
+    }
+
+    // solve within the limits, deepening no further than depth: a line cut
+    // short there is valued as if both passed, and the answer is exact only
+    // where no line was. It reads no clock unless the limits hold a time
+    pub fn solve_within_to_depth(
+        &mut self,
+        player_idx: u8,
+        depth: NonZeroU8,
+        limits: &Limits,
+    ) -> error::Returns<Solved> {
+        if limits.time.is_some() {
+            self.start_clock(limits);
+        }
+        self.work_buffer.deepest = i8::try_from(depth.get()).unwrap_or(COMPLETE);
+        let solved = self.run_id_loop(
+            player_idx,
+            false,
+            limits,
+            None,
+            false,
+            DEFAULT_ASPIRATION_WINDOW_POINTS,
+        );
+        self.work_buffer.deepest = COMPLETE;
         solved
     }
 
@@ -17323,6 +17359,77 @@ mod tests {
             }
         }
         assert!(skipped > 0, "no solve went deep enough to skip a depth");
+    }
+
+    #[test]
+    #[inline]
+    fn a_solve_to_a_depth_answers_as_the_whole_solve_did_there() {
+        // a solve no deeper than a depth makes the passes the whole solve
+        // makes up to it and answers the value of the last, not exact, as the
+        // whole solve went on past it; from the whole solve's last pass on, it
+        // is the whole solve. Under a state limit never reached every depth is
+        // a pass; under none, the depths past the second are every other one,
+        // and a depth between two of them is no pass of the whole solve
+        let gc = game_config::make_english_game_config();
+        let kwg_bytes = tiny_kwg_bytes();
+        let kwg =
+            std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap());
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let never = super::Limits {
+            time: None,
+            states: Some(usize::MAX),
+            memory: None,
+            clock: None,
+        };
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let (mut cut, mut whole_again) = (0usize, 0usize);
+        for (name, pos) in all_positions() {
+            let racks = [&pos.racks[0][..], &pos.racks[1][..]];
+            for mover in 0..2u8 {
+                for limits in [&never, &super::Limits::NONE] {
+                    let mut egs =
+                        EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+                    egs.init(&pos.board, racks);
+                    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                    let finished = heard.clone();
+                    let listener = move |p: &super::Progress| {
+                        if let Some(value) = p.value {
+                            finished.borrow_mut().push((p.depth, value));
+                        }
+                        Ok(())
+                    };
+                    let whole =
+                        (egs.listening(listener, |egs| egs.solve_within(mover, limits))).unwrap();
+                    let passes = heard.borrow().clone();
+                    let last = passes.last().unwrap().0;
+                    for depth in 1..=last + 1 {
+                        let mut egs =
+                            EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+                        egs.init(&pos.board, racks);
+                        let to = egs
+                            .solve_within_to_depth(
+                                mover,
+                                std::num::NonZeroU8::new(depth.cast_unsigned()).unwrap(),
+                                limits,
+                            )
+                            .unwrap();
+                        let got = (to.value, to.depth, to.exact);
+                        let case = format!("[{name}] mover {mover}, to depth {depth}");
+                        if depth >= last {
+                            assert_eq!(got, (whole.value, whole.depth, whole.exact), "{case}");
+                            whole_again += 1;
+                        } else if let Some(&(_, value)) = passes.iter().find(|&&(d, _)| d == depth)
+                        {
+                            assert_eq!(got, (Some(value), depth, false), "{case}");
+                            cut += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cut > 0, "no depth cut a line short");
+        assert!(whole_again > 0);
     }
 
     #[test]
