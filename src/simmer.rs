@@ -270,6 +270,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Searcher<G, 
                     states: None,
                     memory,
                     clock: None,
+                    stop: None,
                 },
             )
         })??;

@@ -1695,6 +1695,7 @@ impl Session {
                     states: None,
                     memory: self.memory.clone(),
                     clock: None,
+                    stop: None,
                 };
                 // the last endgame's solves, if they were of this position, go
                 // on where they stopped, on the solver as they left it
@@ -3028,6 +3029,7 @@ impl Session {
                     states: None,
                     memory: self.memory.clone(),
                     clock: None,
+                    stop: None,
                 };
                 let play = if endgame_state.players.len() == 2 {
                     self.best_move_to_win::<true>(&endgame_state, lead, &limits)
@@ -7452,6 +7454,7 @@ mod tests {
             states: None,
             memory: None,
             clock: None,
+            stop: None,
         };
         for (opponent, bag) in [(&[5u8, 9][..], &[15u8][..]), (&[5], &[9, 15])] {
             let mut state = game_state::GameState::new(game_config);
@@ -8056,6 +8059,7 @@ mod tests {
             states: None,
             memory: None,
             clock: None,
+            stop: None,
         };
         let mut solver = session.take_endgame_solver::<true>(state, false).unwrap();
         let solved = solve_endgame(&mut solver, state, &at_once, true);
@@ -8175,6 +8179,7 @@ mod tests {
                 states: None,
                 memory: None,
                 clock: None,
+                stop: None,
             },
             false,
         )
