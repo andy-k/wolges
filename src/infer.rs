@@ -401,7 +401,10 @@ pub const WEIGH_ACROSS_THREADS_FROM: usize = 1024;
 // the buffers weigh_racks and weigh_racks_by_generation work in, kept from one
 // call to the next so that a call on one thread allocates nothing once they
 // have grown: the tiles left to draw, none placed, the tiles from each letter
-// on, the tally drawn, the rack, its tiles, and the counts of tallies
+// on, the tally drawn, the rack, its tiles, and the counts of tallies; and on
+// threads, the prefixes (k tiles each) with the tiles each leaves to draw,
+// each thread's lane, and the order the lanes' records go to f in (a prefix's
+// index, its lane, and where its records are there)
 #[derive(Default)]
 pub struct WeighScratch {
     avail: Vec<u8>,
@@ -411,6 +414,30 @@ pub struct WeighScratch {
     rack: Vec<u8>,
     rack_tiles: Vec<u8>,
     ways: Vec<usize>,
+    prefixes: Vec<u8>,
+    lefts: Vec<usize>,
+    lanes: Vec<WeighLane>,
+    order: Vec<(usize, usize, std::ops::Range<usize>)>,
+}
+
+// a thread's lists in weigh_racks: its tally drawn, its rack, the records it
+// weighed, and each prefix it took with where its records are
+struct WeighLane {
+    cur: Vec<u8>,
+    rack: Vec<u8>,
+    out: Vec<(u32, f64, i32, u32)>,
+    found: Vec<(usize, std::ops::Range<usize>)>,
+}
+
+impl WeighLane {
+    const fn new() -> Self {
+        Self {
+            cur: Vec::new(),
+            rack: Vec::new(),
+            out: Vec::new(),
+            found: Vec::new(),
+        }
+    }
 }
 
 impl WeighScratch {
@@ -491,6 +518,10 @@ pub fn weigh_racks(
         cur,
         rack,
         ways,
+        prefixes,
+        lefts,
+        lanes,
+        order,
         ..
     } = scratch;
     let (avail, cap) = (&avail[..], &cap[..]);
@@ -536,50 +567,65 @@ pub fn weigh_racks(
         return;
     }
     let mut k = 1;
-    let mut prefixes: Vec<(Vec<u8>, usize)> = Vec::new();
     loop {
         prefixes.clear();
-        let mut cur = vec![0u8; num_letters];
-        each_prefix_of_size(avail, cap, 0, k, left, &mut cur, &mut |prefix, left| {
-            prefixes.push((prefix.to_vec(), left));
+        lefts.clear();
+        cur.clear();
+        cur.resize(num_letters, 0);
+        each_prefix_of_size(avail, cap, 0, k, left, cur, &mut |prefix, left| {
+            prefixes.extend_from_slice(prefix);
+            lefts.push(left);
         });
-        if prefixes.len() >= threads * CHUNKS_A_THREAD || k >= num_letters {
+        if lefts.len() >= threads * CHUNKS_A_THREAD || k >= num_letters {
             break;
         }
         k += 1;
     }
+    let (prefixes, lefts) = (&prefixes[..], &lefts[..]);
+    if lanes.len() < threads {
+        lanes.resize_with(threads, WeighLane::new);
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut chunks = std::thread::scope(|s| {
-        let handles = (0..threads)
-            .map(|_| {
-                s.spawn(|| {
-                    let mut cur = vec![0u8; num_letters];
-                    let mut rack = vec![0u8; num_letters];
-                    let mut mine = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((prefix, left)) = prefixes.get(i) else {
-                            break;
-                        };
-                        cur[..k].copy_from_slice(prefix);
-                        let mut chunk = Vec::new();
-                        each_tally_of_size(avail, cap, k, *left, &mut cur, &mut |drawn| {
-                            chunk.push(weigh(drawn, &mut rack));
-                        });
-                        mine.push((i, chunk));
-                    }
-                    mine
-                })
-            })
-            .collect::<Vec<_>>();
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().unwrap())
-            .collect::<Vec<_>>()
+    std::thread::scope(|s| {
+        for lane in &mut lanes[..threads] {
+            let (next, weigh) = (&next, &weigh);
+            s.spawn(move || {
+                let WeighLane {
+                    cur,
+                    rack,
+                    out,
+                    found,
+                } = lane;
+                cur.clear();
+                cur.resize(num_letters, 0);
+                rack.clear();
+                rack.resize(num_letters, 0);
+                out.clear();
+                found.clear();
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&left) = lefts.get(i) else {
+                        break;
+                    };
+                    cur[..k].copy_from_slice(&prefixes[i * k..(i + 1) * k]);
+                    let start = out.len();
+                    each_tally_of_size(avail, cap, k, left, cur, &mut |drawn| {
+                        out.push(weigh(drawn, rack));
+                    });
+                    found.push((i, start..out.len()));
+                }
+            });
+        }
     });
-    chunks.sort_unstable_by_key(|&(i, _)| i);
-    for (rank, ln_prior, gap, kept) in chunks.into_iter().flat_map(|(_, chunk)| chunk) {
-        f(rank, ln_prior, gap, kept);
+    order.clear();
+    for (at, lane) in lanes[..threads].iter().enumerate() {
+        order.extend((lane.found.iter()).map(|(i, records)| (*i, at, records.clone())));
+    }
+    order.sort_unstable_by_key(|(i, ..)| *i);
+    for (_, at, records) in order.iter() {
+        for &(rank, ln_prior, gap, kept) in &lanes[*at].out[records.clone()] {
+            f(rank, ln_prior, gap, kept);
+        }
     }
 }
 
@@ -4683,7 +4729,8 @@ mod tests {
             }
             let count = count_tallies_of_size(&avail, left);
             assert!(count >= WEIGH_ACROSS_THREADS_FROM, "{which}: {count}");
-            let weighed_on = |threads: usize| {
+            let mut scratch = WeighScratch::new();
+            let mut weighed_on = |threads: usize| {
                 let mut got = Vec::new();
                 weigh_racks(
                     &is,
@@ -4691,7 +4738,7 @@ mod tests {
                     tiles(which),
                     value,
                     threads,
-                    &mut WeighScratch::new(),
+                    &mut scratch,
                     &mut |rank, ln_prior, gap, kept| {
                         got.push((rank, ln_prior.to_bits(), gap, kept));
                     },
@@ -4700,8 +4747,8 @@ mod tests {
             };
             let one = weighed_on(1);
             assert_eq!(one.len(), count, "{which}");
-            assert_eq!(weighed_on(3), one, "{which} on 3 threads");
             assert_eq!(weighed_on(7), one, "{which} on 7 threads");
+            assert_eq!(weighed_on(3), one, "{which} on 3 threads");
         }
     }
 
