@@ -3218,6 +3218,7 @@ enum Task {
         #[arg(help = "the rack table")]
         krt: String,
         #[arg(
+            long,
             help = "bundled tiles or an alphabet file, as --tiles takes, to label the tiles with (tile numbers if none)"
         )]
         alphabet: Option<String>,
