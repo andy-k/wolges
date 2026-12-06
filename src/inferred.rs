@@ -1,0 +1,553 @@
+// Copyright (C) 2020-2026 Andy Kurnia.
+
+use super::{error, game_config, infer, movegen};
+
+// an inference of a move: the leaves its player may have kept, their weights
+// summing to 1, and after an exchange (or a pass weighed) the racks they may
+// hold now, each whole; shared with what is given them, never copied
+pub struct Inferred {
+    pub leaves: std::sync::Arc<infer::PackedLeaves>,
+    pub racks: Option<std::sync::Arc<infer::ExchangeRacks>>,
+}
+
+// a move as an inference takes one, whatever rack made it: refused where it is
+// no move on a board of these rules (an exchange of more tiles than a rack
+// holds, or a placement off the board, of no tiles, or of a tile outside the
+// alphabet)
+pub fn check_play(
+    game_config: &game_config::GameConfig,
+    play: &movegen::Play,
+) -> error::Returns<()> {
+    match play {
+        movegen::Play::Exchange { tiles } => {
+            let rack_size = game_config.rack_size() as usize;
+            if tiles.len() > rack_size {
+                return_error!(format!("play: at most {rack_size} tiles can be exchanged"));
+            }
+        }
+        movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word,
+            ..
+        } => {
+            let dim = game_config.board_layout().dim();
+            let (lanes, width) = if *down {
+                (dim.cols, dim.rows)
+            } else {
+                (dim.rows, dim.cols)
+            };
+            if !(0..lanes).contains(lane)
+                || !(0..width).contains(idx)
+                || word.is_empty()
+                || word.len() > (width - *idx) as usize
+            {
+                return_error!("play: word is outside the board".into());
+            }
+            if word
+                .iter()
+                .any(|&tile| (tile & 0x7f) >= game_config.alphabet().len())
+            {
+                return_error!("play: tile is outside the alphabet".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+// the tiles a placement puts on the board, a blank as 0, into tiles; none for
+// an exchange
+pub fn placed_tiles(play: &movegen::Play, tiles: &mut Vec<u8>) {
+    tiles.clear();
+    if let movegen::Play::Place { word, .. } = play {
+        tiles.extend(
+            (word.iter())
+                .filter(|&&tile| tile != 0)
+                .map(|&tile| if tile & 0x80 != 0 { 0 } else { tile }),
+        );
+    }
+}
+
+// the tiles unseen before a move (a count each tile), made the tiles unseen
+// after it: those it placed are on the board, but for a play challenged off
+pub fn unseen_after(unseen: &mut [u8], play: &movegen::Play, challenged_off: bool) {
+    if let movegen::Play::Place { word, .. } = play
+        && !challenged_off
+    {
+        for &tile in word.iter().filter(|&&tile| tile != 0) {
+            let tile = if tile & 0x80 != 0 { 0 } else { tile as usize };
+            unseen[tile] = unseen[tile].saturating_sub(1);
+        }
+    }
+}
+
+// the ways to choose k of n, as a float
+pub(crate) fn choose(n: usize, k: usize) -> f64 {
+    (0..k).fold(1.0, |ways, i| ways * (n - i) as f64 / (i + 1) as f64)
+}
+
+// into held, each leave of leaves with the tiles of a play challenged off as
+// well (they went back on the rack), in tile order, its weight as it was;
+// tiles is the scratch a leave is made in
+pub fn with_placed_back(
+    leaves: &infer::PackedLeaves,
+    placed_back: &[u8],
+    (held, tiles): (&mut infer::PackedLeaves, &mut Vec<u8>),
+) -> error::Returns<()> {
+    held.clear();
+    for i in 0..leaves.len() {
+        tiles.clear();
+        tiles.extend_from_slice(leaves.leave(i));
+        tiles.extend_from_slice(placed_back);
+        tiles.sort_unstable();
+        held.push(tiles, leaves.weight(i))?;
+    }
+    Ok(())
+}
+
+impl Inferred {
+    // the inference of a move from the leaves infer found for it
+    // (kept_leaves_carried_into, or its lean form), and what it carried of an
+    // exchange: for a play challenged off, whose tiles went back on the rack
+    // (placed_back), each leave holds them as well (with_placed_back); the
+    // weights then made to sum to 1
+    pub fn of(
+        tables: &infer::InferTables,
+        mut leaves: infer::PackedLeaves,
+        carried: &infer::Carried,
+        placed_back: &[u8],
+        tiles: &mut Vec<u8>,
+    ) -> error::Returns<Self> {
+        let racks = infer::ExchangeRacks::of(tables, carried).map(std::sync::Arc::new);
+        if !placed_back.is_empty() {
+            let mut held = infer::PackedLeaves::new();
+            with_placed_back(&leaves, placed_back, (&mut held, tiles))?;
+            leaves = held;
+        }
+        leaves.normalize();
+        Ok(Self {
+            leaves: std::sync::Arc::new(leaves),
+            racks,
+        })
+    }
+
+    // what the inference says of each tile, into chances, in tile order (the
+    // blank first): the chance that the opponent's rack, after the move and
+    // its draw, holds one or more of it, then the same chance with the whole
+    // rack dealt from the tiles unseen. unseen: the tiles unseen after the
+    // move, a count each tile; rack: the tiles the opponent's rack holds. With
+    // racks, the first is the share of their weight on racks that hold it;
+    // else each leave is taken by its weight, the rest of the rack dealt from
+    // the tiles unseen less the leave; with neither, it is the second. left is
+    // the scratch a leave's tiles unseen are counted in
+    pub fn tile_chances(
+        &self,
+        unseen: &[u8],
+        rack: usize,
+        (chances, left): (&mut Vec<(f64, f64)>, &mut Vec<u8>),
+    ) {
+        let total = unseen.iter().map(|&count| count as usize).sum::<usize>();
+        // the chance a rack of more tiles dealt from left (n tiles) holds tile
+        let dealt = |left: &[u8], n: usize, more: usize, tile: usize| {
+            let others = n - left[tile] as usize;
+            1.0 - choose(others, more) / choose(n, more)
+        };
+        chances.clear();
+        chances.extend(
+            (0..unseen.len()).map(|tile| (0.0, dealt(unseen, total, rack.min(total), tile))),
+        );
+        if let Some(racks) = &self.racks {
+            let mut weight_sum = 0.0;
+            racks.each_rack(|_, counts, weight| {
+                weight_sum += weight;
+                for (chance, &count) in chances.iter_mut().zip(counts) {
+                    if count > 0 {
+                        chance.0 += weight;
+                    }
+                }
+            });
+            for chance in chances.iter_mut() {
+                chance.0 = if weight_sum > 0.0 {
+                    chance.0 / weight_sum
+                } else {
+                    chance.1
+                };
+            }
+            return;
+        }
+        let leaves = &self.leaves;
+        if leaves.is_empty() {
+            for chance in chances.iter_mut() {
+                chance.0 = chance.1;
+            }
+            return;
+        }
+        left.clear();
+        left.resize(unseen.len(), 0);
+        for i in 0..leaves.len() {
+            let (leave, weight) = (leaves.leave(i), leaves.weight(i));
+            left.copy_from_slice(unseen);
+            for &tile in leave {
+                left[tile as usize] = left[tile as usize].saturating_sub(1);
+            }
+            let n = total - leave.len().min(total);
+            let more = rack.saturating_sub(leave.len()).min(n);
+            for (tile, chance) in chances.iter_mut().enumerate() {
+                chance.0 += weight
+                    * if leave.contains(&(tile as u8)) {
+                        1.0
+                    } else {
+                        dealt(left, n, more, tile)
+                    };
+            }
+        }
+    }
+
+    // the places of the n likeliest leaves (every one, if there are no more),
+    // into at, the likeliest first, those of equal weight in the order of
+    // their tiles: found by a selection, so that a few of millions are not a
+    // whole sort
+    pub fn likeliest(&self, n: usize, at: &mut Vec<u32>) {
+        let leaves = &self.leaves;
+        let n = n.min(leaves.len());
+        at.clear();
+        if n == 0 {
+            return;
+        }
+        let order = |a: &u32, b: &u32| {
+            let (a, b) = (*a as usize, *b as usize);
+            (leaves.weight(b).total_cmp(&leaves.weight(a)))
+                .then_with(|| leaves.leave(a).cmp(leaves.leave(b)))
+        };
+        at.extend(0..leaves.len() as u32);
+        if n < at.len() {
+            at.select_nth_unstable_by(n - 1, order);
+            at.truncate(n);
+        }
+        at.sort_unstable_by(order);
+    }
+
+    // the inference as bytes, after what bytes holds, for from_bytes to make
+    // again: the count of leaves, then the count of their tiles in all (each a
+    // u32, little-endian), each leave's length (a byte each), every leave's
+    // tiles one after another, and each leave's weight (an f64 each,
+    // little-endian), all in the order held; then, where it holds racks, the
+    // byte 1, the rack's size and the count of letters (a byte each), each
+    // letter's count unseen (a byte each), the count of racks (a u32,
+    // little-endian), and each rack's weight (an f64 each, little-endian),
+    // every rack of the rack's size in rank order. Refused where its counts do
+    // not fit, or bytes has not room for them
+    pub fn write_bytes(&self, bytes: &mut Vec<u8>) -> error::Returns<()> {
+        let leaves = &self.leaves;
+        let count = leaves.len();
+        let tiles = (0..count).map(|i| leaves.leave(i).len()).sum::<usize>();
+        let too_many = "inference: too many leaves to export";
+        let header = [
+            u32::try_from(count).map_err(|_| too_many)?,
+            u32::try_from(tiles).map_err(|_| too_many)?,
+        ];
+        let racks_len = match &self.racks {
+            Some(racks) => (racks.weights().len().checked_mul(8))
+                .and_then(|len| len.checked_add(7 + racks.pool().len()))
+                .ok_or(too_many)?,
+            None => 0,
+        };
+        let len = (count.checked_mul(9))
+            .and_then(|len| {
+                len.checked_add(tiles)?
+                    .checked_add(8)?
+                    .checked_add(racks_len)
+            })
+            .ok_or(too_many)?;
+        bytes.try_reserve_exact(len)?;
+        for n in header {
+            bytes.extend_from_slice(&n.to_le_bytes());
+        }
+        for i in 0..count {
+            bytes.push(u8::try_from(leaves.leave(i).len()).map_err(|_| too_many)?);
+        }
+        for i in 0..count {
+            bytes.extend_from_slice(leaves.leave(i));
+        }
+        for i in 0..count {
+            bytes.extend_from_slice(&leaves.weight(i).to_le_bytes());
+        }
+        if let Some(racks) = &self.racks {
+            let small = |n: usize| u8::try_from(n).map_err(|_| too_many);
+            bytes.extend_from_slice(&[1, small(racks.rack_size())?, small(racks.pool().len())?]);
+            bytes.extend_from_slice(racks.pool());
+            let n = u32::try_from(racks.weights().len()).map_err(|_| too_many)?;
+            bytes.extend_from_slice(&n.to_le_bytes());
+            for &weight in racks.weights() {
+                bytes.extend_from_slice(&weight.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+
+    // write_bytes's bytes made an inference again, its racks with it where the
+    // bytes go on to them; refused where the counts do not add up, or a
+    // leave's weight or the racks' are not as an inference holds them, the
+    // weights taken as they are
+    pub fn from_bytes(bytes: &[u8]) -> error::Returns<Self> {
+        let wrong = "the bytes do not add up";
+        let (head, rest) = bytes.split_at_checked(8).ok_or(wrong)?;
+        let (count, tiles) = head.split_at(4);
+        let count = u32::from_le_bytes(count.try_into()?) as usize;
+        let tiles = u32::from_le_bytes(tiles.try_into()?) as usize;
+        let (lens, rest) = rest.split_at_checked(count).ok_or(wrong)?;
+        let (all, rest) = rest.split_at_checked(tiles).ok_or(wrong)?;
+        let (weights, more) = rest
+            .split_at_checked(count.checked_mul(8).ok_or(wrong)?)
+            .ok_or(wrong)?;
+        if lens.iter().map(|&len| len as usize).sum::<usize>() != tiles {
+            return_error!(wrong.into());
+        }
+        let racks = match more {
+            [] => None,
+            [1, rack_size, num_letters, more @ ..] => {
+                let (pool, more) = more.split_at_checked(*num_letters as usize).ok_or(wrong)?;
+                let (n, more) = more.split_at_checked(4).ok_or(wrong)?;
+                let n = u32::from_le_bytes(n.try_into()?) as usize;
+                if Some(more.len()) != n.checked_mul(8) {
+                    return_error!(wrong.into());
+                }
+                let mut weights = Vec::new();
+                weights.try_reserve_exact(n)?;
+                weights.extend(
+                    more.as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|w| f64::from_le_bytes(*w)),
+                );
+                Some(std::sync::Arc::new(infer::ExchangeRacks::from_weights(
+                    pool.to_vec(),
+                    *rack_size as usize,
+                    weights,
+                )?))
+            }
+            _ => return_error!(wrong.into()),
+        };
+        let mut leaves = infer::PackedLeaves::new();
+        leaves.try_reserve(count, tiles)?;
+        let mut start = 0;
+        for (&len, weight) in lens.iter().zip(weights.as_chunks::<8>().0) {
+            let end = start + len as usize;
+            leaves.push(&all[start..end], f64::from_le_bytes(*weight))?;
+            start = end;
+        }
+        Ok(Self {
+            leaves: std::sync::Arc::new(leaves),
+            racks,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: u8 = 1;
+    const C: u8 = 3;
+    const E: u8 = 5;
+    const S: u8 = 19;
+    const T: u8 = 20;
+
+    fn packed(leaves: &[(&[u8], f64)]) -> infer::PackedLeaves {
+        let mut packed = infer::PackedLeaves::new();
+        for &(tiles, weight) in leaves {
+            packed.push(tiles, weight).unwrap();
+        }
+        packed
+    }
+
+    fn listed(made: &Inferred) -> Vec<(Vec<u8>, f64)> {
+        let leaves = &made.leaves;
+        (0..leaves.len())
+            .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
+            .collect()
+    }
+
+    // CAT challenged off: each leave holds C, A, and T as well, in tile order,
+    // the weights made to sum to 1; with nothing placed back, the leaves as
+    // they were
+    #[test]
+    fn a_play_challenged_off_leaves_its_tiles_on_the_rack() {
+        let game_config = game_config::make_english_game_config();
+        let tables = infer::InferTables::new(
+            &game_config,
+            &crate::klv::Klv::<crate::kwg::Node24>::empty().unwrap(),
+        )
+        .unwrap();
+        let cat = movegen::Play::Place {
+            down: false,
+            lane: 7,
+            idx: 6,
+            word: [C, A, T][..].into(),
+            score: crate::equity::Equity::ZERO,
+        };
+        let mut placed = Vec::new();
+        placed_tiles(&cat, &mut placed);
+        assert_eq!(placed, [C, A, T]);
+        let leaves = || packed(&[(&[E, S], 1.0), (&[A], 3.0)]);
+        let mut tiles = Vec::new();
+        let made = Inferred::of(
+            &tables,
+            leaves(),
+            &infer::Carried::default(),
+            &placed,
+            &mut tiles,
+        )
+        .unwrap();
+        assert_eq!(
+            listed(&made),
+            [(vec![A, C, E, S, T], 0.25), (vec![A, A, C, T], 0.75)]
+        );
+        assert!(made.racks.is_none());
+        let kept = Inferred::of(
+            &tables,
+            leaves(),
+            &infer::Carried::default(),
+            &[],
+            &mut tiles,
+        )
+        .unwrap();
+        assert_eq!(listed(&kept), [(vec![E, S], 0.25), (vec![A], 0.75)]);
+        // the tiles it placed stay unseen only if it was challenged off
+        let mut unseen = vec![1u8; 27];
+        unseen_after(&mut unseen, &cat, true);
+        assert_eq!(unseen, vec![1u8; 27]);
+        unseen_after(&mut unseen, &cat, false);
+        assert_eq!(
+            (unseen[A as usize], unseen[C as usize], unseen[E as usize]),
+            (0, 0, 1)
+        );
+    }
+
+    // two A, an E, and an S unseen, a rack of 2: with no leaves, each tile's
+    // chance is the deal's, 1 - C(4 - k, 2) / C(4, 2) for k of it unseen; kept
+    // an A for certain, the A is held, and the other tile is dealt from A, E,
+    // and S, 1 in 3 for each
+    #[test]
+    fn each_tiles_chance_is_its_leaves_and_the_deal_of_the_rest() {
+        let mut unseen = vec![0u8; 27];
+        for tile in [A, A, E, S] {
+            unseen[tile as usize] += 1;
+        }
+        let (mut chances, mut left) = (Vec::new(), Vec::new());
+        let none = Inferred {
+            leaves: std::sync::Arc::new(infer::PackedLeaves::new()),
+            racks: None,
+        };
+        none.tile_chances(&unseen, 2, (&mut chances, &mut left));
+        assert_eq!(chances.len(), 27);
+        assert_eq!(chances[A as usize], (5.0 / 6.0, 5.0 / 6.0));
+        assert_eq!(chances[E as usize], (0.5, 0.5));
+        assert_eq!(chances[T as usize], (0.0, 0.0));
+        let a = Inferred {
+            leaves: std::sync::Arc::new(packed(&[(&[A], 1.0)])),
+            racks: None,
+        };
+        a.tile_chances(&unseen, 2, (&mut chances, &mut left));
+        assert_eq!(chances[A as usize].0, 1.0);
+        assert!((chances[E as usize].0 - 1.0 / 3.0).abs() < 1e-12);
+        assert_eq!(chances[E as usize].1, 0.5);
+    }
+
+    // the likeliest first, those alike in the order of their tiles, as many as
+    // asked or as there are
+    #[test]
+    fn the_likeliest_leaves_come_first() {
+        let made = Inferred {
+            leaves: std::sync::Arc::new(packed(&[
+                (&[S], 1.0),
+                (&[E], 2.0),
+                (&[A], 1.0),
+                (&[T], 0.5),
+            ])),
+            racks: None,
+        };
+        let mut at = Vec::new();
+        made.likeliest(3, &mut at);
+        assert_eq!(at, [1, 2, 0]);
+        made.likeliest(9, &mut at);
+        assert_eq!(at, [1, 2, 0, 3]);
+        made.likeliest(0, &mut at);
+        assert!(at.is_empty());
+    }
+
+    // an inference as bytes is made again from them whole, its racks too, and
+    // writes the same bytes; bytes that do not add up, or carry a weight that
+    // is not finite, are refused
+    #[test]
+    fn an_inference_comes_back_whole_from_its_bytes() {
+        let racks = infer::ExchangeRacks::from_weights(vec![1, 1], 1, vec![0.25, 0.75]).unwrap();
+        let made = Inferred {
+            leaves: std::sync::Arc::new(packed(&[(&[E, S], 0.5), (&[], 0.5)])),
+            racks: Some(std::sync::Arc::new(racks)),
+        };
+        let mut bytes = Vec::new();
+        made.write_bytes(&mut bytes).unwrap();
+        let again = Inferred::from_bytes(&bytes).unwrap();
+        assert_eq!(listed(&again), listed(&made));
+        let mut written = Vec::new();
+        again.write_bytes(&mut written).unwrap();
+        assert_eq!(written, bytes);
+        let mut long = bytes.clone();
+        long.push(0);
+        let mut nan = bytes.clone();
+        nan[8 + 2 + 2..][..8].copy_from_slice(&f64::NAN.to_le_bytes());
+        for (wrong, said) in [
+            (&bytes[..0], "the bytes"),
+            (&bytes[..7], "the bytes"),
+            (&bytes[..bytes.len() - 1], "the bytes"),
+            (&long[..], "the bytes"),
+            (&nan[..], "a leave's weight"),
+        ] {
+            let err = Inferred::from_bytes(wrong).err().unwrap().to_string();
+            assert!(err.starts_with(said), "{err}");
+        }
+        let empty = Inferred::from_bytes(&[0; 8]).unwrap();
+        written.clear();
+        empty.write_bytes(&mut written).unwrap();
+        assert_eq!(written, [0; 8]);
+    }
+
+    #[test]
+    fn a_move_off_the_board_or_the_alphabet_is_refused() {
+        let game_config = game_config::make_english_game_config();
+        let place = |lane, idx, word: &[u8]| movegen::Play::Place {
+            down: false,
+            lane,
+            idx,
+            word: word.into(),
+            score: crate::equity::Equity::ZERO,
+        };
+        let refused = |play: &movegen::Play| {
+            check_play(&game_config, play)
+                .err()
+                .map(|err| err.to_string())
+        };
+        assert_eq!(refused(&place(7, 6, &[C, A, T])), None);
+        assert_eq!(
+            refused(&place(7, 13, &[C, A, T])).as_deref(),
+            Some("play: word is outside the board")
+        );
+        assert_eq!(
+            refused(&place(15, 0, &[A])).as_deref(),
+            Some("play: word is outside the board")
+        );
+        assert_eq!(
+            refused(&place(7, 6, &[27])).as_deref(),
+            Some("play: tile is outside the alphabet")
+        );
+        let exchange = movegen::Play::Exchange {
+            tiles: [A; 8][..].into(),
+        };
+        assert_eq!(
+            refused(&exchange).as_deref(),
+            Some("play: at most 7 tiles can be exchanged")
+        );
+    }
+}
