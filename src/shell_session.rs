@@ -1812,6 +1812,10 @@ impl Session {
                 {
                     return self.play_listed(n);
                 }
+                // a move from a rack known before it is said, after it, to
+                // stand among the moves from that rack (standing)
+                let known = self.printing && self.final_scores.is_none() && self.rack_known();
+                let mut standing = None;
                 let placed = self.placed_by_word(args)?;
                 let args = &placed[..];
                 if self.game.is_some() && self.seats[self.state.turn as usize] == Seat::Given {
@@ -1830,19 +1834,28 @@ impl Session {
                         game.rack = Some(held);
                         Ok(())
                     })?;
-                    if let Err(e) = self
-                        .read_play(&args)
-                        .and_then(|play| self.push_turn(play, hidden))
-                    {
+                    if let Err(e) = self.read_play(&args).and_then(|play| {
+                        // an exchange of tiles no one saw has none to rank
+                        if known && !hidden {
+                            standing = self.standing(&play)?;
+                        }
+                        self.push_turn(play, hidden)
+                    }) {
                         self.game = before;
                         self.rebuild()?;
                         return Err(e);
                     }
                 } else {
                     let play = self.read_play(args)?;
+                    if known {
+                        standing = self.standing(&play)?;
+                    }
                     self.push_turn(play, false)?;
                 }
                 self.show()?;
+                if let Some(standing) = standing {
+                    writeln!(self.out(), "{standing}")?;
+                }
                 String::new()
             }
             "end" => {
@@ -3699,6 +3712,78 @@ impl Session {
                     || (held > 0 && self.state.bag.is_empty())
             }
             Seat::Bot(_) => false,
+        }
+    }
+
+    // how a move from the side to move's rack stands, before it is played, by
+    // its equity as played (compute_equity), never by finding it among the
+    // moves the generator makes (which leaves out a mirror of a move, and may
+    // not make every move): its rank, one more than the moves the generator
+    // makes from that rack that beat it, and how far below the best it is (or
+    // above, for one the generator would not make), naming the best; of how
+    // many moves, only where the generator gave them all. The generator is
+    // asked for its best move, then twice as many each time, until the last it
+    // gives does not beat the move, or it gives fewer than asked. None, where
+    // its equity cannot be counted
+    fn standing(&mut self, play: &movegen::Play) -> error::Returns<Option<String>> {
+        let board_snapshot = &movegen::BoardSnapshot::new(
+            &self.state.board_tiles,
+            self.game_config,
+            self.vocab()?,
+            self.klv,
+        );
+        let score = match play {
+            movegen::Play::Place { score, .. } => *score,
+            movegen::Play::Exchange { .. } => equity::Equity::ZERO,
+        };
+        let Ok(equity) = self.play_scorer.compute_equity(
+            board_snapshot,
+            &self.state,
+            play,
+            move_filter::LEAVE_SCALE_DENOM,
+            score.raw(),
+        ) else {
+            return Ok(None);
+        };
+        let equity = equity::Equity::new(equity);
+        let mut asked = 1;
+        loop {
+            self.move_generator
+                .gen_moves_unfiltered(&movegen::GenMovesParams {
+                    board_snapshot,
+                    rack: &self.state.current_player().rack,
+                    max_gen: asked,
+                    num_exchanges_by_this_player: self.state.current_player().num_exchanges,
+                    pass_policy: movegen::PassPolicy::AsACandidate,
+                    dynamic_leaves: None,
+                })?;
+            let plays = &self.move_generator.plays;
+            let all = plays.len() < asked;
+            if all || plays.last().is_none_or(|last| last.equity <= equity) {
+                let best = plays.first().ok_or("no move to rank against")?;
+                let rank = 1 + plays
+                    .iter()
+                    .take_while(|valued| valued.equity > equity)
+                    .count();
+                let of = if all {
+                    format!(" of {}", plays.len())
+                } else {
+                    String::new()
+                };
+                let gap = best.equity.as_f64() - equity.as_f64();
+                let best_text = best.play.fmt(board_snapshot)?;
+                return Ok(Some(match best.equity.cmp(&equity) {
+                    std::cmp::Ordering::Equal => format!("rank 1{of} by equity, the best"),
+                    std::cmp::Ordering::Greater => {
+                        format!("rank {rank}{of} by equity, {gap:.3} below the best, {best_text}")
+                    }
+                    std::cmp::Ordering::Less => {
+                        let gap = -gap;
+                        format!("rank 1{of} by equity, {gap:.3} above the best, {best_text}")
+                    }
+                }));
+            }
+            asked = asked.saturating_mul(2);
         }
     }
 
@@ -10257,6 +10342,149 @@ mod tests {
         };
         assert_eq!(chosen("8G TEAT withdraw"), ["play 8G TEAT", "withdraw"]);
         assert_eq!(chosen("8G TEAT bonus 5"), ["play 8G TEAT", "bonus 5"]);
+    }
+
+    #[test]
+    #[inline]
+    fn a_move_from_a_rack_known_is_ranked_by_its_equity_as_played() {
+        // the rack typed in for a seat given: a move ranks one after the moves
+        // the generator makes that beat it by equity (each the equity as
+        // played gives it), whatever it is: the best's mirror, which the
+        // generator leaves out, as the best; a phony as its equity puts it. It
+        // names the best, and of how many moves only where the generator gave
+        // every one; a move from a rack not known is not ranked
+        let mut session = session();
+        for line in [
+            "kz 10",
+            "player 1 given",
+            "player 2 given",
+            "new 7",
+            "r AETAETE",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        let vocab = movegen::Vocab::bare(session.kwg().unwrap());
+        let board_snapshot = &movegen::BoardSnapshot::new(
+            &session.state.board_tiles,
+            session.game_config,
+            &vocab,
+            session.klv,
+        );
+        session
+            .move_generator
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot,
+                rack: &session.state.current_player().rack,
+                max_gen: usize::MAX,
+                num_exchanges_by_this_player: session.state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::AsACandidate,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let every = session.move_generator.plays.clone();
+        for valued in &every {
+            let score = match &valued.play {
+                movegen::Play::Place { score, .. } => score.raw(),
+                movegen::Play::Exchange { .. } => 0,
+            };
+            let equity = session.play_scorer.compute_equity(
+                board_snapshot,
+                &session.state,
+                &valued.play,
+                move_filter::LEAVE_SCALE_DENOM,
+                score,
+            );
+            assert_eq!(equity.unwrap(), valued.equity.raw());
+        }
+        let best = every[0].play.fmt(board_snapshot).unwrap().to_string();
+        let mut standing = |play: &movegen::Play| session.standing(play).unwrap().unwrap();
+        assert_eq!(standing(&every[0].play), "rank 1 by equity, the best");
+        let movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word,
+            score,
+        } = &every[0].play
+        else {
+            panic!("the best opening places tiles");
+        };
+        let mirror = movegen::Play::Place {
+            down: !down,
+            lane: *lane,
+            idx: *idx,
+            word: word.clone(),
+            score: *score,
+        };
+        assert!(!every.iter().any(|valued| valued.play == mirror));
+        assert_eq!(standing(&mirror), "rank 1 by equity, the best");
+        let at = (10..every.len())
+            .find(|&at| every[at].equity < every[at - 1].equity)
+            .unwrap();
+        let gap = every[0].equity.as_f64() - every[at].equity.as_f64();
+        assert_eq!(
+            standing(&every[at].play),
+            format!("rank {} by equity, {gap:.3} below the best, {best}", at + 1)
+        );
+        let mut worse = mirror.clone();
+        if let movegen::Play::Place { score, .. } = &mut worse {
+            *score = equity::Points::new(-100).scaled();
+        }
+        let of = format!("rank {} of {} by equity, ", every.len() + 1, every.len());
+        assert!(standing(&worse).starts_with(&of));
+        let phony = session
+            .read_play(&["8G".to_string(), "TEAT".to_string()])
+            .unwrap();
+        assert!(
+            session
+                .standing(&phony)
+                .unwrap()
+                .unwrap()
+                .starts_with("rank ")
+        );
+        let typed = session.play_text(&every[at].play).unwrap();
+        run(&mut session, &format!("p {typed}")).unwrap();
+        assert!(!session.rack_known());
+        // with the bag empty too, each move's equity as played is the
+        // generator's: the best ranks first
+        let mut endgame = self::session();
+        run(&mut endgame, "new 7").unwrap();
+        small_endgame(&mut endgame, (0, 0));
+        let vocab = movegen::Vocab::bare(endgame.kwg().unwrap());
+        let board_snapshot = &movegen::BoardSnapshot::new(
+            &endgame.state.board_tiles,
+            endgame.game_config,
+            &vocab,
+            endgame.klv,
+        );
+        endgame
+            .move_generator
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot,
+                rack: &endgame.state.current_player().rack,
+                max_gen: usize::MAX,
+                num_exchanges_by_this_player: endgame.state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::AsACandidate,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let every = endgame.move_generator.plays.clone();
+        for valued in &every {
+            let score = match &valued.play {
+                movegen::Play::Place { score, .. } => score.raw(),
+                movegen::Play::Exchange { .. } => 0,
+            };
+            let equity = endgame.play_scorer.compute_equity(
+                board_snapshot,
+                &endgame.state,
+                &valued.play,
+                move_filter::LEAVE_SCALE_DENOM,
+                score,
+            );
+            assert_eq!(equity.unwrap(), valued.equity.raw());
+        }
+        let ranked = endgame.standing(&every[0].play).unwrap().unwrap();
+        assert!(ranked.starts_with("rank 1 "), "{ranked}");
     }
 
     #[test]
