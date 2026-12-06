@@ -2049,8 +2049,10 @@ struct WithinFit {
     shares: Vec<f64>,
 }
 
+// the fit of a part's sums, or the first column that is a sum of the columns
+// before it
 #[inline]
-fn fit_within(sums: &WithinSums) -> error::Returns<WithinFit> {
+fn fit_within(sums: &WithinSums) -> Result<WithinFit, usize> {
     let n = sums.columns;
     // the turns' values less their means, multiplied in pairs and summed: each
     // k's exact sums divided by k squared, the fewest moves first
@@ -2076,10 +2078,7 @@ fn fit_within(sums: &WithinSums) -> error::Returns<WithinFit> {
         let own = table(on[j], on[j]);
         let rest = own - (0..j).map(|k| lower[j * m + k].powi(2)).sum::<f64>();
         if rest <= 0.0 {
-            wolges::return_error!(format!(
-                "positional-fit: column {} is a sum of the columns before it",
-                on[j]
-            ));
+            return Err(on[j]);
         }
         shares[on[j]] = rest / own;
         lower[j * m + j] = rest.sqrt();
@@ -2124,6 +2123,24 @@ fn fit_within(sums: &WithinSums) -> error::Returns<WithinFit> {
         errors,
         shares,
     })
+}
+
+// the number and name of a column the fit cannot tell apart from the columns
+// before it
+fn sum_of_before(columns: &PositionalColumns, column: usize) -> String {
+    format!(
+        "column {column} ({}) is a sum of the columns before it",
+        columns.name(column)
+    )
+}
+
+// the error when the pooled fit cannot tell a column apart from the columns
+// before it
+fn cannot_fit(columns: &PositionalColumns, column: usize) -> String {
+    format!(
+        "positional-fit: {}: these games cannot tell it apart; play more games",
+        sum_of_before(columns, column)
+    )
 }
 
 #[inline]
@@ -2465,7 +2482,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         by_band[i % num_bands].add(part);
         pooled.add(part);
     }
-    let fit = fit_within(&pooled)?;
+    let fit = fit_within(&pooled).map_err(|column| cannot_fit(&columns, column))?;
     let seed_fits = (by_seed.iter())
         .filter_map(|part| fit_within(part).ok())
         .collect::<Vec<_>>();
@@ -2515,10 +2532,11 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         }
         let (lo, hi) = (band * rack_size + 1, (band + 1) * rack_size);
         match fit_within(part) {
-            Err(e) => writeln!(
+            Err(column) => writeln!(
                 boxed_stdout_or_stderr(),
-                "with {lo} to {hi} in the bag before the move: {} positions, no fit: {e}",
+                "with {lo} to {hi} in the bag before the move: {} positions, no fit: {}",
                 part.positions,
+                sum_of_before(&columns, column),
             )?,
             Ok(band_fit) => {
                 writeln!(
@@ -3025,6 +3043,29 @@ mod tests {
             .1
             .add_position(&[0, 1, 0, 1, 0, 0], &[7, 5], &mut scratch);
         assert!(same_sums(&orders.0, &orders.1));
+    }
+
+    #[test]
+    fn a_fit_within_positions_says_which_column_it_cannot_tell_apart() {
+        let mut sums = WithinSums::new(2);
+        let mut scratch = WithinScratch {
+            column_sums: Vec::new(),
+            nonzero: Vec::new(),
+        };
+        sums.add_position(&[0, 0, 0, 0, 2, 2, 2, 2], &[1, 2, 3, 4], &mut scratch);
+        assert!(matches!(fit_within(&sums), Err(1)));
+        let columns = PositionalColumns {
+            kinds: vec![(3, 1)],
+            rack_size: 5,
+        };
+        assert_eq!(
+            cannot_fit(&columns, columns.bag(-2)),
+            "positional-fit: column 13 (-2 in the bag after) is a sum of the columns before it: these games cannot tell it apart; play more games"
+        );
+        assert_eq!(
+            sum_of_before(&columns, columns.of((3, 1, 2)).unwrap()),
+            "column 1 (premium 3 1 at reach 2) is a sum of the columns before it"
+        );
     }
 
     // the sums are exact, so the positions give the same ones whichever part
