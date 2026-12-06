@@ -89,9 +89,9 @@ struct SimRecall {
     iters: u64,
     #[arg(long, default_value_t = move_picker::SIMMER_FIELD.max_gen, help = "the decision's tile plays")]
     field: usize,
-    #[arg(long, default_value_t = 10 * move_picker::DEFAULT_NUM_SIM_ITERS, help = "the reference's iterations")]
+    #[arg(long, help = "the reference's iterations")]
     reference_iters: u64,
-    #[arg(long, default_value_t = 4 * move_picker::SIMMER_FIELD.max_gen, help = "the reference's tile plays")]
+    #[arg(long, help = "the reference's tile plays")]
     reference_field: usize,
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
