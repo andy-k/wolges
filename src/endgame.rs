@@ -1844,6 +1844,49 @@ fn out_bonus<const TWO_SEATS: bool>(two: &[i32; 2], any: &[i32], player_idx: u8)
     }
 }
 
+// a move a debug build's pool check notes: down, lane, idx, score, and where
+// its word lies in the check's words
+#[cfg(debug_assertions)]
+type Noted = (bool, i8, i8, equity::Equity, usize, usize);
+
+// a debug build's check that a pooled list holds the rack's own moves
+// (generate): the moves taken from the pool, the moves walked with the rack,
+// and their words, kept from one list to the next
+#[cfg(debug_assertions)]
+struct PoolCheck {
+    from_pool: Vec<Noted>,
+    walked: Vec<Noted>,
+    words: Vec<u8>,
+}
+
+#[cfg(debug_assertions)]
+impl PoolCheck {
+    fn new() -> Self {
+        Self {
+            from_pool: Vec::new(),
+            walked: Vec::new(),
+            words: Vec::new(),
+        }
+    }
+
+    // play in moves, its word in words, if it places tiles
+    #[inline(always)]
+    fn note(moves: &mut Vec<Noted>, words: &mut Vec<u8>, play: &movegen::Play) {
+        if let movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word,
+            score,
+        } = play
+        {
+            let start = words.len();
+            words.extend_from_slice(word);
+            moves.push((*down, *lane, *idx, *score, start, words.len()));
+        }
+    }
+}
+
 // WorkBuffer contains reusable allocations.
 // WorkBuffer can only be reused for the same game_config and kwg.
 // (Refer to note at KurniaMoveGenerator.)
@@ -1879,6 +1922,8 @@ struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
     next_deal: Deal, // where pool_lanes writes a search's deal, reused
     #[cfg(test)]
     copied: usize, // the lanes copied from an earlier reply's list
+    #[cfg(debug_assertions)]
+    pool_check: PoolCheck,
     table: Table,
     spare_table: Option<Box<Table>>, // the box of the table last given back
     can_grow: bool,                  // the table may still grow this solve
@@ -1957,6 +2002,8 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
             next_deal: Deal::default(),
             #[cfg(test)]
             copied: 0,
+            #[cfg(debug_assertions)]
+            pool_check: PoolCheck::new(),
             table: Table::new(),
             spare_table: None,
             can_grow: true,
@@ -4452,18 +4499,12 @@ impl<
         // for the later replies to the same list
         let (keep_rows, keep_cols) = (only_rows & !copy_rows, only_cols & !copy_cols);
         #[cfg(debug_assertions)]
-        let mut from_pool = Vec::new();
+        let pool_check = &mut work_buffer.pool_check;
         #[cfg(debug_assertions)]
-        let as_tuple = |play: &movegen::Play| match play {
-            movegen::Play::Place {
-                down,
-                lane,
-                idx,
-                word,
-                score,
-            } => Some((*down, *lane, *idx, word[..].to_vec(), *score)),
-            movegen::Play::Exchange { .. } => None,
-        };
+        {
+            pool_check.from_pool.clear();
+            pool_check.words.clear();
+        }
         if pooled {
             // each walked lane's list: the groups whose tiles the rack holds,
             // found again only when the list differs from the last fetch's, or
@@ -4522,7 +4563,7 @@ impl<
                                 siblings.moves.push((play.clone(), *placed));
                             }
                             #[cfg(debug_assertions)]
-                            from_pool.extend(as_tuple(play));
+                            PoolCheck::note(&mut pool_check.from_pool, &mut pool_check.words, play);
                         }
                     }
                 }
@@ -4556,7 +4597,13 @@ impl<
                         siblings.moves.push((valued.play.clone(), placed));
                     }
                     #[cfg(debug_assertions)]
-                    from_pool.extend(as_tuple(&valued.play));
+                    if pooled {
+                        PoolCheck::note(
+                            &mut pool_check.from_pool,
+                            &mut pool_check.words,
+                            &valued.play,
+                        );
+                    }
                 }
             }
         }
@@ -4581,13 +4628,24 @@ impl<
             if work_buffer.movegen_cut {
                 return Ok(());
             }
-            let mut walked = (work_buffer.movegen.plays.iter())
-                .filter_map(|valued| as_tuple(&valued.play))
-                .collect::<Vec<_>>();
-            from_pool.sort_unstable();
-            walked.sort_unstable();
+            let PoolCheck {
+                from_pool,
+                walked,
+                words,
+            } = pool_check;
+            walked.clear();
+            for valued in work_buffer.movegen.plays.iter() {
+                PoolCheck::note(walked, words, &valued.play);
+            }
+            let seen = |noted: &Noted| {
+                let &(down, lane, idx, score, start, end) = noted;
+                (down, lane, idx, &words[start..end], score)
+            };
+            from_pool.sort_unstable_by(|a, b| seen(a).cmp(&seen(b)));
+            walked.sort_unstable_by(|a, b| seen(a).cmp(&seen(b)));
             assert!(
-                from_pool == walked,
+                from_pool.len() == walked.len()
+                    && (from_pool.iter().zip(walked.iter())).all(|(a, b)| seen(a) == seen(b)),
                 "a lane's pool moves differ from its walk: {} against {}; rack {rack:?}; pool {:?}",
                 from_pool.len(),
                 walked.len(),
