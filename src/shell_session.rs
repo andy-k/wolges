@@ -2869,6 +2869,7 @@ impl Session {
                 quiet: true, // the shell prints its own lines
                 memory: None,
                 positional: None,
+                dynamic_root: None,
             },
         )?;
         simmer.reseed(self.position_seed());
@@ -3120,6 +3121,7 @@ impl Session {
                         quiet: true, // the shell prints its own lines
                         memory: None,
                         positional: None,
+                        dynamic_root: None,
                     },
                 )?,
             };

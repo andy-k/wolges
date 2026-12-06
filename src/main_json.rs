@@ -274,6 +274,7 @@ fn answer<N: kwg::Node + Send + Sync + 'static>(
             quiet: false,
             memory: None,
             positional: None,
+            dynamic_root: None,
         },
     )?));
     game_state

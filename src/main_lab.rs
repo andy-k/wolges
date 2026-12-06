@@ -1012,6 +1012,7 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                 quiet: true,
                 memory: None,
                 positional: None,
+                dynamic_root: None,
             },
         )
     };
@@ -1310,6 +1311,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             quiet: true,
                             memory: None,
                             positional: None,
+                            dynamic_root: None,
                         },
                         deft_window: move_picker::DEFAULT_DEFT_WINDOW,
                     },

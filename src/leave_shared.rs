@@ -376,6 +376,7 @@ pub fn seat_picker<
         quiet,
         memory,
         positional,
+        dynamic_root: _,
     } = simmer_params;
     match (picker.clone(), positional) {
         (SeatPicker::Hasty, None) => move_picker::MovePicker::Hasty,
@@ -404,13 +405,13 @@ pub fn seat_picker<
                     quiet,
                     memory,
                     positional,
+                    dynamic_root: match picker {
+                        SeatPicker::SimmerDynamicRoot => Some(dynamic_leaves.unwrap()),
+                        _ => None,
+                    },
                 },
                 wolges::simmer::DefaultRng::seed_from_u64(0),
             );
-            let simmer = match picker {
-                SeatPicker::SimmerDynamicRoot => simmer.with_dynamic_root(dynamic_leaves.unwrap()),
-                _ => simmer,
-            };
             let simmer = match turn_time {
                 Some(time) => simmer.with_turn_time(time),
                 None => simmer,

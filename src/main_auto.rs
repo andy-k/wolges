@@ -207,6 +207,7 @@ fn do_it(
             quiet: false,
             memory,
             positional: None,
+            dynamic_root: None,
         },
     )?));
     if true {
