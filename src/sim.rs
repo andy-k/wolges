@@ -424,7 +424,9 @@ pub struct Sim<G: movegen::LaneBits = u128, const JUMPS: bool = true, const ANY_
     rows: Vec<(f64, i32, f64, i32, i32, usize)>,
     played: Vec<simmer::PlyPlayed>,
     play_scorer: play_scorer::PlayScorer,
-    behind: Vec<bool>, // which candidates a prune found behind
+    behind: Vec<bool>,               // which candidates a prune found behind
+    unseen: Vec<u8>,                 // the tiles unseen, a count of each
+    packed: Vec<simmer::KeptLeaves>, // the leaves set prepares with
 }
 
 // one rollout of a play, as move_picker rolls one out, by the lean arm or the
@@ -589,6 +591,8 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
             played: Vec::new(),
             play_scorer: play_scorer::PlayScorer::new(),
             behind: Vec::new(),
+            unseen,
+            packed: Vec::new(),
         })
     }
 
@@ -849,6 +853,62 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
                 candidate.state = SimState::Pruned;
             }
         }
+    }
+
+    // the plies each rollout plays (none: every ply to the game's end), or
+    // what the opponent holds, each as new takes it, changed if given: the
+    // results so far kept, the change counting from the next iteration on
+    pub fn set(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        plies: Option<Option<usize>>,
+        opponent: Option<OpponentTiles<'_>>,
+    ) -> error::Returns<()> {
+        let num_players = game_config.num_players() as usize;
+        let turn = usize::from(self.game_state.turn);
+        let next = (turn + 1) % num_players;
+        // checked before anything changes
+        let held = match opponent {
+            Some(opponent) => Some(opponent_leaves(
+                opponent,
+                (self.game_state.players[next].rack.len(), &self.unseen),
+            )?),
+            None => None,
+        };
+        if let Some(plies) = plies {
+            self.plies = plies;
+        }
+        if plies.is_some() || held.is_some() {
+            // prepared again from its start, as it was but for the change
+            self.packed.clear();
+            self.packed.extend_from_slice(self.simmer.kept_leaves());
+            match held {
+                Some(OpponentLeaves::Listed(listed)) => {
+                    (self.packed).push(simmer::KeptLeaves::listed(next as u8, &listed))
+                }
+                Some(OpponentLeaves::Inferred(leaves, racks)) => {
+                    self.packed.push(simmer::KeptLeaves {
+                        seat: next as u8,
+                        leaves,
+                        racks,
+                    })
+                }
+                None => {}
+            }
+            let opponents_pass = self.simmer.opponents_pass();
+            self.simmer.prepare(
+                game_config,
+                &self.pristine,
+                &simmer::SimChoices {
+                    num_sim_plies: self.plies.unwrap_or(usize::MAX),
+                    report_win_prob: true,
+                    kept_leaves: &[],
+                    packed: &self.packed,
+                    opponents_pass,
+                },
+            )?;
+        }
+        Ok(())
     }
 
     #[inline(always)]
@@ -1616,6 +1676,94 @@ mod tests {
                 (3, 3)
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    #[inline]
+    fn a_sims_plies_and_opponent_change_from_the_next_iteration_on() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let graphs = movegen::Vocab::bare(&kwg);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 9, ([7, 7], 9));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &graphs,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 2,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let other = &game_state.players[1 - game_state.turn as usize].rack;
+        let tables = (&game_config, &graphs, &klv);
+        let step = |sim: &mut Sim, max: u64| {
+            sim.step::<false, _, _>(&game_config, &graphs, &klv, (max, None, None), || false)
+                .unwrap()
+        };
+        let mut changed = sim_of(&game_config, &game_state, (Some(2), 2));
+        add_all(&mut changed, tables, &field.plays);
+        step(&mut changed, 4);
+        let before = (changed.candidates.iter())
+            .map(|c| c.wins.clone())
+            .collect::<Vec<_>>();
+        changed.set(&game_config, Some(None), None).unwrap();
+        assert!(changed.listed_plies() == 2);
+        step(&mut changed, 4);
+        assert!(changed.listed_plies() > 2);
+        for (c, wins) in changed.candidates.iter().zip(&before) {
+            assert_eq!(&c.wins[..4], &wins[..]);
+            assert_eq!(c.objective.count(), 8.0);
+        }
+        let known = &other[..2];
+        let mut given = sim_of(&game_config, &game_state, (None, 2));
+        add_all(&mut given, tables, &field.plays);
+        given
+            .set(
+                &game_config,
+                None,
+                Some(OpponentTiles {
+                    known,
+                    kept: Vec::new(),
+                    inferred: None,
+                }),
+            )
+            .unwrap();
+        step(&mut given, 4);
+        let mut held = sim_holding(
+            &game_config,
+            &game_state,
+            OpponentTiles {
+                known,
+                kept: Vec::new(),
+                inferred: None,
+            },
+            (None, 2),
+        )
+        .unwrap();
+        add_all(&mut held, tables, &field.plays);
+        step(&mut held, 4);
+        assert!(rows_of(&given).eq(rows_of(&held)));
+        assert!(
+            given
+                .set(
+                    &game_config,
+                    None,
+                    Some(OpponentTiles {
+                        known: &[1; 8],
+                        kept: Vec::new(),
+                        inferred: None,
+                    }),
+                )
+                .is_err()
         );
     }
 }
