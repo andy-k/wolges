@@ -413,7 +413,7 @@ struct Gilles {
     leave0: String,
     #[arg(help = "player 2's leaves (- for none)")]
     leave1: String,
-    #[arg(default_value_t = 1_000_000)]
+    #[arg(help = "the games to play")]
     games: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
@@ -462,10 +462,7 @@ struct Census {
     leave0: String,
     #[arg(help = "player 2's leaves (- for none)")]
     leave1: String,
-    #[arg(
-        default_value = "500",
-        help = "boards per generation, such as 3x256,2048"
-    )]
+    #[arg(help = "boards per generation, such as 3x256,2048")]
     boards: String,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
@@ -513,7 +510,7 @@ struct Compare {
     klv0: String,
     #[arg(help = "player 2's leaves (- for none)")]
     klv1: String,
-    #[arg(default_value_t = 10_000)]
+    #[arg(help = "the game pairs to play")]
     pairs: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
@@ -689,7 +686,7 @@ struct HarvestBoards {
     leave: String,
     #[arg(help = "the fen file to write")]
     out: String,
-    #[arg(default_value_t = 100)]
+    #[arg(help = "the games to play")]
     games: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
@@ -759,7 +756,7 @@ struct InferFit {
     kwg: String,
     #[arg(help = "the leaves both players use (- for none)")]
     klv: String,
-    #[arg(default_value_t = 100)]
+    #[arg(help = "the games to play")]
     games: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
@@ -814,7 +811,7 @@ struct OpennessMoves {
     kwg: String,
     #[arg(help = "the leaves both players use (- for none)")]
     klv: String,
-    #[arg(default_value_t = 50)]
+    #[arg(help = "the games to play")]
     games: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
@@ -882,7 +879,7 @@ struct Winpct {
     leave: String,
     #[arg(help = "the raw sparse csv to write (- for stdout)")]
     out: String,
-    #[arg(default_value_t = 1_000_000)]
+    #[arg(help = "the games to play")]
     games: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
@@ -900,7 +897,7 @@ struct WinpctEval {
     leave: String,
     #[arg(help = "the win% table to score")]
     table: String,
-    #[arg(default_value_t = 1_000_000)]
+    #[arg(help = "the games to play")]
     games: u64,
     #[arg(long, help = "prints the one it picks if omitted; use a held-out seed")]
     seed: Option<u64>,
@@ -969,7 +966,7 @@ struct Study {
     playability: String,
     #[arg(help = "the lists' sizes in words, comma-separated")]
     sizes: String,
-    #[arg(default_value_t = 1_000)]
+    #[arg(help = "the game pairs to play")]
     pairs: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,

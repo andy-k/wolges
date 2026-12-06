@@ -60,7 +60,7 @@ cargo run --release --bin leave -- census CSW24.kwg - - 3x256,2048
 Two leave tables played against each other:
 
 ```
-cargo run --release --bin leave -- compare CSW24.kwg a.klv2 b.klv2
+cargo run --release --bin leave -- compare CSW24.kwg a.klv2 b.klv2 1000000
 ```
 
 Every binary and every task takes --help; lab/*.txt explains the methods.
