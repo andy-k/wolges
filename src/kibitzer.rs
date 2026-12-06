@@ -178,7 +178,7 @@ impl From<&JsonPlay> for movegen::Play {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct JsonPlayWithEquity {
     #[serde(serialize_with = "equity_as_printed")]
     pub equity: f64,
