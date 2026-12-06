@@ -126,8 +126,9 @@ impl KeptLeaves {
 // while the bag is empty). kept_leaves: the leaves the next seat may have
 // kept, with weights, one dealt to it first each iteration. packed: the leaves
 // another seat may have kept, shared not copied, each in place of any given
-// before it for its seat. opponents_pass: every seat but the mover's passes on
-// each of its turns in a rollout
+// before it for its seat; one for the mover's seat deals the mover's rack too,
+// that leave first. opponents_pass: every seat but the mover's passes on each
+// of its turns in a rollout
 pub struct SimChoices<'a> {
     pub num_sim_plies: usize,
     pub report_win_prob: bool,
@@ -385,7 +386,7 @@ pub struct Simmer<
     start_board: movegen::BoardState, // the generator's state on that board
     rack_tally: Box<[u8]>,
 
-    kept: Vec<KeptLeaves>, // a seat's each, the mover's never
+    kept: Vec<KeptLeaves>, // a seat's each, the mover's if it is dealt
 
     lane_bests: Vec<(movegen::ValuedMove, bool, i8)>, // each lane's best reply
     lane_rows_taken: u128,                            // lanes of those replies
@@ -852,7 +853,8 @@ impl<
     }
 
     // at, in [0, 1), picks how many blanks the next seat draws, each count by
-    // its chance; none draws them plainly
+    // its chance; none draws them plainly. Each seat but the mover's is dealt
+    // again, and the mover's too where a leave is kept for its seat
     #[inline(always)]
     pub fn prepare_iteration(&mut self, at: Option<f64>) -> error::Returns<()> {
         let initial_turn = usize::from(self.initial_game_state.turn);
@@ -860,8 +862,10 @@ impl<
         if initial_turn >= players.len() || players.len() != self.final_scores.len() {
             crate::return_error!("invalid simulation players or turn".to_string());
         }
+        let mover_dealt = (self.kept.iter()).any(|kept| usize::from(kept.seat) == initial_turn);
+        let dealt = |seat: usize| seat != initial_turn || mover_dealt;
         for (i, player) in players.iter().enumerate() {
-            if i != initial_turn {
+            if dealt(i) {
                 self.final_scores[i] = i32::try_from(player.rack.len())?;
             }
         }
@@ -870,7 +874,7 @@ impl<
         self.lane_cols_taken = 0;
         self.lanes_exhausted = false;
         for (i, player) in self.initial_game_state.players.iter_mut().enumerate() {
-            if i != initial_turn {
+            if dealt(i) {
                 self.initial_game_state.bag.return_tiles(&player.rack);
                 player.rack.clear();
             }
@@ -881,7 +885,7 @@ impl<
         // deals
         for kept in &self.kept {
             let seat = kept.seat as usize;
-            if seat == initial_turn || seat >= self.final_scores.len() {
+            if !dealt(seat) || seat >= self.final_scores.len() {
                 continue;
             }
             if let Some(racks) = &kept.racks {
@@ -926,7 +930,7 @@ impl<
         // from its back, so the whole bag is shuffled, not only one end
         self.initial_game_state.bag.shuffle(&mut self.rng);
         for (i, player) in self.initial_game_state.players.iter_mut().enumerate() {
-            if i != initial_turn {
+            if dealt(i) {
                 self.initial_game_state.bag.replenish(
                     &mut player.rack,
                     self.final_scores[i] as usize,

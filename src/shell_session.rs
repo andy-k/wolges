@@ -14,7 +14,8 @@ use wolges::{
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 
-// the leaves a sim deals the seat after the mover: listed, and packed
+// the leaves a sim deals the seat after the mover: listed, and packed (with a
+// given mover's own, sim_leaves)
 type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
 
 // how many iterations sim runs when given no count
@@ -2955,14 +2956,15 @@ impl Session {
     }
 
     // the position shown with each other seat's rack topped up from the bag to
-    // full (never past full; a rack given holds only what is known): a sim
-    // draws the opponent's rack again each iteration, as many tiles as it
-    // finds there
+    // full (never past full; a rack given holds only what is known), and the
+    // side to move's too where its seat is given: a sim draws the opponent's
+    // rack again each iteration, as many tiles as it finds there, and the
+    // tiles a given mover is not known to hold (sim_leaves)
     fn filled_state(&self) -> game_state::GameState {
         let mut state = self.state.clone();
         let to_move = state.turn as usize;
         for seat in 0..self.seats.len() {
-            if seat != to_move {
+            if seat != to_move || self.racks_given[seat] {
                 top_up(self.game_config, &mut state, seat);
             }
         }
@@ -3032,12 +3034,21 @@ impl Session {
     // the leaves a sim deals the seat after the mover: packed_kept's, but for
     // a seat whose rack is given (what is known of it), the last mover's keeps
     // that hold what is known, listed, or what is known alone when none does,
-    // so that it is dealt on every iteration
+    // so that it is dealt on every iteration; and packed with them, for a
+    // given mover short of a full rack while the bag holds tiles, what it is
+    // known to hold, so that the rest of its rack is dealt on every iteration
     fn sim_leaves(&mut self) -> error::Returns<SimLeaves> {
+        let mover = self.state.turn as usize;
+        let rack = &self.state.players[mover].rack;
+        let short = rack.len() < self.game_config.rack_size() as usize;
+        let mover_kept = (self.racks_given[mover] && short && !self.state.bag.is_empty())
+            .then(|| simmer::KeptLeaves::listed(mover as u8, &[(rack.clone(), 1.0)]));
         let next = (self.state.turn as usize + 1) % self.seats.len();
         let known = self.state.players[next].rack.clone();
         if !self.racks_given[next] || known.is_empty() {
-            return Ok((Vec::new(), self.packed_kept()?));
+            let mut packed = self.packed_kept()?;
+            packed.extend(mover_kept);
+            return Ok((Vec::new(), packed));
         }
         let mut held = Vec::new();
         if self
@@ -3054,7 +3065,7 @@ impl Session {
         if held.is_empty() {
             held.push((known, 1.0));
         }
-        Ok((held, Vec::new()))
+        Ok((held, mover_kept.into_iter().collect()))
     }
 
     // into leaves, the keeps of the last mover's last move, each of its moves
@@ -6154,6 +6165,79 @@ mod tests {
                 "{rack:?}"
             );
         }
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_deals_a_given_mover_the_tiles_it_is_not_known_to_hold() {
+        // player 1's seat given, known to hold only AT while the bag holds
+        // tiles: a sim of their move deals them the rest of a full rack on
+        // every iteration, AT always among it
+        let mut session = session();
+        for line in ["player 1 given", "new 7", "rack AT"] {
+            run(&mut session, line).unwrap();
+        }
+        assert_eq!(session.state.players[0].rack, [1, 20]);
+        let filled = session.filled_state();
+        assert_eq!(filled.players[0].rack.len(), 7);
+        assert_eq!(filled.bag.len() + 5, session.state.bag.len());
+        let (kept, packed) = session.sim_leaves().unwrap();
+        assert!(packed.iter().any(|kept| kept.seat == 0));
+        let mut simmer = simmer::Simmer::new(
+            session.game_config,
+            simmer::RolloutPolicy {
+                positional: None,
+                endgame_search: None,
+                emptying_search: None,
+            },
+        )
+        .unwrap();
+        let choices = simmer::SimChoices {
+            num_sim_plies: 2,
+            report_win_prob: false,
+            kept_leaves: &kept,
+            packed: &packed,
+            opponents_pass: false,
+        };
+        (simmer.prepare(session.game_config, &filled, &choices)).unwrap();
+        let pristine = simmer.prepared_state().clone();
+        let mut dealt = Vec::new();
+        for iteration in 1..=20 {
+            simmer.restore_prepared(&pristine);
+            simmer.reseed(iteration);
+            simmer.prepare_iteration(None).unwrap();
+            let state = simmer.prepared_state();
+            let mut rack = state.players[0].rack.clone();
+            assert_eq!(rack.len(), 7, "{rack:?}");
+            assert!(holds_known(&rack, &[1, 20]), "{rack:?}");
+            assert_eq!(state.players[1].rack.len(), 7);
+            assert_eq!(state.bag.len(), filled.bag.len());
+            rack.sort_unstable();
+            dealt.push(rack);
+        }
+        assert!(dealt.iter().any(|rack| *rack != dealt[0]), "{dealt:?}");
+        run(&mut session, "sim 8").unwrap();
+        assert!(session.computer_move(Some(50.0)).is_ok());
+        // a rack typed for a seat not given is all its player holds: the sim
+        // keeps it as it is, and deals no tile to it
+        let mut typed = self::session();
+        for line in ["new 7", "rack AT"] {
+            run(&mut typed, line).unwrap();
+        }
+        assert_eq!(typed.filled_state().players[0].rack, [1, 20]);
+        let (_, packed) = typed.sim_leaves().unwrap();
+        assert!(!packed.iter().any(|kept| kept.seat == 0));
+        // nor to a given seat known to hold a full rack
+        let mut full = self::session();
+        for line in ["player 1 given", "new 7", "rack AETAETE"] {
+            run(&mut full, line).unwrap();
+        }
+        let (_, packed) = full.sim_leaves().unwrap();
+        assert!(!packed.iter().any(|kept| kept.seat == 0));
+        assert_eq!(
+            full.filled_state().players[0].rack,
+            full.state.players[0].rack
+        );
     }
 
     #[test]
