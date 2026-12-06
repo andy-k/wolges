@@ -173,17 +173,19 @@ pub fn jumbled_partitionings<N: Node>(kad: &Kwg<N>, word: &[u8]) -> Vec<usize> {
 struct AnagramFrame {
     next: i32,
     restart: i32,
-    first_word: bool,
+    first_len: Option<usize>, // the first word's, once the second starts
     spent: Option<u8>,
 }
 
-// find distinct full-rack spellings in tile order, with tile zero as a blank
-pub fn anagrams<N: Node>(graph: &Kwg<N>, rack: &[u8]) -> Vec<Vec<u8>> {
+// each full-rack spelling of a word or two joined words, and the first word's
+// length (the whole length for one word), each time the walk comes to it, with
+// tile zero as a blank
+fn each_spelling<N: Node>(graph: &Kwg<N>, rack: &[u8], mut found: impl FnMut(&[u8], usize)) {
     let Some(root) = graph.0.first() else {
-        return Vec::new();
+        return;
     };
     if rack.is_empty() {
-        return Vec::new();
+        return;
     }
     let root = root.arc_index();
     let mut counts = [0usize; u8::MAX as usize + 1];
@@ -191,18 +193,17 @@ pub fn anagrams<N: Node>(graph: &Kwg<N>, rack: &[u8]) -> Vec<Vec<u8>> {
         counts[tile as usize] += 1;
     }
 
-    let mut spellings = std::collections::BTreeSet::<Vec<u8>>::new();
     let mut spelling = Vec::new();
     let mut stack = vec![AnagramFrame {
         next: root,
         restart: 0,
-        first_word: true,
+        first_len: None,
         spent: None,
     }];
     while let Some(frame) = stack.last_mut() {
         if frame.next <= 0 && frame.restart > 0 {
             frame.next = std::mem::take(&mut frame.restart);
-            frame.first_word = false;
+            frame.first_len = Some(spelling.len());
         }
         if frame.next <= 0 {
             if let Some(spent) = frame.spent {
@@ -222,26 +223,56 @@ pub fn anagrams<N: Node>(graph: &Kwg<N>, rack: &[u8]) -> Vec<Vec<u8>> {
 
         spelling.push(tile);
         if spelling.len() == rack.len() {
-            if node.accepts() && !spellings.contains(spelling.as_slice()) {
-                spellings.insert(spelling.clone());
+            if node.accepts() {
+                found(&spelling, frame.first_len.unwrap_or(spelling.len()));
             }
             spelling.pop();
         } else {
             counts[spent as usize] -= 1;
-            let first_word = frame.first_word;
+            let first_len = frame.first_len;
             stack.push(AnagramFrame {
                 next: node.arc_index(),
-                restart: if first_word && node.accepts() {
+                restart: if first_len.is_none() && node.accepts() {
                     root
                 } else {
                     0
                 },
-                first_word,
+                first_len,
                 spent: Some(spent),
             });
         }
     }
+}
+
+// find distinct full-rack spellings in tile order, with tile zero as a blank
+pub fn anagrams<N: Node>(graph: &Kwg<N>, rack: &[u8]) -> Vec<Vec<u8>> {
+    let mut spellings = std::collections::BTreeSet::<Vec<u8>>::new();
+    each_spelling(graph, rack, |spelling, _| {
+        if !spellings.contains(spelling) {
+            spellings.insert(spelling.to_vec());
+        }
+    });
     spellings.into_iter().collect()
+}
+
+// what a full rack makes under jumbled woadwage rules, each as its tiles and
+// its first part's length: each word's alphagram, then each two words'
+// alphagrams joined, the lesser first; tile zero is a blank
+pub fn jumbled_anagrams<N: Node>(kad: &Kwg<N>, rack: &[u8]) -> Vec<(Vec<u8>, usize)> {
+    let mut answers = std::collections::BTreeSet::new();
+    each_spelling(kad, rack, |spelling, first_len| {
+        let (first, second) = spelling.split_at(first_len);
+        if second.is_empty() || first <= second {
+            answers.insert((!second.is_empty(), first.to_vec(), second.to_vec()));
+        }
+    });
+    answers
+        .into_iter()
+        .map(|(_, first, second)| {
+            let first_len = first.len();
+            ([first, second].concat(), first_len)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -427,5 +458,57 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(anagrams(&graph, &rack), expected, "{rack:?}");
         }
+    }
+
+    #[test]
+    fn finds_the_alphagrams_or_pairs_of_them_a_jumbled_full_rack_makes() {
+        let words = vec![
+            vec![4, 1],
+            vec![2, 3],
+            vec![4, 1, 2, 3],
+            vec![4],
+            vec![1, 1],
+        ];
+        let kad = crate::jumbled_woadwage::tests::kad_for(&words);
+        let alphagrams = words
+            .iter()
+            .map(|word| {
+                let mut word = word.clone();
+                word.sort_unstable();
+                word
+            })
+            .collect::<BTreeSet<_>>();
+        for mut rack in tile_strings(&[0, 1, 2, 3, 4, 5], 5) {
+            rack.sort_unstable();
+            let fits = |tiles: &[u8]| {
+                if tiles.len() != rack.len() {
+                    return false;
+                }
+                let mut letters = tiles.to_vec();
+                for &tile in rack.iter().filter(|&&tile| tile != 0) {
+                    let Some(index) = letters.iter().position(|&letter| letter == tile) else {
+                        return false;
+                    };
+                    letters.swap_remove(index);
+                }
+                true
+            };
+            let wholes = (alphagrams.iter())
+                .filter(|word| fits(word))
+                .map(|word| (word.clone(), word.len()));
+            let pairs = (alphagrams.iter())
+                .flat_map(|a| alphagrams.range(a.clone()..).map(move |b| [&a[..], &b[..]]))
+                .filter(|pair| fits(&pair.concat()))
+                .map(|pair| (pair.concat(), pair[0].len()));
+            assert_eq!(
+                jumbled_anagrams(&kad, &rack),
+                wholes.chain(pairs).collect::<Vec<_>>(),
+                "{rack:?}"
+            );
+        }
+        assert_eq!(
+            jumbled_anagrams(&kad, &[1, 2, 3, 4]),
+            [(vec![1, 2, 3, 4], 4), (vec![1, 4, 2, 3], 2)]
+        );
     }
 }

@@ -2000,6 +2000,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             graph_file,
             out,
             rack,
+            jumbled,
         } => {
             let alphabet = make_alphabet()?;
             let (_, graph) = graph_file.load_with_graph(Some(&alphabet))?;
@@ -2007,11 +2008,19 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             let mut tiles = Vec::new();
             reader.set_word(&rack, &mut tiles)?;
             let mut writer = std::io::BufWriter::new(make_writer(&out)?);
-            for spelling in woadwage::anagrams(&graph, &tiles) {
-                for tile in spelling {
-                    writer.write_all(alphabet.of_board(tile).ok_or("invalid tile")?.as_bytes())?;
+            if jumbled {
+                for (spelling, first_len) in woadwage::jumbled_anagrams(&graph, &tiles) {
+                    write_joined(&mut writer, &alphabet, &spelling, first_len)?;
+                    writeln!(writer)?;
                 }
-                writeln!(writer)?;
+            } else {
+                for spelling in woadwage::anagrams(&graph, &tiles) {
+                    for tile in spelling {
+                        writer
+                            .write_all(alphabet.of_board(tile).ok_or("invalid tile")?.as_bytes())?;
+                    }
+                    writeln!(writer)?;
+                }
             }
             writer.flush()?;
             Ok(())
@@ -3374,6 +3383,11 @@ enum Task {
         out: String,
         #[arg(help = "the rack, such as A?AC")]
         rack: String,
+        #[arg(
+            long,
+            help = "under jumbled Woadwage rules, as a word's alphagram or two joined by + (the word graph is then a kad)"
+        )]
+        jumbled: bool,
     },
     #[command(about = "check Woadwage words using the dictionary's dawg")]
     WoadwageCheck {
