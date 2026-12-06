@@ -81,8 +81,9 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+// the bytes the program holds, as its allocator counts them
 #[inline(always)]
-fn held_bytes() -> usize {
+pub fn held_bytes() -> usize {
     HELD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
