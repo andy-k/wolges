@@ -533,6 +533,13 @@ impl Log {
         self.ends.push(self.text.len());
     }
 
+    // none, its buffers kept for the next
+    #[inline(always)]
+    fn clear(&mut self) {
+        self.text.clear();
+        self.ends.clear();
+    }
+
     #[inline(always)]
     fn lines(&self) -> impl Iterator<Item = &str> {
         let starts = std::iter::once(0).chain(self.ends.iter().copied());
@@ -633,6 +640,7 @@ pub struct Session {
     kibitz: Option<usize>, // how many of a rack's moves to list once known
     listed: Option<Listed>, // the last list of moves shown
     listed_moves: Vec<(movegen::Play, bool)>, // as sim add holds each
+    words_session: Option<Box<Session>>, // gcg words' own, kept for the next
 }
 
 // each command as it is typed, and what it does, for help
@@ -954,6 +962,7 @@ impl Session {
             kibitz: None,
             listed: None,
             listed_moves: Vec::new(),
+            words_session: None,
         })
     }
 
@@ -5239,11 +5248,11 @@ impl Session {
 
     // write the words each move of GCG files formed (paths, each a file or a
     // directory whose .gcg files are read in name order) to out, a new file, a
-    // line a word as write_words writes them. Each file is read into a new
-    // session with this one's lexicon and leaves, leaving this game untouched,
-    // and its name is printed; a file that does not load prints where it
-    // stopped, keeps the words of the moves before, and the next file goes on
-    fn gcg_words(&self, out: &str, paths: &[String]) -> error::Returns<()> {
+    // line a word as write_words writes them. Each file is read as
+    // words_of_gcg reads one, leaving this game untouched, and its name is
+    // printed; a file that does not load prints where it stopped, keeps the
+    // words of the moves before, and the next file goes on
+    fn gcg_words(&mut self, out: &str, paths: &[String]) -> error::Returns<()> {
         let mut files = Vec::new();
         for path in paths {
             if std::fs::metadata(path)?.is_dir() {
@@ -5264,27 +5273,63 @@ impl Session {
             .write(true)
             .create_new(true)
             .open(out)?;
-        let mut session = Session::new(true, self.memory.clone(), self.game_config, None)?;
-        if let Some((path, kwg)) = &self.kwg {
-            session.use_kwg(path, kwg);
-        }
-        session.klv = self.klv;
-        session.printing = false;
         let mut stdout = self.out();
         for (k, file) in (1..).zip(&files) {
             let name = file.display().to_string();
             writeln!(stdout, "file {k} of {}: {name}", files.len())?;
-            session.game = None;
-            let loaded = (|| -> error::Returns<()> {
-                let moves = gcg_moves(&gcg_decode(&std::fs::read(file)?)?)?;
-                session.load_moves(&moves)
-            })();
-            session.write_words(&name, &mut written)?;
-            if let Err(e) = loaded {
+            if let Err(e) = self.words_of_gcg(&name, std::fs::read(file), &mut written)? {
                 writeln!(stdout, "{name}: {e}; the moves before kept")?;
             }
         }
         Ok(())
+    }
+
+    // the words of the game of a GCG file (its bytes, or what stopped their
+    // reading), named name, written to out as write_words writes them. The
+    // game is read into the session gcg words keeps for itself
+    // (words_session), made at its first use and again for other rules, with
+    // this one's lexicon and leaves, its game, its players' names, and its log
+    // begun again for each file; this game untouched. What stopped its load,
+    // if anything did, the words of the moves before it written
+    fn words_of_gcg(
+        &mut self,
+        name: &str,
+        gcg: std::io::Result<Vec<u8>>,
+        out: &mut impl Write,
+    ) -> error::Returns<error::Returns<()>> {
+        let mut session = match self.words_session.take() {
+            Some(session) if std::ptr::eq(session.game_config, self.game_config) => session,
+            _ => {
+                let memory = self.memory.clone();
+                let mut session = Box::new(Session::new(true, memory, self.game_config, None)?);
+                session.printing = false;
+                session
+            }
+        };
+        match &self.kwg {
+            Some((path, kwg)) => {
+                let its = session
+                    .kwg
+                    .as_ref()
+                    .map(|(_, its)| std::ptr::from_ref(*its));
+                if its != Some(std::ptr::from_ref(*kwg)) {
+                    session.use_kwg(path, kwg);
+                }
+            }
+            None => session.kwg = None,
+        }
+        session.klv = self.klv;
+        session.game = None;
+        session.names = Default::default();
+        session.log.clear();
+        let loaded = (|| -> error::Returns<()> {
+            let moves = gcg_moves(&gcg_decode(&gcg?)?)?;
+            session.load_moves(&moves)
+        })();
+        let written = session.write_words(name, out);
+        self.words_session = Some(session);
+        written?;
+        Ok(loaded)
     }
 
     // write the words each move shown formed, one line a word, tab separated:
@@ -8453,6 +8498,35 @@ mod tests {
         ] {
             assert!(run(&mut fourth, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    #[inline]
+    fn gcg_words_reads_each_file_into_a_session_it_keeps() {
+        // each file's game read into the one session gcg words keeps from use
+        // to use, made once for these rules, its words written as write_words
+        // writes them, this game untouched
+        let mut typed = session();
+        for line in GAME {
+            run(&mut typed, line).unwrap();
+        }
+        let gcg = typed.gcg_text().unwrap();
+        let mut session = session();
+        run(&mut session, "new 9").unwrap();
+        let before = snapshot(&session);
+        let mut out = Vec::new();
+        let read = |session: &mut Session, name: &str, out: &mut Vec<u8>| {
+            let bytes = Ok(gcg.clone().into_bytes());
+            session.words_of_gcg(name, bytes, out).unwrap().unwrap();
+            std::ptr::from_ref(session.words_session.as_deref().unwrap()).addr()
+        };
+        let kept = read(&mut session, "g.gcg", &mut out);
+        assert_eq!(read(&mut session, "h.gcg", &mut out), kept);
+        assert_eq!(snapshot(&session), before);
+        let text = String::from_utf8(out).unwrap();
+        let first = "g.gcg\t1\tp1\tAT\tmain\n";
+        assert!(text.starts_with(first), "{text}");
+        assert!(text.contains(&first.replace("g.gcg", "h.gcg")), "{text}");
     }
 
     #[test]
