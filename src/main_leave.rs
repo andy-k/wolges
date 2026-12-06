@@ -837,7 +837,7 @@ struct Position {
     klv: String,
     #[arg(help = "the board, as a fen")]
     board: String,
-    #[arg(help = "the rack of the player to move, such as AEINRST")]
+    #[arg(long, help = "the rack of the player to move, such as AEINRST")]
     rack: Option<String>,
     #[arg(long, default_value_t = 10, help = "how many moves to list")]
     moves: usize,
