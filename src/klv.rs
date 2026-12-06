@@ -2272,7 +2272,7 @@ mod tests {
         let num_letters = 3usize;
         let rack_size = 3usize;
         let lat = census::MultisetLattice::new(num_letters, rack_size).unwrap();
-        let add = census::AddTable::new(&lat);
+        let add = census::AddTable::new(&lat, false);
 
         let mut full_v = vec![0i32; lat.len()];
         for (idx, slot) in full_v.iter_mut().enumerate() {
@@ -2395,7 +2395,7 @@ mod tests {
     #[inline]
     fn apply_dynamic_leaves_kept_finds_a_rack_once() {
         let lat = census::MultisetLattice::new(3, 3).unwrap();
-        let add = census::AddTable::new(&lat);
+        let add = census::AddTable::new(&lat, false);
         let mut full_v = vec![0i32; lat.len()];
         for (idx, slot) in full_v.iter_mut().enumerate() {
             let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);

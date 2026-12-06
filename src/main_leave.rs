@@ -4172,7 +4172,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
 
     let add_table = {
         let t = std::time::Instant::now();
-        let at = census::AddTable::new_with_threads(&lat, threads).with_letter_passes(threads);
+        let at = census::AddTable::new_with_threads(&lat, threads, true);
         writeln!(
             boxed_stdout_or_stderr(),
             "census: add-table {} rows x {num_letters} letters built in {:?}",
@@ -7216,7 +7216,7 @@ fn lattice_leaves<L: kwg::Node>(
     census::check_letters(num_letters)?;
     let lat = census::MultisetLattice::new(num_letters, rack_size)?;
     let full_v = full_rack_values(&lat, klv)?;
-    let add = census::AddTable::new_with_threads(&lat, threads);
+    let add = census::AddTable::new_with_threads(&lat, threads, false);
     Ok((lat, add, full_v))
 }
 
@@ -8201,7 +8201,7 @@ fn compare_seats<
                 full_v_of(p0_picker.clone(), rollout_pool[0], &arc_klv0)?,
                 full_v_of(p1_picker.clone(), rollout_pool[1], &arc_klv1)?,
             ];
-            let add = census::AddTable::new_with_threads(&lat, num_threads);
+            let add = census::AddTable::new_with_threads(&lat, num_threads, false);
             Some((lat, add, full_v))
         } else {
             None
@@ -8894,7 +8894,7 @@ WCMP_P1_SCORE 402.000000
         let alphabet = game_config.alphabet();
         let rack_size = game_config.rack_size() as usize;
         let lat = census::MultisetLattice::new(alphabet.len() as usize, rack_size).unwrap();
-        let add = census::AddTable::new_with_threads(&lat, 2).with_letter_passes(2);
+        let add = census::AddTable::new_with_threads(&lat, 2, true);
         let bag = (0..alphabet.len())
             .map(|t| alphabet.freq(t))
             .collect::<Vec<_>>();
@@ -9167,7 +9167,7 @@ WCMP_P1_SCORE 402.000000
     #[inline]
     fn dynamic_leaves_of_a_pool_match_each_leave_drawn_alone() {
         let lat = census::MultisetLattice::new(4, 3).unwrap();
-        let add = census::AddTable::new_with_threads(&lat, 1);
+        let add = census::AddTable::new_with_threads(&lat, 1, false);
         let full_v = (0..lat.len() as i32)
             .map(|i| i * 7919 % 1000 - 500)
             .collect::<Vec<_>>();
@@ -9985,7 +9985,7 @@ WCMP_P1_SCORE 402.000000
     #[inline]
     fn rollout_pool_leaves_are_the_pools_dynamic_leaves() {
         let lat = census::MultisetLattice::new(4, 3).unwrap();
-        let add = census::AddTable::new_with_threads(&lat, 1);
+        let add = census::AddTable::new_with_threads(&lat, 1, false);
         let made = |idx: usize| (idx as i64 * 7919 % 1000 - 500) as f64 * 10.0;
         let (bin, _) = census_klv2_bytes(&lat, &made, 0.0, &|_| true, true).unwrap();
         let klv = klv::kbwg_from_bytes_alloc(bin).unwrap();

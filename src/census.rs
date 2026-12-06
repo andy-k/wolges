@@ -823,7 +823,7 @@ pub fn apportion_table<T: ApportionSum>(
 
 // add(idx, t) is the rank of multiset(idx) with one more t, kept index by
 // index; by_letter keeps the same ranks letter by letter, for a pass of one
-// letter over the lattice, and is empty unless asked for (with_letter_passes)
+// letter over the lattice, and is empty unless asked for (letter_passes)
 pub struct AddTable {
     num_letters: usize,
     add: Vec<u32>,
@@ -832,15 +832,20 @@ pub struct AddTable {
 
 impl AddTable {
     #[inline(always)]
-    pub fn new(lat: &MultisetLattice) -> Self {
-        Self::new_with_threads(lat, crate::parallelism::available())
+    pub fn new(lat: &MultisetLattice, letter_passes: bool) -> Self {
+        Self::new_with_threads(lat, crate::parallelism::available(), letter_passes)
     }
 
     #[inline(always)]
-    pub fn new_with_threads(lat: &MultisetLattice, num_threads: usize) -> Self {
+    pub fn new_with_threads(
+        lat: &MultisetLattice,
+        num_threads: usize,
+        letter_passes: bool,
+    ) -> Self {
         let n = lat.num_letters();
         let rows = lat.full_rack_start();
         let mut add = vec![0u32; rows * n];
+        let by_letter_threads = num_threads;
 
         let num_threads = num_threads.max(1).min(rows.max(1));
         let chunk_rows = rows.div_ceil(num_threads);
@@ -861,22 +866,25 @@ impl AddTable {
                 });
             }
         });
+        let by_letter = if letter_passes {
+            Self::letters(&add, n, by_letter_threads)
+        } else {
+            Vec::new()
+        };
         Self {
             num_letters: n,
             add,
-            by_letter: Vec::new(),
+            by_letter,
         }
     }
 
-    // the table with its ranks also kept letter by letter, on as many threads
+    // the ranks of add (n letters a row) letter by letter, on as many threads
     // (a letter each at most)
-    pub fn with_letter_passes(mut self, num_threads: usize) -> Self {
-        let n = self.num_letters;
-        let rows = self.add.len() / n;
+    fn letters(add: &[u32], n: usize, num_threads: usize) -> Vec<u32> {
+        let rows = add.len() / n;
         let mut by_letter = vec![0u32; rows * n];
         let per_thread = n.div_ceil(num_threads.max(1));
         std::thread::scope(|s| {
-            let add = &self.add;
             for (ci, letters) in by_letter.chunks_mut((per_thread * rows).max(1)).enumerate() {
                 s.spawn(move || {
                     for (j, letter) in letters.chunks_exact_mut(rows).enumerate() {
@@ -888,8 +896,7 @@ impl AddTable {
                 });
             }
         });
-        self.by_letter = by_letter;
-        self
+        by_letter
     }
 
     // for idx below the lattice's full_rack_start() and t below its
@@ -909,7 +916,7 @@ impl AddTable {
     }
 
     // add(idx, t) for every idx below the full racks, in order of idx, when
-    // the table was made with_letter_passes
+    // the table was made with letter_passes
     #[inline(always)]
     pub fn letter(&self, t: usize) -> Option<&[u32]> {
         let rows = self.add.len() / self.num_letters;
@@ -2267,7 +2274,7 @@ mod tests {
     #[inline]
     fn dynamic_leave_matches_draw_with_s_added() {
         let lat = MultisetLattice::new(3, 3).unwrap();
-        let add = AddTable::new(&lat);
+        let add = AddTable::new(&lat, false);
         let pool = [3u8, 2u8, 2u8];
         let mut full_v = vec![UNPLAYABLE.raw(); lat.len()];
         for (idx, slot) in full_v.iter_mut().enumerate() {
@@ -2372,8 +2379,8 @@ mod tests {
             let mut best = vec![UNPLAYABLE.raw(); lat.len()];
             best_equity_table(&lat, &sheet, &leave, &mut best);
             let tables = [
-                AddTable::new(&lat),
-                AddTable::new(&lat).with_letter_passes(3),
+                AddTable::new(&lat, false),
+                AddTable::new_with_threads(&lat, 3, true),
             ];
             let mut leave_max = vec![0i32; lat.len()];
             subset_max_transform(&lat, &tables[0], &leave, &mut leave_max);
@@ -2443,7 +2450,7 @@ mod tests {
     #[inline]
     fn apportion_completions_matches_drawing_the_missing_tiles() {
         let lat = MultisetLattice::new(3, 3).unwrap();
-        let add = AddTable::new_with_threads(&lat, 1);
+        let add = AddTable::new_with_threads(&lat, 1, false);
         let full_start = lat.full_rack_start();
         let leave = vec![0; lat.len()];
         let mut sheet = vec![UNPLAYABLE.raw(); lat.len()];
@@ -2531,8 +2538,8 @@ mod tests {
         let mut best = vec![UNPLAYABLE.raw(); lat.len()];
         best_equity_table(&lat, &sheet, &leave, &mut best);
         let tables = [
-            AddTable::new(&lat),
-            AddTable::new(&lat).with_letter_passes(3),
+            AddTable::new(&lat, false),
+            AddTable::new_with_threads(&lat, 3, true),
         ];
         let mut leave_max = vec![0i32; lat.len()];
         subset_max_transform(&lat, &tables[0], &leave, &mut leave_max);
@@ -2614,7 +2621,7 @@ mod tests {
         let mut num_a = vec![0i128; lat.len()];
         let mut den_a = vec![0u64; lat.len()];
         apportion_table(&lat, &best, &unseen, &mut num_a, &mut den_a).unwrap();
-        let add = AddTable::new(&lat);
+        let add = AddTable::new(&lat, false);
         let lo = lat.full_rack_start();
         let mut maxsheet = vec![0i32; lat.len()];
         let board = ApportionBoard {

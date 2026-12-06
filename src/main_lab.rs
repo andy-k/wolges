@@ -1261,7 +1261,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
 
     let dyn_ctx = if matches!(mover, SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot) {
         Some((
-            census::AddTable::new_with_threads(&lat, threads),
+            census::AddTable::new_with_threads(&lat, threads, false),
             full_rack_values(&lat, &klv)?,
         ))
     } else {
