@@ -1778,7 +1778,7 @@ impl Session {
                         Ok(())
                     })?;
                     if let Err(e) = self
-                        .read_play(&args, phony)
+                        .read_play(&args)
                         .and_then(|play| self.push_turn(play, hidden))
                     {
                         self.game = before;
@@ -1786,7 +1786,7 @@ impl Session {
                         return Err(e);
                     }
                 } else {
-                    let play = self.read_play(args, phony)?;
+                    let play = self.read_play(args)?;
                     self.push_turn(play, false)?;
                 }
                 self.show()?;
@@ -3207,9 +3207,10 @@ impl Session {
     }
 
     // read a move as typed (pass, an exchange, or a coordinate and a word),
-    // check it against the board, the rack, and (unless it may be a phony) the
-    // lexicon, and score it
-    fn read_play(&mut self, args: &[String], phony: bool) -> error::Returns<movegen::Play> {
+    // check it against the board and the rack, and score it; the words it
+    // forms that the lexicon lacks are noted, the move standing until
+    // challenged
+    fn read_play(&mut self, args: &[String]) -> error::Returns<movegen::Play> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -3291,9 +3292,6 @@ impl Session {
             });
         if !phonies.is_empty() {
             let words = phonies.join(", ");
-            if !phony {
-                return Err(format!("not in the lexicon: {words} (phony plays it anyway)").into());
-            }
             writeln!(self.out(), "not in the lexicon: {words}")?;
         }
         Ok(play)
@@ -4155,7 +4153,7 @@ impl Session {
             [rest @ .., w] if w == "withdraw" => (rest, None, true),
             _ => (args, None, false),
         };
-        let mut play = self.read_play(args, true)?;
+        let mut play = self.read_play(args)?;
         match (&mut play, bonus, withdrawn) {
             (_, None, false) => {}
             (movegen::Play::Place { score, .. }, Some(points), false) => {
@@ -9740,19 +9738,21 @@ mod tests {
 
     #[test]
     #[inline]
-    fn a_word_not_in_the_lexicon_is_refused() {
+    fn a_word_not_in_the_lexicon_is_played_until_challenged() {
         let mut session = session();
         run(&mut session, "new 7").unwrap();
         run(&mut session, "rack AETAETE").unwrap();
         assert!(run(&mut session, "play 8G AT").is_ok());
         run(&mut session, "rack EEE").unwrap();
         // placed rightly, but TEEE has four letters, and the tiny lexicon's
-        // words have two or three
-        let before = snapshot(&session);
-        let error = run(&mut session, "play H8 TEEE").unwrap_err().to_string();
-        assert_eq!(error, "not in the lexicon: TEEE (phony plays it anyway)");
-        assert_eq!(snapshot(&session), before);
-        assert!(run(&mut session, "play H8 TEE").is_ok());
+        // words have two or three: noted, and played, standing until a
+        // challenge takes it back
+        run(&mut session, "play H8 TEEE").unwrap();
+        let game = session.game.as_ref().unwrap();
+        assert_eq!(game.turns.len(), 2);
+        assert!(!game.turns[1].withdrawn());
+        run(&mut session, "challenge").unwrap();
+        assert!(session.game.as_ref().unwrap().turns[1].withdrawn());
     }
 
     #[test]
