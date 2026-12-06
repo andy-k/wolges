@@ -397,6 +397,18 @@ fn capture_using<S: movegen::BoardStore>(
     let mut generator = Generator::<S>::try_new(gc)?;
     let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(args.seed);
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    // each turn's position, written over the last one's
+    let mut position = Position {
+        game: 0,
+        ply: 0,
+        fen: String::new(),
+        racks: Vec::new(),
+        turn: 0,
+        bag: 0,
+        exchanges: 0,
+        reference: String::new(),
+        equity: 0,
+    };
     for game in 0..args.games.get() {
         play_game(
             engine,
@@ -405,27 +417,25 @@ fn capture_using<S: movegen::BoardStore>(
             &mut state,
             &mut rng,
             |ply, state, snapshot, chosen| {
-                serde_json::to_writer(
-                    &mut out,
-                    &Position {
-                        game,
-                        ply,
-                        fen: display::BoardFenner::new(
-                            alphabet,
-                            gc.board_layout(),
-                            &state.board_tiles,
-                        )
-                        .to_string(),
-                        racks: (state.players.iter())
-                            .map(|player| alphabet.fmt_rack(&player.rack).to_string())
-                            .collect(),
-                        turn: state.turn,
-                        bag: state.bag.len(),
-                        exchanges: state.current_player().num_exchanges,
-                        reference: chosen.play.fmt(snapshot)?.to_string(),
-                        equity: chosen.equity.raw(),
-                    },
-                )?;
+                use std::fmt::Write as _;
+                let at = &mut position;
+                (at.game, at.ply) = (game, ply);
+                at.fen.clear();
+                let fen =
+                    display::BoardFenner::new(alphabet, gc.board_layout(), &state.board_tiles);
+                write!(at.fen, "{fen}")?;
+                at.racks.resize_with(state.players.len(), String::new);
+                for (rack, player) in at.racks.iter_mut().zip(state.players.iter()) {
+                    rack.clear();
+                    write!(rack, "{}", alphabet.fmt_rack(&player.rack))?;
+                }
+                at.turn = state.turn;
+                at.bag = state.bag.len();
+                at.exchanges = state.current_player().num_exchanges;
+                at.reference.clear();
+                write!(at.reference, "{}", chosen.play.fmt(snapshot)?)?;
+                at.equity = chosen.equity.raw();
+                serde_json::to_writer(&mut out, at)?;
                 writeln!(out)?;
                 Ok(())
             },
