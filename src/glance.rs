@@ -1,6 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{game_config, movegen};
+use super::infer::{LnBinom, SpellTables, bag_size, each_tally_of_size, infer_sheet_for};
+use super::{census, error, game_config, kwg, movegen};
 
 // what a board shows at a glance. An anchor is an empty square a tile touches
 // (the star, on an empty board). A stretch is a run of a lane's squares a word
@@ -204,6 +205,116 @@ pub fn premium_reaches<'a>(
         let kind = (premium.word_multiplier, premium.tile_multiplier);
         (r != 0 && kind != (1, 1)).then_some((kind.0, kind.1, r))
     })
+}
+
+// one board's exact openness, over every full rack its unseen pool can deal,
+// each by its chance to be dealt: the best score it can make, the best equity,
+// and the chance it holds a play of all its tiles
+#[derive(Clone)]
+pub struct BoardOpenness {
+    pub pool: u32,
+    pub best_score: f64,
+    pub best_equity: f64,
+    pub bingo: f64,
+}
+
+// the buffers exact_openness works in, kept from board to board: the census
+// sheet's own (the movegen rack, the blank deltas, the sheet), and the walk's
+// tiles left from each letter on and its tally
+#[derive(Default)]
+pub struct OpennessScratch {
+    movegen_rack: Vec<u8>,
+    blank_deltas: Vec<(u8, i32)>,
+    sheet: Vec<i32>,
+    cap: Vec<usize>,
+    cur: Vec<u8>,
+}
+
+// the board's exact openness for a rack dealt from pool (more tiles than a
+// rack), leaves being (the leave table, all zeros), worked in scratch
+#[inline]
+pub fn exact_openness<N: kwg::Node, L: kwg::Node>(
+    move_generator: &mut movegen::KurniaMoveGenerator,
+    board_tiles: &[u8],
+    tables: SpellTables<'_, N, L>,
+    leaves: (&[i32], &[i32]),
+    pool: &[u8],
+    ln_binom: &LnBinom,
+    scratch: &mut OpennessScratch,
+) -> error::Returns<BoardOpenness> {
+    let game_config = tables.game_config;
+    let lat = tables.lat;
+    let num_letters = lat.num_letters();
+    let rack_size = lat.rack_size();
+    let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
+    let can_exchange =
+        bag_size(board_tiles, game_config) >= i64::from(game_config.exchange_tile_limit());
+    let OpennessScratch {
+        movegen_rack,
+        blank_deltas,
+        sheet,
+        cap,
+        cur,
+    } = scratch;
+    infer_sheet_for(
+        move_generator,
+        board_tiles,
+        tables,
+        pool,
+        can_exchange,
+        (movegen_rack, blank_deltas),
+        sheet,
+    )?;
+    // a play of every tile is a full rack's own entry, above the sheet's floor
+    // only if some word takes them all
+    let floor = if can_exchange { 0 } else { i32::MIN / 4 };
+    let ln_deals = ln_binom.ln_binom(pool_size, rack_size);
+    cap.clear();
+    cap.resize(num_letters + 1, 0);
+    for t in (0..num_letters).rev() {
+        cap[t] = cap[t + 1] + pool[t] as usize;
+    }
+    cur.clear();
+    cur.resize(num_letters, 0);
+    let mut openness = BoardOpenness {
+        pool: pool_size as u32,
+        best_score: 0.0,
+        best_equity: 0.0,
+        bingo: 0.0,
+    };
+    let mut visit = |rack: &[u8]| -> error::Returns<()> {
+        let chance = (rack
+            .iter()
+            .zip(pool)
+            .map(|(&r, &u)| ln_binom.ln_binom(u as usize, r as usize))
+            .sum::<f64>()
+            - ln_deals)
+            .exp();
+        let rank = lat.rank(rack)? as usize;
+        // with no play and no exchange a rack must pass: it scores nothing and
+        // keeps every tile (the sheet has no entry for playing nothing)
+        let or_pass = |best: i32, pass: i32| if best < i32::MIN / 8 { pass } else { best };
+        openness.best_score += chance
+            * f64::from(or_pass(
+                census::best_equity_of(lat, sheet, leaves.1, rack).raw(),
+                0,
+            ));
+        openness.best_equity += chance
+            * f64::from(or_pass(
+                census::best_equity_of(lat, sheet, leaves.0, rack).raw(),
+                leaves.0[rank],
+            ));
+        openness.bingo += chance * f64::from(u8::from(sheet[rank] > floor));
+        Ok(())
+    };
+    let mut found = Ok(());
+    each_tally_of_size(pool, cap, 0, rack_size, cur, &mut |rack| {
+        if found.is_ok() {
+            found = visit(rack);
+        }
+    });
+    found?;
+    Ok(openness)
 }
 
 #[cfg(test)]

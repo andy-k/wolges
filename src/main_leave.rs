@@ -4,11 +4,14 @@ use rand::prelude::*;
 use std::fmt::Write;
 use std::io::Write as _;
 use std::str::FromStr;
-use wolges::glance::{Glance, board_after, glance_at, premium_reaches, reach_into};
+use wolges::glance::{
+    BoardOpenness, Glance, OpennessScratch, board_after, exact_openness, glance_at,
+    premium_reaches, reach_into,
+};
 use wolges::infer::{
     BoardPhase, Carried, Held, InferSheet, LnBinom, MoveTiles, SpellPool, SpellTables,
-    WeighScratch, bag_size, build_sheet_spell_once, each_tally_of_size, equity_fuzz,
-    fuzz_ln_weight, infer_sheet_for, move_tiles_and_value, weigh_by_fuzz, weigh_racks,
+    WeighScratch, bag_size, build_sheet_spell_once, equity_fuzz, fuzz_ln_weight, infer_sheet_for,
+    move_tiles_and_value, weigh_by_fuzz, weigh_racks,
 };
 use wolges::simmer::CopyState;
 use wolges::{
@@ -21,8 +24,8 @@ mod game_args;
 mod leave_shared;
 mod run_line;
 use leave_shared::{
-    GameRng, USED_STDOUT, boxed_stdout_or_stderr, make_reader, read_klv, read_kwg, seed_or_random,
-    write_run_line,
+    GameRng, Streams, USED_STDOUT, boxed_stdout_or_stderr, census_mix64,
+    checked_rounded_millipoints, make_reader, read_klv, read_kwg, seed_or_random, write_run_line,
 };
 use run_line::read_input;
 
@@ -31,31 +34,6 @@ static BASE62: &[u8; 62] = b"\
 ABCDEFGHIJKLMNOPQRSTUVWXYZ\
 abcdefghijklmnopqrstuvwxyz\
 ";
-
-// numbered streams of one seed: what a run's kth game draws depends on the
-// seed and k alone, whichever thread plays it.
-trait Streams: SeedableRng {
-    fn from_stream(seed: u64, stream: u64) -> Self;
-}
-
-impl Streams for rand::rngs::ChaCha20Rng {
-    // set_stream starts the stream at its first word.
-    #[inline(always)]
-    fn from_stream(seed: u64, stream: u64) -> Self {
-        let mut rng = Self::seed_from_u64(seed);
-        rng.set_stream(stream);
-        rng
-    }
-}
-
-impl Streams for rand_xoshiro::Xoshiro256PlusPlus {
-    // xoshiro has no streams, so each one seeds from a mix of the seed and its
-    // number.
-    #[inline(always)]
-    fn from_stream(seed: u64, stream: u64) -> Self {
-        Self::seed_from_u64(census_mix64(seed) ^ stream)
-    }
-}
 
 // support "-" to mean stdout.
 #[inline]
@@ -697,28 +675,6 @@ struct Openness {
 }
 
 #[derive(clap::Args)]
-struct OpennessMoves {
-    #[arg(help = "the word graph (- for stdin)")]
-    kwg: String,
-    #[arg(help = "the leaves both players use (- for none)")]
-    klv: String,
-    #[arg(help = "the games to play")]
-    games: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
-    #[arg(
-        long,
-        default_value_t = move_picker::DEFAULT_DEFT_WINDOW as f64 / equity::SCALE as f64,
-        help = "how many points of equity below the best a candidate may be"
-    )]
-    window: f64,
-    #[arg(long, default_value_t = 5, help = "how many candidates a move at most")]
-    candidates: usize,
-    #[arg(long, help = "print no progress")]
-    quiet: bool,
-}
-
-#[derive(clap::Args)]
 struct Position {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -889,10 +845,6 @@ enum Task {
         about = "how open each board in a fen file is: what a rack dealt from its unseen pool makes on it at best, exactly, beside what the board shows at a glance, and how well each glance predicts it"
     )]
     Openness(Openness),
-    #[command(
-        about = "play hasty games and weigh, at every move, the candidates near its best by how open each leaves the board for the opponent, exactly, and how well each glance at the board orders them"
-    )]
-    OpennessMoves(OpennessMoves),
     #[command(
         about = "play hasty games, play each of deft's moves out by hasty at every turn with tiles in the bag, and fit the positional term's values to how each did against its equity"
     )]
@@ -1333,29 +1285,6 @@ fn run(
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let klv = read_klv(&game_config, &a.klv)?;
             board_openness(game_config, kwg, klv, &a.boards, threads, a.quiet)
-        }
-        Task::OpennessMoves(a) => {
-            if a.window.is_nan() || a.window < 0.0 || a.candidates < 1 {
-                wolges::return_error!(
-                    "the window is a number of points not below 0, and candidates 1 or more"
-                        .to_string()
-                );
-            }
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
-            let klv = read_klv(&game_config, &a.klv)?;
-            openness_moves(
-                game_config,
-                kwg,
-                klv,
-                OpennessMovesParams {
-                    num_games: a.games,
-                    seed: a.seed,
-                    threads,
-                    window: checked_rounded_millipoints(a.window * f64::from(equity::SCALE))?,
-                    num_candidates: a.candidates,
-                    quiet: a.quiet,
-                },
-            )
         }
         Task::PositionalFit {
             kwg: kwg_path,
@@ -2855,16 +2784,6 @@ struct RackSum {
     count: u64,
 }
 
-#[inline(always)]
-fn checked_rounded_millipoints(value: f64) -> error::Returns<i32> {
-    let value = value.round();
-    if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) {
-        Ok(value as i32)
-    } else {
-        Err(format!("{value} millipoints does not fit in i32").into())
-    }
-}
-
 // a summary's sum, which it writes in points, back in millipoints
 #[inline]
 fn summary_millipoints(field: &str) -> error::Returns<i64> {
@@ -3372,15 +3291,6 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
     }
 
     Ok(())
-}
-
-// https://doi.org/10.1145/2714064.2660195
-// https://prng.di.unimi.it/splitmix64.c
-#[inline]
-const fn census_mix64(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-    z ^ (z >> 31)
 }
 
 #[inline]
@@ -8277,116 +8187,6 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
     Ok(())
 }
 
-// one board's exact openness, over every full rack its unseen pool can deal,
-// each by its chance to be dealt: the best score it can make, the best equity,
-// and the chance it holds a play of all its tiles
-#[derive(Clone)]
-struct BoardOpenness {
-    pool: u32,
-    best_score: f64,
-    best_equity: f64,
-    bingo: f64,
-}
-
-// the buffers exact_openness works in, kept from board to board: the census
-// sheet's own (the movegen rack, the blank deltas, the sheet), and the walk's
-// tiles left from each letter on and its tally
-#[derive(Default)]
-struct OpennessScratch {
-    movegen_rack: Vec<u8>,
-    blank_deltas: Vec<(u8, i32)>,
-    sheet: Vec<i32>,
-    cap: Vec<usize>,
-    cur: Vec<u8>,
-}
-
-// the board's exact openness for a rack dealt from pool (more tiles than a
-// rack), leaves being (the leave table, all zeros), worked in scratch
-#[inline]
-fn exact_openness<N: kwg::Node, L: kwg::Node>(
-    move_generator: &mut movegen::KurniaMoveGenerator,
-    board_tiles: &[u8],
-    tables: SpellTables<'_, N, L>,
-    leaves: (&[i32], &[i32]),
-    pool: &[u8],
-    ln_binom: &LnBinom,
-    scratch: &mut OpennessScratch,
-) -> error::Returns<BoardOpenness> {
-    let game_config = tables.game_config;
-    let lat = tables.lat;
-    let num_letters = lat.num_letters();
-    let rack_size = lat.rack_size();
-    let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
-    let can_exchange =
-        bag_size(board_tiles, game_config) >= i64::from(game_config.exchange_tile_limit());
-    let OpennessScratch {
-        movegen_rack,
-        blank_deltas,
-        sheet,
-        cap,
-        cur,
-    } = scratch;
-    infer_sheet_for(
-        move_generator,
-        board_tiles,
-        tables,
-        pool,
-        can_exchange,
-        (movegen_rack, blank_deltas),
-        sheet,
-    )?;
-    // a play of every tile is a full rack's own entry, above the sheet's floor
-    // only if some word takes them all
-    let floor = if can_exchange { 0 } else { i32::MIN / 4 };
-    let ln_deals = ln_binom.ln_binom(pool_size, rack_size);
-    cap.clear();
-    cap.resize(num_letters + 1, 0);
-    for t in (0..num_letters).rev() {
-        cap[t] = cap[t + 1] + pool[t] as usize;
-    }
-    cur.clear();
-    cur.resize(num_letters, 0);
-    let mut openness = BoardOpenness {
-        pool: pool_size as u32,
-        best_score: 0.0,
-        best_equity: 0.0,
-        bingo: 0.0,
-    };
-    let mut visit = |rack: &[u8]| -> error::Returns<()> {
-        let chance = (rack
-            .iter()
-            .zip(pool)
-            .map(|(&r, &u)| ln_binom.ln_binom(u as usize, r as usize))
-            .sum::<f64>()
-            - ln_deals)
-            .exp();
-        let rank = lat.rank(rack)? as usize;
-        // with no play and no exchange a rack must pass: it scores nothing and
-        // keeps every tile (the sheet has no entry for playing nothing)
-        let or_pass = |best: i32, pass: i32| if best < i32::MIN / 8 { pass } else { best };
-        openness.best_score += chance
-            * f64::from(or_pass(
-                census::best_equity_of(lat, sheet, leaves.1, rack).raw(),
-                0,
-            ));
-        openness.best_equity += chance
-            * f64::from(or_pass(
-                census::best_equity_of(lat, sheet, leaves.0, rack).raw(),
-                leaves.0[rank],
-            ));
-        openness.bingo += chance * f64::from(u8::from(sheet[rank] > floor));
-        Ok(())
-    };
-    let mut found = Ok(());
-    each_tally_of_size(pool, cap, 0, rack_size, cur, &mut |rack| {
-        if found.is_ok() {
-            found = visit(rack);
-        }
-    });
-    found?;
-    Ok(openness)
-}
-
 // a board file's lines that hold a board: a line ends at "\n", "\r\n", or a
 // lone "\r", and an empty one holds none
 #[inline]
@@ -8603,307 +8403,6 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
             pearson(xs, &labels[0].1),
             pearson(xs, &labels[1].1),
             pearson(xs, &labels[2].1),
-        )?;
-    }
-    Ok(())
-}
-
-// the index of the item f makes least, the first of equals
-#[inline]
-fn least_of<T>(items: &[T], mut f: impl FnMut(&T) -> f64) -> usize {
-    let mut least = (0, f64::INFINITY);
-    for (i, item) in items.iter().enumerate() {
-        let key = f(item);
-        if key < least.1 {
-            least = (i, key);
-        }
-    }
-    least.0
-}
-
-struct OpennessMovesParams {
-    num_games: u64,
-    seed: Option<u64>,
-    threads: usize,
-    window: i32,
-    num_candidates: usize,
-    quiet: bool,
-}
-
-// hasty plays both seats; at every move with tiles in the bag, its candidates
-// within window of the best (at most num_candidates of them), each with the
-// exact openness of the board it leaves for the opponent -- the pool the
-// opponent draws from being the tiles off that board less the mover's leave --
-// and the glance counts of that board. Then, over the positions, how far the
-// candidates' openness spreads, what the least open one costs and saves, and
-// how often each count, and the equity, order the candidates as the openness
-// does.
-#[inline]
-fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
-    game_config: game_config::GameConfig,
-    kwg: kwg::Kwg<N>,
-    klv: klv::Klv<L>,
-    OpennessMovesParams {
-        num_games,
-        seed,
-        threads,
-        window,
-        num_candidates,
-        quiet,
-    }: OpennessMovesParams,
-) -> error::Returns<()> {
-    let kwg = std::sync::Arc::new(kwg);
-    let vocab = &wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::None)?;
-    let seed = seed_or_random(seed)?;
-    writeln!(std::io::stdout(), "seed: {seed}")?;
-    let num_letters = game_config.alphabet().len() as usize;
-    let rack_size = game_config.rack_size() as usize;
-    census::check_letters(num_letters)?;
-    let lat = census::MultisetLattice::new(num_letters, rack_size)?;
-    let mut leave = lat.dense(0i32)?;
-    census::fill_lattice_klv_leaves(&lat, &mut leave, &klv);
-    let no_leave = lat.dense(0i32)?;
-    let ln_binom = LnBinom::new(game_config.alphabet().num_tiles() as usize);
-    let t0 = std::time::Instant::now();
-    let claimed_games = std::sync::atomic::AtomicU64::new(0);
-    let tick = std::sync::atomic::AtomicU64::new(0);
-    let weighed = std::sync::atomic::AtomicU64::new(0);
-    type Candidate = (i32, BoardOpenness, Glance);
-    // a position: its game and turn, and where its candidates start and end in
-    // the candidates' one list
-    type Position = ((u64, u32), usize, usize);
-    let (mut positions, all_cands) = std::thread::scope(
-        |s| -> error::Returns<(Vec<Position>, Vec<Candidate>)> {
-            let mut thread_handles = Vec::new();
-            for _ in 0..threads {
-                let (game_config, klv, claimed_games) = (&game_config, &klv, &claimed_games);
-                let (lat, leave, no_leave, ln_binom) = (&lat, &leave, &no_leave, &ln_binom);
-                let (tick, weighed) = (&tick, &weighed);
-                thread_handles.push(s.spawn(move || -> error::Returns<(Vec<Position>, Vec<Candidate>)> {
-                let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
-                let mut sheet_generator = movegen::KurniaMoveGenerator::new(game_config);
-                let mut scratch = OpennessScratch::default();
-                let mut game_state = game_state::GameState::new(game_config);
-                let mut final_scores = vec![0i32; game_config.num_players() as usize];
-                let mut after = Vec::new();
-                let mut pool = Vec::new();
-                let mut play = None::<movegen::Play>;
-                let mut out = Vec::new();
-                let mut cands = Vec::new();
-                let graphs = vocab;
-                loop {
-                    let game_idx = claimed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if game_idx >= num_games {
-                        break;
-                    }
-                    let mut rng = GameRng::from_stream(seed, game_idx);
-                    game_state.reset_and_draw_tiles(game_config, &mut rng);
-                    let mut num_turns = 0u32;
-                    loop {
-                        let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, klv);
-                        move_generator.gen_moves_unfiltered(&movegen::GenMovesParams {
-                            board_snapshot: &board_snapshot,
-                            rack: &game_state.current_player().rack,
-                            max_gen: num_candidates,
-                            num_exchanges_by_this_player: game_state.current_player().num_exchanges,
-                            pass_policy: movegen::PassPolicy::OnlyWhenForced,
-                            dynamic_leaves: None,
-                        })?;
-                        let best = move_generator.plays[0].equity.raw();
-                        let within = move_generator
-                            .plays
-                            .iter()
-                            .take_while(|m| best - m.equity.raw() <= window)
-                            .count();
-                        // the opponent's rack was dealt from the tiles the
-                        // mover cannot see, whichever move the mover makes:
-                        // one pool
-                        game_config.tiles_off_board_into(&game_state.board_tiles, &mut pool)?;
-                        game_config.take_rack(&mut pool, &game_state.current_player().rack)?;
-                        if !game_state.bag.is_empty()
-                            && within >= 2
-                            && pool.iter().map(|&c| c as usize).sum::<usize>() > rack_size
-                        {
-                            let start = cands.len();
-                            for m in &move_generator.plays[..within] {
-                                board_after(
-                                    game_config,
-                                    &game_state.board_tiles,
-                                    &m.play,
-                                    &mut after,
-                                );
-                                let openness = exact_openness(
-                                    &mut sheet_generator,
-                                    &after,
-                                    SpellTables {
-                                        game_config,
-                                        graphs,
-                                        klv,
-                                        lat,
-                                    },
-                                    (leave, no_leave),
-                                    &pool,
-                                    ln_binom,
-                                    &mut scratch,
-                                )?;
-                                cands.push((
-                                    m.equity.raw(),
-                                    openness,
-                                    glance_at(game_config, &after),
-                                ));
-                            }
-                            if cands.len() - start >= 2 {
-                                out.push(((game_idx, num_turns), start, cands.len()));
-                                weighed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            } else {
-                                cands.truncate(start);
-                            }
-                        }
-                        let play = match &mut play {
-                            Some(play) => {
-                                play.clone_from(&move_generator.plays[0].play);
-                                play
-                            }
-                            None => play.insert(move_generator.plays[0].play.clone()),
-                        };
-                        game_state.play(game_config, &mut rng, play)?;
-                        num_turns += 1;
-                        let secs = t0.elapsed().as_secs();
-                        if !quiet && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs {
-                            writeln!(
-                                boxed_stdout_or_stderr(),
-                                "After {secs} seconds, have begun {} of {num_games} games, weighed {} positions",
-                                claimed_games.load(std::sync::atomic::Ordering::Relaxed).min(num_games),
-                                weighed.load(std::sync::atomic::Ordering::Relaxed),
-                            )
-                            .ok();
-                        }
-                        match game_state.check_game_ended(game_config, &mut final_scores)? {
-                            game_state::CheckGameEnded::PlayedOut
-                            | game_state::CheckGameEnded::ZeroScores => break,
-                            game_state::CheckGameEnded::NotEnded => {}
-                        }
-                        game_state.next_turn()?;
-                    }
-                }
-                Ok((out, cands))
-            }));
-            }
-            let mut positions = Vec::new();
-            let mut all_cands = Vec::new();
-            for handle in thread_handles {
-                let (theirs, cands) =
-                    handle.join().map_err(|_| "an openness thread panicked")??;
-                let base = all_cands.len();
-                positions.extend(
-                    (theirs.into_iter()).map(|(at, start, end)| (at, base + start, base + end)),
-                );
-                all_cands.extend(cands);
-            }
-            Ok((positions, all_cands))
-        },
-    )?;
-    // in game and turn order, whichever thread played them
-    positions.sort_unstable_by_key(|&(at, ..)| at);
-    let n = positions.len();
-    if n == 0 {
-        writeln!(
-            std::io::stdout(),
-            "0 positions with 2 to {num_candidates} candidates within {} points of the best, in {:?}",
-            f64::from(window) / f64::from(equity::SCALE),
-            t0.elapsed(),
-        )?;
-        return Ok(());
-    }
-    let points = f64::from(equity::SCALE);
-    let num_cands: usize = positions.iter().map(|&(_, start, end)| end - start).sum();
-    writeln!(
-        std::io::stdout(),
-        "{n} positions with 2 to {num_candidates} candidates within {} points of the best ({:.2} a position), in {:?}",
-        f64::from(window) / points,
-        num_cands as f64 / n as f64,
-        t0.elapsed(),
-    )?;
-    // what the candidates leave the opponent: its spread, and the least open
-    // candidate's saving against the best's, and the equity it costs, each
-    // position's labels in one kept list
-    let mut labels = Vec::new();
-    for (name, label) in [
-        (
-            "best score",
-            (|o: &BoardOpenness| o.best_score / f64::from(equity::SCALE))
-                as fn(&BoardOpenness) -> f64,
-        ),
-        ("best equity", |o: &BoardOpenness| {
-            o.best_equity / f64::from(equity::SCALE)
-        }),
-        ("bingo%", |o: &BoardOpenness| 100.0 * o.bingo),
-    ] {
-        let (mut spread, mut saved, mut cost) = (0.0, 0.0, 0.0);
-        for &(_, start, end) in &positions {
-            let cands = &all_cands[start..end];
-            labels.clear();
-            labels.extend(cands.iter().map(|(_, o, _)| label(o)));
-            let lo = labels.iter().copied().fold(f64::INFINITY, f64::min);
-            let hi = labels.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let least = least_of(&labels, |&x| x);
-            spread += hi - lo;
-            saved += labels[0] - labels[least];
-            cost += f64::from(cands[0].0 - cands[least].0) / points;
-        }
-        writeln!(
-            std::io::stdout(),
-            "  the opponent's {name}: spread {:.3} a position; the least open candidate leaves {:.3} less than the best by equity, for {:.3} points of equity",
-            spread / n as f64,
-            saved / n as f64,
-            cost / n as f64,
-        )?;
-    }
-    // over every pair of candidates in a position, how often a count orders
-    // them as the opponent's best score does (Kendall's rank correlation over
-    // the pairs they tell apart), and how often its least is the least open
-    // candidate
-    type Count = fn(&Candidate) -> f64;
-    let counts: [(&str, Count); 8] = [
-        ("equity", |c| f64::from(c.0)),
-        ("anchors", |c| f64::from(c.2.anchors)),
-        ("premium anchors", |c| f64::from(c.2.premium_anchors)),
-        ("word-premium anchors", |c| {
-            f64::from(c.2.word_premium_anchors)
-        }),
-        ("bingo lanes", |c| f64::from(c.2.bingo_lanes)),
-        ("stretches", |c| f64::from(c.2.stretches)),
-        ("bingo stretches", |c| f64::from(c.2.bingo_stretches)),
-        ("word-premium stretches", |c| {
-            f64::from(c.2.word_premium_stretches)
-        }),
-    ];
-    writeln!(
-        std::io::stdout(),
-        "  against the opponent's best score  kendall   picks the least open"
-    )?;
-    for (name, count) in counts {
-        let (mut agree, mut disagree, mut picks) = (0u64, 0u64, 0u64);
-        for &(_, start, end) in &positions {
-            let cands = &all_cands[start..end];
-            for a in 0..cands.len() {
-                for b in a + 1..cands.len() {
-                    let dx = count(&cands[a]) - count(&cands[b]);
-                    let dy = cands[a].1.best_score - cands[b].1.best_score;
-                    if dx * dy > 0.0 {
-                        agree += 1;
-                    } else if dx * dy < 0.0 {
-                        disagree += 1;
-                    }
-                }
-            }
-            picks += u64::from(least_of(cands, count) == least_of(cands, |c| c.1.best_score));
-        }
-        writeln!(
-            std::io::stdout(),
-            "  {name:<34} {:>+.3}    {:>6.2}%",
-            (agree as f64 - disagree as f64) / (agree + disagree).max(1) as f64,
-            100.0 * picks as f64 / n as f64,
         )?;
     }
     Ok(())
@@ -11153,6 +10652,7 @@ fn compare_seats<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wolges::infer::each_tally_of_size;
 
     #[test]
     #[inline]
@@ -12209,39 +11709,6 @@ WCMP_P1_SCORE 402.000000
 
     #[test]
     #[inline]
-    fn board_after_puts_down_what_a_move_places_and_least_of_keeps_the_first() {
-        let game_config = game_config::make_english_game_config();
-        let dim = game_config.board_layout().dim();
-        let mut board_tiles = vec![0u8; dim.rows as usize * dim.cols as usize];
-        board_tiles[dim.at_row_col(7, 8).unwrap()] = 9;
-        let mut after = Vec::new();
-        board_after(
-            &game_config,
-            &board_tiles,
-            &movegen::Play::Place {
-                down: false,
-                lane: 7,
-                idx: 7,
-                word: [17u8, 0, 19][..].into(),
-                score: equity::Equity::new(0),
-            },
-            &mut after,
-        );
-        assert_eq!(
-            (
-                after[dim.at_row_col(7, 7).unwrap()],
-                after[dim.at_row_col(7, 8).unwrap()],
-                after[dim.at_row_col(7, 9).unwrap()]
-            ),
-            (17, 9, 19)
-        );
-        assert_eq!(after.iter().filter(|&&t| t != 0).count(), 3);
-        assert_eq!(least_of(&[3.0, 1.0, 1.0, 2.0], |&x| x), 1);
-        assert_eq!(least_of(&[] as &[f64], |&x| x), 0);
-    }
-
-    #[test]
-    #[inline]
     fn a_seat_hands_over_to_its_end_picker_once_the_bag_is_empty() {
         type Picker<'a> = move_picker::MovePicker<'a, kwg::Node24, kwg::Node24>;
         let mut own: Picker = move_picker::MovePicker::Hasty;
@@ -12421,55 +11888,6 @@ WCMP_P1_SCORE 402.000000
             known > 100 && unknown > 0,
             "{known} known, {unknown} unknown"
         );
-    }
-
-    #[test]
-    fn openness_moves_takes_one_candidate() {
-        let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
-        let game_config = game_config::GameConfig::Static(game_config::StaticGameConfig {
-            rack_size: 5,
-            ..english
-        });
-        let mut words = ["AE", "AT", "EAT", "TEA", "ATE", "TA", "TE"]
-            .iter()
-            .map(|word| word.bytes().map(|c| c - b'A' + 1).collect::<Vec<u8>>()[..].into())
-            .collect::<Vec<bites::Bites>>();
-        words.sort_unstable();
-        let kwg_bytes = build::build(
-            build::BuildContent::Gaddawg,
-            build::BuildLayout::Wolges,
-            build::BuildOrder::Sorted,
-            &words,
-        )
-        .unwrap();
-        let dir = format!(
-            "{}/target/openness_moves-{}",
-            env!("CARGO_MANIFEST_DIR"),
-            std::process::id()
-        );
-        std::fs::create_dir_all(&dir).unwrap();
-        let kwg_path = format!("{dir}/words.kwg");
-        std::fs::write(&kwg_path, &kwg_bytes).unwrap();
-        // openness_moves itself, not run: run reaches every command, and its
-        // codegen is the whole binary's
-        let kwg = read_kwg(&game_config, &kwg_path, false).unwrap();
-        let klv = read_klv(&game_config, "-").unwrap();
-        openness_moves(
-            game_config,
-            kwg,
-            klv,
-            OpennessMovesParams {
-                num_games: 1,
-                seed: Some(1),
-                threads: 1,
-                window: 0,
-                num_candidates: 1,
-                quiet: true,
-            },
-        )
-        .unwrap();
-        std::fs::remove_file(&kwg_path).unwrap();
-        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
