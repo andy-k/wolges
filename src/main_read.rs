@@ -2016,7 +2016,11 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             writer.flush()?;
             Ok(())
         }
-        Task::WoadwageCheck { graph_file, words } => {
+        Task::WoadwageCheck {
+            graph_file,
+            words,
+            jumbled,
+        } => {
             let alphabet = make_alphabet()?;
             let (_, graph) = graph_file.load_with_graph(Some(&alphabet))?;
             let reader = alphabet::AlphabetReader::new_for_words(&alphabet);
@@ -2031,7 +2035,11 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             let mut writer = std::io::BufWriter::new(std::io::stdout());
             let mut accepted = true;
             for tiles in &words {
-                let partitionings = woadwage::partitionings(&graph, tiles);
+                let partitionings = if jumbled {
+                    woadwage::jumbled_partitionings(&graph, tiles)
+                } else {
+                    woadwage::partitionings(&graph, tiles)
+                };
                 accepted &= !partitionings.is_empty();
                 write_joined(&mut writer, &alphabet, tiles, tiles.len())?;
                 writer.write_all(b":")?;
@@ -3373,6 +3381,11 @@ enum Task {
         graph_file: WordGraph,
         #[arg(required = true, help = "the words")]
         words: Vec<String>,
+        #[arg(
+            long,
+            help = "under jumbled Woadwage rules, a part any arrangement of a word (the word graph is then a kad)"
+        )]
+        jumbled: bool,
     },
     #[command(about = "checks if all words are valid (using dawg)")]
     KwgCheck {

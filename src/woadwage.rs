@@ -154,6 +154,22 @@ pub fn partitionings<N: Node>(graph: &Kwg<N>, word: &[u8]) -> Vec<usize> {
     partitionings_by(word, |tiles| from_root(graph, tiles))
 }
 
+// each way a word reads under jumbled woadwage rules, by the first part's
+// length (partitionings_by): a part is any arrangement of a word, whose
+// alphagram the kad holds
+pub fn jumbled_partitionings<N: Node>(kad: &Kwg<N>, word: &[u8]) -> Vec<usize> {
+    if kad.0.is_empty() || word.is_empty() || word.contains(&0) {
+        return Vec::new();
+    }
+    let mut alphagram = Vec::with_capacity(word.len());
+    partitionings_by(word, |tiles| {
+        alphagram.clear();
+        alphagram.extend_from_slice(tiles);
+        alphagram.sort_unstable();
+        from_root(kad, &alphagram)
+    })
+}
+
 struct AnagramFrame {
     next: i32,
     restart: i32,
@@ -317,6 +333,54 @@ mod tests {
         let tiles = [[1; 150], [2; 150]].concat();
         assert_eq!(partitionings(&long, &tiles[..250]), [150]);
         assert!(partitionings(&long, &tiles[..251]).is_empty());
+    }
+
+    #[test]
+    fn lists_each_way_a_word_reads_as_jumbles_of_words() {
+        let words = vec![
+            vec![4, 1],
+            vec![2, 3],
+            vec![4, 1, 2, 3],
+            vec![4],
+            vec![1, 1],
+        ];
+        let kad = crate::jumbled_woadwage::tests::kad_for(&words);
+        let alphagram = |tiles: &[u8]| {
+            let mut tiles = tiles.to_vec();
+            tiles.sort_unstable();
+            tiles
+        };
+        let alphagrams = words
+            .iter()
+            .map(|word| alphagram(word))
+            .collect::<BTreeSet<_>>();
+        let is_jumble = |tiles: &[u8]| alphagrams.contains(&alphagram(tiles));
+        for word in tile_strings(&[1, 2, 3, 4, 5], 6) {
+            let expected = (word.len()..=word.len())
+                .chain(1..word.len())
+                .filter(|&k| {
+                    k > 0 && is_jumble(&word[..k]) && (k == word.len() || is_jumble(&word[k..]))
+                })
+                .collect::<Vec<_>>();
+            let got = jumbled_partitionings(&kad, &word);
+            assert_eq!(got, expected, "{word:?}");
+            assert_eq!(
+                !got.is_empty(),
+                crate::jumbled_woadwage::accepts(&kad, &word),
+                "{word:?}"
+            );
+        }
+        assert_eq!(jumbled_partitionings(&kad, &[3, 2, 1, 4]), [4, 2]);
+        assert_eq!(jumbled_partitionings(&kad, &[3, 2, 4, 1, 4]), [4]);
+        assert!(jumbled_partitionings(&kad, &[4, 0, 1]).is_empty());
+        let long =
+            crate::jumbled_woadwage::tests::kad_for(&[vec![1; 150], vec![2; 100], vec![1; 44]]);
+        assert_eq!(
+            jumbled_partitionings(&long, &[vec![2; 100], vec![1; 150]].concat()),
+            [100]
+        );
+        // 300 of a tile reads only as two jumbles of the 150
+        assert_eq!(jumbled_partitionings(&long, &[1; 300]), [150]);
     }
 
     #[test]
