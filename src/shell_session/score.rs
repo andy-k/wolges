@@ -1,0 +1,182 @@
+// Copyright (C) 2020-2026 Andy Kurnia.
+
+use super::{Seat, Session, completed};
+use std::io::Write;
+use wolges::{equity, error, game_state, movegen, notation, play_scorer};
+
+const USAGE: &str = "score MOVE ..., each MOVE as play takes it: pass, exch TILES, or 8D WORD";
+
+impl Session {
+    // each move given (as play takes it, several in a row), checked and scored
+    // on the position shown without being played, the side to move's rack as
+    // play takes it, a line each: its equity and the move as the scorer writes
+    // it (with the move as typed, where it was written otherwise), then the
+    // words it makes that the lexicon lacks; or the move as typed and why it
+    // is no move there
+    pub(super) fn score(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        if self.final_scores.is_some() {
+            return Err("the game is over".into());
+        }
+        if args.is_empty() {
+            return Err(USAGE.into());
+        }
+        let mut rest = args;
+        while !rest.is_empty() {
+            let taken = match rest {
+                [pass, ..] if pass == "pass" => 1,
+                [_, _, ..] => 2,
+                _ => return Err(USAGE.into()),
+            };
+            let (typed, after) = rest.split_at(taken);
+            rest = after;
+            if let Err(e) = self.score_one(typed, out) {
+                write_typed(out, typed)?;
+                writeln!(out, ": {e}")?;
+            }
+        }
+        Ok(())
+    }
+
+    // a move as typed, scored as score says, its line written only once it is
+    fn score_one(&mut self, typed: &[String], out: &mut impl Write) -> error::Returns<()> {
+        // what a seat given held, as play takes it: what it was known to hold,
+        // plus whatever the move needs that was not there
+        let given = self.seats[self.state.turn as usize] == Seat::Given;
+        let needed = given.then(|| self.tiles_needed(typed)).transpose()?;
+        let read = needed.as_ref().map_or(typed, |(_, read, _)| &read[..]);
+        let dim = self.game_config.board_layout().dim();
+        let play = match read {
+            [pass] if pass == "pass" => movegen::Play::Exchange {
+                tiles: [][..].into(),
+            },
+            [exch, tiles] if exch == "exch" => {
+                self.readers.racks.set_word(tiles, &mut self.play_tiles)?;
+                movegen::Play::Exchange {
+                    tiles: self.play_tiles[..].into(),
+                }
+            }
+            [coord, word] => {
+                let coord = notation::parse_coord(coord, dim).ok_or("no such coordinate")?;
+                notation::read_place_word(
+                    &self.readers.plays,
+                    &self.state.board_tiles,
+                    dim,
+                    &coord,
+                    word,
+                    &mut self.play_tiles,
+                )?;
+                movegen::Play::Place {
+                    down: coord.down,
+                    lane: coord.lane,
+                    idx: coord.idx,
+                    word: self.play_tiles[..].into(),
+                    score: equity::Equity::ZERO,
+                }
+            }
+            _ => return Err(USAGE.into()),
+        };
+        let mut scratch = self.score_state.take();
+        let state = match needed {
+            Some((tiles, _, hidden)) => {
+                let state =
+                    scratch.get_or_insert_with(|| game_state::GameState::new(self.game_config));
+                state.clone_from(&self.state);
+                let mover = state.turn as usize;
+                state.players[mover].rack = match hidden {
+                    true => tiles,
+                    false => completed(&state.players[mover].rack, &tiles),
+                };
+                &*state
+            }
+            None => &self.state,
+        };
+        let board_snapshot = &movegen::BoardSnapshot::new(
+            &self.state.board_tiles,
+            self.game_config,
+            self.walk_vocab()?,
+            self.klv,
+        );
+        let (invalid, ends) = &mut self.score_words;
+        let scored = (self.play_scorer).score_play(board_snapshot, state, play, (invalid, ends));
+        self.score_state = scratch;
+        let (canonical, play, equity) = match scored? {
+            play_scorer::ScoredPlay::Refused(e) => return Err(e),
+            play_scorer::ScoredPlay::Scored {
+                canonical,
+                play,
+                equity,
+            } => (canonical, play, equity),
+        };
+        write!(
+            out,
+            "{:>8.3} {}",
+            equity::Equity::new(equity).as_f64(),
+            play.fmt(board_snapshot)?
+        )?;
+        if !canonical {
+            write!(out, ", typed ")?;
+            write_typed(out, typed)?;
+        }
+        let alphabet = self.game_config.alphabet();
+        let starts = std::iter::once(0).chain(ends.iter().copied());
+        for (k, (from, &to)) in starts.zip(ends.iter()).enumerate() {
+            let before = if k == 0 {
+                "; not in the lexicon: "
+            } else {
+                ", "
+            };
+            write!(out, "{before}")?;
+            for &tile in &invalid[from..to] {
+                write!(out, "{}", alphabet.of_board(tile).unwrap_or("?"))?;
+            }
+        }
+        writeln!(out)?;
+        Ok(())
+    }
+}
+
+// a move as typed, its words a space apart
+fn write_typed(out: &mut impl Write, typed: &[String]) -> std::io::Result<()> {
+    for (k, word) in typed.iter().enumerate() {
+        write!(out, "{}{word}", if k == 0 { "" } else { " " })?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{run, session};
+
+    // five moves from AETAETE on an empty board, none of them played: AT; TEA
+    // away from the star; an exchange typed out of tile order; a pass; and
+    // TATE, which the lexicon lacks
+    #[test]
+    fn score_checks_and_scores_each_move_without_playing_it() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE"] {
+            run(&mut session, line).unwrap();
+        }
+        let words = "8G AT 8D TEA exch TEA pass 8E TATE"
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let mut out = Vec::new();
+        session.score(&words, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 5, "{text}");
+        assert!(lines[0].ends_with(" 8G AT 4"), "{text}");
+        assert_eq!(lines[1], "8D TEA: word does not cover starting square");
+        assert!(lines[2].ends_with(" Exch. AET, typed exch TEA"), "{text}");
+        assert!(lines[3].ends_with(" Pass"), "{text}");
+        assert!(
+            lines[4].ends_with(" 8E TATE 8; not in the lexicon: TATE"),
+            "{text}"
+        );
+        assert!(session.game.as_ref().unwrap().turns.is_empty());
+        assert!(session.score(&words[..1], &mut Vec::new()).is_err());
+    }
+}

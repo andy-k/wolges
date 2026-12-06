@@ -13,6 +13,7 @@ use wolges::{
 };
 
 mod hooks;
+mod score;
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 
@@ -612,6 +613,8 @@ pub struct Session {
     move_generator: movegen::KurniaMoveGenerator,
     infer_generator: movegen::KurniaMoveGenerator,
     hooks: Vec<wolges::hooks::Hook>, // the last hooks listed, for the next
+    score_state: Option<game_state::GameState>, // score's, for a seat given
+    score_words: (Vec<u8>, Vec<usize>), // score's missing words, each's end
     play_scorer: play_scorer::PlayScorer,
     sim: Option<Sim>, // of the position shown; any change to the game ends it
     sim_generator: Option<movegen::KurniaMoveGenerator>, // an ended sim's
@@ -839,6 +842,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "hooks",
         "list each empty square beside a tile with the letters a tile placed there may be to make a word across and down (none if no letter does)",
     ),
+    (
+        "score MOVE ...",
+        "check and score each MOVE (as play takes it) without playing it: its equity, the move as written to be played, and the words it makes that the lexicon lacks, or why it is no move",
+    ),
     ("log", "list the commands that built this session"),
     (
         "save FILE",
@@ -938,6 +945,8 @@ impl Session {
             move_generator: movegen::KurniaMoveGenerator::new(game_config),
             infer_generator: movegen::KurniaMoveGenerator::new(game_config),
             hooks: Vec::new(),
+            score_state: None,
+            score_words: (Vec::new(), Vec::new()),
             play_scorer: play_scorer::PlayScorer::new(),
             sim: None,
             sim_generator: None,
@@ -2547,6 +2556,7 @@ impl Session {
                 return Err("nothing runs in the background".into());
             }
             "hooks" => return self.hooks(args, &mut std::io::stdout()),
+            "score" => return self.score(args, &mut std::io::stdout()),
             "gen" => {
                 let n = match args {
                     [] => DEFAULT_GEN_COUNT,
