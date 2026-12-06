@@ -2871,6 +2871,8 @@ impl Session {
                 positional: None,
                 dynamic_root: None,
                 turn_time: None,
+                endgame_search: None,
+                emptying_search: None,
             },
         )?;
         simmer.reseed(self.position_seed());
@@ -3124,6 +3126,8 @@ impl Session {
                         positional: None,
                         dynamic_root: None,
                         turn_time: None,
+                        endgame_search: None,
+                        emptying_search: None,
                     },
                 )?,
             };

@@ -1014,6 +1014,8 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                 positional: None,
                 dynamic_root: None,
                 turn_time: None,
+                endgame_search: None,
+                emptying_search: None,
             },
         )
     };
@@ -1313,6 +1315,8 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             positional: None,
                             dynamic_root: None,
                             turn_time: None,
+                            endgame_search: None,
+                            emptying_search: None,
                         },
                         deft_window: move_picker::DEFAULT_DEFT_WINDOW,
                     },
