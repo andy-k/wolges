@@ -1560,7 +1560,17 @@ impl LanePool {
     // buffers emptied in place when its budget is unbounded (no memory limit)
     fn adopt_deal(&mut self, deal: &Deal, most: usize) {
         if self.deal != *deal {
-            self.deal.clone_from(deal);
+            let Deal {
+                pool,
+                mover,
+                budget,
+            } = deal;
+            for (own, given) in [(&mut self.deal.pool, pool), (&mut self.deal.mover, mover)] {
+                own.clear();
+                own.reserve_exact(given.len());
+                own.extend_from_slice(given);
+            }
+            self.deal.budget = *budget;
             self.places = [0xff; 256];
             let mut kinds = 0u32;
             for &tile in &deal.pool {
