@@ -27,11 +27,6 @@ pub const DEFAULT_DEFT_WINDOW: i32 = equity::SCALE;
 // three points: how far below its best deft takes a move that leaves exactly
 // one tile in the bag
 const DEFT_ONE_WINDOW: i32 = 3 * equity::SCALE;
-// of the moves out in two hopes may open a second place, how many it values
-// again with their leftover's real outs; and of its best moves, how many it
-// values again on the board after each
-const OUT_IN_TWO_OPENERS: usize = 16;
-const OUT_IN_TWO_CHECKED: usize = 3;
 
 pub struct FieldShape {
     pub max_gen: usize,
@@ -1487,8 +1482,8 @@ struct Lists {
 // sets of replies it walks, the sets of replies that block an out (num_sets of
 // them, one after another as a set's words), each choice's own in sets once
 // made, a choice's outs standing, the outs with their blocking sets, the
-// values and hopes, the choices hoping, an order, the real outs of an opener,
-// and the outs after a choice by score and zone
+// values and hopes, an order, the real outs of an opener, and the outs after a
+// choice by score and zone
 #[derive(Default)]
 struct Temps {
     changed: PlaySet,
@@ -1501,7 +1496,6 @@ struct Temps {
     outs: Vec<(i64, usize)>,
     values: Vec<i64>,
     hopes: Vec<i64>,
-    hoping: Vec<usize>,
     order: Vec<usize>,
     real: Vec<(i64, usize)>,
     after_outs: Vec<(i64, Squares)>,
@@ -1843,9 +1837,12 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
     // leaves standing, or the mover stuck if it leaves none (the movegen's
     // penalty and twice the mover's rack). The plays on the board after it are
     // those of the board as it is that it leaves standing off its zone's
-    // lanes, and those a generation of those lanes alone finds
+    // lanes, and those a generation of those lanes alone finds. None when the
+    // rack cannot make it, or as soon as a reply holds it to floor or below:
+    // the other side's best out it leaves standing is weighed first, before
+    // either generation
     #[inline]
-    fn value_after(&self, scratch: &mut Scratch, i: usize) -> Option<i64> {
+    fn value_after(&self, scratch: &mut Scratch, i: usize, floor: i64) -> Option<i64> {
         let choice = &self.choices[i];
         let game_config = self.board_snapshot.game_config;
         let dim = game_config.board_layout().dim();
@@ -1873,13 +1870,24 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         let s_m = choice.score;
         let c = s_m + self.other_twice;
         if kept.is_empty() {
-            return Some(c);
+            return (c > floor).then_some(c);
         }
         let kept_twice = twice(game_config, kept);
+        let Temps {
+            changed,
+            t,
+            after_outs: outs,
+            ..
+        } = temps;
+        if self
+            .standing_out_cap(choice, kept_twice, changed, t)
+            .is_some_and(|cap| cap <= floor)
+        {
+            return None;
+        }
         let stuck = -i64::from(equity::ENDGAME_PENALTY_BASE) - kept_twice;
         let (rows, cols) = zone_lanes_on_board(dim, &choice.footprint.zone);
         // the mover's outs after it, best first, by score and zone
-        let outs = &mut temps.after_outs;
         outs.clear();
         outs.extend(
             self.standing_outs(choice, rows, cols)
@@ -1902,19 +1910,24 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             Some(&(best, _)) => c + best,
             None => s_m + stuck,
         };
-        let mut reply = |s_x: i64, w_x: i64, out: bool, fills: &Squares| {
+        if v <= floor {
+            return None;
+        }
+        let reply = |s_x: i64, w_x: i64, out: bool, fills: &Squares| {
             if out {
-                v = v.min(s_m - s_x - kept_twice);
-                return;
+                return s_m - s_x - kept_twice;
             }
             match outs.iter().find(|(_, zone)| !fills.meets(zone)) {
-                Some(&(s_u, _)) => v = v.min(c - w_x + s_u),
-                None => v = v.min(s_m - s_x + stuck),
+                Some(&(s_u, _)) => c - w_x + s_u,
+                None => s_m - s_x + stuck,
             }
         };
         for r in &self.replies {
             if !choice.footprint.fills.meets(&r.footprint.zone) && !r.footprint.on(rows, cols) {
-                reply(r.score, r.weight, r.out, &r.footprint.fills);
+                v = v.min(reply(r.score, r.weight, r.out, &r.footprint.fills));
+                if v <= floor {
+                    return None;
+                }
             }
         }
         gen_plays(
@@ -1931,17 +1944,50 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             }
             used_tiles(&m.play, used);
             let s_x = play_score(&m.play);
-            reply(
+            v = v.min(reply(
                 s_x,
                 s_x + twice(game_config, used),
                 used.len() == other_rack.len(),
                 &footprint_on_board(dim, after, &m.play).fills,
-            );
+            ));
+            if v <= floor {
+                return None;
+            }
         }
         Some(v)
     }
 
-    // the move to play instead of the play at fewest, if any
+    // what a choice is worth at most while the other side has an out it leaves
+    // standing on the board as it is: its score, less the best such out's,
+    // less twice the rack it leaves (left_twice); none when it leaves none.
+    // Worked out in changed and t
+    #[inline]
+    fn standing_out_cap(
+        &self,
+        choice: &Choice,
+        left_twice: i64,
+        changed: &mut PlaySet,
+        t: &mut PlaySet,
+    ) -> Option<i64> {
+        let n = self.replies.len();
+        changed.reset(n);
+        t.reset(n);
+        self.changed_by(&choice.footprint.fills, changed);
+        for ((x, &o), &k) in t.0.iter_mut().zip(&self.going_out.0).zip(&changed.0) {
+            *x = o & !k;
+        }
+        t.first()
+            .map(|p| choice.score - self.replies[p].score - left_twice)
+    }
+
+    // the move to play instead of the play at fewest, if any: of every move
+    // valued again on the board after it, the best (on a tie, the higher
+    // valued on footprints -- raised, when it may open a second place -- then
+    // the first generated), when it beats the play at fewest. Taken most
+    // hopeful first, each is valued only so far as it can still beat the best
+    // before it: one that may open a second place first against the other
+    // side's out it leaves standing, then against its raised value, which its
+    // value after never passes
     #[inline]
     fn pick(
         &self,
@@ -1949,40 +1995,64 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         plays: &[movegen::ValuedMove],
         fewest: usize,
     ) -> Option<movegen::Play> {
+        let game_config = self.board_snapshot.game_config;
         let fewest_play = &plays[fewest].play;
         let fewest_at = self.choices.iter().position(|c| c.play == *fewest_play)?;
-        let fewest_value = self.value_after(scratch, fewest_at)?;
+        let fewest_value = self.value_after(scratch, fewest_at, i64::MIN)?;
         if self.lead + fewest_value > 0 {
             return None;
         }
         self.values_and_hopes_in(&mut scratch.temps);
         let mut values = std::mem::take(&mut scratch.temps.values);
         let hopes = std::mem::take(&mut scratch.temps.hopes);
-        self.raise_openers(scratch, &mut values, &hopes);
-        // the best few by value (a move that wins, if any does), valued again
-        // on the board after each; the best of those, if it beats the play at
-        // fewest
         let mut order = std::mem::take(&mut scratch.temps.order);
         order.clear();
         order.extend(0..self.choices.len());
-        order.sort_unstable_by_key(|&i| (std::cmp::Reverse(values[i]), i));
-        let mut best: Option<(i64, usize)> = None;
-        for &i in order.iter().take(OUT_IN_TWO_CHECKED) {
-            if self.choices[i].play == *fewest_play {
+        order.sort_unstable_by_key(|&i| (std::cmp::Reverse(values[i].max(hopes[i])), i));
+        // the best so far: its value after, its value, and its place
+        let mut best: Option<(i64, i64, usize)> = None;
+        for &i in order.iter() {
+            let choice = &self.choices[i];
+            if choice.play == *fewest_play {
                 continue;
             }
-            let Some(v) = self.value_after(scratch, i) else {
-                continue;
+            // whether a move worth v after and value on footprints takes the
+            // best's place
+            let beats = |v: i64, value: i64| match best {
+                None => v > fewest_value,
+                Some((b, b_value, at)) => {
+                    (v, value, std::cmp::Reverse(i)) > (b, b_value, std::cmp::Reverse(at))
+                }
             };
-            if best.is_none_or(|(b, _)| v > b) {
-                best = Some((v, i));
+            if hopes[i] > values[i] {
+                let Temps { changed, t, .. } = &mut scratch.temps;
+                let left_twice = twice(game_config, self.left(choice));
+                if self
+                    .standing_out_cap(choice, left_twice, changed, t)
+                    .is_some_and(|cap| !beats(cap, i64::MAX))
+                {
+                    continue;
+                }
+                values[i] = values[i].max(self.value_with_real_outs(scratch, i));
+                if !beats(values[i], values[i]) {
+                    continue;
+                }
+            }
+            let floor = match best {
+                Some((b, ..)) if beats(b, values[i]) => b - 1,
+                Some((b, ..)) => b,
+                None => fewest_value,
+            };
+            if let Some(v) = self.value_after(scratch, i, floor)
+                && beats(v, values[i])
+            {
+                best = Some((v, values[i], i));
             }
         }
         scratch.temps.values = values;
         scratch.temps.hopes = hopes;
         scratch.temps.order = order;
-        best.filter(|&(v, _)| v > fewest_value)
-            .map(|(_, i)| self.choices[i].play.clone())
+        best.map(|(_, _, i)| self.choices[i].play.clone())
     }
 
     // every choice's value on footprints alone, with the outs standing now;
@@ -2080,11 +2150,13 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         }
     }
 
-    // the choices with the best hopes above their values, their values raised
-    // to those with their leftover's real outs on the board after each, the
-    // other side's replies still those standing
+    // a choice's value with its leftover's real outs on the board after it,
+    // the other side's replies still those standing: what one that may open a
+    // second place is raised to, and never below its value after
     #[inline]
-    fn raise_openers(&self, scratch: &mut Scratch, values: &mut [i64], hopes: &[i64]) {
+    fn value_with_real_outs(&self, scratch: &mut Scratch, i: usize) -> i64 {
+        let choice = &self.choices[i];
+        let left = self.left(choice);
         let game_config = self.board_snapshot.game_config;
         let dim = game_config.board_layout().dim();
         let n = self.replies.len();
@@ -2100,73 +2172,60 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             t,
             sets,
             num_sets,
-            outs,
-            hoping,
-            order,
             real,
             ..
         } = temps;
         changed.reset(n);
         acc.reset(n);
         t.reset(n);
-        hoping.clear();
-        hoping.extend((0..self.choices.len()).filter(|&i| hopes[i] > values[i]));
-        hoping.sort_unstable_by(|&a, &b| hopes[b].cmp(&hopes[a]).then(a.cmp(&b)));
-        for &i in hoping.iter().take(OUT_IN_TWO_OPENERS) {
-            let choice = &self.choices[i];
-            let left = self.left(choice);
-            glance::board_after(
-                game_config,
-                &self.game_state.board_tiles,
-                &choice.play,
-                after,
-            );
-            let (rows, cols) = zone_lanes_on_board(dim, &choice.footprint.zone);
-            // each real out's blocking set, from the first of sets on
-            let w = self.words;
-            sets.clear();
-            *num_sets = 0;
-            real.clear();
-            for (s, fp) in self.standing_outs(choice, rows, cols) {
-                let at = next_set(sets, num_sets, w);
-                self.blocking(&fp.zone, &mut sets[at * w..(at + 1) * w]);
-                real.push((s, at));
-            }
-            gen_plays(generator, self.board_snapshot, after, left, rows, cols);
-            for p in (generator.plays.iter()).filter(|p| tiles_placed(&p.play) == left.len()) {
-                let at = next_set(sets, num_sets, w);
-                self.blocking(
-                    &footprint_on_board(dim, after, &p.play).zone,
-                    &mut sets[at * w..(at + 1) * w],
-                );
-                real.push((play_score(&p.play), at));
-            }
-            // by score, highest first, ties as found
-            order.clear();
-            order.extend(0..real.len());
-            order.sort_unstable_by_key(|&k| (std::cmp::Reverse(real[k].0), k));
-            outs.clear();
-            outs.extend(order.iter().map(|&k| real[k]));
-            self.changed_by(&choice.footprint.fills, changed);
-            let (value, _) = self.value_on_footprints(
-                changed,
-                choice.score,
-                twice(game_config, left),
-                outs,
-                sets,
-                FootprintScratch { acc, t },
-            );
-            values[i] = values[i].max(value);
+        glance::board_after(
+            game_config,
+            &self.game_state.board_tiles,
+            &choice.play,
+            after,
+        );
+        let (rows, cols) = zone_lanes_on_board(dim, &choice.footprint.zone);
+        // each real out's blocking set, from the first of sets on
+        let w = self.words;
+        sets.clear();
+        *num_sets = 0;
+        real.clear();
+        for (s, fp) in self.standing_outs(choice, rows, cols) {
+            let at = next_set(sets, num_sets, w);
+            self.blocking(&fp.zone, &mut sets[at * w..(at + 1) * w]);
+            real.push((s, at));
         }
+        gen_plays(generator, self.board_snapshot, after, left, rows, cols);
+        for p in (generator.plays.iter()).filter(|p| tiles_placed(&p.play) == left.len()) {
+            let at = next_set(sets, num_sets, w);
+            self.blocking(
+                &footprint_on_board(dim, after, &p.play).zone,
+                &mut sets[at * w..(at + 1) * w],
+            );
+            real.push((play_score(&p.play), at));
+        }
+        // by score, highest first, ties as found (each set after the last)
+        real.sort_unstable_by_key(|&(s, at)| (std::cmp::Reverse(s), at));
+        self.changed_by(&choice.footprint.fills, changed);
+        let (value, _) = self.value_on_footprints(
+            changed,
+            choice.score,
+            twice(game_config, left),
+            real,
+            sets,
+            FootprintScratch { acc, t },
+        );
+        value
     }
 }
 
 // out in two, with the bag empty and two players: each of the mover's moves
 // valued against the other side's best reply, on footprints from one
 // generation of each rack on the board as it is; the moves that may open a
-// second place valued again with their leftover's real outs; and the best few
-// valued again on the board after each. Their best, when the play at fewest
-// does not win by its own value and that best beats it
+// second place valued again with their leftover's real outs; and every move
+// valued again on the board after it -- each only so far as a bound leaves it
+// a chance to beat the best found before it. Their best, when the play at
+// fewest does not win by its own value and that best beats it
 #[inline]
 fn out_in_two<N: kwg::Node, L: kwg::Node>(
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
@@ -3509,6 +3568,16 @@ mod tests {
             let mut temps = Temps::default();
             self.values_and_hopes_in(&mut temps);
             (temps.values, temps.hopes)
+        }
+
+        // every choice whose hope is above its value, its value raised to that
+        // with its leftover's real outs
+        fn raise_openers(&self, scratch: &mut Scratch, values: &mut [i64], hopes: &[i64]) {
+            for i in 0..self.choices.len() {
+                if hopes[i] > values[i] {
+                    values[i] = values[i].max(self.value_with_real_outs(scratch, i));
+                }
+            }
         }
     }
 
@@ -5759,6 +5828,61 @@ mod tests {
         first: &OutInTwo<'_, N, L>,
         i: usize,
     ) -> i64 {
+        let outs = first
+            .standing_outs(&first.choices[i], 0, 0)
+            .map(|(s, fp)| (s, fp.zone.clone()))
+            .collect::<Vec<_>>();
+        value_on_footprints_against(first, i, &outs)
+    }
+
+    // a choice's value on footprints as value_on_footprints_by_hand reckons
+    // it, but against its leftover's outs on the board after it, from a whole
+    // generation there
+    #[inline]
+    fn value_with_outs_after_by_hand<N: kwg::Node, L: kwg::Node>(
+        first: &OutInTwo<'_, N, L>,
+        i: usize,
+        scratch: &mut Scratch,
+    ) -> i64 {
+        let choice = &first.choices[i];
+        let game_config = first.board_snapshot.game_config;
+        let dim = game_config.board_layout().dim();
+        let left = first.left(choice);
+        glance::board_after(
+            game_config,
+            &first.game_state.board_tiles,
+            &choice.play,
+            &mut scratch.after,
+        );
+        gen_plays(
+            &mut scratch.generator,
+            first.board_snapshot,
+            &scratch.after,
+            left,
+            !0,
+            !0,
+        );
+        let mut outs = (scratch.generator.plays.iter())
+            .filter(|m| tiles_placed(&m.play) == left.len())
+            .map(|m| {
+                (
+                    play_score(&m.play),
+                    footprint(dim, &scratch.after, &m.play).unwrap().zone,
+                )
+            })
+            .collect::<Vec<_>>();
+        outs.sort_unstable_by_key(|&(s, _)| std::cmp::Reverse(s));
+        value_on_footprints_against(first, i, &outs)
+    }
+
+    // a choice's value against the other side's moves it leaves standing on
+    // the board as it is and these outs of the mover, best first
+    #[inline]
+    fn value_on_footprints_against<N: kwg::Node, L: kwg::Node>(
+        first: &OutInTwo<'_, N, L>,
+        i: usize,
+        outs: &[(i64, Squares)],
+    ) -> i64 {
         let choice = &first.choices[i];
         let s_m = choice.score;
         let c = s_m + first.other_twice;
@@ -5767,10 +5891,6 @@ mod tests {
         }
         let left_twice = twice(first.board_snapshot.game_config, first.left(choice));
         let stuck = -i64::from(equity::ENDGAME_PENALTY_BASE) - left_twice;
-        let outs = first
-            .standing_outs(choice, 0, 0)
-            .map(|(s, fp)| (s, fp.zone.clone()))
-            .collect::<Vec<_>>();
         let mut v = match outs.first() {
             Some(&(best, _)) => c + best,
             None => s_m + stuck,
@@ -5976,7 +6096,7 @@ mod tests {
         let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch).unwrap();
         let value_of = |play: &movegen::Play, scratch: &mut Scratch| {
             let i = first.choices.iter().position(|c| c.play == *play).unwrap();
-            first.value_after(scratch, i)
+            first.value_after(scratch, i, i64::MIN)
         };
         assert_eq!(
             value_of(&at_down.play, &mut scratch),
@@ -6042,7 +6162,7 @@ mod tests {
         for play in [&along.play, &down.play] {
             let i = first.choices.iter().position(|c| c.play == *play).unwrap();
             assert_eq!(
-                first.value_after(&mut scratch, i),
+                first.value_after(&mut scratch, i, i64::MIN),
                 Some(6 * i64::from(equity::SCALE))
             );
         }
@@ -6082,7 +6202,7 @@ mod tests {
         let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch).unwrap();
         let value_of = |play: &movegen::Play, scratch: &mut Scratch| {
             let i = first.choices.iter().position(|c| c.play == *play).unwrap();
-            first.value_after(scratch, i)
+            first.value_after(scratch, i, i64::MIN)
         };
         assert_eq!(
             value_of(&att_along, &mut scratch),
@@ -6428,7 +6548,7 @@ mod tests {
         let rack_reader = alphabet::AlphabetReader::new_for_racks(game_config.alphabet());
         let mut fen_parser =
             display::BoardFenParser::new(game_config.alphabet(), game_config.board_layout());
-        let mut valued = 0;
+        let (mut valued, mut most_raised) = (0, 0);
         for fen in [
             "15/15/15/15/15/15/15/6CARE5/6A8/6N8/6EATS5/15/15/15/15",
             "15/15/15/15/15/15/15/4TRANCE5/15/6NEST5/15/15/15/15/15",
@@ -6462,25 +6582,198 @@ mod tests {
                 let mut scratch = Scratch::new(&game_config);
                 let mut whole = Scratch::new(&game_config);
                 let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch).unwrap();
-                let (values, _) = first.values_and_hopes();
+                let (values, hopes) = first.values_and_hopes();
+                let mut raised_values = values.clone();
+                first.raise_openers(&mut scratch, &mut raised_values, &hopes);
+                let mut raised = 0;
                 for (i, choice) in first.choices.iter().enumerate() {
+                    let value_after = first.value_after(&mut scratch, i, i64::MIN);
                     assert_eq!(
-                        first.value_after(&mut scratch, i),
+                        value_after,
                         value_after_in_full(&board_snapshot, &game_state, &choice.play, &mut whole),
                         "{fen} {mine} against {theirs}: {}",
                         choice.play.fmt(&board_snapshot).unwrap(),
                     );
+                    // with a floor, the value when above it, else none
+                    let v = value_after.unwrap();
+                    for (floor, want) in [(v - 1, Some(v)), (v, None), (v + 1, None)] {
+                        assert_eq!(
+                            first.value_after(&mut scratch, i, floor),
+                            want,
+                            "{fen} {mine} against {theirs}, floor {floor}: {}",
+                            choice.play.fmt(&board_snapshot).unwrap(),
+                        );
+                    }
                     assert_eq!(
                         values[i],
                         value_on_footprints_by_hand(&first, i),
                         "{fen} {mine} against {theirs}, on footprints: {}",
                         choice.play.fmt(&board_snapshot).unwrap(),
                     );
+                    // a choice that may open an out is raised to its value
+                    // with its leftover's outs on the board after it, every
+                    // one of them
+                    let want = if hopes[i] > values[i] {
+                        raised += 1;
+                        values[i].max(value_with_outs_after_by_hand(&first, i, &mut whole))
+                    } else {
+                        values[i]
+                    };
+                    assert_eq!(
+                        raised_values[i],
+                        want,
+                        "{fen} {mine} against {theirs}, raised: {}",
+                        choice.play.fmt(&board_snapshot).unwrap(),
+                    );
+                    // a raised value bounds the value after from above
+                    assert!(
+                        hopes[i] <= values[i] || raised_values[i] >= v,
+                        "{fen} {mine} against {theirs}, bound: {}",
+                        choice.play.fmt(&board_snapshot).unwrap(),
+                    );
                     valued += 1;
                 }
+                most_raised = most_raised.max(raised);
             }
         }
         assert!(valued > 100, "only {valued} choices valued");
+        assert!(most_raised > 16, "at most {most_raised} raised at once");
+    }
+
+    // out in two's move by brute force, and its place in the order of the
+    // raised values: every move valued in full on the board after it, in that
+    // order; the first of the best, when it beats the play at fewest
+    #[inline]
+    fn out_in_two_by_brute_force<N: kwg::Node, L: kwg::Node>(
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        game_state: &game_state::GameState,
+        fewest_play: &movegen::Play,
+    ) -> Option<(movegen::Play, usize)> {
+        let game_config = board_snapshot.game_config;
+        let mut scratch = Scratch::new(game_config);
+        let mut whole = Scratch::new(game_config);
+        let first = OutInTwo::new(board_snapshot, game_state, &mut scratch).unwrap();
+        first.choices.iter().position(|c| c.play == *fewest_play)?;
+        let fewest_value =
+            value_after_in_full(board_snapshot, game_state, fewest_play, &mut whole)?;
+        if first.lead + fewest_value > 0 {
+            return None;
+        }
+        let (mut values, hopes) = first.values_and_hopes();
+        first.raise_openers(&mut scratch, &mut values, &hopes);
+        let mut order = (0..first.choices.len()).collect::<Vec<_>>();
+        order.sort_unstable_by_key(|&i| (std::cmp::Reverse(values[i]), i));
+        let mut best: Option<(i64, usize)> = None;
+        for (rank, &i) in order.iter().enumerate() {
+            let play = &first.choices[i].play;
+            if play == fewest_play {
+                continue;
+            }
+            let Some(v) = value_after_in_full(board_snapshot, game_state, play, &mut whole) else {
+                continue;
+            };
+            if best.is_none_or(|(b, _)| v > b) {
+                best = Some((v, rank));
+            }
+        }
+        best.filter(|&(v, _)| v > fewest_value)
+            .map(|(_, rank)| (first.choices[order[rank]].play.clone(), rank))
+    }
+
+    // out in two's move is, of every move valued again in full on the board
+    // after it, the best, the first by raised value on a tie, when it beats
+    // the play at fewest: no bound passes over a move that could be it.
+    // Holding AAN against RTT, or AAE against NR, on the first board, that
+    // move ranks past the best three by value
+    #[test]
+    #[inline]
+    fn out_in_two_takes_the_best_of_every_move_valued_again() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(end_words_kwg(&game_config));
+        let mut word_buf = Vec::new();
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let rack_reader = alphabet::AlphabetReader::new_for_racks(game_config.alphabet());
+        let mut fen_parser =
+            display::BoardFenParser::new(game_config.alphabet(), game_config.board_layout());
+        let (mut found_any, mut deep) = (0, 0);
+        for fen in [
+            "15/15/15/15/15/15/15/6CARE5/6A8/6N8/6EATS5/15/15/15/15",
+            "15/15/15/15/15/15/15/4TRANCE5/15/6NEST5/15/15/15/15/15",
+        ] {
+            let board_tiles = fen_parser.parse(fen).unwrap().to_vec();
+            let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
+            let board_snapshot =
+                movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab_view, &klv);
+            for (mine, theirs) in [
+                ("ERS", "AT"),
+                ("ACT", "NE"),
+                ("ARTS", "EN"),
+                ("E", "ST"),
+                ("NRT", "AES"),
+                ("CENT", "RA"),
+                ("ERS", "CENS"),
+                ("ACT", "ARRT"),
+                ("ARTS", "CCNR"),
+                ("NRT", "EENRT"),
+                ("AAN", "RTT"),
+                ("AAE", "NR"),
+            ] {
+                for lead in [-60, -30, -15, -5, 0, 5] {
+                    let mut game_state = game_state::GameState::new(&game_config);
+                    game_state.bag.set_from_iter(std::iter::empty());
+                    game_state.board_tiles.copy_from_slice(&board_tiles);
+                    let mover = game_state.turn as usize;
+                    rack_reader.set_word(mine, &mut word_buf).unwrap();
+                    game_state.players[mover].rack = word_buf.clone();
+                    rack_reader.set_word(theirs, &mut word_buf).unwrap();
+                    game_state.players[1 - mover].rack = word_buf.clone();
+                    game_state.players[mover].score =
+                        equity::Equity::new((100 + lead) * equity::SCALE);
+                    game_state.players[1 - mover].score = equity::Equity::new(100 * equity::SCALE);
+                    let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+                    move_filter::GenMoves::Unfiltered
+                        .gen_moves(
+                            &mut move_generator,
+                            &board_snapshot,
+                            &game_state.players[mover].rack,
+                            0,
+                            usize::MAX,
+                            None,
+                        )
+                        .unwrap();
+                    let plays = &move_generator.plays;
+                    let fewest = lane_pick(
+                        &game_config,
+                        &board_tiles,
+                        plays,
+                        DEFAULT_DEFT_WINDOW,
+                        &mut Vec::new(),
+                    );
+                    let found = out_in_two(
+                        &board_snapshot,
+                        &game_state,
+                        plays,
+                        fewest,
+                        &mut Scratch::new(&game_config),
+                    );
+                    let want = out_in_two_by_brute_force(
+                        &board_snapshot,
+                        &game_state,
+                        &plays[fewest].play,
+                    );
+                    let shown =
+                        |play: &movegen::Play| play.fmt(&board_snapshot).unwrap().to_string();
+                    assert_eq!(
+                        found.as_ref().map(shown),
+                        want.as_ref().map(|(play, _)| shown(play)),
+                        "{fen} {mine} against {theirs}, {lead} ahead",
+                    );
+                    found_any += usize::from(want.is_some());
+                    deep += usize::from(want.is_some_and(|(_, rank)| rank >= 3));
+                }
+            }
+        }
+        assert!(found_any > 0 && deep > 0, "{found_any} found, {deep} deep");
     }
 
     #[test]
