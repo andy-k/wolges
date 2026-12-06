@@ -288,6 +288,12 @@ impl Game {
         }
     }
 
+    // the rack the move after those shown was played from, where the game
+    // records it: what the side to move there holds, given no other
+    fn next_rack(&self) -> Option<&Vec<u8>> {
+        self.turns.get(self.at).and_then(|turn| turn.rack.as_ref())
+    }
+
     // how many first moves the game shares with a line, which is where they
     // part (none, if they start with different racks set)
     fn branch(&self, line: &Line) -> usize {
@@ -2876,15 +2882,18 @@ impl Session {
         result
     }
 
-    // play a move after the ones shown; the moves ahead are cut away and kept
-    // as a line; hidden is true for an exchange of tiles no one saw
+    // play a move after the ones shown, from the rack given to the side to
+    // move, else the one the game records for its next move there
+    // (Game::next_rack); the moves ahead are cut away and kept as a line;
+    // hidden is true for an exchange of tiles no one saw
     fn push_turn(&mut self, play: movegen::Play, hidden: bool) -> error::Returns<()> {
         let given = self.seats[self.state.turn as usize] == Seat::Given;
         self.change(|game| {
             let game = game.as_mut().ok_or("no game: new first")?;
+            let rack = game.rack.take().or_else(|| game.next_rack().cloned());
             game.cut();
             game.turns.push(Turn {
-                rack: game.rack.take(),
+                rack,
                 given,
                 play,
                 hidden,
@@ -3125,7 +3134,8 @@ impl Session {
     }
 
     // rebuild the state after the moves shown from the game's seed, with the
-    // rack given to the side to move. Their next move goes by their seat: a
+    // rack given to the side to move, else the one the game records for the
+    // move played next from there (Game::next_rack); else, by their seat: a
     // seat dealt draws a full rack; a seat given holds only what is known of
     // its rack (a rack dealt before keeps only what was typed of it)
     fn rebuild(&mut self) -> error::Returns<()> {
@@ -3177,10 +3187,10 @@ impl Session {
                 replay.forget_drawn(to_move);
             }
             replay.given[to_move] = given;
-            match &game.rack {
-                Some(rack) => replay.give_rack(rack)?,
-                None if !given => top_up(self.game_config, &mut replay.state, to_move),
-                None => {}
+            match (&game.rack, game.next_rack()) {
+                (Some(rack), _) | (None, Some(rack)) => replay.give_rack(rack)?,
+                (None, None) if !given => top_up(self.game_config, &mut replay.state, to_move),
+                (None, None) => {}
             }
         } else if game.rack.is_some() {
             return Err("the game is over".into());
@@ -6425,9 +6435,15 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         states.push(snapshot(&session));
-        for line in &GAME[2..] {
+        // each position as its move was played from it: after the rack typed
+        // for that move, where one was
+        let moves = &GAME[2..];
+        for (k, line) in moves.iter().enumerate() {
             run(&mut session, line).unwrap();
-            if line.starts_with("play") {
+            if !moves
+                .get(k + 1)
+                .is_some_and(|next| next.starts_with("rack"))
+            {
                 states.push(snapshot(&session));
             }
         }
@@ -6443,6 +6459,59 @@ mod tests {
         run(&mut session, "play 9G EAT").unwrap();
         assert!(run(&mut session, "forward").is_err());
         assert_eq!(session.game.as_ref().unwrap().turns.len(), 2);
+    }
+
+    #[test]
+    #[inline]
+    fn a_move_gone_back_to_holds_the_rack_recorded_for_it() {
+        // a game of seats given, typed in and loaded back from its GCG: moved
+        // back to a move, the side to move holds the rack recorded for that
+        // move, so gen and sim add take the move; nothing is cut, and the game
+        // saved at its end is the game typed. The same move played there again
+        // is played from that rack
+        let mut typed = session();
+        for line in [
+            "player 1 given",
+            "player 2 given",
+            "new 7",
+            "play 8G AT",
+            "play 9H EA",
+            "play H8 TEA",
+        ] {
+            run(&mut typed, line).unwrap();
+        }
+        let text = typed.gcg_text().unwrap();
+        let mut loaded = session();
+        loaded.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        let sorted = |rack: &[u8]| {
+            let mut rack = rack.to_vec();
+            rack.sort_unstable();
+            rack
+        };
+        for session in [&mut typed, &mut loaded] {
+            run(session, "goto 1").unwrap();
+            assert_eq!(sorted(&session.state.players[1].rack), [1, 5]);
+            let second = session.game.as_ref().unwrap().turns[1].play.clone();
+            run(session, "gen 100").unwrap();
+            let plays = &session.move_generator.plays;
+            assert!(plays.iter().any(|valued| valued.play == second));
+            run(session, "sim add 9H EA").unwrap();
+            // the third move, TEA through the T and the E on column H, places
+            // an A alone
+            run(session, "forward").unwrap();
+            assert_eq!(session.state.players[0].rack, [1]);
+            run(session, "back 2").unwrap();
+            assert_eq!(sorted(&session.state.players[0].rack), [1, 20]);
+            run(session, "goto 3").unwrap();
+            assert_eq!(session.gcg_text().unwrap(), text);
+        }
+        run(&mut typed, "goto 1").unwrap();
+        run(&mut typed, "play 9H EA").unwrap();
+        let game = typed.game.as_ref().unwrap();
+        assert_eq!(
+            (game.turns.len(), game.turns[1].rack.clone()),
+            (2, Some(vec![5, 1]))
+        );
     }
 
     #[test]
