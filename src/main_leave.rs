@@ -748,8 +748,8 @@ struct Infer {
         help = "how many points of equity below its best play make a rack e (2.718) times less likely to have made the move; 0 keeps only the racks closest to their best"
     )]
     fuzz: f64,
-    #[arg(long, default_value_t = 20, help = "how many racks to list")]
-    racks: usize,
+    #[arg(long, help = "how many racks to list (every one if omitted)")]
+    racks: Option<usize>,
 }
 
 #[derive(clap::Args)]
@@ -8137,7 +8137,7 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
         "dealt",
         "gap",
     )?;
-    for &(w, prior, rank, gap) in weighed.iter().take(params.racks) {
+    for &(w, prior, rank, gap) in weighed.iter().take(params.racks.unwrap_or(usize::MAX)) {
         lat.unrank_into(rank as usize, &mut tally)?;
         let mut shown = String::new();
         for (t, (&r, &p)) in tally.iter().zip(&placed).enumerate() {
