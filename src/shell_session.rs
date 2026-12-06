@@ -6012,6 +6012,7 @@ mod tests {
             simmer::RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
