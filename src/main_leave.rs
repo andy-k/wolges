@@ -364,6 +364,7 @@ struct SelfPlay {
     #[arg(help = "the games to play")]
     games: u64,
     #[arg(
+        long,
         default_value_t = 0,
         help = "keep playing until every rack has this many samples (summarizing tasks only)"
     )]
