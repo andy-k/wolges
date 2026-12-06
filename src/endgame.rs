@@ -8394,14 +8394,15 @@ impl PegBagChoices {
     };
 }
 
-// the moves a search with tiles in the bag values: every move; or the move
-// played alone, as it was played: its score as given and its words standing
-// whatever they are, or, challenged off (whatever move it was), the turn lost
-// with the board and the racks as they were, counted as
-// GameState::challenged_off counts it, refused where the board or the mover's
-// rack could not hold it
+// the moves a search with tiles in the bag values: every move; only these
+// (RootMoves::checked's); or the move played alone, as it was played: its
+// score as given and its words standing whatever they are, or, challenged off
+// (whatever move it was), the turn lost with the board and the racks as they
+// were, counted as GameState::challenged_off counts it, refused where the
+// board or the mover's rack could not hold it
 pub enum PegBagRoots {
     Every,
+    Only(RootMoves),
     Played(movegen::Play, bool), // challenged off
 }
 
@@ -8533,6 +8534,7 @@ impl PegBagProgress {
         }
         let (root_moves, challenged_off) = match choices.roots {
             PegBagRoots::Every => (None, false),
+            PegBagRoots::Only(root) => (Some(root), false),
             PegBagRoots::Played(play, off) => {
                 let root = Self::played_root(game_config, &position, play, off)?;
                 (Some(root), off)
@@ -8617,12 +8619,6 @@ impl PegBagProgress {
     #[inline(always)]
     pub fn part_of(&self) -> (usize, usize) {
         self.part
-    }
-
-    // select the first plays checked for this position
-    pub fn with_root_moves(mut self, root_moves: Option<RootMoves>) -> Self {
-        self.root_moves = root_moves;
-        self
     }
 
     // the endgames its solves searched on the thread solving it, and their
@@ -19220,9 +19216,14 @@ mod tests {
             vec![pass.clone()],
         )
         .unwrap();
-        let mut progress = super::PegBagProgress::new(&gc, position, super::PegBagChoices::WHOLE)
-            .unwrap()
-            .with_root_moves(Some(roots));
+        let choices = super::PegBagChoices {
+            part: (0, 1),
+            estimates: false,
+            cuts: true,
+            mover_unknown: 0,
+            roots: super::PegBagRoots::Only(roots),
+        };
+        let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
         let selected = egs
             .resume_peg(&mut progress, &super::Limits::NONE, 1, &[])
             .unwrap()
@@ -21673,10 +21674,14 @@ mod tests {
                 vec![exchange.clone()],
             )
             .unwrap();
-            let mut progress =
-                super::PegBagProgress::new(&gc, position, super::PegBagChoices::WHOLE)
-                    .unwrap()
-                    .with_root_moves(Some(roots));
+            let choices = super::PegBagChoices {
+                part: (0, 1),
+                estimates: false,
+                cuts: true,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Only(roots),
+            };
+            let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
             let result = solver
                 .resume_peg(&mut progress, &super::Limits::NONE, 1, &[])
                 .unwrap()
