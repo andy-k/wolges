@@ -2075,6 +2075,7 @@ struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
     deepest: i8,    // where a solve stops deepening, short of the end
     verdicts: Vec<Option<(equity::Equity, bool)>>, // bounds on failing moves
     helper_tables: Vec<Option<KeptTable>>, // lane tables kept across passes
+    split_moves: Vec<(usize, usize, equity::Equity)>, // split_verdicts' moves
 }
 
 impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G, JUMPS, ANY_SIDE> {
@@ -2155,6 +2156,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
             deepest: COMPLETE,
             verdicts: Vec::new(),
             helper_tables: Vec::new(),
+            split_moves: Vec::new(),
         }
     }
 
@@ -6249,17 +6251,19 @@ impl<
     // a move failing low at the first alpha never beats a later alpha, so its
     // bound stands in for its search
     fn split_verdicts(&mut self, frame: usize, player_idx: u8, depth: i8) -> error::Returns<()> {
+        let mut moves = std::mem::take(&mut self.work_buffer.split_moves);
         let work_buffer = &self.work_buffer;
         let Enter { alpha, ply, .. } = work_buffer.frames[frame].node;
-        let orders = &work_buffer.orders[ply];
-        let moves = (1..orders.len())
-            .filter_map(|i| {
-                let candidate = &work_buffer.lists[ply][ordered_play_index(orders[i])];
-                (!candidate.plays_out).then(|| (i, candidate.play.clone(), candidate.valuation))
-            })
-            .collect::<Vec<_>>();
+        let (list, orders) = (&work_buffer.lists[ply], &work_buffer.orders[ply]);
+        moves.clear();
+        moves.extend((1..orders.len()).filter_map(|i| {
+            let at = ordered_play_index(orders[i]);
+            let candidate = &list[at];
+            (!candidate.plays_out).then_some((i, at, candidate.valuation))
+        }));
         let threads = work_buffer.threads.min(moves.len());
         if threads < 2 {
+            self.work_buffer.split_moves = moves;
             return Ok(());
         }
         let limits = Limits {
@@ -6285,7 +6289,7 @@ impl<
             &self.work_buffer.racks,
             self.scoreless,
         );
-        let (moves, limits) = (&moves, &limits);
+        let (split, limits, list) = (&moves, &limits, &self.work_buffer.lists[ply]);
         // each lane's solver, made at its first pass and kept for the next
         let lane = move |lane: usize, table: Option<KeptTable>, helper| {
             let mut found = Vec::new();
@@ -6304,7 +6308,8 @@ impl<
             own.begin_search(limits);
             own.reset_position();
             own.generate(0, player_idx, false)?;
-            for (i, play, score) in moves.iter().skip(lane).step_by(threads) {
+            for (i, at, score) in split.iter().skip(lane).step_by(threads) {
+                let play = &list[*at].play;
                 own.place(player_idx, play);
                 let child_beta = subtract_window_bound(*score, alpha);
                 let searched = own.negamax_eval(
@@ -6352,6 +6357,7 @@ impl<
             work_buffer.helper_tables.push(table);
             self.helpers.push(helper);
         }
+        self.work_buffer.split_moves = moves;
         Ok(())
     }
 
