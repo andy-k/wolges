@@ -154,6 +154,12 @@ impl<'a> SimChoices<'a> {
     }
 }
 
+// how a simmer's rollouts play, for its life: positional, a term added to each
+// move's equity besides its score and leave (none: those alone)
+pub struct RolloutPolicy {
+    pub positional: Option<PositionalTerm>,
+}
+
 pub(crate) trait RolloutTerm {
     const ANY: bool;
 
@@ -289,20 +295,25 @@ type TakenCensus = std::sync::Arc<Option<movegen::LaneCensus>>;
 
 impl Simmer {
     // The other methods must be called with the same game_config.
-    pub fn new(game_config: &game_config::GameConfig) -> error::Returns<Self> {
+    pub fn new(
+        game_config: &game_config::GameConfig,
+        policy: RolloutPolicy,
+    ) -> error::Returns<Self> {
         Ok(Self::with_rng(
             game_config,
             DefaultRng::try_from_rng(&mut rand::rngs::SysRng)?,
+            policy,
         ))
     }
 }
 
 impl<R: rand::Rng + SeedableRng + CopyState> Simmer<R> {
-    pub fn with_rng(game_config: &game_config::GameConfig, rng: R) -> Self {
+    pub fn with_rng(game_config: &game_config::GameConfig, rng: R, policy: RolloutPolicy) -> Self {
         Self::with_rng_and_generator(
             game_config,
             rng,
             movegen::KurniaMoveGenerator::new(game_config),
+            policy,
         )
     }
 }
@@ -314,11 +325,13 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
     pub fn with_generator(
         game_config: &game_config::GameConfig,
         move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        policy: RolloutPolicy,
     ) -> error::Returns<Self> {
         Ok(Self::with_rng_and_generator(
             game_config,
             DefaultRng::try_from_rng(&mut rand::rngs::SysRng)?,
             move_generator,
+            policy,
         ))
     }
 }
@@ -334,7 +347,9 @@ impl<
         game_config: &game_config::GameConfig,
         rng: R,
         move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        policy: RolloutPolicy,
     ) -> Self {
+        let RolloutPolicy { positional } = policy;
         Self {
             initial_game_state: game_state::GameState::new(game_config),
             initial_score_spread: 0,
@@ -354,7 +369,7 @@ impl<
             reply_equity: None,
             #[cfg(not(target_family = "wasm"))]
             preempty: None,
-            positional: None,
+            positional,
             positional_most: 0,
             positional_buffers: (Vec::new(), Vec::new()),
 
@@ -405,10 +420,6 @@ impl<
         self.preempty.is_some()
     }
 
-    pub(crate) fn set_positional(&mut self, term: Option<PositionalTerm>) {
-        self.positional = term;
-    }
-
     // before the rollouts walk a graph other than the one they last walked
     #[inline(always)]
     pub fn reset_for_another_kwg(&mut self) {
@@ -418,10 +429,12 @@ impl<
     // the clone's generator starts fixed: reseed it before it draws.
     #[inline(always)]
     pub fn prepared_clone(&self, game_config: &game_config::GameConfig) -> error::Returns<Self> {
+        // its policy is this one's, which prepare_as copies
         let mut clone = Self::with_rng_and_generator(
             game_config,
             R::seed_from_u64(0),
             movegen::KurniaMoveGenerator::new_in(game_config),
+            RolloutPolicy { positional: None },
         );
         clone.prepare_as(game_config, self)?;
         Ok(clone)
@@ -1613,7 +1626,7 @@ mod tests {
         let arm_tables =
             std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         simmer.reseed(99);
         t_prepare(
             &mut simmer,
@@ -1701,7 +1714,7 @@ mod tests {
         game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
 
         let opponent_draw = |seed: u64| -> Vec<u8> {
-            let mut simmer = Simmer::new(&game_config).unwrap();
+            let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             t_prepare(
                 &mut simmer,
                 &game_config,
@@ -1728,7 +1741,7 @@ mod tests {
         let mut game_state = game_state::GameState::new(&game_config);
         let mut deal_rng = DefaultRng::seed_from_u64(5);
         game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         t_prepare(
             &mut simmer,
             &game_config,
@@ -1854,7 +1867,7 @@ mod tests {
         let mut game_state = game_state::GameState::new(&game_config);
         let mut deal_rng = DefaultRng::seed_from_u64(1);
         game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         t_prepare(
             &mut simmer,
             &game_config,
@@ -1931,7 +1944,7 @@ mod tests {
         game_state.players[0].score = equity::Equity::new(300 * equity::SCALE);
         game_state.players[1].score = equity::Equity::new(250 * equity::SCALE);
         game_state.players[2].score = equity::Equity::new(270 * equity::SCALE);
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         t_prepare(
             &mut simmer,
             &game_config,
@@ -2021,7 +2034,7 @@ mod tests {
         let arm_tables =
             std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         simmer.reseed(5);
         t_prepare(
             &mut simmer,
@@ -2074,7 +2087,7 @@ mod tests {
             let bag = game_state.board_tiles[on_board - bag_len..on_board].to_vec();
             game_state.board_tiles[on_board - bag_len..on_board].fill(0);
             game_state.bag.set_from_iter(bag);
-            let mut simmer = Simmer::new(&game_config).unwrap();
+            let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             simmer.reseed(5);
             t_prepare(
                 &mut simmer,
@@ -2135,7 +2148,7 @@ mod tests {
         game_state.players[1]
             .rack
             .extend_from_slice(&opponent_tiles);
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         simmer.reseed(5);
         t_prepare(
             &mut simmer,
@@ -2202,7 +2215,7 @@ mod tests {
         let pass = movegen::Play::Exchange {
             tiles: [][..].into(),
         };
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         simmer.reseed(5);
         t_prepare(
             &mut simmer,
@@ -2260,7 +2273,7 @@ mod tests {
             let game_state = a_bag_emptied_onto_the_board(game_config);
             let arm_tables =
                 std::sync::Arc::new(anagrams::ArmTables::build(&kwg, game_config, false).unwrap());
-            let mut simmer = Simmer::new(game_config).unwrap();
+            let mut simmer = Simmer::new(game_config, RolloutPolicy { positional: None }).unwrap();
             simmer.reseed(5);
             t_prepare(
                 &mut simmer,
@@ -2316,7 +2329,7 @@ mod tests {
             (vec![others[0], others[1]], 1.0),
             (Vec::new(), 1.0),
         ];
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         t_prepare(
             &mut simmer,
             &game_config,
@@ -2378,7 +2391,7 @@ mod tests {
                 }
             }
 
-            let mut simmer = Simmer::new(&game_config).unwrap();
+            let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             t_prepare(
                 &mut simmer,
                 &game_config,
@@ -2455,7 +2468,7 @@ mod tests {
             })
         };
 
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         t_prepare(
             &mut simmer,
             &game_config,
@@ -2523,7 +2536,7 @@ mod tests {
             packed.push(leave, *weight).unwrap();
         }
         let packed = std::sync::Arc::new(packed);
-        let mut from_list = Simmer::new(&game_config).unwrap();
+        let mut from_list = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         t_prepare(
             &mut from_list,
             &game_config,
@@ -2531,7 +2544,8 @@ mod tests {
             &SimChoices::new(4, false, &listed),
         )
         .unwrap();
-        let mut from_packed = Simmer::new(&game_config).unwrap();
+        let mut from_packed =
+            Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         t_prepare(
             &mut from_packed,
             &game_config,
@@ -2622,7 +2636,7 @@ mod tests {
         // the next seat may have kept three Zs, of which the game has one; the
         // seat after it a Q and a J, one each
         let (next, after) = (vec![26u8, 26, 26], vec![17u8, 10]);
-        let mut simmer = Simmer::new(&game_config).unwrap();
+        let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
         t_prepare(
             &mut simmer,
             &game_config,
@@ -2732,7 +2746,7 @@ mod tests {
                     .unwrap();
                 game_state.next_turn().unwrap();
             }
-            let mut simmer = Simmer::new(&game_config).unwrap();
+            let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             simmer.reseed(seed);
             t_prepare(
                 &mut simmer,
@@ -2922,8 +2936,8 @@ mod tests {
                     dynamic_leaves: None,
                 })
                 .unwrap();
-            let mut full = Simmer::new(&game_config).unwrap();
-            let mut lean = Simmer::new(&game_config).unwrap();
+            let mut full = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
+            let mut lean = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             t_prepare(
                 &mut full,
                 &game_config,
@@ -3014,7 +3028,7 @@ mod tests {
                     dynamic_leaves: None,
                 })
                 .unwrap();
-            let mut simmer = Simmer::new(&game_config).unwrap();
+            let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             t_prepare(
                 &mut simmer,
                 &game_config,
@@ -3099,7 +3113,7 @@ mod tests {
                     dynamic_leaves: None,
                 })
                 .unwrap();
-            let mut set = Simmer::new(&game_config).unwrap();
+            let mut set = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             t_prepare(
                 &mut set,
                 &game_config,
@@ -3114,7 +3128,7 @@ mod tests {
                 &SimChoices::new(4, false, &[]),
             )
             .unwrap();
-            let mut made = Simmer::new(&game_config).unwrap();
+            let mut made = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             t_prepare(
                 &mut made,
                 &game_config,
@@ -3183,7 +3197,7 @@ mod tests {
                     dynamic_leaves: None,
                 })
                 .unwrap();
-            let mut simmer = Simmer::new(&game_config).unwrap();
+            let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             t_prepare(
                 &mut simmer,
                 &game_config,
@@ -3252,7 +3266,7 @@ mod tests {
                     dynamic_leaves: None,
                 })
                 .unwrap();
-            let mut simmer = Simmer::new(&game_config).unwrap();
+            let mut simmer = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
             let prepare = |simmer: &mut Simmer, opponents_pass| {
                 t_prepare(
                     simmer,
@@ -3331,7 +3345,8 @@ mod tests {
                 let mut deal_rng = DefaultRng::seed_from_u64(seed);
                 game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
                 for (plies, lean) in [(0, true), (2, true), (0, false), (2, false)] {
-                    let mut simmer = Simmer::new(&game_config).unwrap();
+                    let mut simmer =
+                        Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
                     t_prepare(
                         &mut simmer,
                         &game_config,
@@ -3470,7 +3485,8 @@ mod tests {
                         })
                         .unwrap();
                     for lean in [false, true] {
-                        let mut simmer = Simmer::new(&gc).unwrap();
+                        let mut simmer =
+                            Simmer::new(&gc, RolloutPolicy { positional: None }).unwrap();
                         t_prepare(
                             &mut simmer,
                             &gc,
@@ -3595,7 +3611,8 @@ mod tests {
                 let graphs = crate::movegen::Vocab::bare(&kwg).with_tables(Some(
                     std::sync::Arc::clone(if lean { &no_tables } else { &arm_tables }),
                 ));
-                let mut simmer = Simmer::new(&game_config).unwrap();
+                let mut simmer =
+                    Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
                 set(&mut simmer);
                 t_prepare(
                     &mut simmer,

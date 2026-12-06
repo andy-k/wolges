@@ -8350,9 +8350,9 @@ fn compare_seats<
                             win_pct_table: winpct_p0,
                             quiet: true,
                             memory: None,
+                            positional: positional[0].as_ref().map(|(_, term)| term.copied()),
                         },
                         deft_window: p0_window,
-                        positional: positional[0].as_ref().map(|(_, term)| term.copied()),
                     },
                 );
                 let mut driver_p1 = seat_picker(
@@ -8370,9 +8370,9 @@ fn compare_seats<
                             win_pct_table: winpct_p1,
                             quiet: true,
                             memory: None,
+                            positional: positional[1].as_ref().map(|(_, term)| term.copied()),
                         },
                         deft_window: p1_window,
-                        positional: positional[1].as_ref().map(|(_, term)| term.copied()),
                     },
                 );
                 let mut end_p0 = p0_endgame.map(|endgame| end_picker(endgame, p0_window));

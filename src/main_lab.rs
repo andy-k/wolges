@@ -1011,6 +1011,7 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                 win_pct_table: None,
                 quiet: true,
                 memory: None,
+                positional: None,
             },
         )
     };
@@ -1308,9 +1309,9 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             win_pct_table: None,
                             quiet: true,
                             memory: None,
+                            positional: None,
                         },
                         deft_window: move_picker::DEFAULT_DEFT_WINDOW,
-                        positional: None,
                     },
                 );
                 let mut game_state = game_state::GameState::new(game_config);

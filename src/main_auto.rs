@@ -206,6 +206,7 @@ fn do_it(
             win_pct_table: None,
             quiet: false,
             memory,
+            positional: None,
         },
     )?));
     if true {

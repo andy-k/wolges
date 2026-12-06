@@ -1405,6 +1405,7 @@ mod tests {
                 win_pct_table: None,
                 quiet: true,
                 memory: None,
+                positional: None,
             },
         )
         .unwrap();
@@ -1581,7 +1582,8 @@ mod tests {
         state.players[0].rack = vec![1, 2];
         state.players[1].rack = vec![2, 3];
         state.bag.set_from_iter([1]);
-        let mut original = simmer::Simmer::new(&f.gc).unwrap();
+        let mut original =
+            simmer::Simmer::new(&f.gc, simmer::RolloutPolicy { positional: None }).unwrap();
         original.set_preempty(Some(&move_filter::GenMoves::Unfiltered));
         original
             .prepare(&f.gc, &state, &simmer::SimChoices::new(1, false, &[]))
