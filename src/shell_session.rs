@@ -21,9 +21,6 @@ type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
 // how many iterations sim runs when given no count
 const DEFAULT_SIM_ITERATIONS: u64 = 1000;
 
-// how long endgame solves for when given no time, in seconds
-const DEFAULT_ENDGAME_SECONDS: f64 = 10.0;
-
 // the end of a refusal that a nonstandard game would not make
 const NONSTANDARD: &str = "(nonstandard on takes it)";
 
@@ -373,6 +370,50 @@ type SimDriver = (
     move_picker::Simmer<'static, kwg::Node24, kwg::Node24, true>,
 );
 
+// what an endgame command solved: the rules and the lexicon (by address), the
+// position shown (the board, each rack sorted, the bag sorted, the scores,
+// whose turn, the scoreless turns, and the exchanges made), and whose racks
+// are given
+struct EndgameOf {
+    tables: [usize; 2],
+    board: Vec<u8>,
+    racks: Vec<Vec<u8>>,
+    bag: Vec<u8>,
+    scores: Vec<i32>,
+    turn: u8,
+    scoreless: [u16; 2],
+    exchanges: Vec<i16>,
+    given: [bool; 2],
+}
+
+impl EndgameOf {
+    // whether it is of the same position as other, field by field
+    fn same_as(&self, other: &Self) -> bool {
+        self.tables == other.tables
+            && self.board == other.board
+            && self.racks == other.racks
+            && self.bag == other.bag
+            && self.scores == other.scores
+            && self.turn == other.turn
+            && self.scoreless == other.scoreless
+            && self.exchanges == other.exchanges
+            && self.given == other.given
+    }
+}
+
+// a search with tiles in the bag, with the move it values (none: the best
+// move), as sim add takes one
+type PlayedSearch = (Option<(movegen::Play, bool)>, endgame::PegBagProgress);
+
+// an endgame command's solves, kept to go on with when the same position is
+// solved again: what they were of, and with tiles in the bag their searches.
+// The solver is kept as they left it, its table and a pass a limit stopped
+// with it
+struct KeptEndgame {
+    of: EndgameOf,
+    searches: Vec<PlayedSearch>,
+}
+
 // the commands that built a session, in one String, each ending where ends
 // says, so that a command logged only grows them
 #[derive(Default)]
@@ -460,6 +501,7 @@ pub struct Session {
     log: Log,
     quiet: bool, // no progress printed while a sim or a solve runs
     memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
+    kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
 }
 
 // each command as it is typed, and what it does, for help
@@ -619,7 +661,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "endgame [SECONDS] [MOVE [bonus POINTS | withdraw]]",
-        "solve the endgame for the side to move within SECONDS (10 if not given), or with tiles in the bag, the pre-endgame; with MOVE (as sim add takes it), also value MOVE as played, its own solve within SECONDS too",
+        "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame; within SECONDS, it stops there, and endgame again on the same position goes on from where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
     ),
     (
         "show",
@@ -712,6 +754,7 @@ impl Session {
             log: Log::default(),
             quiet,
             memory,
+            kept_endgame: None,
         })
     }
 
@@ -1634,9 +1677,7 @@ impl Session {
                     },
                     None => (None, args),
                 };
-                let seconds = seconds.unwrap_or(DEFAULT_ENDGAME_SECONDS);
-                let usable = seconds.is_finite() && seconds >= 0.0;
-                if !usable {
+                if seconds.is_some_and(|seconds| !(seconds.is_finite() && seconds >= 0.0)) {
                     return Err("endgame SECONDS: SECONDS 0 or more".into());
                 }
                 if self.game.is_none() {
@@ -1650,11 +1691,17 @@ impl Session {
                     played => Some(self.read_sim_play(played)?),
                 };
                 let limits = endgame::Limits {
-                    time: Some(std::time::Duration::from_secs_f64(seconds)),
+                    time: seconds.map(std::time::Duration::from_secs_f64),
                     states: None,
                     memory: self.memory.clone(),
                     clock: None,
                 };
+                // the last endgame's solves, if they were of this position, go
+                // on where they stopped, on the solver as they left it
+                let of = self.endgame_of();
+                let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
+                let renew = kept.is_none();
+                let mut kept = kept.map_or_else(Vec::new, |kept| kept.searches);
                 let state = self.endgame_state();
                 // the move played as the sim lists one: withdrawn, said so
                 let played_text = match &played {
@@ -1684,6 +1731,11 @@ impl Session {
                     // with the move it values (none: the best move)
                     let mut searches = Vec::new();
                     for valuing in std::iter::once(None).chain(played.iter().cloned().map(Some)) {
+                        // one this position's last endgame kept goes on
+                        if let Some(at) = kept.iter().position(|(its, _)| *its == valuing) {
+                            searches.push(kept.swap_remove(at));
+                            continue;
+                        }
                         let roots = match &valuing {
                             Some((play, withdrawn)) => played_roots((play, *withdrawn)),
                             None => endgame::PegBagRoots::Every,
@@ -1696,7 +1748,7 @@ impl Session {
                         )?;
                         searches.push((valuing, search));
                     }
-                    let mut solver = self.take_solver::<true>()?;
+                    let mut solver = self.take_solver::<true>(renew)?;
                     let solved = (searches.iter_mut())
                         .map(|(_, search)| {
                             solve_pre_endgame(&mut solver, search, &limits, self.quiet)
@@ -1704,6 +1756,10 @@ impl Session {
                         .collect::<error::Returns<Vec<_>>>();
                     self.keep_endgame_solver(solver)?;
                     let solved = solved?;
+                    // kept to go on with, beside those of other moves played
+                    // kept before
+                    searches.append(&mut kept);
+                    self.kept_endgame = Some(KeptEndgame { of, searches });
                     let (solved, valued) = (&solved[0], solved.get(1));
                     // a given rack known only in part holds tiles no one
                     // knows, said on the line
@@ -1742,10 +1798,14 @@ impl Session {
                     return Ok(());
                 }
                 let (solved, line) = if state.players.len() == 2 {
-                    self.solve_and_line::<true>(&state, &limits)
+                    self.solve_and_line::<true>(&state, &limits, renew)
                 } else {
-                    self.solve_and_line::<false>(&state, &limits)
+                    self.solve_and_line::<false>(&state, &limits, renew)
                 }?;
+                self.kept_endgame = Some(KeptEndgame {
+                    of,
+                    searches: Vec::new(),
+                });
                 let gains = |value: Option<equity::Equity>| {
                     value.map_or_else(|| "-".to_string(), |v| v.to_string())
                 };
@@ -1898,7 +1958,10 @@ impl Session {
         };
         self.log
             .push(if logged.is_empty() { line } else { &logged });
+        // a change ends the analysis of the position before it: the sim, and
+        // the endgame's solves kept to go on with
         self.end_sim();
+        self.kept_endgame = None;
         Ok(())
     }
 
@@ -1910,6 +1973,7 @@ impl Session {
         self.move_generator.reset_for_another_kwg();
         self.infer_generator.reset_for_another_kwg();
         self.end_sim();
+        self.kept_endgame = None;
         if let Some(sim_generator) = &mut self.sim_generator {
             sim_generator.reset_for_another_kwg();
         }
@@ -1949,6 +2013,7 @@ impl Session {
         self.sim = None;
         self.sim_generator = None;
         self.sim_driver = None;
+        self.kept_endgame = None;
         self.moves_shown.clear();
         self.spare_shown.clear();
         self.final_scores = None;
@@ -1987,10 +2052,12 @@ impl Session {
     // the lexicon's endgame solver under these rules (endgame_solvers), made
     // at its first use, when the rules are checked for an endgame, taken out
     // to solve the side to move's endgame from this state, once the bag is
-    // empty and both racks are known; keep_endgame_solver gives it back
+    // empty and both racks are known, renewed or not (take_solver);
+    // keep_endgame_solver gives it back
     fn take_endgame_solver<const TWO_SEATS: bool>(
         &mut self,
         state: &game_state::GameState,
+        renew: bool,
     ) -> error::Returns<AnySolver<TWO_SEATS>>
     where
         AnySolver<TWO_SEATS>: KeptSolvers,
@@ -1998,7 +2065,7 @@ impl Session {
         if !state.bag.is_empty() {
             return Err("the bag is not empty, and an endgame needs it to be".into());
         }
-        let mut solver = self.take_solver::<TWO_SEATS>()?;
+        let mut solver = self.take_solver::<TWO_SEATS>(renew)?;
         solver.init_seats_after_scoreless_turns(
             &state.board_tiles,
             state.players.iter().map(|player| &player.rack[..]),
@@ -2008,7 +2075,13 @@ impl Session {
         Ok(solver)
     }
 
-    fn take_solver<const TWO_SEATS: bool>(&mut self) -> error::Returns<AnySolver<TWO_SEATS>>
+    // the lexicon's solver, renewed for another solve, or as the last solve
+    // left it: its table, and a pass a limit stopped, kept for a solve of the
+    // same position to go on with
+    fn take_solver<const TWO_SEATS: bool>(
+        &mut self,
+        renew: bool,
+    ) -> error::Returns<AnySolver<TWO_SEATS>>
     where
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
@@ -2020,7 +2093,9 @@ impl Session {
         );
         let solver = match kept.remove(path) {
             Some(mut solver) => {
-                solver.renew_for_another_solve(0);
+                if renew {
+                    solver.renew_for_another_solve(0);
+                }
                 solver
             }
             None => {
@@ -2050,15 +2125,19 @@ impl Session {
         Ok(())
     }
 
+    // solve the endgame from state within the limits, on the solver renewed or
+    // as the last solve left it (to go on with a solve of state it kept), and
+    // its best line
     fn solve_and_line<const TWO_SEATS: bool>(
         &mut self,
         state: &game_state::GameState,
         limits: &endgame::Limits,
+        renew: bool,
     ) -> error::Returns<(endgame::Solved, Vec<String>)>
     where
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
-        let mut solver = self.take_endgame_solver::<TWO_SEATS>(state)?;
+        let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, renew)?;
         let solved = solve_endgame(&mut solver, state, limits, self.quiet)
             .and_then(|solved| Ok((solved, self.endgame_line(&mut solver, state)?)));
         self.keep_endgame_solver(solver)?;
@@ -2113,7 +2192,7 @@ impl Session {
             return Ok((Some(gains.ok_or("score overflow")?), "exactly".to_string()));
         }
         after.next_turn()?;
-        let mut solver = self.take_endgame_solver::<true>(&after)?;
+        let mut solver = self.take_endgame_solver::<true>(&after, false)?;
         let solved = solve_endgame(&mut solver, &after, limits, self.quiet);
         self.keep_endgame_solver(solver)?;
         let solved = solved?;
@@ -2132,7 +2211,7 @@ impl Session {
     where
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
-        let mut solver = self.take_endgame_solver::<TWO_SEATS>(state)?;
+        let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, true)?;
         let play = listened(&mut solver, self.quiet, |solver| {
             solver.best_move_to_win(state.turn, lead, limits)
         });
@@ -3092,6 +3171,37 @@ impl Session {
             return (known.clone(), bag, unknown);
         }
         (held.clone(), state.bag.len(), 0)
+    }
+
+    // what an endgame command solves (EndgameOf)
+    fn endgame_of(&self) -> EndgameOf {
+        let state = &self.state;
+        let sorted = |tiles: &[u8]| {
+            let mut tiles = tiles.to_vec();
+            tiles.sort_unstable();
+            tiles
+        };
+        let lexicon = self.kwg.as_ref().map(|(_, kwg)| std::ptr::from_ref(*kwg));
+        EndgameOf {
+            tables: [
+                std::ptr::from_ref(self.game_config).addr(),
+                lexicon.map_or(0, |kwg| kwg.addr()),
+            ],
+            board: state.board_tiles.to_vec(),
+            racks: (state.players.iter())
+                .map(|player| sorted(&player.rack))
+                .collect(),
+            bag: sorted(state.bag.as_slice()),
+            scores: (state.players.iter())
+                .map(|player| player.score.raw())
+                .collect(),
+            turn: state.turn,
+            scoreless: [state.pass_turns, state.zero_turns],
+            exchanges: (state.players.iter())
+                .map(|player| player.num_exchanges)
+                .collect(),
+            given: self.racks_given,
+        }
     }
 
     // a sim's seed for the position shown: the game's, plus how many moves the
@@ -7351,7 +7461,7 @@ mod tests {
             state.players[1].rack = opponent.to_vec();
             session.state = state;
             run(&mut session, "endgame 5").unwrap();
-            let mut solver = session.take_solver::<true>().unwrap();
+            let mut solver = session.take_solver::<true>(true).unwrap();
             let state = &session.state;
             let mut progress = pre_endgame_progress(
                 game_config,
@@ -7459,7 +7569,7 @@ mod tests {
         session: &mut Session,
         progress: &mut endgame::PegBagProgress,
     ) -> Vec<(movegen::Play, f64, equity::Equity)> {
-        let mut solver = session.take_solver::<true>().unwrap();
+        let mut solver = session.take_solver::<true>(true).unwrap();
         let result = solver
             .resume_peg(progress, &endgame::Limits::NONE, 1)
             .unwrap()
@@ -7511,7 +7621,7 @@ mod tests {
         session: &mut Session,
         progress: &mut endgame::PegBagProgress,
     ) -> PreEndgame {
-        let mut solver = session.take_solver::<true>().unwrap();
+        let mut solver = session.take_solver::<true>(true).unwrap();
         let solved = solve_pre_endgame(&mut solver, progress, &endgame::Limits::NONE, true);
         session.keep_endgame_solver(solver).unwrap();
         let solved = solved.unwrap();
@@ -7539,7 +7649,7 @@ mod tests {
 
     // what player 2 gains in an endgame, to move from state
     fn their_endgame(session: &mut Session, state: &game_state::GameState) -> equity::Equity {
-        let mut solver = session.take_endgame_solver::<true>(state).unwrap();
+        let mut solver = session.take_endgame_solver::<true>(state, true).unwrap();
         let solved = solve_endgame(&mut solver, state, &endgame::Limits::NONE, true);
         session.keep_endgame_solver(solver).unwrap();
         let solved = solved.unwrap();
@@ -7810,7 +7920,7 @@ mod tests {
         let three = equity::Points::new(3).scaled();
         for scoreless in [(0, 0), (1, 1)] {
             let state = small_endgame(&mut session, scoreless);
-            let mut solver = session.take_endgame_solver::<true>(&state).unwrap();
+            let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
             let firsts = solver.value_first_moves(0, &limits).unwrap();
             session.keep_endgame_solver(solver).unwrap();
             assert!(firsts.len() > 2, "{}", firsts.len());
@@ -7933,6 +8043,100 @@ mod tests {
         }
     }
 
+    // what the solver the last endgame command kept answers for state given no
+    // time to spend: whether exactly (its first depth always finishes, and a
+    // solve that reached the end of every line left that end in its table),
+    // and the value
+    fn answered_at_once(
+        session: &mut Session,
+        state: &game_state::GameState,
+    ) -> (bool, Option<equity::Equity>) {
+        let at_once = endgame::Limits {
+            time: Some(std::time::Duration::ZERO),
+            states: None,
+            memory: None,
+            clock: None,
+        };
+        let mut solver = session.take_endgame_solver::<true>(state, false).unwrap();
+        let solved = solve_endgame(&mut solver, state, &at_once, true);
+        session.keep_endgame_solver(solver).unwrap();
+        let solved = solved.unwrap();
+        (solved.exact, solved.value)
+    }
+
+    #[test]
+    #[inline]
+    fn an_endgame_given_no_time_is_solved_to_its_end() {
+        // the small endgame of an_endgame_values_a_move_played, given no time:
+        // solved to the end of every line, to what a solve with no limit finds
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        let state = small_endgame(&mut session, (0, 0));
+        run(&mut session, "endgame").unwrap();
+        let kept = session.kept_endgame.as_ref().unwrap();
+        assert!(kept.of.same_as(&session.endgame_of()));
+        let answered = answered_at_once(&mut session, &state);
+        let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
+        let whole = solve_endgame(&mut solver, &state, &endgame::Limits::NONE, true);
+        session.keep_endgame_solver(solver).unwrap();
+        let whole = whole.unwrap();
+        assert!(whole.exact);
+        assert_eq!(answered, (true, whole.value));
+        // given no time to spend, it stops past its first depth, and endgame
+        // again goes on with the solver it kept, to the same end
+        let mut paused = self::session();
+        run(&mut paused, "new 7").unwrap();
+        small_endgame(&mut paused, (0, 0));
+        run(&mut paused, "endgame 0").unwrap();
+        assert!(!answered_at_once(&mut paused, &state).0);
+        run(&mut paused, "endgame").unwrap();
+        assert_eq!(answered_at_once(&mut paused, &state), (true, whole.value));
+        // a change to the game lets the solves kept go
+        run(&mut paused, "play pass").unwrap();
+        assert!(paused.kept_endgame.is_none());
+    }
+
+    // whether the best move's search the last endgame command kept is done,
+    // and its best move so far, with its chance to win and its mean margin
+    fn kept_best(
+        session: &Session,
+    ) -> (bool, Option<(movegen::Play, f64, Option<equity::Equity>)>) {
+        let kept = &session.kept_endgame.as_ref().unwrap().searches;
+        let (_, search) = kept.iter().find(|(its, _)| its.is_none()).unwrap();
+        let best = search.answer_moves(0..1).into_iter().next();
+        let best = best.map(|best| (best.play, best.win_pct, best.expected_margin));
+        (search.is_done(), best)
+    }
+
+    #[test]
+    #[inline]
+    fn a_pre_endgame_given_no_time_is_searched_to_its_end() {
+        // the small pre-endgame, given no time: searched to its end; given
+        // none to spend, it stops at once, and endgame again goes on with the
+        // search kept, to the same answer
+        let mut session = small_pre_endgame();
+        run(&mut session, "endgame").unwrap();
+        let whole = kept_best(&session);
+        assert!(whole.0 && whole.1.is_some());
+        let mut paused = small_pre_endgame();
+        run(&mut paused, "endgame 0").unwrap();
+        assert!(!kept_best(&paused).0);
+        run(&mut paused, "endgame").unwrap();
+        assert!(kept_best(&paused) == whole);
+        // with a move played to value, the best move's search kept goes on,
+        // done in no time, and the move played's begins; then each kept goes
+        // on, also where endgame names the best move's alone
+        run(&mut paused, "endgame 0 13A .AE.").unwrap();
+        assert!(kept_best(&paused) == whole);
+        run(&mut paused, "endgame 13A .AE.").unwrap();
+        run(&mut paused, "endgame 0").unwrap();
+        assert!(kept_best(&paused) == whole);
+        let searches = &paused.kept_endgame.as_ref().unwrap().searches;
+        assert_eq!(searches.len(), 2);
+        assert!(searches.iter().any(|(its, _)| its.is_some()));
+        assert!(searches.iter().all(|(_, search)| search.is_done()));
+    }
+
     #[test]
     #[inline]
     fn an_endgame_is_solved_once_the_bag_is_empty() {
@@ -7962,7 +8166,7 @@ mod tests {
         run(&mut session, "endgame 0").unwrap();
         run(&mut session, "endgame 5").unwrap();
         let state = session.state.clone();
-        let mut solver = session.take_endgame_solver::<true>(&state).unwrap();
+        let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
         let solved = solve_endgame(
             &mut solver,
             &state,
