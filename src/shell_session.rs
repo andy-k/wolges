@@ -1862,7 +1862,8 @@ impl Session {
                     }
                     self.push_turn(play, false)?;
                 }
-                self.show()?;
+                // after a move, the board, in its fixed rows, not the moves
+                self.board()?;
                 if let Some(standing) = standing {
                     writeln!(self.out(), "{standing}")?;
                 }
@@ -2106,7 +2107,7 @@ impl Session {
                     }
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "lost" => {
