@@ -4998,13 +4998,12 @@ impl Session {
     // the file's name, the move's number, its player's nickname, the word
     // (with the tiles it played through, and a blank as its letter), main or
     // cross (a hook), and "taken back" for a phony withdrawn
-    fn write_words(&self, name: &str, out: &mut impl Write) -> error::Returns<()> {
+    fn write_words(&mut self, name: &str, out: &mut impl Write) -> error::Returns<()> {
         let Some(game) = &self.game else {
             return Ok(());
         };
         let alphabet = self.game_config.alphabet();
         let (mut replay, mut rng) = self.dealt(game)?;
-        let mut words = play_scorer::PlayScorer::new();
         let walk = self.walk_vocab()?;
         for (number, turn) in (1..).zip(&game.turns[..game.at]) {
             let held = replay.ready_rack(self.game_config, turn)?;
@@ -5012,7 +5011,7 @@ impl Session {
             let taken_back = if turn.withdrawn() { "\ttaken back" } else { "" };
             let mut kind = "main";
             let mut written = Ok(());
-            words.words_all(
+            self.play_scorer.words_all(
                 &movegen::BoardSnapshot::new(
                     &replay.state.board_tiles,
                     self.game_config,
