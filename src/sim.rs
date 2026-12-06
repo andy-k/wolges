@@ -9,6 +9,7 @@ use super::{
 pub enum SimState {
     Running, // rolled out every iteration
     Paused,  // held out by the caller
+    Pruned,  // held out by the sim as behind the leader
 }
 
 impl SimState {
@@ -17,6 +18,7 @@ impl SimState {
         match self {
             Self::Running => "running",
             Self::Paused => "paused",
+            Self::Pruned => "pruned",
         }
     }
 }
@@ -103,6 +105,67 @@ pub struct SimParams<'a> {
     pub policy: simmer::RolloutPolicy,
 }
 
+// how a step prunes: every so many of the sim's iterations, each running
+// candidate behind the leader by z standard errors split over the candidates
+// still running, on the iterations both ran, is pruned, a chance to win within
+// decided (0 to 1) of 0 or 1 having its game decided
+pub struct Pruning {
+    pub every: std::num::NonZeroU64,
+    pub z: f64,
+    pub decided: f64,
+}
+
+// how a chance to win has its game
+enum Outcome {
+    Won,
+    Lost,
+    Open,
+}
+
+// a chance to win within decided of 1 has its game won, within it of 0 lost
+#[inline(always)]
+fn outcome(win: f64, decided: f64) -> Outcome {
+    if win >= 1.0 - decided {
+        Outcome::Won
+    } else if win <= decided {
+        Outcome::Lost
+    } else {
+        Outcome::Open
+    }
+}
+
+// the running candidate a page sorting by the chance to win lists first: if
+// any game is won, the won one of the highest equity; if every game is lost,
+// the one of the highest equity; else the one of the highest chance to win
+#[inline(always)]
+fn leader(candidates: &[SimCandidate], decided: f64) -> Option<usize> {
+    let running =
+        || (candidates.iter().enumerate()).filter(|(_, c)| matches!(c.state, SimState::Running));
+    let by_equity = |(_, a): &(usize, &SimCandidate), (_, b): &(usize, &SimCandidate)| {
+        a.equity.mean().total_cmp(&b.equity.mean())
+    };
+    let won =
+        |(_, c): &(usize, &SimCandidate)| matches!(outcome(c.win.mean(), decided), Outcome::Won);
+    let led = if running().any(|c| won(&c)) {
+        running().filter(won).max_by(by_equity)
+    } else if running().all(|(_, c)| matches!(outcome(c.win.mean(), decided), Outcome::Lost)) {
+        running().max_by(by_equity)
+    } else {
+        running().max_by(|(_, a), (_, b)| a.win.mean().total_cmp(&b.win.mean()))
+    };
+    led.map(|(at, _)| at)
+}
+
+// whether a candidate is compared with the leader by equity: when both games
+// are won, or both lost, the chance to win cannot tell them apart
+#[inline(always)]
+fn by_equity(win: f64, lead_win: f64, decided: f64) -> bool {
+    matches!(
+        (outcome(win, decided), outcome(lead_win, decided)),
+        (Outcome::Won, Outcome::Won) | (Outcome::Lost, Outcome::Lost)
+    )
+}
+
 // a sim a caller steps, stops, resumes, and changes: the position, each seat
 // but the mover's holding a full rack while the tiles unseen allow, drawn in
 // turn from them in tile order (a rollout draws it again from the tiles
@@ -122,6 +185,7 @@ pub struct Sim<G: movegen::LaneBits = u128, const JUMPS: bool = true, const ANY_
     rows: Vec<(f64, i32, f64, i32, i32, usize)>,
     played: Vec<simmer::PlyPlayed>,
     play_scorer: play_scorer::PlayScorer,
+    behind: Vec<bool>, // which candidates a prune found behind
 }
 
 // one rollout of a play, as move_picker rolls one out, by the lean arm or the
@@ -259,6 +323,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
             rows: Vec::new(),
             played: Vec::new(),
             play_scorer: play_scorer::PlayScorer::new(),
+            behind: Vec::new(),
         })
     }
 
@@ -366,14 +431,15 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
 
     // up to max iterations, until stop says so before one, while a candidate
     // runs, within the memory given; each rolls out every running candidate on
-    // the same draws, by the lean arm or the other as the call says. The
-    // iterations stepped
+    // the same draws, by the lean arm or the other as the call says, and with
+    // pruning, those behind the leader are pruned as it says. The iterations
+    // stepped
     pub fn step<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
         graphs: &movegen::Vocab<'_, N>,
         klv: &klv::Klv<L>,
-        (max, memory): (u64, Option<endgame::MemoryLimit>),
+        (max, pruning, memory): (u64, Option<&Pruning>, Option<endgame::MemoryLimit>),
         mut stop: impl FnMut() -> bool,
     ) -> error::Returns<u64> {
         let rack_size = game_config.rack_size();
@@ -479,8 +545,44 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
             }
             self.iterations = iteration;
             stepped += 1;
+            if let Some(pruning) = pruning
+                && iteration.is_multiple_of(pruning.every.get())
+            {
+                self.prune_behind(pruning.z, pruning.decided);
+            }
         }
         Ok(stepped)
+    }
+
+    // the running candidates behind the leader on the iterations both ran,
+    // pruned: behind by the chance to win, or, where the chance to win cannot
+    // tell them apart, by equity, each as move_picker tells a candidate behind
+    #[inline(always)]
+    fn prune_behind(&mut self, z: f64, decided: f64) {
+        let Some(lead) = leader(&self.candidates, decided) else {
+            return;
+        };
+        let candidates = &self.candidates;
+        let running = (candidates.iter())
+            .filter(|c| matches!(c.state, SimState::Running))
+            .count();
+        let z = move_picker::z_among(z, running);
+        let lead = &candidates[lead];
+        self.behind.clear();
+        self.behind.extend(candidates.iter().map(|c| {
+            let (mine, leads) = if by_equity(c.win.mean(), lead.win.mean(), decided) {
+                (&c.equities, &lead.equities)
+            } else {
+                (&c.wins, &lead.wins)
+            };
+            matches!(c.state, SimState::Running)
+                && move_picker::behind_paired(mine, c.first_iter, leads, lead.first_iter, z)
+        }));
+        for (candidate, &behind) in self.candidates.iter_mut().zip(&self.behind) {
+            if behind {
+                candidate.state = SimState::Pruned;
+            }
+        }
     }
 
     #[inline(always)]
@@ -618,9 +720,9 @@ mod tests {
         assert!(whole.candidates.is_empty());
         let step = |sim: &mut Sim, lean: bool, max: u64| {
             if lean {
-                sim.step::<true, _, _>(&game_config, &untabled, &klv, (max, None), || false)
+                sim.step::<true, _, _>(&game_config, &untabled, &klv, (max, None, None), || false)
             } else {
-                sim.step::<false, _, _>(&game_config, &tabled, &klv, (max, None), || false)
+                sim.step::<false, _, _>(&game_config, &tabled, &klv, (max, None, None), || false)
             }
             .unwrap()
         };
@@ -649,7 +751,7 @@ mod tests {
         assert!(!rows_of(&other).eq(rows_of(&whole)));
         let mut calls = 0;
         let stepped = whole
-            .step::<false, _, _>(&game_config, &tabled, &klv, (u64::MAX, None), || {
+            .step::<false, _, _>(&game_config, &tabled, &klv, (u64::MAX, None, None), || {
                 calls += 1;
                 calls > 5
             })
@@ -686,7 +788,7 @@ mod tests {
         let mut sim = sim_of(&game_config, &game_state, (None, 3));
         add_all(&mut sim, (&game_config, &tabled, &klv), &field.plays);
         let step = |sim: &mut Sim, max: u64| {
-            sim.step::<false, _, _>(&game_config, &tabled, &klv, (max, None), || false)
+            sim.step::<false, _, _>(&game_config, &tabled, &klv, (max, None, None), || false)
                 .unwrap()
         };
         step(&mut sim, 4);
@@ -816,7 +918,7 @@ mod tests {
         let mut sim = sim_of(&game_config, &game_state, (Some(2), 4));
         add_all(&mut sim, (&game_config, &graphs, &klv), &field.plays);
         let step = |sim: &mut Sim, max: u64| {
-            sim.step::<false, _, _>(&game_config, &graphs, &klv, (max, None), || false)
+            sim.step::<false, _, _>(&game_config, &graphs, &klv, (max, None, None), || false)
                 .unwrap()
         };
         step(&mut sim, 4);
@@ -839,5 +941,76 @@ mod tests {
         step(&mut sim, 2);
         assert_eq!(sim.candidates[0].objective.count(), 6.0);
         assert_eq!(sim.candidates[1].objective.count(), 2.0);
+    }
+
+    #[test]
+    #[inline]
+    fn a_step_prunes_the_candidates_behind_the_leader_as_its_pruning_says() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let graphs = movegen::Vocab::bare(&kwg);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 4, ([7, 7], 9));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &graphs,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 3,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let pruning = Pruning {
+            every: std::num::NonZeroU64::new(4).unwrap(),
+            z: 1.0,
+            decided: 0.0,
+        };
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let mut pruned = sim_of(&game_config, &game_state, (Some(2), 6));
+        let mut kept = sim_of(&game_config, &game_state, (Some(2), 6));
+        for sim in [&mut pruned, &mut kept] {
+            add_all(sim, (&game_config, &graphs, &klv), &field.plays);
+            let held = sim
+                .held(&game_config, &graphs, &klv, (&pass, 0, false))
+                .unwrap();
+            sim.change(SimChange::Add, &held);
+        }
+        let step = |sim: &mut Sim, pruning: Option<&Pruning>| {
+            sim.step::<false, _, _>(&game_config, &graphs, &klv, (40, pruning, None), || false)
+                .unwrap()
+        };
+        assert_eq!(step(&mut kept, None), 40);
+        step(&mut pruned, Some(&pruning));
+        assert!(
+            kept.candidates
+                .iter()
+                .all(|c| matches!(c.state, SimState::Running))
+        );
+        assert!(matches!(pruned.candidates[3].state, SimState::Pruned));
+        let out = (pruned.candidates.iter())
+            .filter(|c| matches!(c.state, SimState::Pruned))
+            .count();
+        assert!(out < 4, "{out} pruned");
+        for (p, k) in pruned.candidates.iter().zip(&kept.candidates) {
+            let n = p.objective.count() as usize;
+            assert_eq!(n % 4, 0);
+            assert!(
+                p.wins
+                    .iter()
+                    .zip(&k.wins)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+        let lead = leader(&pruned.candidates, pruning.decided).unwrap();
+        assert!(matches!(pruned.candidates[lead].state, SimState::Running));
     }
 }
