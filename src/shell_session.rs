@@ -897,6 +897,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
     ),
     (
+        "N for MOVE",
+        "in sim add, drop, pin, and against, and in endgame, move N of the last list of moves shown, as play N takes it",
+    ),
+    (
         "endgame model infosets|randomdraws",
         "with tiles in the bag, search as each player knows only their own rack and what the moves show (infosets, as at first), or as each draw is averaged after a first move blind to it (randomdraws)",
     ),
@@ -1208,6 +1212,10 @@ impl Session {
         words: &[String],
         typed: bool,
     ) -> error::Returns<Option<usize>> {
+        let written = self.numbers_written_out(words)?;
+        let words = written.as_deref().unwrap_or(words);
+        let joined = written.as_ref().map(|words| words.join(" "));
+        let line = joined.as_deref().unwrap_or(line);
         let started = self.run_job(line, words)?;
         if started.is_none() {
             self.run_one(line, words)?;
@@ -4560,6 +4568,30 @@ impl Session {
     // then taken back, if it was, or given the bonus its score holds beyond
     // the board's
     fn play_listed(&mut self, n: usize) -> error::Returns<()> {
+        let (play, withdrawn, bonus) = self.listed_move(n)?;
+        if withdrawn && matches!(play, movegen::Play::Exchange { .. }) {
+            return Err(format!(
+                "move {n}, a pass or an exchange taken back, is not played by number"
+            )
+            .into());
+        }
+        self.run_as_played(&play, |session, line| {
+            writeln!(session.out(), "{n}: {line}")?;
+            Ok(())
+        })?;
+        if withdrawn {
+            self.run_line("withdraw")
+        } else if bonus != 0 {
+            self.run_line(&format!("bonus {bonus}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    // move n of the last list of this position's moves shown: the move,
+    // whether it was taken back, and the bonus its score holds over the
+    // board's
+    fn listed_move(&mut self, n: usize) -> error::Returns<(movegen::Play, bool, i32)> {
         if !self.listed_here() {
             return Err("no list of this position's moves shown: k lists them".into());
         }
@@ -4567,7 +4599,7 @@ impl Session {
         let (play, withdrawn) = (n.checked_sub(1))
             .and_then(|at| self.listed_moves.get(at))
             .cloned()
-            .ok_or_else(|| format!("play 1 to {count}"))?;
+            .ok_or_else(|| format!("moves 1 to {count} are listed"))?;
         let bonus = match &play {
             movegen::Play::Place { score, .. } if !withdrawn => {
                 let board = self.play_scorer.compute_score(
@@ -4581,25 +4613,50 @@ impl Session {
                 );
                 (score.raw() - board) / equity::SCALE
             }
-            movegen::Play::Exchange { .. } if withdrawn => {
-                return Err(format!(
-                    "move {n}, a pass or an exchange taken back, is not played by number"
-                )
-                .into());
-            }
             _ => 0,
         };
-        self.run_as_played(&play, |session, line| {
-            writeln!(session.out(), "{n}: {line}")?;
-            Ok(())
-        })?;
-        if withdrawn {
-            self.run_line("withdraw")
-        } else if bonus != 0 {
-            self.run_line(&format!("bonus {bonus}"))
-        } else {
-            Ok(())
+        Ok((play, withdrawn, bonus))
+    }
+
+    // a command's moves named by their numbers in the last list shown, written
+    // out as the command takes them (sim add N, endgame N, endgame only N, N,
+    // and the rest): none for a command that names none
+    fn numbers_written_out(&mut self, words: &[String]) -> error::Returns<Option<Vec<String>>> {
+        let at = match (words[0].as_str(), words.get(1).map(String::as_str)) {
+            ("sim", Some("add" | "drop" | "pin" | "against")) => 2,
+            (
+                "endgame",
+                Some("add" | "remove" | "pause" | "resume" | "draws" | "only" | "first"),
+            ) => 2,
+            ("endgame", _) => 1,
+            _ => return Ok(None),
+        };
+        // with a bonus or withdraw where the command takes one
+        let held = words[0] == "sim" || at == 1;
+        let names = |word: &String| word.trim_end_matches(',').parse::<usize>().is_ok();
+        if words.len() <= at || !words[at..].iter().all(|word| names(word) || word == ",") {
+            return Ok(None);
         }
+        let mut written = words[..at].to_vec();
+        for word in &words[at..] {
+            let Ok(n) = word.trim_end_matches(',').parse::<usize>() else {
+                written.push(word.clone());
+                continue;
+            };
+            let (play, withdrawn, bonus) = self.listed_move(n)?;
+            let mut text = String::new();
+            self.write_play_text(&play, &mut text)?;
+            written.extend(text.split_whitespace().map(String::from));
+            if held && withdrawn {
+                written.push("withdraw".to_string());
+            } else if held && bonus != 0 {
+                written.extend(["bonus".to_string(), bonus.to_string()]);
+            }
+            if word.ends_with(',') {
+                written.push(",".to_string());
+            }
+        }
+        Ok(Some(written))
     }
 
     // the moves the generator made last, as the last list of moves shown's
@@ -11675,6 +11732,37 @@ mod tests {
             run(&mut second, line).unwrap();
         }
         assert_eq!(second.kibitz, Some(3));
+    }
+
+    #[test]
+    #[inline]
+    fn a_move_of_the_last_list_is_named_by_its_number_in_sim_and_endgame() {
+        // sim add 2 adds the second move listed; endgame only 1, 2 searches
+        // the first two; a number past the list is refused
+        let mut session = session();
+        for line in [
+            "kz 10",
+            "player 1 given",
+            "player 2 given",
+            "new 7",
+            "r AETAETE",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        let (second, _) = session.listed_moves[1].clone();
+        let text = session.play_text(&second).unwrap();
+        run(&mut session, "sim add 2").unwrap();
+        assert!(sim_index_of(&mut session, &text) < session.sim.as_ref().unwrap().stream_of.len());
+        let (first, _) = session.listed_moves[0].clone();
+        run(&mut session, "endgame only 1, 2").unwrap();
+        let steer = &session.kept_endgame.as_ref().unwrap().steer;
+        assert!(
+            steer
+                .only
+                .as_ref()
+                .is_some_and(|only| only[..] == [first, second])
+        );
+        assert!(run(&mut session, "sim add 11").is_err());
     }
 
     #[test]
