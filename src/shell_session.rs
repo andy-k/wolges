@@ -880,6 +880,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "with tiles in the bag, search as each player knows only their own rack and what the moves show (infosets, as at first), or as each draw is averaged after a first move blind to it (randomdraws)",
     ),
     (
+        "endgame part K N",
+        "with tiles in the bag, value only the Kth of N shares of the ways the unseen tiles may lie, so that N endgames split one search (part 1 1, as at first, values them all)",
+    ),
+    (
         "endgame only MOVE[, MOVE...]",
         "search only these first moves in the endgame's solves of this position",
     ),
@@ -1110,6 +1114,7 @@ impl Session {
             public_view: false,
             peg: PegSettings {
                 model: endgame::PegModel::InfoSets,
+                part: (0, 1),
             },
             sim_endgame: None,
             sim_emptying: None,
@@ -1215,7 +1220,7 @@ impl Session {
                 self.stop_job(n)?;
                 Ok(Some(n))
             }
-            ("endgame", Some("model")) => {
+            ("endgame", Some("model")) | ("endgame", Some("part")) => {
                 if self.current_of(&Work::Endgame).is_ok() {
                     self.current = None;
                 }
@@ -2804,6 +2809,20 @@ impl Session {
                         [which] if which == "randomdraws" => endgame::PegModel::RandomDraws,
                         _ => return Err("endgame model infosets|randomdraws".into()),
                     };
+                    self.kept_endgame = None;
+                    return Ok(());
+                }
+                if args.first().is_some_and(|word| word == "part") {
+                    const USAGE: &str = "endgame part K N, K from 1 to N";
+                    let [_, k, n] = args else {
+                        return Err(USAGE.into());
+                    };
+                    let n = n.parse::<usize>().map_err(|_| USAGE)?;
+                    let k = k.parse::<usize>().map_err(|_| USAGE)?;
+                    if k == 0 || k > n {
+                        return Err(USAGE.into());
+                    }
+                    self.peg.part = (k - 1, n);
                     self.kept_endgame = None;
                     return Ok(());
                 }
@@ -5940,9 +5959,11 @@ fn print_on(printer: &Printer, text: String) -> error::Returns<()> {
 type Name<'a> = &'a dyn Fn(&movegen::Play) -> error::Returns<String>;
 
 // how an endgame command searches with tiles in the bag: what each player
-// knows (PegBagPosition::model)
+// knows (PegBagPosition::model), which part of how many it values
+// (PegBagChoices::part)
 struct PegSettings {
     model: endgame::PegModel,
+    part: (usize, usize),
 }
 
 impl Clone for PegSettings {
@@ -5950,6 +5971,7 @@ impl Clone for PegSettings {
     fn clone(&self) -> Self {
         Self {
             model: self.model.clone(),
+            part: self.part,
         }
     }
 }
@@ -6149,7 +6171,7 @@ fn pre_endgame_progress(
         opponent_known: opponent_known.to_vec(),
     };
     let choices = endgame::PegBagChoices {
-        part: (0, 1),
+        part: peg.part,
         estimates: false,
         cuts: true,
         mover_unknown: unknown,
@@ -10242,6 +10264,19 @@ mod tests {
         assert!(run(&mut session, "endgame model other").is_err());
         run(&mut session, "endgame model infosets").unwrap();
         assert!(session.kept_endgame.is_none());
+    }
+
+    #[test]
+    #[inline]
+    fn a_pre_endgame_values_the_part_set() {
+        // part 2 of 2: its search is of that part; 0 of 2 and 3 of 2 refused
+        let mut session = small_pre_endgame();
+        run(&mut session, "endgame part 2 2").unwrap();
+        run(&mut session, "endgame").unwrap();
+        let kept = &session.kept_endgame.as_ref().unwrap().searches;
+        assert!(kept.iter().all(|(_, search)| search.part_of() == (1, 2)));
+        assert!(run(&mut session, "endgame part 0 2").is_err());
+        assert!(run(&mut session, "endgame part 3 2").is_err());
     }
 
     #[test]
