@@ -884,6 +884,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "with tiles in the bag, value only the Kth of N shares of the ways the unseen tiles may lie, so that N endgames split one search (part 1 1, as at first, values them all)",
     ),
     (
+        "endgame estimates on|off",
+        "with tiles in the bag, value every move fast in the early passes and exactly in the passes after (on), or exactly in every pass (off, as at first)",
+    ),
+    (
         "endgame only MOVE[, MOVE...]",
         "search only these first moves in the endgame's solves of this position",
     ),
@@ -1114,6 +1118,7 @@ impl Session {
             public_view: false,
             peg: PegSettings {
                 model: endgame::PegModel::InfoSets,
+                estimates: false,
                 part: (0, 1),
             },
             sim_endgame: None,
@@ -1220,7 +1225,9 @@ impl Session {
                 self.stop_job(n)?;
                 Ok(Some(n))
             }
-            ("endgame", Some("model")) | ("endgame", Some("part")) => {
+            ("endgame", Some("model"))
+            | ("endgame", Some("estimates"))
+            | ("endgame", Some("part")) => {
                 if self.current_of(&Work::Endgame).is_ok() {
                     self.current = None;
                 }
@@ -2823,6 +2830,15 @@ impl Session {
                         return Err(USAGE.into());
                     }
                     self.peg.part = (k - 1, n);
+                    self.kept_endgame = None;
+                    return Ok(());
+                }
+                if args.first().is_some_and(|word| word == "estimates") {
+                    self.peg.estimates = match &args[1..] {
+                        [on] if on == "on" => true,
+                        [off] if off == "off" => false,
+                        _ => return Err("endgame estimates on|off".into()),
+                    };
                     self.kept_endgame = None;
                     return Ok(());
                 }
@@ -5960,9 +5976,11 @@ type Name<'a> = &'a dyn Fn(&movegen::Play) -> error::Returns<String>;
 
 // how an endgame command searches with tiles in the bag: what each player
 // knows (PegBagPosition::model), which part of how many it values
-// (PegBagChoices::part)
+// (PegBagChoices::part), and whether its early passes estimate
+// (PegBagChoices::estimates)
 struct PegSettings {
     model: endgame::PegModel,
+    estimates: bool,
     part: (usize, usize),
 }
 
@@ -5971,6 +5989,7 @@ impl Clone for PegSettings {
     fn clone(&self) -> Self {
         Self {
             model: self.model.clone(),
+            estimates: self.estimates,
             part: self.part,
         }
     }
@@ -6172,7 +6191,7 @@ fn pre_endgame_progress(
     };
     let choices = endgame::PegBagChoices {
         part: peg.part,
-        estimates: false,
+        estimates: peg.estimates,
         cuts: true,
         mover_unknown: unknown,
         roots,
@@ -10277,6 +10296,21 @@ mod tests {
         assert!(kept.iter().all(|(_, search)| search.part_of() == (1, 2)));
         assert!(run(&mut session, "endgame part 0 2").is_err());
         assert!(run(&mut session, "endgame part 3 2").is_err());
+    }
+
+    #[test]
+    #[inline]
+    fn a_pre_endgame_estimates_as_set() {
+        // estimates on: searched to its end, to the answer with them off
+        let mut whole = small_pre_endgame();
+        run(&mut whole, "endgame").unwrap();
+        let mut session = small_pre_endgame();
+        run(&mut session, "endgame estimates on").unwrap();
+        assert!(session.peg.estimates);
+        run(&mut session, "endgame").unwrap();
+        let (done, best) = kept_best(&session);
+        assert!(done && best == kept_best(&whole).1);
+        assert!(run(&mut session, "endgame estimates maybe").is_err());
     }
 
     #[test]
