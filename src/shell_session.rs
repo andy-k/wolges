@@ -912,6 +912,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "with tiles in the bag, stop valuing a move once it cannot win as often as the best so far (on, as at first), or value every move whole (off)",
     ),
     (
+        "endgame moves [N]",
+        "list the moves the last pre-endgame of this position valued, best first, N of them if given, each with its chance to win and expected margin",
+    ),
+    (
         "endgame only MOVE[, MOVE...]",
         "search only these first moves in the endgame's solves of this position",
     ),
@@ -1271,7 +1275,10 @@ impl Session {
                 }
                 Ok(None)
             }
-            ("endgame", Some("only" | "first" | "add" | "remove" | "pause" | "resume")) => {
+            (
+                "endgame",
+                Some("only" | "first" | "add" | "remove" | "pause" | "resume" | "moves"),
+            ) => {
                 let n = match self.current_of(&Work::Endgame) {
                     Ok(n) => n,
                     Err(_) => self.new_job(&Work::Endgame)?,
@@ -1858,6 +1865,51 @@ impl Session {
             )?;
         }
         Ok(found)
+    }
+
+    // the moves the best move's search of this position's last pre-endgame
+    // valued, the best first, N of them if given: each one's chance to win,
+    // its expected margin, whether it was searched to the end, and whether it
+    // was cut, under how many of them it valued of how many splits, of how
+    // many deals
+    fn endgame_moves(&mut self, args: &[String]) -> error::Returns<()> {
+        let count = match args {
+            [] => usize::MAX,
+            [n] => n.parse::<usize>().map_err(|_| "endgame moves [N]")?,
+            _ => return Err("endgame moves [N]".into()),
+        };
+        let of = self.endgame_of();
+        let kept = (self.kept_endgame.as_ref()).filter(|kept| kept.of.same_as(&of));
+        let search = kept.and_then(|kept| kept.searches.iter().find(|(its, _)| its.is_none()));
+        let Some((_, search)) = search else {
+            return Err("no pre-endgame of this position: endgame first".into());
+        };
+        let rows = search.answer_moves(0..count);
+        let (splits, deals) = search.splits();
+        let total = search.answer_total();
+        let state = self.endgame_state();
+        let walk = self.walk_vocab()?;
+        let snapshot =
+            movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
+        let mut out = self.out();
+        writeln!(
+            out,
+            "{} of {total} moves valued, over {splits} splits of {deals} deals",
+            rows.len()
+        )?;
+        for (at, row) in rows.iter().enumerate() {
+            let margin = (row.expected_margin).map_or_else(|| "-".to_string(), |m| m.to_string());
+            writeln!(
+                out,
+                "{:>3}. {}: win% {:.4}, expected game margin {margin}{}{}",
+                at + 1,
+                row.play.fmt(&snapshot)?,
+                row.win_pct * 100.0,
+                if row.exact { "" } else { " (provisional)" },
+                if row.cut { ", cut" } else { "" },
+            )?;
+        }
+        Ok(())
     }
 
     // an endgame command's steering of the side to move's first moves, kept
@@ -2918,6 +2970,10 @@ impl Session {
                     };
                     self.kept_endgame = None;
                     return Ok(());
+                }
+                // the moves its last solve valued
+                if args.first().is_some_and(|word| word == "moves") {
+                    return self.endgame_moves(&args[1..]);
                 }
                 // its first moves steered, for its next solve
                 let verb = args.first().map(String::as_str);
@@ -10409,6 +10465,45 @@ mod tests {
         let (done, best) = kept_best(&session);
         assert!(done && best == kept_best(&whole).1);
         assert!(run(&mut session, "endgame cuts maybe").is_err());
+    }
+
+    // a line run as main_shell runs it with the prompt shown, what it says
+    // going through the printer
+    fn run_here(session: &mut Session, line: &str) -> error::Returns<()> {
+        let words = line
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        session.live = true;
+        session.run_one(line, &words)
+    }
+
+    #[test]
+    #[inline]
+    fn endgame_moves_lists_the_pre_endgames_moves_best_first() {
+        // a row each, the best move's first, as many as asked
+        let (mut session, said) = printing();
+        run(&mut session, "new 7").unwrap();
+        session.state = small_pre_endgame().state;
+        assert!(run_here(&mut session, "endgame moves").is_err());
+        run_here(&mut session, "endgame").unwrap();
+        let (_, best) = kept_best(&session);
+        let (best, _, _) = best.unwrap();
+        said.lock().unwrap().clear();
+        run_here(&mut session, "endgame moves 2").unwrap();
+        let said = said.lock().unwrap().concat();
+        let rows = said.lines().collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3, "{said}");
+        assert!(rows[0].starts_with("2 of "), "{said}");
+        let walk = session.walk_vocab().unwrap();
+        let snapshot = movegen::BoardSnapshot::new(
+            &session.state.board_tiles,
+            session.game_config,
+            &walk,
+            &session.klv,
+        );
+        let best = format!("  1. {}: win% ", best.fmt(&snapshot).unwrap());
+        assert!(rows[1].starts_with(&best), "{said}");
     }
 
     #[test]
