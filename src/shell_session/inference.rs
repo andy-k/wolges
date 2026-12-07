@@ -44,7 +44,7 @@ impl Session {
         let Some((mover, carried)) = self.infer_last_into(&mut leaves)? else {
             return Ok(None);
         };
-        let tables = infer_tables_for(&mut self.infer_tables, self.game_config, self.klv)?;
+        let tables = infer_tables_for(&mut self.infer_tables, self.game_config, &self.klv)?;
         let made =
             inferred::Inferred::of(tables, leaves, &carried, &[], &mut self.infer_scratch.tiles)?;
         Ok(Some(((mover, self.moves_shown.len() - 1), made)))

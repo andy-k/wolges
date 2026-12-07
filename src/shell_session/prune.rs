@@ -23,11 +23,12 @@ impl Session {
                 writeln!(out, "{}", if pays { "pays" } else { "does not pay" })?;
             }
             [path] => {
+                let held_walk = self.walk_vocab()?;
                 let board_snapshot = &movegen::BoardSnapshot::new(
                     &self.state.board_tiles,
                     self.game_config,
-                    self.walk_vocab()?,
-                    self.klvs_read["-"],
+                    &held_walk,
+                    &self.klvs_read["-"],
                 );
                 let (words, builder) = &mut self.pruning;
                 let bytes = prune::pruned_bytes(
@@ -97,7 +98,7 @@ mod tests {
                         &session.state.board_tiles,
                         session.game_config,
                         vocab,
-                        session.klv,
+                        &session.klv,
                     ),
                     rack: &session.state.current_player().rack,
                     max_gen: usize::MAX,
@@ -110,7 +111,7 @@ mod tests {
                 .map(|valued| (valued.play.clone(), valued.equity.raw()))
                 .collect::<fash::MyHashSet<_>>()
         };
-        let whole = plays(session.walk_vocab().unwrap());
+        let whole = plays(&session.walk_vocab().unwrap());
         assert!(!whole.is_empty());
         assert!(whole == plays(&movegen::Vocab::bare(&pruned)));
     }

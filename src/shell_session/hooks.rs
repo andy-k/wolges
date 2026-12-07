@@ -16,11 +16,12 @@ impl Session {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
+        let held_walk = self.walk_vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
             self.game_config,
-            self.walk_vocab()?,
-            self.klv,
+            &held_walk,
+            &self.klv,
         );
         hooks::hooks_into(&mut self.move_generator, board_snapshot, &mut self.hooks);
         let alphabet = self.game_config.alphabet();
