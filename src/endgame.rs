@@ -9077,6 +9077,7 @@ impl RootSteering {
 // absent ones out and the paused ones last
 pub struct FirstMoves {
     pub rows: Vec<FirstMove>,
+    places: fash::MyHashMap<u64, usize>, // merge's, each row's by its hash
     paused: Vec<FirstMove>,
 }
 
@@ -9085,6 +9086,7 @@ impl Default for FirstMoves {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
+            places: fash::MyHashMap::default(),
             paused: Vec::new(),
         }
     }
@@ -9101,6 +9103,45 @@ impl FirstMoves {
         self.rows.try_reserve(valued.len())?;
         self.rows
             .splice(0..0, valued.into_iter().filter(|row| row.value.is_some()));
+        self.order(steering);
+        Ok(())
+    }
+
+    // the moves valued, each taking its row unless its row is exact and it is
+    // not, the rest kept; best first
+    pub fn merge(
+        &mut self,
+        valued: Vec<FirstMove>,
+        steering: Option<&RootSteering>,
+    ) -> error::Returns<()> {
+        use std::hash::BuildHasher;
+        let hasher = fash::MyHasherDefault::default();
+        let (rows, places) = (&mut self.rows, &mut self.places);
+        rows.try_reserve(valued.len())?;
+        places.clear();
+        places.try_reserve(rows.len() + valued.len())?;
+        for (at, row) in rows.iter().enumerate() {
+            places.entry(hasher.hash_one(&row.play)).or_insert(at);
+        }
+        for row in valued.into_iter().filter(|row| row.value.is_some()) {
+            let hash = hasher.hash_one(&row.play);
+            let at = match places.get(&hash) {
+                Some(&at) if rows[at].play == row.play => Some(at),
+                // another play has its hash
+                Some(_) => rows.iter().position(|old| old.play == row.play),
+                None => None,
+            };
+            match at {
+                Some(at) if !rows[at].exact || row.exact => rows[at] = row,
+                None => {
+                    places.entry(hash).or_insert(rows.len());
+                    rows.push(row);
+                }
+                _ => {}
+            }
+        }
+        // a sort that keeps the order among equals
+        rows.sort_by_key(|row| std::cmp::Reverse(row.value));
         self.order(steering);
         Ok(())
     }
@@ -15614,6 +15655,26 @@ mod tests {
             .replace(first_rows(&[(2, Some(1), true)]), None)
             .unwrap();
         assert_eq!(first_tiles(&first), [(2, 1, true)]);
+    }
+
+    #[test]
+    fn merged_first_moves_keep_an_exact_value_over_a_partial_one() {
+        let mut first = super::FirstMoves::default();
+        let valued = first_rows(&[(1, Some(5), true), (2, Some(3), false), (3, None, false)]);
+        first.merge(valued, None).unwrap();
+        assert_eq!(first_tiles(&first), [(1, 5, true), (2, 3, false)]);
+        let valued = first_rows(&[(1, Some(7), false), (2, Some(8), false), (4, Some(3), true)]);
+        first.merge(valued, None).unwrap();
+        assert_eq!(
+            first_tiles(&first),
+            [(2, 8, false), (1, 5, true), (4, 3, true)]
+        );
+        let valued = first_rows(&[(1, Some(2), true), (3, Some(9), false)]);
+        first.merge(valued, None).unwrap();
+        assert_eq!(
+            first_tiles(&first),
+            [(3, 9, false), (2, 8, false), (4, 3, true), (1, 2, true)]
+        );
     }
 
     #[test]
