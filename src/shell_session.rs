@@ -916,6 +916,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "list the moves the last pre-endgame of this position valued, best first, N of them if given, each with its chance to win and expected margin",
     ),
     (
+        "endgame draws MOVE",
+        "list how MOVE, valued by the last pre-endgame of this position, does for each rack the opponent may hold, and under random draws for each draw it makes",
+    ),
+    (
         "endgame only MOVE[, MOVE...]",
         "search only these first moves in the endgame's solves of this position",
     ),
@@ -1277,7 +1281,7 @@ impl Session {
             }
             (
                 "endgame",
-                Some("only" | "first" | "add" | "remove" | "pause" | "resume" | "moves"),
+                Some("only" | "first" | "add" | "remove" | "pause" | "resume" | "moves" | "draws"),
             ) => {
                 let n = match self.current_of(&Work::Endgame) {
                     Ok(n) => n,
@@ -1908,6 +1912,66 @@ impl Session {
                 if row.exact { "" } else { " (provisional)" },
                 if row.cut { ", cut" } else { "" },
             )?;
+        }
+        Ok(())
+    }
+
+    // how a move the best move's search of this position's last pre-endgame
+    // valued does for each way the tiles the side to move cannot see may lie:
+    // the opponent's rack, how many deals give it, the margin, and the chance
+    // to win, and under random draws, each draw the move makes from the bag
+    // with how many deals give it, its margin, and its chance to win
+    fn endgame_draws(&mut self, play: &movegen::Play) -> error::Returns<()> {
+        let of = self.endgame_of();
+        let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
+        let Some(mut kept) = kept else {
+            return Err("no pre-endgame of this position: endgame first".into());
+        };
+        let limits = endgame::Limits {
+            time: None,
+            states: None,
+            memory: self.memory.clone(),
+            clock: None,
+            stop: Some(self.pause),
+        };
+        let rows = match kept.searches.iter_mut().find(|(its, _)| its.is_none()) {
+            Some((_, search)) => self.take_solver::<true>(false).and_then(|mut solver| {
+                // the search's own move, as it scored it
+                let valued = search.answer_moves(0..usize::MAX);
+                let found = valued.iter().find(|row| same_move(&row.play, play));
+                let play = found.map_or(play, |row| &row.play);
+                let splits = search.splits().0;
+                let rows = solver.peg_bag_rows(search, play, 0..splits, &limits);
+                self.keep_endgame_solver(solver)?;
+                rows
+            }),
+            None => Err("no pre-endgame of this position: endgame first".into()),
+        };
+        self.kept_endgame = Some(kept);
+        let rows = match rows? {
+            Ok(rows) => rows,
+            Err(missing) => return Err(format!("no rows of that move: {missing:?}").into()),
+        };
+        let mover = self.state.turn as usize;
+        let mut out = self.out();
+        for (at, (tiles, ways, margin)) in rows.hypotheses.iter().enumerate() {
+            writeln!(
+                out,
+                "{:>3}. opponent {}: {ways} deals, margin {margin}, win% {:.4}",
+                at + 1,
+                self.rack_text(1 - mover, tiles),
+                rows.wins[at] * 100.0,
+            )?;
+            for draw in rows.draws.get(at).into_iter().flatten() {
+                writeln!(
+                    out,
+                    "       draws {}: {} deals, margin {}, win% {:.4}",
+                    self.rack_text(mover, &draw.tiles),
+                    draw.ways,
+                    draw.margin,
+                    draw.win * 100.0,
+                )?;
+            }
         }
         Ok(())
     }
@@ -2974,6 +3038,11 @@ impl Session {
                 // the moves its last solve valued
                 if args.first().is_some_and(|word| word == "moves") {
                     return self.endgame_moves(&args[1..]);
+                }
+                // how a move it valued does for each way the tiles may lie
+                if args.first().is_some_and(|word| word == "draws") {
+                    let play = self.read_play(&args[1..])?;
+                    return self.endgame_draws(&play);
                 }
                 // its first moves steered, for its next solve
                 let verb = args.first().map(String::as_str);
@@ -6137,6 +6206,32 @@ impl Clone for PegSettings {
 // what an endgame's steered solve said of the changes it made, and what it
 // found and its best line; none where every first move is paused or removed
 type SteeredSolve = (String, Option<(endgame::Solved, Vec<String>)>);
+
+// whether two plays are the same move, whatever score each holds
+fn same_move(a: &movegen::Play, b: &movegen::Play) -> bool {
+    match (a, b) {
+        (
+            movegen::Play::Place {
+                down,
+                lane,
+                idx,
+                word,
+                ..
+            },
+            movegen::Play::Place {
+                down: down_b,
+                lane: lane_b,
+                idx: idx_b,
+                word: word_b,
+                ..
+            },
+        ) => down == down_b && lane == lane_b && idx == idx_b && word == word_b,
+        (movegen::Play::Exchange { tiles }, movegen::Play::Exchange { tiles: tiles_b }) => {
+            tiles == tiles_b
+        }
+        _ => false,
+    }
+}
 
 // a first move's standing, as said
 fn standing_name(standing: &endgame::PegBagStanding) -> &'static str {
@@ -10504,6 +10599,43 @@ mod tests {
         );
         let best = format!("  1. {}: win% ", best.fmt(&snapshot).unwrap());
         assert!(rows[1].starts_with(&best), "{said}");
+    }
+
+    #[test]
+    #[inline]
+    fn endgame_draws_lists_a_moves_value_for_each_rack_the_opponent_may_hold() {
+        // the best move: a row a rack, the deals summing to the splits' deals
+        let (mut session, said) = printing();
+        run(&mut session, "new 7").unwrap();
+        session.state = small_pre_endgame().state;
+        run_here(&mut session, "endgame").unwrap();
+        let (_, best) = kept_best(&session);
+        let (best, _, _) = best.unwrap();
+        let walk = session.walk_vocab().unwrap();
+        let snapshot = movegen::BoardSnapshot::new(
+            &session.state.board_tiles,
+            session.game_config,
+            &walk,
+            &session.klv,
+        );
+        let text = best.fmt(&snapshot).unwrap().to_string();
+        let text = text.rsplit_once(' ').unwrap().0.to_string();
+        said.lock().unwrap().clear();
+        run_here(&mut session, &format!("endgame draws {text}")).unwrap();
+        let said = said.lock().unwrap().concat();
+        let deals = (said.lines())
+            .filter_map(|row| {
+                row.split(": ")
+                    .nth(1)?
+                    .split(' ')
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .sum::<u64>();
+        let searches = &session.kept_endgame.as_ref().unwrap().searches;
+        let (_, search) = searches.iter().find(|(its, _)| its.is_none()).unwrap();
+        assert_eq!(deals, search.splits().1, "{said}");
     }
 
     #[test]
