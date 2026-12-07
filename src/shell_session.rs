@@ -19,6 +19,7 @@ mod memory;
 mod opponent_rack;
 mod position;
 mod prune;
+mod rollouts;
 mod score;
 mod threats;
 
@@ -688,6 +689,7 @@ pub struct Session {
     quiet: bool, // no progress printed while a sim or a solve runs
     memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
     sim_memory: Option<endgame::MemoryLimit>, // a sim's memory cap
+    caller: Option<rollouts::CallerSim>, // sim new's, of the caller's plays
     table_reserve: usize, // the bytes an endgame's table starts with
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
     pause: &'static std::sync::atomic::AtomicBool, // stops a job's step
@@ -875,6 +877,26 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "sim against MOVE",
         "show the candidates less the candidate MOVE, best first, on the iterations both ran",
+    ),
+    (
+        "sim new [plies N|end] [seed S] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]",
+        "start a sim of the position shown with no candidates: its rollouts play N plies after a candidate (end: to the game's end), drawing from seed S (a random one, said, if not given), as part K of N, the opponents passing if pass is given, the opponent holding what is told (else a whole rack drawn); then sim, sim add, and the rest act on it until sim stop",
+    ),
+    (
+        "sim remove|pause|resume MOVE",
+        "with sim new's sim, take a candidate out and forget its rollouts, hold it out with them kept, or let it run again",
+    ),
+    (
+        "sim prune EVERY Z DECIDED | off",
+        "with sim new's sim, every EVERY iterations prune each running candidate behind the leader by Z standard errors, a chance to win within DECIDED of 0 or 1 counting as decided; off, prune none (as at first)",
+    ),
+    (
+        "sim z ALPHA",
+        "with sim new's sim, the Z that keeps within ALPHA the chance of ever pruning the best candidate, at its iterations so far",
+    ),
+    (
+        "sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ...",
+        "with sim new's sim, change its plies or what the opponent holds, its results kept",
     ),
     (
         "sim show [N]",
@@ -1174,6 +1196,7 @@ impl Session {
             quiet,
             memory,
             sim_memory: None,
+            caller: None,
             table_reserve: 0,
             kept_endgame: None,
             pause: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
@@ -1322,7 +1345,13 @@ impl Session {
                 self.kill_job(n)?;
                 Ok(Some(n))
             }
-            ("sim", Some("add" | "pin" | "drop" | "against" | "show")) => {
+            ("sim", Some("new")) => {
+                let n = self.new_job(&Work::Sim)?;
+                self.act_on_job(n, line, words)?;
+                Ok(Some(n))
+            }
+            ("sim", Some("add" | "pin" | "drop" | "against" | "show"))
+            | ("sim", Some("remove" | "pause" | "resume" | "prune" | "z" | "set")) => {
                 let n = match self.current_of(&Work::Sim) {
                     Ok(n) => n,
                     Err(_) if matches!(sub, Some("add" | "pin")) => self.new_job(&Work::Sim)?,
@@ -1466,6 +1495,7 @@ impl Session {
         self.quiet = other.quiet;
         self.memory.clone_from(&other.memory);
         self.sim_memory.clone_from(&other.sim_memory);
+        self.caller = None;
         self.table_reserve = other.table_reserve;
         self.infer_fuzz = other.infer_fuzz;
         self.weigh_passes = other.weigh_passes;
@@ -3267,6 +3297,9 @@ impl Session {
                 self.sim_driver = None;
                 String::new()
             }
+            "sim" if self.is_caller_sim_command(args) => {
+                return self.caller_sim_command(args);
+            }
             "sim" => {
                 const USAGE: &str = "sim [ITERATIONS], sim add MOVE [bonus POINTS | withdraw], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], sim stop, sim endgame PLIES [BAG] | off, or sim emptying MOVES PLIES | off";
                 match args.first().map(String::as_str) {
@@ -3312,6 +3345,7 @@ impl Session {
         // the endgame's solves kept to go on with; the moves of the side to
         // move are listed, if its rack is now known (kibitz)
         self.end_sim();
+        self.caller = None;
         self.kept_endgame = None;
         self.kibitz(false)
     }
@@ -10811,6 +10845,75 @@ mod tests {
         run_here(&mut session, &format!("endgame only {best}")).unwrap();
         run_here(&mut session, "endgame moves").unwrap();
         assert_eq!(said.lock().unwrap().concat().lines().count(), 1);
+    }
+
+    #[test]
+    #[inline]
+    fn sim_new_sims_the_callers_plays_alone() {
+        // two plays added, stepped on one seed alike in two sessions; one
+        // removed, the other paused then stepping nothing; the plies and
+        // pruning set, the results kept; a change to the game ends it
+        let made = || {
+            let mut session = session();
+            for line in &GAME[..2] {
+                run(&mut session, line).unwrap();
+            }
+            run(&mut session, "gen 2").unwrap();
+            let texts = (session.listed_moves.clone().iter())
+                .map(|(play, _)| session.play_text(play).unwrap())
+                .collect::<Vec<_>>();
+            run(&mut session, "sim new plies 2 seed 1 known ?").unwrap();
+            for text in &texts {
+                run(&mut session, &format!("sim add {text}")).unwrap();
+            }
+            run(&mut session, "sim 16").unwrap();
+            (session, texts)
+        };
+        let ((mut session, texts), (other, _)) = (made(), made());
+        let means = |session: &Session| {
+            let sim = &session.caller.as_ref().unwrap().sim;
+            (sim.candidates.iter())
+                .map(|c| (c.equity.count(), c.equity.mean()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(means(&session), means(&other));
+        assert_eq!(
+            means(&session),
+            [(16.0, means(&session)[0].1), (16.0, means(&session)[1].1)]
+        );
+        run(&mut session, &format!("sim against {}", texts[0])).unwrap();
+        run(&mut session, &format!("sim remove {}", texts[1])).unwrap();
+        assert_eq!(session.caller.as_ref().unwrap().sim.candidates.len(), 1);
+        run(&mut session, &format!("sim pause {}", texts[0])).unwrap();
+        run(&mut session, "sim 8").unwrap();
+        assert_eq!(session.caller.as_ref().unwrap().sim.iterations(), 16);
+        run(&mut session, &format!("sim resume {}", texts[0])).unwrap();
+        run(&mut session, "sim set plies end").unwrap();
+        run(&mut session, "sim prune 4 2 0.01").unwrap();
+        run(&mut session, "sim z 0.05").unwrap();
+        run(&mut session, "sim 8").unwrap();
+        assert_eq!(session.caller.as_ref().unwrap().sim.iterations(), 24);
+        assert!(run(&mut session, "sim prune 4 2").is_err());
+        run(&mut session, GAME[2]).unwrap();
+        assert!(session.caller.is_none());
+    }
+
+    #[test]
+    #[inline]
+    fn sim_new_at_a_terminal_is_a_job_its_commands_act_on() {
+        let (mut session, _) = printing();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "gen 1").unwrap();
+        let (play, _) = session.listed_moves[0].clone();
+        let text = session.play_text(&play).unwrap();
+        let n = run_typed(&mut session, "sim new seed 1").unwrap();
+        assert_eq!(run_typed(&mut session, &format!("sim add {text}")), Some(n));
+        assert_eq!(run_typed(&mut session, "sim 8"), Some(n));
+        let job = job_after(&mut session, n);
+        assert_eq!(job.caller.as_ref().unwrap().sim.iterations(), 8);
+        assert!(session.caller.is_none());
     }
 
     #[test]
