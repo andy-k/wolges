@@ -204,7 +204,7 @@ pub const PRUNE_CADENCE: u64 = 16;
 fn rollout_objective<N: kwg::Node, L: kwg::Node, R: rand::Rng + SeedableRng + simmer::CopyState>(
     simmer: &mut simmer::Simmer<R>,
     game_config: &game_config::GameConfig,
-    graphs: &'_ movegen::Vocab<'_, N>,
+    graphs: &'_ movegen::Vocab<N>,
     klv: &klv::Klv<L>,
     (play, challenged_off): (&movegen::Play, bool),
     table: Option<&win_pct::WinPctTable>,
@@ -480,7 +480,7 @@ pub struct Simmer<
     game_config: &'a std::sync::Arc<game_config::GameConfig>,
     #[cfg(not(target_family = "wasm"))]
     kwg: &'a std::sync::Arc<kwg::Kwg<N>>,
-    graphs: &'a movegen::Vocab<'a, N>,
+    graphs: &'a movegen::Vocab<N>,
     klv: &'a std::sync::Arc<klv::Klv<L>>,
     candidates: Vec<Candidate>,
     simmer: simmer::Simmer<R>,
@@ -622,7 +622,7 @@ impl SimRows {
 // the sim so that its threads can read them while it takes rows in
 struct RowsOf<'a, 'g, N: kwg::Node, L: kwg::Node> {
     game_config: &'a game_config::GameConfig,
-    graphs: &'a movegen::Vocab<'a, N>,
+    graphs: &'a movegen::Vocab<N>,
     klv: &'a klv::Klv<L>,
     win_pct_table: Option<&'a win_pct::WinPctTable>,
     decision_seed: u64,
@@ -718,7 +718,7 @@ pub struct SimmerParams<'a> {
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
     pub fn new(
         game_config: &'a std::sync::Arc<game_config::GameConfig>,
-        vocab: &'a movegen::Vocab<'a, N>,
+        vocab: &'a movegen::Vocab<N>,
         klv: &'a std::sync::Arc<klv::Klv<L>>,
         params: SimmerParams<'a>,
     ) -> error::Returns<Self> {
@@ -742,7 +742,7 @@ impl<
 {
     pub fn with_rng(
         game_config: &'a std::sync::Arc<game_config::GameConfig>,
-        vocab: &'a movegen::Vocab<'a, N>,
+        vocab: &'a movegen::Vocab<N>,
         klv: &'a std::sync::Arc<klv::Klv<L>>,
         params: SimmerParams<'a>,
         mut rng: R,

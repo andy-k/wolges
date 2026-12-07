@@ -3292,7 +3292,7 @@ struct CensusSums {
 // what every board of a generation shares
 struct CensusGen<'a, N: kwg::Node> {
     game_config: &'a game_config::GameConfig,
-    graphs: &'a movegen::Vocab<'a, N>,
+    graphs: &'a movegen::Vocab<N>,
     lat: &'a census::MultisetLattice,
     add_table: &'a census::AddTable,
     klv0: &'a klv::Klv<kwg::Node24>,
@@ -5975,7 +5975,7 @@ impl GamePairStats {
 
 struct WinpctTables<'a, N: kwg::Node, L: kwg::Node> {
     game_config: &'a game_config::GameConfig,
-    vocab: &'a wolges::movegen::Vocab<'a, N>,
+    vocab: &'a wolges::movegen::Vocab<N>,
     arc_klv: &'a klv::Klv<L>,
 }
 
@@ -8015,7 +8015,7 @@ type CompareResult = (i32, i32, u32, game_state::CheckGameEnded);
 
 struct HastyCompare<'a, N: kwg::Node, L: kwg::Node> {
     game_config: &'a game_config::GameConfig,
-    vocab: &'a movegen::Vocab<'a, N>,
+    vocab: &'a movegen::Vocab<N>,
     leaves: klv::LeavePair<'a, L>,
     same_leaves: bool,
 }

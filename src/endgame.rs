@@ -3101,7 +3101,7 @@ impl KeptTable {
     // pruned to the words its own board can still take: a value kept is of a
     // position holding the old board's tiles, and one the new search finds
     // holds the new board's too, so either graph keeps every word it can play
-    pub fn for_another_graph<N: kwg::Node>(self, graphs: &'_ movegen::Vocab<'_, N>) -> Self {
+    pub fn for_another_graph<N: kwg::Node>(self, graphs: &'_ movegen::Vocab<N>) -> Self {
         let [game_config, _, arm_tables] = self.made_with;
         Self {
             made_with: [
@@ -3164,7 +3164,7 @@ pub struct EndgameSolver<
     const TWO_SEATS: bool = true,
 > {
     game_config: &'a game_config::GameConfig,
-    graphs: &'a movegen::Vocab<'a, N>,
+    graphs: &'a movegen::Vocab<N>,
     run_letters: kwg::RunLetters<'a>, // the graph's, for its sub-solvers
     klv: Box<klv::Klv<L>>,
     board_tiles: Vec<u8>,
@@ -3186,7 +3186,7 @@ impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_SEATS: bool>
 {
     pub fn new(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<'a, N>,
+        graphs: &'a movegen::Vocab<N>,
     ) -> error::Returns<Self> {
         // the lean arm's tables hold the graph's run letters; else they are
         // found here, as this is made once for its graph
@@ -3221,7 +3221,7 @@ impl<
     // is made for each solve and each of a search's sub-solves
     pub fn with_generator(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<'a, N>,
+        graphs: &'a movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'a>,
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     ) -> error::Returns<Self> {
@@ -3254,7 +3254,7 @@ impl<
 
     pub fn with_generator_within(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<'a, N>,
+        graphs: &'a movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'a>,
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
         (like, memory): (&klv::Klv<L>, Option<MemoryLimit>),
@@ -3317,7 +3317,7 @@ impl<
     #[inline]
     fn of_helper(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<'a, N>,
+        graphs: &'a movegen::Vocab<N>,
         run_letters: &kwg::RunLetters<'a>,
         helper: Option<Helper<L, G, JUMPS, ANY_SIDE>>,
         (like, memory): (Option<&klv::Klv<L>>, Option<MemoryLimit>),
@@ -3387,7 +3387,7 @@ impl<
     #[inline]
     pub fn with_kept(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<'a, N>,
+        graphs: &'a movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'a>,
         kept: KeptSolver<L, G, JUMPS, ANY_SIDE>,
     ) -> error::Returns<Self> {
@@ -10615,7 +10615,7 @@ fn in_bag_moves<
     const ANY_SIDE: bool,
 >(
     gc: &game_config::GameConfig,
-    graphs: &'_ movegen::Vocab<'_, N>,
+    graphs: &'_ movegen::Vocab<N>,
     klv: &klv::Klv<L>,
     mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     pos: &InBag,
@@ -10778,7 +10778,7 @@ fn root_moves<
     const ANY_SIDE: bool,
 >(
     gc: &game_config::GameConfig,
-    graphs: &'_ movegen::Vocab<'_, N>,
+    graphs: &'_ movegen::Vocab<N>,
     klv: &klv::Klv<L>,
     mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     (pos, bag_len): (&InBag, usize),
@@ -11731,7 +11731,7 @@ struct BagSearch<
     const ANY_SIDE: bool,
 > {
     gc: &'s game_config::GameConfig,
-    graphs: &'s movegen::Vocab<'s, N>,
+    graphs: &'s movegen::Vocab<N>,
     klv: &'s klv::Klv<L>,
     sub: &'s mut EndgameSolver<'a, N, L, LEAN, G, JUMPS, ANY_SIDE>,
     mg: &'s mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,

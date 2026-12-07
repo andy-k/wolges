@@ -89,7 +89,7 @@ mod tests {
         );
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
-        let plays = |vocab: &movegen::Vocab<'_, kwg::Node24>| {
+        let plays = |vocab: &movegen::Vocab<kwg::Node24>| {
             let mut move_generator = movegen::KurniaMoveGenerator::new(session.game_config);
             move_generator
                 .gen_moves_unfiltered(&movegen::GenMovesParams {

@@ -207,7 +207,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Searcher<G, 
     #[inline(always)]
     fn with_solver<'a, const LEAN: bool, N: kwg::Node, T>(
         &mut self,
-        (game_config, graphs): (&'a game_config::GameConfig, &'a movegen::Vocab<'a, N>),
+        (game_config, graphs): (&'a game_config::GameConfig, &'a movegen::Vocab<N>),
         f: impl FnOnce(&mut endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, G, JUMPS, ANY_SIDE>) -> T,
     ) -> error::Returns<T> {
         let words = graphs.words();
@@ -254,7 +254,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Searcher<G, 
         &mut self,
         (game_config, graphs, memory): (
             &game_config::GameConfig,
-            &movegen::Vocab<'_, N>,
+            &movegen::Vocab<N>,
             Option<endgame::MemoryLimit>,
         ),
         (board_tiles, racks, seat, [passes, zeros]): (&[u8], [&[u8]; 2], u8, [u16; 2]),
@@ -742,7 +742,7 @@ impl<
     fn take_census<N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
     ) -> TakenCensus {
         let mut taken = match self.spare_census.take() {
@@ -763,7 +763,7 @@ impl<
     fn take_census_into<N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         census: &mut Option<movegen::LaneCensus>,
     ) -> bool {
@@ -1008,7 +1008,7 @@ impl<
     pub fn simulate<N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
     ) -> error::Returns<bool> {
@@ -1021,7 +1021,7 @@ impl<
     pub fn simulate_lean<N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
     ) -> error::Returns<bool> {
@@ -1036,7 +1036,7 @@ impl<
     pub fn simulate_challenged_off<N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
     ) -> error::Returns<bool> {
         let pass = movegen::Play::Exchange {
@@ -1050,7 +1050,7 @@ impl<
     pub fn simulate_lean_challenged_off<N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
     ) -> error::Returns<bool> {
         let pass = movegen::Play::Exchange {
@@ -1063,7 +1063,7 @@ impl<
     fn simulate_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
         challenged_off: bool,
@@ -1093,7 +1093,7 @@ impl<
     fn roll_out<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         (candidate_play, challenged_off): (&movegen::Play, bool),
         term: &T,
@@ -1336,7 +1336,7 @@ impl<
     fn search_to_the_end<const LEAN: bool, N: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         plies: std::num::NonZeroU8,
     ) -> error::Returns<bool> {
         let state = &self.game_state;
@@ -1365,7 +1365,7 @@ impl<
     fn pick_by_emptying_search<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         (ply, term, (moves, plies)): (usize, &T, (std::num::NonZeroUsize, std::num::NonZeroU8)),
         next_play: &mut movegen::Play,
@@ -1469,7 +1469,7 @@ impl<
     fn pick_preempty<N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         _game_config: &game_config::GameConfig,
-        _graphs: &movegen::Vocab<'_, N>,
+        _graphs: &movegen::Vocab<N>,
         _klv: &klv::Klv<L>,
         _ply_term: (usize, &T),
         _next_play: &mut movegen::Play,
@@ -1481,7 +1481,7 @@ impl<
     fn pick_preempty<N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         (ply, term): (usize, &T),
         next_play: &mut movegen::Play,
@@ -1549,7 +1549,7 @@ impl<
     fn reply_at_ply_one<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
         (census, term): (Option<&movegen::LaneCensus>, &T),
@@ -1686,7 +1686,7 @@ impl<
     fn termed_reply_at_ply_one<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<'_, N>,
+        graphs: &'_ movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         off: Option<usize>,
         term: &T,
@@ -1914,7 +1914,7 @@ pub(crate) mod tests {
     fn t_simulate<R: rand::Rng + SeedableRng + CopyState, N: kwg::Node, L: kwg::Node>(
         simmer: &mut Simmer<R>,
         game_config: &game_config::GameConfig,
-        graphs: &movegen::Vocab<'_, N>,
+        graphs: &movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
     ) -> error::Returns<bool> {
@@ -1925,7 +1925,7 @@ pub(crate) mod tests {
     fn t_simulate_lean<R: rand::Rng + SeedableRng + CopyState, N: kwg::Node, L: kwg::Node>(
         simmer: &mut Simmer<R>,
         game_config: &game_config::GameConfig,
-        graphs: &movegen::Vocab<'_, N>,
+        graphs: &movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
     ) -> error::Returns<bool> {
@@ -4632,7 +4632,7 @@ pub(crate) mod tests {
         simmer: &mut Simmer,
         (game_config, graphs, klv): (
             &game_config::GameConfig,
-            &movegen::Vocab<'_, kwg::Node24>,
+            &movegen::Vocab<kwg::Node24>,
             &klv::Klv<kwg::Node24>,
         ),
         game_state: &game_state::GameState,

@@ -17,7 +17,7 @@ type Room = wolges::threats::ThreatsRoom<u128, true, true>;
 pub(super) struct HeldThreats {
     question: Question,
     rules: &'static std::sync::Arc<game_config::GameConfig>,
-    vocab: &'static movegen::Vocab<'static, kwg::Node24>,
+    vocab: &'static movegen::Vocab<kwg::Node24>,
     no_leaves: &'static std::sync::Arc<klv::Klv<kwg::Node24>>,
     board: Vec<u8>,
     of: String,

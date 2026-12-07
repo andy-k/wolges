@@ -357,7 +357,7 @@ pub fn seat_picker<
 >(
     picker: SeatPicker,
     game_config: &'a std::sync::Arc<game_config::GameConfig>,
-    vocab: &'a wolges::movegen::Vocab<'a, N>,
+    vocab: &'a wolges::movegen::Vocab<N>,
     klv: &'a std::sync::Arc<klv::Klv<L>>,
     SeatParams {
         dynamic_leaves,

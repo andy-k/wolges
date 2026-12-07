@@ -2242,7 +2242,7 @@ struct PositionalWork {
 
 type PositionalTables<'a, N, L> = (
     &'a game_config::GameConfig,
-    &'a wolges::movegen::Vocab<'a, N>,
+    &'a wolges::movegen::Vocab<N>,
     &'a klv::Klv<L>,
 );
 
