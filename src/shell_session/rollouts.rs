@@ -39,7 +39,6 @@ impl Session {
     pub(super) fn caller_sim_command(&mut self, args: &[String]) -> error::Returns<()> {
         match args.first().map(String::as_str) {
             Some("new") => self.caller_sim_new(&args[1..]),
-            None => self.caller_sim_run(super::DEFAULT_SIM_ITERATIONS),
             Some(n) if args.len() == 1 && n.parse::<u64>().is_ok() => {
                 self.caller_sim_run(n.parse::<u64>()?)
             }
@@ -71,7 +70,7 @@ impl Session {
                 self.caller = None;
                 Ok(())
             }
-            _ => Err("with sim new's sim: sim [ITERATIONS], sim add MOVE [bonus POINTS | withdraw], sim remove|pause|resume MOVE, sim pin|unpin MOVE, sim show [N], sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., or sim stop".into()),
+            _ => Err("with sim new's sim: sim ITERATIONS, sim add MOVE [bonus POINTS | withdraw], sim remove|pause|resume MOVE, sim pin|unpin MOVE, sim show [N], sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., or sim stop".into()),
         }
     }
 

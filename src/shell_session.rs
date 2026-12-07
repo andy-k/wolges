@@ -29,9 +29,6 @@ type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 // given mover's own, sim_leaves)
 type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
 
-// how many iterations sim runs when given no count
-const DEFAULT_SIM_ITERATIONS: u64 = 1000;
-
 // how many moves gen lists when given no count
 const DEFAULT_GEN_COUNT: usize = 10;
 
@@ -862,8 +859,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "switch to line K (this game is kept as a line), shown where they part",
     ),
     (
-        "sim [ITERATIONS]",
-        "sim the position shown this many more iterations, 1000 if not given, then name its best candidate (sim show N lists more): at a terminal, as a job, the current one going on where it is a sim of this position",
+        "sim ITERATIONS",
+        "sim the position shown this many more iterations, then name its best candidate (sim show N lists more): at a terminal, as a job, the current one going on where it is a sim of this position",
     ),
     (
         "sim add MOVE [bonus POINTS | withdraw]",
@@ -1340,7 +1337,6 @@ impl Session {
             ("infer", Some("show" | "import")) => {
                 self.start_job(Work::Infer, line, words).map(Some)
             }
-            ("sim", None) => self.start_job(Work::Sim, line, words).map(Some),
             ("sim", Some(n)) if words.len() == 2 && n.parse::<u64>().is_ok() => {
                 self.start_job(Work::Sim, line, words).map(Some)
             }
@@ -3294,9 +3290,8 @@ impl Session {
                 return self.caller_sim_command(args);
             }
             "sim" => {
-                const USAGE: &str = "sim [ITERATIONS], sim add MOVE [bonus POINTS | withdraw], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], sim stop, sim endgame PLIES [BAG] | off, or sim emptying MOVES PLIES | off";
+                const USAGE: &str = "sim ITERATIONS, sim add MOVE [bonus POINTS | withdraw], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], sim stop, sim endgame PLIES [BAG] | off, or sim emptying MOVES PLIES | off";
                 match args.first().map(String::as_str) {
-                    None => self.sim_run(DEFAULT_SIM_ITERATIONS)?,
                     Some("add") => {
                         let held = self.read_sim_play(&args[1..])?;
                         self.sim_add(held)?;
@@ -8315,6 +8310,7 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         let before = snapshot(&session);
+        assert!(run(&mut session, "sim").is_err());
         run(&mut session, "sim 32").unwrap();
         let found = session
             .sim_found(32, 32, std::time::Instant::now())
