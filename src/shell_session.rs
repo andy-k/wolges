@@ -338,19 +338,6 @@ enum Seat {
     Bot(Option<u64>),
 }
 
-// a sim of the position shown, run a command at a time: its candidates (the
-// move picker's field and any added) and each candidate's stream in the
-// simmer. Its budget is one no run reaches, so no cap prunes it: a candidate
-// leaves only by sim drop or by losing to the leader beyond any doubt, and sim
-// add takes either back.
-struct Sim {
-    move_generator: movegen::KurniaMoveGenerator,
-    simmer: move_picker::Simmer<'static, kwg::Node24, kwg::Node24, true>,
-    made_for: [usize; 4], // the tables the simmer holds, by address
-    stream_of: Vec<u64>,
-    withdrawn: Vec<bool>, // each candidate's: played, then challenged off
-}
-
 // the rules a session plays by stay for its whole life; a lexicon and leaves
 // are held by share (a file is read once, by its path, and its anagram tables
 // are built once), as is each sim and solver that uses them, so that either
@@ -387,14 +374,6 @@ impl KeptSolvers for AnySolver<false> {
         any
     }
 }
-
-// an ended sim's driver, kept for the next sim of the tables it holds, which
-// it names by address: the rules, the lexicon, its anagram tables, and the
-// leaves
-type SimDriver = (
-    [usize; 4],
-    move_picker::Simmer<'static, kwg::Node24, kwg::Node24, true>,
-);
 
 // what an endgame command solved: the rules and the lexicon (by address), the
 // position shown (the board, each rack sorted, the bag sorted, the scores,
@@ -667,9 +646,10 @@ pub struct Session {
     weigh_passes: bool, // whether an inference weighs a pass too
     infer_scratch: inference::InferScratch,
     play_scorer: play_scorer::PlayScorer,
-    sim: Option<Sim>, // of the position shown; any change to the game ends it
-    sim_generator: Option<movegen::KurniaMoveGenerator>, // an ended sim's
-    sim_driver: Option<SimDriver>, // an ended sim's, for the next
+    sim: Option<rollouts::ShellSim>, // of the position shown; a change ends it
+    sim_generator: Option<movegen::KurniaMoveGenerator>, // its field's
+    sim_kept: Option<rollouts::KeptSim>, // an ended sim, for the next
+    sim_made_for: [usize; 4],        // the sim's tables, by address
     seats: [Seat; 2],
     racks_given: [bool; 2], // by seat, whether its current rack is given
     names: [Option<(String, String)>; 2], // a seat's nickname and full name
@@ -683,7 +663,6 @@ pub struct Session {
     quiet: bool, // no progress printed while a sim or a solve runs
     memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
     sim_memory: Option<endgame::MemoryLimit>, // a sim's memory cap
-    caller: Option<rollouts::CallerSim>, // sim new's, of the caller's plays
     table_reserve: usize, // the bytes an endgame's table starts with
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
     pause: &'static std::sync::atomic::AtomicBool, // stops a job's step
@@ -857,16 +836,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "sim ITERATIONS",
-        "sim the position shown this many more iterations, then name its best candidate (sim show N lists more): at a terminal, as a job, the current one going on where it is a sim of this position",
+        "sim the position shown this many more iterations, started with no sim as the move picker starts one (its field, pruned by its budget until one candidate is left), then name its best candidate (sim show N lists more): at a terminal, as a job, the current one going on where it is a sim of this position",
     ),
     (
         "sim add MOVE [bonus POINTS | withdraw]",
-        "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate; bonus adds POINTS to a placement's score, withdraw takes it back as challenged off",
+        "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate, starting the sim if there is none; one held out runs again with what it had; bonus adds POINTS to a placement's score, withdraw takes it back as challenged off",
     ),
-    ("sim drop MOVE", "take a candidate out of the sim"),
     (
-        "sim pin MOVE",
-        "add MOVE as sim add does, kept in the sim whatever its results until sim drop",
+        "sim drop MOVE",
+        "hold a running candidate out of the sim, its rollouts kept, unpinned",
     ),
     (
         "sim against MOVE",
@@ -878,23 +856,23 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "sim remove|pause|resume MOVE",
-        "with sim new's sim, take a candidate out and forget its rollouts, hold it out with them kept, or let it run again",
+        "take a candidate out and forget its rollouts, hold it out with them kept, or let it run again",
     ),
     (
         "sim pin|unpin MOVE",
-        "with sim new's sim, keep a candidate from being pruned (added as sim add adds it if it is not one, run again if it was pruned), or let it be pruned again",
+        "keep a candidate from being pruned (added as sim add adds it, run again if it was held out), or let it be pruned again",
     ),
     (
         "sim prune EVERY Z DECIDED | off",
-        "with sim new's sim, every EVERY iterations prune each running candidate behind the leader by Z standard errors, a chance to win within DECIDED of 0 or 1 counting as decided; off, prune none (as at first)",
+        "every EVERY iterations prune each running candidate behind the leader by Z standard errors, a chance to win within DECIDED of 0 or 1 counting as decided, in place of the budget's pruning; off, prune none (as sim new's sim at first)",
     ),
     (
         "sim z ALPHA",
-        "with sim new's sim, the Z that keeps within ALPHA the chance of ever pruning the best candidate, at its iterations so far",
+        "the Z that keeps within ALPHA the chance of ever pruning the best candidate, at the sim's iterations so far",
     ),
     (
         "sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ...",
-        "with sim new's sim, change its plies or what the opponent holds, its results kept",
+        "change the sim's plies or what the opponent holds, its results kept",
     ),
     ("sim show N", "show the sim's N best candidates"),
     (
@@ -1166,7 +1144,8 @@ impl Session {
             play_scorer: play_scorer::PlayScorer::new(),
             sim: None,
             sim_generator: None,
-            sim_driver: None,
+            sim_kept: None,
+            sim_made_for: [0; 4],
             seats: [const { Seat::Human }; 2],
             racks_given: [false; 2],
             names: Default::default(),
@@ -1188,7 +1167,6 @@ impl Session {
             quiet,
             memory,
             sim_memory: None,
-            caller: None,
             table_reserve: 0,
             kept_endgame: None,
             pause: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
@@ -1442,7 +1420,7 @@ impl Session {
             self.move_generator = movegen::KurniaMoveGenerator::new(other.game_config);
             self.infer_generator = movegen::KurniaMoveGenerator::new(other.game_config);
             self.sim_generator = None;
-            self.sim_driver = None;
+            self.sim_kept = None;
             self.endgame_solvers.clear();
             self.seats_endgame_solvers.clear();
         }
@@ -1486,7 +1464,6 @@ impl Session {
         self.quiet = other.quiet;
         self.memory.clone_from(&other.memory);
         self.sim_memory.clone_from(&other.sim_memory);
-        self.caller = None;
         self.table_reserve = other.table_reserve;
         self.infer_fuzz = other.infer_fuzz;
         self.weigh_passes = other.weigh_passes;
@@ -3258,7 +3235,7 @@ impl Session {
                     _ => return Err(USAGE.into()),
                 };
                 self.end_sim();
-                self.sim_driver = None;
+                self.sim_kept = None;
                 String::new()
             }
             "sim" if args.first().is_some_and(|word| word == "emptying") => {
@@ -3272,46 +3249,10 @@ impl Session {
                     _ => return Err(USAGE.into()),
                 };
                 self.end_sim();
-                self.sim_driver = None;
+                self.sim_kept = None;
                 String::new()
             }
-            "sim" if self.is_caller_sim_command(args) => {
-                return self.caller_sim_command(args);
-            }
-            "sim" => {
-                const USAGE: &str = "sim ITERATIONS, sim add MOVE [bonus POINTS | withdraw], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show N, sim stop, sim endgame PLIES [BAG] | off, or sim emptying MOVES PLIES | off";
-                match args.first().map(String::as_str) {
-                    Some("add") => {
-                        let held = self.read_sim_play(&args[1..])?;
-                        self.sim_add(held)?;
-                    }
-                    Some("pin") => {
-                        let held = self.read_sim_play(&args[1..])?;
-                        self.sim_pin(held)?;
-                    }
-                    Some("against") => {
-                        let held = self.read_sim_play(&args[1..])?;
-                        self.sim_against(&held)?;
-                    }
-                    Some("drop") => {
-                        let held = self.read_sim_play(&args[1..])?;
-                        self.sim_drop(&held)?;
-                    }
-                    Some("show") => {
-                        let [n] = &args[1..] else {
-                            return Err(USAGE.into());
-                        };
-                        self.sim_show(n.parse::<usize>()?, &mut self.out())?;
-                    }
-                    Some("stop") if args.len() == 1 => self.end_sim(),
-                    Some(iterations) if args.len() == 1 => {
-                        let iterations = iterations.parse::<u64>().map_err(|_| USAGE)?;
-                        self.sim_run(iterations)?;
-                    }
-                    _ => return Err(USAGE.into()),
-                }
-                return Ok(());
-            }
+            "sim" => return self.sim_command(args),
             _ => return Err("no such command, help for the commands".into()),
         };
         self.log
@@ -3320,7 +3261,6 @@ impl Session {
         // the endgame's solves kept to go on with; the moves of the side to
         // move are listed, if its rack is now known (kibitz)
         self.end_sim();
-        self.caller = None;
         self.kept_endgame = None;
         self.kibitz(false)
     }
@@ -3336,14 +3276,6 @@ impl Session {
         self.kept_endgame = None;
         if let Some(sim_generator) = &mut self.sim_generator {
             sim_generator.reset_for_another_kwg();
-        }
-    }
-
-    // the sim ended, its generator kept for the next (sim_generator)
-    fn end_sim(&mut self) {
-        if let Some(sim) = self.sim.take() {
-            self.sim_generator = Some(sim.move_generator);
-            self.sim_driver = Some((sim.made_for, sim.simmer));
         }
     }
 
@@ -3372,7 +3304,7 @@ impl Session {
         self.infer_generator = movegen::KurniaMoveGenerator::new(game_config);
         self.sim = None;
         self.sim_generator = None;
-        self.sim_driver = None;
+        self.sim_kept = None;
         self.kept_endgame = None;
         self.moves_shown.clear();
         self.spare_shown.clear();
@@ -5118,191 +5050,11 @@ impl Session {
         Ok(Some((mover, carried)))
     }
 
-    // the sim of the position shown, started if there is none, with the move
-    // picker's field, the opponent's rack drawn as bot sim draws it, every
-    // core, and the position's own seed, so that a sim of it repeats
-    fn sim_mut(&mut self) -> error::Returns<&mut Sim> {
-        if self.sim.is_none() {
-            if self.game.is_none() {
-                return Err("no game: new first".into());
-            }
-            if self.final_scores.is_some() {
-                return Err("the game is over".into());
-            }
-            let kwg = std::sync::Arc::as_ptr(self.kwg()?).addr();
-            let (vocab, klv) = (self.vocab()?, self.klv.clone());
-            let (kept, packed) = self.sim_leaves()?;
-            let mut move_generator = (self.sim_generator.take())
-                .unwrap_or_else(|| movegen::KurniaMoveGenerator::new(self.game_config));
-            move_picker::gen_simmer_candidates(
-                &mut move_filter::GenMoves::Unfiltered,
-                &mut move_generator,
-                &movegen::BoardSnapshot::new(
-                    &self.state.board_tiles,
-                    self.game_config,
-                    &vocab,
-                    &klv,
-                ),
-                &self.state.current_player().rack,
-                self.state.current_player().num_exchanges,
-                move_picker::SIMMER_FIELD,
-                &mut Vec::new(),
-            )?;
-            let made_for = [
-                std::ptr::from_ref(self.game_config).addr(),
-                kwg,
-                vocab.tables_addr(),
-                std::sync::Arc::as_ptr(&klv).addr(),
-            ];
-            let mut simmer = match self.sim_driver.take() {
-                Some((was_for, simmer)) if was_for == made_for => simmer,
-                _ => move_picker::Simmer::<_, _, true>::new(
-                    self.game_config,
-                    &vocab,
-                    &klv,
-                    move_picker::SimmerParams {
-                        num_sim_iters: u64::MAX / 2,
-                        num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
-                        sim_threads: parallelism::available(),
-                        win_pct_table: None,
-                        quiet: true, // the shell prints its own lines
-                        memory: self.sim_memory.clone(),
-                        positional: None,
-                        dynamic_root: None,
-                        turn_time: None,
-                        endgame_search: (self.sim_endgame.as_ref()).map(|search| {
-                            simmer::EndgameSearch {
-                                plies: search.plies,
-                                most_in_bag: search.most_in_bag,
-                            }
-                        }),
-                        emptying_search: (self.sim_emptying.as_ref()).map(|search| {
-                            simmer::EmptyingSearch {
-                                moves: search.moves,
-                                plies: search.plies,
-                            }
-                        }),
-                    },
-                )?,
-            };
-            simmer.reseed(self.position_seed());
-            simmer.begin_decision_of(&move_generator, &self.filled_state(), 0, &kept, &packed)?;
-            let stream_of = (0..move_generator.plays.len() as u64).collect();
-            let withdrawn = vec![false; move_generator.plays.len()];
-            self.sim = Some(Sim {
-                move_generator,
-                simmer,
-                made_for,
-                stream_of,
-                withdrawn,
-            });
-        }
-        Ok(self.sim.as_mut().unwrap())
-    }
-
-    // run the sim this many more iterations, or until one candidate is left
-    // (its rows are the same however the run is split), to its end, or until
-    // the pause flag is raised; then what it found (sim_found)
-    fn sim_run(&mut self, iterations: u64) -> error::Returns<()> {
-        self.sim_mut()?;
-        let (t0, mut done, mut ticked) = (std::time::Instant::now(), 0, 0);
-        let printer = self.printer.clone();
-        self.sim_step(iterations, &mut done, t0, &mut ticked, printer.as_ref())?;
-        self.sim_left = iterations - done;
-        if self.said_on_stop() {
-            let found = self.sim_found(iterations, done, t0)?;
-            write!(self.out(), "{found}")?;
-        }
-        Ok(())
-    }
-
     // whether what a run found is said: unless a stop that says nothing
     // stopped it
-    fn said_on_stop(&self) -> bool {
+    pub(super) fn said_on_stop(&self) -> bool {
         let seq_cst = std::sync::atomic::Ordering::SeqCst;
         !(self.pause.load(seq_cst) && self.hush.load(seq_cst))
-    }
-
-    // the sim's iterations, a look at a time, until it has run iterations more
-    // (done counts them), until one candidate is left, or until the pause flag
-    // is raised; a line a second (unless quiet) on how far it is, through the
-    // printer if given, else to the terminal's error stream
-    fn sim_step(
-        &mut self,
-        iterations: u64,
-        done: &mut u64,
-        t0: std::time::Instant,
-        ticked: &mut u64,
-        printer: Option<&Printer>,
-    ) -> error::Returns<()> {
-        use std::fmt::Write as _;
-        let (quiet, pause, how_far) = (self.quiet, self.pause, self.how_far.clone());
-        let Sim {
-            move_generator,
-            simmer,
-            ..
-        } = self.sim.as_mut().ok_or("no sim: sim first")?;
-        while *done < iterations
-            && simmer.active_stream_ids().nth(1).is_some()
-            && !pause.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            let step = (iterations - *done).min(simmer.iters_to_next_look());
-            let before = *done;
-            simmer.resume_looking(move_generator, step, &mut |done, left| {
-                let secs = t0.elapsed().as_secs();
-                if !quiet && secs > *ticked {
-                    *ticked = secs;
-                    let done = before + done;
-                    let line = format!(
-                        "sim: {done} of {iterations} more iterations, {left} left in, {secs} s\n"
-                    );
-                    say_on(printer, line)?;
-                }
-                Ok(())
-            })?;
-            *done += step;
-            let mut how_far = how_far.lock().map_err(|_| "a job failed")?;
-            how_far.clear();
-            let left = simmer.active_stream_ids().count();
-            write!(how_far, "{done} of {iterations} iterations, {left} left in")?;
-        }
-        Ok(())
-    }
-
-    // what a sim run found, since t0: how many more iterations it ran (of how
-    // many, if it stopped short with more than one candidate in), in what
-    // time, and its best candidate
-    fn sim_found(
-        &mut self,
-        iterations: u64,
-        done: u64,
-        t0: std::time::Instant,
-    ) -> error::Returns<String> {
-        use std::fmt::Write as _;
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
-        let mut found = String::new();
-        if done < iterations && sim.simmer.active_stream_ids().nth(1).is_some() {
-            write!(
-                found,
-                "sim: {done} of {iterations} more iterations, {ms:.0} ms"
-            )?;
-        } else {
-            write!(found, "sim: {iterations} more iterations, {ms:.0} ms")?;
-        }
-        if let Some(&(index, ..)) = sim.simmer.leaderboard(1).first() {
-            let held_walk = self.walk_vocab()?;
-            let board_snapshot = &movegen::BoardSnapshot::new(
-                &self.state.board_tiles,
-                self.game_config,
-                &held_walk,
-                &self.klv,
-            );
-            let best = Self::sim_move_text(sim, index, board_snapshot)?;
-            write!(found, ", best {best}")?;
-        }
-        found.push('\n');
-        Ok(found)
     }
 
     // a move as the sim takes one: as play reads it, its words standing
@@ -5310,7 +5062,10 @@ impl Session {
     // would); after a placement, "bonus N" adds N points to its score (a
     // challenge's, or a misscoring's), or "withdraw" takes it back off the
     // board as challenged off, scoring nothing. The wasm's sims take the same
-    fn read_sim_play(&mut self, args: &[String]) -> error::Returns<(movegen::Play, bool)> {
+    pub(super) fn read_sim_play(
+        &mut self,
+        args: &[String],
+    ) -> error::Returns<(movegen::Play, bool)> {
         const USAGE: &str = "sim add MOVE, then withdraw, or bonus POINTS for a placement";
         let (args, bonus, withdrawn) = match args {
             [rest @ .., b, points] if b == "bonus" => {
@@ -5336,171 +5091,6 @@ impl Session {
             _ => return Err(USAGE.into()),
         }
         Ok((play, withdrawn))
-    }
-
-    // the candidate in the sim that is this move, so held
-    fn sim_index(sim: &Sim, (play, withdrawn): &(movegen::Play, bool)) -> Option<usize> {
-        (sim.move_generator.plays.iter().zip(&sim.withdrawn))
-            .position(|(v, w)| v.play == *play && w == withdrawn)
-    }
-
-    // make a move a candidate: a new one is rolled out from the next
-    // iteration, and one that is out (dropped, or retired by the sim) comes
-    // back with what it had; one already in stays as it is
-    fn sim_add(&mut self, held: (movegen::Play, bool)) -> error::Returns<()> {
-        let walk = &self.walk_vocab()?;
-        // withdrawn, the rack stays whole: a pass's static equity
-        let pass = movegen::Play::Exchange {
-            tiles: [][..].into(),
-        };
-        let valued = if held.1 { &pass } else { &held.0 };
-        let score = match valued {
-            movegen::Play::Place { score, .. } => *score,
-            movegen::Play::Exchange { .. } => equity::Equity::ZERO,
-        };
-        let equity = self.play_scorer.compute_equity(
-            &movegen::BoardSnapshot::new(
-                &self.state.board_tiles,
-                self.game_config,
-                walk,
-                &self.klv,
-            ),
-            &self.state,
-            valued,
-            move_filter::LEAVE_SCALE_DENOM,
-            score.raw(),
-        )?;
-        let sim = self.sim_mut()?;
-        match Self::sim_index(sim, &held) {
-            Some(index) => {
-                let stream = sim.stream_of[index];
-                sim.simmer.readmit_with_history(stream);
-            }
-            None => {
-                let (play, withdrawn) = held;
-                sim.move_generator.plays.push(movegen::ValuedMove {
-                    equity: equity::Equity::new(equity),
-                    play,
-                });
-                let index = sim.move_generator.plays.len() - 1;
-                let stream = if withdrawn {
-                    sim.simmer.add_challenged_off_play(index)
-                } else {
-                    sim.simmer.add_play(index)
-                };
-                sim.stream_of.push(stream);
-                sim.withdrawn.push(withdrawn);
-            }
-        }
-        Ok(())
-    }
-
-    // add a candidate as sim add does, kept in the sim whatever its results
-    // until sim drop takes it out
-    fn sim_pin(&mut self, held: (movegen::Play, bool)) -> error::Returns<()> {
-        self.sim_add(held.clone())?;
-        let sim = self.sim_mut()?;
-        let index = Self::sim_index(sim, &held).ok_or("not a candidate")?;
-        sim.simmer.pin_stream(sim.stream_of[index]);
-        Ok(())
-    }
-
-    fn sim_drop(&mut self, held: &(movegen::Play, bool)) -> error::Returns<()> {
-        let sim = self.sim.as_mut().ok_or("no sim: sim first")?;
-        let index = Self::sim_index(sim, held).ok_or("not a candidate")?;
-        if !sim.simmer.retire_stream(sim.stream_of[index]) {
-            return Err("not in the sim".into());
-        }
-        Ok(())
-    }
-
-    // list the sim's candidates, best mean first, each with its objective (the
-    // change in spread plus the win chance's weight, in points) less the
-    // candidate MOVE's on the iterations both were rolled out, and how many
-    // those were
-    fn sim_against(&mut self, held: &(movegen::Play, bool)) -> error::Returns<()> {
-        let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
-        let index = Self::sim_index(sim, held).ok_or("not a candidate: sim add it first")?;
-        let rows = (sim.simmer.against(sim.stream_of[index])).ok_or("not a candidate")?;
-        let held_walk = self.walk_vocab()?;
-        let board_snapshot = &movegen::BoardSnapshot::new(
-            &self.state.board_tiles,
-            self.game_config,
-            &held_walk,
-            &self.klv,
-        );
-        let mut out = self.out();
-        self.listed_moves.clear();
-        for (rank, (index, diff)) in rows.into_iter().enumerate() {
-            writeln!(
-                out,
-                "{:>3}. {:<24} {:>+8.2} over {:>7} iterations",
-                rank + 1,
-                Self::sim_move_text(sim, index, board_snapshot)?,
-                diff.mean(),
-                diff.count(),
-            )?;
-            let candidate = &sim.move_generator.plays[index].play;
-            (self.listed_moves).push((candidate.clone(), sim.withdrawn[index]));
-        }
-        self.list_here();
-        Ok(())
-    }
-
-    // a candidate's move as the sim lists it: withdrawn, said so
-    fn sim_move_text(
-        sim: &Sim,
-        index: usize,
-        board_snapshot: &movegen::BoardSnapshot<'_, kwg::Node24, kwg::Node24>,
-    ) -> error::Returns<String> {
-        let text = sim.move_generator.plays[index].play.fmt(board_snapshot)?;
-        Ok(if sim.withdrawn[index] {
-            format!("{text} withdrawn")
-        } else {
-            text.to_string()
-        })
-    }
-
-    // list the sim's candidates, best mean first: the move, its means (win
-    // chance, and the change in spread in points), its rollouts, and whether
-    // it is still in (pinned in, for one sim pin keeps)
-    fn sim_show(&mut self, n: usize, out: &mut impl Write) -> error::Returns<()> {
-        let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
-        let held_walk = self.walk_vocab()?;
-        let board_snapshot = &movegen::BoardSnapshot::new(
-            &self.state.board_tiles,
-            self.game_config,
-            &held_walk,
-            &self.klv,
-        );
-        let active = sim.simmer.active_stream_ids().collect::<Vec<_>>();
-        let pinned = sim.simmer.pinned_stream_ids().collect::<Vec<_>>();
-        self.listed_moves.clear();
-        for (rank, (index, _objective, equity, win_rate)) in
-            sim.simmer.leaderboard(n).into_iter().enumerate()
-        {
-            let stream = sim.stream_of[index];
-            writeln!(
-                out,
-                "{:>3}. {:<24} win {:>6.2}% spread {:>+8.2} rollouts {:>7} {}",
-                rank + 1,
-                Self::sim_move_text(sim, index, board_snapshot)?,
-                100.0 * win_rate,
-                equity,
-                sim.simmer.stream_count(stream).unwrap_or(0.0),
-                if pinned.contains(&stream) {
-                    "pinned"
-                } else if active.contains(&stream) {
-                    "in"
-                } else {
-                    "out"
-                },
-            )?;
-            let candidate = &sim.move_generator.plays[index].play;
-            (self.listed_moves).push((candidate.clone(), sim.withdrawn[index]));
-        }
-        self.list_here();
-        Ok(())
     }
 
     // run one command as if read from a file: no bot moves after it
@@ -8267,9 +7857,9 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         run(&mut session, "sim 32").unwrap();
-        let sim = session.sim.as_ref().unwrap();
-        let texts = (sim.simmer.active_stream_ids())
-            .map(|s| session.play_text(&sim.move_generator.plays[s as usize].play))
+        let texts = (candidates_of(&mut session).iter())
+            .filter(|c| c.state == "running")
+            .map(|c| session.play_text(&c.play))
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert!(texts.len() > 1, "{texts:?}");
@@ -8277,8 +7867,7 @@ mod tests {
         for text in &texts {
             run(&mut session, &format!("sim drop {text}")).unwrap();
         }
-        let sim = session.sim.as_ref().unwrap();
-        assert_eq!(sim.simmer.active_stream_ids().count(), 0);
+        assert_eq!(running(&mut session), 0);
         // a sim with no candidate in runs nothing and shows nothing
         run(&mut session, "sim 16").unwrap();
         run(&mut session, "sim show 3").unwrap();
@@ -8286,8 +7875,7 @@ mod tests {
         assert!(run(&mut session, &format!("sim drop {}", texts[0])).is_err());
         // one added back comes in with what it had
         run(&mut session, &format!("sim add {}", texts[0])).unwrap();
-        let sim = session.sim.as_ref().unwrap();
-        assert_eq!(sim.simmer.active_stream_ids().count(), 1);
+        assert_eq!(running(&mut session), 1);
     }
 
     #[test]
@@ -8308,30 +7896,27 @@ mod tests {
             found.contains(", best ") && found.lines().count() == 1,
             "{found}"
         );
-        let sim = session.sim.as_ref().unwrap();
-        let field = sim
-            .move_generator
-            .plays
-            .iter()
-            .map(|v| v.play.clone())
+        let candidates = candidates_of(&mut session);
+        let field = (candidates.iter())
+            .map(|c| c.play.clone())
             .collect::<Vec<_>>();
         // the candidates still in were rolled out on every iteration; the
         // leader (whose difference with itself is zero) can never leave
-        let active = sim.simmer.active_stream_ids().collect::<Vec<_>>();
-        assert!(
-            active
-                .iter()
-                .all(|&s| sim.simmer.stream_count(s) == Some(32.0))
-        );
-        let leader = sim.stream_of[sim.simmer.best_so_far()];
-        let other = *active.iter().find(|&&s| s != leader).unwrap();
+        let active = (0..candidates.len())
+            .filter(|&at| candidates[at].state == "running")
+            .collect::<Vec<_>>();
+        assert!(active.iter().all(|&at| candidates[at].rollouts == 32.0));
+        let leader = (active.iter().copied())
+            .max_by(|&a, &b| candidates[a].mean.total_cmp(&candidates[b].mean))
+            .unwrap();
+        let other = *active.iter().find(|&&at| at != leader).unwrap();
         // a candidate dropped sits out while the leader goes on
-        let other_text = session.play_text(&field[other as usize]).unwrap();
+        let other_text = session.play_text(&field[other]).unwrap();
         run(&mut session, &format!("sim drop {other_text}")).unwrap();
         run(&mut session, "sim 16").unwrap();
-        let sim = session.sim.as_ref().unwrap();
-        assert_eq!(sim.simmer.stream_count(other), Some(32.0));
-        assert_eq!(sim.simmer.stream_count(leader), Some(48.0));
+        let rollouts = |session: &mut Session, at: usize| candidates_of(session)[at].rollouts;
+        assert_eq!(rollouts(&mut session, other), 32.0);
+        assert_eq!(rollouts(&mut session, leader), 48.0);
         assert!(run(&mut session, &format!("sim drop {other_text}")).is_err());
         // added back with what it had; a move outside the field joins as a new
         // candidate
@@ -8361,14 +7946,11 @@ mod tests {
         let outside = session.play_text(&outside).unwrap();
         run(&mut session, &format!("sim add {outside}")).unwrap();
         run(&mut session, "sim 16").unwrap();
-        let sim = session.sim.as_ref().unwrap();
         // the candidate added back went on from where it was
-        assert_eq!(sim.simmer.stream_count(other), Some(48.0));
-        assert_eq!(sim.simmer.stream_count(leader), Some(64.0));
-        assert_eq!(
-            sim.simmer.stream_count(*sim.stream_of.last().unwrap()),
-            Some(16.0)
-        );
+        assert_eq!(rollouts(&mut session, other), 48.0);
+        assert_eq!(rollouts(&mut session, leader), 64.0);
+        let last = candidates_of(&mut session).len() - 1;
+        assert_eq!(rollouts(&mut session, last), 16.0);
         // the game is untouched and nothing is logged; then a move ends the
         // sim
         assert_eq!(snapshot(&session), before);
@@ -8378,10 +7960,8 @@ mod tests {
         assert!(run(&mut session, "sim drop 8G AT").is_err());
         // with no sim, adding a move the field already holds starts the sim
         run(&mut session, "sim 1").unwrap();
-        let sim = session.sim.as_ref().unwrap();
-        let first = session
-            .play_text(&sim.move_generator.plays[0].play)
-            .unwrap();
+        let first = candidates_of(&mut session).swap_remove(0).play;
+        let first = session.play_text(&first).unwrap();
         run(&mut session, "sim stop").unwrap();
         run(&mut session, &format!("sim add {first}")).unwrap();
         assert!(session.sim.is_some());
@@ -8396,7 +7976,7 @@ mod tests {
         }
         run(&mut session, "sim 1").unwrap();
         run(&mut session, "sim endgame 3 7").unwrap();
-        assert!(session.sim.is_none() && session.sim_driver.is_none());
+        assert!(session.sim.is_none() && session.sim_kept.is_none());
         run(&mut session, "sim emptying 4 2").unwrap();
         assert!(matches!(
             session.sim_endgame,
@@ -8457,13 +8037,46 @@ mod tests {
             &["H8 TEA", "H8 .EA", "H8 (T)EA"],
         ] {
             run(&mut session, &format!("sim add {}", spellings[0])).unwrap();
-            let candidates = session.sim.as_ref().unwrap().move_generator.plays.len();
+            let candidates = candidates_of(&mut session).len();
             for spelling in &spellings[1..] {
                 run(&mut session, &format!("sim add {spelling}")).unwrap();
-                let sim = session.sim.as_ref().unwrap();
-                assert_eq!(sim.move_generator.plays.len(), candidates, "{spelling}");
+                assert_eq!(candidates_of(&mut session).len(), candidates, "{spelling}");
             }
         }
+    }
+
+    // what a test reads of a candidate of the session's sim: its play, whether
+    // it was withdrawn, where it stands, whether it is pinned, its rollouts,
+    // and their objective's mean
+    struct Candidate {
+        play: movegen::Play,
+        withdrawn: bool,
+        state: &'static str,
+        pinned: bool,
+        rollouts: f64,
+        mean: f64,
+    }
+
+    // the session's sim's candidates, in the order they joined
+    fn candidates_of(session: &mut Session) -> Vec<Candidate> {
+        let sim = &mut session.sim.as_mut().unwrap().sim;
+        (sim.candidates())
+            .map(|c| Candidate {
+                play: c.play.clone(),
+                withdrawn: c.challenged_off,
+                state: c.state.name(),
+                pinned: c.pinned,
+                rollouts: c.objective.count(),
+                mean: c.objective.mean(),
+            })
+            .collect()
+    }
+
+    // how many of the session's sim's candidates run
+    fn running(session: &mut Session) -> usize {
+        (candidates_of(session).iter())
+            .filter(|c| c.state == "running")
+            .count()
     }
 
     // the candidate a sim move names, read as sim add reads it
@@ -8472,8 +8085,10 @@ mod tests {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        let held = session.read_sim_play(&words).unwrap();
-        Session::sim_index(session.sim.as_ref().unwrap(), &held).unwrap()
+        let held = session.sim_held(&words).unwrap();
+        (candidates_of(session).iter())
+            .position(|c| c.play == held.play && c.withdrawn == held.challenged_off)
+            .unwrap()
     }
 
     #[test]
@@ -8490,12 +8105,12 @@ mod tests {
         run(&mut session, "sim pin 8G TEAT").unwrap();
         run(&mut session, "sim 8").unwrap();
         let phony = sim_index_of(&mut session, "8G TEAT");
-        let sim = session.sim.as_ref().unwrap();
+        let candidate = candidates_of(&mut session).swap_remove(phony);
         assert!(matches!(
-            &sim.move_generator.plays[phony].play,
+            &candidate.play,
             movegen::Play::Place { score, .. } if score.raw() > 0
         ));
-        assert_eq!(sim.simmer.stream_count(sim.stream_of[phony]), Some(8.0));
+        assert_eq!(candidate.rollouts, 8.0);
         run(&mut session, "sim against 8G TEAT").unwrap();
         run(&mut session, "sim drop 8G TEAT").unwrap();
     }
@@ -8520,17 +8135,17 @@ mod tests {
         let bonus = sim_index_of(&mut session, "8G TEAT bonus 5");
         let fewer = sim_index_of(&mut session, "8G TEAT bonus -2");
         assert_eq!(sim_index_of(&mut session, "8G TEAT bonus 0"), plain);
-        let sim = session.sim.as_ref().unwrap();
-        let score = |index: usize| match &sim.move_generator.plays[index].play {
+        let candidates = candidates_of(&mut session);
+        let score = |index: usize| match &candidates[index].play {
             movegen::Play::Place { score, .. } => score.raw(),
             movegen::Play::Exchange { .. } => 0,
         };
         assert_eq!(score(bonus), score(plain) + 5 * equity::SCALE);
         assert_eq!(score(fewer), score(plain) - 2 * equity::SCALE);
         run(&mut session, "sim 8").unwrap();
-        let sim = session.sim.as_ref().unwrap();
+        let candidates = candidates_of(&mut session);
         for index in [plain, bonus, fewer] {
-            assert_eq!(sim.simmer.stream_count(sim.stream_of[index]), Some(8.0));
+            assert_eq!(candidates[index].rollouts, 8.0);
         }
         run(&mut session, "sim against 8G TEAT bonus 5").unwrap();
         run(&mut session, "sim drop 8G TEAT bonus 5").unwrap();
@@ -8560,8 +8175,8 @@ mod tests {
         let bonus = sim_index_of(&mut session, "8G TEAT bonus 5");
         let withdrawn = sim_index_of(&mut session, "8G TEAT withdraw");
         let pass = sim_index_of(&mut session, "pass");
-        let sim = session.sim.as_ref().unwrap();
-        let score = |index: usize| match &sim.move_generator.plays[index].play {
+        let candidates = candidates_of(&mut session);
+        let score = |index: usize| match &candidates[index].play {
             movegen::Play::Place { score, .. } => score.raw(),
             movegen::Play::Exchange { .. } => 0,
         };
@@ -8569,7 +8184,7 @@ mod tests {
         assert_eq!(score(bonus), score(standing) + 5 * equity::SCALE);
         assert_eq!(score(withdrawn), 0);
         assert_eq!(
-            [standing, bonus, withdrawn].map(|index| sim.withdrawn[index]),
+            [standing, bonus, withdrawn].map(|index| candidates[index].withdrawn),
             [false, false, true]
         );
         // each is rolled out on every iteration; withdrawn, as a play
@@ -8577,12 +8192,12 @@ mod tests {
         // a_play_challenged_off_rolls_out_as_a_pass_but_for_its_turns)
         run(&mut session, "sim pin 8G TEAT withdraw").unwrap();
         run(&mut session, "sim 8").unwrap();
-        let sim = session.sim.as_ref().unwrap();
+        let candidates = candidates_of(&mut session);
         for index in [standing, bonus, withdrawn, pass] {
-            assert_eq!(sim.simmer.stream_count(sim.stream_of[index]), Some(8.0));
+            assert_eq!(candidates[index].rollouts, 8.0);
         }
-        let rows = sim.simmer.against(sim.stream_of[pass]).unwrap();
-        let (_, off) = rows.iter().find(|&&(index, _)| index == withdrawn).unwrap();
+        let sim = &mut session.sim.as_mut().unwrap().sim;
+        let off = sim.against(withdrawn, pass).unwrap().objective;
         assert_eq!((off.mean(), off.count()), (0.0, 8.0));
         run(&mut session, "sim against 8G TEAT withdraw").unwrap();
         run(&mut session, "sim show 3").unwrap();
@@ -8591,7 +8206,7 @@ mod tests {
         run(&mut session, "sim add pass withdraw").unwrap();
         let pass_withdrawn = sim_index_of(&mut session, "pass withdraw");
         assert_ne!(pass_withdrawn, pass);
-        assert!(session.sim.as_ref().unwrap().withdrawn[pass_withdrawn]);
+        assert!(candidates_of(&mut session)[pass_withdrawn].withdrawn);
     }
 
     #[test]
@@ -8602,15 +8217,16 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         run(&mut session, "sim 32").unwrap();
-        let sim = session.sim.as_ref().unwrap();
-        let leader = sim.simmer.best_so_far();
-        let rows = sim.simmer.against(sim.stream_of[leader]).unwrap();
-        // the leader less itself: nothing, on every iteration it ran
-        let (_, itself) = rows.iter().find(|&&(index, _)| index == leader).unwrap();
-        assert_eq!((itself.mean(), itself.count()), (0.0, 32.0));
-        let text = session
-            .play_text(&sim.move_generator.plays[leader].play)
+        let candidates = candidates_of(&mut session);
+        let leader = (0..candidates.len())
+            .filter(|&at| candidates[at].state == "running")
+            .max_by(|&a, &b| candidates[a].mean.total_cmp(&candidates[b].mean))
             .unwrap();
+        let sim = &mut session.sim.as_mut().unwrap().sim;
+        // the leader less itself: nothing, on every iteration it ran
+        let itself = sim.against(leader, leader).unwrap().objective;
+        assert_eq!((itself.mean(), itself.count()), (0.0, 32.0));
+        let text = session.play_text(&candidates[leader].play).unwrap();
         run(&mut session, &format!("sim against {text}")).unwrap();
     }
 
@@ -8622,22 +8238,18 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         run(&mut session, "sim 32").unwrap();
-        let sim = session.sim.as_ref().unwrap();
-        let worst = sim.simmer.leaderboard(usize::MAX).last().unwrap().0;
-        let (text, stream) = (
-            session
-                .play_text(&sim.move_generator.plays[worst].play)
-                .unwrap(),
-            sim.stream_of[worst],
-        );
+        let candidates = candidates_of(&mut session);
+        let worst = (0..candidates.len())
+            .min_by(|&a, &b| candidates[a].mean.total_cmp(&candidates[b].mean))
+            .unwrap();
+        let text = session.play_text(&candidates[worst].play).unwrap();
         run(&mut session, &format!("sim pin {text}")).unwrap();
         run(&mut session, "sim 64").unwrap();
-        let sim = session.sim.as_ref().unwrap();
-        assert!(sim.simmer.active_stream_ids().any(|s| s == stream));
-        assert!(sim.simmer.pinned_stream_ids().eq([stream]));
+        let candidates = candidates_of(&mut session);
+        assert_eq!(candidates[worst].state, "running");
+        assert!((0..candidates.len()).all(|at| candidates[at].pinned == (at == worst)));
         run(&mut session, &format!("sim drop {text}")).unwrap();
-        let sim = session.sim.as_ref().unwrap();
-        assert!(sim.simmer.pinned_stream_ids().next().is_none());
+        assert!(candidates_of(&mut session).iter().all(|c| !c.pinned));
     }
 
     #[test]
@@ -10837,11 +10449,11 @@ mod tests {
             run(&mut session, "sim 16").unwrap();
             (session, texts)
         };
-        let ((mut session, texts), (mut other, _)) = (made(), made());
+        let ((session, texts), (other, _)) = (made(), made());
+        let (mut other, mut session) = (other, session);
         let means = |session: &mut Session| {
-            let sim = &mut session.caller.as_mut().unwrap().sim;
-            (sim.candidates())
-                .map(|c| (c.equity.count(), c.equity.mean()))
+            (candidates_of(session).iter())
+                .map(|c| (c.rollouts, c.mean))
                 .collect::<Vec<_>>()
         };
         let mine = means(&mut session);
@@ -10849,20 +10461,19 @@ mod tests {
         assert_eq!(mine, [(16.0, mine[0].1), (16.0, mine[1].1)]);
         run(&mut session, &format!("sim against {}", texts[0])).unwrap();
         run(&mut session, &format!("sim remove {}", texts[1])).unwrap();
-        let sim = &mut session.caller.as_mut().unwrap().sim;
-        assert_eq!(sim.candidates().count(), 1);
+        assert_eq!(candidates_of(&mut session).len(), 1);
         run(&mut session, &format!("sim pause {}", texts[0])).unwrap();
         run(&mut session, "sim 8").unwrap();
-        assert_eq!(session.caller.as_ref().unwrap().sim.iterations(), 16);
+        assert_eq!(session.sim.as_ref().unwrap().sim.iterations(), 16);
         run(&mut session, &format!("sim resume {}", texts[0])).unwrap();
         run(&mut session, "sim set plies end").unwrap();
         run(&mut session, "sim prune 4 2 0.01").unwrap();
         run(&mut session, "sim z 0.05").unwrap();
         run(&mut session, "sim 8").unwrap();
-        assert_eq!(session.caller.as_ref().unwrap().sim.iterations(), 24);
+        assert_eq!(session.sim.as_ref().unwrap().sim.iterations(), 24);
         assert!(run(&mut session, "sim prune 4 2").is_err());
         run(&mut session, GAME[2]).unwrap();
-        assert!(session.caller.is_none());
+        assert!(session.sim.is_none());
     }
 
     #[test]
@@ -10883,14 +10494,13 @@ mod tests {
         }
         run(&mut session, "sim prune 4 0 0").unwrap();
         run(&mut session, "sim 16").unwrap();
-        let sim = &mut session.caller.as_mut().unwrap().sim;
-        assert!((sim.candidates()).all(|c| c.pinned
-            && matches!(c.state, wolges::sim::SimState::Running)
-            && c.equity.count() == 16.0));
+        assert!(
+            (candidates_of(&mut session).iter())
+                .all(|c| c.pinned && c.state == "running" && c.rollouts == 16.0)
+        );
         run(&mut session, &format!("sim unpin {}", texts[1])).unwrap();
-        let sim = &mut session.caller.as_mut().unwrap().sim;
-        let pinned = sim.candidates().map(|c| c.pinned).collect::<Vec<_>>();
-        assert_eq!(pinned, [true, false]);
+        let candidates = candidates_of(&mut session);
+        assert!(candidates[0].pinned && !candidates[1].pinned);
     }
 
     #[test]
@@ -10907,8 +10517,8 @@ mod tests {
         assert_eq!(run_typed(&mut session, &format!("sim add {text}")), Some(n));
         assert_eq!(run_typed(&mut session, "sim 8"), Some(n));
         let job = job_after(&mut session, n);
-        assert_eq!(job.caller.as_ref().unwrap().sim.iterations(), 8);
-        assert!(session.caller.is_none());
+        assert_eq!(job.sim.as_ref().unwrap().sim.iterations(), 8);
+        assert!(session.sim.is_none());
     }
 
     #[test]
@@ -10995,10 +10605,12 @@ mod tests {
         // the position shown, sim show reads it, and once it ends, what it
         // found is said through the printer; a change to the game ends no job,
         // and a sim of the new position is a job of its own
-        let rolled_out = |session: &Session| {
-            let sim = session.sim.as_ref().unwrap();
-            sim.simmer
-                .stream_count(sim.stream_of[sim.simmer.best_so_far()])
+        let rolled_out = |session: &mut Session| {
+            let candidates = candidates_of(session);
+            (candidates.iter())
+                .filter(|c| c.state == "running")
+                .max_by(|a, b| a.mean.total_cmp(&b.mean))
+                .map(|c| c.rollouts)
         };
         let (mut session, said) = printing();
         for line in &GAME[..2] {
@@ -11850,7 +11462,7 @@ mod tests {
         let (second, _) = session.listed_moves[1].clone();
         let text = session.play_text(&second).unwrap();
         run(&mut session, "sim add 2").unwrap();
-        assert!(sim_index_of(&mut session, &text) < session.sim.as_ref().unwrap().stream_of.len());
+        assert!(sim_index_of(&mut session, &text) < candidates_of(&mut session).len());
         let (first, _) = session.listed_moves[0].clone();
         run(&mut session, "endgame only 1, 2").unwrap();
         let steer = &session.kept_endgame.as_ref().unwrap().steer;
@@ -11899,7 +11511,7 @@ mod tests {
                 run(&mut session, line).unwrap();
             }
             run(&mut session, &format!("sim add {candidate}")).unwrap();
-            let all = session.sim.as_ref().unwrap().move_generator.plays.len();
+            let all = candidates_of(&mut session).len();
             run(&mut session, &format!("sim show {all}")).unwrap();
             let words = candidate.split_whitespace().map(String::from);
             let held = session.read_sim_play(&words.collect::<Vec<_>>()).unwrap();
