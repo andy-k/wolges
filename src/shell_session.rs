@@ -670,6 +670,7 @@ pub struct Session {
     names: [Option<(String, String)>; 2], // a seat's nickname and full name
     challenge_rule: ChallengeRule,
     public_view: bool, // a sim's inference knows neither rack, as an annotator
+    peg: PegSettings,  // how an endgame searches with tiles in the bag
     sim_endgame: Option<simmer::EndgameSearch>, // set by sim endgame
     sim_emptying: Option<simmer::EmptyingSearch>, // set by sim emptying
     printing: bool,    // false while a file's game is read in
@@ -873,6 +874,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "endgame [MOVE [bonus POINTS | withdraw]]",
         "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
+    ),
+    (
+        "endgame model infosets|randomdraws",
+        "with tiles in the bag, search as each player knows only their own rack and what the moves show (infosets, as at first), or as each draw is averaged after a first move blind to it (randomdraws)",
     ),
     (
         "endgame only MOVE[, MOVE...]",
@@ -1103,6 +1108,9 @@ impl Session {
                 per_word: false,
             },
             public_view: false,
+            peg: PegSettings {
+                model: endgame::PegModel::InfoSets,
+            },
             sim_endgame: None,
             sim_emptying: None,
             printing: true,
@@ -1206,6 +1214,12 @@ impl Session {
                     .ok_or("nothing runs in the background")?;
                 self.stop_job(n)?;
                 Ok(Some(n))
+            }
+            ("endgame", Some("model")) => {
+                if self.current_of(&Work::Endgame).is_ok() {
+                    self.current = None;
+                }
+                Ok(None)
             }
             ("endgame", Some("only" | "first" | "add" | "remove" | "pause" | "resume")) => {
                 let n = match self.current_of(&Work::Endgame) {
@@ -1355,6 +1369,7 @@ impl Session {
         }
         self.racks_given = other.racks_given;
         self.public_view = other.public_view;
+        self.peg.clone_from(&other.peg);
         self.sim_endgame = (other.sim_endgame.as_ref()).map(|search| simmer::EndgameSearch {
             plies: search.plies,
             most_in_bag: search.most_in_bag,
@@ -1666,7 +1681,7 @@ impl Session {
                     self.game_config,
                     (&state, &rack, &opponent_known),
                     (bag_size, unknown),
-                    roots,
+                    (roots, &self.peg),
                 )?;
                 searches.push((valuing, search));
             }
@@ -2780,6 +2795,17 @@ impl Session {
                 }
                 if self.final_scores.is_some() {
                     return Err("the game is over".into());
+                }
+                // how it searches with tiles in the bag, for the searches
+                // after
+                if args.first().is_some_and(|word| word == "model") {
+                    self.peg.model = match &args[1..] {
+                        [which] if which == "infosets" => endgame::PegModel::InfoSets,
+                        [which] if which == "randomdraws" => endgame::PegModel::RandomDraws,
+                        _ => return Err("endgame model infosets|randomdraws".into()),
+                    };
+                    self.kept_endgame = None;
+                    return Ok(());
                 }
                 // its first moves steered, for its next solve
                 let verb = args.first().map(String::as_str);
@@ -5913,6 +5939,21 @@ fn print_on(printer: &Printer, text: String) -> error::Returns<()> {
 // a move named, for a line said
 type Name<'a> = &'a dyn Fn(&movegen::Play) -> error::Returns<String>;
 
+// how an endgame command searches with tiles in the bag: what each player
+// knows (PegBagPosition::model)
+struct PegSettings {
+    model: endgame::PegModel,
+}
+
+impl Clone for PegSettings {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        Self {
+            model: self.model.clone(),
+        }
+    }
+}
+
 // what an endgame's steered solve said of the changes it made, and what it
 // found and its best line; none where every first move is paused or removed
 type SteeredSolve = (String, Option<(endgame::Solved, Vec<String>)>);
@@ -6080,7 +6121,7 @@ fn pre_endgame_progress(
     game_config: &game_config::GameConfig,
     (state, rack, opponent_known): (&game_state::GameState, &[u8], &[u8]),
     (bag_size, unknown): (usize, usize),
-    roots: endgame::PegBagRoots,
+    (roots, peg): (endgame::PegBagRoots, &PegSettings),
 ) -> error::Returns<endgame::PegBagProgress> {
     let mover = state.turn as usize;
     let other = 1 - mover;
@@ -6104,7 +6145,7 @@ fn pre_endgame_progress(
             state.players[0].num_exchanges,
             state.players[1].num_exchanges,
         ],
-        model: endgame::PegModel::InfoSets,
+        model: peg.model.clone(),
         opponent_known: opponent_known.to_vec(),
     };
     let choices = endgame::PegBagChoices {
@@ -9325,7 +9366,7 @@ mod tests {
                 game_config,
                 (state, &state.players[0].rack, &[]),
                 (state.bag.len(), 0),
-                endgame::PegBagRoots::Every,
+                (endgame::PegBagRoots::Every, &session.peg),
             )
             .unwrap();
             let solved = solve_pre_endgame(
@@ -9609,7 +9650,8 @@ mod tests {
         let dealt = peg_values(&mut session, &board, (&[1], 2, 1), [0, 0], None);
         let parts = (&filled, &[1][..], &[][..]);
         let every = endgame::PegBagRoots::Every;
-        let progress = pre_endgame_progress(session.game_config, parts, (2, 1), every);
+        let progress =
+            pre_endgame_progress(session.game_config, parts, (2, 1), (every, &session.peg));
         let mut progress = progress.unwrap();
         let solved = pre_endgame_solved(&mut session, &mut progress);
         assert!(solved.best_move.as_ref() == Some(&dealt[0].0));
@@ -9905,7 +9947,8 @@ mod tests {
         for (play, withdrawn) in [(&phony, false), (&phony, true)] {
             let parts = (&state, &[1, 5][..], &[][..]);
             let roots = played_roots((play, withdrawn));
-            let progress = pre_endgame_progress(session.game_config, parts, (1, 0), roots);
+            let progress =
+                pre_endgame_progress(session.game_config, parts, (1, 0), (roots, &session.peg));
             let mut progress = progress.unwrap();
             let solved = pre_endgame_solved(&mut session, &mut progress);
             let model = endgame::PegModel::InfoSets;
@@ -10184,6 +10227,21 @@ mod tests {
         assert!(kept_best(job) == kept_best(&whole));
         let lines = passes(&said.lock().unwrap());
         assert!(!lines.is_empty());
+    }
+
+    #[test]
+    #[inline]
+    fn a_pre_endgame_searches_by_the_model_set() {
+        // random draws: searched to its end, as info sets are
+        let mut session = small_pre_endgame();
+        run(&mut session, "endgame model randomdraws").unwrap();
+        assert!(session.peg.model == endgame::PegModel::RandomDraws);
+        run(&mut session, "endgame").unwrap();
+        let (done, best) = kept_best(&session);
+        assert!(done && best.is_some());
+        assert!(run(&mut session, "endgame model other").is_err());
+        run(&mut session, "endgame model infosets").unwrap();
+        assert!(session.kept_endgame.is_none());
     }
 
     #[test]
