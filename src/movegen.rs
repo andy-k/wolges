@@ -12718,8 +12718,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     // reads no leave. That walk spells each word once with a real tile before
     // a blank. So each word is taken in its letters to score every designation
     // the pool allows.
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game
+    // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -12859,8 +12858,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         Some(walked)
     }
 
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game
+    // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_through<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -12884,8 +12882,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         );
     }
 
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game
+    // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_spans_through<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -12916,8 +12913,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         self.working_buffer.jumbled.splits.out_of_memory = out_of_memory;
     }
 
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game
+    // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_spans_through_top<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -12981,9 +12977,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         self.plays.clear();
     }
 
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game; a jumbled woadwage game (as inference gives
-    // it) walks the jumbled sheet
+    // it walks the words the rules take, woadwage's joined words among them; a
+    // jumbled game walks the jumbled sheet
     pub fn pool_plays_best_window<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -13051,8 +13046,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     // as pool_plays_best_window, walking at most budget (1 or more) blank
     // choices, from where part says the walk before stopped if the window
     // starts there; part then says where this one stopped
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game
+    // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_best_part<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -13077,8 +13071,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         seen
     }
 
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game
+    // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_top<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -13132,8 +13125,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     // as pool_plays_top, a window of the lanes' multisets at a time, from the
     // threshold the windows before it reached (floor, carried in and out): the
     // windows of every lane, together, offer every play of the pool's top most
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game
+    // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_top_window<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -13211,8 +13203,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         seen
     }
 
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game
+    // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_window<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -13235,8 +13226,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         seen
     }
 
-    // one-word rules only: it walks the graph's words, so its caller never
-    // gives it a woadwage game
+    // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_lanes<N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
