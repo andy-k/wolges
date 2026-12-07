@@ -71,6 +71,7 @@ impl Session {
         let Some(((seat, at), made)) = self.inferred()? else {
             return Err("no move yet to infer".into());
         };
+        self.publish(&made)?;
         let alphabet = self.game_config.alphabet();
         let leaves = &made.leaves;
         write!(
@@ -126,6 +127,32 @@ impl Session {
         Ok(())
     }
 
+    // an inference this session holds, as its job's (none for a session
+    // running no job), for threats and reply to take as inferred N
+    fn publish(&self, made: &inferred::Inferred) -> error::Returns<()> {
+        if let Some(n) = self.job_number {
+            let mut inferences = self.inferences.lock().map_err(|_| "a job failed")?;
+            let held = inferred::Inferred {
+                leaves: made.leaves.clone(),
+                racks: made.racks.clone(),
+            };
+            inferences.insert(n, held);
+        }
+        Ok(())
+    }
+
+    // the inference job n holds, a share of it, for inferred N
+    pub(super) fn inference_of_job(&self, n: usize) -> error::Returns<inferred::Inferred> {
+        let inferences = self.inferences.lock().map_err(|_| "a job failed")?;
+        let made = inferences.get(&n).ok_or_else(|| {
+            format!("job {n} holds no inference: infer show or infer import first")
+        })?;
+        Ok(inferred::Inferred {
+            leaves: made.leaves.clone(),
+            racks: made.racks.clone(),
+        })
+    }
+
     // infer export with a file name: the inference of the position shown, as
     // infer show has it, its bytes (inferred::Inferred::write_bytes) to that
     // file, a new file
@@ -157,6 +184,7 @@ impl Session {
             write!(out, ", and the whole racks they may hold after it")?;
         }
         writeln!(out)?;
+        self.publish(&made)?;
         self.imported = Some(made);
         Ok(())
     }

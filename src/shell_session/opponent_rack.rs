@@ -4,11 +4,12 @@ use super::Session;
 use wolges::{error, opponent};
 
 // what a command is told of the opponent's rack: the tiles known to be on it,
-// and the leaves they may have kept with their weights; each none where it is
-// not told
+// the leaves they may have kept with their weights, and the inference job
+// whose inference they may hold by; each none where it is not told
 pub(super) struct Told {
     pub(super) known: Option<Vec<u8>>,
     pub(super) kept: Option<Vec<(Vec<u8>, f64)>>,
+    pub(super) inferred: Option<usize>,
 }
 
 impl Told {
@@ -16,18 +17,44 @@ impl Told {
         Self {
             known: None,
             kept: None,
+            inferred: None,
         }
     }
 }
 
-pub(super) const TOLD: &str =
-    "known TILES, or kept LEAVE WEIGHT [LEAVE WEIGHT ...] last (- for no tiles)";
+pub(super) const TOLD: &str = "known TILES, inferred N (a job's inference), or kept LEAVE WEIGHT [LEAVE WEIGHT ...] last (- for no tiles)";
+
+// an inference's leaves listed with their weights, or after an exchange the
+// whole racks it holds, each with its weight, none weighing 0
+fn listed(made: &wolges::inferred::Inferred) -> Vec<(Vec<u8>, f64)> {
+    let mut leaves = Vec::new();
+    match &made.racks {
+        Some(racks) => racks.each_rack(|_, counts, weight| {
+            if weight > 0.0 {
+                let rack = (0u8..).zip(counts);
+                let rack =
+                    rack.flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize));
+                leaves.push((rack.collect(), weight));
+            }
+        }),
+        None => {
+            for i in 0..made.leaves.len() {
+                let weight = made.leaves.weight(i);
+                if weight > 0.0 {
+                    leaves.push((made.leaves.leave(i).to_vec(), weight));
+                }
+            }
+        }
+    }
+    leaves
+}
 
 impl Session {
     // an option at the start of words telling what is known of the opponent's
-    // rack, read into told: known TILES, or kept LEAVE WEIGHT ..., whose pairs
-    // run to the end of the line; how many words it took, none where words
-    // start with no such option. Each is told once
+    // rack, read into told: known TILES, inferred N (the inference job N
+    // holds), or kept LEAVE WEIGHT ..., whose pairs run to the end of the
+    // line; how many words it took, none where words start with no such
+    // option. Each is told once
     pub(super) fn read_told(&self, words: &[String], told: &mut Told) -> error::Returns<usize> {
         let reader = &self.readers.racks;
         let tiles_of = |text: &str| -> error::Returns<Vec<u8>> {
@@ -40,6 +67,10 @@ impl Session {
         match words {
             [known, tiles, ..] if known == "known" && told.known.is_none() => {
                 told.known = Some(tiles_of(tiles)?);
+                Ok(2)
+            }
+            [inferred, n, ..] if inferred == "inferred" && told.inferred.is_none() => {
+                told.inferred = Some(n.parse::<usize>().map_err(|_| TOLD)?);
                 Ok(2)
             }
             [kept, pairs @ ..] if kept == "kept" && told.kept.is_none() => {
@@ -74,6 +105,25 @@ impl Session {
             None if self.racks_given[next] => self.state.players[next].rack.clone(),
             None => Vec::new(),
         };
+        if let Some(n) = told.inferred {
+            let made = self.inference_of_job(n)?;
+            let unseen = &mut self.infer_scratch.unseen;
+            (self.game_config).tiles_off_board_into(&self.state.board_tiles, unseen)?;
+            (self.game_config).take_rack(unseen, &self.state.current_player().rack)?;
+            let opponent_rack = (self.game_config.rack_size() as usize)
+                .min(unseen.iter().map(|&count| count as usize).sum());
+            let rack = opponent::OpponentRack {
+                known,
+                kept: told.kept.unwrap_or_default(),
+                inferred: Some((n as u32, &made)),
+            };
+            return Ok(
+                match opponent::opponent_leaves(rack, opponent_rack, unseen)? {
+                    opponent::OpponentLeaves::Listed(leaves) => leaves,
+                    opponent::OpponentLeaves::Inferred(made) => listed(&made),
+                },
+            );
+        }
         let kept = match told.kept {
             Some(kept) => kept,
             None if known.is_empty() => return self.kept_leaves(),
@@ -87,9 +137,9 @@ impl Session {
         opponent::kept_leaves_of(known, kept, opponent_rack, unseen)
     }
 
-    // reply N [known TILES] [kept LEAVE WEIGHT ...]: the side to move's N best
-    // moves, each with the opponent's best reply over the racks they may hold,
-    // as told (reply_leaves)
+    // reply N [known TILES] [inferred N] [kept LEAVE WEIGHT ...]: the side to
+    // move's N best moves, each with the opponent's best reply over the racks
+    // they may hold, as told (reply_leaves)
     pub(super) fn reply_command(&mut self, args: &[String]) -> error::Returns<()> {
         let usage = || format!("reply N [{TOLD}]");
         let Some((n, mut rest)) = args.split_first() else {
@@ -193,5 +243,30 @@ mod tests {
         assert!(leaves(&mut session, "kept A -1").is_err());
         run(&mut session, "reply 1 kept A 1 E 3").unwrap();
         assert!(run(&mut session, "reply 1 kept").is_err());
+    }
+
+    // an inference job's inference, as inferred N: reply weighs its leaves,
+    // and a threats job weighs player 1's replies to a move by it; none for a
+    // job that holds none, nor once the job is killed; kept besides it refused
+    #[test]
+    fn reply_and_threats_take_an_inference_jobs_inference() {
+        use super::super::tests::{job_after, printing, run_typed};
+        let (mut typed, _) = printing();
+        for line in ["new 7", "rack AETAETE", "play 8G AT", "rack AEETTAE"] {
+            run(&mut typed, line).unwrap();
+        }
+        let m = run_typed(&mut typed, "infer show 1").unwrap();
+        job_after(&mut typed, m);
+        let made = typed.inference_of_job(m).unwrap();
+        let weighed = leaves(&mut typed, &format!("inferred {m}")).unwrap();
+        let positive = (0..made.leaves.len()).filter(|&i| made.leaves.weight(i) > 0.0);
+        assert_eq!(weighed.len(), positive.count());
+        run(&mut typed, &format!("reply 1 inferred {m}")).unwrap();
+        assert!(leaves(&mut typed, &format!("inferred {m} kept A 1")).is_err());
+        let n = run_typed(&mut typed, &format!("threats 9G AT count 1 inferred {m}")).unwrap();
+        assert!(job_after(&mut typed, n).threats.is_some());
+        assert!(leaves(&mut typed, "inferred 99").is_err());
+        typed.kill_job(m).unwrap();
+        assert!(leaves(&mut typed, &format!("inferred {m}")).is_err());
     }
 }

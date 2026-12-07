@@ -218,8 +218,13 @@ impl Session {
             None => Vec::new(),
         };
         let last_mover = self.moves_shown.last().map(|shown| shown.seat);
+        let inferred = match told.inferred {
+            Some(n) => Some((n, self.inference_of_job(n)?)),
+            None => None,
+        };
         let kept = match told.kept {
             Some(kept) => kept,
+            None if inferred.is_some() => Vec::new(),
             None if !typed.is_empty() && last_mover == Some(opponent) => self.kept_leaves()?,
             None => Vec::new(),
         };
@@ -236,7 +241,7 @@ impl Session {
                 opponent: opponent::OpponentRack {
                     known,
                     kept,
-                    inferred: None,
+                    inferred: (inferred.as_ref()).map(|(n, made)| (*n as u32, made)),
                 },
                 count: Some(count),
                 seed: self.position_seed(),
