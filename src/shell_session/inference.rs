@@ -126,6 +126,41 @@ impl Session {
         Ok(())
     }
 
+    // infer export with a file name: the inference of the position shown, as
+    // infer show has it, its bytes (inferred::Inferred::write_bytes) to that
+    // file, a new file
+    pub(super) fn infer_export(&mut self, path: &str) -> error::Returns<()> {
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        let Some((_, made)) = self.inferred()? else {
+            return Err("no move yet to infer".into());
+        };
+        let bytes = &mut self.infer_scratch.placed;
+        bytes.clear();
+        made.write_bytes(bytes)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        file.write_all(bytes)?;
+        Ok(())
+    }
+
+    // infer import with a file name: an inference's bytes, as infer export
+    // writes them, read from that file and held, said as how many leaves it
+    // holds, and whether the whole racks after an exchange come with them
+    pub(super) fn infer_import(&mut self, path: &str, out: &mut impl Write) -> error::Returns<()> {
+        let made = inferred::Inferred::from_bytes(&std::fs::read(path)?)?;
+        write!(out, "{path}: {} leaves", made.leaves.len())?;
+        if made.racks.is_some() {
+            write!(out, ", and the whole racks they may hold after it")?;
+        }
+        writeln!(out)?;
+        self.imported = Some(made);
+        Ok(())
+    }
+
     // infer fuzz FUZZ: how fast, in points of equity, a rack that could have
     // made a move grows less likely as its best play beats the move by more
     // (infer::FUZZ at first)
@@ -228,5 +263,38 @@ mod tests {
         );
         assert!(run(&mut session, "infer show x").is_err());
         assert!(run(&mut session, "infer show").is_err());
+    }
+
+    // AT's inference exported, then imported: the same leaves, with the same
+    // weights; a file there already is not written over, and one not an
+    // inference's bytes is refused
+    #[test]
+    fn an_inference_exported_imports_as_it_was() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AT"] {
+            run(&mut session, line).unwrap();
+        }
+        let path = format!(
+            "{}/target/infer-export-{}.bin",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        run(&mut session, &format!("infer export {path}")).unwrap();
+        assert!(run(&mut session, &format!("infer export {path}")).is_err());
+        let mut out = Vec::new();
+        session.infer_import(&path, &mut out).unwrap();
+        let made = session.inferred().unwrap().unwrap().1;
+        let imported = session.imported.as_ref().unwrap();
+        assert_eq!(imported.leaves.len(), made.leaves.len());
+        for i in 0..made.leaves.len() {
+            assert_eq!(imported.leaves.leave(i), made.leaves.leave(i));
+            assert_eq!(imported.leaves.weight(i), made.leaves.weight(i));
+        }
+        let said = String::from_utf8(out).unwrap();
+        assert_eq!(said, format!("{path}: {} leaves\n", made.leaves.len()));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"not an inference").unwrap();
+        assert!(session.infer_import(&path, &mut Vec::new()).is_err());
+        std::fs::remove_file(&path).unwrap();
     }
 }

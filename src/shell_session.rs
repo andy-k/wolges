@@ -696,6 +696,7 @@ pub struct Session {
     inbox: std::sync::mpsc::Receiver<Event>,
     live: bool, // whether the prompt shows, so that lines go above it
     how_far: std::sync::Arc<std::sync::Mutex<String>>, // a job's, ps reads it
+    imported: Option<wolges::inferred::Inferred>, // infer import's last
     hush: std::sync::Arc<std::sync::atomic::AtomicBool>, // a stop says nothing
     sim_left: u64, // the iterations the last sim run stopped short of
     kibitz: Option<usize>, // how many of a rack's moves to list once known
@@ -764,6 +765,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "infer show N",
         "show the inference of the last mover's last move that a sim or reply reads: how many leaves it holds, its N likeliest, and each tile's chance to be on their rack after it, beside its chance dealt from the tiles unseen alone",
+    ),
+    (
+        "infer export FILE",
+        "write the inference infer show shows to FILE, a new file, for infer import to read",
+    ),
+    (
+        "infer import FILE",
+        "read an inference infer export wrote, and say how many leaves it holds",
     ),
     (
         "infer fuzz FUZZ",
@@ -1146,6 +1155,7 @@ impl Session {
             inbox,
             live: false,
             how_far: Default::default(),
+            imported: None,
             hush: Default::default(),
             sim_left: 0,
             kibitz: None,
@@ -1213,10 +1223,10 @@ impl Session {
     }
 
     // a command of a job, at a terminal: sim, sim ITERATIONS, endgame, threats
-    // (but threats show), and infer show start one, or go on with the current
-    // job where it does that and is of the position shown; the other sim
-    // commands, threats show, and pause act on the current job. None for any
-    // other command, or with no printer: run here
+    // (but threats show), infer show, and infer import start one, or go on
+    // with the current job where it does that and is of the position shown;
+    // the other sim commands, threats show, and pause act on the current job.
+    // None for any other command, or with no printer: run here
     fn run_job(&mut self, line: &str, words: &[String]) -> error::Returns<Option<usize>> {
         if self.printer.is_none() {
             return Ok(None);
@@ -1253,7 +1263,9 @@ impl Session {
                 Ok(Some(n))
             }
             ("threats", _) => self.start_job(Work::Threats, line, words).map(Some),
-            ("infer", Some("show")) => self.start_job(Work::Infer, line, words).map(Some),
+            ("infer", Some("show" | "import")) => {
+                self.start_job(Work::Infer, line, words).map(Some)
+            }
             ("sim", None) => self.start_job(Work::Sim, line, words).map(Some),
             ("sim", Some(n)) if words.len() == 2 && n.parse::<u64>().is_ok() => {
                 self.start_job(Work::Sim, line, words).map(Some)
@@ -2676,6 +2688,19 @@ impl Session {
             "infer" if args.first().is_some_and(|word| word == "show") => {
                 let mut out = self.out();
                 return self.infer_show(args, &mut out);
+            }
+            "infer" if args.first().is_some_and(|word| word == "export") => {
+                let [_, path] = args else {
+                    return Err("infer export FILE".into());
+                };
+                return self.infer_export(path);
+            }
+            "infer" if args.first().is_some_and(|word| word == "import") => {
+                let [_, path] = args else {
+                    return Err("infer import FILE".into());
+                };
+                let mut out = self.out();
+                return self.infer_import(path, &mut out);
             }
             "infer" => {
                 const USAGE: &str = "infer mover, or infer public";
