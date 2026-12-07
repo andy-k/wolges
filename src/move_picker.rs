@@ -4711,6 +4711,58 @@ mod tests {
         candidate_from_iter(play_index, 1, values)
     }
 
+    #[test]
+    #[inline]
+    fn a_short_movers_rack_is_filled_from_the_unseen_on_each_iteration() {
+        let game_config = std::sync::Arc::new(game_config::make_english_game_config());
+        let kwg = std::sync::Arc::new(simmer::tests::kwg_of_common_tiles());
+        let vocab = movegen::Vocab::bare(&kwg);
+        let klv =
+            std::sync::Arc::new(klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap());
+        let board = vec![
+            0u8;
+            game_config.board_layout().dim().rows as usize
+                * game_config.board_layout().dim().cols as usize
+        ];
+        let sim = sim::Sim::new(
+            sim::SimRun {
+                game_config: &game_config,
+                vocab: &vocab,
+                klv: &klv,
+                threads: 1,
+                policy: simmer::RolloutPolicy {
+                    positional: None,
+                    endgame_search: None,
+                    emptying_search: None,
+                },
+            },
+            sim::SimParams {
+                board_tiles: &board,
+                rack: &[1, 5],
+                rack_whole: false,
+                scores: &[equity::Equity::ZERO, equity::Equity::ZERO],
+                turn: 0,
+                zero_turns: 0,
+                pass_turns: 0,
+                opponent: sim::OpponentTiles {
+                    known: &[],
+                    kept: Vec::new(),
+                    inferred: None,
+                },
+                plies: Some(2),
+                opponents_pass: false,
+                seed: 3,
+                part: 0,
+                parts: std::num::NonZeroU64::MIN,
+            },
+        )
+        .unwrap();
+        assert_eq!(sim.game_state.players[0].rack, [1, 5]);
+        let rack = &sim.engine.prepared_pristine.players[0].rack;
+        assert_eq!(rack.len(), usize::from(game_config.rack_size()));
+        assert!(rack.contains(&1) && rack.contains(&5));
+    }
+
     #[inline]
     fn candidate_from_iter(play_index: usize, first_iter: u64, values: &[f64]) -> Candidate {
         let mut candidate =
