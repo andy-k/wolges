@@ -9066,6 +9066,67 @@ impl RootSteering {
         }
         Some(&mut self.running)
     }
+
+    fn is_paused(&self, play: &movegen::Play) -> bool {
+        self.stand(play) == STAND_PAUSED
+    }
+}
+
+// an empty bag's first moves as value_first_moves values them, each a limit
+// stopped before its first depth left out; best first, where steered the
+// absent ones out and the paused ones last
+pub struct FirstMoves {
+    pub rows: Vec<FirstMove>,
+    paused: Vec<FirstMove>,
+}
+
+impl Default for FirstMoves {
+    #[inline(always)]
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            paused: Vec::new(),
+        }
+    }
+}
+
+impl FirstMoves {
+    // the moves valued, with the paused moves' rows kept from before
+    pub fn replace(
+        &mut self,
+        valued: Vec<FirstMove>,
+        steering: Option<&RootSteering>,
+    ) -> error::Returns<()> {
+        self.keep_paused(steering);
+        self.rows.try_reserve(valued.len())?;
+        self.rows
+            .splice(0..0, valued.into_iter().filter(|row| row.value.is_some()));
+        self.order(steering);
+        Ok(())
+    }
+
+    // only the paused moves' rows, as they were
+    pub fn keep_paused(&mut self, steering: Option<&RootSteering>) {
+        match steering {
+            Some(steering) => self.rows.retain(|row| steering.is_paused(&row.play)),
+            None => self.rows.clear(),
+        }
+    }
+
+    // the absent moves' rows taken out, the paused moves' put last
+    fn order(&mut self, steering: Option<&RootSteering>) {
+        let Some(steering) = steering.filter(|steering| !steering.steered.is_empty()) else {
+            return;
+        };
+        self.rows
+            .retain(|row| steering.stand(&row.play) != STAND_ABSENT);
+        self.paused.clear();
+        self.paused.extend(
+            self.rows
+                .extract_if(.., |row| steering.stand(&row.play) != 0),
+        );
+        self.rows.append(&mut self.paused);
+    }
 }
 
 struct AboveBest<'b> {
@@ -15502,6 +15563,57 @@ mod tests {
                 .roots(&mut given)
                 .is_some_and(|roots| roots.is_none())
         );
+    }
+
+    fn first_rows(rows: &[(u8, Option<i32>, bool)]) -> Vec<super::FirstMove> {
+        (rows.iter())
+            .map(|&(tile, value, exact)| super::FirstMove {
+                play: movegen::Play::Exchange {
+                    tiles: [tile][..].into(),
+                },
+                value: value.map(equity::Equity::new),
+                exact,
+            })
+            .collect()
+    }
+
+    fn first_tiles(first: &super::FirstMoves) -> Vec<(u8, i32, bool)> {
+        (first.rows.iter())
+            .map(|row| match &row.play {
+                movegen::Play::Exchange { tiles } => {
+                    (tiles[0], row.value.unwrap().raw(), row.exact)
+                }
+                movegen::Play::Place { .. } => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn first_moves_list_the_paused_last_and_the_absent_not() {
+        let plays = first_rows(&[(1, None, false), (2, None, false), (3, None, false)])
+            .into_iter()
+            .map(|row| row.play)
+            .collect::<Vec<_>>();
+        let mut steering = super::RootSteering::new(plays.clone());
+        let mut first = super::FirstMoves::default();
+        let valued = first_rows(&[(1, Some(5), true), (2, Some(3), true), (3, None, false)]);
+        first.replace(valued, Some(&steering)).unwrap();
+        assert_eq!(first_tiles(&first), [(1, 5, true), (2, 3, true)]);
+        steering
+            .change(&plays[0], super::PegBagChange::Pause)
+            .unwrap();
+        first.keep_paused(Some(&steering));
+        assert_eq!(first_tiles(&first), [(1, 5, true)]);
+        steering
+            .change(&plays[2], super::PegBagChange::Remove)
+            .unwrap();
+        let valued = first_rows(&[(3, Some(9), true), (2, Some(4), false)]);
+        first.replace(valued, Some(&steering)).unwrap();
+        assert_eq!(first_tiles(&first), [(2, 4, false), (1, 5, true)]);
+        first
+            .replace(first_rows(&[(2, Some(1), true)]), None)
+            .unwrap();
+        assert_eq!(first_tiles(&first), [(2, 1, true)]);
     }
 
     #[test]
