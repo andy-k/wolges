@@ -899,10 +899,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ...",
         "with sim new's sim, change its plies or what the opponent holds, its results kept",
     ),
-    (
-        "sim show [N]",
-        "show the sim's N best candidates, 10 if not given",
-    ),
+    ("sim show N", "show the sim's N best candidates"),
     (
         "sim stop",
         "end the sim (at a terminal, the current sim job)",
@@ -3290,7 +3287,7 @@ impl Session {
                 return self.caller_sim_command(args);
             }
             "sim" => {
-                const USAGE: &str = "sim ITERATIONS, sim add MOVE [bonus POINTS | withdraw], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], sim stop, sim endgame PLIES [BAG] | off, or sim emptying MOVES PLIES | off";
+                const USAGE: &str = "sim ITERATIONS, sim add MOVE [bonus POINTS | withdraw], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show N, sim stop, sim endgame PLIES [BAG] | off, or sim emptying MOVES PLIES | off";
                 match args.first().map(String::as_str) {
                     Some("add") => {
                         let held = self.read_sim_play(&args[1..])?;
@@ -3309,12 +3306,10 @@ impl Session {
                         self.sim_drop(&held)?;
                     }
                     Some("show") => {
-                        let n = match &args[1..] {
-                            [] => 10,
-                            [n] => n.parse::<usize>()?,
-                            _ => return Err(USAGE.into()),
+                        let [n] = &args[1..] else {
+                            return Err(USAGE.into());
                         };
-                        self.sim_show(n, &mut self.out())?;
+                        self.sim_show(n.parse::<usize>()?, &mut self.out())?;
                     }
                     Some("stop") if args.len() == 1 => self.end_sim(),
                     Some(iterations) if args.len() == 1 => {
@@ -8294,7 +8289,8 @@ mod tests {
         assert_eq!(sim.simmer.active_stream_ids().count(), 0);
         // a sim with no candidate in runs nothing and shows nothing
         run(&mut session, "sim 16").unwrap();
-        run(&mut session, "sim show").unwrap();
+        run(&mut session, "sim show 3").unwrap();
+        assert!(run(&mut session, "sim show").is_err());
         assert!(run(&mut session, &format!("sim drop {}", texts[0])).is_err());
         // one added back comes in with what it had
         run(&mut session, &format!("sim add {}", texts[0])).unwrap();
@@ -8546,7 +8542,7 @@ mod tests {
         }
         run(&mut session, "sim against 8G TEAT bonus 5").unwrap();
         run(&mut session, "sim drop 8G TEAT bonus 5").unwrap();
-        run(&mut session, "sim show").unwrap();
+        run(&mut session, "sim show 3").unwrap();
         // a bonus is a placement's
         assert!(run(&mut session, "sim add exch AE bonus 5").is_err());
     }
@@ -8597,7 +8593,7 @@ mod tests {
         let (_, off) = rows.iter().find(|&&(index, _)| index == withdrawn).unwrap();
         assert_eq!((off.mean(), off.count()), (0.0, 8.0));
         run(&mut session, "sim against 8G TEAT withdraw").unwrap();
-        run(&mut session, "sim show").unwrap();
+        run(&mut session, "sim show 3").unwrap();
         // a pass taken back is a candidate of its own beside the pass, as a
         // placement withdrawn is beside itself standing
         run(&mut session, "sim add pass withdraw").unwrap();
@@ -8898,7 +8894,7 @@ mod tests {
             assert!(session.sim.is_some(), "{line}");
             run(&mut session, line).unwrap();
             assert!(session.sim.is_none(), "{line}");
-            assert!(run(&mut session, "sim show").is_err(), "{line}");
+            assert!(run(&mut session, "sim show 3").is_err(), "{line}");
         }
         // gcg load begins with new
         run(&mut session, "rack AETAETE").unwrap();
@@ -8906,7 +8902,7 @@ mod tests {
         assert!(session.sim.is_some());
         session.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert!(session.sim.is_none());
-        assert!(run(&mut session, "sim show").is_err());
+        assert!(run(&mut session, "sim show 3").is_err());
     }
 
     #[test]
@@ -11021,7 +11017,7 @@ mod tests {
         assert_eq!(said.lock().unwrap().len(), 1);
         assert_eq!(run_typed(&mut session, "sim 16"), Some(n));
         assert_eq!(rolled_out(job_after(&mut session, n)), Some(48.0));
-        assert_eq!(run_typed(&mut session, "sim show"), Some(n));
+        assert_eq!(run_typed(&mut session, "sim show 3"), Some(n));
         assert!(session.sim.is_none());
         run(&mut session, GAME[2]).unwrap();
         assert!(session.has_job(n));
@@ -11032,7 +11028,7 @@ mod tests {
         session.fg_job(n).unwrap();
         assert_eq!(run_typed(&mut session, "sim stop"), Some(n));
         assert!(!session.has_job(n) && session.has_job(other));
-        assert!(run(&mut session, "sim show").is_err());
+        assert!(run(&mut session, "sim show 3").is_err());
     }
 
     #[test]
