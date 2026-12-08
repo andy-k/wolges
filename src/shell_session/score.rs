@@ -93,11 +93,12 @@ impl Session {
             }
             None => &self.state,
         };
+        let held_walk = self.walk_vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
             self.game_config,
-            self.walk_vocab()?,
-            self.klv,
+            &held_walk,
+            &self.klv,
         );
         let (invalid, ends) = &mut self.score_words;
         let scored = (self.play_scorer).score_play(board_snapshot, state, play, (invalid, ends));

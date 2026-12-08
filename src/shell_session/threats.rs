@@ -17,8 +17,8 @@ type Room = wolges::threats::ThreatsRoom<u128, true, true>;
 pub(super) struct HeldThreats {
     question: Question,
     rules: &'static std::sync::Arc<game_config::GameConfig>,
-    vocab: &'static movegen::Vocab<kwg::Node24>,
-    no_leaves: &'static std::sync::Arc<klv::Klv<kwg::Node24>>,
+    vocab: movegen::Vocab<kwg::Node24>,
+    no_leaves: std::sync::Arc<klv::Klv<kwg::Node24>>,
     board: Vec<u8>,
     of: String,
 }
@@ -198,7 +198,7 @@ impl Session {
         };
         let rules = self.game_config;
         let vocab = self.walk_vocab()?;
-        let no_leaves = self.klvs_read["-"];
+        let no_leaves = self.klvs_read["-"].clone();
         let mut room = (self.threats_room.take()).unwrap_or_else(|| Room::new(None));
         let made = Question::new(
             rules,
@@ -281,11 +281,12 @@ impl Session {
             }
             _ => return Err(USAGE.into()),
         };
+        let held_walk = self.walk_vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
             self.game_config,
-            self.walk_vocab()?,
-            self.klv,
+            &held_walk,
+            &self.klv,
         );
         let checked = (self.play_scorer).validate_play(board_snapshot, state, &play);
         let rack = &mut self.infer_scratch.tiles;
@@ -312,8 +313,8 @@ impl Session {
     fn weigh_threats(&mut self, held: &mut HeldThreats) -> error::Returns<()> {
         let tables = wolges::threats::ThreatsTables {
             game_config: held.rules,
-            vocab: held.vocab,
-            no_leaves: held.no_leaves,
+            vocab: &held.vocab,
+            no_leaves: &held.no_leaves,
         };
         let t0 = std::time::Instant::now();
         let now = || t0.elapsed().as_secs_f64() * 1000.0;
@@ -358,8 +359,8 @@ fn write_answer(
 ) -> error::Returns<()> {
     let tables = wolges::threats::ThreatsTables {
         game_config: held.rules,
-        vocab: held.vocab,
-        no_leaves: held.no_leaves,
+        vocab: &held.vocab,
+        no_leaves: &held.no_leaves,
     };
     let step = wolges::threats::ThreatsStep {
         half: None,
@@ -392,7 +393,7 @@ fn write_answer(
         writeln!(out, "part of the question did not fit in memory")?;
     }
     let board_snapshot =
-        &movegen::BoardSnapshot::new(&held.board, held.rules, held.vocab, held.no_leaves);
+        &movegen::BoardSnapshot::new(&held.board, held.rules, &held.vocab, &held.no_leaves);
     for (rank, play) in answer.plays.iter().enumerate() {
         let place = movegen::Play::Place {
             down: play.down,
