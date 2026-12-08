@@ -12,8 +12,9 @@ type Question = wolges::threats::Threats<u128, true, true>;
 type Room = wolges::threats::ThreatsRoom<u128, true, true>;
 
 // the last threats question asked, weighed as far as it was: the question, the
-// tables it walks, the board it is of, and whose plays they are and after
-// what, as its answer says it
+// tables it walks, the board it is of, whose plays they are and after what, as
+// its answer says it, and its words and the position shown it was asked of, so
+// that it is asked again only to go on with it
 pub(super) struct HeldThreats {
     question: Question,
     rules: &'static std::sync::Arc<game_config::GameConfig>,
@@ -21,6 +22,9 @@ pub(super) struct HeldThreats {
     no_leaves: std::sync::Arc<klv::Klv<kwg::Node24>>,
     board: Vec<u8>,
     of: String,
+    asked: Vec<String>,         // its words as typed
+    listing: Listing,           // how they list it
+    position: super::EndgameOf, // the position shown it was asked of
 }
 
 // how a threats answer is listed: how many plays (none: as the question was
@@ -117,6 +121,20 @@ impl Session {
         ) {
             return Err("threats are of one-word rules: classic or jumbled".into());
         }
+        // the same question of the same position, stopped before its end, goes
+        // on where it was
+        let position = self.endgame_of();
+        if let Some(mut held) = self.threats.take() {
+            if held.asked == args && held.position.same_as(&position) {
+                self.weigh_threats(&mut held)?;
+                let listing = std::mem::replace(&mut held.listing, listing);
+                let written = write_answer(&mut held, &listing, out);
+                held.listing = listing;
+                self.threats = Some(held);
+                return written;
+            }
+            self.threats = Some(held);
+        }
         let dim = self.game_config.board_layout().dim();
         let taken = match args {
             [pass, ..] if pass == "pass" => 1,
@@ -155,13 +173,15 @@ impl Session {
             return Err(USAGE.into());
         };
         // the last question gives its buffers back for the next
-        let (mut board, mut of) = match self.threats.take() {
+        let (mut board, mut of, mut asked) = match self.threats.take() {
             Some(held) => {
                 self.threats_room = Some(held.question.free());
-                (held.board, held.of)
+                (held.board, held.of, held.asked)
             }
-            None => (Vec::new(), String::new()),
+            None => (Vec::new(), String::new(), Vec::new()),
         };
+        asked.clear();
+        asked.extend(args.iter().cloned());
         board.clear();
         board.extend_from_slice(&self.state.board_tiles);
         of.clear();
@@ -230,9 +250,17 @@ impl Session {
             no_leaves,
             board,
             of,
+            asked,
+            listing: Listing {
+                count: None,
+                square: None,
+                squares: false,
+            },
+            position,
         };
         self.weigh_threats(&mut held)?;
         let written = write_answer(&mut held, &listing, out);
+        held.listing = listing;
         self.threats = Some(held);
         written
     }
@@ -564,5 +592,32 @@ mod tests {
         assert_ne!(m, n);
         job_after(&mut typed, m);
         assert!(heard(&said, "player 1's move 1: "));
+    }
+
+    // stopped before its end, the same question of the same position goes on
+    // where it was, to the same exact answer as one never stopped; the same
+    // words of another position ask it afresh
+    #[test]
+    fn threats_asked_again_go_on_where_they_were() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AT"] {
+            run(&mut session, line).unwrap();
+        }
+        let whole = asked(&mut session, "threats count 3");
+        let pause = session.pause();
+        pause.store(true, std::sync::atomic::Ordering::SeqCst);
+        session.threats = None;
+        let stopped = asked(&mut session, "threats count 3");
+        pause.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(stopped[0].contains(", stopped: "), "{stopped:?}");
+        // a question asked afresh says whose threats anew; one gone on with
+        // keeps what it said
+        session.threats.as_mut().unwrap().of.push_str(" (gone on)");
+        let again = asked(&mut session, "threats count 3");
+        assert!(again[0].contains(" (gone on): "), "{again:?}");
+        assert_eq!(again[1..], whole[1..]);
+        run(&mut session, "play pass").unwrap();
+        let other = asked(&mut session, "threats count 3");
+        assert!(other[0].starts_with("player 1's threats: "), "{other:?}");
     }
 }
