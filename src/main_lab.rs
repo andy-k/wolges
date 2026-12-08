@@ -81,7 +81,7 @@ struct SimRecall {
     kwg: String,
     #[arg(help = "the leaves (- for none)")]
     klv: String,
-    #[arg(long, default_value_t = 100, help = "how many positions to decide")]
+    #[arg(long, help = "how many positions to decide")]
     positions: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
