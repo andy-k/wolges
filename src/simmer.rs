@@ -3523,4 +3523,133 @@ mod tests {
         assert!(rollouts > 0, "{rollouts}");
         assert!(placed > 0, "{placed}");
     }
+
+    // every word of two or three tiles, so that every tile plays
+    #[inline]
+    fn kwg_of_every_tile(game_config: &game_config::GameConfig) -> kwg::Kwg<kwg::Node24> {
+        kwg_of(&(1..game_config.alphabet().len()).collect::<Vec<_>>())
+    }
+
+    // a position near a game's end: the tiles shuffled by a deal of this seed,
+    // each rack and the bag holding these many of them, every other tile
+    // across the board's even rows from the top, a blank as an A. Under the
+    // words of two or three tiles, a tile on an odd row between two full rows
+    // makes a word of three down, so the odd rows take plays of up to three
+    // tiles across
+    #[inline]
+    pub(crate) fn near_the_end(
+        game_config: &game_config::GameConfig,
+        seed: u64,
+        (racks, bag): ([usize; 2], usize),
+    ) -> game_state::GameState {
+        let dim = game_config.board_layout().dim();
+        let mut game_state = game_state::GameState::new(game_config);
+        let mut deal_rng = DefaultRng::seed_from_u64(seed);
+        game_state.reset_and_draw_tiles(game_config, &mut deal_rng);
+        let mut rest = game_state.bag.as_slice().to_vec();
+        for (player, &held) in game_state.players.iter_mut().zip(racks.iter()) {
+            rest.extend(player.rack.drain(held..));
+        }
+        game_state.bag.set_from_iter(rest.drain(..bag));
+        let mut squares = (0..dim.rows)
+            .step_by(2)
+            .flat_map(|row| (0..dim.cols).map(move |col| dim.at_on_board(row, col)));
+        for tile in rest {
+            game_state.board_tiles[squares.next().unwrap()] = if tile == 0 { 0x81 } else { tile };
+        }
+        game_state
+    }
+
+    // what rollouts come to, by the default arm and then by the lean one, from
+    // positions near a game's end, of every tenth of the generator's forty
+    // best moves over a few draws, on simmers set so first: the spread,
+    // whether the game ended, and the plies after the candidate
+    #[inline]
+    fn rollouts_near_the_end(set: impl Fn(&mut Simmer)) -> [Vec<(i32, bool, usize)>; 2] {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_every_tile(&game_config));
+        let arm_tables =
+            std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
+        let no_tables = std::sync::Arc::new(anagrams::ArmTables::None);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        let mut rolled = [Vec::new(), Vec::new()];
+        for (seed, bag) in [(1, 0), (2, 1), (3, 2), (4, 3), (5, 5), (6, 7)] {
+            let game_state = near_the_end(&game_config, seed, ([7, 7], bag));
+            field
+                .gen_moves_unfiltered(&movegen::GenMovesParams {
+                    board_snapshot: &movegen::BoardSnapshot::new(
+                        &game_state.board_tiles,
+                        &game_config,
+                        &crate::movegen::Vocab::bare(&kwg).with_tables(None),
+                        &klv,
+                    ),
+                    rack: &game_state.current_player().rack,
+                    max_gen: 40,
+                    num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                    pass_policy: movegen::PassPolicy::AsACandidate,
+                    dynamic_leaves: None,
+                })
+                .unwrap();
+            for (lean, rolled) in [false, true].into_iter().zip(rolled.iter_mut()) {
+                let graphs = crate::movegen::Vocab::bare(&kwg).with_tables(Some(
+                    std::sync::Arc::clone(if lean { &no_tables } else { &arm_tables }),
+                ));
+                let mut simmer = Simmer::new(&game_config).unwrap();
+                set(&mut simmer);
+                t_prepare(
+                    &mut simmer,
+                    &game_config,
+                    &game_state,
+                    &SimChoices::new(2, true, &[]),
+                )
+                .unwrap();
+                let pristine = simmer.prepared_state().clone();
+                for iteration in 0..2 {
+                    simmer.restore_prepared(&pristine);
+                    simmer.reseed(seed * 100 + iteration);
+                    t_prepare_iteration(&mut simmer, None).unwrap();
+                    for candidate in field.plays.iter().step_by(10).map(|m| &m.play) {
+                        let ended = if lean {
+                            t_simulate_lean(&mut simmer, &game_config, &graphs, &klv, candidate)
+                        } else {
+                            t_simulate(&mut simmer, &game_config, &graphs, &klv, candidate)
+                        }
+                        .unwrap();
+                        rolled.push((
+                            simmer.final_equity_spread().unwrap(),
+                            ended,
+                            simmer.plies_played().len(),
+                        ));
+                    }
+                }
+            }
+        }
+        rolled
+    }
+
+    #[test]
+    #[inline]
+    fn the_rollouts_near_the_end_come_to_what_they_came_to() {
+        // what they came to as this was written, by either arm: a change to
+        // how a rollout plays changes them
+        const SPREADS: [i32; 48] = [
+            55000, 55000, 35000, 35000, 55000, 55000, 35000, 35000, 85000, 89000, 75000, 73000,
+            85000, 89000, 75000, 73000, 64000, 62000, 58000, 64000, 64000, 62000, 58000, 64000,
+            86000, 86000, 86000, 51000, 64000, 62000, 62000, 47000, 62000, 58000, 56000, 54000,
+            -25000, -27000, -29000, -29000, 23000, 21000, 19000, 15000, -7000, -5000, -7000,
+            -11000,
+        ];
+        const PLIES: [usize; 48] = [
+            4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5,
+            5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6,
+        ];
+        // each game ended
+        let came_to = (SPREADS.iter().zip(PLIES))
+            .map(|(&spread, plies)| (spread, true, plies))
+            .collect::<Vec<_>>();
+        for rolled in rollouts_near_the_end(|_| {}) {
+            assert_eq!(rolled, came_to);
+        }
+    }
 }
