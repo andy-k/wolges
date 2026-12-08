@@ -1649,11 +1649,16 @@ impl Session {
                     } else {
                         Vec::new()
                     };
+                    let (rack, bag_size, unknown) = self.pre_endgame_rack(&state);
+                    let mut progress = pre_endgame_progress(
+                        self.game_config,
+                        (&state, &rack, &opponent_known),
+                        (bag_size, unknown),
+                    )?;
                     let mut solver = self.take_solver::<true>()?;
                     let solved = solve_pre_endgame(
                         &mut solver,
-                        self.game_config,
-                        (&state, &opponent_known),
+                        &mut progress,
                         &endgame::Limits {
                             time: Some(std::time::Duration::from_secs_f64(seconds)),
                             states: None,
@@ -1664,24 +1669,12 @@ impl Session {
                     );
                     self.keep_endgame_solver(solver)?;
                     let solved = solved?;
-                    // the solve takes the mover's whole rack: a given rack
-                    // known only in part was topped up from the bag, said on
-                    // the line
-                    let mover = state.turn as usize;
-                    let mut drawn = state.players[mover].rack.clone();
-                    for tile in &self.state.players[mover].rack {
-                        if let Some(at) = drawn.iter().position(|t| t == tile) {
-                            drawn.swap_remove(at);
-                        }
-                    }
-                    drawn.sort_unstable();
-                    let topped_up = if drawn.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            ", for its rack topped up with {}",
-                            self.game_config.alphabet().fmt_rack(&drawn)
-                        )
+                    // a given rack known only in part holds tiles no one
+                    // knows, said on the line
+                    let topped_up = match unknown {
+                        0 => String::new(),
+                        1 => ", for its rack topped up with 1 unknown tile".to_string(),
+                        n => format!(", for its rack topped up with {n} unknown tiles"),
                     };
                     let best = match &solved.best_move {
                         Some(play) => play
@@ -2987,6 +2980,24 @@ impl Session {
         state
     }
 
+    // the side to move's rack as a pre-endgame from state (endgame_state's)
+    // takes it, with how many of the tiles it cannot see are off the other's
+    // rack, and how many of those are its own: a rack given short of a full
+    // one, while tiles are left in the bag once it is full, is what is known
+    // of it and the rest of a full rack that no one knows, dealt from the
+    // unseen tiles; any other rack is as state has it
+    fn pre_endgame_rack(&self, state: &game_state::GameState) -> (Vec<u8>, usize, usize) {
+        let mover = state.turn as usize;
+        let (known, held) = (&self.state.players[mover].rack, &state.players[mover].rack);
+        // the bag with the tiles state topped the rack up with back in it
+        let bag = state.bag.len() + held.len() - known.len();
+        let unknown = (self.game_config.rack_size() as usize).saturating_sub(known.len());
+        if self.racks_given[mover] && unknown > 0 && unknown < bag {
+            return (known.clone(), bag, unknown);
+        }
+        (held.clone(), state.bag.len(), 0)
+    }
+
     // a sim's seed for the position shown: the game's, plus how many moves the
     // board shows, so a sim of the same position repeats (the simmer scrambles
     // its seed for each iteration)
@@ -4180,16 +4191,18 @@ struct PreEndgame {
     exact: bool,
 }
 
-fn solve_pre_endgame(
-    solver: &mut endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>,
+// the search of the side to move's pre-endgame from state (its board, scores,
+// turn, scoreless turns, and exchanges), their rack as the search takes it,
+// and what is known of the other's, not yet begun: bag_size of the tiles they
+// cannot see off the other's rack, unknown of those on their own rack
+// (PegBagChoices::mover_unknown)
+fn pre_endgame_progress(
     game_config: &game_config::GameConfig,
-    (state, opponent_known): (&game_state::GameState, &[u8]),
-    limits: &endgame::Limits,
-    quiet: bool,
-) -> error::Returns<PreEndgame> {
+    (state, rack, opponent_known): (&game_state::GameState, &[u8], &[u8]),
+    (bag_size, unknown): (usize, usize),
+) -> error::Returns<endgame::PegBagProgress> {
     let mover = state.turn as usize;
     let other = 1 - mover;
-    let rack = &state.players[mover].rack;
     let mut unseen = game_config.tiles_off_board(&state.board_tiles)?;
     game_config.take_rack(&mut unseen, rack)?;
     let score_diff = equity::Equity::new(
@@ -4198,13 +4211,12 @@ fn solve_pre_endgame(
             .ok_or("score overflow")?,
     );
     let scoreless = [state.pass_turns, state.zero_turns];
-    let threads = parallelism::available();
     let position = endgame::PegBagPosition {
         mover: state.turn,
         board: state.board_tiles.to_vec(),
         mover_rack: rack.to_vec(),
         unseen_tally: unseen,
-        bag_size: state.bag.len(),
+        bag_size,
         score_diff,
         scoreless,
         exchanges: [
@@ -4214,8 +4226,25 @@ fn solve_pre_endgame(
         model: endgame::PegModel::InfoSets,
         opponent_known: opponent_known.to_vec(),
     };
+    let choices = endgame::PegBagChoices {
+        part: (0, 1),
+        estimates: false,
+        mover_unknown: unknown,
+    };
+    endgame::PegBagProgress::new(position, choices)
+}
+
+// solve a pre-endgame (pre_endgame_progress's) within the limits, going on
+// from where its search last stopped
+fn solve_pre_endgame(
+    solver: &mut endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>,
+    progress: &mut endgame::PegBagProgress,
+    limits: &endgame::Limits,
+    quiet: bool,
+) -> error::Returns<PreEndgame> {
+    let threads = parallelism::available();
     let solved = listened(solver, quiet, |solver| {
-        solver.solve_peg(position, limits, threads)
+        solver.resume_peg(progress, limits, threads)
     })?
     .map(|result| PreEndgame {
         best_move: result.best_move,
@@ -7197,14 +7226,14 @@ mod tests {
             session.state = state;
             run(&mut session, "endgame 5").unwrap();
             let mut solver = session.take_solver::<true>().unwrap();
-            let solved = solve_pre_endgame(
-                &mut solver,
+            let state = &session.state;
+            let mut progress = pre_endgame_progress(
                 game_config,
-                (&session.state, &[]),
-                &limits,
-                true,
+                (state, &state.players[0].rack, &[]),
+                (state.bag.len(), 0),
             )
             .unwrap();
+            let solved = solve_pre_endgame(&mut solver, &mut progress, &limits, true).unwrap();
             assert!(solved.exact);
             assert!(matches!(
                 &solved.best_move,
@@ -7212,6 +7241,245 @@ mod tests {
             ));
             session.keep_endgame_solver(solver).unwrap();
         }
+    }
+
+    // a session of english rules changed as given, with the tiny lexicon
+    fn session_of(change: impl FnOnce(&mut game_config::StaticGameConfig)) -> Session {
+        let game_config::GameConfig::Static(mut rules) = game_config::make_english_game_config();
+        change(&mut rules);
+        let rules = game_config::GameConfig::Static(rules);
+        let mut session =
+            Session::new(true, None, Box::leak(Box::new(std::sync::Arc::new(rules)))).unwrap();
+        session.use_kwg(
+            "tiny",
+            Box::leak(Box::new(std::sync::Arc::new(tiny_lexicon()))),
+        );
+        session
+    }
+
+    // the A, E, and T standing alone on a small endgame's board
+    const ALONE: [u8; 6] = [1, 5, 20, 1, 5, 20];
+
+    // a board of every tile but off's: the first ninety fill rows 1 to 6,
+    // where no word of the tiny lexicon fits, and two each of A, E, and T
+    // stand apart below them, where an A, E, or T hooks one to make a word
+    fn small_endgame_board(game_config: &game_config::GameConfig, off: &[u8]) -> Vec<u8> {
+        let alphabet = game_config.alphabet();
+        let mut tiles = Vec::new();
+        for tile in 0..alphabet.len() {
+            for _ in 0..alphabet.freq(tile) {
+                tiles.push(if tile == 0 { 0x81 } else { tile });
+            }
+        }
+        for &held in off.iter().chain(&ALONE) {
+            let at = tiles.iter().position(|&t| t == held).unwrap();
+            tiles.remove(at);
+        }
+        assert_eq!(tiles.len(), 90);
+        let mut board = vec![0u8; 15 * 15];
+        board[..90].copy_from_slice(&tiles);
+        for (&tile, (row, col)) in
+            ALONE
+                .iter()
+                .zip([(12, 0), (12, 3), (12, 6), (12, 9), (12, 12), (9, 7)])
+        {
+            board[row * 15 + col] = tile;
+        }
+        board
+    }
+
+    // a pre-endgame of the board, not yet searched, every move to be valued
+    // whole: the side to move (player 1, level) holding rack, bag_size of the
+    // tiles they cannot see off the other's rack, unknown of those on their
+    // own rack, after these scoreless turns, under this model
+    fn peg_progress(
+        session: &Session,
+        board: &[u8],
+        (rack, bag_size, unknown): (&[u8], usize, usize),
+        scoreless: [u16; 2],
+        model: endgame::PegModel,
+    ) -> endgame::PegBagProgress {
+        let game_config = session.game_config;
+        let mut unseen = game_config.tiles_off_board(board).unwrap();
+        game_config.take_rack(&mut unseen, rack).unwrap();
+        let position = endgame::PegBagPosition {
+            mover: 0,
+            board: board.to_vec(),
+            mover_rack: rack.to_vec(),
+            unseen_tally: unseen,
+            bag_size,
+            score_diff: equity::Equity::ZERO,
+            scoreless,
+            exchanges: [0, 0],
+            model,
+            opponent_known: Vec::new(),
+        };
+        let choices = endgame::PegBagChoices {
+            part: (0, 1),
+            estimates: false,
+            mover_unknown: unknown,
+        };
+        (endgame::PegBagProgress::new(position, choices))
+            .and_then(|progress| progress.without_cuts())
+            .unwrap()
+    }
+
+    // a pre-endgame's moves, searched to the end, best first, each with its
+    // chance to win and its mean margin
+    fn peg_searched(
+        session: &mut Session,
+        progress: &mut endgame::PegBagProgress,
+    ) -> Vec<(movegen::Play, f64, equity::Equity)> {
+        let mut solver = session.take_solver::<true>().unwrap();
+        let result = solver
+            .resume_peg(progress, &endgame::Limits::NONE, 1)
+            .unwrap()
+            .unwrap();
+        session.keep_endgame_solver(solver).unwrap();
+        assert!(result.exact);
+        (result.moves.into_iter())
+            .map(|valued| (valued.play, valued.win_pct, valued.expected_margin.unwrap()))
+            .collect()
+    }
+
+    // each move a pre-endgame of the board values, as peg_progress makes it
+    // under InfoSets, with the side to move holding unknown tiles more; only
+    // those moves given, where they are
+    fn peg_values(
+        session: &mut Session,
+        board: &[u8],
+        (rack, bag_size, unknown): (&[u8], usize, usize),
+        scoreless: [u16; 2],
+        only: Option<&[movegen::Play]>,
+    ) -> Vec<(movegen::Play, f64, equity::Equity)> {
+        let game_config = session.game_config;
+        let model = endgame::PegModel::InfoSets;
+        let mut progress =
+            peg_progress(session, board, (rack, bag_size, unknown), scoreless, model);
+        if let Some(only) = only {
+            let mut state = game_state::GameState::new(game_config);
+            state.board_tiles.copy_from_slice(board);
+            state.players[0].rack = rack.to_vec();
+            state
+                .bag
+                .set_from_iter(std::iter::repeat_n(1, bag_size - unknown));
+            let board_snapshot = &movegen::BoardSnapshot::new(
+                board,
+                game_config,
+                session.vocab().unwrap(),
+                session.klv,
+            );
+            let root = endgame::RootMoves::checked(board_snapshot, &state, only.to_vec()).unwrap();
+            progress = progress.with_root_moves(Some(root));
+        }
+        peg_searched(session, &mut progress)
+    }
+
+    // what the shell finds of a pre-endgame (pre_endgame_progress's), searched
+    // to the end
+    fn pre_endgame_solved(
+        session: &mut Session,
+        progress: &mut endgame::PegBagProgress,
+    ) -> PreEndgame {
+        let mut solver = session.take_solver::<true>().unwrap();
+        let solved = solve_pre_endgame(&mut solver, progress, &endgame::Limits::NONE, true);
+        session.keep_endgame_solver(solver).unwrap();
+        let solved = solved.unwrap();
+        assert!(solved.exact);
+        solved
+    }
+
+    #[test]
+    #[inline]
+    fn a_pre_endgame_deals_the_movers_unknown_tiles_as_it_deals_the_others() {
+        // the side to move holds an A and one tile no one knows; of A, E, and
+        // T off the board, one is on the other's rack and one in the bag. A
+        // move is worth what it is worth over each of the three racks the side
+        // to move may hold, searched with that rack known: a placement that
+        // empties the bag, a pass, and (where one tile in the bag is enough)
+        // an exchange, each that ends the game too
+        for exchange_tile_limit in [7, 1] {
+            let mut session = session_of(|rules| rules.exchange_tile_limit = exchange_tile_limit);
+            let board = small_endgame_board(session.game_config, &[1, 1, 5, 20]);
+            for scoreless in [[0, 0], [1, 1], [0, 5]] {
+                let dealt = peg_values(&mut session, &board, (&[1], 2, 1), scoreless, None);
+                let plays = dealt
+                    .iter()
+                    .map(|(play, ..)| play.clone())
+                    .collect::<Vec<_>>();
+                assert!(plays.len() > 2, "{}", plays.len());
+                let exchanges = (plays.iter())
+                    .filter(|play| matches!(play, movegen::Play::Exchange { tiles } if !tiles.is_empty()))
+                    .count();
+                assert_eq!(exchanges, usize::from(exchange_tile_limit == 1));
+                let mut known = vec![(0.0, 0.0); plays.len()];
+                for drawn in [1, 5, 20] {
+                    let valued = peg_values(
+                        &mut session,
+                        &board,
+                        (&[1, drawn], 1, 0),
+                        scoreless,
+                        Some(&plays),
+                    );
+                    for (k, play) in plays.iter().enumerate() {
+                        let (_, win, margin) = valued.iter().find(|(p, ..)| p == play).unwrap();
+                        known[k].0 += win / 3.0;
+                        known[k].1 += f64::from(margin.raw()) / 3.0;
+                    }
+                }
+                for (k, ((_, win, margin), (known_win, known_margin))) in
+                    dealt.iter().zip(&known).enumerate()
+                {
+                    let case = format!("{exchange_tile_limit} {scoreless:?} move {k}");
+                    assert!((win - known_win).abs() < 1e-9, "{case}: {win} {known_win}");
+                    let off = (f64::from(margin.raw()) - known_margin).abs();
+                    assert!(off <= 1.0, "{case}: {margin} {known_margin}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[inline]
+    fn a_pre_endgame_takes_a_given_movers_unknown_tiles() {
+        // racks of two tiles: player 1, to move, given and known to hold only
+        // an A, the bag holding A and T, and player 2 an E. Once their rack is
+        // full a tile is left in the bag, so the solve takes the A, a tile no
+        // one knows, and the two tiles off player 2's rack
+        let mut session = session_of(|rules| rules.rack_size = 2);
+        for line in ["player 1 given", "new 7"] {
+            run(&mut session, line).unwrap();
+        }
+        let board = small_endgame_board(session.game_config, &[1, 1, 5, 20]);
+        let mut state = game_state::GameState::new(session.game_config);
+        state.board_tiles.copy_from_slice(&board);
+        state.bag.set_from_iter([1, 20]);
+        state.players[0].rack = vec![1];
+        state.players[1].rack = vec![5];
+        session.state = state;
+        session.racks_given = [true, false];
+        let filled = session.endgame_state();
+        assert_eq!(filled.bag.len(), 1);
+        assert_eq!(session.pre_endgame_rack(&filled), (vec![1], 2, 1));
+        run(&mut session, "endgame 5").unwrap();
+        // its value is the search's with that tile dealt, as above
+        let dealt = peg_values(&mut session, &board, (&[1], 2, 1), [0, 0], None);
+        let mut progress =
+            pre_endgame_progress(session.game_config, (&filled, &[1], &[]), (2, 1)).unwrap();
+        let solved = pre_endgame_solved(&mut session, &mut progress);
+        assert!(solved.best_move.as_ref() == Some(&dealt[0].0));
+        assert_eq!(solved.win_pct, dealt[0].1);
+        // a rack not given is all its player holds, and a full one has no tile
+        // to deal: each is solved as it stands
+        session.racks_given = [false, false];
+        let held = session.endgame_state();
+        assert_eq!(session.pre_endgame_rack(&held), (vec![1], 2, 0));
+        session.racks_given = [true, false];
+        session.state.players[0].rack = vec![1, 1];
+        session.state.bag.set_from_iter([20]);
+        let full = session.endgame_state();
+        assert_eq!(session.pre_endgame_rack(&full), (vec![1, 1], 1, 0));
+        run(&mut session, "endgame 5").unwrap();
     }
 
     #[test]
