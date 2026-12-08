@@ -14,6 +14,7 @@ use wolges::{
 
 mod hooks;
 mod inference;
+mod memory;
 mod opponent_rack;
 mod position;
 mod prune;
@@ -922,6 +923,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "threats show [count N] [square SQUARE] [squares]",
         "list the last threats question again, as threats lists it",
+    ),
+    (
+        "memory",
+        "say how many bytes the shell holds, as its allocator counts them",
     ),
     ("log", "list the commands that built this session"),
     (
@@ -2658,6 +2663,7 @@ impl Session {
             "hooks" => return self.hooks(args, &mut std::io::stdout()),
             "score" => return self.score(args, &mut std::io::stdout()),
             "prune" => return self.prune(args, &mut std::io::stdout()),
+            "memory" => return self.memory_command(args, &mut std::io::stdout()),
             "threats" => return self.threats_command(args, &mut std::io::stdout()),
             "gen" => {
                 let n = match args {
