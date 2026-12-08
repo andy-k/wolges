@@ -719,6 +719,8 @@ pub struct SimmerParams<'a> {
     pub positional: Option<PositionalTerm>,   // weighs the field and rollouts
     pub dynamic_root: Option<klv::DynamicLeavesRef<'a>>,
     pub turn_time: Option<std::time::Duration>,
+    pub endgame_search: Option<simmer::EndgameSearch>,
+    pub emptying_search: Option<simmer::EmptyingSearch>,
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
@@ -766,8 +768,8 @@ impl<
                 rng,
                 simmer::RolloutPolicy {
                     positional: params.positional.as_ref().map(PositionalTerm::copied),
-                    endgame_search: None,
-                    emptying_search: None,
+                    endgame_search: params.endgame_search,
+                    emptying_search: params.emptying_search,
                 },
             ),
             num_sim_iters: params.num_sim_iters,
@@ -3968,6 +3970,8 @@ mod tests {
                     positional: None,
                     dynamic_root: None,
                     turn_time: None,
+                    endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4090,6 +4094,8 @@ mod tests {
                     positional: None,
                     dynamic_root: None,
                     turn_time: None,
+                    endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4163,6 +4169,8 @@ mod tests {
                     positional: None,
                     dynamic_root: None,
                     turn_time: None,
+                    endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4244,6 +4252,8 @@ mod tests {
                 positional: None,
                 dynamic_root: None,
                 turn_time: None,
+                endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -4336,6 +4346,8 @@ mod tests {
                     positional: None,
                     dynamic_root: None,
                     turn_time: None,
+                    endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4399,6 +4411,101 @@ mod tests {
         assert_eq!(
             sims[0].leaderboard(usize::MAX),
             sims[2].leaderboard(usize::MAX)
+        );
+    }
+
+    #[test]
+    #[inline]
+    fn a_sims_rollout_searches_roll_out_so_on_threads_and_in_blocks() {
+        let game_config = std::sync::Arc::new(game_config::make_english_game_config());
+        let kwg = std::sync::Arc::new(simmer::tests::kwg_of_common_tiles());
+        let klv =
+            std::sync::Arc::new(klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap());
+        let arm_tables =
+            std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let game_state = simmer::tests::near_the_end(&game_config, 3, ([7, 7], 2));
+        let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        gen_simmer_candidates(
+            &mut move_filter::GenMoves::Unfiltered,
+            &mut move_generator,
+            &movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &tabled, &klv),
+            &game_state.current_player().rack,
+            0,
+            FieldShape {
+                max_gen: 8,
+                nonplacing_quota: 1,
+            },
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let plies = std::num::NonZeroU8::new(2).unwrap();
+        let new_simmer = |sim_threads, searching: bool| {
+            let mut simmer = Simmer::<_, _, true>::new(
+                &game_config,
+                &tabled,
+                &klv,
+                SimmerParams {
+                    num_sim_iters: 32,
+                    num_sim_plies: 2,
+                    sim_threads,
+                    win_pct_table: None,
+                    quiet: true,
+                    memory: None,
+                    positional: None,
+                    dynamic_root: None,
+                    turn_time: None,
+                    endgame_search: searching.then_some(simmer::EndgameSearch {
+                        plies,
+                        most_in_bag: None,
+                    }),
+                    emptying_search: searching.then_some(simmer::EmptyingSearch {
+                        moves: std::num::NonZeroUsize::new(4).unwrap(),
+                        plies,
+                    }),
+                },
+            )
+            .unwrap();
+            simmer.reseed(11);
+            simmer
+        };
+        let mut sequential = new_simmer(1, true);
+        sequential
+            .begin_decision(&move_generator, &game_state, 32, &[])
+            .unwrap();
+        let mut threaded = new_simmer(3, true);
+        threaded
+            .begin_decision(&move_generator, &game_state, 32, &[])
+            .unwrap();
+        assert_eq!(
+            sequential.leaderboard(usize::MAX),
+            threaded.leaderboard(usize::MAX)
+        );
+        let mut blocked = new_simmer(1, true);
+        blocked
+            .begin_decision(&move_generator, &game_state, 0, &[])
+            .unwrap();
+        while let Some(block) = blocked.next_block(32) {
+            let mid = block.lo + (block.hi - block.lo) / 2;
+            let mut rows =
+                (blocked.block_rows(&move_generator, block.lo, mid, &block.plays)).unwrap();
+            rows.extend(
+                (blocked.block_rows(&move_generator, mid, block.hi, &block.plays)).unwrap(),
+            );
+            blocked.absorb_block(&block, &rows).unwrap();
+        }
+        assert_eq!(
+            sequential.leaderboard(usize::MAX),
+            blocked.leaderboard(usize::MAX)
+        );
+        let mut plain = new_simmer(1, false);
+        plain
+            .begin_decision(&move_generator, &game_state, 32, &[])
+            .unwrap();
+        assert_ne!(
+            sequential.leaderboard(usize::MAX),
+            plain.leaderboard(usize::MAX)
         );
     }
 
@@ -4482,6 +4589,8 @@ mod tests {
                     positional: None,
                     dynamic_root: None,
                     turn_time: None,
+                    endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4555,6 +4664,8 @@ mod tests {
                     positional: None,
                     dynamic_root: None,
                     turn_time: None,
+                    endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4651,6 +4762,8 @@ mod tests {
                     positional: None,
                     dynamic_root: None,
                     turn_time: None,
+                    endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4730,6 +4843,8 @@ mod tests {
                 positional: None,
                 dynamic_root: None,
                 turn_time: None,
+                endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -4904,6 +5019,8 @@ mod tests {
                 positional: None,
                 dynamic_root: None,
                 turn_time: None,
+                endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -4991,6 +5108,8 @@ mod tests {
             positional: None,
             dynamic_root: None,
             turn_time: None,
+            endgame_search: None,
+            emptying_search: None,
         };
 
         // the leaves are the inference's own, as the shell asks for them
@@ -5143,6 +5262,8 @@ mod tests {
             positional: None,
             dynamic_root: None,
             turn_time: None,
+            endgame_search: None,
+            emptying_search: None,
         };
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut pickers = [0, 1].map(|_| {
@@ -6536,6 +6657,8 @@ mod tests {
             positional: None,
             dynamic_root: None,
             turn_time: None,
+            endgame_search: None,
+            emptying_search: None,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let vocab_view =
@@ -6609,6 +6732,8 @@ mod tests {
                 positional: term,
                 dynamic_root: None,
                 turn_time: None,
+                endgame_search: None,
+                emptying_search: None,
             };
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut simmer =

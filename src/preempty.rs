@@ -1408,6 +1408,8 @@ mod tests {
                 positional: None,
                 dynamic_root: None,
                 turn_time: None,
+                endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();

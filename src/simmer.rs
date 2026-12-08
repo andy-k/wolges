@@ -1881,7 +1881,7 @@ impl<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // the tests call Simmer's #[inline(always)] entry points through these,
