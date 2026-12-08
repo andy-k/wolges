@@ -1,0 +1,538 @@
+// Copyright (C) 2020-2026 Andy Kurnia.
+
+use super::opponent_rack::{TOLD, Told};
+use super::{Seat, Session, completed};
+use std::fmt::Write as _;
+use std::io::Write;
+use wolges::{
+    display, equity, error, game_config, game_state, glance, klv, kwg, movegen, notation, opponent,
+};
+
+type Question = wolges::threats::Threats<u128, true, true>;
+type Room = wolges::threats::ThreatsRoom<u128, true, true>;
+
+// the last threats question asked, weighed as far as it was: the question, the
+// tables it walks, the board it is of, and whose plays they are and after
+// what, as its answer says it
+pub(super) struct HeldThreats {
+    question: Question,
+    rules: &'static std::sync::Arc<game_config::GameConfig>,
+    vocab: &'static movegen::Vocab<'static, kwg::Node24>,
+    no_leaves: &'static std::sync::Arc<klv::Klv<kwg::Node24>>,
+    board: Vec<u8>,
+    of: String,
+}
+
+// how a threats answer is listed: how many plays (none: as the question was
+// asked), those placing a tile on a square (its row and column) only, and
+// whether each square is listed too
+struct Listing {
+    count: Option<usize>,
+    square: Option<[usize; 2]>,
+    squares: bool,
+}
+
+const USAGE: &str = "threats [MOVE] count N [square SQUARE] [squares] [unseen TILES] [known TILES] [kept LEAVE WEIGHT ...], or threats show [count N] [square SQUARE] [squares]";
+
+impl Session {
+    // a listing option at the start of words, read into listing: count N,
+    // square SQUARE (a coordinate, as 8H or H8), or squares; how many words it
+    // took, none where words start with no such option
+    fn read_listing(&self, words: &[String], listing: &mut Listing) -> error::Returns<usize> {
+        let dim = self.game_config.board_layout().dim();
+        Ok(match words {
+            [count, n, ..] if count == "count" && listing.count.is_none() => {
+                listing.count = Some(n.parse::<usize>().map_err(|_| USAGE)?);
+                2
+            }
+            [square, at, ..] if square == "square" && listing.square.is_none() => {
+                let at = notation::parse_coord(at, dim).ok_or("no such square")?;
+                let (row, col) = if at.down {
+                    (at.idx, at.lane)
+                } else {
+                    (at.lane, at.idx)
+                };
+                listing.square = Some([row as usize, col as usize]);
+                2
+            }
+            [squares, ..] if squares == "squares" && !listing.squares => {
+                listing.squares = true;
+                1
+            }
+            _ => 0,
+        })
+    }
+
+    // threats [MOVE] count N [...]: what the opponent may play next, its N
+    // best plays by score, over every rack they may hold, weighed by its
+    // chance: after MOVE, the next player's, the mover's draw unseen; else the
+    // side to move's. The tiles unseen are those the other player cannot see
+    // (as infer mover or public says), or those unseen TILES gives; known
+    // TILES and kept LEAVE WEIGHT ... say what is known of the opponent's
+    // rack, else a seat given's tiles, and after MOVE the inference of the
+    // opponent's last moves. Weighed to the end, a line a second, Ctrl-C in a
+    // file sourced stopping it. threats show [...]: the last question listed
+    // again: its N best plays (as many as asked if not given), only those
+    // placing a tile on SQUARE, and each square some play reaches with squares
+    pub(super) fn threats_command(
+        &mut self,
+        args: &[String],
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let mut listing = Listing {
+            count: None,
+            square: None,
+            squares: false,
+        };
+        if let [show, rest @ ..] = args
+            && show == "show"
+        {
+            let mut rest = rest;
+            while !rest.is_empty() {
+                let taken = self.read_listing(rest, &mut listing)?;
+                if taken == 0 {
+                    return Err(USAGE.into());
+                }
+                rest = &rest[taken..];
+            }
+            let held = (self.threats.as_mut()).ok_or("no threats question yet: threats first")?;
+            return write_answer(held, &listing, out);
+        }
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        if self.final_scores.is_some() {
+            return Err("the game is over".into());
+        }
+        if !matches!(
+            self.game_config.game_rules(),
+            game_config::GameRules::Classic | game_config::GameRules::Jumbled
+        ) {
+            return Err("threats are of one-word rules: classic or jumbled".into());
+        }
+        let dim = self.game_config.board_layout().dim();
+        let taken = match args {
+            [pass, ..] if pass == "pass" => 1,
+            [exch, _, ..] if exch == "exch" => 2,
+            [coord, _, ..] if notation::parse_coord(coord, dim).is_some() => 2,
+            _ => 0,
+        };
+        let (typed, mut rest) = args.split_at(taken);
+        let mut told = Told::new();
+        let mut unseen_typed = false;
+        let alphabet_len = self.game_config.alphabet().len() as usize;
+        while !rest.is_empty() {
+            let taken = match rest {
+                [unseen, tiles, ..] if unseen == "unseen" && !unseen_typed => {
+                    let (tally, read) = (&mut self.infer_scratch.unseen, &mut self.play_tiles);
+                    self.readers.racks.set_word(tiles, read)?;
+                    tally.clear();
+                    tally.resize(alphabet_len, 0);
+                    for &tile in read.iter() {
+                        tally[tile as usize] += 1;
+                    }
+                    unseen_typed = true;
+                    2
+                }
+                _ => match self.read_listing(rest, &mut listing)? {
+                    0 => self.read_told(rest, &mut told)?,
+                    taken => taken,
+                },
+            };
+            if taken == 0 {
+                return Err(format!("{USAGE}; {TOLD}").into());
+            }
+            rest = &rest[taken..];
+        }
+        let Some(count) = listing.count else {
+            return Err(USAGE.into());
+        };
+        // the last question gives its buffers back for the next
+        let (mut board, mut of) = match self.threats.take() {
+            Some(held) => {
+                self.threats_room = Some(held.question.free());
+                (held.board, held.of)
+            }
+            None => (Vec::new(), String::new()),
+        };
+        board.clear();
+        board.extend_from_slice(&self.state.board_tiles);
+        of.clear();
+        let mover = self.state.turn as usize;
+        let seats = self.seats.len();
+        // the player whose plays are weighed; and in the scratch's tiles, the
+        // rack of the one who watches them, as the shell holds it
+        let opponent = if typed.is_empty() {
+            let watcher = (mover + seats - 1) % seats;
+            let rack = &mut self.infer_scratch.tiles;
+            rack.clear();
+            rack.extend_from_slice(&self.state.players[watcher].rack);
+            write!(of, "player {}'s threats", mover + 1)?;
+            mover
+        } else {
+            let play = self.threats_move(typed)?;
+            glance::board_after(self.game_config, &self.state.board_tiles, &play, &mut board);
+            write!(of, "player {}'s threats after", (mover + 1) % seats + 1)?;
+            for word in typed {
+                write!(of, " {word}")?;
+            }
+            (mover + 1) % seats
+        };
+        if !unseen_typed {
+            let (tally, rack) = (&mut self.infer_scratch.unseen, &self.infer_scratch.tiles);
+            self.game_config.tiles_off_board_into(&board, tally)?;
+            if !self.public_view {
+                self.game_config.take_rack(tally, rack)?;
+            }
+        }
+        let known = match told.known {
+            Some(known) => known,
+            None if self.racks_given[opponent] => self.state.players[opponent].rack.clone(),
+            None => Vec::new(),
+        };
+        let last_mover = self.moves_shown.last().map(|shown| shown.seat);
+        let kept = match told.kept {
+            Some(kept) => kept,
+            None if !typed.is_empty() && last_mover == Some(opponent) => self.kept_leaves()?,
+            None => Vec::new(),
+        };
+        let rules = self.game_config;
+        let vocab = self.walk_vocab()?;
+        let no_leaves = self.klvs_read["-"];
+        let mut room = (self.threats_room.take()).unwrap_or_else(|| Room::new(None));
+        let made = Question::new(
+            rules,
+            &mut room,
+            wolges::threats::ThreatsQuestion {
+                board_tiles: &board,
+                unseen: &self.infer_scratch.unseen,
+                opponent: opponent::OpponentRack {
+                    known,
+                    kept,
+                    inferred: None,
+                },
+                count: Some(count),
+                seed: self.position_seed(),
+            },
+        );
+        self.threats_room = Some(room);
+        let mut held = HeldThreats {
+            question: made?,
+            rules,
+            vocab,
+            no_leaves,
+            board,
+            of,
+        };
+        self.weigh_threats(&mut held)?;
+        let written = write_answer(&mut held, &listing, out);
+        self.threats = Some(held);
+        written
+    }
+
+    // a move typed as play takes it, checked as the side to move's (a seat
+    // given holding what it needs), not played; and in the scratch's tiles,
+    // that rack as the move leaves it
+    fn threats_move(&mut self, typed: &[String]) -> error::Returns<movegen::Play> {
+        let mut scratch = self.score_state.take();
+        let state = match self.seats[self.state.turn as usize] {
+            Seat::Given => {
+                let (tiles, _, hidden) = self.tiles_needed(typed)?;
+                let state =
+                    scratch.get_or_insert_with(|| game_state::GameState::new(self.game_config));
+                state.clone_from(&self.state);
+                let mover = state.turn as usize;
+                state.players[mover].rack = match hidden {
+                    true => tiles,
+                    false => completed(&state.players[mover].rack, &tiles),
+                };
+                &*state
+            }
+            _ => &self.state,
+        };
+        let dim = self.game_config.board_layout().dim();
+        let play = match typed {
+            [pass] if pass == "pass" => movegen::Play::Exchange {
+                tiles: [][..].into(),
+            },
+            [exch, tiles] if exch == "exch" => {
+                self.readers.racks.set_word(tiles, &mut self.play_tiles)?;
+                movegen::Play::Exchange {
+                    tiles: self.play_tiles[..].into(),
+                }
+            }
+            [coord, word] => {
+                let coord = notation::parse_coord(coord, dim).ok_or("no such coordinate")?;
+                notation::read_place_word(
+                    &self.readers.plays,
+                    &self.state.board_tiles,
+                    dim,
+                    &coord,
+                    word,
+                    &mut self.play_tiles,
+                )?;
+                movegen::Play::Place {
+                    down: coord.down,
+                    lane: coord.lane,
+                    idx: coord.idx,
+                    word: self.play_tiles[..].into(),
+                    score: equity::Equity::ZERO,
+                }
+            }
+            _ => return Err(USAGE.into()),
+        };
+        let board_snapshot = &movegen::BoardSnapshot::new(
+            &self.state.board_tiles,
+            self.game_config,
+            self.walk_vocab()?,
+            self.klv,
+        );
+        let checked = (self.play_scorer).validate_play(board_snapshot, state, &play);
+        let rack = &mut self.infer_scratch.tiles;
+        rack.clear();
+        rack.extend_from_slice(&state.current_player().rack);
+        self.score_state = scratch;
+        let play = checked?.unwrap_or(play);
+        match &play {
+            movegen::Play::Place { word, .. } => {
+                let placed = word.iter().filter(|&&tile| tile != 0);
+                let placed = placed.map(|&tile| if tile & 0x80 != 0 { 0 } else { tile });
+                game_state::use_tiles(rack, placed)?;
+            }
+            movegen::Play::Exchange { tiles } => {
+                game_state::use_tiles(rack, tiles.iter().copied())?;
+            }
+        }
+        Ok(play)
+    }
+
+    // the question weighed to its end, a line a second on stderr while it runs
+    // unless quiet; the pause flag (Ctrl-C in a file sourced) stops it where
+    // it is, its answer then not exact
+    fn weigh_threats(&mut self, held: &mut HeldThreats) -> error::Returns<()> {
+        let tables = wolges::threats::ThreatsTables {
+            game_config: held.rules,
+            vocab: held.vocab,
+            no_leaves: held.no_leaves,
+        };
+        let t0 = std::time::Instant::now();
+        let now = || t0.elapsed().as_secs_f64() * 1000.0;
+        loop {
+            let deadline = Some(now() + 1000.0);
+            let step = wolges::threats::ThreatsStep {
+                half: deadline,
+                deadline,
+                weigh: true,
+                count: None,
+                square: None,
+            };
+            let answer = held.question.step(&tables, step, &now)?;
+            let stopped = self.pause.load(std::sync::atomic::Ordering::SeqCst);
+            if answer.exact || answer.out_of_memory || stopped {
+                return Ok(());
+            }
+            if !self.quiet {
+                writeln!(
+                    std::io::stderr(),
+                    "threats: {:.1}% of the plays listed, {:.1}% of the racks' chance counted, {:.0} s",
+                    100.0 * answer.walked,
+                    100.0 * answer.covered,
+                    t0.elapsed().as_secs_f64()
+                )?;
+            }
+        }
+    }
+}
+
+// a threats question's answer as it stands, listed: whose plays and after
+// what, how many racks and plays, the best play's expected score, the chance
+// of a bingo, and how far it was weighed; then its plays, the best first, each
+// with the chance the opponent's rack holds it; then, if asked, each square
+// some play reaches, row by row, with its best score, the chance of a play
+// there that scores it, the expected best score there, and the chance of any
+// play there
+fn write_answer(
+    held: &mut HeldThreats,
+    listing: &Listing,
+    out: &mut impl Write,
+) -> error::Returns<()> {
+    let tables = wolges::threats::ThreatsTables {
+        game_config: held.rules,
+        vocab: held.vocab,
+        no_leaves: held.no_leaves,
+    };
+    let step = wolges::threats::ThreatsStep {
+        half: None,
+        deadline: None,
+        weigh: false,
+        count: listing.count,
+        square: listing.square,
+    };
+    let answer = held.question.step(&tables, step, &|| 0.0)?;
+    write!(
+        out,
+        "{}: {} racks, {} plays, expected best {:.2}",
+        held.of, answer.racks, answer.count, answer.expected_best
+    )?;
+    if let Some(bingo) = answer.bingo {
+        write!(out, ", bingo {:.2}%", 100.0 * bingo)?;
+    }
+    if answer.exact {
+        writeln!(out, ", exact")?;
+    } else {
+        writeln!(
+            out,
+            ", stopped: {:.1}% of the plays listed, {:.1}% of the racks' chance counted, {} racks drawn",
+            100.0 * answer.walked,
+            100.0 * answer.covered,
+            answer.samples
+        )?;
+    }
+    if answer.out_of_memory {
+        writeln!(out, "part of the question did not fit in memory")?;
+    }
+    let board_snapshot =
+        &movegen::BoardSnapshot::new(&held.board, held.rules, held.vocab, held.no_leaves);
+    for (rank, play) in answer.plays.iter().enumerate() {
+        let place = movegen::Play::Place {
+            down: play.down,
+            lane: play.lane,
+            idx: play.idx,
+            word: play.word.into(),
+            score: play.score,
+        };
+        writeln!(
+            out,
+            "{:>3}. {:>7.3}% {}",
+            rank + 1,
+            100.0 * play.chance,
+            place.fmt(board_snapshot)?
+        )?;
+    }
+    if listing.squares {
+        let cols = held.rules.board_layout().dim().cols as usize;
+        for at in 0..held.board.len() {
+            let Some(square) = answer.squares.get(at) else {
+                continue;
+            };
+            if square.best == 0 {
+                continue;
+            }
+            writeln!(
+                out,
+                "{:>3}{} best {} chance {:.3}% expected {:.2} reach {:.3}%",
+                at / cols + 1,
+                display::column((at % cols) as i8)?,
+                square.best,
+                100.0 * square.chance,
+                square.expected,
+                100.0 * square.reach
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{run, session};
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(String::from).collect()
+    }
+
+    // a threats command's lines
+    fn asked(session: &mut super::Session, line: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        session
+            .threats_command(&words(line)[1..], &mut out)
+            .unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    // AT played: player 2's threats on the board shown, then player 1's after
+    // player 2's AT below it, weighed to the end; the last listed again, one
+    // play of it; with squares, a row for each square some play reaches
+    #[test]
+    fn threats_list_the_opponents_plays_by_their_chance() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AT", "rack AEETTAE"] {
+            run(&mut session, line).unwrap();
+        }
+        assert!(
+            session
+                .threats_command(&words("show"), &mut Vec::new())
+                .is_err()
+        );
+        assert!(session.threats_command(&[], &mut Vec::new()).is_err());
+        let shown = asked(&mut session, "threats count 10");
+        assert!(shown[0].starts_with("player 2's threats: "), "{shown:?}");
+        assert!(shown[0].ends_with(", exact"), "{shown:?}");
+        assert!(shown.len() > 1 && shown.len() <= 11, "{shown:?}");
+        let after = asked(&mut session, "threats 9G AT count 3 squares");
+        assert!(
+            after[0].starts_with("player 1's threats after 9G AT: "),
+            "{after:?}"
+        );
+        assert!(after[0].ends_with(", exact"), "{after:?}");
+        assert!(
+            after[1].starts_with("  1. ") && after[3].starts_with("  3. "),
+            "{after:?}"
+        );
+        assert!(
+            after[4..].iter().all(|line| line.contains(" best ")),
+            "{after:?}"
+        );
+        let again = asked(&mut session, "threats show count 1");
+        assert_eq!(again, after[..2]);
+        assert!(
+            session
+                .threats_command(&words("9G"), &mut Vec::new())
+                .is_err()
+        );
+        assert_eq!(session.game.as_ref().unwrap().turns.len(), 1);
+    }
+
+    // the plays placing a tile on a square only; the tiles unseen as given
+    // (four, so the opponent holds them all, every play certain); the opponent
+    // known to hold an A, or keeping the leaves told
+    #[test]
+    fn threats_take_a_square_the_tiles_unseen_and_what_is_known() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AT"] {
+            run(&mut session, line).unwrap();
+        }
+        // each play listed, past its rank
+        let plays = |lines: &[String]| {
+            (lines[1..].iter())
+                .map(|line| line.split_once(". ").unwrap().1.to_string())
+                .collect::<Vec<_>>()
+        };
+        let all = plays(&asked(&mut session, "threats count 1000000"));
+        let through = plays(&asked(&mut session, "threats square 8F count 1000000"));
+        assert!(
+            !through.is_empty() && through.len() < all.len(),
+            "{through:?}"
+        );
+        assert!(through.iter().all(|play| all.contains(play)), "{through:?}");
+        let few = asked(&mut session, "threats unseen AEET count 10");
+        assert!(few[0].contains(": 1 racks, "), "{few:?}");
+        assert!(
+            few[1..].iter().all(|line| line.contains(" 100.000% ")),
+            "{few:?}"
+        );
+        let known = asked(&mut session, "threats known A count 10");
+        assert!(known[0].ends_with(", exact"), "{known:?}");
+        let kept = asked(&mut session, "threats count 10 kept E 1 A 1");
+        assert!(kept[0].ends_with(", exact"), "{kept:?}");
+        assert!(
+            session
+                .threats_command(&words("square 99"), &mut Vec::new())
+                .is_err()
+        );
+    }
+}
