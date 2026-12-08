@@ -8336,15 +8336,6 @@ pub struct PegBagProgress {
 }
 
 impl PegBagProgress {
-    // search root moves in one exact pass, highest-scoring placements first.
-    pub fn with_exact_pass(mut self) -> error::Returns<Self> {
-        if !self.state.order.is_empty() {
-            return Err("choose an exact pass before starting the pre-endgame search".into());
-        }
-        self.estimates = false;
-        Ok(self)
-    }
-
     pub fn with_cuts(mut self) -> error::Returns<Self> {
         if !self.state.order.is_empty() {
             return Err("choose cuts before starting the pre-endgame search".into());

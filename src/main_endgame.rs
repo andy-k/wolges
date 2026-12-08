@@ -1846,13 +1846,10 @@ fn solve_position<N: kwg::Node>(
                     opponent_known: Vec::new(),
                 },
                 endgame::PegBagChoices {
-                    estimates: solving.peg_estimates,
+                    estimates: solving.peg_estimates && !solving.peg_exact_pass,
                     ..endgame::PegBagChoices::WHOLE
                 },
             )?;
-            if solving.peg_exact_pass {
-                progress = progress.with_exact_pass()?;
-            }
             match solving.peg_cuts {
                 Some(true) => progress = progress.with_cuts()?,
                 Some(false) => progress = progress.without_cuts()?,
