@@ -5612,7 +5612,7 @@ fn solve_pre_endgame(
 ) -> error::Returns<PreEndgame> {
     let threads = parallelism::available();
     let solved = listened(solver, quiet, printer, |solver| {
-        solver.resume_peg(progress, limits, threads)
+        solver.resume_peg(progress, limits, threads, &[])
     })?
     .map(|result| PreEndgame {
         best_move: result.best_move,
@@ -8853,7 +8853,7 @@ mod tests {
     ) -> Vec<(movegen::Play, f64, equity::Equity)> {
         let mut solver = session.take_solver::<true>(true).unwrap();
         let result = solver
-            .resume_peg(progress, &endgame::Limits::NONE, 1)
+            .resume_peg(progress, &endgame::Limits::NONE, 1, &[])
             .unwrap()
             .unwrap();
         session.keep_endgame_solver(solver).unwrap();
@@ -9203,7 +9203,9 @@ mod tests {
         for scoreless in [(0, 0), (1, 1)] {
             let state = small_endgame(&mut session, scoreless);
             let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
-            let firsts = solver.value_first_moves(0, &limits, &mut None).unwrap();
+            let firsts = solver
+                .value_first_moves(0, &limits, &mut None, &[])
+                .unwrap();
             session.keep_endgame_solver(solver).unwrap();
             assert!(firsts.len() > 2, "{}", firsts.len());
             for first in firsts {

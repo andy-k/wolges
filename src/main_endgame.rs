@@ -1887,13 +1887,14 @@ fn solve_position<N: kwg::Node>(
                 })
             };
             let result = if solving.quiet {
-                egs.resume_peg(&mut progress, &solving.limits, solving.threads)?
+                egs.resume_peg(&mut progress, &solving.limits, solving.threads, &[])?
             } else {
                 let began = std::time::Instant::now();
                 egs.resume_peg_reporting(
                     &mut progress,
                     &solving.limits,
                     solving.threads,
+                    &[],
                     |pass| {
                         writeln!(
                             std::io::stdout(),
