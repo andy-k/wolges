@@ -368,7 +368,7 @@ struct SelfPlay {
         help = "keep playing until every rack has this many samples (summarizing tasks only)"
     )]
     min_samples: u64,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(
         long,
@@ -415,7 +415,7 @@ struct Gilles {
     leave1: String,
     #[arg(default_value_t = 1_000_000)]
     games: u64,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(
         long,
@@ -467,7 +467,7 @@ struct Census {
         help = "boards per generation, such as 3x256,2048"
     )]
     boards: String,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(
         long,
@@ -515,7 +515,7 @@ struct Compare {
     klv1: String,
     #[arg(default_value_t = 10_000)]
     pairs: u64,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
@@ -691,7 +691,7 @@ struct HarvestBoards {
     out: String,
     #[arg(default_value_t = 100)]
     games: u64,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(
         default_value_t = 0,
@@ -761,7 +761,7 @@ struct InferFit {
     klv: String,
     #[arg(default_value_t = 100)]
     games: u64,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(
         long,
@@ -816,7 +816,7 @@ struct OpennessMoves {
     klv: String,
     #[arg(default_value_t = 50)]
     games: u64,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(
         long,
@@ -884,7 +884,7 @@ struct Winpct {
     out: String,
     #[arg(default_value_t = 1_000_000)]
     games: u64,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
@@ -902,7 +902,7 @@ struct WinpctEval {
     table: String,
     #[arg(default_value_t = 1_000_000)]
     games: u64,
-    #[arg(help = "prints the one it picks if omitted; use a held-out seed")]
+    #[arg(long, help = "prints the one it picks if omitted; use a held-out seed")]
     seed: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
@@ -951,7 +951,7 @@ struct Playability {
     leave: String,
     #[arg(default_value_t = 1_000_000)]
     games: u64,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
@@ -971,7 +971,7 @@ struct Study {
     sizes: String,
     #[arg(default_value_t = 1_000)]
     pairs: u64,
-    #[arg(help = "prints the one it picks if omitted")]
+    #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(long, help = "print no progress")]
     quiet: bool,
@@ -1039,7 +1039,7 @@ enum Task {
         out: String,
         #[arg(help = "games a seed")]
         games: u64,
-        #[arg(help = "the first seed; prints the one it picks if omitted")]
+        #[arg(long, help = "the first seed; prints the one it picks if omitted")]
         seed: Option<u64>,
         #[arg(
             long,

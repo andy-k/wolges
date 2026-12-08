@@ -297,7 +297,7 @@ fi
 # the census stamps its output with the run; copy it to a fixed name
 if [ ! -e census.klv2 ]; then
   time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
-    "$census_subcommand" ${lean_mode:+--lean} "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+"$census_seed"}
+    "$census_subcommand" ${lean_mode:+--lean} "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+--seed "$census_seed"}
   census_file="$(ls -1td census-leaves-*.klv2 2>/dev/null | head -1)"
   if [ ! "$census_file" ]; then
     echo "the census wrote no leave table" >&2
@@ -310,7 +310,7 @@ fi
 if [ "$census_blend" ]; then
   if [ ! -e census-weighted.klv2 ]; then
     time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
-      "$census_subcommand" ${lean_mode:+--lean} --completion-weights "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+"$census_seed"}
+      "$census_subcommand" ${lean_mode:+--lean} --completion-weights "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+--seed "$census_seed"}
     census_file="$(ls -1td census-leaves-*.klv2 2>/dev/null | head -1)"
     if [ ! "$census_file" ]; then
       echo "the census wrote no leave table" >&2
@@ -356,7 +356,7 @@ for full_arg in "$@"; do
     racks_flag=(--racks leaves.krt)
   fi
   time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
-    "$autoplay_subcommand" --no-games-log ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+"$gen_seed"}
+    "$autoplay_subcommand" --no-games-log ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+--seed "$gen_seed"}
   log_file="$(ls -1td summary-log-* | head -1 | cut -f2- -d-)"
   echo "$log_file"
   mv -fv "summary-${log_file}" "summary${num_processed}.csv"

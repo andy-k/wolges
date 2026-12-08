@@ -175,9 +175,9 @@ session would use, and print the leaderboard as the estimates converge. The
 separate copy of the loop is gone.
 
 The driver seeds its own decision from the system RNG and prints the seed, so
-two runs of it roll out different positions. Give the simmer a whole number as
-its first argument to fix that seed, and the same run gives the same rollouts
-every time.
+two runs of it roll out different positions. Give the simmer a whole number
+with --seed to fix that seed, and the same run gives the same rollouts every
+time.
 
 
 AN EMPIRICAL WIN% TABLE AS AN ALTERNATIVE TO THE SIGMOID

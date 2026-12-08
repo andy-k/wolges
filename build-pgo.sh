@@ -34,11 +34,11 @@ rm -f "$raw"/*.profraw "$raw/merged.profdata"
 # target-cpu=native is written in beside the profile flags.
 RUSTFLAGS="-C target-cpu=native -Cprofile-generate=${raw}" \
   cargo build --release --target-dir target/pgo-gen --bin leave
-target/pgo-gen/release/leave --threads 1 compare "$kwg" "$klv" "$klv" 1000 1
-target/pgo-gen/release/leave --threads 1 --preset super-english compare "$kwg" "$klv" "$klv" 300 1
-target/pgo-gen/release/leave --threads 1 compare --lean "$kwg" "$klv" "$klv" 1000 1
+target/pgo-gen/release/leave --threads 1 compare "$kwg" "$klv" "$klv" 1000 --seed 1
+target/pgo-gen/release/leave --threads 1 --preset super-english compare "$kwg" "$klv" "$klv" 300 --seed 1
+target/pgo-gen/release/leave --threads 1 compare --lean "$kwg" "$klv" "$klv" 1000 --seed 1
 if [ -n "$krt" ]; then
-  target/pgo-gen/release/leave --threads 1 compare --racks "$krt" "$kwg" "$klv" "$klv" 1000 1
+  target/pgo-gen/release/leave --threads 1 compare --racks "$krt" "$kwg" "$klv" "$klv" 1000 --seed 1
 fi
 "$profdata" merge -o "${raw}/merged.profdata" "$raw"
 RUSTFLAGS="-C target-cpu=native -Cprofile-use=${raw}/merged.profdata" \
