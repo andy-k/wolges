@@ -479,9 +479,9 @@ pub struct Simmer<
 > {
     game_config: &'a std::sync::Arc<game_config::GameConfig>,
     #[cfg(not(target_family = "wasm"))]
-    kwg: &'a std::sync::Arc<kwg::Kwg<N>>,
-    graphs: &'a movegen::Vocab<N>,
-    klv: &'a std::sync::Arc<klv::Klv<L>>,
+    kwg: std::sync::Arc<kwg::Kwg<N>>, // a share of the graph
+    graphs: movegen::Vocab<N>,        // a share of the graph and its tables
+    klv: std::sync::Arc<klv::Klv<L>>, // a share of the leaves
     candidates: Vec<Candidate>,
     simmer: simmer::Simmer<R>,
     num_sim_iters: u64,
@@ -718,8 +718,8 @@ pub struct SimmerParams<'a> {
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
     pub fn new(
         game_config: &'a std::sync::Arc<game_config::GameConfig>,
-        vocab: &'a movegen::Vocab<N>,
-        klv: &'a std::sync::Arc<klv::Klv<L>>,
+        vocab: &movegen::Vocab<N>,
+        klv: &std::sync::Arc<klv::Klv<L>>,
         params: SimmerParams<'a>,
     ) -> error::Returns<Self> {
         Ok(Self::with_rng(
@@ -742,8 +742,8 @@ impl<
 {
     pub fn with_rng(
         game_config: &'a std::sync::Arc<game_config::GameConfig>,
-        vocab: &'a movegen::Vocab<N>,
-        klv: &'a std::sync::Arc<klv::Klv<L>>,
+        vocab: &movegen::Vocab<N>,
+        klv: &std::sync::Arc<klv::Klv<L>>,
         params: SimmerParams<'a>,
         mut rng: R,
     ) -> Self {
@@ -751,9 +751,9 @@ impl<
         Self {
             game_config,
             #[cfg(not(target_family = "wasm"))]
-            kwg: vocab.shared_words(),
-            graphs: vocab,
-            klv,
+            kwg: vocab.shared_words().clone(),
+            graphs: vocab.clone(),
+            klv: klv.clone(),
             candidates: Vec::new(),
             simmer: simmer::Simmer::with_rng(
                 game_config,
@@ -2557,7 +2557,7 @@ impl<
                     None => rollout_objective(
                         &mut self.simmer,
                         self.game_config,
-                        self.graphs,
+                        &self.graphs,
                         &self.rollout_klv,
                         (play, candidate.challenged_off),
                         self.win_pct_table.map(|table| &**table),
@@ -2688,7 +2688,7 @@ impl<
     fn rows_of<'s, 'g>(&'s self, late_graph: Option<&'g LateGraph>) -> RowsOf<'s, 'g, N, L> {
         RowsOf {
             game_config: self.game_config,
-            graphs: self.graphs,
+            graphs: &self.graphs,
             klv: &self.rollout_klv,
             win_pct_table: self.win_pct_table.map(|table| &**table),
             decision_seed: self.decision_seed,
@@ -2879,7 +2879,7 @@ impl<
         )));
         let theirs = std::sync::Arc::clone(&kept);
         let game_config = std::sync::Arc::clone(self.game_config);
-        let kwg = std::sync::Arc::clone(self.kwg);
+        let kwg = std::sync::Arc::clone(&self.kwg);
         let kad = self.graphs.shared_kad().cloned();
         let tables = self.graphs.shared_tables().cloned();
         let klv = std::sync::Arc::clone(&self.rollout_klv);
@@ -2968,7 +2968,7 @@ impl<
             infer @ None => {
                 self.game_config.supports(game_config::Op::Inference)?;
                 infer.insert((
-                    infer::InferTables::new(self.game_config, self.klv)?,
+                    infer::InferTables::new(self.game_config, &self.klv)?,
                     movegen::KurniaMoveGenerator::new(self.game_config),
                 ))
             }
@@ -2986,7 +2986,7 @@ impl<
                 last.board_before,
                 self.game_config,
                 &self.graphs.with_tables(None),
-                self.klv,
+                &self.klv,
             ),
             watcher_rack,
             (last.play, last.held),
@@ -3111,7 +3111,7 @@ impl<
                         &game_state.board_tiles,
                         self.game_config,
                         &self.graphs.with_tables(None),
-                        self.klv,
+                        &self.klv,
                     ),
                     memory,
                     |word: &[u8]| {
