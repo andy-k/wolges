@@ -5604,7 +5604,8 @@ impl Session {
 
     // a solve's best line from the position it solved, one line a move as the
     // moves list shows them: the move's number from here, its player, their
-    // rack as show prints it, and the move with its score
+    // rack as show prints it, the move with its score, and what its player
+    // gains on the spread from the position it is played from
     fn endgame_line<const TWO_SEATS: bool>(
         &self,
         solver: &mut AnySolver<TWO_SEATS>,
@@ -5616,10 +5617,10 @@ impl Session {
         let mut rng = GameRng::seed_from_u64(0);
         let mut text = Vec::new();
         let walk = &self.walk_vocab()?;
-        for (i, (_, play)) in line.iter().enumerate() {
+        for (i, (value, play)) in line.iter().enumerate() {
             let mover = state.turn as usize;
             text.push(format!(
-                "{:>3}. player {} {:<7} {}",
+                "{:>3}. player {} {:<7} {}, its player gains {value} from here",
                 i + 1,
                 mover + 1,
                 self.rack_text(mover, &state.players[mover].rack),
@@ -10183,6 +10184,23 @@ mod tests {
         assert!(kept_best(job) == kept_best(&whole));
         let lines = passes(&said.lock().unwrap());
         assert!(!lines.is_empty());
+    }
+
+    #[test]
+    #[inline]
+    fn an_endgames_line_says_what_each_ply_gains() {
+        // the first ply gains what the solve found
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        let state = small_endgame(&mut session, (0, 0));
+        let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
+        let solved = solve_endgame(&mut solver, &state, &endgame::Limits::NONE, true, None);
+        let line = session.endgame_line(&mut solver, &state);
+        session.keep_endgame_solver(solver).unwrap();
+        let (solved, line) = (solved.unwrap(), line.unwrap());
+        let gains = format!(", its player gains {} from here", solved.value.unwrap());
+        assert!(line[0].ends_with(&gains), "{}", line[0]);
+        assert!(line.iter().all(|row| row.contains(", its player gains ")));
     }
 
     #[test]
