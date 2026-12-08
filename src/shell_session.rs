@@ -653,6 +653,7 @@ pub struct Session {
     quiet: bool, // no progress printed while a sim or a solve runs
     memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
     sim_memory: Option<endgame::MemoryLimit>, // a sim's memory cap
+    table_reserve: usize, // the bytes an endgame's table starts with
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
     pause: &'static std::sync::atomic::AtomicBool, // stops a job's step
     pass_stop: &'static std::sync::atomic::AtomicBool, // a solve's, at a pass
@@ -934,6 +935,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "cap an endgame solve's memory at GB gigabytes (0 for no cap; --max-memory at first)",
     ),
     (
+        "memory reserve MB",
+        "start an endgame solve's table at MB mebibytes, held to half the endgame cap (0 for the smallest, as at first)",
+    ),
+    (
         "memory sim GB",
         "cap a sim's memory at GB gigabytes (0 for no cap, as at first), a sim under way starting again",
     ),
@@ -1063,6 +1068,7 @@ impl Session {
             quiet,
             memory,
             sim_memory: None,
+            table_reserve: 0,
             kept_endgame: None,
             pause: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
             pass_stop: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
@@ -2929,7 +2935,8 @@ impl Session {
 
     // the lexicon's solver, renewed for another solve, or as the last solve
     // left it: its table, and a pass a limit stopped, kept for a solve of the
-    // same position to go on with
+    // same position to go on with; a table holding nothing as many bytes as
+    // memory reserve asks
     fn take_solver<const TWO_SEATS: bool>(
         &mut self,
         renew: bool,
@@ -2943,10 +2950,15 @@ impl Session {
             &mut self.endgame_solvers,
             &mut self.seats_endgame_solvers,
         );
-        let solver = match kept.remove(path) {
+        // the table reserved, held to half the cap, as a growing table holds
+        // its old buckets beside the new ones
+        let reserve = (self.memory.as_ref()).map_or(self.table_reserve, |cap| {
+            self.table_reserve.min(cap.bytes / 2)
+        });
+        let mut solver = match kept.remove(path) {
             Some(mut solver) => {
                 if renew {
-                    solver.renew_for_another_solve(0);
+                    solver.renew_for_another_solve(reserve);
                 }
                 solver
             }
@@ -2960,6 +2972,9 @@ impl Session {
                 )?
             }
         };
+        if reserve != 0 {
+            solver.reserve_table(reserve);
+        }
         Ok(solver)
     }
 
