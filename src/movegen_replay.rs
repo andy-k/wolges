@@ -336,7 +336,7 @@ fn play_game<S: movegen::BoardStore>(
     engine: &Engine,
     graphs: &movegen::Vocab<'_, kwg::Node24>,
     generator: &mut Generator<S>,
-    state: &mut game_state::GameState,
+    (state, scores): (&mut game_state::GameState, &mut Vec<i32>),
     rng: &mut rand_xoshiro::Xoshiro256PlusPlus,
     mut on_turn: impl FnMut(
         u32,
@@ -347,7 +347,8 @@ fn play_game<S: movegen::BoardStore>(
 ) -> error::Returns<u32> {
     let gc = &engine.game;
     state.reset_and_draw_tiles(gc, rng);
-    let mut scores = vec![0; gc.num_players() as usize];
+    scores.clear();
+    scores.resize(gc.num_players() as usize, 0);
     for ply in 0.. {
         let mover = state.current_player();
         let snapshot = engine.snapshot(graphs, &state.board_tiles);
@@ -355,7 +356,7 @@ fn play_game<S: movegen::BoardStore>(
         let chosen = &generator.plays[0];
         on_turn(ply, state, &snapshot, chosen)?;
         state.play(gc, rng, &chosen.play)?;
-        match state.check_game_ended(gc, &mut scores)? {
+        match state.check_game_ended(gc, scores)? {
             game_state::CheckGameEnded::NotEnded => state.next_turn()?,
             _ => return Ok(ply + 1),
         }
@@ -394,6 +395,7 @@ fn capture_using<S: movegen::BoardStore>(
     check_game_ends(gc)?;
     let alphabet = gc.alphabet();
     let mut state = game_state::GameState::new(gc);
+    let mut scores = Vec::new();
     let mut generator = Generator::<S>::try_new(gc)?;
     let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(args.seed);
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -414,7 +416,7 @@ fn capture_using<S: movegen::BoardStore>(
             engine,
             graphs,
             &mut generator,
-            &mut state,
+            (&mut state, &mut scores),
             &mut rng,
             |ply, state, snapshot, chosen| {
                 use std::fmt::Write as _;
@@ -492,6 +494,7 @@ fn throughput_using<S: movegen::BoardStore>(
                 let next_game = &next_game;
                 scope.spawn(move || -> error::Returns<u64> {
                     let mut state = game_state::GameState::new(&engine.game);
+                    let mut scores = Vec::new();
                     let mut generator = Generator::<S>::try_new(&engine.game)?;
                     let mut turns = 0;
                     while let Ok(game) =
@@ -506,7 +509,7 @@ fn throughput_using<S: movegen::BoardStore>(
                             engine,
                             graphs,
                             &mut generator,
-                            &mut state,
+                            (&mut state, &mut scores),
                             &mut rng,
                             |_, _, _, _| Ok(()),
                         )?);
