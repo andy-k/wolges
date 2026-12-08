@@ -1,17 +1,25 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::opponent_rack::{TOLD, Told};
-use super::{GameRng, Session};
+use super::{GameRng, Session, say_on};
 use rand::{Rng as _, SeedableRng as _};
 use std::io::Write;
-use wolges::{equity, error, kwg, move_picker, movegen, parallelism, sim, simmer};
+use wolges::{equity, error, kwg, move_filter, move_picker, movegen, parallelism, sim, simmer};
 
-// a sim of the caller's plays alone (sim new), as sim::Sim runs one: the sim,
-// and how its steps prune, if they do
-pub(super) struct CallerSim {
+// the sim of the position shown, as sim::Sim runs one: the sim, and how its
+// steps prune: by the move picker's budget, until one candidate is left (one
+// that sim ITERATIONS or sim add starts, of the move picker's field), or else
+// as sim prune sets, if at all (one sim new starts, of the caller's plays
+// alone)
+pub(super) struct ShellSim {
     pub(super) sim: sim::Sim<'static, kwg::Node24, kwg::Node24>,
+    budget: bool,
     pruning: Option<sim::Pruning>,
 }
+
+// an ended sim, kept for the next on the same tables, which it names by
+// address: the rules, the lexicon, its anagram tables, and the leaves
+pub(super) type KeptSim = ([usize; 4], sim::Sim<'static, kwg::Node24, kwg::Node24>);
 
 type Opponent = (
     Vec<u8>,
@@ -24,53 +32,203 @@ type Opponent = (
 
 const NEW: &str = "sim new [plies N|end] [seed S] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]";
 
+const USAGE: &str = "sim ITERATIONS, sim new ..., sim add|pin MOVE [bonus POINTS | withdraw], sim unpin|drop|remove|pause|resume MOVE, sim show N, sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., sim stop, sim endgame PLIES [BAG] | off, or sim emptying MOVES PLIES | off";
+
 impl Session {
-    // whether a sim command is one of the caller's sim (sim new and, while one
-    // is the sim of this session, its commands)
-    pub(super) fn is_caller_sim_command(&self, args: &[String]) -> bool {
+    // a sim command, but sim endgame and sim emptying
+    pub(super) fn sim_command(&mut self, args: &[String]) -> error::Returns<()> {
         match args.first().map(String::as_str) {
-            Some("new") => true,
-            Some("endgame" | "emptying") => false,
-            _ => self.caller.is_some(),
+            Some("new") => self.sim_new(&args[1..]),
+            Some(n) if args.len() == 1 && n.parse::<u64>().is_ok() => {
+                self.sim_run(n.parse::<u64>()?)
+            }
+            Some(verb @ ("add" | "pin" | "unpin" | "drop" | "remove" | "pause" | "resume")) => {
+                self.sim_change(verb, &args[1..])
+            }
+            Some("show") => {
+                let [n] = &args[1..] else {
+                    return Err(USAGE.into());
+                };
+                let n = n.parse::<usize>().map_err(|_| USAGE)?;
+                let mut out = self.out();
+                self.sim_show(n, &mut out)
+            }
+            Some("against") => self.sim_against(&args[1..]),
+            Some("prune") => self.sim_prune(&args[1..]),
+            Some("z") => self.sim_z(&args[1..]),
+            Some("set") => self.sim_set(&args[1..]),
+            Some("stop") if args.len() == 1 => {
+                self.end_sim();
+                Ok(())
+            }
+            _ => Err(USAGE.into()),
         }
     }
 
-    // a sim command of the caller's sim
-    pub(super) fn caller_sim_command(&mut self, args: &[String]) -> error::Returns<()> {
-        match args.first().map(String::as_str) {
-            Some("new") => self.caller_sim_new(&args[1..]),
-            Some(n) if args.len() == 1 && n.parse::<u64>().is_ok() => {
-                self.caller_sim_run(n.parse::<u64>()?)
-            }
-            Some(verb @ ("add" | "remove" | "pause" | "resume" | "drop" | "pin" | "unpin")) => {
-                let change = match verb {
-                    "add" => sim::SimChange::Add,
-                    "remove" => sim::SimChange::Remove,
-                    "resume" => sim::SimChange::Resume,
-                    "pin" => sim::SimChange::Pin,
-                    "unpin" => sim::SimChange::Unpin,
-                    _ => sim::SimChange::Pause,
+    // the ended sim kept for the next, if it was on these tables, else none
+    fn kept_sim(
+        &mut self,
+        made_for: [usize; 4],
+    ) -> Option<sim::Sim<'static, kwg::Node24, kwg::Node24>> {
+        match self.sim_kept.take() {
+            Some((was_for, sim)) if was_for == made_for => Some(sim),
+            _ => None,
+        }
+    }
+
+    // the tables a sim of the position is made on, by address: the rules, the
+    // lexicon, its anagram tables, and the leaves
+    fn sim_tables(&self) -> error::Returns<[usize; 4]> {
+        Ok([
+            std::ptr::from_ref(self.game_config).addr(),
+            std::sync::Arc::as_ptr(self.kwg()?).addr(),
+            self.vocab()?.tables_addr(),
+            std::sync::Arc::as_ptr(&self.klv).addr(),
+        ])
+    }
+
+    // a sim of the position shown, with no candidates, its rollouts playing
+    // plies after a candidate, drawn from seed as part of parts, with the
+    // opponents passing in them if so, and the opponent holding what is given;
+    // the side to move, if its seat is given, known to hold its rack (the rest
+    // drawn on each iteration); on every core
+    fn begin_sim(
+        &mut self,
+        opponent: sim::OpponentTiles<'_>,
+        (plies, opponents_pass, seed): (Option<usize>, bool, u64),
+        (part, parts): (u64, std::num::NonZeroU64),
+    ) -> error::Returns<sim::Sim<'static, kwg::Node24, kwg::Node24>> {
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        let made_for = self.sim_tables()?;
+        let kept = self.kept_sim(made_for);
+        let state = &self.state;
+        let scores = (state.players.iter())
+            .map(|player| player.score)
+            .collect::<Vec<equity::Equity>>();
+        let params = sim::SimParams {
+            board_tiles: &state.board_tiles,
+            rack: &state.current_player().rack,
+            rack_whole: !self.racks_given[usize::from(state.turn)],
+            scores: &scores,
+            turn: state.turn,
+            zero_turns: state.zero_turns,
+            pass_turns: state.pass_turns,
+            opponent,
+            plies,
+            opponents_pass,
+            seed,
+            part,
+            parts,
+        };
+        let game_config = self.game_config;
+        let made = match kept {
+            Some(mut kept) => kept.again(game_config, params).map(|()| kept),
+            None => {
+                let policy = simmer::RolloutPolicy {
+                    positional: None,
+                    endgame_search: (self.sim_endgame.as_ref()).map(|search| {
+                        simmer::EndgameSearch {
+                            plies: search.plies,
+                            most_in_bag: search.most_in_bag,
+                        }
+                    }),
+                    emptying_search: (self.sim_emptying.as_ref()).map(|search| {
+                        simmer::EmptyingSearch {
+                            moves: search.moves,
+                            plies: search.plies,
+                        }
+                    }),
                 };
-                self.caller_sim_change(change, &args[1..])
+                let (vocab, klv) = (self.vocab()?, self.klv.clone());
+                sim::Sim::new(
+                    sim::SimRun {
+                        game_config,
+                        vocab: &vocab,
+                        klv: &klv,
+                        threads: parallelism::available(),
+                        policy,
+                    },
+                    params,
+                )
             }
-            Some("show") => {
-                let n = match &args[1..] {
-                    [] => usize::MAX,
-                    [n] => n.parse::<usize>()?,
-                    _ => return Err("sim show [N]".into()),
-                };
-                let mut out = self.out();
-                self.caller_sim_show(n, &mut out)
+        };
+        self.sim_made_for = made_for;
+        made
+    }
+
+    // the sim of the position shown, started if there is none, as the move
+    // picker's sim starts one: its field, the opponent's rack drawn as bot sim
+    // draws it, and the position's own seed, so that a sim of it repeats;
+    // pruned by the budget
+    fn sim_started(&mut self) -> error::Returns<&mut ShellSim> {
+        if self.sim.is_none() {
+            if self.final_scores.is_some() {
+                return Err("the game is over".into());
             }
-            Some("against") => self.caller_sim_against(&args[1..]),
-            Some("prune") => self.caller_sim_prune(&args[1..]),
-            Some("z") => self.caller_sim_z(&args[1..]),
-            Some("set") => self.caller_sim_set(&args[1..]),
-            Some("stop") if args.len() == 1 => {
-                self.caller = None;
-                Ok(())
+            if self.game.is_none() {
+                return Err("no game: new first".into());
             }
-            _ => Err("with sim new's sim: sim ITERATIONS, sim add MOVE [bonus POINTS | withdraw], sim remove|pause|resume MOVE, sim pin|unpin MOVE, sim show [N], sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., or sim stop".into()),
+            let (kept, packed) = self.sim_leaves()?;
+            let next = (usize::from(self.state.turn) + 1) % self.seats.len();
+            let inferred = (packed.into_iter())
+                .find(|held| usize::from(held.seat) == next)
+                .map(|held| (held.leaves, held.racks));
+            let opponent = sim::OpponentTiles {
+                known: &[],
+                kept,
+                inferred,
+            };
+            let rolled = (
+                Some(move_picker::DEFAULT_NUM_SIM_PLIES),
+                false,
+                self.position_seed(),
+            );
+            let mut made = self.begin_sim(opponent, rolled, (0, std::num::NonZeroU64::MIN))?;
+            let (vocab, klv) = (self.vocab()?, self.klv.clone());
+            let mut field = (self.sim_generator.take())
+                .unwrap_or_else(|| movegen::KurniaMoveGenerator::new(self.game_config));
+            let made_field = move_picker::gen_simmer_candidates(
+                &mut move_filter::GenMoves::Unfiltered,
+                &mut field,
+                &movegen::BoardSnapshot::new(
+                    &self.state.board_tiles,
+                    self.game_config,
+                    &vocab,
+                    &klv,
+                ),
+                &self.state.current_player().rack,
+                self.state.current_player().num_exchanges,
+                move_picker::SIMMER_FIELD,
+                &mut Vec::new(),
+            );
+            if made_field.is_ok() {
+                for valued in &field.plays {
+                    let equity = f64::from(valued.equity.raw()) / f64::from(equity::SCALE);
+                    let held = (&valued.play, false, equity);
+                    made.change_at(sim::SimChange::Add, None, None, held);
+                }
+            }
+            self.sim_generator = Some(field);
+            made_field?;
+            self.sim = Some(ShellSim {
+                sim: made,
+                budget: true,
+                pruning: None,
+            });
+        }
+        Ok(self.sim.as_mut().ok_or("no sim: sim first")?)
+    }
+
+    fn sim_mut(&mut self) -> error::Returns<&mut ShellSim> {
+        Ok(self.sim.as_mut().ok_or("no sim: sim first")?)
+    }
+
+    // the sim ended, kept for the next on the same tables
+    pub(super) fn end_sim(&mut self) {
+        if let Some(ended) = self.sim.take() {
+            self.sim_kept = Some((self.sim_made_for, ended.sim));
         }
     }
 
@@ -97,8 +255,9 @@ impl Session {
     // picker's count if not given), drawn from seed S (a random one, said, if
     // not given), as part K of N (1 of 1 if not given), with the opponents
     // passing in them if pass is given, and the opponent holding what is told
-    // (with nothing told, a whole rack drawn from the tiles unseen)
-    fn caller_sim_new(&mut self, mut args: &[String]) -> error::Returns<()> {
+    // (with nothing told, a whole rack drawn from the tiles unseen); pruned by
+    // none until sim prune
+    fn sim_new(&mut self, mut args: &[String]) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -154,60 +313,18 @@ impl Session {
             kept,
             inferred,
         };
-        let state = &self.state;
-        let scores = (state.players.iter())
-            .map(|player| player.score)
-            .collect::<Vec<equity::Equity>>();
-        let policy = simmer::RolloutPolicy {
-            positional: None,
-            endgame_search: (self.sim_endgame.as_ref()).map(|search| simmer::EndgameSearch {
-                plies: search.plies,
-                most_in_bag: search.most_in_bag,
-            }),
-            emptying_search: (self.sim_emptying.as_ref()).map(|search| simmer::EmptyingSearch {
-                moves: search.moves,
-                plies: search.plies,
-            }),
-        };
-        let (vocab, klv) = (self.vocab()?, self.klv.clone());
-        let made = sim::Sim::new(
-            sim::SimRun {
-                game_config: self.game_config,
-                vocab: &vocab,
-                klv: &klv,
-                threads: parallelism::available(),
-                policy,
-            },
-            sim::SimParams {
-                board_tiles: &state.board_tiles,
-                rack: &state.current_player().rack,
-                rack_whole: !self.racks_given[usize::from(state.turn)],
-                scores: &scores,
-                turn: state.turn,
-                zero_turns: state.zero_turns,
-                pass_turns: state.pass_turns,
-                opponent,
-                plies,
-                opponents_pass,
-                seed,
-                part: part.0,
-                parts: part.1,
-            },
-        )?;
         self.end_sim();
-        self.caller = Some(CallerSim {
+        let made = self.begin_sim(opponent, (plies, opponents_pass, seed), part)?;
+        self.sim = Some(ShellSim {
             sim: made,
+            budget: false,
             pruning: None,
         });
         Ok(())
     }
 
-    fn caller_sim(&mut self) -> error::Returns<&mut CallerSim> {
-        Ok(self.caller.as_mut().ok_or("no sim: sim new first")?)
-    }
-
-    // a play as sim add takes it, held by the caller's sim
-    fn caller_held(&mut self, args: &[String]) -> error::Returns<sim::HeldPlay> {
+    // a play as sim add takes it, held by the sim
+    pub(super) fn sim_held(&mut self, args: &[String]) -> error::Returns<sim::HeldPlay> {
         let (play, withdrawn) = self.read_sim_play(args)?;
         let bonus = match (&play, withdrawn) {
             (movegen::Play::Place { score, .. }, false) => {
@@ -225,56 +342,150 @@ impl Session {
             _ => 0,
         };
         let (game_config, graphs, klv) = (self.game_config, self.walk_vocab()?, self.klv.clone());
-        let caller = self.caller_sim()?;
-        caller
-            .sim
-            .held(game_config, &graphs, &klv, (&play, bonus, withdrawn))
+        let sim = &mut self.sim_mut()?.sim;
+        sim.held(game_config, &graphs, &klv, (&play, bonus, withdrawn))
     }
 
-    // a candidate added, removed (its rollouts forgotten), paused (held out,
-    // its rollouts kept; sim drop too), resumed, pinned, or unpinned, said
-    // with where it stood
-    fn caller_sim_change(&mut self, change: sim::SimChange, args: &[String]) -> error::Returns<()> {
-        let held = self.caller_held(args)?;
-        let was = self.caller_sim()?.sim.change(change, &held);
-        writeln!(self.out(), "it was {was}")?;
+    // a candidate added (started, with no sim; one out runs again, with what
+    // it had), pinned (added so, never pruned until unpinned), unpinned,
+    // dropped (held out, its rollouts kept, unpinned), removed (its rollouts
+    // forgotten), paused (held out, its rollouts kept), or resumed, said with
+    // where it stood
+    fn sim_change(&mut self, verb: &str, args: &[String]) -> error::Returns<()> {
+        if matches!(verb, "add" | "pin") {
+            self.sim_started()?;
+        }
+        let held = self.sim_held(args)?;
+        let sim = &mut self.sim_mut()?.sim;
+        let was = sim
+            .candidates()
+            .find(|c| held.is(c))
+            .map(|c| c.state.name());
+        let out = matches!(was, Some("paused" | "pruned"));
+        let (change, then) = match verb {
+            "add" if out => (sim::SimChange::Resume, None),
+            "add" => (sim::SimChange::Add, None),
+            "pin" if out => (sim::SimChange::Resume, Some(sim::SimChange::Pin)),
+            "pin" => (sim::SimChange::Pin, None),
+            "unpin" => (sim::SimChange::Unpin, None),
+            "drop" => match was {
+                None => return Err("not a candidate".into()),
+                Some("running") => (sim::SimChange::Pause, Some(sim::SimChange::Unpin)),
+                Some(_) => return Err("not in the sim".into()),
+            },
+            "remove" => (sim::SimChange::Remove, None),
+            "resume" => (sim::SimChange::Resume, None),
+            _ => (sim::SimChange::Pause, None),
+        };
+        sim.change(change, &held);
+        if let Some(then) = then {
+            sim.change(then, &held);
+        }
+        writeln!(self.out(), "it was {}", was.unwrap_or("absent"))?;
         Ok(())
     }
 
-    // the sim stepped this many more iterations, or until the pause flag is
-    // raised, pruning as set; then what it shows
-    fn caller_sim_run(&mut self, iterations: u64) -> error::Returns<()> {
-        let (pause, memory) = (self.pause, self.sim_memory.clone());
+    // the sim run this many more iterations (started, with none), until the
+    // pause flag is raised, while a candidate runs (pruned by the budget,
+    // while two do), a line a second (unless quiet) on how far it is; then
+    // what it found
+    fn sim_run(&mut self, iterations: u64) -> error::Returns<()> {
+        if self.sim.is_none() {
+            self.sim_started()?;
+        }
         let t0 = std::time::Instant::now();
-        let caller = self.caller.as_mut().ok_or("no sim: sim new first")?;
-        let prune =
-            (caller.pruning.as_ref()).map_or(move_picker::Prune::Off, move_picker::Prune::Every);
+        let (quiet, pause, memory) = (self.quiet, self.pause, self.sim_memory.clone());
+        let (how_far, printer) = (self.how_far.clone(), self.printer.clone());
+        let shell_sim = self.sim_mut()?;
+        let prune = match (&shell_sim.pruning, shell_sim.budget) {
+            (Some(pruning), _) => move_picker::Prune::Every(pruning),
+            (None, true) => move_picker::Prune::Budget,
+            (None, false) => move_picker::Prune::Off,
+        };
+        let mut ticked = 0;
+        let mut look = |done: u64, left: usize| -> error::Returns<()> {
+            use std::fmt::Write as _;
+            let secs = t0.elapsed().as_secs();
+            if !quiet && secs > ticked {
+                ticked = secs;
+                let line = format!(
+                    "sim: {done} of {iterations} more iterations, {left} left in, {secs} s\n"
+                );
+                say_on(printer.as_ref(), line)?;
+            }
+            let mut how_far = how_far.lock().map_err(|_| "a job failed")?;
+            how_far.clear();
+            write!(how_far, "{done} of {iterations} iterations, {left} left in")?;
+            Ok(())
+        };
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
         let stepped =
-            caller
-                .sim
-                .step::<false>((iterations, prune, memory), stop, &mut |_, _| Ok(()))?;
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let mut out = self.out();
-        writeln!(out, "sim: {stepped} more iterations, {ms:.0} ms")?;
-        self.caller_sim_show(usize::MAX, &mut out)
+            (shell_sim.sim).step::<false>((iterations, prune, memory), stop, &mut look)?;
+        self.sim_left = iterations - stepped;
+        if self.said_on_stop() {
+            let found = self.sim_found(iterations, stepped, t0)?;
+            write!(self.out(), "{found}")?;
+        }
+        Ok(())
     }
 
-    // the candidates, the leader first by objective, n of them: each one's
-    // state, its iterations, its chance to win, its equity, the equity's
-    // spread and leaves parts, its objective (each a mean and a standard
-    // deviation), its static equity, and each ply's score and share of whole
-    // racks played
-    fn caller_sim_show(&mut self, n: usize, out: &mut impl Write) -> error::Returns<()> {
+    // what a sim run found, since t0: how many more iterations it ran (of how
+    // many, if it stopped short), in what time, and its best candidate
+    pub(super) fn sim_found(
+        &mut self,
+        iterations: u64,
+        stepped: u64,
+        t0: std::time::Instant,
+    ) -> error::Returns<String> {
+        use std::fmt::Write as _;
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut found = String::new();
+        if stepped < iterations {
+            write!(
+                found,
+                "sim: {stepped} of {iterations} more iterations, {ms:.0} ms"
+            )?;
+        } else {
+            write!(found, "sim: {iterations} more iterations, {ms:.0} ms")?;
+        }
+        let walk = self.walk_vocab()?;
+        let snapshot = movegen::BoardSnapshot::new(
+            &self.state.board_tiles,
+            self.game_config,
+            &walk,
+            &self.klv,
+        );
+        let sim = &mut self.sim.as_mut().ok_or("no sim: sim first")?.sim;
+        let best =
+            (sim.candidates()).max_by(|a, b| a.objective.mean().total_cmp(&b.objective.mean()));
+        if let Some(best) = best {
+            let withdrawn = if best.challenged_off {
+                " withdrawn"
+            } else {
+                ""
+            };
+            write!(found, ", best {}{withdrawn}", best.play.fmt(&snapshot)?)?;
+        }
+        found.push('\n');
+        Ok(found)
+    }
+
+    // the candidates, the leader first by objective, n of them, listed for
+    // their numbers: each one's state, its iterations, its chance to win, its
+    // equity, the equity's spread and leaves parts, its objective (each a mean
+    // and a standard deviation), its static equity, and each ply's score and
+    // share of whole racks played
+    fn sim_show(&mut self, n: usize, out: &mut impl Write) -> error::Returns<()> {
         let state = self.state.clone();
         let walk = self.walk_vocab()?;
         let snapshot =
             movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
-        let caller = self.caller.as_mut().ok_or("no sim: sim new first")?;
-        writeln!(out, "{} iterations", caller.sim.iterations())?;
-        let plies = caller.sim.listed_plies();
-        let mut candidates = caller.sim.candidates().collect::<Vec<_>>();
+        let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
+        writeln!(out, "{} iterations", shell_sim.sim.iterations())?;
+        let plies = shell_sim.sim.listed_plies();
+        let mut candidates = shell_sim.sim.candidates().collect::<Vec<_>>();
         candidates.sort_unstable_by(|a, b| (b.objective.mean()).total_cmp(&a.objective.mean()));
+        self.listed_moves.clear();
         for (rank, c) in candidates.iter().take(n).enumerate() {
             let stat = |stats: &wolges::stats::Stats| {
                 format!("{:.3} sd {:.3}", stats.mean(), stats.standard_deviation())
@@ -307,27 +518,30 @@ impl Session {
                     p.score.count(),
                 )?;
             }
+            (self.listed_moves).push((c.play.clone(), c.challenged_off));
         }
+        drop(candidates);
+        self.list_here();
         Ok(())
     }
 
     // each candidate less MOVE, on the iterations both ran: in the chance to
     // win, in equity, and in objective, each with its count, mean, and
     // standard deviation
-    fn caller_sim_against(&mut self, args: &[String]) -> error::Returns<()> {
-        let held = self.caller_held(args)?;
+    fn sim_against(&mut self, args: &[String]) -> error::Returns<()> {
+        let held = self.sim_held(args)?;
         let state = self.state.clone();
         let walk = self.walk_vocab()?;
         let snapshot =
             movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
         let mut out = self.out();
-        let caller = self.caller.as_mut().ok_or("no sim: sim new first")?;
-        let texts = (caller.sim.candidates())
+        let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
+        let texts = (shell_sim.sim.candidates())
             .map(|c| Ok((held.is(&c), c.play.fmt(&snapshot)?.to_string())))
             .collect::<error::Returns<Vec<_>>>()?;
         let other = (texts.iter().position(|(is, _)| *is)).ok_or("not a candidate")?;
         for (at, (_, text)) in texts.iter().enumerate().filter(|&(at, _)| at != other) {
-            let Some(against) = caller.sim.against(at, other) else {
+            let Some(against) = shell_sim.sim.against(at, other) else {
                 continue;
             };
             let stat = |stats: &wolges::stats::Stats| {
@@ -351,8 +565,9 @@ impl Session {
 
     // sim prune EVERY Z DECIDED: every EVERY iterations, each running
     // candidate behind the leader by Z standard errors is pruned, a chance to
-    // win within DECIDED of 0 or 1 counting as decided; sim prune off, none
-    fn caller_sim_prune(&mut self, args: &[String]) -> error::Returns<()> {
+    // win within DECIDED of 0 or 1 counting as decided, in place of the
+    // budget's pruning; sim prune off, none
+    fn sim_prune(&mut self, args: &[String]) -> error::Returns<()> {
         const USAGE: &str = "sim prune EVERY Z DECIDED, or sim prune off";
         let pruning = match args {
             [off] if off == "off" => None,
@@ -363,18 +578,20 @@ impl Session {
             }),
             _ => return Err(USAGE.into()),
         };
-        self.caller_sim()?.pruning = pruning;
+        let shell_sim = self.sim_mut()?;
+        shell_sim.pruning = pruning;
+        shell_sim.budget = false;
         Ok(())
     }
 
     // sim z ALPHA: the z at the sim's iterations so far that keeps within
     // ALPHA the chance of ever pruning the best candidate
-    fn caller_sim_z(&mut self, args: &[String]) -> error::Returns<()> {
+    fn sim_z(&mut self, args: &[String]) -> error::Returns<()> {
         let [alpha] = args else {
             return Err("sim z ALPHA".into());
         };
         let alpha = alpha.parse::<f64>().map_err(|_| "sim z ALPHA")?;
-        let iterations = self.caller_sim()?.sim.iterations();
+        let iterations = self.sim_mut()?.sim.iterations();
         let z = move_picker::stitched_z(iterations, alpha);
         writeln!(self.out(), "z {z:.6} at {iterations} iterations")?;
         Ok(())
@@ -382,7 +599,7 @@ impl Session {
 
     // sim set plies N|end, or what the opponent holds, as sim new takes it,
     // the results so far kept
-    fn caller_sim_set(&mut self, args: &[String]) -> error::Returns<()> {
+    fn sim_set(&mut self, args: &[String]) -> error::Returns<()> {
         let game_config = self.game_config;
         match args {
             [word, n] if word == "plies" => {
@@ -390,7 +607,7 @@ impl Session {
                     "end" => None,
                     n => Some(n.parse::<usize>().map_err(|_| "sim set plies N|end")?),
                 };
-                self.caller_sim()?.sim.set(game_config, Some(plies), None)
+                self.sim_mut()?.sim.set(game_config, Some(plies), None)
             }
             _ => {
                 let mut told = Told::new();
@@ -408,9 +625,7 @@ impl Session {
                     kept,
                     inferred,
                 };
-                self.caller_sim()?
-                    .sim
-                    .set(game_config, None, Some(opponent))
+                self.sim_mut()?.sim.set(game_config, None, Some(opponent))
             }
         }
     }

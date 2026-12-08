@@ -33,11 +33,11 @@ impl Session {
         let addr = std::sync::Arc::as_ptr(&kwg).addr();
         self.endgame_solvers.remove(path);
         self.seats_endgame_solvers.remove(path);
-        if (self.sim_driver)
+        if (self.sim_kept)
             .as_ref()
             .is_some_and(|(made_for, _)| made_for[1] == addr)
         {
-            self.sim_driver = None;
+            self.sim_kept = None;
         }
         if (self.kept_endgame.as_ref()).is_some_and(|kept| kept.of.tables[1] == addr) {
             self.kept_endgame = None;
@@ -60,11 +60,11 @@ impl Session {
             return Ok(());
         }
         let addr = std::sync::Arc::as_ptr(&klv).addr();
-        if (self.sim_driver)
+        if (self.sim_kept)
             .as_ref()
             .is_some_and(|(made_for, _)| made_for[3] == addr)
         {
-            self.sim_driver = None;
+            self.sim_kept = None;
         }
         if (self.infer_tables.as_ref()).is_some_and(|(made_for, _)| made_for[1] == addr) {
             self.infer_tables = None;

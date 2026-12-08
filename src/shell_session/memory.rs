@@ -56,7 +56,7 @@ impl Session {
             [sim, gb] if sim == "sim" => {
                 let cap = read_cap(gb)?;
                 self.end_sim();
-                self.sim_driver = None;
+                self.sim_kept = None;
                 self.sim_memory = cap;
             }
             _ => return Err(USAGE.into()),
