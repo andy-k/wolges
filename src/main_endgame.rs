@@ -1831,6 +1831,7 @@ fn solve_position<N: kwg::Node>(
             let scaled_score_diff =
                 (equity::Points::new(score_diff).checked_scaled()).ok_or("score overflow")?;
             let mut progress = endgame::PegBagProgress::new(
+                game_config,
                 endgame::PegBagPosition {
                     mover: 0,
                     board: board_tiles.to_vec(),
