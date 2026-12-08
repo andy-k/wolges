@@ -872,6 +872,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("z", "short for pause"),
     ("kz", "short for kibitz"),
+    (
+        "+N",
+        "short for bonus N: +5 twice gives the last move's player 10 more points",
+    ),
     ("help", "this list"),
     ("exit", "leave the shell"),
 ];
@@ -1623,7 +1627,13 @@ impl Session {
     // that fails changes nothing, except gcg load, which keeps the game it
     // made up to the line that failed
     fn run_one(&mut self, line: &str, words: &[String]) -> error::Returns<()> {
-        // short commands run and are logged as their long forms
+        // short commands run and are logged as their long forms: +N is bonus N
+        if let Some(points) = words[0].strip_prefix('+') {
+            let words = (["bonus", points].map(String::from).into_iter())
+                .chain(words[1..].iter().cloned())
+                .collect::<Vec<_>>();
+            return self.run_one(&words.join(" "), &words);
+        }
         let longer = match words[0].as_str() {
             "r" => Some("rack"),
             "p" => Some("play"),
@@ -10485,6 +10495,73 @@ mod tests {
         }
         let ranked = endgame.standing(&every[0].play).unwrap().unwrap();
         assert!(ranked.starts_with("rank 1 "), "{ranked}");
+    }
+
+    #[test]
+    #[inline]
+    fn plus_n_gives_the_last_move_n_points_more() {
+        // a typed game: a rack typed in and its list, play 2, the next rack
+        // and a move off its list, ranked, then +5 twice: 10 more points to
+        // that move, logged as bonus 5 twice
+        let mut session = session();
+        for line in [
+            "kz 10",
+            "player 1 given",
+            "player 2 given",
+            "new 7",
+            "r AETAETE",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        assert_eq!(session.listed_moves.len(), 10);
+        let (second, _) = session.listed_moves[1].clone();
+        let second_text = session.play_text(&second).unwrap();
+        run(&mut session, "p 2").unwrap();
+        run(&mut session, "r TEATEAT").unwrap();
+        assert_eq!(session.listed_moves.len(), 10);
+        // every move the generator makes, for a move well off the list
+        let vocab = movegen::Vocab::bare(session.kwg().unwrap());
+        session
+            .move_generator
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &session.state.board_tiles,
+                    session.game_config,
+                    &vocab,
+                    session.klv,
+                ),
+                rack: &session.state.current_player().rack,
+                max_gen: usize::MAX,
+                num_exchanges_by_this_player: session.state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::AsACandidate,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let every = session.move_generator.plays.clone();
+        let at = (10..every.len())
+            .find(|&at| every[at].equity < every[at - 1].equity)
+            .unwrap();
+        let off = every[at].play.clone();
+        let off_text = session.play_text(&off).unwrap();
+        let ranked = session.standing(&off).unwrap().unwrap();
+        assert!(ranked.starts_with(&format!("rank {} by equity, ", at + 1)));
+        run(&mut session, &format!("p {off_text}")).unwrap();
+        for _ in 0..2 {
+            run(&mut session, "+5").unwrap();
+        }
+        let game = session.game.as_ref().unwrap();
+        assert!(game.turns[0].play == second && game.turns[1].play == off);
+        assert_eq!(game.turns[1].bonus(), Some(10));
+        assert_eq!(
+            log_of(&session)[5..],
+            [
+                format!("play {second_text}"),
+                "rack TEATEAT".to_string(),
+                format!("play {off_text}"),
+                "bonus 5".to_string(),
+                "bonus 5".to_string(),
+            ]
+        );
     }
 
     #[test]
