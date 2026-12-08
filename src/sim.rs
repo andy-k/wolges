@@ -92,7 +92,8 @@ pub enum SimChange {
 // seat's score, the seat to move, and the scoreless turns and the passes in a
 // row so far; the plies each rollout plays after its candidate (none: every
 // ply to the game's end; past them, while the bag is empty, it plays on to the
-// game's end), the seed its draws come from, and how its rollouts play
+// game's end), whether every seat but the mover's passes in them, the seed
+// their draws come from, and how they play
 pub struct SimParams<'a> {
     pub board_tiles: &'a [u8],
     pub rack: &'a [u8],
@@ -102,6 +103,7 @@ pub struct SimParams<'a> {
     pub pass_turns: u16,
     pub opponent: OpponentTiles<'a>,
     pub plies: Option<usize>,
+    pub opponents_pass: bool,
     pub seed: u64,
     pub policy: simmer::RolloutPolicy,
 }
@@ -478,6 +480,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
             pass_turns,
             opponent,
             plies,
+            opponents_pass,
             seed,
             policy,
         } = params;
@@ -556,7 +559,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
                 report_win_prob: true,
                 kept_leaves: &listed,
                 packed: packed.as_slice(),
-                opponents_pass: false,
+                opponents_pass,
             },
         )?;
         let pristine = simmer.prepared_state().clone();
@@ -923,6 +926,17 @@ mod tests {
         opponent: OpponentTiles<'_>,
         (plies, seed): (Option<usize>, u64),
     ) -> error::Returns<Sim> {
+        sim_passing(game_config, game_state, opponent, (plies, false, seed))
+    }
+
+    // the same, the opponents passing in the rollouts if so
+    #[inline]
+    fn sim_passing(
+        game_config: &game_config::GameConfig,
+        game_state: &game_state::GameState,
+        opponent: OpponentTiles<'_>,
+        (plies, opponents_pass, seed): (Option<usize>, bool, u64),
+    ) -> error::Returns<Sim> {
         let scores = [game_state.players[0].score, game_state.players[1].score];
         Sim::new(
             game_config,
@@ -936,6 +950,7 @@ mod tests {
                 pass_turns: game_state.pass_turns,
                 opponent,
                 plies,
+                opponents_pass,
                 seed,
                 policy: simmer::RolloutPolicy {
                     positional: None,
@@ -1454,5 +1469,55 @@ mod tests {
             kept: vec![(known.to_vec(), 1.0)],
             inferred: Some((std::sync::Arc::new(infer::PackedLeaves::new()), None)),
         }));
+    }
+
+    #[test]
+    #[inline]
+    fn a_sims_opponents_pass_in_its_rollouts_where_it_says_so() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let graphs = movegen::Vocab::bare(&kwg);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 7, ([7, 7], 9));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &graphs,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 2,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        for opponents_pass in [false, true] {
+            let mut sim = sim_passing(
+                &game_config,
+                &game_state,
+                OpponentTiles {
+                    known: &[],
+                    kept: Vec::new(),
+                    inferred: None,
+                },
+                (Some(2), opponents_pass, 3),
+            )
+            .unwrap();
+            add_all(&mut sim, (&game_config, &graphs, &klv), &field.plays);
+            sim.step::<false, _, _>(&game_config, &graphs, &klv, (6, None, None), || false)
+                .unwrap();
+            for c in &sim.candidates {
+                let reply = &c.plies[0].score;
+                assert_eq!(reply.count(), 6.0);
+                assert_eq!(
+                    reply.mean() == 0.0 && reply.variance() == 0.0,
+                    opponents_pass
+                );
+            }
+        }
     }
 }
