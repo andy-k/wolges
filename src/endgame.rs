@@ -8974,6 +8974,100 @@ fn standing_of(stand: u8) -> PegBagStanding {
     }
 }
 
+// an empty bag's first moves (root_plays's), steered as a search with tiles in
+// the bag steers its moves: each running, paused, or absent. The running ones
+// are the root moves a solve takes, the solve's own while none is steered
+pub struct RootSteering {
+    plays: Vec<movegen::Play>,
+    steered: Vec<(movegen::Play, u8)>, // those not running
+    running: Option<RootMoves>,        // once one is steered
+}
+
+impl RootSteering {
+    #[inline(always)]
+    pub fn new(plays: Vec<movegen::Play>) -> Self {
+        Self {
+            plays,
+            steered: Vec::new(),
+            running: None,
+        }
+    }
+
+    // a first move's change: what it was, and whether it changed (a solve's
+    // answer then searched afresh); a play that is no first move stays absent
+    pub fn change(
+        &mut self,
+        play: &movegen::Play,
+        change: PegBagChange,
+    ) -> error::Returns<(PegBagStanding, bool)> {
+        if !self.plays.contains(play) {
+            return Ok((PegBagStanding::Absent, false));
+        }
+        let listed = self.steered.iter().position(|(other, _)| other == play);
+        let was = listed.map_or(0, |k| self.steered[k].1);
+        let now = stand_after(change, was);
+        match listed {
+            _ if now == was => return Ok((standing_of(was), false)),
+            Some(k) if now == 0 => {
+                self.steered.remove(k);
+            }
+            Some(k) => self.steered[k].1 = now,
+            None => {
+                self.steered.try_reserve(1)?;
+                self.steered.push((play.clone(), now));
+            }
+        }
+        use std::hash::BuildHasher;
+        let running = self.running.get_or_insert_with(|| RootMoves {
+            plays: Vec::new(),
+            pass: false,
+            key: 0,
+        });
+        running.plays.clear();
+        running.plays.try_reserve(self.plays.len())?;
+        running.plays.extend(
+            (self.plays.iter())
+                .filter(|play| self.steered.iter().all(|(other, _)| other != *play))
+                .cloned(),
+        );
+        running.pass = (running.plays.iter())
+            .any(|play| matches!(play, movegen::Play::Exchange { tiles } if tiles.is_empty()));
+        running.key = fash::MyHasherDefault::default()
+            .hash_one(&running.plays)
+            .max(1);
+        Ok((standing_of(was), true))
+    }
+
+    pub fn standing(&self, play: &movegen::Play) -> PegBagStanding {
+        if !self.plays.contains(play) {
+            return PegBagStanding::Absent;
+        }
+        standing_of(self.stand(play))
+    }
+
+    fn stand(&self, play: &movegen::Play) -> u8 {
+        (self.steered.iter())
+            .find(|(other, _)| other == play)
+            .map_or(0, |&(_, stand)| stand)
+    }
+
+    // the root moves a solve takes: given while none is steered, else the
+    // running ones; none when every first move is paused or absent
+    pub fn roots<'a>(
+        &'a mut self,
+        given: &'a mut Option<RootMoves>,
+    ) -> Option<&'a mut Option<RootMoves>> {
+        if self.steered.is_empty() {
+            return Some(given);
+        }
+        let running = self.running.as_ref()?;
+        if running.plays.is_empty() {
+            return None;
+        }
+        Some(&mut self.running)
+    }
+}
+
 struct AboveBest<'b> {
     best: (f64, f64, usize),
     i: usize,
@@ -15314,6 +15408,100 @@ mod tests {
         );
         let mut root = Some(root);
         assert!(restricted.root_plays(0, &mut root).unwrap().unwrap() == plays[..1]);
+    }
+
+    #[test]
+    fn steered_first_moves_are_the_root_moves_still_running() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let mut state = crate::game_state::GameState::new(&gc);
+        state.bag.set_from_iter([]);
+        state.players[0].rack.extend([1, 2]); // AB
+        state.players[1].rack.push(8); // H
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&tables)));
+        let make = || {
+            let mut solver = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+            solver.init(
+                &state.board_tiles,
+                [&state.players[0].rack, &state.players[1].rack],
+            );
+            solver
+        };
+        let mut solver = make();
+        let plays = solver.root_plays(0, &mut None).unwrap().unwrap();
+        assert!(plays.len() >= 3);
+        let mut steering = super::RootSteering::new(plays.clone());
+        let mut given = None;
+        assert!(
+            steering
+                .roots(&mut given)
+                .is_some_and(|roots| roots.is_none())
+        );
+        let other = movegen::Play::Exchange {
+            tiles: [1][..].into(),
+        };
+        assert!(matches!(
+            steering.change(&other, super::PegBagChange::Add).unwrap(),
+            (super::PegBagStanding::Absent, false)
+        ));
+        assert!(matches!(
+            steering
+                .change(&plays[0], super::PegBagChange::Pause)
+                .unwrap(),
+            (super::PegBagStanding::Running, true)
+        ));
+        assert!(matches!(
+            steering
+                .change(&plays[1], super::PegBagChange::Remove)
+                .unwrap(),
+            (super::PegBagStanding::Running, true)
+        ));
+        assert!(matches!(
+            steering
+                .change(&plays[0], super::PegBagChange::Add)
+                .unwrap(),
+            (super::PegBagStanding::Paused, false)
+        ));
+        assert!(matches!(
+            steering.standing(&plays[1]),
+            super::PegBagStanding::Absent
+        ));
+        let view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
+        let snapshot = movegen::BoardSnapshot::new(&state.board_tiles, &gc, &view, &klv);
+        let mut checked = Some(
+            super::RootMoves::checked(
+                &snapshot,
+                &state,
+                plays[2..].to_vec(),
+                &mut crate::play_scorer::PlayScorer::new(),
+            )
+            .unwrap(),
+        );
+        let roots = steering.roots(&mut given).unwrap();
+        let mut steered = make();
+        assert_eq!(
+            steered.solve(0, &mut *roots).unwrap(),
+            make().solve(0, &mut checked).unwrap()
+        );
+        assert!(steered.root_plays(0, roots).unwrap().unwrap() == plays[2..]);
+        for play in &plays[2..] {
+            steering.change(play, super::PegBagChange::Pause).unwrap();
+        }
+        assert!(steering.roots(&mut given).is_none());
+        for play in &plays {
+            steering.change(play, super::PegBagChange::Resume).unwrap();
+            steering.change(play, super::PegBagChange::Add).unwrap();
+        }
+        assert!(
+            steering
+                .roots(&mut given)
+                .is_some_and(|roots| roots.is_none())
+        );
     }
 
     #[test]
