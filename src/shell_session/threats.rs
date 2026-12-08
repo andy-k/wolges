@@ -34,6 +34,13 @@ struct Listing {
 
 const USAGE: &str = "threats [MOVE] count N [square SQUARE] [squares] [unseen TILES] [known TILES] [kept LEAVE WEIGHT ...], or threats show [count N] [square SQUARE] [squares]";
 
+impl HeldThreats {
+    // whether the question walks the graph at this address
+    pub(super) fn walks_graph(&self, addr: usize) -> bool {
+        std::ptr::from_ref(self.vocab.words()).addr() == addr
+    }
+}
+
 impl Session {
     // a listing option at the start of words, read into listing: count N,
     // square SQUARE (a coordinate, as 8H or H8), or squares; how many words it

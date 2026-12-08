@@ -12,6 +12,7 @@ use wolges::{
     move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer, text,
 };
 
+mod evict;
 mod hooks;
 mod inference;
 mod memory;
@@ -924,6 +925,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "threats show [count N] [square SQUARE] [squares]",
         "list the last threats question again, as threats lists it",
+    ),
+    (
+        "evict lexicon FILE",
+        "forget a lexicon read before, with what was built of it, its memory given back once nothing uses it (the one in use once another is)",
+    ),
+    (
+        "evict leaves FILE [RACKS]",
+        "forget leaves read so before, the same",
     ),
     (
         "memory",
@@ -2678,6 +2687,7 @@ impl Session {
             "score" => return self.score(args, &mut std::io::stdout()),
             "prune" => return self.prune(args, &mut std::io::stdout()),
             "memory" => return self.memory_command(args, &mut std::io::stdout()),
+            "evict" => return self.evict_command(args),
             "threats" => return self.threats_command(args, &mut std::io::stdout()),
             "gen" => {
                 let n = match args {
@@ -6587,7 +6597,7 @@ mod tests {
     use wolges::build;
 
     // every two- and three-letter word of A, E, and T
-    fn tiny_lexicon() -> kwg::Kwg<kwg::Node24> {
+    pub(super) fn tiny_lexicon() -> kwg::Kwg<kwg::Node24> {
         const LETTERS: [u8; 3] = [1, 5, 20];
         let mut words = Vec::new();
         for &a in &LETTERS {
