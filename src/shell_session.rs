@@ -2868,6 +2868,7 @@ impl Session {
                 win_pct_table: None,
                 quiet: true, // the shell prints its own lines
                 memory: None,
+                positional: None,
             },
         )?;
         simmer.reseed(self.position_seed());
@@ -3118,6 +3119,7 @@ impl Session {
                         win_pct_table: None,
                         quiet: true, // the shell prints its own lines
                         memory: None,
+                        positional: None,
                     },
                 )?,
             };
@@ -6001,7 +6003,11 @@ mod tests {
         assert!(packed.is_empty());
         assert!(!kept.is_empty());
         assert!(kept.iter().all(|(leave, _)| holds_known(leave, &[5, 5, 5])));
-        let mut simmer = simmer::Simmer::new(session.game_config).unwrap();
+        let mut simmer = simmer::Simmer::new(
+            session.game_config,
+            simmer::RolloutPolicy { positional: None },
+        )
+        .unwrap();
         (simmer.prepare(
             session.game_config,
             &session.filled_state(),

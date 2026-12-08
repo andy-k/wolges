@@ -348,7 +348,6 @@ pub struct SeatParams<'a> {
     pub simmer_params: move_picker::SimmerParams<'a>,
     pub turn_time: Option<std::time::Duration>,
     pub deft_window: i32,
-    pub positional: Option<move_picker::PositionalTerm>,
 }
 
 #[inline]
@@ -366,9 +365,18 @@ pub fn seat_picker<
         simmer_params,
         turn_time,
         deft_window,
-        positional,
     }: SeatParams<'a>,
 ) -> move_picker::MovePicker<'a, N, L> {
+    // the seat's positional term, which every picker takes
+    let move_picker::SimmerParams {
+        num_sim_iters,
+        num_sim_plies,
+        sim_threads,
+        win_pct_table,
+        quiet,
+        memory,
+        positional,
+    } = simmer_params;
     match (picker.clone(), positional) {
         (SeatPicker::Hasty, None) => move_picker::MovePicker::Hasty,
         (SeatPicker::Hasty, Some(term)) => {
@@ -388,7 +396,15 @@ pub fn seat_picker<
                 game_config,
                 vocab,
                 klv,
-                simmer_params,
+                move_picker::SimmerParams {
+                    num_sim_iters,
+                    num_sim_plies,
+                    sim_threads,
+                    win_pct_table,
+                    quiet,
+                    memory,
+                    positional,
+                },
                 wolges::simmer::DefaultRng::seed_from_u64(0),
             );
             let simmer = match picker {
@@ -397,10 +413,6 @@ pub fn seat_picker<
             };
             let simmer = match turn_time {
                 Some(time) => simmer.with_turn_time(time),
-                None => simmer,
-            };
-            let simmer = match positional {
-                Some(term) => simmer.with_positional(term),
                 None => simmer,
             };
             move_picker::MovePicker::Simmer(Box::new(simmer))

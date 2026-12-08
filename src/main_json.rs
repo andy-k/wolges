@@ -273,6 +273,7 @@ fn answer<N: kwg::Node + Send + Sync + 'static>(
             win_pct_table: None,
             quiet: false,
             memory: None,
+            positional: None,
         },
     )?));
     game_state

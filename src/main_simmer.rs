@@ -363,6 +363,7 @@ fn simulate(
             win_pct_table: None,
             quiet: true,
             memory,
+            positional: None,
         },
     )?;
     let seed = match seed {

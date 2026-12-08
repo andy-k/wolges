@@ -716,6 +716,7 @@ pub struct SimmerParams<'a> {
     pub win_pct_table: Option<&'a std::sync::Arc<win_pct::WinPctTable>>,
     pub quiet: bool,                          // no progress lines
     pub memory: Option<endgame::MemoryLimit>, // what the program stays within
+    pub positional: Option<PositionalTerm>,   // weighs the field and rollouts
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
@@ -758,7 +759,13 @@ impl<
             graphs: vocab,
             klv,
             candidates: Vec::new(),
-            simmer: simmer::Simmer::with_rng(game_config, rng),
+            simmer: simmer::Simmer::with_rng(
+                game_config,
+                rng,
+                simmer::RolloutPolicy {
+                    positional: params.positional.as_ref().map(PositionalTerm::copied),
+                },
+            ),
             num_sim_iters: params.num_sim_iters,
             num_sim_plies: params.num_sim_plies,
             retired: Vec::new(),
@@ -771,7 +778,7 @@ impl<
             decision_seed,
             candidate_scratch: Vec::new(),
             dynamic_root: None,
-            positional: None,
+            positional: params.positional,
             positional_buffers: (Vec::new(), Vec::new()),
             turn_time: None,
             turn_clock: None,
@@ -807,12 +814,6 @@ impl<
     // the static leaves
     pub fn with_dynamic_root(mut self, dynamic_leaves: klv::DynamicLeavesRef<'a>) -> Self {
         self.dynamic_root = Some(dynamic_leaves);
-        self
-    }
-
-    pub fn with_positional(mut self, term: PositionalTerm) -> Self {
-        self.simmer.set_positional(Some(term.copied()));
-        self.positional = Some(term);
         self
     }
 
@@ -3972,6 +3973,7 @@ mod tests {
                     win_pct_table: None,
                     quiet: true,
                     memory: None,
+                    positional: None,
                 },
             )
             .unwrap();
@@ -4091,6 +4093,7 @@ mod tests {
                     win_pct_table: None,
                     quiet: true,
                     memory: None,
+                    positional: None,
                 },
             )
             .unwrap();
@@ -4161,6 +4164,7 @@ mod tests {
                     win_pct_table: None,
                     quiet: true,
                     memory: None,
+                    positional: None,
                 },
             )
             .unwrap();
@@ -4239,6 +4243,7 @@ mod tests {
                 win_pct_table: None,
                 quiet: true,
                 memory: None,
+                positional: None,
             },
         )
         .unwrap();
@@ -4328,6 +4333,7 @@ mod tests {
                     win_pct_table: None,
                     quiet: true,
                     memory: None,
+                    positional: None,
                 },
             )
             .unwrap();
@@ -4471,6 +4477,7 @@ mod tests {
                     win_pct_table: None,
                     quiet: true,
                     memory: None,
+                    positional: None,
                 },
             )
             .unwrap();
@@ -4541,6 +4548,7 @@ mod tests {
                     win_pct_table: None,
                     quiet: true,
                     memory,
+                    positional: None,
                 },
             )
             .unwrap();
@@ -4634,6 +4642,7 @@ mod tests {
                     win_pct_table: None,
                     quiet: true,
                     memory: None,
+                    positional: None,
                 },
             )
             .unwrap();
@@ -4710,6 +4719,7 @@ mod tests {
                 win_pct_table: None,
                 quiet: true,
                 memory: None,
+                positional: None,
             },
         )
         .unwrap();
@@ -4881,6 +4891,7 @@ mod tests {
                 win_pct_table: None,
                 quiet: true,
                 memory: None,
+                positional: None,
             },
         )
         .unwrap();
@@ -4965,6 +4976,7 @@ mod tests {
             win_pct_table: None,
             quiet: true,
             memory: None,
+            positional: None,
         };
 
         // the leaves are the inference's own, as the shell asks for them
@@ -5114,6 +5126,7 @@ mod tests {
             win_pct_table: None,
             quiet: true,
             memory: None,
+            positional: None,
         };
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut pickers = [0, 1].map(|_| {
@@ -6504,6 +6517,7 @@ mod tests {
             win_pct_table: None,
             quiet: true,
             memory: None,
+            positional: None,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let vocab_view =
@@ -6574,13 +6588,11 @@ mod tests {
                 win_pct_table: None,
                 quiet: true,
                 memory: None,
+                positional: term,
             };
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut simmer =
                 Simmer::<_, _, false>::new(&game_config, &tabled, &klv, params).unwrap();
-            if let Some(term) = term {
-                simmer = simmer.with_positional(term);
-            }
             simmer.reseed(3);
             let mut picker = MovePicker::Simmer(Box::new(simmer));
             let mut picked = movegen::KurniaMoveGenerator::new(&game_config);
