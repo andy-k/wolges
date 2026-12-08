@@ -4,7 +4,8 @@
 
 use crate::run_line::{self, note_input, read_input, run_line};
 use rand::prelude::*;
-use wolges::{census, error, game_config, klv, kwg, move_picker, movegen};
+use std::io::Write as _;
+use wolges::{census, error, game_config, game_state, klv, kwg, move_picker, movegen};
 
 // the generator the tasks draw with. another can take its place if it
 // implements Streams and CopyState.
@@ -37,6 +38,87 @@ impl Streams for rand_xoshiro::Xoshiro256PlusPlus {
 
 pub static USED_STDOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+// support "-" to mean stdout.
+#[inline]
+pub fn use_writer(filename: &str) {
+    if filename == "-" {
+        USED_STDOUT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[inline]
+pub fn make_writer(filename: &str) -> Result<Box<dyn std::io::Write>, std::io::Error> {
+    use_writer(filename);
+    Ok(if filename == "-" {
+        Box::new(std::io::stdout())
+    } else {
+        Box::new(std::fs::File::create(filename)?)
+    })
+}
+
+#[inline]
+fn part_path(path: &str) -> String {
+    format!("{path}.part")
+}
+
+#[inline]
+fn write_whole_new(path: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let part = part_path(path);
+    {
+        // closed at the end of this block, before the link
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    if let Err(e) = std::fs::hard_link(&part, path) {
+        std::fs::remove_file(&part)?;
+        return Err(e);
+    }
+    std::fs::remove_file(&part)?;
+    let parent = match std::path::Path::new(path).parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => std::path::Path::new("."),
+    };
+    if let Ok(dir) = std::fs::File::open(parent) {
+        dir.sync_all()?;
+    }
+    Ok(())
+}
+
+// "-" is stdout; else desired, or the first free numbered name beside it
+#[inline]
+pub fn write_whole(desired: &str, bytes: &[u8]) -> error::Returns<String> {
+    if desired == "-" {
+        make_writer(desired)?.write_all(bytes)?;
+        return Ok(desired.to_owned());
+    }
+    write_whole_claimed(desired, bytes)
+}
+
+#[inline]
+pub fn write_whole_claimed(desired: &str, bytes: &[u8]) -> error::Returns<String> {
+    for n in 0u32.. {
+        let path = numbered_output_path(desired, n);
+        match write_whole_new(&path, bytes) {
+            Ok(()) => {
+                if n != 0 {
+                    writeln!(
+                        boxed_stdout_or_stderr(),
+                        "warning: {desired} already exists; writing {path} instead"
+                    )?;
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    unreachable!()
+}
+
 // the given seed, else one drawn from the system
 #[inline]
 pub fn seed_or_random(seed: Option<u64>) -> error::Returns<u64> {
@@ -44,6 +126,16 @@ pub fn seed_or_random(seed: Option<u64>) -> error::Returns<u64> {
         Some(seed) => seed,
         None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
     })
+}
+
+#[inline]
+pub fn numbered_output_path(desired: &str, n: u32) -> String {
+    if n == 0 {
+        return desired.to_owned();
+    }
+    let dot = desired.rfind('.').unwrap_or(desired.len());
+    let (stem, ext) = (&desired[..dot], &desired[dot..]);
+    format!("{stem}_{n}{ext}")
 }
 
 // when using "-" as output filename, print things to stderr.
@@ -321,10 +413,66 @@ impl BulkGenerator {
     }
 }
 
+pub struct CompareMoveGenerator<const LEAN: bool> {
+    pub general: movegen::KurniaMoveGenerator,
+    pub inline_15: Option<movegen::InlineGenerator<225>>,
+    pub inline_21: Option<movegen::InlineGenerator<441>>,
+}
+
+impl<const LEAN: bool> CompareMoveGenerator<LEAN> {
+    pub fn new(game_config: &game_config::GameConfig) -> Self {
+        Self {
+            general: movegen::KurniaMoveGenerator::new(game_config),
+            inline_15: (!LEAN)
+                .then(|| movegen::InlineGenerator::try_new(game_config).ok())
+                .flatten(),
+            inline_21: (!LEAN)
+                .then(|| movegen::InlineGenerator::try_new(game_config).ok())
+                .flatten(),
+        }
+    }
+
+    #[inline]
+    pub fn best<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &movegen::GenMovesParams<'_, N, L>,
+    ) -> error::Returns<&movegen::Play> {
+        let plays = if LEAN {
+            self.general.gen_moves_unfiltered_lean(params)?;
+            &self.general.plays
+        } else if let Some(g) = &mut self.inline_15 {
+            g.gen_moves_unfiltered(params)?;
+            &g.plays
+        } else if let Some(g) = &mut self.inline_21 {
+            g.gen_moves_unfiltered(params)?;
+            &g.plays
+        } else {
+            self.general.gen_moves_unfiltered(params)?;
+            &self.general.plays
+        };
+        Ok(&plays[0].play)
+    }
+}
+
+#[inline(always)]
+pub fn compare_hasty_params<'a, N: kwg::Node, L: kwg::Node>(
+    board_snapshot: &'a movegen::BoardSnapshot<'a, N, L>,
+    player: &'a game_state::GamePlayer,
+) -> movegen::GenMovesParams<'a, N, L> {
+    movegen::GenMovesParams {
+        board_snapshot,
+        rack: &player.rack,
+        max_gen: 1,
+        num_exchanges_by_this_player: player.num_exchanges,
+        pass_policy: movegen::PassPolicy::OnlyWhenForced,
+        dynamic_leaves: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wolges::{bites, build, game_state};
+    use wolges::{bites, build};
 
     #[test]
     fn a_bulk_generator_plays_as_the_general_generator_does_on_either_arm() {
@@ -416,5 +564,76 @@ mod tests {
             }
             assert!(turns > 30, "{lean} {turns}");
         }
+    }
+
+    fn write_whole_dir(name: &str) -> String {
+        let dir = format!(
+            "{}/target/write_whole-{}-{name}",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn write_whole_steps_past_an_empty_target() {
+        let dir = write_whole_dir("empty");
+        let path = format!("{dir}/out");
+        std::fs::write(&path, b"").unwrap();
+        let got = write_whole(&path, b"abc").unwrap();
+        assert_eq!(got, format!("{dir}/out_1"));
+        assert_eq!(std::fs::read(&got).unwrap(), b"abc");
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        assert!(!std::path::Path::new(&part_path(&path)).exists());
+        assert!(!std::path::Path::new(&part_path(&got)).exists());
+        std::fs::remove_file(&got).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_whole_steps_past_a_stale_part() {
+        let dir = write_whole_dir("stale");
+        let path = format!("{dir}/out");
+        let part = part_path(&path);
+        std::fs::write(&part, b"old").unwrap();
+        let got = write_whole(&path, b"abc").unwrap();
+        assert_eq!(got, format!("{dir}/out_1"));
+        assert_eq!(std::fs::read(&got).unwrap(), b"abc");
+        assert_eq!(std::fs::read(&part).unwrap(), b"old");
+        assert!(!std::path::Path::new(&path).exists());
+        std::fs::remove_file(&got).unwrap();
+        std::fs::remove_file(&part).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_whole_leaves_only_the_whole_target() {
+        let dir = write_whole_dir("whole");
+        let path = format!("{dir}/out");
+        assert_eq!(write_whole(&path, b"abc").unwrap(), path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
+        assert!(!std::path::Path::new(&part_path(&path)).exists());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_whole_claimed_steps_past_a_target_and_a_part() {
+        let dir = write_whole_dir("claimed");
+        let path = format!("{dir}/out.bin");
+        let taken = format!("{dir}/out_1.bin");
+        std::fs::write(&path, b"").unwrap();
+        std::fs::write(part_path(&taken), b"old").unwrap();
+        let got = write_whole_claimed(&path, b"abc").unwrap();
+        assert_eq!(got, format!("{dir}/out_2.bin"));
+        assert_eq!(std::fs::read(&got).unwrap(), b"abc");
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        assert!(!std::path::Path::new(&part_path(&got)).exists());
+        std::fs::remove_file(&got).unwrap();
+        std::fs::remove_file(part_path(&taken)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 }
