@@ -19,10 +19,8 @@ mod run_line;
 // tile numbering follows alphabet order (not necessarily unicode order).
 // rack: array of numbers. 0 for blank, 1 for A.
 // board: 2D array of numbers. 0 for empty, 1 for A, -1 for blank-as-A.
-#[derive(serde::Deserialize)]
 struct Question {
     rack: Vec<u8>,
-    #[serde(rename = "board")]
     board_tiles: Vec<Vec<i8>>,
 }
 
