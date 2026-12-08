@@ -6423,7 +6423,7 @@ mod tests {
         kwg::Kwg::<kwg::Node24>::from_bytes_alloc(&bytes).unwrap()
     }
 
-    fn session() -> Session {
+    pub(super) fn session() -> Session {
         session_printing_to(None)
     }
 
@@ -6446,7 +6446,7 @@ mod tests {
     }
 
     // a line as typed
-    fn run(session: &mut Session, line: &str) -> error::Returns<()> {
+    pub(super) fn run(session: &mut Session, line: &str) -> error::Returns<()> {
         let words = line
             .split_whitespace()
             .map(String::from)
