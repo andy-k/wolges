@@ -34,6 +34,7 @@ pub mod game_timers;
 pub mod glance;
 pub mod hooks;
 pub mod infer;
+pub mod inferred;
 pub mod jumbled_woadwage;
 pub mod kibitzer;
 pub mod klv;
