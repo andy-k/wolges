@@ -4047,6 +4047,76 @@ mod tests {
         assert!(blocked.absorb_block(&block, &rows).is_err());
     }
 
+    // a decision begun for half its iterations and resumed for the rest, on
+    // one thread, ends as the same decision run in one call
+    #[test]
+    #[inline]
+    fn a_decision_resumed_halfway_matches_the_same_run_in_one_call() {
+        let game_config = std::sync::Arc::new(game_config::make_english_game_config());
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_lexicon().to_vec(), false).unwrap(),
+        );
+        let klv =
+            std::sync::Arc::new(klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap());
+        let arm_tables =
+            std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
+        let mut game_state = game_state::GameState::new(&game_config);
+        let mut deal_rng = simmer::DefaultRng::seed_from_u64(7);
+        game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
+        game_state.set_current_rack(&[1, 1, 5, 5, 20, 20, 0]);
+        let tabled =
+            crate::movegen::Vocab::bare(&kwg).with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        gen_simmer_candidates(
+            &mut move_filter::GenMoves::Unfiltered,
+            &mut move_generator,
+            &movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &tabled, &klv),
+            &game_state.current_player().rack,
+            0,
+            SIMMER_FIELD,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        // its half, 36, falls between two looks
+        let iters = 72;
+        let new_simmer = || {
+            let mut simmer = Simmer::<_, _, false>::new(
+                &game_config,
+                &tabled,
+                &klv,
+                SimmerParams {
+                    num_sim_iters: iters,
+                    num_sim_plies: 2,
+                    sim_threads: 1,
+                    win_pct_table: None,
+                    quiet: true,
+                    memory: None,
+                },
+            )
+            .unwrap();
+            simmer.reseed(11);
+            simmer
+        };
+        let mut whole = new_simmer();
+        whole
+            .begin_decision(&move_generator, &game_state, iters, &[])
+            .unwrap();
+        let mut halved = new_simmer();
+        halved
+            .begin_decision(&move_generator, &game_state, iters / 2, &[])
+            .unwrap();
+        // the looks so far have retired candidates, and more than one is left
+        // to roll out
+        assert!(halved.retired_stream_ids().count() > 0);
+        assert!(halved.active_stream_ids().count() > 1);
+        halved.resume(&move_generator, iters - iters / 2).unwrap();
+        assert_eq!(halved.leader_summary(), whole.leader_summary());
+        assert_eq!(
+            halved.leaderboard(usize::MAX),
+            whole.leaderboard(usize::MAX)
+        );
+    }
+
     // a play challenged off rolls out as one on threads and a block at a time
     // as in the sequential loop: as a pass does, on every iteration
     #[test]
