@@ -59,10 +59,11 @@ it easy to bulk-time the solver over many real positions, or to catch an
 accidental value change in one pass. Without it, the existing hardcoded demo
 positions run exactly as before. Both commands play the game their options
 give (the options lab/leavegen.txt lists), auto with the word graph and the
-leaves as its arguments and the batch mode with the word graph after its file,
-so a harvest of any two-player game is solved in that game:
+leaves as --kwg and --klv, and the batch mode with the word graph after its
+file, so a harvest of any two-player game is solved in that game:
 
-  cargo run --release --bin auto -- --harvest endgames.txt CSW24.kwg CSW24.klv2
+  cargo run --release --bin auto -- \
+    --harvest endgames.txt --kwg CSW24.kwg --klv CSW24.klv2
   cargo run --release --bin endgame -- --batch endgames.txt CSW24.kwg
 
 

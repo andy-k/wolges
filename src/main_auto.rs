@@ -45,9 +45,13 @@ struct Cli {
     games: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
-    #[arg(default_value = "lexbin/CSW24.kwg", help = "the word graph")]
+    #[arg(long, default_value = "lexbin/CSW24.kwg", help = "the word graph")]
     kwg: String,
-    #[arg(default_value = "lexbin/CSW24.klv2", help = "the leaves (- for none)")]
+    #[arg(
+        long,
+        default_value = "lexbin/CSW24.klv2",
+        help = "the leaves (- for none)"
+    )]
     klv: String,
     #[arg(
         long,
