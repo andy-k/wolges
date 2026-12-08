@@ -181,6 +181,13 @@ pub struct RunLetters<'g> {
 }
 
 impl RunLetters<'_> {
+    // the run letters held apart from their graph, for a holder of a share of
+    // it (endgame::EndgameSolver)
+    #[inline(always)]
+    pub(crate) fn run_bits(&self) -> &RunBits {
+        &self.bits
+    }
+
     // the run letters, if they are of this graph's nodes
     #[inline(always)]
     pub fn of<N: Node>(&self, kwg: &Kwg<N>) -> error::Returns<Option<&std::sync::Arc<[u64]>>> {

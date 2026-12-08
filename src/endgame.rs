@@ -3164,8 +3164,8 @@ pub struct EndgameSolver<
     const TWO_SEATS: bool = true,
 > {
     game_config: &'a game_config::GameConfig,
-    graphs: &'a movegen::Vocab<N>,
-    run_letters: kwg::RunLetters<'a>, // the graph's, for its sub-solvers
+    graphs: movegen::Vocab<N>, // a share of the graph and its tables
+    run_letters: kwg::RunBits, // the graph's, for its sub-solvers
     klv: Box<klv::Klv<L>>,
     board_tiles: Vec<u8>,
     racks: [Vec<u8>; 2],
@@ -3186,7 +3186,7 @@ impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_SEATS: bool>
 {
     pub fn new(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<N>,
+        graphs: &movegen::Vocab<N>,
     ) -> error::Returns<Self> {
         // the lean arm's tables hold the graph's run letters; else they are
         // found here, as this is made once for its graph
@@ -3221,8 +3221,8 @@ impl<
     // is made for each solve and each of a search's sub-solves
     pub fn with_generator(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<N>,
-        run_letters: kwg::RunLetters<'a>,
+        graphs: &movegen::Vocab<N>,
+        run_letters: kwg::RunLetters<'_>,
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     ) -> error::Returns<Self> {
         // the run letters, unless the tables are the lean arm's (rack
@@ -3234,8 +3234,8 @@ impl<
             .cloned();
         Ok(Self {
             game_config,
-            graphs,
-            run_letters,
+            graphs: graphs.clone(),
+            run_letters: run_letters.run_bits().clone(),
             klv: Box::new(klv::Klv::<L>::empty()?),
             board_tiles: Vec::new(),
             racks: [Vec::new(), Vec::new()],
@@ -3254,8 +3254,8 @@ impl<
 
     pub fn with_generator_within(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<N>,
-        run_letters: kwg::RunLetters<'a>,
+        graphs: &movegen::Vocab<N>,
+        run_letters: kwg::RunLetters<'_>,
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
         (like, memory): (&klv::Klv<L>, Option<MemoryLimit>),
     ) -> error::Returns<Option<Self>> {
@@ -3317,8 +3317,8 @@ impl<
     #[inline]
     fn of_helper(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<N>,
-        run_letters: &kwg::RunLetters<'a>,
+        graphs: &movegen::Vocab<N>,
+        run_letters: &kwg::RunBits,
         helper: Option<Helper<L, G, JUMPS, ANY_SIDE>>,
         (like, memory): (Option<&klv::Klv<L>>, Option<MemoryLimit>),
     ) -> error::Returns<Self> {
@@ -3332,7 +3332,7 @@ impl<
             let made = Self::with_generator_within(
                 game_config,
                 graphs,
-                run_letters.clone(),
+                run_letters.of(graphs.words())?,
                 movegen,
                 (like, memory),
             )?;
@@ -3340,7 +3340,7 @@ impl<
         };
         let mut own = Self {
             game_config,
-            graphs,
+            graphs: graphs.clone(),
             run_letters: run_letters.clone(),
             klv: helper.klv,
             board_tiles: helper.board_tiles,
@@ -3387,8 +3387,8 @@ impl<
     #[inline]
     pub fn with_kept(
         game_config: &'a game_config::GameConfig,
-        graphs: &'a movegen::Vocab<N>,
-        run_letters: kwg::RunLetters<'a>,
+        graphs: &movegen::Vocab<N>,
+        run_letters: kwg::RunLetters<'_>,
         kept: KeptSolver<L, G, JUMPS, ANY_SIDE>,
     ) -> error::Returns<Self> {
         let made_with = [
@@ -3403,7 +3403,7 @@ impl<
         let mut own = Self::of_helper(
             game_config,
             graphs,
-            &run_letters,
+            run_letters.run_bits(),
             Some(kept.own),
             (None, None),
         )?;
@@ -3420,7 +3420,7 @@ impl<
         };
         let mut sub = Self::of_helper(
             self.game_config,
-            self.graphs,
+            &self.graphs,
             &self.run_letters,
             own,
             (Some(&self.klv), limits.memory.clone()),
@@ -3981,7 +3981,7 @@ impl<
             &movegen::BoardSnapshot::new(
                 &work.board_tiles,
                 self.game_config,
-                self.graphs,
+                &self.graphs,
                 &self.klv,
             ),
             &work.racks[usize::from(player_idx)],
@@ -4320,7 +4320,7 @@ impl<
             &movegen::BoardSnapshot::new(
                 &work_buffer.board_tiles,
                 self.game_config,
-                self.graphs,
+                &self.graphs,
                 &self.klv,
             ),
             &work_buffer.racks[other as usize],
@@ -4352,8 +4352,8 @@ impl<
             None => Box::new(
                 Self::with_generator(
                     self.game_config,
-                    self.graphs,
-                    self.run_letters.clone(),
+                    &self.graphs,
+                    self.run_letters.of(self.graphs.words()).unwrap(),
                     movegen::KurniaMoveGenerator::new_in(self.game_config),
                 )
                 .unwrap(),
@@ -4578,7 +4578,7 @@ impl<
                 work_buffer.movegen_cut |= gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
                     walker,
                     work_buffer.run_letter_bits.as_deref(),
-                    &movegen::BoardSnapshot::new(board, self.game_config, self.graphs, &self.klv),
+                    &movegen::BoardSnapshot::new(board, self.game_config, &self.graphs, &self.klv),
                     &lane_pool.deal.pool,
                     new_rows,
                     new_cols,
@@ -4609,7 +4609,7 @@ impl<
                 &movegen::BoardSnapshot::new(
                     &work_buffer.board_tiles,
                     self.game_config,
-                    self.graphs,
+                    &self.graphs,
                     &self.klv,
                 ),
                 seat_of::<TWO_SEATS, _>(&work_buffer.racks, &work_buffer.seat_racks, player_idx),
@@ -4762,7 +4762,7 @@ impl<
                 &movegen::BoardSnapshot::new(
                     &work_buffer.board_tiles,
                     self.game_config,
-                    self.graphs,
+                    &self.graphs,
                     &self.klv,
                 ),
                 rack,
@@ -6282,7 +6282,7 @@ impl<
             .memory
             .clone()
             .map_or(room, |limit| room.min(limit.room() / threads));
-        let (gc, graphs) = (self.game_config, self.graphs);
+        let (gc, graphs) = (self.game_config, &self.graphs);
         let (run_letters, like) = (&self.run_letters, &*self.klv);
         let (board_tiles, racks, scoreless) = (
             &self.work_buffer.board_tiles,
@@ -6932,7 +6932,7 @@ impl<
                 play.fmt(&movegen::BoardSnapshot::new(
                     &board_tiles,
                     self.game_config,
-                    self.graphs,
+                    &self.graphs,
                     &self.klv
                 ))?,
                 width = self.game_config.rack_size() as usize - rack.len(),
@@ -7472,7 +7472,7 @@ impl<
             BagArena::at_least(arenas, 1, tiles, position.bag_size, &limits)?;
             let mut search = BagSearch {
                 gc,
-                graphs: self.graphs,
+                graphs: &self.graphs,
                 klv: &self.klv,
                 sub: &mut sub,
                 mg: &mut mg,
@@ -7539,7 +7539,7 @@ impl<
         N: Sync,
     {
         let gc = sub.game_config;
-        let graphs = sub.graphs;
+        let graphs = &sub.graphs.clone(); // a share, as sub is lent on
         let may_stop = limits.is_limited();
         let PegBagProgress {
             position,
@@ -7957,7 +7957,7 @@ impl<
             shown,
         } = root;
         let gc = sub.game_config;
-        let graphs = sub.graphs;
+        let graphs = &sub.graphs.clone(); // a share, as sub is lent on
         let run_letters = &sub.run_letters.clone();
         let may_stop = limits.is_limited();
         let base = state.next;

@@ -1820,6 +1820,14 @@ pub struct Vocab<N: kwg::Node> {
     tables: Option<std::sync::Arc<anagrams::ArmTables>>,
 }
 
+// another share of the same graph and tables
+impl<N: kwg::Node> Clone for Vocab<N> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        self.with_tables(self.tables.clone())
+    }
+}
+
 impl<N: kwg::Node> Vocab<N> {
     pub fn new(
         game_config: &game_config::GameConfig,
