@@ -7522,7 +7522,7 @@ impl<
             lanes: _,
             arenas,
         } = progress;
-        let cuts = &cuts.unwrap_or(true);
+        let cuts = &*cuts;
         let tiles = gc.alphabet().len() as usize;
         match BagArena::at_least(arenas, 1, tiles, position.bag_size, limits) {
             Ok(()) => {}
@@ -8369,15 +8369,17 @@ impl PegBagPosition {
 // part: (k, n) values only the splits whose index is k mod n; the n parts'
 // rows, merged by their deals, are the whole search's. estimates: passes
 // follow plies only to their depth, valuing a cut-short line by its score.
-// mover_unknown: the mover holds this many tiles more than mover_rack, which
-// no one knows, dealt as the opponent's are: of the bag_size tiles off the
-// opponent's rack, the bag holds the rest. The search draws them with what the
-// mover's first move draws, which deals them alike, and checks that move
-// against the bag alone; a pass draws them alone, and a value cut short at
-// that move is the mean over their draws. roots: the moves it values
+// cuts: a move is no longer valued once it cannot win as often as the best one
+// valued before it. mover_unknown: the mover holds this many tiles more than
+// mover_rack, which no one knows, dealt as the opponent's are: of the bag_size
+// tiles off the opponent's rack, the bag holds the rest. The search draws them
+// with what the mover's first move draws, which deals them alike, and checks
+// that move against the bag alone; a pass draws them alone, and a value cut
+// short at that move is the mean over their draws. roots: the moves it values
 pub struct PegBagChoices {
     pub part: (usize, usize),
     pub estimates: bool,
+    pub cuts: bool,
     pub mover_unknown: usize,
     pub roots: PegBagRoots,
 }
@@ -8386,6 +8388,7 @@ impl PegBagChoices {
     pub const WHOLE: Self = Self {
         part: (0, 1),
         estimates: false,
+        cuts: true,
         mover_unknown: 0,
         roots: PegBagRoots::Every,
     };
@@ -8417,7 +8420,7 @@ pub struct PegBagProgress {
     challenged_off: bool,              // its choices'
     shown: Vec<u8>,                    // tiles a play challenged off showed
     steered: Vec<(movegen::Play, u8)>, // those not running
-    cuts: Option<bool>,
+    cuts: bool,
     state: PegBagState,
     endgames: u64,
     nodes: u64,
@@ -8426,22 +8429,6 @@ pub struct PegBagProgress {
 }
 
 impl PegBagProgress {
-    pub fn with_cuts(mut self) -> error::Returns<Self> {
-        if !self.state.order.is_empty() {
-            return Err("choose cuts before starting the pre-endgame search".into());
-        }
-        self.cuts = Some(true);
-        Ok(self)
-    }
-
-    pub fn without_cuts(mut self) -> error::Returns<Self> {
-        if !self.state.order.is_empty() {
-            return Err("choose cuts before starting the pre-endgame search".into());
-        }
-        self.cuts = Some(false);
-        Ok(self)
-    }
-
     // the root moves of PegBagRoots::Played: the move played alone, or a pass
     // where it was challenged off, refused where the board or the mover's rack
     // could not hold it
@@ -8617,7 +8604,7 @@ impl PegBagProgress {
             challenged_off,
             shown,
             steered: Vec::new(),
-            cuts: None,
+            cuts: choices.cuts,
             state: Default::default(),
             endgames: 0,
             nodes: 0,
@@ -14042,6 +14029,7 @@ mod tests {
             let choices = super::PegBagChoices {
                 part: (0, 1),
                 estimates: true,
+                cuts: true,
                 mover_unknown: 0,
                 roots: super::PegBagRoots::Every,
             };
@@ -18891,19 +18879,33 @@ mod tests {
         egs: &mut EndgameSolver<'_, kwg::Node24, kwg::Node24>,
         position: super::PegBagPosition,
     ) -> crate::error::Returns<Result<super::PegBagResult, super::PegUnsupported>> {
-        let progress =
-            super::PegBagProgress::new(egs.game_config, position, super::PegBagChoices::WHOLE)?;
-        egs.resume_peg(&mut progress.without_cuts()?, &super::Limits::NONE, 1, &[])
+        let choices = super::PegBagChoices {
+            part: (0, 1),
+            estimates: false,
+            cuts: false,
+            mover_unknown: 0,
+            roots: super::PegBagRoots::Every,
+        };
+        let mut progress = super::PegBagProgress::new(egs.game_config, position, choices)?;
+        egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[])
     }
 
     fn solve_peg_rows(
         egs: &mut EndgameSolver<'_, kwg::Node24, kwg::Node24>,
         position: super::PegBagPosition,
     ) -> (super::PegBagResult, Vec<super::PegBagRows>) {
-        let mut progress =
-            super::PegBagProgress::new(egs.game_config, position, super::PegBagChoices::WHOLE)
-                .and_then(super::PegBagProgress::without_cuts)
-                .unwrap();
+        let mut progress = super::PegBagProgress::new(
+            egs.game_config,
+            position,
+            super::PegBagChoices {
+                part: (0, 1),
+                estimates: false,
+                cuts: false,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Every,
+            },
+        )
+        .unwrap();
         let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]))
             .unwrap()
             .unwrap();
@@ -18969,13 +18971,13 @@ mod tests {
                 let mut answers = Vec::new();
                 for (cuts, threads) in [(false, 1), (true, 1), (true, 3)] {
                     let choices = super::PegBagChoices {
+                        part: (0, 1),
                         estimates,
-                        ..super::PegBagChoices::WHOLE
+                        cuts,
+                        mover_unknown: 0,
+                        roots: super::PegBagRoots::Every,
                     };
-                    let mut progress = super::PegBagProgress::new(&gc, position.clone(), choices);
-                    if cuts {
-                        progress = progress.unwrap().with_cuts();
-                    }
+                    let progress = super::PegBagProgress::new(&gc, position.clone(), choices);
                     let mut progress = progress.unwrap();
                     let result =
                         (egs.resume_peg(&mut progress, &super::Limits::NONE, threads, &[]))
@@ -19056,9 +19058,8 @@ mod tests {
                 let mut position = bag_position(&board, rack, &unseen_tally, bag_size, lead);
                 position.model = super::PegModel::InfoSets;
                 let uncut = uncut_peg(&mut egs, position.clone()).unwrap().unwrap();
-                let progress =
+                let mut progress =
                     super::PegBagProgress::new(&gc, position, super::PegBagChoices::WHOLE).unwrap();
-                let mut progress = progress.with_cuts().unwrap();
                 let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]))
                     .unwrap()
                     .unwrap();
@@ -19099,9 +19100,8 @@ mod tests {
                 let mut position = bag_position(&board, rack, &unseen_tally, 1, lead);
                 position.model = super::PegModel::InfoSets;
                 let uncut = uncut_peg(&mut egs, position.clone()).unwrap().unwrap();
-                let progress =
+                let mut progress =
                     super::PegBagProgress::new(&gc, position, super::PegBagChoices::WHOLE).unwrap();
-                let mut progress = progress.with_cuts().unwrap();
                 let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]))
                     .unwrap()
                     .unwrap();
@@ -19122,7 +19122,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bag_search_marks_its_cut_rows_and_cuts_unless_told_not_to() {
+    fn a_bag_search_marks_its_cut_rows() {
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
@@ -19138,17 +19138,15 @@ mod tests {
             unseen_tally[tile] += 1;
         }
         let position = bag_position(&board, &[5, 1, 20], &unseen_tally, 3, equity::Equity::ZERO);
-        let mut rows = |estimates: bool, cuts: Option<bool>, limits: &super::Limits| {
+        let mut rows = |estimates: bool, cuts: bool, limits: &super::Limits| {
             let choices = super::PegBagChoices {
+                part: (0, 1),
                 estimates,
-                ..super::PegBagChoices::WHOLE
+                cuts,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Every,
             };
             let mut progress = super::PegBagProgress::new(&gc, position.clone(), choices).unwrap();
-            progress = match cuts {
-                Some(true) => progress.with_cuts().unwrap(),
-                Some(false) => progress.without_cuts().unwrap(),
-                None => progress,
-            };
             (egs.resume_peg(&mut progress, limits, 1, &[]))
                 .unwrap()
                 .unwrap();
@@ -19170,14 +19168,13 @@ mod tests {
         };
         for estimates in [false, true] {
             for limits in [&super::Limits::NONE, &timed] {
-                let cut = rows(estimates, Some(true), limits);
+                let cut = rows(estimates, true, limits);
                 for (_, _, margin, exact, is_cut) in &cut {
                     assert_eq!(margin.is_none(), *is_cut);
                     assert!(!(*is_cut && *exact));
                 }
-                let whole = rows(estimates, Some(false), limits);
+                let whole = rows(estimates, false, limits);
                 assert!(whole.iter().all(|row| !row.4 && row.2.is_some()));
-                assert!(rows(estimates, None, limits) == cut);
             }
         }
     }
@@ -19278,6 +19275,7 @@ mod tests {
             let choices = super::PegBagChoices {
                 part: part.unwrap_or((0, 1)),
                 estimates: false,
+                cuts: true,
                 mover_unknown: 0,
                 roots: super::PegBagRoots::Every,
             };
@@ -19556,10 +19554,18 @@ mod tests {
         let whole = uncut_peg(&mut solver, position.clone()).unwrap().unwrap();
         assert!(whole.exact);
         for threads in [1, 2] {
-            let mut progress =
-                super::PegBagProgress::new(&gc, position.clone(), super::PegBagChoices::WHOLE)
-                    .and_then(super::PegBagProgress::without_cuts)
-                    .unwrap();
+            let mut progress = super::PegBagProgress::new(
+                &gc,
+                position.clone(),
+                super::PegBagChoices {
+                    part: (0, 1),
+                    estimates: false,
+                    cuts: false,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                },
+            )
+            .unwrap();
             let stopped = solver
                 .resume_peg(
                     &mut progress,
@@ -19608,11 +19614,18 @@ mod tests {
         let whole = uncut_peg(&mut full, position.clone()).unwrap().unwrap();
         for states in 1..full.work_buffer.table.held {
             let mut solver = new();
-            let mut progress =
-                super::PegBagProgress::new(&gc, position.clone(), super::PegBagChoices::WHOLE)
-                    .unwrap()
-                    .without_cuts()
-                    .unwrap();
+            let mut progress = super::PegBagProgress::new(
+                &gc,
+                position.clone(),
+                super::PegBagChoices {
+                    part: (0, 1),
+                    estimates: false,
+                    cuts: false,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                },
+            )
+            .unwrap();
             let limits = super::Limits {
                 time: None,
                 states: Some(states),
@@ -20735,10 +20748,18 @@ mod tests {
         let position = bag_position(&board, &[x, y], &unseen_tally, bag_size, e(1000));
         let result = uncut_peg(&mut egs, position.clone()).unwrap().unwrap();
         assert!(result.exact);
-        let progress =
-            super::PegBagProgress::new(&gc, position.clone(), super::PegBagChoices::WHOLE)
-                .and_then(super::PegBagProgress::without_cuts)
-                .unwrap();
+        let progress = super::PegBagProgress::new(
+            &gc,
+            position.clone(),
+            super::PegBagChoices {
+                part: (0, 1),
+                estimates: false,
+                cuts: false,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Every,
+            },
+        )
+        .unwrap();
         let mut reference = BagReference {
             gc: &gc,
             kwg: &kwg,
@@ -21084,10 +21105,18 @@ mod tests {
             position.model = super::PegModel::InfoSets;
             let (result, rows) = solve_peg_rows(&mut egs, position.clone());
             assert!(result.exact);
-            let progress =
-                super::PegBagProgress::new(&gc, position.clone(), super::PegBagChoices::WHOLE)
-                    .and_then(super::PegBagProgress::without_cuts)
-                    .unwrap();
+            let progress = super::PegBagProgress::new(
+                &gc,
+                position.clone(),
+                super::PegBagChoices {
+                    part: (0, 1),
+                    estimates: false,
+                    cuts: false,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                },
+            )
+            .unwrap();
             let mut reference = BagReference {
                 gc: &gc,
                 kwg: &kwg,
@@ -21363,11 +21392,18 @@ mod tests {
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-            let mut progress =
-                super::PegBagProgress::new(&gc, position.clone(), super::PegBagChoices::WHOLE)
-                    .unwrap()
-                    .without_cuts()
-                    .unwrap();
+            let mut progress = super::PegBagProgress::new(
+                &gc,
+                position.clone(),
+                super::PegBagChoices {
+                    part: (0, 1),
+                    estimates: false,
+                    cuts: false,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                },
+            )
+            .unwrap();
             let best = egs.resume_peg_best(&mut progress, &limits, 1, &[]);
             let best = best.unwrap().unwrap();
             assert!(best.moves.is_empty());
@@ -21530,11 +21566,18 @@ mod tests {
         for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
             let mut position = bag_position(&board, &[1], &unseen, 1, equity::Equity::ZERO);
             position.model = model;
-            let mut progress =
-                super::PegBagProgress::new(&gc, position, super::PegBagChoices::WHOLE)
-                    .unwrap()
-                    .without_cuts()
-                    .unwrap();
+            let mut progress = super::PegBagProgress::new(
+                &gc,
+                position,
+                super::PegBagChoices {
+                    part: (0, 1),
+                    estimates: false,
+                    cuts: false,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                },
+            )
+            .unwrap();
             let mut depth = 1;
             let mut advances = 0;
             for _ in 0..12 {
@@ -21683,11 +21726,11 @@ mod tests {
                     super::PegBagChoices {
                         part: (0, 1),
                         estimates: true,
+                        cuts: false,
                         mover_unknown: 0,
                         roots: super::PegBagRoots::Every,
                     },
                 )
-                .and_then(super::PegBagProgress::without_cuts)
                 .unwrap();
                 let estimated = egs
                     .resume_peg(&mut progress, &super::Limits::NONE, threads, &[])
@@ -21719,9 +21762,7 @@ mod tests {
     ) -> Option<Vec<(movegen::Play, f64, f64)>> {
         let gc = egs.game_config;
         let mut solve = |limits: &super::Limits| {
-            let mut progress = super::PegBagProgress::new(gc, position.clone(), choices())
-                .and_then(super::PegBagProgress::without_cuts)
-                .unwrap();
+            let mut progress = super::PegBagProgress::new(gc, position.clone(), choices()).unwrap();
             let result = (egs.resume_peg(&mut progress, limits, 1, &[]))
                 .unwrap()
                 .unwrap();
@@ -21793,6 +21834,7 @@ mod tests {
                         move || super::PegBagChoices {
                             part: (0, 1),
                             estimates,
+                            cuts: false,
                             mover_unknown,
                             roots: super::PegBagRoots::Every,
                         }
@@ -21886,12 +21928,11 @@ mod tests {
             let choices = super::PegBagChoices {
                 part: (0, 1),
                 estimates: false,
+                cuts: false,
                 mover_unknown: unknown,
                 roots: super::PegBagRoots::Played(play.clone(), true),
             };
-            let mut progress = super::PegBagProgress::new(&gc, position.clone(), choices)
-                .and_then(super::PegBagProgress::without_cuts)
-                .unwrap();
+            let mut progress = super::PegBagProgress::new(&gc, position.clone(), choices).unwrap();
             let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]))
                 .unwrap()
                 .unwrap();
@@ -22029,17 +22070,12 @@ mod tests {
                     let choices = super::PegBagChoices {
                         part,
                         estimates: false,
+                        cuts,
                         mover_unknown: 1,
                         roots: super::PegBagRoots::Every,
                     };
-                    let progress = super::PegBagProgress::new(&gc, position.clone(), choices);
-                    let mut progress = if cuts {
-                        progress.unwrap()
-                    } else {
-                        progress
-                            .and_then(super::PegBagProgress::without_cuts)
-                            .unwrap()
-                    };
+                    let mut progress =
+                        super::PegBagProgress::new(&gc, position.clone(), choices).unwrap();
                     let result =
                         (egs.resume_peg(&mut progress, &super::Limits::NONE, threads, &[]))
                             .unwrap()
@@ -22134,6 +22170,7 @@ mod tests {
                 super::PegBagChoices {
                     part: (0, 1),
                     estimates: true,
+                    cuts: true,
                     mover_unknown: 0,
                     roots: super::PegBagRoots::Every,
                 },
@@ -22188,12 +22225,11 @@ mod tests {
                     super::PegBagChoices {
                         part: (0, 1),
                         estimates: true,
+                        cuts: false,
                         mover_unknown: 0,
                         roots: super::PegBagRoots::Every,
                     },
                 )
-                .unwrap()
-                .without_cuts()
                 .unwrap();
                 let limits = super::Limits {
                     time: None,
@@ -22295,8 +22331,7 @@ mod tests {
         let full = full.unwrap().unwrap();
         let first = full.moves[0].play.clone();
         let choices = super::PegBagChoices::WHOLE;
-        let progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
-        let mut progress = progress.with_cuts().unwrap();
+        let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
         let cut = egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]);
         let cut = cut.unwrap().unwrap();
         assert!(cut.best_move == full.best_move && cut.win_pct == full.win_pct);
@@ -22331,8 +22366,14 @@ mod tests {
         }
         let position = bag_position(&board, &[1, 1], &unseen_tally, 2, equity::Equity::ZERO);
         let fresh = || {
-            super::PegBagProgress::new(&gc, position.clone(), super::PegBagChoices::WHOLE)
-                .and_then(super::PegBagProgress::without_cuts)
+            let choices = super::PegBagChoices {
+                part: (0, 1),
+                estimates: false,
+                cuts: false,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Every,
+            };
+            super::PegBagProgress::new(&gc, position.clone(), choices)
         };
         let rows = |moves: &[super::PegBagMove]| {
             (moves.iter())

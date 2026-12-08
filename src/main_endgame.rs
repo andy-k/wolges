@@ -1847,15 +1847,10 @@ fn solve_position<N: kwg::Node>(
                 },
                 endgame::PegBagChoices {
                     estimates: solving.peg_estimates && !solving.peg_exact_pass,
+                    cuts: (solving.peg_cuts).unwrap_or_else(|| solving.limits.time.is_none()),
                     ..endgame::PegBagChoices::WHOLE
                 },
             )?;
-            match solving.peg_cuts {
-                Some(true) => progress = progress.with_cuts()?,
-                Some(false) => progress = progress.without_cuts()?,
-                None if solving.limits.time.is_some() => progress = progress.without_cuts()?,
-                None => {}
-            }
             let named = |play: &movegen::Play| -> error::Returns<String> {
                 Ok(match play {
                     movegen::Play::Exchange { tiles } if tiles.is_empty() => "pass".to_string(),

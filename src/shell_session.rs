@@ -5584,6 +5584,7 @@ fn pre_endgame_progress(
     let choices = endgame::PegBagChoices {
         part: (0, 1),
         estimates: false,
+        cuts: true,
         mover_unknown: unknown,
         roots,
     };
@@ -8837,12 +8838,11 @@ mod tests {
         let choices = endgame::PegBagChoices {
             part: (0, 1),
             estimates: false,
+            cuts: false,
             mover_unknown: unknown,
             roots,
         };
-        (endgame::PegBagProgress::new(game_config, position, choices))
-            .and_then(|progress| progress.without_cuts())
-            .unwrap()
+        (endgame::PegBagProgress::new(game_config, position, choices)).unwrap()
     }
 
     // a pre-endgame's moves, searched to the end, best first, each with its
