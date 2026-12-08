@@ -777,8 +777,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "stop the current job where it is, saying what it found so far: the same command again goes on where it stopped",
     ),
     (
+        "board",
+        "show the board, each player's score and rack, the tiles unseen, and how the game ended, if it has",
+    ),
+    ("list", "list the moves, a row each, with their notes"),
+    (
         "show",
-        "show the board, the racks, the scores, and the moves",
+        "show the board, the racks, the scores, and the moves: board and list",
     ),
     (
         "gen [N]",
@@ -832,7 +837,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "gcg words OUT PATH...",
         "write to OUT, a new file, a line for each word each move of the GCG files (or a directory's .gcg files) formed",
     ),
-    ("r, p, k, b", "short for rack, play, gen (kibitz), and show"),
+    (
+        "r, p, k, b, l",
+        "short for rack, play, gen, board, and list",
+    ),
     ("z", "short for pause"),
     ("help", "this list"),
     ("exit", "leave the shell"),
@@ -1586,7 +1594,8 @@ impl Session {
             "r" => Some("rack"),
             "p" => Some("play"),
             "k" => Some("gen"),
-            "b" => Some("show"),
+            "b" => Some("board"),
+            "l" => Some("list"),
             "z" => Some("pause"),
             _ => None,
         };
@@ -2430,6 +2439,8 @@ impl Session {
                 return Ok(());
             }
             "show" => return self.show(),
+            "board" => return self.board(),
+            "list" => return self.list(),
             "pause" => {
                 if !args.is_empty() {
                     return Err("pause takes nothing more".into());
@@ -3322,15 +3333,51 @@ impl Session {
         })
     }
 
+    // the board, the players, and the moves, as board then list, the game's
+    // end last
     fn show(&self) -> error::Returns<()> {
         if !self.printing {
             return Ok(());
         }
-        let mut out = self.out();
         let Some(game) = &self.game else {
-            writeln!(out, "no game: new to start one")?;
+            writeln!(self.out(), "no game: new to start one")?;
             return Ok(());
         };
+        self.board_rows()?;
+        self.move_rows(game)?;
+        self.over_row(game)
+    }
+
+    // the board, the players, and whether the game is over, in rows of a
+    // number fixed by the board and the players
+    fn board(&self) -> error::Returns<()> {
+        if !self.printing {
+            return Ok(());
+        }
+        let Some(game) = &self.game else {
+            writeln!(self.out(), "no game: new to start one")?;
+            return Ok(());
+        };
+        self.board_rows()?;
+        self.over_row(game)
+    }
+
+    // the moves, a row each
+    fn list(&self) -> error::Returns<()> {
+        if !self.printing {
+            return Ok(());
+        }
+        let Some(game) = &self.game else {
+            writeln!(self.out(), "no game: new to start one")?;
+            return Ok(());
+        };
+        self.move_rows(game)
+    }
+
+    // the board, then a row a player (its seat, score, and rack), and the
+    // tiles the side to move has not seen
+    fn board_rows(&self) -> error::Returns<()> {
+        let mut out = self.out();
         let alphabet = self.game_config.alphabet();
         display::print_board(
             alphabet,
@@ -3381,6 +3428,13 @@ impl Session {
             self.spare_unseen.set(unseen);
             written?;
         }
+        Ok(())
+    }
+
+    // a row a move, the moves ahead of the one shown marked ~; its notes under
+    // it
+    fn move_rows(&self, game: &Game) -> error::Returns<()> {
+        let mut out = self.out();
         if self.kwg.is_some() {
             let (mut replay, mut rng) = self.dealt(game)?;
             let walk = self.walk_vocab()?;
@@ -3439,6 +3493,13 @@ impl Session {
             }
             self.spare_state.set(Some(replay.state));
         }
+        Ok(())
+    }
+
+    // whether the game is over, and how: the final scores, a loss on a
+    // challenge, and points lost for time
+    fn over_row(&self, game: &Game) -> error::Returns<()> {
+        let mut out = self.out();
         if let Some(final_scores) = &self.final_scores {
             let time = game
                 .at
