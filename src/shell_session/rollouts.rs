@@ -43,11 +43,13 @@ impl Session {
             Some(n) if args.len() == 1 && n.parse::<u64>().is_ok() => {
                 self.caller_sim_run(n.parse::<u64>()?)
             }
-            Some(verb @ ("add" | "remove" | "pause" | "resume" | "drop")) => {
+            Some(verb @ ("add" | "remove" | "pause" | "resume" | "drop" | "pin" | "unpin")) => {
                 let change = match verb {
                     "add" => sim::SimChange::Add,
                     "remove" => sim::SimChange::Remove,
                     "resume" => sim::SimChange::Resume,
+                    "pin" => sim::SimChange::Pin,
+                    "unpin" => sim::SimChange::Unpin,
                     _ => sim::SimChange::Pause,
                 };
                 self.caller_sim_change(change, &args[1..])
@@ -69,7 +71,7 @@ impl Session {
                 self.caller = None;
                 Ok(())
             }
-            _ => Err("with sim new's sim: sim [ITERATIONS], sim add MOVE [bonus POINTS | withdraw], sim remove|pause|resume MOVE, sim show [N], sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., or sim stop".into()),
+            _ => Err("with sim new's sim: sim [ITERATIONS], sim add MOVE [bonus POINTS | withdraw], sim remove|pause|resume MOVE, sim pin|unpin MOVE, sim show [N], sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., or sim stop".into()),
         }
     }
 
@@ -225,7 +227,8 @@ impl Session {
     }
 
     // a candidate added, removed (its rollouts forgotten), paused (held out,
-    // its rollouts kept; sim drop too), or resumed, said with where it stood
+    // its rollouts kept; sim drop too), resumed, pinned, or unpinned, said
+    // with where it stood
     fn caller_sim_change(&mut self, change: sim::SimChange, args: &[String]) -> error::Returns<()> {
         let held = self.caller_held(args)?;
         let was = self.caller_sim()?.sim.change(change, &held);
@@ -280,11 +283,12 @@ impl Session {
             };
             writeln!(
                 out,
-                "{:>3}. {}{} [{}] n {}: win% {}, equity {} (spread {}, leaves {}), objective {}, static {:.3}",
+                "{:>3}. {}{} [{}{}] n {}: win% {}, equity {} (spread {}, leaves {}), objective {}, static {:.3}",
                 rank + 1,
                 c.play.fmt(&snapshot)?,
                 if c.challenged_off { " withdrawn" } else { "" },
                 c.state.name(),
+                if c.pinned { ", pinned" } else { "" },
                 c.equity.count(),
                 stat(&c.win),
                 stat(&c.equity),

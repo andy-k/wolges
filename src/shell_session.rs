@@ -887,6 +887,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "with sim new's sim, take a candidate out and forget its rollouts, hold it out with them kept, or let it run again",
     ),
     (
+        "sim pin|unpin MOVE",
+        "with sim new's sim, keep a candidate from being pruned (added as sim add adds it if it is not one, run again if it was pruned), or let it be pruned again",
+    ),
+    (
         "sim prune EVERY Z DECIDED | off",
         "with sim new's sim, every EVERY iterations prune each running candidate behind the leader by Z standard errors, a chance to win within DECIDED of 0 or 1 counting as decided; off, prune none (as at first)",
     ),
@@ -1350,7 +1354,7 @@ impl Session {
                 self.act_on_job(n, line, words)?;
                 Ok(Some(n))
             }
-            ("sim", Some("add" | "pin" | "drop" | "against" | "show"))
+            ("sim", Some("add" | "pin" | "unpin" | "drop" | "against" | "show"))
             | ("sim", Some("remove" | "pause" | "resume" | "prune" | "z" | "set")) => {
                 let n = match self.current_of(&Work::Sim) {
                     Ok(n) => n,
@@ -4657,7 +4661,7 @@ impl Session {
     // and the rest): none for a command that names none
     fn numbers_written_out(&mut self, words: &[String]) -> error::Returns<Option<Vec<String>>> {
         let at = match (words[0].as_str(), words.get(1).map(String::as_str)) {
-            ("sim", Some("add" | "drop" | "pin" | "against")) => 2,
+            ("sim", Some("add" | "drop" | "pin" | "unpin" | "against")) => 2,
             (
                 "endgame",
                 Some("add" | "remove" | "pause" | "resume" | "draws" | "only" | "first"),
@@ -10896,6 +10900,33 @@ mod tests {
         assert!(run(&mut session, "sim prune 4 2").is_err());
         run(&mut session, GAME[2]).unwrap();
         assert!(session.caller.is_none());
+    }
+
+    #[test]
+    #[inline]
+    fn sim_new_keeps_a_pinned_candidate_from_being_pruned() {
+        let mut session = session();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "gen 2").unwrap();
+        let texts = (session.listed_moves.clone().iter())
+            .map(|(play, _)| session.play_text(play).unwrap())
+            .collect::<Vec<_>>();
+        run(&mut session, "sim new plies 2 seed 1 known ?").unwrap();
+        run(&mut session, &format!("sim add {}", texts[0])).unwrap();
+        for text in &texts {
+            run(&mut session, &format!("sim pin {text}")).unwrap();
+        }
+        run(&mut session, "sim prune 4 0 0").unwrap();
+        run(&mut session, "sim 16").unwrap();
+        let sim = &session.caller.as_ref().unwrap().sim;
+        assert!((sim.candidates.iter()).all(|c| c.pinned
+            && matches!(c.state, wolges::sim::SimState::Running)
+            && c.equity.count() == 16.0));
+        run(&mut session, &format!("sim unpin {}", texts[1])).unwrap();
+        let sim = &session.caller.as_ref().unwrap().sim;
+        assert!(sim.candidates[0].pinned && !sim.candidates[1].pinned);
     }
 
     #[test]
