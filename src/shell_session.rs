@@ -434,10 +434,12 @@ impl Work {
     }
 }
 
-// what main_shell hears while it waits: a line read, or a job's thread ended
+// what main_shell hears while it waits: a line read, a job's thread ended, or
+// Ctrl-C
 pub enum Event {
     Read(rustyline::Result<String>),
     Done,
+    Interrupt,
 }
 
 // a job: its number, what it does, the position it is of (as ps says it, and
@@ -791,7 +793,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "source FILE",
-        "run the commands in FILE as a job, a line at a time, each to its end unless it ends with &, the lines typed running between them (a file sourced while one runs waits for it)",
+        "run the commands in FILE as a job, a line at a time, each to its end unless it ends with &, the lines typed running between them (a file sourced while one runs waits for it; Ctrl-C stops it)",
     ),
     (
         "COMMAND &",
@@ -928,6 +930,12 @@ impl Session {
             self.bots_move()?;
         }
         Ok(started)
+    }
+
+    // the flag that stops what runs here: a solve stops at it as at a limit
+    // (endgame::Limits::stop), its work kept to go on with
+    pub fn pause(&self) -> &'static std::sync::atomic::AtomicBool {
+        self.pause
     }
 
     // where a job's thread, the line reader, and Ctrl-C say what happened
@@ -8927,9 +8935,9 @@ mod tests {
         let mut paused = session();
         run(&mut paused, "new 7").unwrap();
         small_endgame(&mut paused, (0, 0));
-        paused.pause.store(true, seq_cst);
+        paused.pause().store(true, seq_cst);
         run(&mut paused, "endgame").unwrap();
-        paused.pause.store(false, seq_cst);
+        paused.pause().store(false, seq_cst);
         assert!(!answered_at_once(&mut paused, &state).0);
         run(&mut paused, "endgame").unwrap();
         assert_eq!(answered_at_once(&mut paused, &state), answer);

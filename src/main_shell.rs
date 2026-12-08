@@ -61,12 +61,15 @@ struct Shell {
     typed: std::collections::VecDeque<String>,
     waiting: Option<Waiting>,
     reading: bool,
+    sourcing: &'static std::sync::atomic::AtomicBool,
 }
 
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
     let mut rl = rlhelper::new_rl_editor()?;
+    // Ctrl-C at the prompt does nothing: the line typed stays
+    rl.bind_sequence(rustyline::KeyEvent::ctrl('C'), rustyline::Cmd::Noop);
     let terminal = std::io::stdin().is_terminal();
     let prompt = if terminal { ">> " } else { "" };
     // at a terminal, a sim or an endgame runs as a job, saying what it finds
@@ -86,6 +89,13 @@ fn main() -> error::Returns<()> {
         Box::leak(Box::new(std::sync::Arc::new(cli.game.make_game_config()?))),
         printer,
     )?;
+    // Ctrl-C never ends the shell (ctrl_c): it stops a wait or a sleep typed,
+    // and a file sourced with the command of it that runs; at any other time
+    // it does nothing
+    let pause = session.pause();
+    let sourcing: &'static _ = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
+    let interrupts = session.events();
+    ctrlc::set_handler(move || ctrl_c(sourcing, pause, &interrupts))?;
     // lines are read on a thread of their own, each once the shell has nothing
     // to run, so that the prompt shows while jobs run
     let (ready, read_ready) = std::sync::mpsc::channel::<()>();
@@ -108,6 +118,7 @@ fn main() -> error::Returns<()> {
         typed: Default::default(),
         waiting: None,
         reading: false,
+        sourcing,
     };
     loop {
         session.stop_late_jobs()?;
@@ -133,7 +144,14 @@ fn main() -> error::Returns<()> {
         }
         if let Some((line, name, line_num)) = shell.next_file_line(&session) {
             writeln!(session.out(), "{name}:{line_num}> {line}")?;
-            if !run_line(&mut shell, &mut session, &line, false)? {
+            shell
+                .sourcing
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let went_on = run_line(&mut shell, &mut session, &line, false);
+            shell
+                .sourcing
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            if !went_on? {
                 break;
             }
             continue;
@@ -153,10 +171,7 @@ fn main() -> error::Returns<()> {
                     // a paste of several lines comes back as one: each line is
                     // a command of its own, run in the order pasted
                     Ok(text) => shell.typed.extend(text::lines(&text).map(String::from)),
-                    Err(rustyline::error::ReadlineError::Interrupted) => {
-                        writeln!(std::io::stdout(), "CTRL-C")?;
-                        break;
-                    }
+                    Err(rustyline::error::ReadlineError::Interrupted) => {}
                     Err(rustyline::error::ReadlineError::Eof) => {
                         writeln!(std::io::stdout(), "CTRL-D")?;
                         break;
@@ -168,6 +183,10 @@ fn main() -> error::Returns<()> {
                 }
             }
             Some(shell_session::Event::Done) => session.reap_jobs()?,
+            Some(shell_session::Event::Interrupt) => {
+                pause.store(false, std::sync::atomic::Ordering::SeqCst);
+                shell.interrupted(&mut session)?;
+            }
             None => {}
         }
     }
@@ -208,6 +227,27 @@ impl Shell {
             .into_iter()
             .flatten()
             .min()
+    }
+
+    // Ctrl-C: a wait or a sleep typed ends; else the file that runs stops, and
+    // the job its line runs, the files waiting in line left to run
+    fn interrupted(&mut self, session: &mut shell_session::Session) -> error::Returns<()> {
+        if self.waiting.take().is_some() {
+            return Ok(());
+        }
+        if let Some(file) = self.files.pop_front() {
+            if let Some(Waiting::Job(n)) = file.waiting
+                && session.has_job(n)
+            {
+                session.kill_job(n)?;
+            }
+            writeln!(
+                session.out(),
+                "{}: stopped by Ctrl-C, the lines after it not run",
+                file.name
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -414,6 +454,22 @@ fn seconds_of(seconds: &str) -> error::Returns<std::time::Duration> {
     )?)
 }
 
+// what Ctrl-C does (main's handler): while a file's line runs here (sourcing),
+// it raises pause, which stops the command as the pause command would; and it
+// says so to the shell, which stops a wait or a sleep typed, else the file
+// that runs
+fn ctrl_c(
+    sourcing: &std::sync::atomic::AtomicBool,
+    pause: &std::sync::atomic::AtomicBool,
+    events: &std::sync::mpsc::Sender<shell_session::Event>,
+) {
+    if sourcing.load(std::sync::atomic::Ordering::SeqCst) {
+        pause.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    // with the shell gone, no one is there to hear it
+    events.send(shell_session::Event::Interrupt).ok();
+}
+
 // shell_words::split, but with a backslash an ordinary character, as it is in
 // a Windows path (C:\a\b.txt): '...' and "..." group a word, with no escape in
 // either, and a # that begins a word begins a comment
@@ -478,7 +534,30 @@ fn split_keeping_backslashes(line: &str) -> Result<Vec<String>, shell_words::Par
 
 #[cfg(test)]
 mod tests {
-    use super::split_keeping_backslashes;
+    use super::{ctrl_c, split_keeping_backslashes};
+
+    #[test]
+    #[inline]
+    fn ctrl_c_stops_a_files_command_and_is_heard() {
+        // while a file's line runs here, Ctrl-C raises the flag that stops its
+        // command; at any time the shell hears it
+        let seq_cst = std::sync::atomic::Ordering::SeqCst;
+        let [sourcing, pause] = [false; 2].map(std::sync::atomic::AtomicBool::new);
+        let (events, heard) = std::sync::mpsc::channel();
+        ctrl_c(&sourcing, &pause, &events);
+        assert!(!pause.load(seq_cst));
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(super::shell_session::Event::Interrupt)
+        ));
+        sourcing.store(true, seq_cst);
+        ctrl_c(&sourcing, &pause, &events);
+        assert!(pause.load(seq_cst));
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(super::shell_session::Event::Interrupt)
+        ));
+    }
 
     #[test]
     #[inline]
