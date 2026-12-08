@@ -1586,7 +1586,17 @@ mod tests {
             simmer::Simmer::new(&f.gc, simmer::RolloutPolicy { positional: None }).unwrap();
         original.set_preempty(Some(&move_filter::GenMoves::Unfiltered));
         original
-            .prepare(&f.gc, &state, &simmer::SimChoices::new(1, false, &[]))
+            .prepare(
+                &f.gc,
+                &state,
+                &simmer::SimChoices {
+                    num_sim_plies: 1,
+                    report_win_prob: false,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
+            )
             .unwrap();
         let mut worker = original.prepared_clone(&f.gc).unwrap();
         assert!(worker.preempty_enabled());

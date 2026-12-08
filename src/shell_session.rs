@@ -6011,7 +6011,13 @@ mod tests {
         (simmer.prepare(
             session.game_config,
             &session.filled_state(),
-            &simmer::SimChoices::new(2, false, &kept),
+            &simmer::SimChoices {
+                num_sim_plies: 2,
+                report_win_prob: false,
+                kept_leaves: &kept,
+                packed: &[],
+                opponents_pass: false,
+            },
         ))
         .unwrap();
         let pristine = simmer.prepared_state().clone();

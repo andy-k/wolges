@@ -136,24 +136,6 @@ pub struct SimChoices<'a> {
     pub opponents_pass: bool,
 }
 
-impl<'a> SimChoices<'a> {
-    // none packed, the opponents not passing
-    #[inline(always)]
-    pub fn new(
-        num_sim_plies: usize,
-        report_win_prob: bool,
-        kept_leaves: &'a [(Vec<u8>, f64)],
-    ) -> Self {
-        Self {
-            num_sim_plies,
-            report_win_prob,
-            kept_leaves,
-            packed: &[],
-            opponents_pass: false,
-        }
-    }
-}
-
 // how a simmer's rollouts play, for its life: positional, a term added to each
 // move's equity besides its score and leave (none: those alone)
 pub struct RolloutPolicy {
@@ -456,9 +438,11 @@ impl<
             game_config,
             &other.initial_game_state,
             &SimChoices {
+                num_sim_plies: other.num_sim_plies,
+                report_win_prob: other.wants_win_prob,
+                kept_leaves: &[],
                 packed: &other.kept,
                 opponents_pass: other.opponents_pass,
-                ..SimChoices::new(other.num_sim_plies, other.wants_win_prob, &[])
             },
             Some(&other.census),
         )?;
@@ -1632,7 +1616,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(0, false, &[]),
+            &SimChoices {
+                num_sim_plies: 0,
+                report_win_prob: false,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         t_prepare_iteration(&mut simmer, None).unwrap();
@@ -1719,7 +1709,13 @@ mod tests {
                 &mut simmer,
                 &game_config,
                 &game_state,
-                &SimChoices::new(2, false, &[]),
+                &SimChoices {
+                    num_sim_plies: 2,
+                    report_win_prob: false,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             simmer.reseed(seed);
@@ -1746,7 +1742,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(2, false, &[]),
+            &SimChoices {
+                num_sim_plies: 2,
+                report_win_prob: false,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         let pristine = simmer.prepared_state().clone();
@@ -1872,7 +1874,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(2, false, &[]),
+            &SimChoices {
+                num_sim_plies: 2,
+                report_win_prob: false,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         let bag = simmer.game_state.bag.len();
@@ -1949,7 +1957,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(2, false, &[]),
+            &SimChoices {
+                num_sim_plies: 2,
+                report_win_prob: false,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         assert_eq!(simmer.initial_game_state.turn, 0);
@@ -2040,7 +2054,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(2, false, &[]),
+            &SimChoices {
+                num_sim_plies: 2,
+                report_win_prob: false,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         t_prepare_iteration(&mut simmer, None).unwrap();
@@ -2093,7 +2113,13 @@ mod tests {
                 &mut simmer,
                 &game_config,
                 &game_state,
-                &SimChoices::new(0, false, &[]),
+                &SimChoices {
+                    num_sim_plies: 0,
+                    report_win_prob: false,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             t_prepare_iteration(&mut simmer, None).unwrap();
@@ -2154,7 +2180,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(0, false, &[]),
+            &SimChoices {
+                num_sim_plies: 0,
+                report_win_prob: false,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         t_prepare_iteration(&mut simmer, None).unwrap();
@@ -2221,7 +2253,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(0, false, &[]),
+            &SimChoices {
+                num_sim_plies: 0,
+                report_win_prob: false,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         t_prepare_iteration(&mut simmer, None).unwrap();
@@ -2280,8 +2318,11 @@ mod tests {
                 game_config,
                 &game_state,
                 &SimChoices {
+                    num_sim_plies: plies,
+                    report_win_prob: false,
+                    kept_leaves: &[],
+                    packed: &[],
                     opponents_pass,
-                    ..SimChoices::new(plies, false, &[])
                 },
             )
             .unwrap();
@@ -2334,7 +2375,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(2, false, &kept_leaves),
+            &SimChoices {
+                num_sim_plies: 2,
+                report_win_prob: false,
+                kept_leaves: &kept_leaves,
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         for seed in 0..20 {
@@ -2396,7 +2443,13 @@ mod tests {
                 &mut simmer,
                 &game_config,
                 &game_state,
-                &SimChoices::new(4, false, &[]),
+                &SimChoices {
+                    num_sim_plies: 4,
+                    report_win_prob: false,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             let pristine = simmer.prepared_state().clone();
@@ -2473,11 +2526,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(
-                4,
-                false,
-                &[(vowels.clone(), 3.0), (consonants.clone(), 1.0)],
-            ),
+            &SimChoices {
+                num_sim_plies: 4,
+                report_win_prob: false,
+                kept_leaves: &[(vowels.clone(), 3.0), (consonants.clone(), 1.0)],
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         let pristine = simmer.prepared_state().clone();
@@ -2507,7 +2562,13 @@ mod tests {
             &mut simmer,
             &game_config,
             &game_state,
-            &SimChoices::new(4, false, &[]),
+            &SimChoices {
+                num_sim_plies: 4,
+                report_win_prob: false,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         assert!(simmer.kept.is_empty());
@@ -2541,7 +2602,13 @@ mod tests {
             &mut from_list,
             &game_config,
             &game_state,
-            &SimChoices::new(4, false, &listed),
+            &SimChoices {
+                num_sim_plies: 4,
+                report_win_prob: false,
+                kept_leaves: &listed,
+                packed: &[],
+                opponents_pass: false,
+            },
         )
         .unwrap();
         let mut from_packed =
@@ -2551,12 +2618,15 @@ mod tests {
             &game_config,
             &game_state,
             &SimChoices {
+                num_sim_plies: 4,
+                report_win_prob: false,
+                kept_leaves: &[],
                 packed: &[KeptLeaves {
                     seat: opponent,
                     leaves: packed.clone(),
                     racks: None,
                 }],
-                ..SimChoices::new(4, false, &[])
+                opponents_pass: false,
             },
         )
         .unwrap();
@@ -2582,12 +2652,15 @@ mod tests {
             &game_config,
             &game_state,
             &SimChoices {
+                num_sim_plies: 4,
+                report_win_prob: false,
+                kept_leaves: &[],
                 packed: &[KeptLeaves {
                     seat: opponent,
                     leaves: std::sync::Arc::new(weightless),
                     racks: None,
                 }],
-                ..SimChoices::new(4, false, &[])
+                opponents_pass: false,
             },
         )
         .unwrap();
@@ -2642,8 +2715,11 @@ mod tests {
             &game_config,
             &game_state,
             &SimChoices {
+                num_sim_plies: 2,
+                report_win_prob: false,
+                kept_leaves: &[(next, 1.0)],
                 packed: &[KeptLeaves::listed(2, &[(after.clone(), 1.0)])],
-                ..SimChoices::new(2, false, &[(next, 1.0)])
+                opponents_pass: false,
             },
         )
         .unwrap();
@@ -2752,7 +2828,13 @@ mod tests {
                 &mut simmer,
                 &game_config,
                 &game_state,
-                &SimChoices::new(2, false, &[]),
+                &SimChoices {
+                    num_sim_plies: 2,
+                    report_win_prob: false,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             t_prepare_iteration(&mut simmer, None).unwrap();
@@ -2942,14 +3024,26 @@ mod tests {
                 &mut full,
                 &game_config,
                 &game_state,
-                &SimChoices::new(2, true, &[]),
+                &SimChoices {
+                    num_sim_plies: 2,
+                    report_win_prob: true,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             t_prepare(
                 &mut lean,
                 &game_config,
                 &game_state,
-                &SimChoices::new(2, true, &[]),
+                &SimChoices {
+                    num_sim_plies: 2,
+                    report_win_prob: true,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             let pristine = full.prepared_state().clone();
@@ -3033,7 +3127,13 @@ mod tests {
                 &mut simmer,
                 &game_config,
                 &game_state,
-                &SimChoices::new(3, true, &[]),
+                &SimChoices {
+                    num_sim_plies: 3,
+                    report_win_prob: true,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             simmer.reseed(seed);
@@ -3118,14 +3218,26 @@ mod tests {
                 &mut set,
                 &game_config,
                 &game_state,
-                &SimChoices::new(2, false, &[]),
+                &SimChoices {
+                    num_sim_plies: 2,
+                    report_win_prob: false,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             t_prepare(
                 &mut set,
                 &game_config,
                 &game_state,
-                &SimChoices::new(4, false, &[]),
+                &SimChoices {
+                    num_sim_plies: 4,
+                    report_win_prob: false,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             let mut made = Simmer::new(&game_config, RolloutPolicy { positional: None }).unwrap();
@@ -3133,7 +3245,13 @@ mod tests {
                 &mut made,
                 &game_config,
                 &game_state,
-                &SimChoices::new(4, false, &[]),
+                &SimChoices {
+                    num_sim_plies: 4,
+                    report_win_prob: false,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
             )
             .unwrap();
             assert_eq!(set.win_prob_weightage, made.win_prob_weightage);
@@ -3203,8 +3321,11 @@ mod tests {
                 &game_config,
                 &game_state,
                 &SimChoices {
+                    num_sim_plies: 4,
+                    report_win_prob: true,
+                    kept_leaves: &[],
+                    packed: &[],
                     opponents_pass: true,
-                    ..SimChoices::new(4, true, &[])
                 },
             )
             .unwrap();
@@ -3273,8 +3394,11 @@ mod tests {
                     &game_config,
                     &game_state,
                     &SimChoices {
+                        num_sim_plies: 3,
+                        report_win_prob: true,
+                        kept_leaves: &[],
+                        packed: &[],
                         opponents_pass,
-                        ..SimChoices::new(3, true, &[])
                     },
                 )
                 .unwrap();
@@ -3351,7 +3475,13 @@ mod tests {
                         &mut simmer,
                         &game_config,
                         &game_state,
-                        &SimChoices::new(plies, true, &[]),
+                        &SimChoices {
+                            num_sim_plies: plies,
+                            report_win_prob: true,
+                            kept_leaves: &[],
+                            packed: &[],
+                            opponents_pass: false,
+                        },
                     )
                     .unwrap();
                     let pristine = simmer.prepared_state().clone();
@@ -3491,7 +3621,13 @@ mod tests {
                             &mut simmer,
                             &gc,
                             &game_state,
-                            &SimChoices::new(3, false, &[]),
+                            &SimChoices {
+                                num_sim_plies: 3,
+                                report_win_prob: false,
+                                kept_leaves: &[],
+                                packed: &[],
+                                opponents_pass: false,
+                            },
                         )
                         .unwrap();
                         simmer.reseed(seed);
@@ -3618,7 +3754,13 @@ mod tests {
                     &mut simmer,
                     &game_config,
                     &game_state,
-                    &SimChoices::new(2, true, &[]),
+                    &SimChoices {
+                        num_sim_plies: 2,
+                        report_win_prob: true,
+                        kept_leaves: &[],
+                        packed: &[],
+                        opponents_pass: false,
+                    },
                 )
                 .unwrap();
                 let pristine = simmer.prepared_state().clone();
