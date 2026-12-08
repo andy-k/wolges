@@ -473,6 +473,11 @@ impl Default for Steer {
 // main_shell's line editor
 pub type Printer = std::sync::Arc<std::sync::Mutex<dyn FnMut(String) -> error::Returns<()> + Send>>;
 
+// the inference each inference job holds (infer show's, or infer import's), by
+// the job's number, for threats and reply to take as inferred N
+type Inferences =
+    std::sync::Arc<std::sync::Mutex<fash::MyHashMap<usize, wolges::inferred::Inferred>>>;
+
 // what a job does: a sim, an endgame (with tiles in the bag, a pre-endgame), a
 // threats question, or an inference, as ps names it
 pub enum Work {
@@ -697,6 +702,8 @@ pub struct Session {
     live: bool, // whether the prompt shows, so that lines go above it
     how_far: std::sync::Arc<std::sync::Mutex<String>>, // a job's, ps reads it
     imported: Option<wolges::inferred::Inferred>, // infer import's last
+    job_number: Option<usize>, // the job this session runs, if it runs one
+    inferences: Inferences, // each inference job's, shared by every job
     hush: std::sync::Arc<std::sync::atomic::AtomicBool>, // a stop says nothing
     sim_left: u64, // the iterations the last sim run stopped short of
     kibitz: Option<usize>, // how many of a rack's moves to list once known
@@ -941,6 +948,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "the same, the opponent known to hold TILES: their racks hold them, and of the leaves weighed only those holding them count, if any do",
     ),
     (
+        "reply N inferred N",
+        "the same, the opponent's leaves those of the inference job N holds (infer show's, or infer import's)",
+    ),
+    (
         "reply N kept LEAVE WEIGHT ...",
         "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
     ),
@@ -979,6 +990,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "threats ... known TILES",
         "the same, the opponent known to hold TILES",
+    ),
+    (
+        "threats ... inferred N",
+        "the same, the opponent's leaves those of the inference job N holds",
     ),
     (
         "threats ... kept LEAVE WEIGHT ...",
@@ -1156,6 +1171,8 @@ impl Session {
             live: false,
             how_far: Default::default(),
             imported: None,
+            job_number: None,
+            inferences: Default::default(),
             hush: Default::default(),
             sim_left: 0,
             kibitz: None,
@@ -1338,6 +1355,8 @@ impl Session {
             return Err(err);
         }
         let number = self.take_job_number();
+        session.job_number = Some(number);
+        session.inferences.clone_from(&self.inferences);
         let at = match &self.game {
             Some(game) => format!(
                 "move {}, player {} to move",
@@ -1531,6 +1550,7 @@ impl Session {
         self.stop_job(n)?;
         let at = (self.jobs.iter().position(|job| job.number == n)).ok_or("no such job")?;
         let slot = self.jobs.swap_remove(at);
+        (self.inferences.lock().map_err(|_| "a job failed")?).remove(&n);
         if let Some(JobRun::Held(mut session)) = slot.run {
             session.end_sim();
             session.kept_endgame = None;
