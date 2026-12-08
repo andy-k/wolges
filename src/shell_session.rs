@@ -626,6 +626,8 @@ pub struct Session {
     memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
     pause: &'static std::sync::atomic::AtomicBool, // stops a job's step
+    pass_stop: &'static std::sync::atomic::AtomicBool, // a solve's, at a pass
+    pass_ended: &'static std::sync::atomic::AtomicBool, // a pass ended there
     printer: Option<Printer>, // main_shell's, for a job's lines
     jobs: Vec<JobSlot>,
     current: Option<usize>,    // the job sim and endgame commands act on (fg)
@@ -948,6 +950,8 @@ impl Session {
             memory,
             kept_endgame: None,
             pause: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
+            pass_stop: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
+            pass_ended: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
             printer,
             jobs: Vec::new(),
             current: None,
@@ -1420,10 +1424,12 @@ impl Session {
     // the pre-endgame, stopping at the memory cap or at the pause flag; the
     // last endgame's solves, if they were of this position, go on where they
     // stopped. What it found, and its progress (unless quiet) through the
-    // printer if given, else to the terminal's error stream
+    // printer if given, else to the terminal's error stream: each pass of the
+    // best move's search said as it ends, with the time since t0
     fn endgame_step(
         &mut self,
         played: Option<&(movegen::Play, bool)>,
+        t0: std::time::Instant,
         printer: Option<&Printer>,
     ) -> error::Returns<String> {
         use std::fmt::Write as _;
@@ -1487,10 +1493,18 @@ impl Session {
                 )?;
                 searches.push((valuing, search));
             }
+            let (game_config, walk, klv) = (self.game_config, self.walk_vocab()?, self.klv);
+            let name = |play: &movegen::Play| -> error::Returns<String> {
+                let board_snapshot =
+                    movegen::BoardSnapshot::new(&state.board_tiles, game_config, walk, klv);
+                Ok(play.fmt(&board_snapshot)?.to_string())
+            };
+            let how_far = self.how_far.clone();
             let mut solver = self.take_solver::<true>(renew)?;
             let solved = (searches.iter_mut())
-                .map(|(_, search)| {
-                    solve_pre_endgame(&mut solver, search, &limits, self.quiet, printer)
+                .map(|(valuing, search)| {
+                    let passes = valuing.is_none().then_some((t0, &name as _, &*how_far));
+                    solve_pre_endgame(&mut solver, search, &limits, (self.quiet, printer), passes)
                 })
                 .collect::<error::Returns<Vec<_>>>();
             self.keep_endgame_solver(solver)?;
@@ -1537,9 +1551,9 @@ impl Session {
             return Ok(found);
         }
         let (solved, line) = if state.players.len() == 2 {
-            self.solve_and_line::<true>(&state, &limits, renew, printer)
+            self.solve_and_line::<true>(&state, &limits, renew, (t0, printer))
         } else {
-            self.solve_and_line::<false>(&state, &limits, renew, printer)
+            self.solve_and_line::<false>(&state, &limits, renew, (t0, printer))
         }?;
         self.kept_endgame = Some(KeptEndgame {
             of,
@@ -2508,7 +2522,8 @@ impl Session {
                     played => Some(self.read_sim_play(played)?),
                 };
                 let printer = self.printer.clone();
-                let found = self.endgame_step(played.as_ref(), printer.as_ref())?;
+                let t0 = std::time::Instant::now();
+                let found = self.endgame_step(played.as_ref(), t0, printer.as_ref())?;
                 if self.said_on_stop() {
                     write!(self.out(), "{found}")?;
                 }
@@ -2834,20 +2849,35 @@ impl Session {
 
     // solve the endgame from state within the limits, on the solver renewed or
     // as the last solve left it (to go on with a solve of state it kept), and
-    // its best line
+    // its best line; each pass said as it ends, with the time since t0
     fn solve_and_line<const TWO_SEATS: bool>(
         &mut self,
         state: &game_state::GameState,
         limits: &endgame::Limits,
         renew: bool,
-        printer: Option<&Printer>,
+        (t0, printer): (std::time::Instant, Option<&Printer>),
     ) -> error::Returns<(endgame::Solved, Vec<String>)>
     where
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
+        let (game_config, walk, klv) = (self.game_config, self.walk_vocab()?, self.klv);
+        let name = |play: &movegen::Play| -> error::Returns<String> {
+            let board_snapshot =
+                movegen::BoardSnapshot::new(&state.board_tiles, game_config, walk, klv);
+            Ok(play.fmt(&board_snapshot)?.to_string())
+        };
+        let flags = (self.pass_stop, self.pass_ended);
+        let how_far = self.how_far.clone();
         let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, renew)?;
-        let solved = solve_endgame(&mut solver, state, limits, self.quiet, printer)
-            .and_then(|solved| Ok((solved, self.endgame_line(&mut solver, state)?)));
+        let solved = solve_endgame_by_passes(
+            &mut solver,
+            state,
+            limits,
+            (self.quiet, printer),
+            flags,
+            (t0, &name, &how_far),
+        )
+        .and_then(|solved| Ok((solved, self.endgame_line(&mut solver, state)?)));
         self.keep_endgame_solver(solver)?;
         solved
     }
@@ -5483,11 +5513,10 @@ fn listened<T, const TWO_SEATS: bool>(
     }
     let printer = printer.cloned();
     let watch = endgame_watch::ticking(move |progress, elapsed| {
-        let line = format!("endgame: {}\n", progress.after(elapsed));
-        match &printer {
-            Some(printer) => print_on(printer, line),
-            None => Ok(write!(std::io::stderr(), "{line}")?),
-        }
+        say_on(
+            printer.as_ref(),
+            format!("endgame: {}\n", progress.after(elapsed)),
+        )
     });
     solver.listening(watch, f)
 }
@@ -5504,6 +5533,117 @@ fn say_on(printer: Option<&Printer>, line: String) -> error::Returns<()> {
 // text said through a printer
 fn print_on(printer: &Printer, text: String) -> error::Returns<()> {
     (printer.lock().map_err(|_| "a printer failed")?)(text)
+}
+
+// a move named, for a line said
+type Name<'a> = &'a dyn Fn(&movegen::Play) -> error::Returns<String>;
+
+// how a search says each pass as it ends: the time it began, how it names a
+// move, and where it says how far it has got (ps reads it)
+type Passes<'a> = (std::time::Instant, Name<'a>, &'a std::sync::Mutex<String>);
+
+// how far a search has got, for ps: the depth it finished
+fn say_how_far(how_far: &std::sync::Mutex<String>, depth: i8) -> error::Returns<()> {
+    use std::fmt::Write as _;
+    let mut how_far = how_far.lock().map_err(|_| "a job failed")?;
+    how_far.clear();
+    match depth {
+        i8::MAX => write!(how_far, "searched to the end")?,
+        depth => write!(how_far, "depth {depth} finished")?,
+    }
+    Ok(())
+}
+
+// solve as solve_endgame does, saying each pass as it ends (unless quiet): its
+// depth, the time since t0, its best move, and its value, and how far it has
+// got in how_far. The listener raises pass_stop there (and as the limits' stop
+// is raised), which stops the solve to read the move, and pass_ended; the
+// solve then goes on
+fn solve_endgame_by_passes<const TWO_SEATS: bool>(
+    solver: &mut AnySolver<TWO_SEATS>,
+    state: &game_state::GameState,
+    limits: &endgame::Limits,
+    (quiet, printer): (bool, Option<&Printer>),
+    (pass_stop, pass_ended): (
+        &'static std::sync::atomic::AtomicBool,
+        &'static std::sync::atomic::AtomicBool,
+    ),
+    (t0, name, how_far): Passes<'_>,
+) -> error::Returns<endgame::Solved> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let stop = limits.stop;
+    let stopped = move || stop.is_some_and(|stop| stop.load(SeqCst));
+    let by_pass = endgame::Limits {
+        time: limits.time,
+        states: limits.states,
+        memory: limits.memory.clone(),
+        clock: limits.clock,
+        stop: Some(pass_stop),
+    };
+    let ticks = printer.cloned();
+    let mut tick = endgame_watch::ticking(move |progress, _| {
+        say_on(
+            ticks.as_ref(),
+            format!("endgame: {}\n", progress.after(t0.elapsed())),
+        )
+    });
+    let watch = move |progress: &endgame::Progress| {
+        if progress.value.is_some() {
+            pass_ended.store(true, SeqCst);
+            pass_stop.store(true, SeqCst);
+            return Ok(());
+        }
+        if stopped() {
+            pass_stop.store(true, SeqCst);
+        }
+        if quiet {
+            return Ok(());
+        }
+        tick(progress)
+    };
+    let mut line = Vec::new();
+    let mut finished = None;
+    solver.listening(watch, |solver| {
+        loop {
+            pass_stop.store(false, SeqCst);
+            pass_ended.store(false, SeqCst);
+            let solved = match finished {
+                None => solver.solve_within(state.turn, &by_pass, &mut None),
+                Some(finished) => {
+                    solver.solve_within_after(state.turn, &by_pass, finished, &mut None)
+                }
+            }?;
+            if !pass_ended.load(SeqCst) {
+                return Ok(solved);
+            }
+            finished = solved.value.map(|value| (solved.depth, value));
+            say_how_far(how_far, solved.depth)?;
+            if quiet {
+                if solved.exact || stopped() {
+                    return Ok(solved);
+                }
+                continue;
+            }
+            line.clear();
+            solver.collect_pv(state.turn, &mut line, &mut None)?;
+            let best = match line.first() {
+                Some((_, play)) => name(play)?,
+                None => "none".to_string(),
+            };
+            let value = solved.value.map_or_else(|| "-".to_string(), |v| v.to_string());
+            say_on(
+                printer,
+                format!(
+                    "endgame: depth {} finished after {:?}: {best}, the side to move gains {value}\n",
+                    solved.depth,
+                    t0.elapsed(),
+                ),
+            )?;
+            if solved.exact || stopped() {
+                return Ok(solved);
+            }
+        }
+    })
 }
 
 // solve the side to move's endgame, on a solver take_endgame_solver gave for
@@ -5603,19 +5743,61 @@ fn played_roots((play, withdrawn): (&movegen::Play, bool)) -> endgame::PegBagRoo
 }
 
 // solve a pre-endgame (pre_endgame_progress's) within the limits, going on
-// from where its search last stopped
+// from where its search last stopped; with passes, each pass said as it ends
+// (unless quiet): its depth, the time since t0, its best move, its value, and
+// how many moves it valued, and how far it has got in how_far
 fn solve_pre_endgame(
     solver: &mut endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>,
     progress: &mut endgame::PegBagProgress,
     limits: &endgame::Limits,
-    quiet: bool,
-    printer: Option<&Printer>,
+    (quiet, printer): (bool, Option<&Printer>),
+    passes: Option<Passes<'_>>,
 ) -> error::Returns<PreEndgame> {
     let threads = parallelism::available();
-    let solved = listened(solver, quiet, printer, |solver| {
-        solver.resume_peg(progress, limits, threads, &[])
-    })?
-    .map(|result| PreEndgame {
+    // a pass's line: its depth (i8::MAX: to the end), its best move, its
+    // value, and how many moves it valued
+    let say_pass = |depth: i8,
+                    best: &movegen::Play,
+                    (win_pct, margin): (f64, Option<equity::Equity>),
+                    moves: usize| {
+        let Some((t0, name, how_far)) = passes else {
+            return Ok(());
+        };
+        say_how_far(how_far, depth)?;
+        if quiet {
+            return Ok(());
+        }
+        let margin = margin.map_or_else(|| "-".to_string(), |m| m.to_string());
+        let depth = match depth {
+            i8::MAX => "the search to the end".to_string(),
+            depth => format!("depth {depth}"),
+        };
+        say_on(
+            printer,
+            format!(
+                "endgame: {depth} finished after {:?}: {}, win% {:.4}, expected game margin {margin}, {moves} moves valued\n",
+                t0.elapsed(),
+                name(best)?,
+                win_pct * 100.0,
+            ),
+        )
+    };
+    let solved = listened(solver, quiet, printer, |solver| match passes {
+        Some(_) => solver.resume_peg_reporting(progress, limits, threads, &[], |pass| {
+            let leader = &pass.leader;
+            let value = (leader.win_pct, leader.expected_margin);
+            say_pass(pass.depth, &leader.play, value, pass.moves)
+        }),
+        None => solver.resume_peg(progress, limits, threads, &[]),
+    })?;
+    if let Ok(result) = &solved
+        && result.exact
+        && let Some(best) = &result.best_move
+    {
+        let value = (result.win_pct, Some(result.expected_margin));
+        say_pass(result.depth, best, value, result.moves.len())?;
+    }
+    let solved = solved.map(|result| PreEndgame {
         best_move: result.best_move,
         win_pct: result.win_pct,
         expected_margin: result.expected_margin,
@@ -8748,7 +8930,7 @@ mod tests {
             )
             .unwrap();
             let solved =
-                solve_pre_endgame(&mut solver, &mut progress, &limits, true, None).unwrap();
+                solve_pre_endgame(&mut solver, &mut progress, &limits, (true, None), None).unwrap();
             assert!(solved.exact);
             assert!(matches!(
                 &solved.best_move,
@@ -8904,7 +9086,13 @@ mod tests {
         progress: &mut endgame::PegBagProgress,
     ) -> PreEndgame {
         let mut solver = session.take_solver::<true>(true).unwrap();
-        let solved = solve_pre_endgame(&mut solver, progress, &endgame::Limits::NONE, true, None);
+        let solved = solve_pre_endgame(
+            &mut solver,
+            progress,
+            &endgame::Limits::NONE,
+            (true, None),
+            None,
+        );
         session.keep_endgame_solver(solver).unwrap();
         let solved = solved.unwrap();
         assert!(solved.exact);
@@ -9537,6 +9725,60 @@ mod tests {
         let job = job_after(&mut typed, n);
         assert!(kept_best(job) == kept_best(&whole));
         assert_eq!(said.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    #[inline]
+    fn each_pass_of_an_endgame_typed_is_said_as_it_ends() {
+        // with progress on, each pass says its depth, the time, its best move,
+        // and its value, deeper each time, the last the answer's; stopping
+        // there leaves the answer as it was; ps says how far it got. A
+        // pre-endgame's passes, the same
+        let passes = |said: &[String]| {
+            let lines = said.iter().filter(|line| line.contains(" finished after "));
+            lines.cloned().collect::<Vec<_>>()
+        };
+        let depth = |line: &str| -> i8 {
+            let after = line.strip_prefix("endgame: depth ").unwrap();
+            after.split(' ').next().unwrap().parse().unwrap()
+        };
+        let mut whole = session();
+        run(&mut whole, "new 7").unwrap();
+        let state = small_endgame(&mut whole, (0, 0));
+        run(&mut whole, "endgame").unwrap();
+        let answer = answered_at_once(&mut whole, &state);
+        let (mut typed, said) = printing();
+        run(&mut typed, "progress on").unwrap();
+        run(&mut typed, "new 7").unwrap();
+        small_endgame(&mut typed, (0, 0));
+        let n = run_typed(&mut typed, "endgame").unwrap();
+        let job = job_after(&mut typed, n);
+        assert_eq!(answered_at_once(job, &state), answer);
+        let rows = typed.job_rows().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].1.contains("endgame") && rows[0].1.contains("done"));
+        assert!(rows[0].1.ends_with(" finished"), "{}", rows[0].1);
+        let said = said.lock().unwrap();
+        let lines = passes(&said);
+        assert!(!lines.is_empty());
+        assert!(lines.windows(2).all(|w| depth(&w[0]) < depth(&w[1])));
+        let last = lines.last().unwrap();
+        let gains = format!("gains {}\n", answer.1.unwrap());
+        assert!(last.ends_with(&gains), "{last}");
+        let found = said.last().unwrap();
+        let best = last.split(": ").nth(2).unwrap().split(", ").next().unwrap();
+        assert!(found.contains(best), "{found}");
+        let mut whole = small_pre_endgame();
+        run(&mut whole, "endgame").unwrap();
+        let (mut typed, said) = printing();
+        run(&mut typed, "progress on").unwrap();
+        run(&mut typed, "new 7").unwrap();
+        typed.state = small_pre_endgame().state;
+        let n = run_typed(&mut typed, "endgame").unwrap();
+        let job = job_after(&mut typed, n);
+        assert!(kept_best(job) == kept_best(&whole));
+        let lines = passes(&said.lock().unwrap());
+        assert!(!lines.is_empty());
     }
 
     #[test]
