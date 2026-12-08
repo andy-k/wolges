@@ -494,7 +494,7 @@ impl ThreatDeal {
 // its rules, its lexicon's graph, and a leave table of no leaves
 pub struct ThreatsTables<'a, N: kwg::Node, L: kwg::Node> {
     pub game_config: &'a game_config::GameConfig,
-    pub vocab: &'a movegen::Vocab<'a, N>,
+    pub vocab: &'a movegen::Vocab<N>,
     pub no_leaves: &'a klv::Klv<L>,
 }
 

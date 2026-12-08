@@ -446,7 +446,7 @@ fn rollout<
 >(
     simmer: &mut simmer::Simmer<simmer::DefaultRng, G, JUMPS, ANY_SIDE>,
     game_config: &game_config::GameConfig,
-    graphs: &movegen::Vocab<'_, N>,
+    graphs: &movegen::Vocab<N>,
     klv: &klv::Klv<L>,
     (play, challenged_off): (&movegen::Play, bool),
 ) -> error::Returns<(f64, i32, f64, i32, i32)> {
@@ -605,7 +605,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
     pub fn held<N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &movegen::Vocab<'_, N>,
+        graphs: &movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         (play, bonus, challenged_off): (&movegen::Play, i32, bool),
     ) -> error::Returns<HeldPlay> {
@@ -706,7 +706,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
     pub fn step<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &movegen::Vocab<'_, N>,
+        graphs: &movegen::Vocab<N>,
         klv: &klv::Klv<L>,
         (max, pruning, memory): (u64, Option<&Pruning>, Option<endgame::MemoryLimit>),
         mut stop: impl FnMut() -> bool,
@@ -1059,11 +1059,7 @@ mod tests {
     #[inline]
     fn add_all<N: kwg::Node, L: kwg::Node>(
         sim: &mut Sim,
-        (game_config, graphs, klv): (
-            &game_config::GameConfig,
-            &movegen::Vocab<'_, N>,
-            &klv::Klv<L>,
-        ),
+        (game_config, graphs, klv): (&game_config::GameConfig, &movegen::Vocab<N>, &klv::Klv<L>),
         plays: &[movegen::ValuedMove],
     ) {
         for valued in plays {

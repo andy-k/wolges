@@ -840,13 +840,13 @@ mod tests {
             }
         }
 
-        fn vocab(&self) -> movegen::Vocab<'_, kwg::Node24> {
+        fn vocab(&self) -> movegen::Vocab<kwg::Node24> {
             movegen::Vocab::bare(&self.kwg)
         }
 
         fn snap<'a>(
             &'a self,
-            vocab: &'a movegen::Vocab<'a, kwg::Node24>,
+            vocab: &'a movegen::Vocab<kwg::Node24>,
         ) -> movegen::BoardSnapshot<'a, kwg::Node24, kwg::Node24> {
             movegen::BoardSnapshot::new(&self.board, &self.gc, vocab, &self.klv)
         }

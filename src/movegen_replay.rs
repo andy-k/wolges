@@ -104,7 +104,7 @@ impl Engine {
         })
     }
 
-    fn graphs(&self) -> error::Returns<movegen::Vocab<'_, kwg::Node24>> {
+    fn graphs(&self) -> error::Returns<movegen::Vocab<kwg::Node24>> {
         movegen::Vocab::new(
             &self.game,
             &self.kwg,
@@ -118,7 +118,7 @@ impl Engine {
 
     fn snapshot<'a>(
         &'a self,
-        graphs: &'a movegen::Vocab<'a, kwg::Node24>,
+        graphs: &'a movegen::Vocab<kwg::Node24>,
         board: &'a [u8],
     ) -> movegen::BoardSnapshot<'a, kwg::Node24, kwg::Node24> {
         movegen::BoardSnapshot::new(board, &self.game, graphs, &self.klv)
@@ -169,7 +169,7 @@ pub(crate) fn replay(
 
 fn replay_using<S: movegen::BoardStore>(
     engine: &Engine,
-    graphs: &movegen::Vocab<'_, kwg::Node24>,
+    graphs: &movegen::Vocab<kwg::Node24>,
     args: &ReplayArgs,
     setup: std::time::Duration,
 ) -> error::Returns<()> {
@@ -334,7 +334,7 @@ pub(crate) struct CaptureArgs {
 
 fn play_game<S: movegen::BoardStore>(
     engine: &Engine,
-    graphs: &movegen::Vocab<'_, kwg::Node24>,
+    graphs: &movegen::Vocab<kwg::Node24>,
     generator: &mut Generator<S>,
     (state, scores): (&mut game_state::GameState, &mut Vec<i32>),
     rng: &mut rand_xoshiro::Xoshiro256PlusPlus,
@@ -388,7 +388,7 @@ pub(crate) fn capture(
 
 fn capture_using<S: movegen::BoardStore>(
     engine: &Engine,
-    graphs: &movegen::Vocab<'_, kwg::Node24>,
+    graphs: &movegen::Vocab<kwg::Node24>,
     args: &CaptureArgs,
 ) -> error::Returns<()> {
     let gc = &engine.game;
@@ -479,7 +479,7 @@ pub(crate) fn throughput(
 
 fn throughput_using<S: movegen::BoardStore>(
     engine: &Engine,
-    graphs: &movegen::Vocab<'_, kwg::Node24>,
+    graphs: &movegen::Vocab<kwg::Node24>,
     args: &ThroughputArgs,
     setup: std::time::Duration,
 ) -> error::Returns<()> {

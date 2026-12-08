@@ -1814,16 +1814,16 @@ pub enum Tables {
     Anagrams,
 }
 
-pub struct Vocab<'a, N: kwg::Node> {
-    words: &'a std::sync::Arc<kwg::Kwg<N>>,
+pub struct Vocab<N: kwg::Node> {
+    words: std::sync::Arc<kwg::Kwg<N>>,
     kad: Option<std::sync::Arc<kwg::Kwg<N>>>,
     tables: Option<std::sync::Arc<anagrams::ArmTables>>,
 }
 
-impl<'a, N: kwg::Node> Vocab<'a, N> {
+impl<N: kwg::Node> Vocab<N> {
     pub fn new(
         game_config: &game_config::GameConfig,
-        words: &'a std::sync::Arc<kwg::Kwg<N>>,
+        words: &std::sync::Arc<kwg::Kwg<N>>,
         tables: Tables,
     ) -> error::Returns<Self> {
         let tables = match tables {
@@ -1840,16 +1840,16 @@ impl<'a, N: kwg::Node> Vocab<'a, N> {
             | game_config::GameRules::JumbledWoadwage => None,
         };
         Ok(Self {
-            words,
+            words: words.clone(),
             kad,
             tables: tables.map(std::sync::Arc::new),
         })
     }
 
     #[inline(always)]
-    pub fn bare(words: &'a std::sync::Arc<kwg::Kwg<N>>) -> Self {
+    pub fn bare(words: &std::sync::Arc<kwg::Kwg<N>>) -> Self {
         Self {
-            words,
+            words: words.clone(),
             kad: None,
             tables: None,
         }
@@ -1857,11 +1857,15 @@ impl<'a, N: kwg::Node> Vocab<'a, N> {
 
     #[inline(always)]
     pub(crate) fn with_parts(
-        words: &'a std::sync::Arc<kwg::Kwg<N>>,
+        words: &std::sync::Arc<kwg::Kwg<N>>,
         kad: Option<std::sync::Arc<kwg::Kwg<N>>>,
         tables: Option<std::sync::Arc<anagrams::ArmTables>>,
     ) -> Self {
-        Self { words, kad, tables }
+        Self {
+            words: words.clone(),
+            kad,
+            tables,
+        }
     }
 
     #[inline(always)]
@@ -1872,7 +1876,7 @@ impl<'a, N: kwg::Node> Vocab<'a, N> {
     #[inline(always)]
     pub fn with_tables(&self, tables: Option<std::sync::Arc<anagrams::ArmTables>>) -> Self {
         Self {
-            words: self.words,
+            words: self.words.clone(),
             kad: self.kad.clone(),
             tables,
         }
@@ -1897,8 +1901,10 @@ impl<'a, N: kwg::Node> Vocab<'a, N> {
             .and_then(anagrams::ArmTables::rack_lengths)
     }
 
+    // its anagram tables named by their address (0 for none), as each share of
+    // them names them alike
     #[inline(always)]
-    pub(crate) fn tables_addr(&self) -> usize {
+    pub fn tables_addr(&self) -> usize {
         self.tables
             .as_ref()
             .map_or(0, |tables| std::sync::Arc::as_ptr(tables).addr())
@@ -1911,8 +1917,8 @@ impl<'a, N: kwg::Node> Vocab<'a, N> {
 
     #[cfg(not(target_family = "wasm"))]
     #[inline(always)]
-    pub(crate) fn shared_words(&self) -> &'a std::sync::Arc<kwg::Kwg<N>> {
-        self.words
+    pub(crate) fn shared_words(&self) -> &std::sync::Arc<kwg::Kwg<N>> {
+        &self.words
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1922,8 +1928,8 @@ impl<'a, N: kwg::Node> Vocab<'a, N> {
     }
 
     #[inline(always)]
-    pub fn words(&self) -> &'a kwg::Kwg<N> {
-        self.words
+    pub fn words(&self) -> &kwg::Kwg<N> {
+        &self.words
     }
 }
 
@@ -1952,7 +1958,7 @@ fn kad_of<N: kwg::Node>(kwg: &kwg::Kwg<N>) -> error::Returns<kwg::Kwg<N>> {
 pub struct BoardSnapshot<'a, N: kwg::Node, L: kwg::Node> {
     pub board_tiles: &'a [u8],
     pub game_config: &'a game_config::GameConfig,
-    pub vocab: &'a Vocab<'a, N>,
+    pub vocab: &'a Vocab<N>,
     pub klv: &'a klv::Klv<L>,
     anagrams: Option<&'a anagrams::Anagrams>,
     rack_lengths: Option<&'a anagrams::RackLengths>,
@@ -1963,7 +1969,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> BoardSnapshot<'a, N, L> {
     pub fn new(
         board_tiles: &'a [u8],
         game_config: &'a game_config::GameConfig,
-        vocab: &'a Vocab<'a, N>,
+        vocab: &'a Vocab<N>,
         klv: &'a klv::Klv<L>,
     ) -> Self {
         Self {
@@ -1980,7 +1986,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> BoardSnapshot<'a, N, L> {
     pub(crate) fn of_arm<const LEAN: bool>(
         board_tiles: &'a [u8],
         game_config: &'a game_config::GameConfig,
-        vocab: &'a Vocab<'a, N>,
+        vocab: &'a Vocab<N>,
         klv: &'a klv::Klv<L>,
     ) -> Self {
         Self {

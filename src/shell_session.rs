@@ -597,8 +597,8 @@ impl Readers {
 }
 
 type Vocabs = (
-    &'static movegen::Vocab<'static, kwg::Node24>,
-    &'static movegen::Vocab<'static, kwg::Node24>,
+    &'static movegen::Vocab<kwg::Node24>,
+    &'static movegen::Vocab<kwg::Node24>,
 );
 
 pub struct Session {
@@ -3122,11 +3122,11 @@ impl Session {
         })
     }
 
-    fn vocab(&self) -> error::Returns<&'static movegen::Vocab<'static, kwg::Node24>> {
+    fn vocab(&self) -> error::Returns<&'static movegen::Vocab<kwg::Node24>> {
         Ok(self.vocabs()?.0)
     }
 
-    fn walk_vocab(&self) -> error::Returns<&'static movegen::Vocab<'static, kwg::Node24>> {
+    fn walk_vocab(&self) -> error::Returns<&'static movegen::Vocab<kwg::Node24>> {
         Ok(self.vocabs()?.1)
     }
 
@@ -6700,7 +6700,7 @@ mod tests {
         let built =
             movegen::Vocab::new(session.game_config, kwg, movegen::Tables::Anagrams).unwrap();
         let rack = session.state.current_player().rack.clone();
-        let plays = |vocab: &movegen::Vocab<'_, kwg::Node24>| {
+        let plays = |vocab: &movegen::Vocab<kwg::Node24>| {
             let mut move_generator = movegen::KurniaMoveGenerator::new(session.game_config);
             move_generator
                 .gen_moves_unfiltered(&movegen::GenMovesParams {

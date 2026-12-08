@@ -57,7 +57,7 @@ pub fn bag_size(board_tiles: &[u8], game_config: &game_config::GameConfig) -> i6
 
 pub struct SpellTables<'a, N: kwg::Node, L: kwg::Node> {
     pub game_config: &'a game_config::GameConfig,
-    pub graphs: &'a movegen::Vocab<'a, N>,
+    pub graphs: &'a movegen::Vocab<N>,
     pub klv: &'a klv::Klv<L>,
     pub lat: &'a census::MultisetLattice,
 }

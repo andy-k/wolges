@@ -403,7 +403,7 @@ fn reserve_table<const TWO_SEATS: bool>(egs: &mut AnySolver<'_, TWO_SEATS>, solv
 
 struct Line<'l> {
     game_config: &'l game_config::GameConfig,
-    graphs: &'l wolges::movegen::Vocab<'l, kwg::Node24>,
+    graphs: &'l wolges::movegen::Vocab<kwg::Node24>,
     run_letters: kwg::RunLetters<'l>,
     board_tiles: &'l [u8],
     racks: &'l [Vec<u8>],
