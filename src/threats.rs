@@ -1817,7 +1817,11 @@ mod tests {
 
     impl Asked {
         fn new(unseen: &[u8], rack: &[u8]) -> Self {
-            let game_config = game_config::make_english_game_config();
+            Self::under(game_config::make_english_game_config(), unseen, rack)
+        }
+
+        // as new, under these rules
+        fn under(game_config: game_config::GameConfig, unseen: &[u8], rack: &[u8]) -> Self {
             let question = threats_board(&game_config, unseen, rack);
             Self {
                 game_config,
@@ -1852,7 +1856,8 @@ mod tests {
             &self,
             f: impl FnOnce(&ThreatsTables<'_, kwg::Node24, kwg::Node24>) -> T,
         ) -> T {
-            let vocab = movegen::Vocab::bare(&self.kwg);
+            let tables = movegen::Tables::None;
+            let vocab = movegen::Vocab::new(&self.game_config, &self.kwg, tables).unwrap();
             f(&ThreatsTables {
                 game_config: &self.game_config,
                 vocab: &vocab,
@@ -2180,5 +2185,127 @@ mod tests {
                 "square: [15, 0] is off the board"
             );
         });
+    }
+
+    type RackPlays = Vec<((bool, i8, i8, Vec<u8>), i32, f64)>;
+
+    // every rack the opponent may hold from the tiles unseen, each with its
+    // chance, its plays found by the move generator rack by rack: each play's
+    // score and the chance of a rack holding it, and the expected best score
+    fn every_rack(asked: &Asked) -> (RackPlays, f64) {
+        let unseen = &asked.question.1;
+        let total = unseen.iter().map(|&count| count as usize).sum::<usize>();
+        let size = total.min(asked.game_config.rack_size() as usize);
+        let choose = |n: usize, k: usize| -> f64 {
+            (0..k).fold(1.0, |ways, i| ways * (n - i) as f64 / (i + 1) as f64)
+        };
+        let ways = choose(total, size);
+        let mut plays = std::collections::BTreeMap::<(bool, i8, i8, Vec<u8>), (i32, f64)>::new();
+        let mut expected_best = 0.0;
+        let mut taken = vec![0u8; unseen.len()];
+        let mut rack = Vec::new();
+        let mut move_generator = movegen::KurniaMoveGenerator::new(&asked.game_config);
+        asked.with_tables(|tables| {
+            let board_snapshot = movegen::BoardSnapshot::new(
+                &asked.question.0,
+                tables.game_config,
+                tables.vocab,
+                tables.no_leaves,
+            );
+            // each count of each tile in turn, the last tile taking the rest
+            fn racks(
+                tile: usize,
+                left: usize,
+                unseen: &[u8],
+                taken: &mut [u8],
+                each: &mut impl FnMut(&[u8]),
+            ) {
+                if tile == unseen.len() {
+                    if left == 0 {
+                        each(taken);
+                    }
+                    return;
+                }
+                for count in 0..=(unseen[tile] as usize).min(left) {
+                    taken[tile] = count as u8;
+                    racks(tile + 1, left - count, unseen, taken, each);
+                }
+                taken[tile] = 0;
+            }
+            racks(0, size, unseen, &mut taken, &mut |taken: &[u8]| {
+                let chance = (0..unseen.len())
+                    .map(|tile| choose(unseen[tile] as usize, taken[tile] as usize))
+                    .product::<f64>()
+                    / ways;
+                rack.clear();
+                for (tile, &count) in (0u8..).zip(taken) {
+                    rack.extend(std::iter::repeat_n(tile, count as usize));
+                }
+                move_generator
+                    .gen_moves_unfiltered(&movegen::GenMovesParams {
+                        board_snapshot: &board_snapshot,
+                        rack: &rack,
+                        max_gen: usize::MAX,
+                        num_exchanges_by_this_player: 0,
+                        pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                        dynamic_leaves: None,
+                    })
+                    .unwrap();
+                let mut best = 0;
+                for valued in &move_generator.plays {
+                    if let movegen::Play::Place {
+                        down,
+                        lane,
+                        idx,
+                        word,
+                        score,
+                    } = &valued.play
+                    {
+                        let key = (*down, *lane, *idx, word.to_vec());
+                        let held = plays.entry(key).or_insert((score.raw(), 0.0));
+                        assert_eq!(held.0, score.raw());
+                        held.1 += chance;
+                        best = best.max(score.descaled().raw());
+                    }
+                }
+                expected_best += chance * f64::from(best);
+            });
+        });
+        let plays = (plays.into_iter())
+            .map(|(key, (score, chance))| (key, score, chance))
+            .collect();
+        (plays, expected_best)
+    }
+
+    // under classic and woadwage rules (woadwage's joined words, jumbled or
+    // not, among its plays), threats list every play every rack may hold, each
+    // with its score and chance, and the expected best, as the move generator
+    // finds them rack by rack
+    #[test]
+    fn threats_list_every_racks_plays_under_each_rules() {
+        let english = game_config::make_english_game_config();
+        for game_config in [english.woadwage(), english.jumbled_woadwage(), english] {
+            let asked = Asked::under(game_config, &[A, A, T, T, S, E, B], &[0, 0, I, I, I, I, I]);
+            let (want, expected_best) = every_rack(&asked);
+            let mut threats = asked.threats(nothing_known(), None, 0).unwrap();
+            asked.with_tables(|tables| {
+                let answer = threats.once(tables, (None, None), &|| 0.0).unwrap();
+                assert!(answer.exact);
+                assert_eq!(answer.count, want.len() as u64);
+                let mut found = (answer.plays.iter())
+                    .map(|play| {
+                        let key = (play.down, play.lane, play.idx, play.word.to_vec());
+                        (key, play.score.raw(), play.chance)
+                    })
+                    .collect::<Vec<_>>();
+                found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                assert_eq!(found.len(), want.len());
+                for (found, want) in found.iter().zip(&want) {
+                    assert_eq!((&found.0, found.1), (&want.0, want.1));
+                    near(found.2, want.2);
+                }
+                near(answer.expected_best, expected_best);
+            });
+        }
     }
 }

@@ -115,12 +115,6 @@ impl Session {
         if self.final_scores.is_some() {
             return Err("the game is over".into());
         }
-        if !matches!(
-            self.game_config.game_rules(),
-            game_config::GameRules::Classic | game_config::GameRules::Jumbled
-        ) {
-            return Err("threats are of one-word rules: classic or jumbled".into());
-        }
         // the same question of the same position, stopped before its end, goes
         // on where it was
         let position = self.endgame_of();
@@ -624,5 +618,23 @@ mod tests {
         run(&mut session, "play pass").unwrap();
         let other = asked(&mut session, "threats count 3");
         assert!(other[0].starts_with("player 1's threats: "), "{other:?}");
+    }
+
+    // under woadwage rules, jumbled or not, threats weigh the plays of a few
+    // tiles unseen, as under any rules, to the end
+    #[test]
+    fn threats_weigh_woadwage_plays() {
+        for rules in ["rules woadwage-english", "rules jumbled-woadwage-english"] {
+            let mut session = session();
+            run(&mut session, rules).unwrap();
+            let kwg = std::sync::Arc::new(super::super::tests::tiny_lexicon());
+            session.use_kwg("tiny", kwg);
+            for line in ["new 7", "rack AETAETE", "play 8G AT"] {
+                run(&mut session, line).unwrap();
+            }
+            let shown = asked(&mut session, "threats count 3 unseen AEETS");
+            assert!(shown[0].ends_with(", exact"), "{shown:?}");
+            assert_eq!(shown.len(), 4, "{shown:?}");
+        }
     }
 }
