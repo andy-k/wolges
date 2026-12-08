@@ -17,6 +17,17 @@ impl Session {
         self.infer_fuzz = fuzz;
         Ok(())
     }
+
+    // infer passes on|off: whether a pass weighs the racks too, as a placement
+    // or an exchange does (off at first)
+    pub(super) fn infer_passes_setting(&mut self, args: &[String]) -> error::Returns<()> {
+        self.weigh_passes = match args {
+            [_, on] if on == "on" => true,
+            [_, off] if off == "off" => false,
+            _ => return Err("infer passes on, or infer passes off".into()),
+        };
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -36,5 +47,21 @@ mod tests {
         assert!(session.kept_leaves().unwrap().len() < fuzzed);
         assert!(run(&mut session, "infer fuzz -1").is_err());
         assert!(run(&mut session, "infer fuzz x").is_err());
+    }
+
+    // a pass after AT infers no leaves, but with passes on it weighs the racks
+    // as any move does
+    #[test]
+    fn a_pass_weighs_the_racks_with_passes_on() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AT", "play pass"] {
+            run(&mut session, line).unwrap();
+        }
+        assert!(session.kept_leaves().unwrap().is_empty());
+        run(&mut session, "infer passes on").unwrap();
+        assert!(!session.kept_leaves().unwrap().is_empty());
+        run(&mut session, "infer passes off").unwrap();
+        assert!(session.kept_leaves().unwrap().is_empty());
+        assert!(run(&mut session, "infer passes maybe").is_err());
     }
 }
