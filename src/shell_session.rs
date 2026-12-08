@@ -12,6 +12,8 @@ use wolges::{
     move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer, text,
 };
 
+mod hooks;
+
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 
 // the leaves a sim deals the seat after the mover: listed, and packed (with a
@@ -609,6 +611,7 @@ pub struct Session {
     loser: Option<usize>, // the seat that lost the game on a challenge
     move_generator: movegen::KurniaMoveGenerator,
     infer_generator: movegen::KurniaMoveGenerator,
+    hooks: Vec<wolges::hooks::Hook>, // the last hooks listed, for the next
     play_scorer: play_scorer::PlayScorer,
     sim: Option<Sim>, // of the position shown; any change to the game ends it
     sim_generator: Option<movegen::KurniaMoveGenerator>, // an ended sim's
@@ -832,6 +835,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "kibitz N|off",
         "list the side to move's N best moves by equity as gen does, once its whole rack is known (dealt, or typed in for a seat given); off (as at first) stops it",
     ),
+    (
+        "hooks",
+        "list each empty square beside a tile with the letters a tile placed there may be to make a word across and down (none if no letter does)",
+    ),
     ("log", "list the commands that built this session"),
     (
         "save FILE",
@@ -930,6 +937,7 @@ impl Session {
             loser: None,
             move_generator: movegen::KurniaMoveGenerator::new(game_config),
             infer_generator: movegen::KurniaMoveGenerator::new(game_config),
+            hooks: Vec::new(),
             play_scorer: play_scorer::PlayScorer::new(),
             sim: None,
             sim_generator: None,
@@ -2538,6 +2546,7 @@ impl Session {
                 }
                 return Err("nothing runs in the background".into());
             }
+            "hooks" => return self.hooks(args, &mut std::io::stdout()),
             "gen" => {
                 let n = match args {
                     [] => DEFAULT_GEN_COUNT,
