@@ -15,6 +15,7 @@ use wolges::{
 mod hooks;
 mod inference;
 mod opponent_rack;
+mod position;
 mod prune;
 mod score;
 mod threats;
@@ -226,8 +227,8 @@ fn last_each(racks: Vec<(usize, Vec<u8>)>) -> Vec<(usize, Vec<u8>)> {
 // a game: the bag dealt from its seed, the racks set before its first move (in
 // the order set, each seat's last one counting), its moves, how many of them
 // the board shows, a rack given to the side to move who has not played yet,
-// the lines what-ifs cut away, and whether it takes what the rules forbid
-// (nonstandard on)
+// the lines what-ifs cut away, whether it takes what the rules forbid
+// (nonstandard on), and the position typed in whole it starts from, if any
 struct Game {
     seed: u64,
     start: Vec<(usize, Vec<u8>)>,
@@ -236,6 +237,7 @@ struct Game {
     rack: Option<Vec<u8>>,
     lines: Vec<Line>, // the games what-ifs cut away, each whole
     nonstandard: bool,
+    position: Option<position::Position>,
 }
 
 // a copy made over another is made in its memory
@@ -250,6 +252,7 @@ impl Clone for Game {
             rack: self.rack.clone(),
             lines: self.lines.clone(),
             nonstandard: self.nonstandard,
+            position: self.position.clone(),
         }
     }
 
@@ -262,6 +265,7 @@ impl Clone for Game {
         self.rack.clone_from(&source.rack);
         self.lines.clone_from(&source.lines);
         self.nonstandard = source.nonstandard;
+        self.position.clone_from(&source.position);
     }
 }
 
@@ -285,6 +289,13 @@ struct Line {
 }
 
 impl Game {
+    // the seat that moves first: the position's, or player 1
+    fn first_turn(&self) -> usize {
+        self.position
+            .as_ref()
+            .map_or(0, |position| position.turn() as usize)
+    }
+
     // drop the moves ahead of those shown, keeping the game as it was as a
     // line to go back to: whole, since a later cut can take away the moves the
     // line followed
@@ -675,6 +686,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "new [SEED]",
         "start a new game, its bag shuffled from SEED (a random one if not given)",
+    ),
+    (
+        "position BOARD scores POINTS POINTS turn N zeros ZEROS passes PASSES exchanges EXCHANGES EXCHANGES [seed SEED]",
+        "start a new game from a position typed in whole: BOARD its rows top to bottom, a / between rows, each its tiles (a blank in lowercase) and a number for each run of empty squares; each player's score; player N to move; the scoreless turns and the passes in a row so far; and the exchanges each player has made; its racks dealt from a bag shuffled from SEED (a random one if not given), rack setting them as at any game's start",
     ),
     (
         "rack TILES",
@@ -1867,6 +1882,7 @@ impl Session {
                 self.use_rules(game_config)?;
                 String::new()
             }
+            "position" => self.position_command(args)?,
             "new" => {
                 let seed = match args {
                     [] => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
@@ -1882,6 +1898,7 @@ impl Session {
                         rack: None,
                         lines: Vec::new(),
                         nonstandard: false,
+                        position: None,
                     });
                     Ok(())
                 })?;
@@ -2124,7 +2141,8 @@ impl Session {
                     && !free
                     && self.challenge_rule == ChallengeRule::Double
                     && self.final_scores.is_none();
-                let made = self.game.as_ref().map_or(0, |game| game.at);
+                // the turns taken, counted from player 1's first
+                let made = (self.game.as_ref()).map_or(0, |game| game.first_turn() + game.at);
                 let seats = self.seats.len();
                 let loser = match (words_stand, self.challenge_rule.clone()) {
                     (Some(true), ChallengeRule::Triple) if !free => Some(made % seats),
@@ -3313,15 +3331,20 @@ impl Session {
     // the game as dealt from its seed, except that a seat given (as its first
     // move says, or before that move, as the seat is) is dealt nothing and its
     // tiles stay in the bag; then the racks set before the first move. The
-    // seats take turns, player 1 first.
+    // seats take turns, player 1 first, or from a position typed in whole, as
+    // it says.
     fn dealt(&self, game: &Game) -> error::Returns<(Replay, GameRng)> {
         let mut rng = GameRng::seed_from_u64(game.seed);
         let mut state = (self.spare_state.take())
             .unwrap_or_else(|| game_state::GameState::new(self.game_config));
-        state.reset_and_draw_tiles_double_ended(self.game_config, &mut rng);
+        match &game.position {
+            Some(position) => position.deal(self.game_config, &mut state, &mut rng)?,
+            None => state.reset_and_draw_tiles_double_ended(self.game_config, &mut rng),
+        }
+        let (seats, first) = (self.seats.len(), game.first_turn());
         let mut given = [false; 2];
         for (seat, given) in given.iter_mut().enumerate() {
-            *given = match game.turns.get(seat) {
+            *given = match game.turns.get((seat + seats - first) % seats) {
                 Some(turn) => turn.given,
                 None => self.seats[seat] == Seat::Given,
             };
@@ -5108,6 +5131,10 @@ impl Session {
         let game = self.game.as_ref().ok_or("no game: new first")?;
         let alphabet = self.game_config.alphabet();
         let mut text = String::from("#character-encoding UTF-8\n");
+        // GCG has no board to start from: a position's, as notes
+        if let Some(position) = &game.position {
+            position.write_notes(self.game_config, &mut text)?;
+        }
         let mut nicknames = Vec::<String>::new();
         for seat in 0..self.seats.len() {
             let (nickname, full) = self.gcg_name(seat);
