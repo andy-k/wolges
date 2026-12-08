@@ -139,10 +139,13 @@ pub struct SimChoices<'a> {
 // how a simmer's rollouts play, for its life: positional, a term added to each
 // move's equity besides its score and leave (none: those alone); and
 // endgame_search, how a rollout's endgame is searched once its bag is empty
-// (none: played out by the generator's moves)
+// (none: played out by the generator's moves); and emptying_search, how the
+// player on turn picks its move while the bag holds at most a rack's worth of
+// tiles (none: the best by equity)
 pub struct RolloutPolicy {
     pub positional: Option<PositionalTerm>,
     pub endgame_search: Option<EndgameSearch>,
+    pub emptying_search: Option<EmptyingSearch>,
 }
 
 // a rollout's endgame searched once its bag is empty after its candidate, in
@@ -160,6 +163,25 @@ impl EndgameSearch {
         Self {
             plies: self.plies,
             most_in_bag: self.most_in_bag,
+        }
+    }
+}
+
+// the move of the player on turn while the bag holds at most a rack's worth of
+// tiles, in a rollout: of its best moves by equity, as many as moves, the one
+// worth the most, a move emptying the bag by what follows it searched plies
+// deep, any other by its equity (pick_by_emptying_search)
+pub struct EmptyingSearch {
+    pub moves: std::num::NonZeroUsize,
+    pub plies: std::num::NonZeroU8,
+}
+
+impl EmptyingSearch {
+    #[inline(always)]
+    fn copied(&self) -> Self {
+        Self {
+            moves: self.moves,
+            plies: self.plies,
         }
     }
 }
@@ -353,8 +375,11 @@ pub struct Simmer<
     positional_most: i64,
     positional_buffers: (Vec<u8>, Vec<u8>),
     endgame_search: Option<EndgameSearch>,
+    emptying_search: Option<EmptyingSearch>,
     endgame_plies: Option<std::num::NonZeroU8>, // the decision's search plies
     searcher: Searcher<G, JUMPS, ANY_SIDE>,
+    search_scratch: (Vec<u8>, Vec<u8>), // a board and a rack after a move
+    unseen: Vec<u8>,                    // the tiles a search draws from
 
     move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     start_board: movegen::BoardState, // the generator's state on that board
@@ -454,6 +479,7 @@ impl<
         let RolloutPolicy {
             positional,
             endgame_search,
+            emptying_search,
         } = policy;
         Self {
             initial_game_state: game_state::GameState::new(game_config),
@@ -478,12 +504,15 @@ impl<
             positional_most: 0,
             positional_buffers: (Vec::new(), Vec::new()),
             endgame_search,
+            emptying_search,
             endgame_plies: None,
             searcher: Searcher {
                 kept: None,
                 run_bits: None,
                 out_of_memory: false,
             },
+            search_scratch: (Vec::new(), Vec::new()),
+            unseen: Vec::new(),
 
             move_generator,
             start_board: movegen::BoardState::default(),
@@ -552,6 +581,7 @@ impl<
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         );
         clone.prepare_as(game_config, self)?;
@@ -571,6 +601,7 @@ impl<
         self.set_preempty(other.preempty.as_ref());
         self.positional = other.positional.as_ref().map(PositionalTerm::copied);
         self.endgame_search = other.endgame_search.as_ref().map(EndgameSearch::copied);
+        self.emptying_search = other.emptying_search.as_ref().map(EmptyingSearch::copied);
         self.prepare_sharing(
             game_config,
             &other.initial_game_state,
@@ -662,7 +693,7 @@ impl<
             self.keep(kept.clone());
         }
         self.opponents_pass = choices.opponents_pass;
-        let searching = self.endgame_search.is_some();
+        let searching = self.endgame_search.is_some() || self.emptying_search.is_some();
         if searching && (players != 2 || choices.opponents_pass) {
             return Err("an endgame search in a rollout takes two players, both moving".into());
         }
@@ -1118,6 +1149,7 @@ impl<
         let census = held.as_deref().and_then(Option::as_ref);
         // the lanes this rollout's plays have touched since the start board
         let mut touched = (0u128, 0u128);
+        let emptying = (self.emptying_search.as_ref()).map(|search| (search.moves, search.plies));
         while (ply <= self.num_sim_plies
             || self.game_state.bag.is_empty()
             || (self.game_state.bag.len() <= game_config.rack_size() as usize
@@ -1141,6 +1173,19 @@ impl<
                     tiles: [][..].into(),
                 };
             } else if self.pick_preempty(game_config, graphs, klv, (ply, term), &mut next_play)? {
+            } else if let Some(search) = emptying
+                && (1..=game_config.rack_size() as usize).contains(&self.game_state.bag.len())
+            {
+                let picked = self.pick_by_emptying_search::<LEAN, _, _, _>(
+                    game_config,
+                    graphs,
+                    klv,
+                    (ply, term, search),
+                    &mut next_play,
+                )?;
+                if ply == 1 {
+                    self.reply_equity = Some(picked);
+                }
             } else if ply == 1 && infer::bag_size(&self.game_state.board_tiles, game_config) > 0 {
                 let reply = self.reply_at_ply_one::<LEAN, _, _, _>(
                     game_config,
@@ -1303,6 +1348,114 @@ impl<
         player.score = (player.score).checked_add(value).ok_or("score overflow")?;
         self.last_seen_leave_values.iter_mut().for_each(|m| *m = 0);
         Ok(true)
+    }
+
+    // of the moves best by equity of the player on turn, as many as moves:
+    // each emptying the bag is worth its score less the endgame's worth to the
+    // other, searched plies deep with the other's rack and then the player's
+    // draw taken from the unseen tiles, sorted and shuffled by a copy of the
+    // rollout's generator; any other, its equity. The first worth the most is
+    // picked; its equity is returned
+    fn pick_by_emptying_search<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        graphs: &'_ movegen::Vocab<'_, N>,
+        klv: &klv::Klv<L>,
+        (ply, term, (moves, plies)): (usize, &T, (std::num::NonZeroUsize, std::num::NonZeroU8)),
+        next_play: &mut movegen::Play,
+    ) -> error::Returns<equity::Equity> {
+        let moves = moves.get();
+        let params = &movegen::GenMovesParams {
+            board_snapshot: &movegen::BoardSnapshot::of_arm::<LEAN>(
+                &self.game_state.board_tiles,
+                game_config,
+                graphs,
+                klv,
+            ),
+            rack: &self.game_state.current_player().rack,
+            max_gen: if T::ANY { usize::MAX } else { moves },
+            num_exchanges_by_this_player: if ply > self.num_sim_plies {
+                game_config.exchanges_allowed_per_player()
+            } else {
+                self.game_state.current_player().num_exchanges
+            },
+            pass_policy: movegen::PassPolicy::OnlyWhenForced,
+            dynamic_leaves: None,
+        };
+        if LEAN {
+            self.move_generator.gen_moves_unfiltered_lean(params)?;
+        } else {
+            self.move_generator.gen_moves_unfiltered(params)?;
+        }
+        let (board_after, reach) = &mut self.positional_buffers;
+        term.add_to_plays(
+            game_config,
+            &self.game_state.board_tiles,
+            &mut self.move_generator.plays,
+            (board_after, reach),
+        )?;
+        let plays = &self.move_generator.plays;
+        let plays = &plays[..plays.len().min(moves)];
+        let state = &self.game_state;
+        let bag = state.bag.len();
+        let empties = |valued: &movegen::ValuedMove| match &valued.play {
+            movegen::Play::Place { word, .. } => {
+                word.iter().filter(|&&tile| tile != 0).count() >= bag
+            }
+            movegen::Play::Exchange { .. } => false,
+        };
+        let mut picked = 0;
+        if plays.len() > 1 && plays.iter().any(empties) {
+            let (mover, other) = (usize::from(state.turn), state.turn ^ 1);
+            let held = state.players[usize::from(other)].rack.len();
+            let (board, rack) = &mut self.search_scratch;
+            let unseen = &mut self.unseen;
+            // sorted, so that the draw reads only which tiles they are
+            unseen.clear();
+            unseen.extend_from_slice(&state.players[usize::from(other)].rack);
+            unseen.extend_from_slice(state.bag.as_slice());
+            unseen.sort_unstable();
+            unseen.shuffle(&mut self.rng.copy_state());
+            let (theirs, drawn) = unseen.split_at(held);
+            let mut most = None;
+            for (at, valued) in plays.iter().enumerate() {
+                let worth = match &valued.play {
+                    movegen::Play::Place { word, score, .. } if empties(valued) => {
+                        crate::glance::board_after(
+                            game_config,
+                            &state.board_tiles,
+                            &valued.play,
+                            board,
+                        );
+                        rack.clone_from(&state.players[mover].rack);
+                        game_state::use_tiles(
+                            rack,
+                            (word.iter())
+                                .filter(|&&tile| tile != 0)
+                                .map(|&tile| if tile & 0x80 != 0 { 0 } else { tile }),
+                        )?;
+                        rack.extend_from_slice(drawn);
+                        let mut after: [&[u8]; 2] = [&[], &[]];
+                        after[mover] = &rack[..];
+                        after[usize::from(other)] = theirs;
+                        let value = self.searcher.value::<LEAN, N>(
+                            (game_config, graphs, self.room.memory.clone()),
+                            (&board[..], after, other, [0, 0]),
+                            plies,
+                        )?;
+                        i64::from(score.raw()) - i64::from(value.raw())
+                    }
+                    _ => i64::from(valued.equity.raw()),
+                };
+                if most.is_none_or(|most| worth > most) {
+                    most = Some(worth);
+                    picked = at;
+                }
+            }
+        }
+        let picked = &plays[picked];
+        copy_within(&self.room, next_play, &picked.play);
+        Ok(picked.equity)
     }
 
     #[cfg(target_family = "wasm")]
@@ -1603,9 +1756,10 @@ impl<
     }
 
     // the equity of the opponent's reply at ply 1 in the last rollout, as the
-    // generator valued it: the best move of the rack it was dealt, which
-    // infer::reply_to weighs over every rack. None when the rollout had no
-    // such reply: the opponents passing, or the bag empty after the candidate.
+    // generator valued it: the best move of the rack it drew (unless an
+    // emptying search picked another), which infer::reply_to weighs over every
+    // rack. None when the rollout had no such reply: the opponents passing, or
+    // the bag empty after the candidate.
     #[inline(always)]
     pub fn reply_equity(&self) -> Option<equity::Equity> {
         self.reply_equity
@@ -1792,6 +1946,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -1893,6 +2048,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -1933,6 +2089,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2072,6 +2229,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2162,6 +2320,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2265,6 +2424,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2331,6 +2491,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -2405,6 +2566,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2485,6 +2647,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2556,6 +2719,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -2622,6 +2786,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2697,6 +2862,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -2787,6 +2953,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2870,6 +3037,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2891,6 +3059,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -2995,6 +3164,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -3115,6 +3285,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -3318,6 +3489,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -3326,6 +3498,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -3436,6 +3609,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -3534,6 +3708,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -3568,6 +3743,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -3650,6 +3826,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -3729,6 +3906,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -3818,6 +3996,7 @@ mod tests {
                         RolloutPolicy {
                             positional: None,
                             endgame_search: None,
+                            emptying_search: None,
                         },
                     )
                     .unwrap();
@@ -3970,6 +4149,7 @@ mod tests {
                             RolloutPolicy {
                                 positional: None,
                                 endgame_search: None,
+                                emptying_search: None,
                             },
                         )
                         .unwrap();
@@ -4108,6 +4288,7 @@ mod tests {
                     RolloutPolicy {
                         positional: None,
                         endgame_search: None,
+                        emptying_search: None,
                     },
                 )
                 .unwrap();
@@ -4249,6 +4430,7 @@ mod tests {
                         plies,
                         most_in_bag: None,
                     }),
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4257,6 +4439,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4265,6 +4448,7 @@ mod tests {
                 RolloutPolicy {
                     positional: None,
                     endgame_search: None,
+                    emptying_search: None,
                 },
             )
             .unwrap();
@@ -4341,6 +4525,7 @@ mod tests {
             RolloutPolicy {
                 positional: None,
                 endgame_search: None,
+                emptying_search: None,
             },
         )
         .unwrap();
@@ -4376,6 +4561,7 @@ mod tests {
                         RolloutPolicy {
                             positional: None,
                             endgame_search: Some(EndgameSearch { plies, most_in_bag }),
+                            emptying_search: None,
                         },
                     )
                     .unwrap();
@@ -4432,5 +4618,310 @@ mod tests {
         }
         assert!(searched > 20, "{searched} searched");
         assert!(changed > 0, "no rollout changed");
+    }
+
+    // what the player on turn picks by the emptying search, and its equity
+    #[inline]
+    fn emptying_pick(
+        simmer: &mut Simmer,
+        (game_config, graphs, klv): (
+            &game_config::GameConfig,
+            &movegen::Vocab<'_, kwg::Node24>,
+            &klv::Klv<kwg::Node24>,
+        ),
+        game_state: &game_state::GameState,
+        (search, seed, lean): ((std::num::NonZeroUsize, std::num::NonZeroU8), u64, bool),
+        picked: &mut movegen::Play,
+    ) -> equity::Equity {
+        t_prepare(
+            simmer,
+            game_config,
+            game_state,
+            &SimChoices {
+                num_sim_plies: 2,
+                report_win_prob: true,
+                kept_leaves: &[],
+                packed: &[],
+                opponents_pass: false,
+            },
+        )
+        .unwrap();
+        simmer.game_state.clone_from(game_state);
+        simmer.reseed(seed);
+        if lean {
+            simmer.pick_by_emptying_search::<true, _, _, _>(
+                game_config,
+                graphs,
+                klv,
+                (1, &(), search),
+                picked,
+            )
+        } else {
+            simmer.pick_by_emptying_search::<false, _, _, _>(
+                game_config,
+                graphs,
+                klv,
+                (1, &(), search),
+                picked,
+            )
+        }
+        .unwrap()
+    }
+
+    #[test]
+    #[inline]
+    fn the_player_at_a_rack_or_less_in_the_bag_picks_the_move_worth_most() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let tabled = crate::movegen::Vocab::bare(&kwg).with_tables(Some(std::sync::Arc::new(
+            anagrams::ArmTables::build(&kwg, &game_config, false).unwrap(),
+        )));
+        let untabled = crate::movegen::Vocab::bare(&kwg)
+            .with_tables(Some(std::sync::Arc::new(anagrams::ArmTables::None)));
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let plies = std::num::NonZeroU8::new(2).unwrap();
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        let mut solver =
+            endgame::EndgameSolver::<kwg::Node24, kwg::Node24>::new(&game_config, &tabled).unwrap();
+        let mut picked = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let (mut unseen, mut worth, mut in_bag) = (Vec::new(), Vec::new(), Vec::new());
+        let mut drawn = game_state::GameState::new(&game_config);
+        let mut after = game_state::GameState::new(&game_config);
+        let mut swapped = game_state::GameState::new(&game_config);
+        let (mut checked, mut resplit) = (0usize, 0usize);
+        let (mut not_best, mut kept_equity) = (0usize, 0usize);
+        for (bag, racks, moves) in [
+            (1, [7, 7], std::num::NonZeroUsize::new(6).unwrap()),
+            (2, [3, 3], std::num::NonZeroUsize::MAX),
+        ] {
+            let mut simmers = [false, true].map(|_| {
+                Simmer::new(
+                    &game_config,
+                    RolloutPolicy {
+                        positional: None,
+                        endgame_search: None,
+                        emptying_search: Some(EmptyingSearch { moves, plies }),
+                    },
+                )
+                .unwrap()
+            });
+            let empties = |play: &movegen::Play| match play {
+                movegen::Play::Place { word, .. } => {
+                    word.iter().filter(|&&tile| tile != 0).count() >= bag
+                }
+                movegen::Play::Exchange { .. } => false,
+            };
+            for seed in 0..12 {
+                let game_state = near_the_end(&game_config, seed, (racks, bag));
+                field
+                    .gen_moves_unfiltered(&movegen::GenMovesParams {
+                        board_snapshot: &movegen::BoardSnapshot::new(
+                            &game_state.board_tiles,
+                            &game_config,
+                            &tabled,
+                            &klv,
+                        ),
+                        rack: &game_state.current_player().rack,
+                        max_gen: moves.get(),
+                        num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                        pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                        dynamic_leaves: None,
+                    })
+                    .unwrap();
+                let other = 1 - game_state.turn as usize;
+                unseen.clear();
+                unseen.extend_from_slice(&game_state.players[other].rack);
+                unseen.extend_from_slice(game_state.bag.as_slice());
+                unseen.sort_unstable();
+                unseen.shuffle(&mut DefaultRng::seed_from_u64(seed));
+                let held = game_state.players[other].rack.len();
+                drawn.clone_from(&game_state);
+                drawn.players[other].rack.clear();
+                drawn.players[other].rack.extend_from_slice(&unseen[..held]);
+                drawn.bag.set_from_iter(unseen[held..].iter().copied());
+                worth.clear();
+                for valued in &field.plays {
+                    worth.push(match &valued.play {
+                        movegen::Play::Place { score, .. } if empties(&valued.play) => {
+                            after.clone_from(&drawn);
+                            (after.play(
+                                &game_config,
+                                &mut DefaultRng::seed_from_u64(0),
+                                &valued.play,
+                            ))
+                            .unwrap();
+                            assert!(after.bag.is_empty(), "bag {bag}, seed {seed}");
+                            after.next_turn().unwrap();
+                            score.raw() - searched_value(&mut solver, &after, plies)
+                        }
+                        _ => valued.equity.raw(),
+                    });
+                }
+                let any_empties = field.plays.iter().any(|valued| empties(&valued.play));
+                let want = if field.plays.len() > 1 && any_empties {
+                    let most = *worth.iter().max().unwrap();
+                    worth.iter().position(|&w| w == most).unwrap()
+                } else {
+                    0
+                };
+                let want = &field.plays[want];
+                swapped.clone_from(&game_state);
+                in_bag.clear();
+                in_bag.extend_from_slice(swapped.bag.as_slice());
+                if let Some(at) =
+                    (swapped.players[other].rack.iter()).position(|&tile| tile != in_bag[0])
+                {
+                    std::mem::swap(&mut swapped.players[other].rack[at], &mut in_bag[0]);
+                    swapped.bag.set_from_iter(in_bag.iter().copied());
+                    resplit += 1;
+                }
+                for (lean, simmer) in [false, true].into_iter().zip(simmers.iter_mut()) {
+                    let graphs = if lean { &untabled } else { &tabled };
+                    for state in [&game_state, &swapped] {
+                        let equity = emptying_pick(
+                            simmer,
+                            (&game_config, graphs, &klv),
+                            state,
+                            ((moves, plies), seed, lean),
+                            &mut picked,
+                        );
+                        assert!(
+                            picked == want.play && equity == want.equity,
+                            "bag {bag}, seed {seed}, lean {lean}"
+                        );
+                    }
+                    checked += 1;
+                }
+                not_best += usize::from(want.play != field.plays[0].play);
+                kept_equity += usize::from(bag == 2 && any_empties && !empties(&want.play));
+            }
+        }
+        assert_eq!(checked, 48);
+        assert!(resplit > 0, "no split was swapped");
+        assert!(not_best > 0, "every pick was the best by equity");
+        assert!(
+            kept_equity > 0,
+            "no move leaving tiles in the bag was picked over one emptying it"
+        );
+    }
+
+    #[test]
+    #[inline]
+    fn a_rollout_picks_by_a_search_where_a_ply_has_a_rack_or_less_in_the_bag() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let arm_tables =
+            std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
+        let no_tables = std::sync::Arc::new(anagrams::ArmTables::None);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let tabled =
+            crate::movegen::Vocab::bare(&kwg).with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let (moves, plies) = (
+            std::num::NonZeroUsize::new(12).unwrap(),
+            std::num::NonZeroU8::new(2).unwrap(),
+        );
+        let rack_size = game_config.rack_size() as usize;
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let choices = SimChoices {
+            num_sim_plies: 2,
+            report_win_prob: true,
+            kept_leaves: &[],
+            packed: &[],
+            opponents_pass: false,
+        };
+        fn plies_of(simmer: &Simmer) -> impl Iterator<Item = (i32, u8)> + '_ {
+            (simmer.plies_played().iter()).map(|ply| (ply.score, ply.tiles))
+        }
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        let (mut searched_at, mut changed, mut same) = (0usize, 0usize, 0usize);
+        for lean in [false, true] {
+            let graphs = crate::movegen::Vocab::bare(&kwg).with_tables(Some(
+                std::sync::Arc::clone(if lean { &no_tables } else { &arm_tables }),
+            ));
+            let rolled = |simmer: &mut Simmer, candidate: &movegen::Play| {
+                let ended = if lean {
+                    t_simulate_lean(simmer, &game_config, &graphs, &klv, candidate)
+                } else {
+                    t_simulate(simmer, &game_config, &graphs, &klv, candidate)
+                }
+                .unwrap();
+                (ended, simmer.final_equity_spread().unwrap())
+            };
+            let mut searching = Simmer::new(
+                &game_config,
+                RolloutPolicy {
+                    positional: None,
+                    endgame_search: None,
+                    emptying_search: Some(EmptyingSearch { moves, plies }),
+                },
+            )
+            .unwrap();
+            let mut playing = Simmer::new(
+                &game_config,
+                RolloutPolicy {
+                    positional: None,
+                    endgame_search: None,
+                    emptying_search: None,
+                },
+            )
+            .unwrap();
+            for seed in 0..20 {
+                for bag in 0..=2 {
+                    let game_state = near_the_end(&game_config, seed, ([7, 4], bag));
+                    field
+                        .gen_moves_unfiltered(&movegen::GenMovesParams {
+                            board_snapshot: &movegen::BoardSnapshot::new(
+                                &game_state.board_tiles,
+                                &game_config,
+                                &tabled,
+                                &klv,
+                            ),
+                            rack: &game_state.current_player().rack,
+                            max_gen: 4,
+                            num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                            pass_policy: movegen::PassPolicy::AsACandidate,
+                            dynamic_leaves: None,
+                        })
+                        .unwrap();
+                    for simmer in [&mut searching, &mut playing] {
+                        t_prepare(simmer, &game_config, &game_state, &choices).unwrap();
+                        simmer.reseed(seed * 10 + bag as u64);
+                        t_prepare_iteration(simmer, None).unwrap();
+                    }
+                    for candidate in (field.plays.iter().map(|m| &m.play)).chain([&pass]) {
+                        let played = rolled(&mut playing, candidate);
+                        let searched = rolled(&mut searching, candidate);
+                        let placed = match candidate {
+                            movegen::Play::Place { word, .. } => {
+                                word.iter().filter(|&&tile| tile != 0).count()
+                            }
+                            movegen::Play::Exchange { .. } => 0,
+                        };
+                        let mut left = bag.saturating_sub(placed);
+                        let mut some = false;
+                        for ply in playing.plies_played() {
+                            some |= (1..=rack_size).contains(&left);
+                            left = left.saturating_sub(usize::from(ply.tiles));
+                        }
+                        let alike =
+                            searched == played && plies_of(&searching).eq(plies_of(&playing));
+                        if some {
+                            searched_at += 1;
+                            changed += usize::from(!alike);
+                        } else {
+                            assert!(alike, "seed {seed}, bag {bag}, lean {lean}");
+                            same += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(searched_at > 10, "{searched_at} rollouts had a search");
+        assert!(changed > 0, "no rollout changed");
+        assert!(same > 50, "{same} rollouts never had one");
     }
 }
