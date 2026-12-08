@@ -2783,7 +2783,7 @@ impl std::fmt::Display for ProgressLine<'_> {
     }
 }
 
-type ProgressFn = Box<dyn FnMut(&Progress) -> error::Returns<()>>;
+type ProgressFn = Box<dyn FnMut(&Progress) -> error::Returns<()> + Send>;
 
 // the raw moves of rack on the rows and columns in the masks, as the search
 // generates them: with no exchange made, a pass a candidate, and on the
@@ -4934,7 +4934,7 @@ impl<
     #[inline(always)]
     pub fn listening<T>(
         &mut self,
-        progress: impl FnMut(&Progress) -> error::Returns<()> + 'static,
+        progress: impl FnMut(&Progress) -> error::Returns<()> + Send + 'static,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let before = self.progress.replace(Box::new(progress));
@@ -15854,7 +15854,7 @@ mod tests {
             // each depth a solve finishes under a limit never reached (an
             // unlimited one skips some), with its value and table size; its
             // answer is the unlimited one's, at most a depth sooner
-            let finished = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let finished = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
@@ -15862,7 +15862,7 @@ mod tests {
             let seen = finished.clone();
             let heard = move |p: &super::Progress| {
                 if let Some(value) = p.value {
-                    seen.borrow_mut().push((p.depth, value, p.held));
+                    seen.lock().unwrap().push((p.depth, value, p.held));
                 }
                 Ok(())
             };
@@ -15875,7 +15875,7 @@ mod tests {
             let every = egs
                 .listening(heard, |egs| egs.solve_within(0, &never))
                 .unwrap();
-            let finished = finished.borrow();
+            let finished = finished.lock().unwrap();
             assert!(
                 every.exact
                     && every.value == full.value
@@ -16062,12 +16062,12 @@ mod tests {
         // every endgame of the search tells the one listener it was given, so
         // its clock is the search's: at every node, with the endgames before
         // it, and never a finished depth of its own
-        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = heard.clone();
         let limits = super::BagLimits::new(
             &super::Limits::NONE,
             Some(Box::new(move |p: &super::Progress| {
-                seen.borrow_mut().push((p.endgames, p.value));
+                seen.lock().unwrap().push((p.endgames, p.value));
                 Ok(())
             })),
         );
@@ -16084,7 +16084,7 @@ mod tests {
         assert!(exact, "a search with no limits is exact");
         assert_eq!(limits.endgames.get(), positions.len() as u64);
         assert!(limits.progress.take().is_some(), "the listener comes back");
-        let heard = heard.borrow();
+        let heard = heard.lock().unwrap();
         assert!(heard.iter().all(|&(_, value)| value.is_none()));
         let endgames = heard.iter().map(|&(n, _)| n).collect::<Vec<_>>();
         assert!(endgames.windows(2).all(|w| w[0] <= w[1]));
@@ -16769,10 +16769,11 @@ mod tests {
                 }
                 egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
                 // the shallowest depth the step searched at any node
-                let shallowest = std::rc::Rc::new(std::cell::Cell::new(i8::MAX));
+                let shallowest = std::sync::Arc::new(std::sync::Mutex::new(i8::MAX));
                 let seen = shallowest.clone();
                 let heard = move |progress: &super::Progress| {
-                    seen.set(seen.get().min(progress.depth));
+                    let mut seen = seen.lock().unwrap();
+                    *seen = (*seen).min(progress.depth);
                     Ok(())
                 };
                 let limits = super::Limits {
@@ -16790,9 +16791,9 @@ mod tests {
                 kept = Some(egs.take_table());
                 if let Some((depth, _)) = finished {
                     assert!(
-                        shallowest.get() > depth,
+                        *shallowest.lock().unwrap() > depth,
                         "[{name}] step {step} searched depth {} after depth {depth}",
-                        shallowest.get()
+                        *shallowest.lock().unwrap()
                     );
                     assert!(solved.depth >= depth, "[{name}] step {step}");
                     resumed += 1;
@@ -17143,11 +17144,11 @@ mod tests {
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-        let heard = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(0u64));
         let counter = heard.clone();
         let listener = move |p: &super::Progress| {
             if p.value.is_none() {
-                counter.set(counter.get() + 1);
+                *counter.lock().unwrap() += 1;
             }
             Ok(())
         };
@@ -17155,11 +17156,11 @@ mod tests {
             egs.init(&board, [&[1, 2, 8], &[1, 20]]); // A B H, A T
             egs.solve(0).unwrap();
             assert!(egs.searched() > 1, "{} nodes", egs.searched());
-            assert_eq!(egs.searched(), heard.get());
-            heard.set(0);
+            assert_eq!(egs.searched(), *heard.lock().unwrap());
+            *heard.lock().unwrap() = 0;
             egs.init(&board, [&[1, 2, 8], &[1, 20]]);
             egs.solve(0).unwrap();
-            assert_eq!(egs.searched(), heard.get());
+            assert_eq!(egs.searched(), *heard.lock().unwrap());
         });
     }
 
@@ -17655,11 +17656,11 @@ mod tests {
                 let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
                 let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                 egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-                let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                 let finished = heard.clone();
                 let listener = move |p: &super::Progress| {
                     if let Some(value) = p.value {
-                        finished.borrow_mut().push((p.depth, value));
+                        finished.lock().unwrap().push((p.depth, value));
                     }
                     Ok(())
                 };
@@ -17671,7 +17672,7 @@ mod tests {
                     "[{name}] mover {mover}: a limit never reached is exact"
                 );
                 let value = solved.value.unwrap();
-                let depths = heard.borrow();
+                let depths = heard.lock().unwrap();
                 assert_eq!(
                     depths.last().map(|&(_, v)| v),
                     Some(value),
@@ -17741,18 +17742,18 @@ mod tests {
                     let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
                     let mut egs =
                         EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-                    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                     let finished = heard.clone();
                     let listener = move |p: &super::Progress| {
                         if p.value.is_some() {
-                            finished.borrow_mut().push(p.depth);
+                            finished.lock().unwrap().push(p.depth);
                         }
                         Ok(())
                     };
                     egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
                     let solved = egs.listening(listener, |egs| egs.solve_within(mover, limits));
                     values.push(solved.unwrap().value);
-                    depths.push(heard.borrow().clone());
+                    depths.push(heard.lock().unwrap().clone());
                 }
                 assert!(
                     values.iter().all(|&v| v == values[0]),
@@ -17813,17 +17814,17 @@ mod tests {
                     let mut egs =
                         EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
                     egs.init(&pos.board, racks);
-                    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                     let finished = heard.clone();
                     let listener = move |p: &super::Progress| {
                         if let Some(value) = p.value {
-                            finished.borrow_mut().push((p.depth, value));
+                            finished.lock().unwrap().push((p.depth, value));
                         }
                         Ok(())
                     };
                     let whole =
                         (egs.listening(listener, |egs| egs.solve_within(mover, limits))).unwrap();
-                    let passes = heard.borrow().clone();
+                    let passes = heard.lock().unwrap().clone();
                     let last = passes.last().unwrap().0;
                     for depth in 1..=last + 1 {
                         let mut egs =
@@ -17897,11 +17898,11 @@ mod tests {
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-            let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let finished = heard.clone();
             let listener = move |p: &super::Progress| {
                 if let Some(value) = p.value {
-                    finished.borrow_mut().push((p.depth, value));
+                    finished.lock().unwrap().push((p.depth, value));
                 }
                 Ok(())
             };
@@ -17916,7 +17917,7 @@ mod tests {
             }
             // the depth is the deepest that finished, and the value is that
             // depth's unless the stopped pass found a move worth more
-            let heard = heard.borrow();
+            let heard = heard.lock().unwrap();
             let Some(&(depth, value)) = heard.last() else {
                 assert!(
                     solved.out_of_memory_in_moves && solved.depth == 0 && solved.value.is_none(),
@@ -18013,18 +18014,18 @@ mod tests {
                 // of a solve nothing stops (a state limit never reached, so
                 // every depth)
                 let mut egs = fresh(&pos);
-                let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                 let seen = heard.clone();
                 let listener = move |p: &super::Progress| {
                     if p.value.is_some() {
-                        seen.borrow_mut().push((p.depth, p.held, p.nodes));
+                        seen.lock().unwrap().push((p.depth, p.held, p.nodes));
                     }
                     Ok(())
                 };
                 let full = egs
                     .listening(listener, |egs| egs.solve_within(mover, &states(usize::MAX)))
                     .unwrap();
-                let passes = heard.borrow().clone();
+                let passes = heard.lock().unwrap().clone();
                 assert!(
                     (passes.iter().enumerate()).all(|(i, &(depth, _, _))| depth as usize == i + 1),
                     "[{name}] every depth: {passes:?}"
@@ -18053,11 +18054,11 @@ mod tests {
                 );
                 for cap in h1 + 1..=h2 {
                     let mut egs = fresh(&pos);
-                    let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                    let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                     let saw = held.clone();
                     let listener = move |p: &super::Progress| {
                         if p.value.is_none() {
-                            saw.borrow_mut().push(p.held);
+                            saw.lock().unwrap().push(p.held);
                         }
                         Ok(())
                     };
@@ -18065,7 +18066,7 @@ mod tests {
                         .listening(listener, |egs| egs.solve_within(mover, &states(cap)))
                         .unwrap();
                     // it stops at the first node to see the table at the limit
-                    let held = held.borrow();
+                    let held = held.lock().unwrap();
                     assert!(
                         held[..held.len() - 1].iter().all(|&h| h < cap),
                         "[{name}] cap {cap}: past the limit"
@@ -19297,11 +19298,11 @@ mod tests {
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let listened = || {
             let egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-            let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let seen = heard.clone();
             let listener = move |p: &super::Progress| {
                 let line = p.after(std::time::Duration::ZERO).to_string();
-                seen.borrow_mut().push((p.moves, line));
+                seen.lock().unwrap().push((p.moves, line));
                 Ok(())
             };
             (egs, heard, listener)
@@ -19342,7 +19343,7 @@ mod tests {
                 })
                 .unwrap()
                 .unwrap();
-            let last = checked(&heard.borrow(), result.moves.len());
+            let last = checked(&heard.lock().unwrap(), result.moves.len());
             // on two threads the other may value every move left before the
             // listening one reports again, so one thread's count alone must
             // have risen past none
