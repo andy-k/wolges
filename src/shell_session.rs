@@ -444,6 +444,7 @@ struct KeptEndgame {
     of: EndgameOf,
     searches: Vec<PlayedSearch>,
     steer: Steer,
+    first_moves: endgame::FirstMoves, // with the bag empty, endgame moves's
 }
 
 // how an endgame command's solves steer the side to move's first moves: the
@@ -913,7 +914,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "endgame moves [N]",
-        "list the moves the last pre-endgame of this position valued, best first, N of them if given, each with its chance to win and expected margin",
+        "list the moves the last pre-endgame of this position valued, best first, N of them if given, each with its chance to win and expected margin; with the bag empty, value every first move and list them so, with what each gains",
     ),
     (
         "endgame draws MOVE",
@@ -925,7 +926,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "endgame first MOVE[, MOVE...]",
-        "search these first moves before the others, in this order, with tiles in the bag",
+        "search these first moves before the others, in this order (with the bag empty, as endgame moves values them)",
     ),
     (
         "endgame add|remove|pause|resume MOVE",
@@ -1263,6 +1264,10 @@ impl Session {
         }
         let sub = words.get(1).map(String::as_str);
         match (words[0].as_str(), sub) {
+            // an empty bag's first moves valued, a search of its own
+            ("endgame", Some("moves")) if self.endgame_state().bag.is_empty() => {
+                self.start_job(Work::Endgame, line, words).map(Some)
+            }
             ("pause" | "z", None) => {
                 let n = (self.current)
                     .filter(|&n| self.job_running(n))
@@ -1708,9 +1713,9 @@ impl Session {
         let of = self.endgame_of();
         let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
         let renew = kept.is_none();
-        let (mut kept, mut steer) = match kept {
-            Some(kept) => (kept.searches, kept.steer),
-            None => (Vec::new(), Steer::default()),
+        let (mut kept, mut steer, first_moves) = match kept {
+            Some(kept) => (kept.searches, kept.steer, kept.first_moves),
+            None => (Vec::new(), Steer::default(), endgame::FirstMoves::default()),
         };
         let state = self.endgame_state();
         // the move played as the sim lists one: withdrawn, said so
@@ -1795,6 +1800,7 @@ impl Session {
                 of,
                 searches,
                 steer,
+                first_moves,
             });
             let (solved, valued) = (&solved[0], solved.get(1));
             // a given rack known only in part holds tiles no one knows, said
@@ -1846,6 +1852,7 @@ impl Session {
             of,
             searches: Vec::new(),
             steer,
+            first_moves,
         });
         let (solved, line) = solved?;
         let gains = |value: Option<equity::Equity>| {
@@ -1882,6 +1889,9 @@ impl Session {
             [n] => n.parse::<usize>().map_err(|_| "endgame moves [N]")?,
             _ => return Err("endgame moves [N]".into()),
         };
+        if self.endgame_state().bag.is_empty() {
+            return self.first_moves(count);
+        }
         let of = self.endgame_of();
         let kept = (self.kept_endgame.as_ref()).filter(|kept| kept.of.same_as(&of));
         let search = kept.and_then(|kept| kept.searches.iter().find(|(its, _)| its.is_none()));
@@ -1914,6 +1924,79 @@ impl Session {
             )?;
         }
         Ok(())
+    }
+
+    // with the bag empty, every first move of the side to move valued, as
+    // steered (endgame only, first, and the rest), the best first, count of
+    // them said: what each gains on the spread, and whether it is exact
+    fn first_moves(&mut self, count: usize) -> error::Returns<()> {
+        let state = self.endgame_state();
+        if state.players.len() != 2 {
+            return Err("first moves are valued with two players".into());
+        }
+        let of = self.endgame_of();
+        let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
+        let renew = kept.is_none();
+        let mut kept = kept.unwrap_or_else(|| KeptEndgame {
+            of,
+            searches: Vec::new(),
+            steer: Steer::default(),
+            first_moves: endgame::FirstMoves::default(),
+        });
+        let limits = endgame::Limits {
+            time: None,
+            states: None,
+            memory: self.memory.clone(),
+            clock: None,
+            stop: Some(self.pause),
+        };
+        let valued = (|| -> error::Returns<()> {
+            let mut given = match &kept.steer.only {
+                Some(only) => Some(self.root_moves(&state, only)?),
+                None => None,
+            };
+            let mut solver = self.take_endgame_solver::<true>(&state, renew)?;
+            let steer = &mut kept.steer;
+            // the changes asked for, made first
+            let changes = std::mem::take(&mut steer.changes);
+            if !changes.is_empty() && steer.roots.is_none() {
+                let plays = solver.root_plays(state.turn, &mut given)?;
+                steer.roots = Some(endgame::RootSteering::new(plays.unwrap_or_default()));
+            }
+            if let Some(roots) = &mut steer.roots {
+                for (play, change) in changes {
+                    roots.change(&play, change)?;
+                }
+            }
+            let roots = match &mut steer.roots {
+                Some(roots) => roots.roots(&mut given),
+                None => Some(&mut given),
+            };
+            let valued = match roots {
+                Some(roots) => solver.value_first_moves(state.turn, &limits, roots, &steer.first),
+                None => Ok(Vec::new()),
+            };
+            self.keep_endgame_solver(solver)?;
+            kept.first_moves.replace(valued?, steer.roots.as_ref())
+        })();
+        let walk = self.walk_vocab()?;
+        let snapshot =
+            movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
+        let mut out = self.out();
+        let rows = &kept.first_moves.rows;
+        for (at, row) in rows.iter().take(count).enumerate() {
+            let gains = (row.value).map_or_else(|| "-".to_string(), |v| v.to_string());
+            writeln!(
+                out,
+                "{:>3}. {}: the side to move gains {gains} on the spread from here{}",
+                at + 1,
+                row.play.fmt(&snapshot)?,
+                if row.exact { "" } else { " (provisional)" },
+            )?;
+        }
+        drop(out);
+        self.kept_endgame = Some(kept);
+        valued
     }
 
     // how a move the best move's search of this position's last pre-endgame
@@ -1995,6 +2078,7 @@ impl Session {
             of,
             searches: Vec::new(),
             steer: Steer::default(),
+            first_moves: endgame::FirstMoves::default(),
         });
         let change = match verb {
             "add" => Some(endgame::PegBagChange::Add),
@@ -10636,6 +10720,40 @@ mod tests {
         let searches = &session.kept_endgame.as_ref().unwrap().searches;
         let (_, search) = searches.iter().find(|(its, _)| its.is_none()).unwrap();
         assert_eq!(deals, search.splits().1, "{said}");
+    }
+
+    #[test]
+    #[inline]
+    fn endgame_moves_values_every_first_move_of_an_empty_bag() {
+        // the best first, gaining what the solve found; only one, one row
+        let mut whole = session();
+        run(&mut whole, "new 7").unwrap();
+        let state = small_endgame(&mut whole, (0, 0));
+        run(&mut whole, "endgame").unwrap();
+        let (_, value) = answered_at_once(&mut whole, &state);
+        let (mut session, said) = printing();
+        run(&mut session, "new 7").unwrap();
+        small_endgame(&mut session, (0, 0));
+        run_here(&mut session, "endgame moves").unwrap();
+        let rows = session
+            .kept_endgame
+            .as_ref()
+            .unwrap()
+            .first_moves
+            .rows
+            .len();
+        let text = said.lock().unwrap().concat();
+        assert_eq!(text.lines().count(), rows);
+        let gains = format!(": the side to move gains {} on", value.unwrap());
+        let first = text.lines().next().unwrap();
+        assert!(first.contains(&gains), "{text}");
+        let best = first.split(": ").next().unwrap().trim_start_matches(' ');
+        let best = best.split_once(". ").unwrap().1;
+        let best = best.rsplit_once(' ').unwrap().0.to_string();
+        said.lock().unwrap().clear();
+        run_here(&mut session, &format!("endgame only {best}")).unwrap();
+        run_here(&mut session, "endgame moves").unwrap();
+        assert_eq!(said.lock().unwrap().concat().lines().count(), 1);
     }
 
     #[test]
