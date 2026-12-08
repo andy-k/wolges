@@ -1013,6 +1013,7 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                 memory: None,
                 positional: None,
                 dynamic_root: None,
+                turn_time: None,
             },
         )
     };
@@ -1302,7 +1303,6 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                     klv,
                     SeatParams {
                         dynamic_leaves: dyn_ref,
-                        turn_time: None,
                         simmer_params: move_picker::SimmerParams {
                             num_sim_iters,
                             num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
@@ -1312,6 +1312,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             memory: None,
                             positional: None,
                             dynamic_root: None,
+                            turn_time: None,
                         },
                         deft_window: move_picker::DEFAULT_DEFT_WINDOW,
                     },

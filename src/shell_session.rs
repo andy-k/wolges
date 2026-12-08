@@ -2870,6 +2870,7 @@ impl Session {
                 memory: None,
                 positional: None,
                 dynamic_root: None,
+                turn_time: None,
             },
         )?;
         simmer.reseed(self.position_seed());
@@ -3122,6 +3123,7 @@ impl Session {
                         memory: None,
                         positional: None,
                         dynamic_root: None,
+                        turn_time: None,
                     },
                 )?,
             };

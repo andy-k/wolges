@@ -346,7 +346,6 @@ pub fn lexicon_holds<N: kwg::Node>(kwg: &kwg::Kwg<N>, jumbled: bool, word: &mut 
 pub struct SeatParams<'a> {
     pub dynamic_leaves: Option<klv::DynamicLeavesRef<'a>>,
     pub simmer_params: move_picker::SimmerParams<'a>,
-    pub turn_time: Option<std::time::Duration>,
     pub deft_window: i32,
 }
 
@@ -363,7 +362,6 @@ pub fn seat_picker<
     SeatParams {
         dynamic_leaves,
         simmer_params,
-        turn_time,
         deft_window,
     }: SeatParams<'a>,
 ) -> move_picker::MovePicker<'a, N, L> {
@@ -377,6 +375,7 @@ pub fn seat_picker<
         memory,
         positional,
         dynamic_root: _,
+        turn_time,
     } = simmer_params;
     match (picker.clone(), positional) {
         (SeatPicker::Hasty, None) => move_picker::MovePicker::Hasty,
@@ -409,13 +408,10 @@ pub fn seat_picker<
                         SeatPicker::SimmerDynamicRoot => Some(dynamic_leaves.unwrap()),
                         _ => None,
                     },
+                    turn_time,
                 },
                 wolges::simmer::DefaultRng::seed_from_u64(0),
             );
-            let simmer = match turn_time {
-                Some(time) => simmer.with_turn_time(time),
-                None => simmer,
-            };
             move_picker::MovePicker::Simmer(Box::new(simmer))
         }
     }

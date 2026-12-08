@@ -8342,7 +8342,6 @@ fn compare_seats<
                     &arc_klv0,
                     SeatParams {
                         dynamic_leaves: dyn_refs.as_ref().map(|refs| refs[0].clone()),
-                        turn_time: turn_times[0],
                         simmer_params: move_picker::SimmerParams {
                             num_sim_iters: p0_iters,
                             num_sim_plies: p0_plies,
@@ -8352,6 +8351,7 @@ fn compare_seats<
                             memory: None,
                             positional: positional[0].as_ref().map(|(_, term)| term.copied()),
                             dynamic_root: None,
+                            turn_time: turn_times[0],
                         },
                         deft_window: p0_window,
                     },
@@ -8363,7 +8363,6 @@ fn compare_seats<
                     &arc_klv1,
                     SeatParams {
                         dynamic_leaves: dyn_refs.as_ref().map(|refs| refs[1].clone()),
-                        turn_time: turn_times[1],
                         simmer_params: move_picker::SimmerParams {
                             num_sim_iters: p1_iters,
                             num_sim_plies: p1_plies,
@@ -8373,6 +8372,7 @@ fn compare_seats<
                             memory: None,
                             positional: positional[1].as_ref().map(|(_, term)| term.copied()),
                             dynamic_root: None,
+                            turn_time: turn_times[1],
                         },
                         deft_window: p1_window,
                     },
