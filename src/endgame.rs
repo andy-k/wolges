@@ -232,12 +232,14 @@ struct Entry {
 // time and as a key of theirs is read or stored (a moved bucket is left empty)
 struct Table {
     buckets: Vec<[u64; 8]>,
-    held: usize,         // entries in use, the old buckets' too
-    generation: u64,     // the solve storing now
-    next: Vec<[u64; 8]>, // the bigger table while it is made empty
-    target: usize,       // its buckets then
-    old: Vec<[u64; 8]>,  // the old buckets while they are moved
-    moved: usize,        // the old buckets below this one are moved
+    held: usize,                // entries in use, the old buckets' too
+    generation: u64,            // the solve storing now
+    next: Vec<[u64; 8]>,        // the bigger table while it is made empty
+    target: usize,              // its buckets then
+    old: Vec<[u64; 8]>,         // the old buckets while they are moved
+    moved: usize,               // the old buckets below this one are moved
+    spares: [Vec<[u64; 8]>; 2], // the biggest buffers let go, for a later one
+    keeping: bool,              // buffers let go become spares
 }
 
 // the error a search a limit stopped returns: a unit, so it is made with no
@@ -301,6 +303,8 @@ impl Table {
             target: 0,
             old: Vec::new(),
             moved: 0,
+            spares: [Vec::new(), Vec::new()],
+            keeping: true,
         }
     }
 
@@ -309,7 +313,7 @@ impl Table {
     #[inline]
     fn renew(&mut self) {
         if self.buckets.len() != 1 || self.growing() {
-            *self = Self::new();
+            self.remake_or_new(1);
             return;
         }
         self.buckets[0] = [0; 8];
@@ -319,32 +323,110 @@ impl Table {
         self.moved = 0;
     }
 
-    // a table with room for this many buckets from the start (at least one),
-    // growing on from there as new's does
-    #[inline(always)]
-    fn with_buckets(buckets: usize) -> Option<Self> {
-        let buckets = buckets.max(1);
-        let mut table = Vec::new();
-        table.try_reserve_exact(buckets).ok()?;
-        table.resize(buckets, [0; 8]);
-        Some(Self {
-            buckets: table,
-            ..Self::new()
-        })
-    }
-
-    // the table as with_buckets makes one of this many buckets (at least one),
-    // emptied in place where it has that many and is not growing
+    // an empty table of this many buckets (at least one), growing on from
+    // there as new's does: emptied in place where it has that many and is not
+    // growing
     #[inline]
     fn empty_to(&mut self, buckets: usize) {
         let buckets = buckets.max(1);
         if self.buckets.len() != buckets || self.growing() {
-            *self = Self::with_buckets(buckets).unwrap_or_else(Self::new);
+            self.remake_or_new(buckets);
             return;
         }
         self.buckets.fill([0; 8]);
         self.held = 0;
         self.generation = 0;
+    }
+
+    // an empty table of this many buckets (at least one), growing on from
+    // there as new's does, its buffers kept as spares and its new one a spare
+    // that fits where one does; false, the table as it was, where the buffer
+    // is refused
+    #[inline(never)]
+    fn remake(&mut self, buckets: usize) -> bool {
+        let buckets = buckets.max(1);
+        let mut table = match self.take_spare(buckets) {
+            Some(table) => table,
+            None => {
+                let mut table = Vec::new();
+                if table.try_reserve_exact(buckets).is_err() {
+                    return false;
+                }
+                table
+            }
+        };
+        table.resize(buckets, [0; 8]);
+        for buffer in [
+            std::mem::replace(&mut self.buckets, table),
+            std::mem::take(&mut self.next),
+            std::mem::take(&mut self.old),
+        ] {
+            self.keep_spare(buffer);
+        }
+        self.held = 0;
+        self.generation = 0;
+        self.target = 0;
+        self.moved = 0;
+        true
+    }
+
+    // remake's table, else (refused) new's
+    #[inline(always)]
+    fn remake_or_new(&mut self, buckets: usize) {
+        if !self.remake(buckets) {
+            *self = Self {
+                keeping: self.keeping,
+                ..Self::new()
+            };
+        }
+    }
+
+    // of the spares, the smaller that has room for this many buckets, emptied
+    #[inline(always)]
+    fn take_spare(&mut self, buckets: usize) -> Option<Vec<[u64; 8]>> {
+        let fits = |spare: &Vec<[u64; 8]>| spare.capacity() >= buckets;
+        let [first, second] = &self.spares;
+        let at = match (fits(first), fits(second)) {
+            (true, true) => usize::from(second.capacity() < first.capacity()),
+            (true, false) => 0,
+            (false, true) => 1,
+            (false, false) => return None,
+        };
+        let mut spare = std::mem::take(&mut self.spares[at]);
+        spare.clear();
+        Some(spare)
+    }
+
+    // a buffer let go, kept in place of the smaller spare where it is bigger,
+    // while the table keeps spares
+    #[inline(always)]
+    fn keep_spare(&mut self, buffer: Vec<[u64; 8]>) {
+        let smaller = usize::from(self.spares[1].capacity() < self.spares[0].capacity());
+        if self.keeping && buffer.capacity() > self.spares[smaller].capacity() {
+            self.spares[smaller] = buffer;
+        }
+    }
+
+    // whether the table keeps spares, for a solve with no memory limit; else
+    // they are let go, and its buffers each held at its length (the bigger
+    // table's, while it is made empty, at its buckets) as a table that never
+    // kept one holds them, so the limit counts what it would have
+    #[inline(always)]
+    fn keep_spares(&mut self, keeping: bool) {
+        self.keeping = keeping;
+        if !keeping {
+            self.let_go_of_spares();
+        }
+    }
+
+    #[inline(never)]
+    fn let_go_of_spares(&mut self) {
+        self.spares = [Vec::new(), Vec::new()];
+        self.buckets.shrink_to_fit();
+        self.old.shrink_to_fit();
+        if self.target != 0 {
+            self.next.shrink_to(self.target);
+        }
     }
 
     // the positions the table has room for
@@ -475,10 +557,16 @@ impl Table {
     // set here is reached)
     #[inline(never)]
     fn grow(&mut self, buckets: usize) -> bool {
-        let mut next = Vec::new();
-        if next.try_reserve_exact(buckets).is_err() {
-            return false;
-        }
+        let next = match self.take_spare(buckets) {
+            Some(next) => next,
+            None => {
+                let mut next = Vec::new();
+                if next.try_reserve_exact(buckets).is_err() {
+                    return false;
+                }
+                next
+            }
+        };
         self.next = next;
         self.target = buckets;
         true
@@ -513,7 +601,8 @@ impl Table {
         }
         self.moved = end;
         if end == self.old.len() {
-            self.old = Vec::new();
+            let old = std::mem::take(&mut self.old);
+            self.keep_spare(old);
         }
     }
 
@@ -2210,6 +2299,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
 
     #[inline(always)]
     fn limit_memory(&mut self, memory: Option<MemoryLimit>) {
+        self.table.keep_spares(memory.is_none());
         self.memory_limit = memory.clone();
         self.movegen.begin_within(memory.clone());
         if let Some((_, walker)) = &mut self.pool_walker {
@@ -5177,15 +5267,11 @@ impl<
     // small that the solve then searches again
     pub fn reserve_table(&mut self, bytes: usize) -> bool {
         let buckets = bytes / std::mem::size_of::<[u64; 8]>();
-        let table = &self.work_buffer.table;
+        let table = &mut self.work_buffer.table;
         if table.held != 0 || table.growing() || table.room() >= 4 * buckets {
             return false;
         }
-        let Some(table) = Table::with_buckets(buckets) else {
-            return false;
-        };
-        self.work_buffer.table = table;
-        true
+        table.remake(buckets)
     }
 
     // solve_within, deepening on from a depth a solve of the same position on
