@@ -780,7 +780,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "board",
         "show the board, each player's score and rack, the tiles unseen, and how the game ended, if it has",
     ),
-    ("list", "list the moves, a row each, with their notes"),
+    (
+        "list",
+        "list the moves, a row each, under each the words it formed that the lexicon lacks (whether they stood or were taken back) and its notes",
+    ),
     (
         "show",
         "show the board, the racks, the scores, and the moves: board and list",
@@ -3291,19 +3294,13 @@ impl Session {
                 *score = equity::Equity::new(recounted);
             }
         }
-        let alphabet = self.game_config.alphabet();
-        let mut phonies = Vec::new();
-        self.play_scorer
-            .find_invalid_words(board_snapshot, &play, |word: &[u8]| {
-                phonies.push(
-                    word.iter()
-                        .map(|&tile| alphabet.of_board(tile).unwrap_or("?"))
-                        .collect::<String>(),
-                )
-            });
-        if !phonies.is_empty() {
-            let words = phonies.join(", ");
-            writeln!(self.out(), "not in the lexicon: {words}")?;
+        // noted only where lines print: not while a file's game is read in
+        if self.printing {
+            let mut phonies = String::new();
+            write_phonies(&mut self.play_scorer, board_snapshot, &play, &mut phonies);
+            if !phonies.is_empty() {
+                writeln!(self.out(), "not in the lexicon: {phonies}")?;
+            }
         }
         Ok(play)
     }
@@ -3335,17 +3332,17 @@ impl Session {
 
     // the board, the players, and the moves, as board then list, the game's
     // end last
-    fn show(&self) -> error::Returns<()> {
+    fn show(&mut self) -> error::Returns<()> {
         if !self.printing {
             return Ok(());
         }
-        let Some(game) = &self.game else {
+        if self.game.is_none() {
             writeln!(self.out(), "no game: new to start one")?;
             return Ok(());
-        };
+        }
         self.board_rows()?;
-        self.move_rows(game)?;
-        self.over_row(game)
+        self.move_rows(&mut self.out())?;
+        self.over_row()
     }
 
     // the board, the players, and whether the game is over, in rows of a
@@ -3354,24 +3351,24 @@ impl Session {
         if !self.printing {
             return Ok(());
         }
-        let Some(game) = &self.game else {
+        if self.game.is_none() {
             writeln!(self.out(), "no game: new to start one")?;
             return Ok(());
-        };
+        }
         self.board_rows()?;
-        self.over_row(game)
+        self.over_row()
     }
 
     // the moves, a row each
-    fn list(&self) -> error::Returns<()> {
+    fn list(&mut self) -> error::Returns<()> {
         if !self.printing {
             return Ok(());
         }
-        let Some(game) = &self.game else {
+        if self.game.is_none() {
             writeln!(self.out(), "no game: new to start one")?;
             return Ok(());
-        };
-        self.move_rows(game)
+        }
+        self.move_rows(&mut self.out())
     }
 
     // the board, then a row a player (its seat, score, and rack), and the
@@ -3431,13 +3428,13 @@ impl Session {
         Ok(())
     }
 
-    // a row a move, the moves ahead of the one shown marked ~; its notes under
-    // it
-    fn move_rows(&self, game: &Game) -> error::Returns<()> {
-        let mut out = self.out();
-        if self.kwg.is_some() {
+    // a row a move, the moves ahead of the one shown marked ~; under it, the
+    // words it formed that the lexicon lacks, then its notes
+    fn move_rows(&mut self, out: &mut impl Write) -> error::Returns<()> {
+        if let (Some(game), Some(_)) = (&self.game, &self.kwg) {
             let (mut replay, mut rng) = self.dealt(game)?;
             let walk = self.walk_vocab()?;
+            let mut phonies = String::new();
             for (i, turn) in game.turns.iter().enumerate() {
                 let held = replay.ready_rack(self.game_config, turn)?;
                 let board = &mut replay.state;
@@ -3477,6 +3474,18 @@ impl Session {
                     };
                     write!(out, ", scored as {}", board + turn.adjust())?;
                 }
+                phonies.clear();
+                write_phonies(
+                    &mut self.play_scorer,
+                    &movegen::BoardSnapshot::new(
+                        &replay.state.board_tiles,
+                        self.game_config,
+                        walk,
+                        self.klv,
+                    ),
+                    &turn.play,
+                    &mut phonies,
+                );
                 replay.play_turn(self.game_config, &mut rng, turn)?;
                 replay.end_of_turn(self.game_config, turn, held)?;
                 writeln!(
@@ -3484,6 +3493,9 @@ impl Session {
                     " (total {})",
                     replay.state.players[mover].score.descaled(),
                 )?;
+                if !phonies.is_empty() {
+                    writeln!(out, "      not in the lexicon: {phonies}")?;
+                }
                 for after in &turn.after {
                     if let After::Note(note) = after {
                         writeln!(out, "      note: {note}")?;
@@ -3498,9 +3510,9 @@ impl Session {
 
     // whether the game is over, and how: the final scores, a loss on a
     // challenge, and points lost for time
-    fn over_row(&self, game: &Game) -> error::Returns<()> {
+    fn over_row(&self) -> error::Returns<()> {
         let mut out = self.out();
-        if let Some(final_scores) = &self.final_scores {
+        if let (Some(final_scores), Some(game)) = (&self.final_scores, &self.game) {
             let time = game
                 .at
                 .checked_sub(1)
@@ -5089,6 +5101,27 @@ fn infer_tables_for<'a>(
         *kept = Some((made_for, infer::InferTables::new(game_config, klv)?));
     }
     Ok(&mut kept.as_mut().unwrap().1)
+}
+
+// the words play forms on board_snapshot that the lexicon lacks, in the order
+// it forms them, its own word first: written after what text holds as the
+// board shows them (? for a tile with no letter), a comma and a space between
+fn write_phonies(
+    play_scorer: &mut play_scorer::PlayScorer,
+    board_snapshot: &movegen::BoardSnapshot<'_, kwg::Node24, kwg::Node24>,
+    play: &movegen::Play,
+    text: &mut String,
+) {
+    let alphabet = board_snapshot.game_config.alphabet();
+    let at = text.len();
+    play_scorer.find_invalid_words(board_snapshot, play, |word: &[u8]| {
+        if text.len() > at {
+            text.push_str(", ");
+        }
+        for &tile in word {
+            text.push_str(alphabet.of_board(tile).unwrap_or("?"));
+        }
+    });
 }
 
 // how many of the tiles are vowels, consonants, and blanks, by the alphabet's
@@ -9899,6 +9932,39 @@ mod tests {
         assert!(!game.turns[1].withdrawn());
         run(&mut session, "challenge").unwrap();
         assert!(session.game.as_ref().unwrap().turns[1].withdrawn());
+    }
+
+    #[test]
+    #[inline]
+    fn the_list_names_the_words_a_move_formed_that_the_lexicon_lacks() {
+        // EEEE down from J7 is no word of the tiny lexicon, and its E on row 8
+        // makes ATE into ATEE: the list names both under the move, as play
+        // notes them, whether the move stood or was taken back
+        let mut session = session();
+        for line in [
+            "new 7",
+            "rack AETAETE",
+            "play 8G ATE",
+            "rack EEEE",
+            "play J7 EEEE",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        let listed = |session: &mut Session| {
+            let mut out = Vec::new();
+            session.move_rows(&mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let stood = listed(&mut session);
+        run(&mut session, "challenge").unwrap();
+        let taken_back = listed(&mut session);
+        for text in [&stood, &taken_back] {
+            let lines = text.lines().collect::<Vec<_>>();
+            assert_eq!(lines.len(), 3, "{text}");
+            assert!(lines[1].contains(" J7 EEEE "), "{text}");
+            assert_eq!(lines[2], "      not in the lexicon: EEEE, ATEE", "{text}");
+        }
+        assert!(taken_back.contains(", taken back"), "{taken_back}");
     }
 
     #[test]
