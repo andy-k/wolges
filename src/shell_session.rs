@@ -21,6 +21,9 @@ type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
 // how many iterations sim runs when given no count
 const DEFAULT_SIM_ITERATIONS: u64 = 1000;
 
+// how many moves gen lists when given no count
+const DEFAULT_GEN_COUNT: usize = 10;
+
 // the end of a refusal that a nonstandard game would not make
 const NONSTANDARD: &str = "(nonstandard on takes it)";
 
@@ -539,6 +542,18 @@ impl Log {
     }
 }
 
+// the last list of moves shown: the position it was of, by the rules, the
+// lexicon, and the leaves (their addresses), the board, the side to move, its
+// rack, the tiles in the bag, and the exchanges it has made
+struct Listed {
+    tables: [usize; 3],
+    board: Vec<u8>,
+    turn: u8,
+    rack: Vec<u8>,
+    bag: usize,
+    exchanges: i16,
+}
+
 // the readers of a play's tiles and an exchange's, of the rules' alphabet
 struct Readers {
     plays: alphabet::AlphabetReader,
@@ -615,6 +630,8 @@ pub struct Session {
     how_far: std::sync::Arc<std::sync::Mutex<String>>, // a job's, ps reads it
     hush: std::sync::Arc<std::sync::atomic::AtomicBool>, // a stop says nothing
     sim_left: u64, // the iterations the last sim run stopped short of
+    kibitz: Option<usize>, // how many of a rack's moves to list once known
+    listed: Option<Listed>, // the last list of moves shown
 }
 
 // each command as it is typed, and what it does, for help
@@ -796,6 +813,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "reply [N]",
         "list them with the opponent's best reply to each, over every rack they could hold, weighed as a sim weighs them: its mean, spread, and chance to bingo, and the move's equity less the mean",
     ),
+    (
+        "kibitz N|off",
+        "list the side to move's N best moves by equity as gen does, once its whole rack is known (dealt, or typed in for a seat given); off (as at first) stops it",
+    ),
     ("log", "list the commands that built this session"),
     (
         "save FILE",
@@ -845,6 +866,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "short for rack, play, gen, board, and list",
     ),
     ("z", "short for pause"),
+    ("kz", "short for kibitz"),
     ("help", "this list"),
     ("exit", "leave the shell"),
 ];
@@ -920,6 +942,8 @@ impl Session {
             how_far: Default::default(),
             hush: Default::default(),
             sim_left: 0,
+            kibitz: None,
+            listed: None,
         })
     }
 
@@ -1150,6 +1174,7 @@ impl Session {
         self.memory.clone_from(&other.memory);
         self.printer.clone_from(&other.printer);
         self.printing = false;
+        self.kibitz = None;
         self.rebuild()?;
         self.state.clone_from(&other.state);
         Ok(())
@@ -1600,6 +1625,7 @@ impl Session {
             "b" => Some("board"),
             "l" => Some("list"),
             "z" => Some("pause"),
+            "kz" => Some("kibitz"),
             _ => None,
         };
         if let Some(longer) = longer {
@@ -1735,6 +1761,8 @@ impl Session {
                     });
                     Ok(())
                 })?;
+                // no list of moves shown is of the new game
+                self.listed = None;
                 self.show()?;
                 format!("new {seed}")
             }
@@ -2452,11 +2480,23 @@ impl Session {
             }
             "gen" => {
                 let n = match args {
-                    [] => 10,
+                    [] => DEFAULT_GEN_COUNT,
                     [n] => n.parse::<usize>()?,
                     _ => return Err("gen [N]".into()),
                 };
                 return self.best_moves(n);
+            }
+            "kibitz" => {
+                const USAGE: &str = "kibitz N, or kibitz off";
+                self.kibitz = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                    ["off"] => None,
+                    [n] => Some(n.parse().map_err(|_| USAGE)?),
+                    _ => return Err(USAGE.into()),
+                };
+                // a setting, logged, that leaves the game and its analysis as
+                // they are; it lists the moves now, if it can
+                self.log.push(line);
+                return self.kibitz(true);
             }
             "reply" => {
                 let n = match args {
@@ -2580,10 +2620,11 @@ impl Session {
         self.log
             .push(if logged.is_empty() { line } else { &logged });
         // a change ends the analysis of the position before it: the sim, and
-        // the endgame's solves kept to go on with
+        // the endgame's solves kept to go on with; the moves of the side to
+        // move are listed, if its rack is now known (kibitz)
         self.end_sim();
         self.kept_endgame = None;
-        Ok(())
+        self.kibitz(false)
     }
 
     fn use_kwg(&mut self, path: &str, kwg: &'static std::sync::Arc<kwg::Kwg<kwg::Node24>>) {
@@ -3611,7 +3652,84 @@ impl Session {
                 valued.play.fmt(board_snapshot)?,
             )?;
         }
+        self.list_here();
         Ok(())
+    }
+
+    // the side to move's best moves by equity, kibitz's count of them, listed
+    // as gen lists them, once its whole rack is known (rack_known) while
+    // kibitz N is set: not while a file's game is read in, nor with no
+    // lexicon, nor once the game is over, nor again for the position the last
+    // list shown was of, unless again
+    fn kibitz(&mut self, again: bool) -> error::Returns<()> {
+        let Some(n) = self.kibitz else {
+            return Ok(());
+        };
+        let off = !self.printing || self.kwg.is_none();
+        let over = self.game.is_none() || self.final_scores.is_some();
+        if off || over || !self.rack_known() || (!again && self.listed_here()) {
+            return Ok(());
+        }
+        self.best_moves(n)
+    }
+
+    // whether the side to move's whole rack is known at the keyboard: dealt by
+    // the shell, or typed in for a seat given, full, or short of full only
+    // once the bag is empty; never the computer's, which is hidden
+    fn rack_known(&self) -> bool {
+        let mover = self.state.turn as usize;
+        let held = self.state.players[mover].rack.len();
+        match self.seats[mover] {
+            Seat::Human => true,
+            Seat::Given => {
+                held >= self.game_config.rack_size() as usize
+                    || (held > 0 && self.state.bag.is_empty())
+            }
+            Seat::Bot(_) => false,
+        }
+    }
+
+    // the rules, the lexicon, and the leaves played with, by address
+    fn tables(&self) -> [usize; 3] {
+        [
+            std::ptr::from_ref(self.game_config).addr(),
+            (self.kwg.as_ref()).map_or(0, |(_, kwg)| std::ptr::from_ref(*kwg).addr()),
+            std::ptr::from_ref(self.klv).addr(),
+        ]
+    }
+
+    // the last list of moves shown is of the position shown (Listed)
+    fn list_here(&mut self) {
+        let (mut board, mut rack) = (self.listed.take())
+            .map_or_else(Default::default, |listed| (listed.board, listed.rack));
+        let state = &self.state;
+        let mover = state.current_player();
+        board.clear();
+        board.extend_from_slice(&state.board_tiles);
+        rack.clear();
+        rack.extend_from_slice(&mover.rack);
+        self.listed = Some(Listed {
+            tables: self.tables(),
+            board,
+            turn: state.turn,
+            rack,
+            bag: state.bag.len(),
+            exchanges: mover.num_exchanges,
+        });
+    }
+
+    // whether the last list of moves shown is of the position shown
+    fn listed_here(&self) -> bool {
+        let state = &self.state;
+        let mover = state.current_player();
+        self.listed.as_ref().is_some_and(|listed| {
+            listed.tables == self.tables()
+                && listed.board[..] == state.board_tiles[..]
+                && listed.turn == state.turn
+                && listed.rack == mover.rack
+                && listed.bag == state.bag.len()
+                && listed.exchanges == mover.num_exchanges
+        })
     }
 
     // the side to move's N best moves by equity, each with the opponent's best
@@ -4625,6 +4743,7 @@ impl Session {
         self.printing = printing;
         if printing {
             self.show()?;
+            self.kibitz(false)?;
         }
         loaded
     }
@@ -9964,6 +10083,54 @@ mod tests {
             assert_eq!(lines[2], "      not in the lexicon: EEEE, ATEE", "{text}");
         }
         assert!(taken_back.contains(", taken back"), "{taken_back}");
+    }
+
+    #[test]
+    #[inline]
+    fn a_rack_once_known_has_its_best_moves_listed() {
+        // with both seats given, no rack is known until one is typed in; then
+        // its moves are listed, kibitz N's count of them, but none while
+        // kibitz is off, as at first; the setting outlasts new, and the log
+        // keeps it for save
+        let mut session = session();
+        for line in ["player 1 given", "player 2 given", "new 7"] {
+            run(&mut session, line).unwrap();
+        }
+        assert!(session.listed.is_none());
+        run(&mut session, "r AETAETE").unwrap();
+        assert!(session.listed.is_none());
+        run(&mut session, "kz 3").unwrap();
+        assert!(session.listed_here());
+        assert_eq!(session.move_generator.plays.len(), 3);
+        run(&mut session, "kibitz off").unwrap();
+        run(&mut session, "new 7").unwrap();
+        assert_eq!(session.kibitz, None);
+        run(&mut session, "r AETAETE").unwrap();
+        assert!(session.listed.is_none());
+        assert!(run(&mut session, "kibitz on").is_err());
+        run(&mut session, "kz 3").unwrap();
+        assert!(session.listed_here());
+        assert_eq!(session.move_generator.plays.len(), 3);
+        let log = log_of(&session);
+        assert_eq!(
+            log,
+            [
+                "player 1 given",
+                "player 2 given",
+                "new 7",
+                "rack AETAETE",
+                "kibitz 3",
+                "kibitz off",
+                "new 7",
+                "rack AETAETE",
+                "kibitz 3",
+            ]
+        );
+        let mut second = self::session();
+        for line in &log {
+            run(&mut second, line).unwrap();
+        }
+        assert_eq!(second.kibitz, Some(3));
     }
 
     #[test]
