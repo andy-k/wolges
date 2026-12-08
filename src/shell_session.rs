@@ -14,6 +14,7 @@ use wolges::{
 
 mod hooks;
 mod inference;
+mod opponent_rack;
 mod prune;
 mod score;
 
@@ -849,8 +850,12 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "list the side to move's N best moves by equity, 10 if not given",
     ),
     (
-        "reply [N]",
-        "list them with the opponent's best reply to each, over every rack they could hold, weighed as a sim weighs them: its mean, spread, and chance to bingo, and the move's equity less the mean",
+        "reply N",
+        "list them with the opponent's best reply to each, over every rack they could hold, weighed as a sim weighs them (with the tiles a seat given is known to hold): its mean, spread, and chance to bingo, and the move's equity less the mean",
+    ),
+    (
+        "reply N known TILES",
+        "the same, the opponent known to hold TILES: their racks hold them, and of the leaves weighed only those holding them count, if any do",
     ),
     (
         "kibitz N|off",
@@ -2619,14 +2624,7 @@ impl Session {
                 self.log.push(line);
                 return self.kibitz(true);
             }
-            "reply" => {
-                let n = match args {
-                    [] => 10,
-                    [n] => n.parse::<usize>()?,
-                    _ => return Err("reply [N]".into()),
-                };
-                return self.best_replies(n);
-            }
+            "reply" => return self.reply_command(args),
             "log" => {
                 let mut out = self.out();
                 for line in self.log.lines() {
@@ -3997,15 +3995,13 @@ impl Session {
     }
 
     // the side to move's N best moves by equity, each with the opponent's best
-    // reply over every rack they could hold, weighed as a sim weighs them (by
-    // what the opponent's last move kept, when there is one): its mean, its
-    // spread, its chance to play a whole rack, and the move's equity less the
-    // mean
-    fn best_replies(&mut self, n: usize) -> error::Returns<()> {
+    // reply over every rack they could hold, weighed by the leaves kept they
+    // hold (none: every rack as it is dealt): its mean, its spread, its chance
+    // to play a whole rack, and the move's equity less the mean
+    fn best_replies(&mut self, n: usize, kept: &[(Vec<u8>, f64)]) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
-        let kept = self.kept_leaves()?;
         let vocab = self.vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
@@ -4033,7 +4029,7 @@ impl Session {
                 &mut self.infer_generator,
                 board_snapshot,
                 rack,
-                &kept,
+                kept,
                 &valued.play,
                 parallelism::available(),
             )? {
@@ -10251,6 +10247,7 @@ mod tests {
         }];
         run(&mut session, "reply 1").unwrap();
         assert!(run(&mut session, "reply x").is_err());
+        assert!(run(&mut session, "reply known E").is_err());
         assert!(run(&mut session, "reply 1 2").is_err());
     }
 
