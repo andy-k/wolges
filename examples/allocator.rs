@@ -510,6 +510,13 @@ mod growth {
                         model: endgame::PegModel::RandomDraws,
                         opponent_known: Vec::new(),
                     },
+                    endgame::PegBagChoices {
+                        part: (0, 1),
+                        estimates: false,
+                        cuts: true,
+                        mover_unknown: 0,
+                        roots: endgame::PegBagRoots::Every,
+                    },
                     &NO_MEMORY_LIMIT,
                     1,
                     &[],

@@ -1846,9 +1846,11 @@ fn solve_position<N: kwg::Node>(
                     opponent_known: Vec::new(),
                 },
                 endgame::PegBagChoices {
+                    part: (0, 1),
                     estimates: solving.peg_estimates && !solving.peg_exact_pass,
                     cuts: (solving.peg_cuts).unwrap_or_else(|| solving.limits.time.is_none()),
-                    ..endgame::PegBagChoices::WHOLE
+                    mover_unknown: 0,
+                    roots: endgame::PegBagRoots::Every,
                 },
             )?;
             let named = |play: &movegen::Play| -> error::Returns<String> {
