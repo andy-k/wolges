@@ -3,6 +3,24 @@
 use super::Session;
 use wolges::{error, infer};
 
+// what inferring takes, kept from one inference to the next: the leaves of a
+// move taken back with its tiles, the tiles it placed, and a leave's tiles
+pub(super) struct InferScratch {
+    pub(super) spare: infer::PackedLeaves,
+    pub(super) placed: Vec<u8>,
+    pub(super) tiles: Vec<u8>,
+}
+
+impl InferScratch {
+    pub(super) fn new() -> Self {
+        Self {
+            spare: infer::PackedLeaves::new(),
+            placed: Vec::new(),
+            tiles: Vec::new(),
+        }
+    }
+}
+
 impl Session {
     // infer fuzz FUZZ: how fast, in points of equity, a rack that could have
     // made a move grows less likely as its best play beats the move by more
@@ -63,5 +81,20 @@ mod tests {
         run(&mut session, "infer passes off").unwrap();
         assert!(session.kept_leaves().unwrap().is_empty());
         assert!(run(&mut session, "infer passes maybe").is_err());
+    }
+
+    // AT taken back: inferred as the play it placed, each leave holding its A
+    // and its T as well, back on the rack
+    #[test]
+    fn a_play_taken_back_is_inferred_with_its_tiles() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AT", "withdraw"] {
+            run(&mut session, line).unwrap();
+        }
+        let leaves = session.kept_leaves().unwrap();
+        assert!(!leaves.is_empty());
+        for (leave, _) in &leaves {
+            assert!(leave.contains(&1) && leave.contains(&20), "{leave:?}");
+        }
     }
 }
