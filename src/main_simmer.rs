@@ -3,7 +3,7 @@
 use std::io::Write;
 use wolges::{
     alphabet, bites, build, display, equity, error, fash, game_config, game_state, klv, kwg,
-    move_picker, movegen, racks,
+    move_picker, movegen, racks, simmer,
 };
 
 // its counting allocator and --max-memory; its endgame watching goes unused
@@ -108,6 +108,39 @@ struct Cli {
     racks: Option<String>,
     #[arg(
         long,
+        value_name = "PLIES",
+        help = "a rollout whose bag is empty after its candidate searches the rest of its game \
+                PLIES deep, counting the spread at the end the search finds (else it plays it \
+                out by equity)"
+    )]
+    endgame_plies: Option<std::num::NonZeroU8>,
+    #[arg(
+        long,
+        value_name = "TILES",
+        requires = "endgame_plies",
+        help = "search a rollout's endgame only where the bag holds at most TILES tiles at the \
+                decision"
+    )]
+    endgame_bag: Option<usize>,
+    #[arg(
+        long,
+        value_name = "MOVES",
+        requires = "emptying_plies",
+        help = "the player on turn in a rollout with at most a rack's worth of tiles in the bag \
+                picks, of its MOVES best moves by equity, the one worth the most: a move that \
+                empties the bag by what follows it searched, on a draw of the tiles it cannot \
+                see, and any other by its equity (else the best by equity)"
+    )]
+    emptying_moves: Option<std::num::NonZeroUsize>,
+    #[arg(
+        long,
+        value_name = "PLIES",
+        requires = "emptying_moves",
+        help = "how deep --emptying-moves searches what follows each move that empties the bag"
+    )]
+    emptying_plies: Option<std::num::NonZeroU8>,
+    #[arg(
+        long,
         help = "the simulation's seed; prints the one it picks if omitted"
     )]
     seed: Option<u64>,
@@ -150,6 +183,14 @@ fn main() -> error::Returns<()> {
         cli.seed,
         cli.lean,
         endgame_watch::memory_limit(cli.max_memory)?,
+        (
+            (cli.endgame_plies).map(|plies| simmer::EndgameSearch {
+                plies,
+                most_in_bag: cli.endgame_bag,
+            }),
+            (cli.emptying_moves.zip(cli.emptying_plies))
+                .map(|(moves, plies)| simmer::EmptyingSearch { moves, plies }),
+        ),
     )
 }
 
@@ -176,6 +217,10 @@ fn simulate(
     seed: Option<u64>,
     lean: bool,
     memory: Option<wolges::endgame::MemoryLimit>,
+    (endgame_search, emptying_search): (
+        Option<simmer::EndgameSearch>,
+        Option<simmer::EmptyingSearch>,
+    ),
 ) -> error::Returns<()> {
     // https://github.com/domino14/macondo/issues/43
     let scores = [336_000, 298_000];
@@ -366,8 +411,8 @@ fn simulate(
             positional: None,
             dynamic_root: None,
             turn_time: None,
-            endgame_search: None,
-            emptying_search: None,
+            endgame_search,
+            emptying_search,
         },
     )?;
     let seed = match seed {
