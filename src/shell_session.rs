@@ -13,6 +13,7 @@ use wolges::{
 };
 
 mod hooks;
+mod inference;
 mod prune;
 mod score;
 
@@ -617,6 +618,7 @@ pub struct Session {
     score_state: Option<game_state::GameState>, // score's, for a seat given
     score_words: (Vec<u8>, Vec<usize>), // score's missing words, each's end
     pruning: (Vec<wolges::bites::Bites>, wolges::build::Builder), // prune's
+    infer_fuzz: f64,                 // how fast inferred racks grow unlikely
     play_scorer: play_scorer::PlayScorer,
     sim: Option<Sim>, // of the position shown; any change to the game ends it
     sim_generator: Option<movegen::KurniaMoveGenerator>, // an ended sim's
@@ -705,6 +707,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "infer mover|public",
         "what a sim's inference of the opponent's rack knows: the side to move's rack (mover, as at first), or neither rack, as an annotator",
+    ),
+    (
+        "infer fuzz FUZZ",
+        "how fast, in points of equity, an inference makes a rack less likely as its best play beats the move by more (wolges's own until set)",
     ),
     (
         "progress on|off",
@@ -958,6 +964,7 @@ impl Session {
             score_state: None,
             score_words: (Vec::new(), Vec::new()),
             pruning: (Vec::new(), wolges::build::Builder::default()),
+            infer_fuzz: infer::FUZZ,
             play_scorer: play_scorer::PlayScorer::new(),
             sim: None,
             sim_generator: None,
@@ -2394,6 +2401,10 @@ impl Session {
                     },
                     _ => return Err(USAGE.into()),
                 };
+                String::new()
+            }
+            "infer" if args.first().is_some_and(|word| word == "fuzz") => {
+                self.infer_fuzz_setting(args)?;
                 String::new()
             }
             "infer" => {
@@ -4367,7 +4378,7 @@ impl Session {
                 watcher,
                 (&shown.play, held),
                 infer::InferOptions {
-                    fuzz: infer::FUZZ,
+                    fuzz: self.infer_fuzz,
                     threads: parallelism::available(),
                     weigh_passes: false,
                 },
