@@ -129,13 +129,47 @@ pub fn seed_or_random(seed: Option<u64>) -> error::Returns<u64> {
 }
 
 #[inline]
-pub fn numbered_output_path(desired: &str, n: u32) -> String {
+pub fn run_stamp() -> String {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let ticks = (d.as_secs() << 16) | (u64::from(d.subsec_nanos()) * 65536 / 1_000_000_000);
+    format!("{ticks:012x}")
+}
+
+#[inline]
+fn numbered_output_path(desired: &str, n: u32) -> String {
     if n == 0 {
         return desired.to_owned();
     }
     let dot = desired.rfind('.').unwrap_or(desired.len());
     let (stem, ext) = (&desired[..dot], &desired[dot..]);
     format!("{stem}_{n}{ext}")
+}
+
+#[inline]
+pub fn claim_output_path(desired: &str) -> std::io::Result<String> {
+    for n in 0u32.. {
+        let path = numbered_output_path(desired, n);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => {
+                if n != 0 {
+                    writeln!(
+                        boxed_stdout_or_stderr(),
+                        "warning: {desired} already exists; writing {path} instead"
+                    )?;
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 // when using "-" as output filename, print things to stderr.
@@ -291,6 +325,22 @@ pub fn full_rack_values<L: kwg::Node>(
     let mut full_v = lat.dense(0i32)?;
     census::fill_lattice_klv_leaves(lat, &mut full_v, klv);
     Ok(full_v)
+}
+
+// whether the lexicon holds the word; a jumbled lexicon holds alphagrams.
+#[inline]
+pub fn lexicon_holds<N: kwg::Node>(kwg: &kwg::Kwg<N>, jumbled: bool, word: &mut [u8]) -> bool {
+    if jumbled {
+        word.sort_unstable();
+    }
+    let mut p = 0;
+    for &tile in word.iter() {
+        p = kwg.seek(p, tile);
+        if p <= 0 {
+            return false;
+        }
+    }
+    kwg.0[(p).cast_unsigned() as usize].accepts()
 }
 
 pub struct SeatParams<'a> {
