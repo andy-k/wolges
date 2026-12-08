@@ -1887,6 +1887,7 @@ struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
     time_limit: Option<std::time::Duration>,
     state_limit: Option<usize>,
     memory_limit: Option<MemoryLimit>,
+    stop_limit: Option<&'static std::sync::atomic::AtomicBool>,
     held_kept: usize,   // the bytes a generated play holds beyond its list
     check_limits: bool, // from the second pass on, when a limit is set
     nodes: u64,         // this pass's nodes, to space the looks at the clock
@@ -1964,6 +1965,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
             time_limit: None,
             state_limit: None,
             memory_limit: None,
+            stop_limit: None,
             held_kept,
             check_limits: false,
             nodes: 0,
@@ -2034,6 +2036,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
             time_limit,
             state_limit,
             memory_limit,
+            stop_limit,
             check_limits,
             nodes,
             searched,
@@ -2076,6 +2079,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
         *time_limit = None;
         *state_limit = None;
         *memory_limit = None;
+        *stop_limit = None;
         *check_limits = false;
         *nodes = 0;
         *searched = 0;
@@ -2171,10 +2175,14 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
             .is_some_and(|limit| limit.passed(self.table.leaving()))
     }
 
-    // whether the time or the memory limit has passed, looked at once the pass
-    // has searched next_look nodes; how many nodes on the next look comes is
-    // set by how long the nodes since the last took (LOOK_EVERY)
+    // whether the time or the memory limit has passed, or the stop is set,
+    // looked at once the pass has searched next_look nodes; how many nodes on
+    // the next look comes is set by how long the nodes since the last took
+    // (LOOK_EVERY)
     fn time_or_memory_passed(&mut self) -> bool {
+        if (self.stop_limit).is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)) {
+            return true;
+        }
         let mut cadence = LIMIT_CADENCE;
         if let (Some(limit), Some(t0)) = (self.time_limit, self.t0.clone()) {
             let now = t0.elapsed();
@@ -2197,12 +2205,13 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
 }
 
 // past any limit a solve stops, and answers from the deepest search that
-// finished
+// finished; a stop given is a limit passed once its caller sets it (a pause)
 pub struct Limits {
     pub time: Option<std::time::Duration>,
     pub states: Option<usize>, // a solve stops once the table holds this many
     pub memory: Option<MemoryLimit>,
     pub clock: Option<Clock>, // std's if none; a wasm32 page must give one
+    pub stop: Option<&'static std::sync::atomic::AtomicBool>,
 }
 
 impl Limits {
@@ -2211,7 +2220,14 @@ impl Limits {
         states: None,
         memory: None,
         clock: None,
+        stop: None,
     };
+
+    // whether any limit is given
+    #[inline(always)]
+    fn is_limited(&self) -> bool {
+        self.time.is_some() || self.states.is_some() || self.memory.is_some() || self.stop.is_some()
+    }
 }
 
 // n of a value for each move and split of a bag search, n none if it
@@ -2534,6 +2550,7 @@ struct BagLimits {
     refused: std::cell::Cell<bool>, // stopped before passing the memory limit
     memory_stopped: std::cell::Cell<bool>, // the memory limit stopped it
     estimates: bool,
+    stop: Option<&'static std::sync::atomic::AtomicBool>,
 }
 
 impl BagLimits {
@@ -2556,12 +2573,13 @@ impl BagLimits {
             refused: std::cell::Cell::new(false),
             memory_stopped: std::cell::Cell::new(false),
             estimates: false,
+            stop: limits.stop,
         }
     }
 
     #[inline(always)]
     fn is_limited(&self) -> bool {
-        self.time.is_some() || self.states.is_some() || self.memory.is_some()
+        self.time.is_some() || self.states.is_some() || self.memory.is_some() || self.stop.is_some()
     }
 
     // what another thread of the same search needs to keep to its limits
@@ -2574,6 +2592,7 @@ impl BagLimits {
             t0: self.t0.clone(),
             depth: self.depth.get(),
             estimates: self.estimates,
+            stop: self.stop,
         }
     }
 
@@ -2597,6 +2616,7 @@ impl BagLimits {
             refused: std::cell::Cell::new(false),
             memory_stopped: std::cell::Cell::new(false),
             estimates: clock.estimates,
+            stop: clock.stop,
         }
     }
 
@@ -2644,6 +2664,7 @@ impl BagLimits {
     fn other_passed(&self, table: &Table) -> bool {
         self.time.is_some_and(|time| self.t0.elapsed() >= time)
             || self.states.is_some_and(|states| table.held >= states)
+            || (self.stop).is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     #[inline(always)]
@@ -2670,6 +2691,7 @@ struct OnOneClock {
     t0: Started,
     depth: i8,
     estimates: bool,
+    stop: Option<&'static std::sync::atomic::AtomicBool>,
 }
 
 // an average of values in millipoints, such as the peg's margin, kept in f32,
@@ -4633,6 +4655,7 @@ impl<
         work_buffer.time_limit = limits.time;
         work_buffer.state_limit = limits.states;
         work_buffer.limit_memory(limits.memory.clone());
+        work_buffer.stop_limit = limits.stop;
         work_buffer.can_grow = true;
         work_buffer.searched = 0;
         work_buffer.memory_cut = false;
@@ -4653,7 +4676,7 @@ impl<
         resumable: bool,
         aspiration_window_points: NonZeroU32,
     ) -> error::Returns<Solved> {
-        let limited = limits.time.is_some() || limits.states.is_some() || limits.memory.is_some();
+        let limited = limits.is_limited();
         self.work_buffer.resumable = resumable && limited;
         let solved = self.run_id_loop_below(
             player_idx,
@@ -4690,7 +4713,7 @@ impl<
         // solve answers from the latest. A memory limit rarely stops a solve
         // (the table reuses its room), so without the other two, each pass
         // after the second goes two plies deeper, up to the deepest pass
-        let limited = limits.time.is_some() || limits.states.is_some() || limits.memory.is_some();
+        let limited = limits.is_limited();
         let every_depth = limits.time.is_some() || limits.states.is_some();
         let mut max_depth = 0i8;
         // deepening on from a depth a solve before it finished on this table,
@@ -4815,6 +4838,8 @@ impl<
         }) || work_buffer
             .state_limit
             .is_some_and(|limit| work_buffer.table.held >= limit)
+            || (work_buffer.stop_limit)
+                .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
         {
             return true;
         }
@@ -5105,6 +5130,7 @@ impl<
                 .map(|states| states / whole as usize * part as usize),
             memory: limits.memory.clone(),
             clock: limits.clock,
+            stop: limits.stop,
         };
         let mut winner = None;
         if (limits.time.is_some() || limits.states.is_some())
@@ -5149,7 +5175,7 @@ impl<
     ) -> error::Returns<Option<u16>> {
         let longest = self.longest_line(player_idx);
         self.begin_search(limits);
-        let limited = limits.time.is_some() || limits.states.is_some() || limits.memory.is_some();
+        let limited = limits.is_limited();
         let point = equity::Equity::new(equity::SCALE);
         for max_depth in 1..=longest as i8 {
             self.work_buffer.max_depth = max_depth;
@@ -5244,8 +5270,8 @@ impl<
         work_buffer.time_limit = limits.time;
         work_buffer.state_limit = limits.states;
         work_buffer.limit_memory(limits.memory.clone());
-        work_buffer.check_limits =
-            limits.time.is_some() || limits.states.is_some() || limits.memory.is_some();
+        work_buffer.stop_limit = limits.stop;
+        work_buffer.check_limits = limits.is_limited();
         // the move wins when its reply is worth less than valuation - margin
         let point = equity::Equity::new(equity::SCALE);
         let (alpha, beta) = self.reply_window(player_idx, valuation, margin, margin + point);
@@ -5386,8 +5412,8 @@ impl<
         work_buffer.time_limit = limits.time;
         work_buffer.state_limit = limits.states;
         work_buffer.limit_memory(limits.memory.clone());
-        work_buffer.check_limits =
-            limits.time.is_some() || limits.states.is_some() || limits.memory.is_some();
+        work_buffer.stop_limit = limits.stop;
+        work_buffer.check_limits = limits.is_limited();
         let mut found = Ok((None, false));
         for depth in 1..COMPLETE {
             self.work_buffer.cut_short = false;
@@ -5741,6 +5767,7 @@ impl<
                     && work_buffer.in_bag.is_none()
                     && work_buffer.time_limit.is_none()
                     && work_buffer.state_limit.is_none()
+                    && work_buffer.stop_limit.is_none()
                     && work_buffer.verdicts.is_empty()
                 {
                     self.split_verdicts(t, player_idx, depth)?;
@@ -5969,6 +5996,7 @@ impl<
             states: None,
             memory: work_buffer.memory_limit.clone(),
             clock: None,
+            stop: None,
         };
         let room = work_buffer.table.buckets.len() * std::mem::size_of::<[u64; 8]>();
         let mut kept = std::mem::take(&mut self.work_buffer.helper_tables);
@@ -6800,6 +6828,7 @@ impl<
             states: limits.states,
             memory: limits.memory.clone(),
             clock: None,
+            stop: limits.stop,
         });
         let work_buffer = &mut self.work_buffer;
         work_buffer.t0 = Some(limits.t0.clone());
@@ -15871,6 +15900,7 @@ mod tests {
                 states: Some(usize::MAX),
                 memory: None,
                 clock: None,
+                stop: None,
             };
             let every = egs
                 .listening(heard, |egs| egs.solve_within(0, &never))
@@ -15902,6 +15932,7 @@ mod tests {
                 states: None,
                 memory: None,
                 clock: None,
+                stop: None,
             };
             let solved = egs.solve_within(0, &limits).unwrap();
             assert!(
@@ -15925,6 +15956,7 @@ mod tests {
                 states: None,
                 memory: None,
                 clock: Some(|| std::time::Duration::ZERO),
+                stop: None,
             };
             let solved = egs.solve_within(0, &limits).unwrap();
             assert!(
@@ -15952,6 +15984,7 @@ mod tests {
                     reserved: None,
                 }),
                 clock: None,
+                stop: None,
             };
             let solved = egs.solve_within(0, &limits).unwrap();
             assert!(
@@ -15980,6 +16013,7 @@ mod tests {
                     reserved: None,
                 }),
                 clock: None,
+                stop: None,
             };
             let solved = egs.solve_within(0, &limits).unwrap();
             assert!(
@@ -16003,6 +16037,7 @@ mod tests {
                     reserved: None,
                 }),
                 clock: None,
+                stop: None,
             };
             let solved = egs.solve_within(0, &limits).unwrap();
             assert!(
@@ -16023,6 +16058,7 @@ mod tests {
                 states: Some(finished[0].2 + 1),
                 memory: None,
                 clock: None,
+                stop: None,
             };
             let solved = egs.solve_within(0, &limits).unwrap();
             if !solved.exact {
@@ -16155,6 +16191,7 @@ mod tests {
                             states: None,
                             memory: None,
                             clock: None,
+                            stop: None,
                         },
                     )
                     .unwrap();
@@ -16593,6 +16630,7 @@ mod tests {
                     states: None,
                     memory: Some(limit),
                     clock: None,
+                    stop: None,
                 },
                 None,
             );
@@ -16718,6 +16756,7 @@ mod tests {
                         states: Some(egs.work_buffer.table.held + 30),
                         memory: memory.clone(),
                         clock: None,
+                        stop: None,
                     };
                     let solved = egs.solve_within(0, &limits).unwrap();
                     kept = Some(egs.take_table());
@@ -16781,6 +16820,7 @@ mod tests {
                     states: Some(egs.work_buffer.table.held + 30),
                     memory: None,
                     clock: None,
+                    stop: None,
                 };
                 let solved = egs
                     .listening(heard, |egs| match finished {
@@ -17647,6 +17687,7 @@ mod tests {
             states: Some(usize::MAX),
             memory: None,
             clock: None,
+            stop: None,
         };
         let mut turned = Vec::new();
         let mut solves = 0usize;
@@ -17719,18 +17760,21 @@ mod tests {
                 reserved: None,
             }),
             clock: None,
+            stop: None,
         };
         let states = super::Limits {
             time: None,
             states: Some(usize::MAX),
             memory: None,
             clock: None,
+            stop: None,
         };
         let time = super::Limits {
             time: Some(std::time::Duration::from_secs(3600)),
             states: None,
             memory: None,
             clock: None,
+            stop: None,
         };
         let mut skipped = 0usize;
         for (name, pos) in all_positions() {
@@ -17803,6 +17847,7 @@ mod tests {
             states: Some(usize::MAX),
             memory: None,
             clock: None,
+            stop: None,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
@@ -17886,6 +17931,7 @@ mod tests {
                 reserved: None,
             }),
             clock: None,
+            stop: None,
         };
         // five-tile racks of a few letters (A B H S T), so passes last long
         // enough to be stopped within: from the first look, in a generation;
@@ -17967,6 +18013,7 @@ mod tests {
             states: Some(cap),
             memory: None,
             clock: None,
+            stop: None,
         };
         // a placing move's two-ply value, on a fresh solver
         let at_two = |pos: &Position, mover: u8, play: &movegen::Play| {
@@ -18397,6 +18444,7 @@ mod tests {
             states: Some(cap),
             memory: None,
             clock: None,
+            stop: None,
         };
         let mut found = 0usize;
         let mut kept = 0usize;
@@ -19003,6 +19051,7 @@ mod tests {
             states: Some(20_000),
             memory: None,
             clock: None,
+            stop: None,
         };
         let result = egs.solve_peg(position, &few, 1).unwrap().unwrap();
         assert!(!result.moves.is_empty());
@@ -19035,6 +19084,7 @@ mod tests {
             states: None,
             memory: None,
             clock: None,
+            stop: None,
         };
         for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
             let vocab = crate::movegen::Vocab::bare(&kwg);
@@ -19078,6 +19128,7 @@ mod tests {
             states: None,
             memory: None,
             clock: None,
+            stop: None,
         };
         for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
             let vocab = crate::movegen::Vocab::bare(&kwg);
@@ -19138,6 +19189,7 @@ mod tests {
             states: None,
             memory: None,
             clock: None,
+            stop: None,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
@@ -19237,6 +19289,7 @@ mod tests {
                 states: Some(states),
                 memory: None,
                 clock: None,
+                stop: None,
             };
             let partial = solver
                 .resume_peg(&mut progress, &limits, 1)
@@ -19371,6 +19424,7 @@ mod tests {
             states: Some(1),
             memory: None,
             clock: None,
+            stop: None,
         };
         let (whole, resumed) = egs.listening(listener, |egs| {
             let whole = egs
@@ -19555,6 +19609,7 @@ mod tests {
                     states: None,
                     memory: memory.clone(),
                     clock: None,
+                    stop: None,
                 };
                 let mut progress =
                     super::PegBagProgress::new(&gc, position.clone(), super::PegBagChoices::WHOLE)
@@ -19596,6 +19651,7 @@ mod tests {
                 reserved: None,
             }),
             clock: None,
+            stop: None,
         };
         let past = super::Limits {
             time: None,
@@ -19606,6 +19662,7 @@ mod tests {
                 reserved: None,
             }),
             clock: None,
+            stop: None,
         };
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
@@ -20866,18 +20923,21 @@ mod tests {
             states: None,
             memory: None,
             clock: None,
+            stop: None,
         };
         let one_state = super::Limits {
             time: None,
             states: Some(1),
             memory: None,
             clock: None,
+            stop: None,
         };
         let no_time = super::Limits {
             time: Some(std::time::Duration::ZERO),
             states: None,
             memory: None,
             clock: None,
+            stop: None,
         };
         type Answer = (super::PegBagResult, Vec<super::PegBagRows>);
         let same = |a: &Answer, b: &Answer| {
@@ -20966,6 +21026,7 @@ mod tests {
                 states,
                 memory: None,
                 clock: None,
+                stop: None,
             };
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
@@ -21345,6 +21406,7 @@ mod tests {
                     states: Some(10 * step * step),
                     memory: None,
                     clock: None,
+                    stop: None,
                 });
                 (result.depth == depth).then_some(result)
             })?
@@ -21703,6 +21765,7 @@ mod tests {
             states: None,
             memory: None,
             clock: None,
+            stop: None,
         };
         let mut checked = 0;
         for (unseen, bag_size, model) in [
@@ -21802,6 +21865,7 @@ mod tests {
                     states: Some(10 * step * step),
                     memory: None,
                     clock: None,
+                    stop: None,
                 };
                 let result = egs.resume_peg(&mut progress, &limits, 1).unwrap().unwrap();
                 (result.depth == 2).then_some((result, progress))
@@ -21942,6 +22006,7 @@ mod tests {
             states: Some(1),
             memory: None,
             clock: None,
+            stop: None,
         };
         let mut progress = fresh().unwrap();
         let full = egs.resume_peg(&mut progress, &super::Limits::NONE, 1);
