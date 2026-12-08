@@ -8875,9 +8875,7 @@ mod tests {
     ) -> Vec<(movegen::Play, f64, equity::Equity)> {
         let game_config = session.game_config;
         let model = endgame::PegModel::InfoSets;
-        let at = (rack, bag_size, unknown);
-        let every = endgame::PegBagRoots::Every;
-        let mut progress = peg_progress(session, board, at, scoreless, model, every);
+        let mut roots = endgame::PegBagRoots::Every;
         if let Some(only) = only {
             let mut state = game_state::GameState::new(game_config);
             state.board_tiles.copy_from_slice(board);
@@ -8892,8 +8890,10 @@ mod tests {
                 session.klv,
             );
             let root = endgame::RootMoves::checked(board_snapshot, &state, only.to_vec()).unwrap();
-            progress = progress.with_root_moves(Some(root));
+            roots = endgame::PegBagRoots::Only(root);
         }
+        let at = (rack, bag_size, unknown);
+        let mut progress = peg_progress(session, board, at, scoreless, model, roots);
         peg_searched(session, &mut progress)
     }
 
