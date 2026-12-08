@@ -1269,7 +1269,9 @@ struct LanePool {
     ranges: Vec<Vec<(u32, u32)>>, // and the entries that fetch took
     seen: Vec<u64>,               // lane keys walked once, a tag each
     #[cfg(debug_assertions)]
-    lanes: fash::MyHashMap<u128, Vec<u8>>,
+    lanes: fash::MyHashMap<u128, std::ops::Range<usize>>, // in first_lanes
+    #[cfg(debug_assertions)]
+    first_lanes: Vec<u8>, // each key's lane as first met
 }
 
 impl Default for LanePool {
@@ -1305,6 +1307,8 @@ impl LanePool {
             seen: Vec::new(),
             #[cfg(debug_assertions)]
             lanes: fash::MyHashMap::default(),
+            #[cfg(debug_assertions)]
+            first_lanes: Vec::new(),
         }
     }
 
@@ -4377,18 +4381,28 @@ impl<
                     let key = lane_key(board, dim, board_empty(), down, lane);
                     #[cfg(debug_assertions)]
                     {
-                        let mut bytes = Vec::new();
+                        // the lane after the lanes first met, kept only as the
+                        // first of its key
+                        let first_lanes = &mut lane_pool.first_lanes;
+                        let start = first_lanes.len();
                         let mut fits = true;
                         lane_bytes(board, dim, board_empty(), down, lane, |byte| {
-                            fits &= bytes.try_reserve(1).is_ok();
+                            fits &= first_lanes.try_reserve(1).is_ok();
                             if fits {
-                                bytes.push(byte);
+                                first_lanes.push(byte);
                             }
                         });
+                        let met = start..first_lanes.len();
                         if let Some(first) = lane_pool.lanes.get(&key) {
-                            assert!(!fits || *first == bytes, "two lanes' keys clash");
+                            assert!(
+                                !fits || first_lanes[first.clone()] == first_lanes[met],
+                                "two lanes' keys clash"
+                            );
+                            first_lanes.truncate(start);
                         } else if fits && lane_pool.lanes.try_reserve(1).is_ok() {
-                            lane_pool.lanes.insert(key, bytes);
+                            lane_pool.lanes.insert(key, met);
+                        } else {
+                            first_lanes.truncate(start);
                         }
                     }
                     lane_pool.slot_keys[slot] = key;
