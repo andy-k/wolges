@@ -711,6 +711,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "what a sim's inference of the opponent's rack knows: the side to move's rack (mover, as at first), or neither rack, as an annotator",
     ),
     (
+        "infer show N",
+        "show the inference of the last mover's last move that a sim or reply reads: how many leaves it holds, its N likeliest, and each tile's chance to be on their rack after it, beside its chance dealt from the tiles unseen alone",
+    ),
+    (
         "infer fuzz FUZZ",
         "how fast, in points of equity, an inference makes a rack less likely as its best play beats the move by more (wolges's own until set)",
     ),
@@ -2418,6 +2422,9 @@ impl Session {
             "infer" if args.first().is_some_and(|word| word == "passes") => {
                 self.infer_passes_setting(args)?;
                 String::new()
+            }
+            "infer" if args.first().is_some_and(|word| word == "show") => {
+                return self.infer_show(args, &mut std::io::stdout());
             }
             "infer" => {
                 const USAGE: &str = "infer mover, or infer public";
