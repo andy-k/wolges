@@ -473,11 +473,13 @@ impl Default for Steer {
 // main_shell's line editor
 pub type Printer = std::sync::Arc<std::sync::Mutex<dyn FnMut(String) -> error::Returns<()> + Send>>;
 
-// what a job does: a sim or an endgame (with tiles in the bag, a pre-endgame),
-// as ps names it
+// what a job does: a sim, an endgame (with tiles in the bag, a pre-endgame), a
+// threats question, or an inference, as ps names it
 pub enum Work {
     Sim,
     Endgame,
+    Threats,
+    Infer,
 }
 
 impl Work {
@@ -485,6 +487,8 @@ impl Work {
         match self {
             Work::Sim => "sim",
             Work::Endgame => "endgame",
+            Work::Threats => "threats",
+            Work::Infer => "infer",
         }
     }
 }
@@ -1208,10 +1212,11 @@ impl Session {
         }
     }
 
-    // a command of a job, at a terminal: sim, sim ITERATIONS, and endgame
-    // start one, or go on with the current job where it does that and is of
-    // the position shown; the other sim commands and pause act on the current
-    // job. None for any other command, or with no printer: run here
+    // a command of a job, at a terminal: sim, sim ITERATIONS, endgame, threats
+    // (but threats show), and infer show start one, or go on with the current
+    // job where it does that and is of the position shown; the other sim
+    // commands, threats show, and pause act on the current job. None for any
+    // other command, or with no printer: run here
     fn run_job(&mut self, line: &str, words: &[String]) -> error::Returns<Option<usize>> {
         if self.printer.is_none() {
             return Ok(None);
@@ -1242,6 +1247,13 @@ impl Session {
                 Ok(Some(n))
             }
             ("endgame", _) => self.start_job(Work::Endgame, line, words).map(Some),
+            ("threats", Some("show")) => {
+                let n = self.current_of(&Work::Threats)?;
+                self.act_on_job(n, line, words)?;
+                Ok(Some(n))
+            }
+            ("threats", _) => self.start_job(Work::Threats, line, words).map(Some),
+            ("infer", Some("show")) => self.start_job(Work::Infer, line, words).map(Some),
             ("sim", None) => self.start_job(Work::Sim, line, words).map(Some),
             ("sim", Some(n)) if words.len() == 2 && n.parse::<u64>().is_ok() => {
                 self.start_job(Work::Sim, line, words).map(Some)
@@ -2662,7 +2674,8 @@ impl Session {
                 String::new()
             }
             "infer" if args.first().is_some_and(|word| word == "show") => {
-                return self.infer_show(args, &mut std::io::stdout());
+                let mut out = self.out();
+                return self.infer_show(args, &mut out);
             }
             "infer" => {
                 const USAGE: &str = "infer mover, or infer public";
@@ -2880,7 +2893,10 @@ impl Session {
             "prune" => return self.prune(args, &mut std::io::stdout()),
             "memory" => return self.memory_command(args, &mut std::io::stdout()),
             "evict" => return self.evict_command(args),
-            "threats" => return self.threats_command(args, &mut std::io::stdout()),
+            "threats" => {
+                let mut out = self.out();
+                return self.threats_command(args, &mut out);
+            }
             "gen" => {
                 let n = match args {
                     [] => DEFAULT_GEN_COUNT,

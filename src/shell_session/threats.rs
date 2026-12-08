@@ -74,11 +74,11 @@ impl Session {
     // best plays by score, over every rack they may hold, weighed by its
     // chance: after MOVE, the next player's, the mover's draw unseen; else the
     // side to move's. The tiles unseen are those the other player cannot see
-    // (as infer mover or public says), or those unseen TILES gives; known
-    // TILES and kept LEAVE WEIGHT ... say what is known of the opponent's
-    // rack, else a seat given's tiles, and after MOVE the inference of the
-    // opponent's last moves. Weighed to the end, a line a second, Ctrl-C in a
-    // file sourced stopping it. threats show [...]: the last question listed
+    // (as infer mover or public says), or unseen TILES; known TILES and kept
+    // LEAVE WEIGHT ... say what is known of the opponent's rack, else a seat
+    // given's tiles, and after MOVE the inference of the opponent's last
+    // moves. Weighed to the end, as a job (ps saying how far it has got, a
+    // stop or kill stopping it). threats show [...]: the last question listed
     // again: its N best plays (as many as asked if not given), only those
     // placing a tile on SQUARE, and each square some play reaches with squares
     pub(super) fn threats_command(
@@ -314,9 +314,9 @@ impl Session {
         Ok(play)
     }
 
-    // the question weighed to its end, a line a second on stderr while it runs
-    // unless quiet; the pause flag (Ctrl-C in a file sourced) stops it where
-    // it is, its answer then not exact
+    // the question weighed to its end, how far it has got said each second
+    // (for ps); the pause flag (a job stopped, or Ctrl-C in a file sourced)
+    // stops it where it is, its answer then not exact
     fn weigh_threats(&mut self, held: &mut HeldThreats) -> error::Returns<()> {
         let tables = wolges::threats::ThreatsTables {
             game_config: held.rules,
@@ -339,15 +339,14 @@ impl Session {
             if answer.exact || answer.out_of_memory || stopped {
                 return Ok(());
             }
-            if !self.quiet {
-                writeln!(
-                    std::io::stderr(),
-                    "threats: {:.1}% of the plays listed, {:.1}% of the racks' chance counted, {:.0} s",
-                    100.0 * answer.walked,
-                    100.0 * answer.covered,
-                    t0.elapsed().as_secs_f64()
-                )?;
-            }
+            let mut how_far = self.how_far.lock().map_err(|_| "a job failed")?;
+            how_far.clear();
+            write!(
+                how_far,
+                "{:.1}% of the plays listed, {:.1}% of the racks' chance counted",
+                100.0 * answer.walked,
+                100.0 * answer.covered
+            )?;
         }
     }
 }
@@ -542,5 +541,28 @@ mod tests {
                 .threats_command(&words("square 99"), &mut Vec::new())
                 .is_err()
         );
+    }
+
+    // typed with a printer, threats and infer show each run as a job, what
+    // they say said through the printer; threats show acts on the threats job
+    #[test]
+    fn threats_and_infer_show_run_as_jobs() {
+        use super::super::tests::{job_after, printing, run_typed};
+        let (mut typed, said) = printing();
+        for line in ["new 7", "rack AETAETE", "play 8G AT"] {
+            run(&mut typed, line).unwrap();
+        }
+        let n = run_typed(&mut typed, "threats count 2").unwrap();
+        assert!(job_after(&mut typed, n).threats.is_some());
+        assert!(typed.threats.is_none());
+        let heard = |said: &std::sync::Mutex<Vec<String>>, start: &str| {
+            (said.lock().unwrap().iter()).any(|text| text.starts_with(start))
+        };
+        assert!(heard(&said, "player 2's threats: "));
+        assert_eq!(run_typed(&mut typed, "threats show count 1"), Some(n));
+        let m = run_typed(&mut typed, "infer show 2").unwrap();
+        assert_ne!(m, n);
+        job_after(&mut typed, m);
+        assert!(heard(&said, "player 1's move 1: "));
     }
 }
