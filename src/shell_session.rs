@@ -618,8 +618,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "end the sim; in each sim after it, the side to move in a rollout with at most a rack's worth of tiles in the bag picks, of its MOVES best moves by equity, the one worth the most: a move that empties the bag by what follows it searched PLIES deep, on a draw of the tiles it cannot see, and any other by its equity; sim emptying off picks the best by equity, as at first",
     ),
     (
-        "endgame [SECONDS]",
-        "solve the endgame for the side to move within SECONDS (10 if not given), or with tiles in the bag, the pre-endgame",
+        "endgame [SECONDS] [MOVE [bonus POINTS | withdraw]]",
+        "solve the endgame for the side to move within SECONDS (10 if not given), or with tiles in the bag, the pre-endgame; with MOVE (as sim add takes it), also value MOVE as played, its own solve within SECONDS too",
     ),
     (
         "show",
@@ -1625,11 +1625,16 @@ impl Session {
                 });
             }
             "endgame" => {
-                let seconds = match args {
-                    [] => DEFAULT_ENDGAME_SECONDS,
-                    [seconds] => seconds.parse::<f64>()?,
-                    _ => return Err("endgame [SECONDS]".into()),
+                // a time to solve within, if the first word is one, then a
+                // move played to value too, as sim add takes one
+                let (seconds, played) = match args.split_first() {
+                    Some((first, rest)) => match first.parse::<f64>() {
+                        Ok(seconds) => (Some(seconds), rest),
+                        Err(_) => (None, args),
+                    },
+                    None => (None, args),
                 };
+                let seconds = seconds.unwrap_or(DEFAULT_ENDGAME_SECONDS);
                 let usable = seconds.is_finite() && seconds >= 0.0;
                 if !usable {
                     return Err("endgame SECONDS: SECONDS 0 or more".into());
@@ -1640,7 +1645,32 @@ impl Session {
                 if self.final_scores.is_some() {
                     return Err("the game is over".into());
                 }
+                let played = match played {
+                    [] => None,
+                    played => Some(self.read_sim_play(played)?),
+                };
+                let limits = endgame::Limits {
+                    time: Some(std::time::Duration::from_secs_f64(seconds)),
+                    states: None,
+                    memory: self.memory.clone(),
+                    clock: None,
+                };
                 let state = self.endgame_state();
+                // the move played as the sim lists one: withdrawn, said so
+                let played_text = match &played {
+                    Some((play, withdrawn)) => {
+                        let board_snapshot = &movegen::BoardSnapshot::new(
+                            &state.board_tiles,
+                            self.game_config,
+                            self.walk_vocab()?,
+                            self.klv,
+                        );
+                        let text = play.fmt(board_snapshot)?;
+                        let withdrawn = if *withdrawn { " withdrawn" } else { "" };
+                        format!("{text}{withdrawn}")
+                    }
+                    None => String::new(),
+                };
                 if !state.bag.is_empty() {
                     // what is known of the opponent's rack, before any top-up
                     let other = 1 - state.turn as usize;
@@ -1650,26 +1680,31 @@ impl Session {
                         Vec::new()
                     };
                     let (rack, bag_size, unknown) = self.pre_endgame_rack(&state);
-                    let mut progress = pre_endgame_progress(
-                        self.game_config,
-                        (&state, &rack, &opponent_known),
-                        (bag_size, unknown),
-                        endgame::PegBagRoots::Every,
-                    )?;
+                    // the best move's search, then the move played's, each
+                    // with the move it values (none: the best move)
+                    let mut searches = Vec::new();
+                    for valuing in std::iter::once(None).chain(played.iter().cloned().map(Some)) {
+                        let roots = match &valuing {
+                            Some((play, withdrawn)) => played_roots((play, *withdrawn)),
+                            None => endgame::PegBagRoots::Every,
+                        };
+                        let search = pre_endgame_progress(
+                            self.game_config,
+                            (&state, &rack, &opponent_known),
+                            (bag_size, unknown),
+                            roots,
+                        )?;
+                        searches.push((valuing, search));
+                    }
                     let mut solver = self.take_solver::<true>()?;
-                    let solved = solve_pre_endgame(
-                        &mut solver,
-                        &mut progress,
-                        &endgame::Limits {
-                            time: Some(std::time::Duration::from_secs_f64(seconds)),
-                            states: None,
-                            memory: self.memory.clone(),
-                            clock: None,
-                        },
-                        self.quiet,
-                    );
+                    let solved = (searches.iter_mut())
+                        .map(|(_, search)| {
+                            solve_pre_endgame(&mut solver, search, &limits, self.quiet)
+                        })
+                        .collect::<error::Returns<Vec<_>>>();
                     self.keep_endgame_solver(solver)?;
                     let solved = solved?;
+                    let (solved, valued) = (&solved[0], solved.get(1));
                     // a given rack known only in part holds tiles no one
                     // knows, said on the line
                     let topped_up = match unknown {
@@ -1695,39 +1730,41 @@ impl Session {
                         solved.expected_margin,
                         if solved.exact { "" } else { " (provisional)" },
                     )?;
+                    if let Some(valued) = valued {
+                        writeln!(
+                            std::io::stdout(),
+                            "the move played, {played_text}: win% {:.4}, expected game margin {}{}",
+                            valued.win_pct * 100.0,
+                            valued.expected_margin,
+                            if valued.exact { "" } else { " (provisional)" },
+                        )?;
+                    }
                     return Ok(());
                 }
-                let limits = endgame::Limits {
-                    time: Some(std::time::Duration::from_secs_f64(seconds)),
-                    states: None,
-                    memory: self.memory.clone(),
-                    clock: None,
-                };
                 let (solved, line) = if state.players.len() == 2 {
                     self.solve_and_line::<true>(&state, &limits)
                 } else {
                     self.solve_and_line::<false>(&state, &limits)
                 }?;
+                let gains = |value: Option<equity::Equity>| {
+                    value.map_or_else(|| "-".to_string(), |v| v.to_string())
+                };
                 writeln!(
                     std::io::stdout(),
                     "the side to move gains {} on the spread from here, {}",
-                    solved
-                        .value
-                        .map_or_else(|| "-".to_string(), |v| v.to_string()),
-                    if solved.exact {
-                        "exactly".to_string()
-                    } else if let Some(partway) = solved.partway {
-                        format!(
-                            "cut short {partway} moves deep, by a move that beat the best \
-                             {} moves deep",
-                            solved.depth
-                        )
-                    } else {
-                        format!("as {} moves deep saw it, cut short", solved.depth)
-                    }
+                    gains(solved.value),
+                    how_solved(&solved, 0),
                 )?;
                 for line in line {
                     writeln!(std::io::stdout(), "{line}")?;
+                }
+                if let Some(held) = &played {
+                    let (value, how) = self.played_endgame(&state, held, &limits)?;
+                    writeln!(
+                        std::io::stdout(),
+                        "the move played, {played_text}: the side to move gains {} on the spread from here, {how}",
+                        gains(value),
+                    )?;
                 }
                 return Ok(());
             }
@@ -2026,6 +2063,64 @@ impl Session {
             .and_then(|solved| Ok((solved, self.endgame_line(&mut solver, state)?)));
         self.keep_endgame_solver(solver)?;
         solved
+    }
+
+    // what the side to move gains from state (its bag empty) by a move they
+    // played, as sim add takes one, and how far its solve saw: its points (a
+    // bonus with them; withdrawn, none, its turn lost as a play challenged
+    // off), less what the other gains from where it leaves the game, solved
+    // within the limits. Where the endgame's solve ends a line there, so does
+    // this: the mover's last tile placed gains twice the other's rack; a pass,
+    // or a play challenged off where the rules count it as one, answering a
+    // pass, or a scoreless turn the rules end the game on, gains the other's
+    // rack less the mover's. Of two players
+    fn played_endgame(
+        &mut self,
+        state: &game_state::GameState,
+        (play, withdrawn): &(movegen::Play, bool),
+        limits: &endgame::Limits,
+    ) -> error::Returns<(Option<equity::Equity>, String)> {
+        if state.players.len() != 2 {
+            return Err("a move played is valued with two players".into());
+        }
+        let game_config = self.game_config;
+        let mover = state.turn as usize;
+        let mut after = state.clone();
+        if *withdrawn {
+            after.challenged_off(game_config);
+        } else {
+            after.play(game_config, &mut GameRng::seed_from_u64(0), play)?;
+        }
+        let points = (after.players[mover].score)
+            .checked_sub(state.players[mover].score)
+            .ok_or("score overflow")?;
+        let rack = |seat: usize| {
+            game_config
+                .alphabet()
+                .scaled_rack_score(&after.players[seat].rack)
+        };
+        let (mine, theirs) = (rack(mover), rack(1 - mover));
+        let placed = matches!(play, movegen::Play::Place { .. }) && !withdrawn;
+        let pass = !withdrawn || game_config.challenges_are_passes();
+        let end = if placed {
+            (after.players[mover].rack.is_empty()).then(|| theirs.checked_add(theirs))
+        } else {
+            ((pass && state.pass_turns > 0) || after.scoreless_turns_ended(game_config))
+                .then(|| theirs.checked_sub(mine))
+        };
+        if let Some(end) = end {
+            let gains = end.and_then(|end| points.checked_add(end));
+            return Ok((Some(gains.ok_or("score overflow")?), "exactly".to_string()));
+        }
+        after.next_turn()?;
+        let mut solver = self.take_endgame_solver::<true>(&after)?;
+        let solved = solve_endgame(&mut solver, &after, limits, self.quiet);
+        self.keep_endgame_solver(solver)?;
+        let solved = solved?;
+        let gains = (solved.value)
+            .map(|reply| points.checked_sub(reply).ok_or("score overflow"))
+            .transpose()?;
+        Ok((gains, how_solved(&solved, 1)))
     }
 
     fn best_move_to_win<const TWO_SEATS: bool>(
@@ -4185,6 +4280,23 @@ fn solve_endgame<const TWO_SEATS: bool>(
     })
 }
 
+// how far an endgame's solve saw, said of the position plies before the one it
+// solved: to every line's end, or cut short (where by a move that beat the
+// best of the deepest pass it finished)
+fn how_solved(solved: &endgame::Solved, plies: i8) -> String {
+    if solved.exact {
+        "exactly".to_string()
+    } else if let Some(partway) = solved.partway {
+        format!(
+            "cut short {} moves deep, by a move that beat the best {} moves deep",
+            partway + plies,
+            solved.depth + plies
+        )
+    } else {
+        format!("as {} moves deep saw it, cut short", solved.depth + plies)
+    }
+}
+
 struct PreEndgame {
     best_move: Option<movegen::Play>,
     win_pct: f64,
@@ -4235,6 +4347,17 @@ fn pre_endgame_progress(
         roots,
     };
     endgame::PegBagProgress::new(game_config, position, choices)
+}
+
+// what a pre-endgame's search (pre_endgame_progress's) values for the move
+// played alone, as sim add takes one: withdrawn, the turn lost as a play
+// challenged off
+fn played_roots((play, withdrawn): (&movegen::Play, bool)) -> endgame::PegBagRoots {
+    let pass = movegen::Play::Exchange {
+        tiles: [][..].into(),
+    };
+    let play = if withdrawn { pass } else { play.clone() };
+    endgame::PegBagRoots::Played(play, withdrawn)
 }
 
 // solve a pre-endgame (pre_endgame_progress's) within the limits, going on
@@ -7657,6 +7780,156 @@ mod tests {
                     _ => {}
                 }
             }
+        }
+    }
+
+    // the small board with the bag empty, player 1 to move holding A, T, and
+    // E, player 2 an A, after these scoreless turns
+    fn small_endgame(session: &mut Session, (passes, zeros): (u16, u16)) -> game_state::GameState {
+        let mut state = game_state::GameState::new(session.game_config);
+        let board = small_endgame_board(session.game_config, &[1, 20, 5, 1]);
+        state.board_tiles.copy_from_slice(&board);
+        state.bag.set_from_iter(std::iter::empty());
+        state.players[0].rack = vec![1, 20, 5];
+        state.players[1].rack = vec![1];
+        state.pass_turns = passes;
+        state.zero_turns = zeros;
+        session.state = state.clone();
+        state
+    }
+
+    #[test]
+    #[inline]
+    fn an_endgame_values_a_move_played() {
+        // each move the solve makes, played, is worth what the solve finds it
+        // worth: with no scoreless turn before it, and after a pass, where a
+        // pass ends the game; with three points more, three more
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        let limits = endgame::Limits::NONE;
+        let three = equity::Points::new(3).scaled();
+        for scoreless in [(0, 0), (1, 1)] {
+            let state = small_endgame(&mut session, scoreless);
+            let mut solver = session.take_endgame_solver::<true>(&state).unwrap();
+            let firsts = solver.value_first_moves(0, &limits).unwrap();
+            session.keep_endgame_solver(solver).unwrap();
+            assert!(firsts.len() > 2, "{}", firsts.len());
+            for first in firsts {
+                assert!(first.exact);
+                let mut held = (first.play, false);
+                let played = session.played_endgame(&state, &held, &limits).unwrap();
+                assert_eq!(played, (first.value, "exactly".to_string()));
+                if let movegen::Play::Place { score, .. } = &mut held.0 {
+                    *score += three;
+                    let played = session.played_endgame(&state, &held, &limits).unwrap();
+                    assert_eq!(played.0, first.value.map(|value| value + three));
+                }
+            }
+        }
+        // a phony that stood, 13A .AT. (an A and a T played between the A and
+        // the E on row 13), which leaves the E: its nine points (as played),
+        // less what player 2 gains then
+        let state = small_endgame(&mut session, (0, 0));
+        let phony = movegen::Play::Place {
+            down: false,
+            lane: 12,
+            idx: 0,
+            word: [0, 1, 20, 0][..].into(),
+            score: equity::Points::new(9).scaled(),
+        };
+        let mut after = state.clone();
+        after.board_tiles[12 * 15 + 1] = 1;
+        after.board_tiles[12 * 15 + 2] = 20;
+        after.players[0].rack = vec![5];
+        after.turn = 1;
+        let theirs = their_endgame(&mut session, &after);
+        let played = session.played_endgame(&state, &(phony.clone(), false), &limits);
+        assert_eq!(
+            played.unwrap().0,
+            Some(equity::Points::new(9).scaled() - theirs)
+        );
+        // withdrawn, the turn is lost: a scoreless turn where challenges are
+        // not passes, else a pass
+        let mut lost = state.clone();
+        lost.zero_turns = 1;
+        lost.turn = 1;
+        let theirs = their_endgame(&mut session, &lost);
+        let played = session.played_endgame(&state, &(phony.clone(), true), &limits);
+        assert_eq!(played.unwrap().0, Some(-theirs));
+        let mut passing = session_of(|rules| rules.challenges_are_passes = true);
+        run(&mut passing, "new 7").unwrap();
+        let state = small_endgame(&mut passing, (0, 0));
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let passed = passing.played_endgame(&state, &(pass, false), &limits);
+        let withdrawn = passing.played_endgame(&state, &(phony, true), &limits);
+        assert_eq!(withdrawn.unwrap(), passed.unwrap());
+        // as typed: its time first, if one is given
+        for line in [
+            "endgame 5 13A .AT.",
+            "endgame 13A .AT. bonus 2",
+            "endgame 5 13A .AT. withdraw",
+            "endgame 0 pass",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        assert!(run(&mut session, "endgame 5 13A .AT. bonus x").is_err());
+        assert!(run(&mut session, "endgame 5 13A .AT. more").is_err());
+    }
+
+    // a session of a_pre_endgame_values_a_move_as_played's small pre-endgame,
+    // player 1 to move holding A and E, player 2 an A, and the bag a T
+    fn small_pre_endgame() -> Session {
+        let mut session = session_of(|_| {});
+        run(&mut session, "new 7").unwrap();
+        let board = small_endgame_board(session.game_config, &[1, 1, 5, 20]);
+        let mut state = game_state::GameState::new(session.game_config);
+        state.board_tiles.copy_from_slice(&board);
+        state.bag.set_from_iter([20]);
+        state.players[0].rack = vec![1, 5];
+        state.players[1].rack = vec![1];
+        session.state = state;
+        session
+    }
+
+    #[test]
+    #[inline]
+    fn a_pre_endgame_values_a_move_played() {
+        // the small pre-endgame: the move played, 13A .AE. (a phony that
+        // stood) or withdrawn, as the search values it so
+        let mut session = small_pre_endgame();
+        let state = session.state.clone();
+        let board = state.board_tiles.clone();
+        let phony = movegen::Play::Place {
+            down: false,
+            lane: 12,
+            idx: 0,
+            word: [0, 1, 5, 0][..].into(),
+            score: equity::Points::new(9).scaled(),
+        };
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        for (play, withdrawn) in [(&phony, false), (&phony, true)] {
+            let parts = (&state, &[1, 5][..], &[][..]);
+            let roots = played_roots((play, withdrawn));
+            let progress = pre_endgame_progress(session.game_config, parts, (1, 0), roots);
+            let mut progress = progress.unwrap();
+            let solved = pre_endgame_solved(&mut session, &mut progress);
+            let model = endgame::PegModel::InfoSets;
+            let valued = if withdrawn { &pass } else { play };
+            let at = (&[1u8, 5][..], 1);
+            let known = peg_played(&mut session, &board, at, [0, 0], model, (valued, withdrawn));
+            assert_eq!((solved.win_pct, solved.expected_margin), known);
+        }
+        for line in [
+            "endgame 5 13A .AE.",
+            "endgame 13A .AE. bonus -2",
+            "endgame 5 13A .AE. withdraw",
+            "endgame 5 pass",
+        ] {
+            run(&mut session, line).unwrap();
         }
     }
 
