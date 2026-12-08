@@ -24,9 +24,6 @@ pub const DEFAULT_NUM_SIM_ITERS: u64 = 1000;
 pub const DEFAULT_NUM_SIM_PLIES: usize = 4;
 // one point
 pub const DEFAULT_DEFT_WINDOW: i32 = equity::SCALE;
-// how many moves deft generates to choose among while the bag holds more than
-// a rack (then every move)
-pub const DEFT_FIELD: usize = 8;
 // three points: how far below its best deft takes a move that leaves exactly
 // one tile in the bag
 const DEFT_ONE_WINDOW: i32 = 3 * equity::SCALE;
@@ -1179,9 +1176,102 @@ fn rack_less(rack: &[u8], used: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-// of plays, best first, the first DEFT_FIELD within window of the best: the
-// one leaving the board the fewest bingo lanes, the earlier on a tie; each
-// board after one made in after
+// every move at least as good as the lesser of window below the best and the
+// least-th best (with no window, or fewer moves than least, every move), best
+// first by equity with the positional term when there is one: the best least
+// plus one, and two at the fewest, then twice as many each time, until fewer
+// come than were asked for or the last of them, with the most the term can
+// add, falls below that
+#[inline]
+fn gen_within<N: kwg::Node, L: kwg::Node>(
+    filtered_movegen: &mut move_filter::GenMoves<'_>,
+    move_generator: &mut movegen::KurniaMoveGenerator,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    (rack, num_exchanges): (&[u8], i16),
+    (window, least): (Option<i32>, usize),
+    mut positional: Option<(&PositionalTerm, TermBuffers<'_>)>,
+) -> error::Returns<()> {
+    let game_config = board_snapshot.game_config;
+    let board_tiles = board_snapshot.board_tiles;
+    let mut asked = window.map_or(usize::MAX, |_| least.saturating_add(1).max(2));
+    // the most the term adds to a move's equity: each premium square at its
+    // best value, less the board's own
+    let mut gain = None;
+    loop {
+        filtered_movegen.gen_moves(
+            move_generator,
+            board_snapshot,
+            rack,
+            num_exchanges,
+            asked,
+            None,
+        )?;
+        let plays = &move_generator.plays;
+        let got = plays.len();
+        let last = plays.last().map_or(0, |m| i64::from(m.equity.raw()));
+        if let Some((term, (after, reach))) = &mut positional {
+            term.add_to_plays(
+                game_config,
+                board_tiles,
+                &mut move_generator.plays,
+                (&mut **after, &mut **reach),
+            )?;
+        }
+        let Some(window) = window.filter(|_| got == asked) else {
+            return Ok(());
+        };
+        let gain = *gain.get_or_insert_with(|| {
+            positional.as_mut().map_or(0, |(term, (_, reach))| {
+                term.most(game_config) - term.value_of(game_config, board_tiles, reach)
+            })
+        });
+        let plays = &move_generator.plays;
+        let best = i64::from(plays[0].equity.raw());
+        let floor = least
+            .checked_sub(1)
+            .map_or(i64::MAX, |at| i64::from(plays[at].equity.raw()))
+            .min(best - i64::from(window));
+        if last + gain < floor {
+            return Ok(());
+        }
+        asked = asked.saturating_mul(2);
+    }
+}
+
+// every move within window of the best and at least the best least moves, with
+// every move tied with the last of them, best first, unfiltered and with no
+// positional term (with least 0, the moves deft's lane pick weighs)
+#[inline]
+pub fn gen_deft_window<N: kwg::Node, L: kwg::Node>(
+    move_generator: &mut movegen::KurniaMoveGenerator,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    (rack, num_exchanges): (&[u8], i16),
+    (window, least): (i32, usize),
+) -> error::Returns<()> {
+    gen_within(
+        &mut move_filter::GenMoves::Unfiltered,
+        move_generator,
+        board_snapshot,
+        (rack, num_exchanges),
+        (Some(window), least),
+        None,
+    )?;
+    let plays = &mut move_generator.plays;
+    let lowest = i64::from(plays[0].equity.raw()) - i64::from(window);
+    let floor = match least.checked_sub(1) {
+        None => lowest,
+        Some(at) => (plays.get(at)).map_or(i64::MIN, |m| i64::from(m.equity.raw()).min(lowest)),
+    };
+    let kept = (plays.iter())
+        .take_while(|m| i64::from(m.equity.raw()) >= floor)
+        .count();
+    plays.truncate(kept);
+    Ok(())
+}
+
+// of plays, best first, every one within window of the best: the one leaving
+// the board the fewest bingo lanes, the earlier on a tie; each board after one
+// made in after
 #[inline]
 fn lane_pick(
     game_config: &game_config::GameConfig,
@@ -1192,7 +1282,7 @@ fn lane_pick(
 ) -> usize {
     let best = plays[0].equity.raw();
     let mut pick = (0, u32::MAX);
-    for (i, m) in plays.iter().enumerate().take(DEFT_FIELD) {
+    for (i, m) in plays.iter().enumerate() {
         if best - m.equity.raw() > window {
             break;
         }
@@ -3337,23 +3427,16 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                 let game_config = board_snapshot.game_config;
                 let window = deft.window;
                 let (positional, scratch) = deft.term_and_scratch(game_config);
+                // every move once the bag holds a rack or less
                 let late = game_state.bag.len() <= game_config.rack_size() as usize;
-                filtered_movegen.gen_moves(
+                gen_within(
+                    filtered_movegen,
                     move_generator,
                     board_snapshot,
-                    rack,
-                    game_state.current_player().num_exchanges,
-                    if late { usize::MAX } else { DEFT_FIELD },
-                    None,
+                    (rack, game_state.current_player().num_exchanges),
+                    ((!late).then_some(window), 0),
+                    positional.map(|term| (term, (&mut scratch.after, &mut scratch.reach))),
                 )?;
-                if let Some(term) = positional {
-                    term.add_to(
-                        game_config,
-                        &game_state.board_tiles,
-                        &mut move_generator.plays,
-                        scratch,
-                    )?;
-                }
                 let plays = &move_generator.plays;
                 let fewest = lane_pick(
                     game_config,
@@ -5410,7 +5493,7 @@ mod tests {
 
     #[test]
     #[inline]
-    fn the_lane_pick_stays_in_its_window_and_field_and_keeps_the_earlier_on_a_tie() {
+    fn the_lane_pick_weighs_every_move_in_its_window_and_keeps_the_earlier_on_a_tie() {
         let game_config = game_config::make_english_game_config();
         let (board_tiles, plays) = lanes_field(&game_config);
         for (window, want) in [(0, 0), (equity::SCALE, 1), (2 * equity::SCALE, 1)] {
@@ -5420,8 +5503,9 @@ mod tests {
                 "window {window}",
             );
         }
-        // deft's field: a move past its first DEFT_FIELD is not weighed
-        let mut field = vec![plays[0].clone(); DEFT_FIELD];
+        // however far down the window it lies, the move leaving the fewest
+        // lanes is weighed; one past the window is not
+        let mut field = vec![plays[0].clone(); 1000];
         field.push(plays[1].clone());
         assert_eq!(
             lane_pick(
@@ -5431,18 +5515,11 @@ mod tests {
                 equity::SCALE,
                 &mut Vec::new()
             ),
-            0
+            1000
         );
-        field.swap(DEFT_FIELD - 1, DEFT_FIELD);
         assert_eq!(
-            lane_pick(
-                &game_config,
-                &board_tiles,
-                &field,
-                equity::SCALE,
-                &mut Vec::new()
-            ),
-            DEFT_FIELD - 1
+            lane_pick(&game_config, &board_tiles, &field, 0, &mut Vec::new()),
+            0
         );
     }
 
@@ -6298,12 +6375,12 @@ mod tests {
         assert_eq!(winning_out(&game_config, &game_state, plays), None);
     }
 
-    // once the bag holds a rack or less, deft weighs more moves: holding ETT
-    // with three tiles in the bag, the first move near its best that leaves
-    // exactly one there is not among its usual field
+    // near the end of the bag, deft weighs every move: holding ETT with three
+    // tiles in the bag, the first move near its best that leaves exactly one
+    // there ranks past the eight moves a field once held
     #[test]
     #[inline]
-    fn deft_weighs_more_moves_near_the_end_of_the_bag() {
+    fn deft_weighs_every_move_near_the_end_of_the_bag() {
         let game_config = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(tiny_lexicon().to_vec(), false).unwrap(),
@@ -6319,7 +6396,6 @@ mod tests {
         let mover = game_state.turn as usize;
         game_state.players[mover].rack = vec![5, 20, 20]; // ETT
         assert_eq!(deft_picks(&board_snapshot, &game_state), "H7 ET 10");
-        // that move ranks past the usual field
         let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
         let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
         filtered_movegen
@@ -6337,7 +6413,7 @@ mod tests {
             .iter()
             .position(|m| m.play.fmt(&board_snapshot).unwrap().to_string() == "H7 ET 10")
             .unwrap();
-        assert!(at >= DEFT_FIELD, "it ranks {at}");
+        assert!(at >= 8, "it ranks {at}");
     }
 
     // every choice valued on its zone's lanes alone is valued as on the whole
@@ -6592,7 +6668,7 @@ mod tests {
                     &board_snapshot,
                     &game_state.players[game_state.turn as usize].rack,
                     0,
-                    DEFT_FIELD,
+                    usize::MAX,
                     None,
                 )
                 .unwrap();
@@ -6622,6 +6698,97 @@ mod tests {
             changed += (picked != sums[0].1) as usize;
         }
         assert!(changed > 0, "the term changed no pick");
+    }
+
+    // while the bag holds more than a rack, deft picks as a lane pick over
+    // every move does, with its positional term or without, however far down
+    // its window reaches
+    #[test]
+    #[inline]
+    fn deft_weighs_every_move_within_its_window_while_the_bag_holds_more_than_a_rack() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(end_words_kwg(&game_config));
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let (board_tiles, positions) = care_positions(&game_config);
+        let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
+        let board_snapshot =
+            movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab_view, &klv);
+        let term = PositionalTerm::parse("3 1 1 -3\n2 1 1 -2\n1 3 1 1\n1 2 2 -0.5\n").unwrap();
+        let mut deepest = 0;
+        for game_state in positions
+            .iter()
+            .filter(|game_state| game_state.bag.len() > game_config.rack_size() as usize)
+        {
+            for window in [
+                0,
+                DEFAULT_DEFT_WINDOW,
+                5 * equity::SCALE,
+                20 * equity::SCALE,
+            ] {
+                for positional in [None, Some(&term)] {
+                    let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+                    move_filter::GenMoves::Unfiltered
+                        .gen_moves(
+                            &mut move_generator,
+                            &board_snapshot,
+                            &game_state.players[game_state.turn as usize].rack,
+                            0,
+                            usize::MAX,
+                            None,
+                        )
+                        .unwrap();
+                    if let Some(term) = positional {
+                        term.add_to(
+                            &game_config,
+                            &board_tiles,
+                            &mut move_generator.plays,
+                            &mut Scratch::new(&game_config),
+                        )
+                        .unwrap();
+                    }
+                    let plays = &move_generator.plays;
+                    if positional.is_none() {
+                        // the moves the lane pick weighs and at least the best
+                        // few with their ties, those alone
+                        let best = plays[0].equity.raw();
+                        let mut alone = movegen::KurniaMoveGenerator::new(&game_config);
+                        let rack = &game_state.players[game_state.turn as usize].rack;
+                        for least in [0, 1, 2, 5, 13, plays.len() + 1] {
+                            let want = match least.checked_sub(1) {
+                                Some(at) if at >= plays.len() => plays.len(),
+                                at => {
+                                    let floor = at.map_or(best - window, |at| {
+                                        plays[at].equity.raw().min(best - window)
+                                    });
+                                    (plays.iter())
+                                        .take_while(|m| m.equity.raw() >= floor)
+                                        .count()
+                                }
+                            };
+                            gen_deft_window(
+                                &mut alone,
+                                &board_snapshot,
+                                (rack, 0),
+                                (window, least),
+                            )
+                            .unwrap();
+                            assert!(alone.plays[..] == plays[..want], "{window} {least}");
+                        }
+                    }
+                    let at = lane_pick(&game_config, &board_tiles, plays, window, &mut Vec::new());
+                    let want = plays[at].play.fmt(&board_snapshot).unwrap().to_string();
+                    let deft = Deft::new(window, positional.map(PositionalTerm::copied));
+                    assert_eq!(
+                        picks_of(deft, &board_snapshot, game_state),
+                        want,
+                        "window {window}, term {}",
+                        positional.is_some()
+                    );
+                    deepest = deepest.max(at);
+                }
+            }
+        }
+        assert!(deepest >= 8, "the deepest pick ranks {deepest}");
     }
 
     #[test]
