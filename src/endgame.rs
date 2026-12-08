@@ -6965,8 +6965,18 @@ impl<
         N: Sync,
     {
         let gc = self.game_config;
-        if exchanges_without_forced_end(gc, &progress.position) {
+        if exchanges_without_forced_end(gc, &progress.position, progress.mover_unknown) {
             return Ok(Err(PegUnsupported::ExchangeWithoutForcedEnd));
+        }
+        // an exchange given draws from the bag less the mover's unknown tiles,
+        // so it holds no more tiles than are left there
+        let bag_len = progress.position.bag_size - progress.mover_unknown;
+        let too_many = |play: &movegen::Play| match play {
+            movegen::Play::Exchange { tiles } => tiles.len() > bag_len,
+            movegen::Play::Place { .. } => false,
+        };
+        if (progress.root_moves.as_ref()).is_some_and(|root| root.plays.iter().any(too_many)) {
+            return Err("root_moves: an exchange of more tiles than the bag holds".into());
         }
         if gc.num_passes_to_end() == 0 && gc.num_zeros_to_end() == 0 {
             return Ok(Err(PegUnsupported::PassWithoutForcedEnd));
@@ -7106,6 +7116,7 @@ impl<
                 ply: 0,
                 arena: &mut arenas[0],
                 heap: None,
+                mover_unknown: progress.mover_unknown,
             };
             let mut found = PegBagRows::default();
             for split in splits {
@@ -7165,6 +7176,7 @@ impl<
             moves_at,
             part: _,
             estimates: _,
+            mover_unknown,
             root_moves: selected,
             steered,
             cuts,
@@ -7213,8 +7225,9 @@ impl<
                     }
                     moves
                 } else {
+                    let bag_len = pos.bag_len() - *mover_unknown;
                     root_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-                        gc, graphs, klv, &mut *mg, &pos, limits,
+                        gc, graphs, klv, &mut *mg, &pos, bag_len, limits,
                     )?
                 };
                 let n = moves.len();
@@ -7311,6 +7324,7 @@ impl<
                         arenas: &mut *arenas,
                         model: position.model.clone(),
                         cuts: *cuts,
+                        mover_unknown: *mover_unknown,
                     },
                     limits,
                     threads,
@@ -7340,6 +7354,7 @@ impl<
                         ply: 0,
                         arena: &mut *arena,
                         heap: None,
+                        mover_unknown: *mover_unknown,
                     };
                     let play = &state.moves[i];
                     let order = if beat.is_some() {
@@ -7520,6 +7535,7 @@ impl<
             arenas,
             model,
             cuts,
+            mover_unknown,
         } = root;
         let gc = sub.game_config;
         let graphs = sub.graphs;
@@ -7806,6 +7822,7 @@ impl<
                         ply: 0,
                         arena,
                         heap: None,
+                        mover_unknown,
                     };
                     let share = work(&mut search, &limits);
                     other_endgames.fetch_add(limits.endgames.get(), Relaxed);
@@ -7832,6 +7849,7 @@ impl<
                 ply: 0,
                 arena: &mut mine[0],
                 heap: None,
+                mover_unknown,
             };
             let mine = work(&mut search, limits);
             let (mut shares, mut kept, mut pools, mut helpers) =
@@ -8004,17 +8022,25 @@ impl PegBagPosition {
 
 // part: (k, n) values only the splits whose index is k mod n; the n parts'
 // rows, merged by their deals, are the whole search's. estimates: passes
-// follow plies only to their depth, valuing a cut-short line by its score
+// follow plies only to their depth, valuing a cut-short line by its score.
+// mover_unknown: the mover holds this many tiles more than mover_rack, which
+// no one knows, dealt as the opponent's are: of the bag_size tiles off the
+// opponent's rack, the bag holds the rest. The search draws them with what the
+// mover's first move draws, which deals them alike, and checks that move
+// against the bag alone; a pass draws them alone, and a value cut short at
+// that move is the mean over their draws
 #[derive(Clone)]
 pub struct PegBagChoices {
     pub part: (usize, usize),
     pub estimates: bool,
+    pub mover_unknown: usize,
 }
 
 impl PegBagChoices {
     pub const WHOLE: Self = Self {
         part: (0, 1),
         estimates: false,
+        mover_unknown: 0,
     };
 }
 
@@ -8028,6 +8054,7 @@ pub struct PegBagProgress {
     moves_at: (Vec<u8>, Vec<u8>), // the whole's first split, for root moves
     part: (usize, usize),
     estimates: bool,
+    mover_unknown: usize, // its choices'
     root_moves: Option<RootMoves>,
     steered: Vec<(movegen::Play, u8)>, // those not running
     cuts: Option<bool>,
@@ -8096,6 +8123,14 @@ impl PegBagProgress {
         if k >= n {
             return Err(format!("part: k below n, found {k} of {n}").into());
         }
+        let unknown = choices.mover_unknown;
+        if unknown > position.bag_size {
+            return Err(format!(
+                "mover_unknown: at most the {} tiles off the opponent's rack, found {unknown}",
+                position.bag_size
+            )
+            .into());
+        }
         position.mover_rack.sort_unstable();
         // the part's splits (every n-th from the k-th), counted first, so that
         // their list, each rack, each bag's counts, and the first split's copy
@@ -8158,6 +8193,7 @@ impl PegBagProgress {
             moves_at,
             part: choices.part,
             estimates: choices.estimates,
+            mover_unknown: unknown,
             root_moves: None,
             steered: Vec::new(),
             cuts: None,
@@ -8344,7 +8380,8 @@ fn value_root_move<
     if let (Some(AboveBest { best, i, .. }), [split], PegModel::InfoSets, COMPLETE) =
         (above, splits, search.model.clone(), depth)
     {
-        let bag_len = split.1.iter().map(|&count| count as usize).sum();
+        let bag_len =
+            split.1.iter().map(|&count| count as usize).sum::<usize>() - search.mover_unknown;
         let from = (empties_bag(play, bag_len))
             .then(|| least_margin_above(score_diff, score_diff, best, i))
             .flatten();
@@ -8422,7 +8459,9 @@ fn value_root_move<
 }
 
 // a move's value with tiles in the bag in one split, and its chance to win
-// there, from the mover's lead before it, under the search's model
+// there, from the mover's lead before it, under the search's model; the
+// mover's unknown tiles in the split's bag, the bag the mover knows of holds
+// the rest
 #[inline(always)]
 fn value_root_split<
     const LEAN: bool,
@@ -8446,6 +8485,7 @@ fn value_root_split<
     if search.model == PegModel::InfoSets {
         let mut info = std::mem::take(&mut search.arena.root_info);
         info.of(search.limits, &pos, score_diff as i32)?;
+        info.bag_len -= search.mover_unknown;
         search.arena.root = pos;
         let found = search.info_split(&info, play, opp_rack, bag);
         search.arena.root_info = info;
@@ -8474,7 +8514,7 @@ fn value_root_splits_above<
     found: &mut Vec<(f64, f64)>,
 ) -> error::Returns<Option<PegBagValue>> {
     let bag_len = (splits.first()).map_or(0, |(_, bag, _)| {
-        bag.iter().map(|&count| count as usize).sum()
+        bag.iter().map(|&count| count as usize).sum::<usize>() - search.mover_unknown
     });
     let best = above.splits;
     if best.len() != splits.len()
@@ -8544,6 +8584,7 @@ fn value_root_split_from<
     at(search.limits, opp_rack, bag, &mut pos)?;
     let mut info = std::mem::take(&mut search.arena.root_info);
     info.of(search.limits, &pos, score_diff as i32)?;
+    info.bag_len -= search.mover_unknown;
     search.arena.root = pos;
     let found = search.info_split_from(&info, play, opp_rack, bag, from);
     search.arena.root_info = info;
@@ -8647,6 +8688,7 @@ struct PegBagRoot<'r, At: Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Ret
     arenas: &'r mut Vec<BagArena>, // each thread's, kept by PegBagProgress
     model: PegModel,
     cuts: bool,
+    mover_unknown: usize, // PegBagChoices::mover_unknown
 }
 
 // the search so far: the moves; the order its pass values them in, the next to
@@ -9731,7 +9773,8 @@ fn play_word_len(play: &movegen::Play) -> usize {
     }
 }
 
-// in_bag_moves's moves at a search's root, each growth of them checked against
+// in_bag_moves's moves at a search's root, with bag_len tiles in the bag (its
+// mover's unknown tiles out of pos's bag), each growth of them checked against
 // the memory limit, where there is one, before it is taken: the placements
 // found, every one moved (not copied) into a list made at its full length, and
 // the generator's list let go. Refused (the search stopped) where one would
@@ -9749,22 +9792,24 @@ fn root_moves<
     klv: &klv::Klv<L>,
     mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     pos: &InBag,
+    bag_len: usize,
     limits: &BagLimits,
 ) -> error::Returns<Vec<movegen::Play>> {
+    let mover = pos.mover as usize;
+    let (rack, made) = (&pos.racks[mover], pos.exchanges[mover]);
     let Some(ref memory) = limits.memory else {
         let mut lists = PlyLists::default();
-        in_bag_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-            gc,
-            graphs,
-            klv,
+        moves_of::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
             mg,
-            pos,
-            (&mut lists, limits),
+            &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
+            rack,
+            made,
+            bag_len,
+            (&mut lists.moves, &mut lists.scratch),
+            limits,
         )?;
         return Ok(lists.moves);
     };
-    let mover = pos.mover as usize;
-    let (rack, made) = (&pos.racks[mover], pos.exchanges[mover]);
     let cut = mg.gen_moves_raw_all_unsorted_held(
         &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
         rack,
@@ -9786,9 +9831,7 @@ fn root_moves<
     // the exchanges, then each exchange's tiles
     let mut scratch = list_in_room::<u8>(limits, 2 * gc.alphabet().len() as usize + rack.len())?;
     let mut exchanges = 0;
-    each_exchange(gc, rack, made, pos.bag_len(), &mut scratch, |_| {
-        exchanges += 1
-    });
+    each_exchange(gc, rack, made, bag_len, &mut scratch, |_| exchanges += 1);
     let mut moves = list_in_room::<movegen::Play>(limits, 1 + places + exchanges)?;
     let _tiles = limits.reserve((exchanges + 1) * rack.len())?;
     moves.push(movegen::Play::Exchange {
@@ -9800,7 +9843,7 @@ fn root_moves<
             .map(|vm| vm.play),
     );
     drop(plays);
-    each_exchange(gc, rack, made, pos.bag_len(), &mut scratch, |tiles| {
+    each_exchange(gc, rack, made, bag_len, &mut scratch, |tiles| {
         moves.push(movegen::Play::Exchange {
             tiles: tiles.into(),
         })
@@ -9843,17 +9886,23 @@ fn exchange_legal(gc: &game_config::GameConfig, bag_len: usize, made: i16) -> bo
 }
 
 // whether one player's exchanges can go on with no count of scoreless turns
-// ending the game, so that a search could never end: where the bag lets them
-// exchange and exchanges are not zeros the config ends on
+// ending the game, so that a search could never end: where the bag (with the
+// mover's unknown tiles out of it) lets them exchange and exchanges are not
+// zeros the config ends on
 #[inline(always)]
-fn exchanges_without_forced_end(gc: &game_config::GameConfig, position: &PegBagPosition) -> bool {
+fn exchanges_without_forced_end(
+    gc: &game_config::GameConfig,
+    position: &PegBagPosition,
+    unknown: usize,
+) -> bool {
     let board = Some(position.board.as_slice());
     if gc.exchanges_allowed_per_player() != i16::MAX || exchanges_end_on_zeros(gc, board) {
         return false;
     }
+    let bag_len = position.bag_size - unknown;
     let [a, b] = position
         .exchanges
-        .map(|made| exchange_legal(gc, position.bag_size, made));
+        .map(|made| exchange_legal(gc, bag_len, made));
     if scoreless_turns_end(gc, board, 1, 1) {
         a && b
     } else {
@@ -10676,6 +10725,7 @@ struct BagSearch<
     ply: usize, // the index into the arena's scratch
     arena: &'s mut BagArena,
     heap: Option<BagHeap>,
+    mover_unknown: usize, // the root mover's (PegBagChoices::mover_unknown)
 }
 
 impl<
@@ -11360,6 +11410,41 @@ impl<
         }
     }
 
+    // the root mover's unknown tiles (PegBagChoices::mover_unknown) at the
+    // root, none below it
+    #[inline(always)]
+    fn unknown_here(&self) -> usize {
+        if self.logical_ply() == 0 {
+            self.mover_unknown
+        } else {
+            0
+        }
+    }
+
+    // to of estimate's value, its mean over each draw of unknown tiles from
+    // pos's bag onto its mover's rack, each told with its deals and that
+    // value; pos then as it was
+    fn estimate_dealt(
+        &mut self,
+        pos: &mut InBag,
+        unknown: usize,
+        (score, thrown): (f64, &[u8]),
+        to: impl Fn(f64) -> f64,
+        mut each: impl FnMut(&[u8], u64, f64),
+    ) -> error::Returns<f64> {
+        let (mut sum, mut total) = (0.0, 0u64);
+        self.each_draw(pos, unknown, |this, pos, drawn, ways| {
+            pos.draw(drawn);
+            let value = to(this.estimate(score, &pos.racks[pos.mover as usize], thrown));
+            pos.undraw(drawn);
+            each(drawn, ways, value);
+            sum += ways as f64 * value;
+            total += ways;
+            Ok(true)
+        })?;
+        Ok(sum / total as f64)
+    }
+
     // a move's value to its mover
     #[inline(always)]
     fn move_value(&mut self, pos: &mut InBag, play: &movegen::Play) -> error::Returns<f64> {
@@ -11377,12 +11462,19 @@ impl<
         match play {
             movegen::Play::Place { word, score, .. } => {
                 // what it scores, less the next mover's value over the draws
-                // that refill the rack
-                let n = word.iter().filter(|&&tile| tile != 0).count();
+                // that refill the rack (with the root mover's unknown tiles)
+                let unknown = self.unknown_here();
+                let n = word.iter().filter(|&&tile| tile != 0).count() + unknown;
                 if n < pos.bag_len() && self.at_horizon() {
                     let turn = pos.place(self.gc, play);
-                    let value =
-                        self.estimate(f64::from(score.raw()), &pos.racks[pos.mover as usize], &[]);
+                    let score = f64::from(score.raw());
+                    if unknown > 0 {
+                        let value =
+                            self.estimate_dealt(pos, unknown, (score, &[]), |v| v, &mut each);
+                        pos.unplace(self.gc, play, turn);
+                        return value;
+                    }
+                    let value = self.estimate(score, &pos.racks[pos.mover as usize], &[]);
                     pos.unplace(self.gc, play, turn);
                     self.each_draw_at_root(pos, n, |drawn, ways| each(drawn, ways, value));
                     return Ok(value);
@@ -11406,28 +11498,30 @@ impl<
                 Ok(f64::from(score.raw()) - sum / total as f64)
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
-                // the game's end where the pass answers a pass the line made
-                // or brings the scoreless turns to the config's count, else
-                // the next mover's value. A pass answering a pass ends the
-                // line as an empty bag's endgame ends it: the position is as
-                // it was two plies back
-                if pos.a_pass_ends(self.gc) {
-                    return Ok(pos.racks_lost(self.gc));
+                let unknown = self.unknown_here();
+                if unknown == 0 {
+                    return self.pass_value(pos);
                 }
-                if self.at_horizon() {
-                    return Ok(self.estimate(0.0, &pos.racks[pos.mover as usize], &[]));
-                }
-                let turn = pos.pass();
-                pos.next_turn();
-                let theirs = self.deeper(|this| this.node(pos));
-                pos.next_turn();
-                pos.set_turn(turn);
-                Ok(-theirs?)
+                // over the draws of the root mover's unknown tiles
+                let (mut sum, mut total) = (0.0, 0u64);
+                self.each_draw(pos, unknown, |this, pos, drawn, ways| {
+                    pos.draw(drawn);
+                    let value = this.pass_value(pos);
+                    pos.undraw(drawn);
+                    let value = value?;
+                    each(drawn, ways, value);
+                    sum += ways as f64 * value;
+                    total += ways;
+                    Ok(true)
+                })?;
+                Ok(sum / total as f64)
             }
             movegen::Play::Exchange { tiles } => {
-                // over the draws of as many tiles from the bag, made before
-                // the tiles go back as GameState::play makes them: the game's
-                // end where the turn ends it, else the next mover's value
+                // over the draws of as many tiles from the bag (with the root
+                // mover's unknown tiles), made before the tiles go back as
+                // GameState::play makes them: the game's end where the turn
+                // ends it, else the next mover's value
+                let unknown = self.unknown_here();
                 let zeros = if self.gc.exchanges_are_zeros() {
                     pos.zeros.saturating_add(1)
                 } else {
@@ -11435,6 +11529,9 @@ impl<
                 };
                 let ends = scoreless_turns_end(self.gc, Some(&pos.board), 0, zeros);
                 if !ends && self.at_horizon() {
+                    if unknown > 0 {
+                        return self.estimate_dealt(pos, unknown, (0.0, tiles), |v| v, each);
+                    }
                     let value = self.estimate(0.0, &pos.racks[pos.mover as usize], tiles);
                     self.each_draw_at_root(pos, tiles.len(), |drawn, ways| {
                         each(drawn, ways, value)
@@ -11443,7 +11540,8 @@ impl<
                 }
                 let put = self.thrown(tiles);
                 let (mut sum, mut total) = (0.0, 0u64);
-                let walked = self.each_draw(pos, tiles.len(), |this, pos, drawn, ways| {
+                let n = tiles.len() + unknown;
+                let walked = self.each_draw(pos, n, |this, pos, drawn, ways| {
                     let turn = pos.exchange(drawn, &put, zeros);
                     let value = if ends {
                         Ok(pos.racks_lost(this.gc))
@@ -11467,6 +11565,26 @@ impl<
         }
     }
 
+    // a pass's value to its mover: the game's end where the pass answers a
+    // pass the line made or brings the scoreless turns to the config's count,
+    // else the next mover's value. A pass answering a pass ends the line as an
+    // empty bag's endgame ends it: the position is as it was two plies back
+    #[inline(always)]
+    fn pass_value(&mut self, pos: &mut InBag) -> error::Returns<f64> {
+        if pos.a_pass_ends(self.gc) {
+            return Ok(pos.racks_lost(self.gc));
+        }
+        if self.at_horizon() {
+            return Ok(self.estimate(0.0, &pos.racks[pos.mover as usize], &[]));
+        }
+        let turn = pos.pass();
+        pos.next_turn();
+        let theirs = self.deeper(|this| this.node(pos));
+        pos.next_turn();
+        pos.set_turn(turn);
+        Ok(-theirs?)
+    }
+
     // the chance a move leaves its mover's final spread above t (a tie counted
     // half), each player after it making the move node found best
     #[inline(always)]
@@ -11486,9 +11604,16 @@ impl<
         match play {
             movegen::Play::Place { word, score, .. } => {
                 let score = f64::from(score.raw());
-                let n = word.iter().filter(|&&tile| tile != 0).count();
+                let unknown = self.unknown_here();
+                let n = word.iter().filter(|&&tile| tile != 0).count() + unknown;
                 if n < pos.bag_len() && self.at_horizon() {
                     let turn = pos.place(self.gc, play);
+                    if unknown > 0 {
+                        let to = |value| beats(value, t);
+                        let win = self.estimate_dealt(pos, unknown, (score, &[]), to, &mut each);
+                        pos.unplace(self.gc, play, turn);
+                        return win;
+                    }
                     let value = self.estimate(score, &pos.racks[pos.mover as usize], &[]);
                     pos.unplace(self.gc, play, turn);
                     let win = beats(value, t);
@@ -11519,21 +11644,25 @@ impl<
                 Ok(sum / total as f64)
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
-                if pos.a_pass_ends(self.gc) {
-                    return Ok(beats(pos.racks_lost(self.gc), t));
+                let unknown = self.unknown_here();
+                if unknown == 0 {
+                    return self.pass_win(pos, t);
                 }
-                if self.at_horizon() {
-                    let value = self.estimate(0.0, &pos.racks[pos.mover as usize], &[]);
-                    return Ok(beats(value, t));
-                }
-                let turn = pos.pass();
-                pos.next_turn();
-                let theirs = self.deeper(|this| this.node_win(pos, -t));
-                pos.next_turn();
-                pos.set_turn(turn);
-                Ok(1.0 - theirs?)
+                let (mut sum, mut total) = (0.0, 0u64);
+                self.each_draw(pos, unknown, |this, pos, drawn, ways| {
+                    pos.draw(drawn);
+                    let win = this.pass_win(pos, t);
+                    pos.undraw(drawn);
+                    let win = win?;
+                    each(drawn, ways, win);
+                    sum += ways as f64 * win;
+                    total += ways;
+                    Ok(true)
+                })?;
+                Ok(sum / total as f64)
             }
             movegen::Play::Exchange { tiles } => {
+                let unknown = self.unknown_here();
                 let zeros = if self.gc.exchanges_are_zeros() {
                     pos.zeros.saturating_add(1)
                 } else {
@@ -11541,6 +11670,10 @@ impl<
                 };
                 let ends = scoreless_turns_end(self.gc, Some(&pos.board), 0, zeros);
                 if !ends && self.at_horizon() {
+                    if unknown > 0 {
+                        let to = |value| beats(value, t);
+                        return self.estimate_dealt(pos, unknown, (0.0, tiles), to, each);
+                    }
                     let value = self.estimate(0.0, &pos.racks[pos.mover as usize], tiles);
                     let win = beats(value, t);
                     self.each_draw_at_root(pos, tiles.len(), |drawn, ways| each(drawn, ways, win));
@@ -11548,7 +11681,8 @@ impl<
                 }
                 let put = self.thrown(tiles);
                 let (mut sum, mut total) = (0.0, 0u64);
-                let walked = self.each_draw(pos, tiles.len(), |this, pos, drawn, ways| {
+                let n = tiles.len() + unknown;
+                let walked = self.each_draw(pos, n, |this, pos, drawn, ways| {
                     let turn = pos.exchange(drawn, &put, zeros);
                     let win = if ends {
                         Ok(beats(pos.racks_lost(this.gc), t))
@@ -11570,6 +11704,25 @@ impl<
                 Ok(sum / total as f64)
             }
         }
+    }
+
+    // a pass's chance to leave its mover's final spread above t, as pass_value
+    // values it
+    #[inline(always)]
+    fn pass_win(&mut self, pos: &mut InBag, t: f64) -> error::Returns<f64> {
+        if pos.a_pass_ends(self.gc) {
+            return Ok(beats(pos.racks_lost(self.gc), t));
+        }
+        if self.at_horizon() {
+            let value = self.estimate(0.0, &pos.racks[pos.mover as usize], &[]);
+            return Ok(beats(value, t));
+        }
+        let turn = pos.pass();
+        pos.next_turn();
+        let theirs = self.deeper(|this| this.node_win(pos, -t));
+        pos.next_turn();
+        pos.set_turn(turn);
+        Ok(1.0 - theirs?)
     }
 
     // the chance a position leaves its mover's final spread above t, each
@@ -11977,9 +12130,18 @@ impl<
                     return Ok((beats(lead + margin, 0.0), margin));
                 }
                 if self.at_horizon() {
-                    let margin =
-                        self.estimate(f64::from(score.raw()), &pos.racks[info.mover as usize], &[]);
+                    // with the root mover's unknown tiles, the split's bag
+                    // holding them beyond the bag it knows of
+                    let unknown =
+                        bag.iter().map(|&count| count as usize).sum::<usize>() - info.bag_len;
+                    let score = f64::from(score.raw());
+                    let margin = if unknown > 0 {
+                        self.estimate_dealt(&mut pos, unknown, (score, &[]), |v| v, |_, _, _| {})
+                    } else {
+                        Ok(self.estimate(score, &pos.racks[info.mover as usize], &[]))
+                    };
                     self.arena.give_pos(self.ply, pos);
+                    let margin = margin?;
                     return Ok((beats(lead + margin, 0.0), margin));
                 }
                 let mut next = self.arena.take_next(self.ply);
@@ -12010,6 +12172,13 @@ impl<
                 let (passes, zeros) = (info.passes.saturating_add(1), info.zeros.saturating_add(1));
                 if info.answering || scoreless_turns_end(self.gc, Some(&info.board), passes, zeros)
                 {
+                    // the root mover's unknown tiles, which the split's bag
+                    // holds beyond the bag it knows of, theirs at the end too
+                    let unknown =
+                        bag.iter().map(|&count| count as usize).sum::<usize>() - info.bag_len;
+                    if unknown > 0 {
+                        return self.lost_over_draws(info, (other, bag), unknown, &[]);
+                    }
                     // each player loses their own rack (InBag::racks_lost)
                     let alphabet = self.gc.alphabet();
                     let lost = f64::from(
@@ -12020,7 +12189,7 @@ impl<
                     return Ok((beats(lead + lost, 0.0), lost));
                 }
                 if self.at_horizon() {
-                    let margin = self.estimate(0.0, &info.rack, &[]);
+                    let margin = self.info_estimate(info, (other, bag), &[])?;
                     return Ok((beats(lead + margin, 0.0), margin));
                 }
                 let mut next = self.arena.take_next(self.ply);
@@ -12053,29 +12222,14 @@ impl<
                 exchanges[info.mover as usize] += 1;
                 if scoreless_turns_end(self.gc, Some(&info.board), 0, zeros) {
                     // the game ends with the mover holding what they drew in
-                    // place of the tiles: the mean over the draws
-                    let put = self.thrown(tiles);
-                    let (mut win, mut margin, mut total) = (0.0, 0.0, 0u64);
-                    let mut pos = self.arena.take_pos(self.ply);
-                    info.at(self.limits, other, bag, &mut pos)?;
-                    let walked = self.each_draw(&mut pos, tiles.len(), |this, pos, drawn, ways| {
-                        pos.draw(drawn);
-                        pos.put_back(&put);
-                        let lost = pos.racks_lost(this.gc);
-                        pos.take_back(&put);
-                        pos.undraw(drawn);
-                        win += ways as f64 * beats(lead + lost, 0.0);
-                        margin += ways as f64 * lost;
-                        total += ways;
-                        Ok(true)
-                    });
-                    self.arena.give(self.ply, TALLY, put);
-                    self.arena.give_pos(self.ply, pos);
-                    walked?;
-                    return Ok((win / total as f64, margin / total as f64));
+                    // place of the tiles (with the root mover's unknown
+                    // tiles): the mean over the draws
+                    let unknown =
+                        bag.iter().map(|&count| count as usize).sum::<usize>() - info.bag_len;
+                    return self.lost_over_draws(info, (other, bag), tiles.len() + unknown, tiles);
                 }
                 if self.at_horizon() {
-                    let margin = self.estimate(0.0, &info.rack, tiles);
+                    let margin = self.info_estimate(info, (other, bag), tiles)?;
                     return Ok((beats(lead + margin, 0.0), margin));
                 }
                 let mut next = self.arena.take_next(self.ply);
@@ -12099,6 +12253,61 @@ impl<
                 Ok((1.0 - w, -m))
             }
         }
+    }
+
+    // a scoreless turn's estimate at info's split (the other's rack, the bag's
+    // counts), these tiles thrown back: its mean over the draws of the root
+    // mover's unknown tiles, which the split's bag holds beyond the bag it
+    // knows of
+    fn info_estimate(
+        &mut self,
+        info: &InfoSet,
+        (other, bag): (&[u8], &[u8]),
+        thrown: &[u8],
+    ) -> error::Returns<f64> {
+        let unknown = bag.iter().map(|&count| count as usize).sum::<usize>() - info.bag_len;
+        if unknown == 0 {
+            return Ok(self.estimate(0.0, &info.rack, thrown));
+        }
+        let mut pos = self.arena.take_pos(self.ply);
+        let found = info.at(self.limits, other, bag, &mut pos).and_then(|()| {
+            self.estimate_dealt(&mut pos, unknown, (0.0, thrown), |v| v, |_, _, _| {})
+        });
+        self.arena.give_pos(self.ply, pos);
+        found
+    }
+
+    // the game's end at info's split (the other's rack, the bag's counts), its
+    // mover having drawn n tiles from the bag and put thrown back: each player
+    // loses their own rack (InBag::racks_lost), the mover's chance to win with
+    // the mean over the draws
+    fn lost_over_draws(
+        &mut self,
+        info: &InfoSet,
+        (other, bag): (&[u8], &[u8]),
+        n: usize,
+        thrown: &[u8],
+    ) -> error::Returns<(f64, f64)> {
+        let lead = f64::from(info.lead);
+        let put = self.thrown(thrown);
+        let (mut win, mut margin, mut total) = (0.0, 0.0, 0u64);
+        let mut pos = self.arena.take_pos(self.ply);
+        info.at(self.limits, other, bag, &mut pos)?;
+        let walked = self.each_draw(&mut pos, n, |this, pos, drawn, ways| {
+            pos.draw(drawn);
+            pos.put_back(&put);
+            let lost = pos.racks_lost(this.gc);
+            pos.take_back(&put);
+            pos.undraw(drawn);
+            win += ways as f64 * beats(lead + lost, 0.0);
+            margin += ways as f64 * lost;
+            total += ways;
+            Ok(true)
+        });
+        self.arena.give(self.ply, TALLY, put);
+        self.arena.give_pos(self.ply, pos);
+        walked?;
+        Ok((win / total as f64, margin / total as f64))
     }
 }
 
@@ -13303,6 +13512,7 @@ mod tests {
             let choices = super::PegBagChoices {
                 part: (0, 1),
                 estimates: true,
+                mover_unknown: 0,
             };
             let mut progress = super::PegBagProgress::new(position, choices).unwrap();
             let got = solver
@@ -18478,6 +18688,7 @@ mod tests {
             let choices = super::PegBagChoices {
                 part: part.unwrap_or((0, 1)),
                 estimates: false,
+                mover_unknown: 0,
             };
             let mut progress = super::PegBagProgress::new(position, choices).unwrap();
             if let Some((k, n)) = part {
@@ -19004,6 +19215,7 @@ mod tests {
             ply: 0,
             arena: &mut super::BagArena::new(gc.alphabet().len() as usize, 2),
             heap: None,
+            mover_unknown: 0,
         };
         let mut board = empty_board();
         put_word(&mut board, 7, 6, &[1, 20]); // AT
@@ -20821,6 +21033,7 @@ mod tests {
                     super::PegBagChoices {
                         part: (0, 1),
                         estimates: true,
+                        mover_unknown: 0,
                     },
                 )
                 .and_then(super::PegBagProgress::without_cuts)
@@ -20841,6 +21054,224 @@ mod tests {
             }
         }
         assert!(refined > 0, "no search needed a pass after its first");
+    }
+
+    // each move's play, chance to win, and mean margin (millipoints), from the
+    // answer of the pass of this depth (the least state limit stopping there),
+    // or of the whole search with no limit; none where no state limit stops
+    // the search at that pass
+    fn moves_of_pass(
+        egs: &mut EndgameSolver<'_, kwg::Node24, kwg::Node24>,
+        position: &super::PegBagPosition,
+        choices: &impl Fn() -> super::PegBagChoices,
+        depth: i8,
+    ) -> Option<Vec<(movegen::Play, f64, f64)>> {
+        let mut solve = |limits: &super::Limits| {
+            let mut progress = super::PegBagProgress::new(position.clone(), choices())
+                .and_then(super::PegBagProgress::without_cuts)
+                .unwrap();
+            let result = (egs.resume_peg(&mut progress, limits, 1)).unwrap().unwrap();
+            if depth == super::COMPLETE {
+                let rows = moves_rows(egs, &mut progress, &result, limits);
+                assert_eq!(rows.len(), result.moves.len());
+            }
+            result
+        };
+        let result = if depth == super::COMPLETE {
+            solve(&super::Limits::NONE)
+        } else {
+            (1..40).find_map(|step| {
+                let result = solve(&super::Limits {
+                    time: None,
+                    states: Some(10 * step * step),
+                    memory: None,
+                    clock: None,
+                });
+                (result.depth == depth).then_some(result)
+            })?
+        };
+        Some(
+            (result.moves.into_iter())
+                .map(|valued| {
+                    let margin = f64::from(valued.expected_margin.unwrap().raw());
+                    (valued.play, valued.win_pct, margin)
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    #[inline]
+    fn a_movers_unknown_tiles_value_each_move_as_the_searches_dealt_them() {
+        // a move of a mover holding tiles no one knows is worth the mean, over
+        // each deal of those tiles weighed by the deals giving it, of what it
+        // is worth to a mover holding them, under either model, whole or
+        // estimating to the end of its first or second pass
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let (mut compared, mut passes) = (0, 0);
+        for (unseen, bag_size, rack, unknown) in [
+            (&[1u8, 2, 8][..], 2, &[1u8, 20][..], 1), // A B H; A T
+            (&[1, 8, 20, 20], 3, &[2, 2], 1),         // A H T T; B B
+            (&[1, 2, 8, 20], 3, &[1], 2),             // A B H T; A
+        ] {
+            let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];
+            for &tile in unseen {
+                unseen_tally[tile as usize] += 1;
+            }
+            let mut deals = Vec::new();
+            super::each_split(&unseen_tally, unknown, &mut |drawn, _, ways| {
+                deals.push((drawn.to_vec(), ways))
+            });
+            let total = deals.iter().map(|&(_, ways)| ways).sum::<u64>() as f64;
+            for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+                for (estimates, depth) in [(false, super::COMPLETE), (true, 1), (true, 2)] {
+                    let choices = |mover_unknown| {
+                        move || super::PegBagChoices {
+                            part: (0, 1),
+                            estimates,
+                            mover_unknown,
+                        }
+                    };
+                    let mut position =
+                        bag_position(&board, rack, &unseen_tally, bag_size, equity::Equity::ZERO);
+                    position.model = model.clone();
+                    let Some(got) = moves_of_pass(&mut egs, &position, &choices(unknown), depth)
+                    else {
+                        continue;
+                    };
+                    let mut dealt = Vec::new();
+                    for (drawn, ways) in &deals {
+                        let mut held = position.clone();
+                        held.mover_rack.extend(super::tiles_of(drawn));
+                        for (count, &d) in held.unseen_tally.iter_mut().zip(drawn) {
+                            *count -= d;
+                        }
+                        held.bag_size -= unknown;
+                        let Some(moves) = moves_of_pass(&mut egs, &held, &choices(0), depth) else {
+                            break;
+                        };
+                        dealt.push((moves, *ways));
+                    }
+                    if dealt.len() < deals.len() {
+                        continue;
+                    }
+                    let case = (
+                        unseen,
+                        rack,
+                        unknown,
+                        model == super::PegModel::InfoSets,
+                        depth,
+                    );
+                    assert!(!got.is_empty(), "{case:?}");
+                    for (play, win, margin) in &got {
+                        let (mut w, mut m) = (0.0, 0.0);
+                        for (moves, ways) in &dealt {
+                            let (_, held_win, held_margin) =
+                                (moves.iter()).find(|(held, ..)| held == play).unwrap();
+                            w += *ways as f64 * held_win;
+                            m += *ways as f64 * held_margin;
+                        }
+                        let (w, m) = (w / total, m / total);
+                        assert!((win - w).abs() <= 1e-9, "{case:?}: win {win} against {w}");
+                        assert!((margin - m).abs() <= 1.0, "{case:?}: {margin} against {m}");
+                    }
+                    compared += 1;
+                    if depth != super::COMPLETE {
+                        passes += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            compared >= 6 && passes > 0,
+            "{compared} compared, {passes} passes"
+        );
+    }
+
+    #[test]
+    #[inline]
+    fn a_movers_unknown_tiles_search_alike_cut_or_in_parts() {
+        // cuts keep the best and its value; three threads value each move as
+        // one does; two parts' moves, merged by their deals, are the whole
+        // search's
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];
+        for tile in [1, 8, 20, 20] {
+            unseen_tally[tile] += 1; // A H T T
+        }
+        for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+            let mut position =
+                bag_position(&board, &[2, 2], &unseen_tally, 3, equity::Equity::ZERO);
+            position.model = model;
+            let solve =
+                |egs: &mut EndgameSolver<'_, kwg::Node24, kwg::Node24>, part, cuts, threads| {
+                    let choices = super::PegBagChoices {
+                        part,
+                        estimates: false,
+                        mover_unknown: 1,
+                    };
+                    let progress = super::PegBagProgress::new(position.clone(), choices);
+                    let mut progress = if cuts {
+                        progress.unwrap()
+                    } else {
+                        progress
+                            .and_then(super::PegBagProgress::without_cuts)
+                            .unwrap()
+                    };
+                    let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, threads))
+                        .unwrap()
+                        .unwrap();
+                    (result, progress.splits().1)
+                };
+            let (whole, _) = solve(&mut egs, (0, 1), false, 1);
+            let (cut, _) = solve(&mut egs, (0, 1), true, 1);
+            let (threaded, _) = solve(&mut egs, (0, 1), false, 3);
+            assert_eq!(threaded.moves.len(), whole.moves.len());
+            for (one, three) in whole.moves.iter().zip(&threaded.moves) {
+                assert!(one.play == three.play);
+                assert_eq!(one.win_pct, three.win_pct);
+                assert_eq!(one.expected_margin, three.expected_margin);
+            }
+            assert!(whole.exact && cut.exact);
+            assert!(cut.best_move == whole.best_move);
+            assert_eq!(cut.win_pct, whole.win_pct);
+            assert_eq!(cut.expected_margin, whole.expected_margin);
+            let parts = [
+                solve(&mut egs, (0, 2), false, 1),
+                solve(&mut egs, (1, 2), false, 1),
+            ];
+            let deals = parts.iter().map(|&(_, deals)| deals).sum::<u64>() as f64;
+            for valued in &whole.moves {
+                let (mut win, mut margin) = (0.0, 0.0);
+                for (part, deals) in &parts {
+                    let found = (part.moves.iter()).find(|moved| moved.play == valued.play);
+                    let found = found.unwrap();
+                    win += *deals as f64 * found.win_pct;
+                    margin += *deals as f64 * f64::from(found.expected_margin.unwrap().raw());
+                }
+                let want = f64::from(valued.expected_margin.unwrap().raw());
+                assert!((valued.win_pct - win / deals).abs() <= 1e-9);
+                assert!((want - margin / deals).abs() <= 1.0);
+            }
+        }
     }
 
     #[test]
@@ -20896,6 +21327,7 @@ mod tests {
                 super::PegBagChoices {
                     part: (0, 1),
                     estimates: true,
+                    mover_unknown: 0,
                 },
             )
             .unwrap();
@@ -20947,6 +21379,7 @@ mod tests {
                     super::PegBagChoices {
                         part: (0, 1),
                         estimates: true,
+                        mover_unknown: 0,
                     },
                 )
                 .unwrap()
