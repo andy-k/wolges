@@ -29,9 +29,6 @@ type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 // given mover's own, sim_leaves)
 type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
 
-// how many moves gen lists when given no count
-const DEFAULT_GEN_COUNT: usize = 10;
-
 // the end of a refusal that a nonstandard game would not make
 const NONSTANDARD: &str = "(nonstandard on takes it)";
 
@@ -972,10 +969,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "show",
         "show the board, the racks, the scores, and the moves: board and list",
     ),
-    (
-        "gen [N]",
-        "list the side to move's N best moves by equity, 10 if not given",
-    ),
+    ("gen N", "list the side to move's N best moves by equity"),
     (
         "reply N",
         "list them with the opponent's best reply to each, over every rack they could hold, weighed as a sim weighs them (with the tiles a seat given is known to hold): its mean, spread, and chance to bingo, and the move's equity less the mean",
@@ -3191,12 +3185,10 @@ impl Session {
                 return self.threats_command(args, &mut out);
             }
             "gen" => {
-                let n = match args {
-                    [] => DEFAULT_GEN_COUNT,
-                    [n] => n.parse::<usize>()?,
-                    _ => return Err("gen [N]".into()),
+                let [n] = args else {
+                    return Err("gen N".into());
                 };
-                return self.best_moves(n);
+                return self.best_moves(n.parse::<usize>()?);
             }
             "kibitz" => {
                 const USAGE: &str = "kibitz N, or kibitz off";
@@ -11889,6 +11881,7 @@ mod tests {
         }
         let (second, _) = session.listed_moves[1].clone();
         let text = session.play_text(&second).unwrap();
+        assert!(run(&mut session, "gen").is_err());
         for bad in ["p 0", "p 11"] {
             assert!(run(&mut session, bad).is_err(), "{bad}");
         }
