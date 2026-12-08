@@ -59,12 +59,13 @@ it easy to bulk-time the solver over many real positions, or to catch an
 accidental value change in one pass. Without it, the existing hardcoded demo
 positions run exactly as before. Both commands play the game their options
 give (the options lab/leavegen.txt lists), auto with the word graph and the
-leaves as --kwg and --klv, and the batch mode with the word graph after its
-file, so a harvest of any two-player game is solved in that game:
+leaves as --kwg and --klv, and the batch mode with the word graph as
+--kwg-file, so a harvest of any two-player game is solved in that game:
 
   cargo run --release --bin auto -- \
     --harvest endgames.txt --kwg CSW24.kwg --klv CSW24.klv2
-  cargo run --release --bin endgame -- --batch endgames.txt CSW24.kwg
+  cargo run --release --bin endgame -- \
+    --batch endgames.txt --kwg-file CSW24.kwg
 
 
 TWO SEARCH SPEEDUPS
@@ -129,13 +130,14 @@ racks after the first move. They average unseen draws as they arise.
 
 SOLVING A REAL POSITION FROM THE COMMAND LINE
 
-  cargo run --release --bin endgame -- CSW24.kwg FEN RACK
+  cargo run --release --bin endgame -- \
+    --kwg-file CSW24.kwg --fen FEN --rack ADENOOO
 
 Give the board in FEN notation and the mover's rack. The solver fills the
 opponent's rack from the unseen tiles and treats the rest as the bag. It
 solves an empty bag as an endgame and chooses a move with tiles in the bag
-as a pre-endgame. A trailing score difference is the number of points the
-mover leads by, and is added to the future margin to evaluate the outcome.
+as a pre-endgame. --score-diff is the number of points the mover leads by,
+and is added to the future margin to evaluate the outcome.
 
 Use --preset, --tiles, --board, --rack-size, --jumbled, --players,
 --bingo-bonus, --zeros-to-end, --passes-to-end, --exchange-limit, and
