@@ -49,6 +49,7 @@ pub mod play_scorer;
 #[cfg(not(target_family = "wasm"))]
 pub mod preempty;
 pub mod prob;
+pub mod prune;
 pub mod racks;
 pub mod sim;
 pub mod simmer;
