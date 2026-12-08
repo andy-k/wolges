@@ -8247,10 +8247,13 @@ fn gen_jumbled_woadwage_place_moves<
         );
         return;
     }
-    if params.jumbled.walk == JUMBLED_BEST_PER_RACK_TILES {
-        // a pool's sheet (the census's, inference's): a pool's orders are far
-        // too many to walk, so its plays of two jumbles pair each cut's two
-        // parts, and its plays of one are the jumbled walk's own
+    if params.jumbled.walk == JUMBLED_BEST_PER_RACK_TILES
+        || params.jumbled.walk == JUMBLED_ONCE_PER_RACK_TILES
+    {
+        // a pool's sheet (the census's, inference's, threats'): a pool's
+        // orders are far too many to walk, so its plays of two jumbles pair
+        // each cut's two parts, and its plays of one are the jumbled walk's
+        // own
         if jumbled_woadwage_cuts(&mut *params, single_tile_plays, opening) {
             gen_jumbled_place_moves::<BAG_TERM, _, _, _>(params, single_tile_plays, opening);
         }

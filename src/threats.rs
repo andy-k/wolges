@@ -1015,7 +1015,10 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             cols,
             rack_size,
             opponent_rack,
-            jumbled: matches!(game_config.game_rules(), game_config::GameRules::Jumbled),
+            jumbled: matches!(
+                game_config.game_rules(),
+                game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage
+            ),
             racks: room.racks,
             rack_tiles: room.rack_tiles,
             counted: 0,
@@ -2277,21 +2280,64 @@ mod tests {
         (plays, expected_best)
     }
 
-    // under classic and woadwage rules (woadwage's joined words, jumbled or
-    // not, among its plays), threats list every play every rack may hold, each
-    // with its score and chance, and the expected best, as the move generator
-    // finds them rack by rack
+    // a play's squares and the tiles it places there, sorted (a blank's letter
+    // as written): of jumbled rules, the plays a threats list keeps one of
+    // (the best), each arrangement of those tiles on those squares held by the
+    // same racks
+    fn placed_on(word: &[u8], placed: &mut Vec<u8>) -> u64 {
+        placed.clear();
+        let mut squares = 0u64;
+        for (at, &tile) in word.iter().enumerate() {
+            if tile != 0 {
+                squares |= 1 << at;
+                placed.push(tile);
+            }
+        }
+        placed.sort_unstable();
+        squares
+    }
+
+    type Placed = std::collections::BTreeMap<(bool, i8, i8, usize, u64, Vec<u8>), (i32, f64)>;
+
+    // each squares and tiles placed, with the best score of the plays placing
+    // them there and the chance of a rack holding those tiles
+    fn best_placed(plays: impl Iterator<Item = ((bool, i8, i8, Vec<u8>), i32, f64)>) -> Placed {
+        let mut best = Placed::new();
+        let mut placed = Vec::new();
+        for ((down, lane, idx, word), score, chance) in plays {
+            let squares = placed_on(&word, &mut placed);
+            let key = (down, lane, idx, word.len(), squares, placed.clone());
+            let held = best.entry(key).or_insert((score, chance));
+            assert_eq!(held.1.to_bits(), chance.to_bits());
+            held.0 = held.0.max(score);
+        }
+        best
+    }
+
+    // under each rules (woadwage's joined words, jumbled or not, among its
+    // plays), threats list every play every rack may hold, each with its score
+    // and chance, and the expected best, as the move generator finds them rack
+    // by rack; of jumbled rules, the best arrangement of each tiles placed on
+    // each squares
     #[test]
     fn threats_list_every_racks_plays_under_each_rules() {
         let english = game_config::make_english_game_config();
-        for game_config in [english.woadwage(), english.jumbled_woadwage(), english] {
+        for game_config in [
+            english.woadwage(),
+            english.jumbled_woadwage(),
+            english.jumbled(),
+            english,
+        ] {
+            let jumbled = matches!(
+                game_config.game_rules(),
+                game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage
+            );
             let asked = Asked::under(game_config, &[A, A, T, T, S, E, B], &[0, 0, I, I, I, I, I]);
             let (want, expected_best) = every_rack(&asked);
             let mut threats = asked.threats(nothing_known(), None, 0).unwrap();
             asked.with_tables(|tables| {
                 let answer = threats.once(tables, (None, None), &|| 0.0).unwrap();
                 assert!(answer.exact);
-                assert_eq!(answer.count, want.len() as u64);
                 let mut found = (answer.plays.iter())
                     .map(|play| {
                         let key = (play.down, play.lane, play.idx, play.word.to_vec());
@@ -2299,10 +2345,21 @@ mod tests {
                     })
                     .collect::<Vec<_>>();
                 found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                assert_eq!(found.len(), want.len());
-                for (found, want) in found.iter().zip(&want) {
-                    assert_eq!((&found.0, found.1), (&want.0, want.1));
-                    near(found.2, want.2);
+                if jumbled {
+                    let found = best_placed(found.into_iter());
+                    let want = best_placed(want.into_iter());
+                    assert_eq!(found.len(), want.len());
+                    for (found, want) in found.iter().zip(&want) {
+                        assert_eq!((found.0, found.1.0), (want.0, want.1.0));
+                        near(found.1.1, want.1.1);
+                    }
+                } else {
+                    assert_eq!(answer.count, want.len() as u64);
+                    assert_eq!(found.len(), want.len());
+                    for (found, want) in found.iter().zip(&want) {
+                        assert_eq!((&found.0, found.1), (&want.0, want.1));
+                        near(found.2, want.2);
+                    }
                 }
                 near(answer.expected_best, expected_best);
             });
