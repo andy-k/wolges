@@ -102,7 +102,7 @@ struct Cli {
         help = "the rack table the leaves make (leave racks), read for each full rack in place of walking the leaves"
     )]
     racks: Option<String>,
-    #[arg(help = "the simulation's seed")]
+    #[arg(help = "the simulation's seed; prints the one it picks if omitted")]
     seed: Option<u64>,
     #[command(flatten)]
     game: game_args::GameArgs,
@@ -358,9 +358,15 @@ fn simulate(
             memory,
         },
     )?;
-    if let Some(seed) = seed {
-        driver.reseed(seed);
-    }
+    let seed = match seed {
+        Some(seed) => seed,
+        None => {
+            use rand::prelude::*;
+            rand_xoshiro::Xoshiro256PlusPlus::try_from_rng(&mut rand::rngs::SysRng)?.next_u64()
+        }
+    };
+    writeln!(std::io::stdout(), "seed: {seed}")?;
+    driver.reseed(seed);
 
     let chunk = 50u64;
     let mut done = 0u64;

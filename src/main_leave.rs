@@ -691,8 +691,8 @@ struct HarvestBoards {
     out: String,
     #[arg(default_value_t = 100)]
     games: u64,
-    #[arg(default_value_t = 1)]
-    seed: u64,
+    #[arg(help = "prints the one it picks if omitted")]
+    seed: Option<u64>,
     #[arg(
         default_value_t = 0,
         help = "also write every kth ply's board (0: each finished board only)"
@@ -860,8 +860,8 @@ struct SimRecall {
     klv: String,
     #[arg(long, default_value_t = 100, help = "how many positions to decide")]
     positions: u64,
-    #[arg(long, default_value_t = 1)]
-    seed: u64,
+    #[arg(long, help = "prints the one it picks if omitted")]
+    seed: Option<u64>,
     #[arg(long, default_value_t = move_picker::DEFAULT_NUM_SIM_ITERS, help = "the decision's iterations")]
     iters: u64,
     #[arg(long, default_value_t = move_picker::SIMMER_FIELD.max_gen, help = "the decision's tile plays")]
@@ -7436,7 +7436,9 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
             wolges::movegen::Tables::Anagrams
         },
     )?;
-    let mut rng = GameRng::seed_from_u64(a.seed);
+    let seed = seed_or_random(a.seed)?;
+    writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
+    let mut rng = GameRng::seed_from_u64(seed);
     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
     let mut game_state = game_state::GameState::new(game_config);
     game_state.reset_and_draw_tiles(game_config, &mut rng);
@@ -10369,7 +10371,7 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
 
 struct HarvestParams {
     num_games: u64,
-    seed: u64,
+    seed: Option<u64>,
     stride: u32,
     lean: bool,
     digest: bool,
@@ -10438,6 +10440,8 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
     let mut game_state = game_state::GameState::new(&game_config);
     let mut final_scores = vec![0i32; game_config.num_players() as usize];
     let mut out = std::io::BufWriter::new(make_writer(out_path)?);
+    let seed = seed_or_random(seed)?;
+    writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     let mut line = Vec::new();
     let mut hash = FNV1A64_OFFSET;
     let mut boards = 0u64;
@@ -12357,7 +12361,7 @@ WCMP_P1_SCORE 402.000000
             kwg: String::new(),
             klv: String::new(),
             positions: 6,
-            seed: 1,
+            seed: Some(1),
             iters: 32,
             field,
             reference_iters: 64,
@@ -13092,7 +13096,7 @@ WCMP_P1_SCORE 402.000000
                     &boards_path,
                     HarvestParams {
                         num_games: 4,
-                        seed: 1,
+                        seed: Some(1),
                         stride: 1,
                         lean,
                         digest: false,
@@ -13112,7 +13116,7 @@ WCMP_P1_SCORE 402.000000
                 &boards_path,
                 HarvestParams {
                     num_games: 4,
-                    seed: 1,
+                    seed: Some(1),
                     stride: 1,
                     lean,
                     digest: true,
@@ -13197,7 +13201,7 @@ WCMP_P1_SCORE 402.000000
                 &boards_path,
                 HarvestParams {
                     num_games: 4,
-                    seed: 1,
+                    seed: Some(1),
                     stride: 1,
                     lean,
                     digest,
