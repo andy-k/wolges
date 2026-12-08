@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{
-    endgame, equity, error, game_config, game_state, klv, kwg, move_filter, move_picker, movegen,
-    play_scorer, simmer, stats,
+    endgame, equity, error, game_config, game_state, infer, klv, kwg, move_filter, move_picker,
+    movegen, play_scorer, simmer, stats,
 };
 
 // where a sim's candidate stands
@@ -100,9 +100,220 @@ pub struct SimParams<'a> {
     pub turn: u8,
     pub zero_turns: u16,
     pub pass_turns: u16,
+    pub opponent: OpponentTiles<'a>,
     pub plies: Option<usize>,
     pub seed: u64,
     pub policy: simmer::RolloutPolicy,
+}
+
+// what the opponent may hold, as the caller gives it: tiles known to be on its
+// rack, leaves it may hold weighted as the caller weighs them (those holding
+// the known tiles), or an inference's leaves and, after an exchange, the racks
+// its mover may hold (those holding the known tiles), never the leaves and an
+// inference both; with none, its whole rack is drawn from the tiles unseen
+pub struct OpponentTiles<'a> {
+    pub known: &'a [u8],
+    pub kept: Vec<(Vec<u8>, f64)>,
+    pub inferred: Option<(
+        std::sync::Arc<infer::PackedLeaves>,
+        Option<std::sync::Arc<infer::ExchangeRacks>>,
+    )>,
+}
+
+// what the opponent may hold, as a rollout draws it: listed leaves with their
+// weights, or an inference's leaves and racks, shared with it
+enum OpponentLeaves {
+    Listed(Vec<(Vec<u8>, f64)>),
+    Inferred(
+        std::sync::Arc<infer::PackedLeaves>,
+        Option<std::sync::Arc<infer::ExchangeRacks>>,
+    ),
+}
+
+// tiles a field of the caller's says are on the opponent's rack, what giving
+// the field for an error: no more than that rack holds, all among the tiles
+// unseen (a tally), counted down in left
+#[inline(always)]
+fn check_known(
+    what: impl Fn() -> String,
+    known: &[u8],
+    (opponent_rack, unseen): (usize, &[u8]),
+    left: &mut Vec<u8>,
+) -> error::Returns<()> {
+    if known.len() > opponent_rack {
+        return Err(format!(
+            "{}: {} tiles, but the opponent's rack holds {opponent_rack}",
+            what(),
+            known.len(),
+        )
+        .into());
+    }
+    left.clear();
+    left.extend_from_slice(unseen);
+    for &tile in known {
+        match left.get_mut(tile as usize) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => {
+                return Err(
+                    format!("{}: {known:?} are not all among the tiles unseen", what()).into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+// whether a leave holds the known tiles, left holding the rest of it
+#[inline(always)]
+fn holds_known(leave: &[u8], known: &[u8], left: &mut Vec<u8>) -> bool {
+    left.clear();
+    left.extend_from_slice(leave);
+    known
+        .iter()
+        .all(|tile| match left.iter().position(|t| t == tile) {
+            Some(at) => {
+                left.swap_remove(at);
+                true
+            }
+            None => false,
+        })
+}
+
+// the leaves the opponent may hold, weighted, from the known tiles (one leave,
+// certain), the leaves the caller weighs, or both (those leaves holding the
+// known tiles); each leave checked as known tiles are, each weight 0 or more,
+// and the weights summing to a number above 0 (a rollout draws a leave from 0
+// up to their sum)
+fn kept_leaves_of(
+    known: &[u8],
+    kept: Vec<(Vec<u8>, f64)>,
+    (opponent_rack, unseen): (usize, &[u8]),
+) -> error::Returns<Vec<(Vec<u8>, f64)>> {
+    let mut left = Vec::new();
+    if !known.is_empty() {
+        check_known(|| "known".into(), known, (opponent_rack, unseen), &mut left)?;
+        if kept.is_empty() {
+            return Ok(vec![(known.to_vec(), 1.0)]);
+        }
+    }
+    let mut leaves = Vec::with_capacity(kept.len());
+    let mut rest = Vec::new();
+    for (i, (tiles, weight)) in kept.into_iter().enumerate() {
+        if weight < 0.0 {
+            return Err(format!("kept[{i}]: weight must be 0 or more").into());
+        }
+        check_known(
+            || format!("kept[{i}]"),
+            &tiles,
+            (opponent_rack, unseen),
+            &mut left,
+        )?;
+        if holds_known(&tiles, known, &mut rest) {
+            leaves.push((tiles, weight));
+        }
+    }
+    if !known.is_empty() && leaves.iter().all(|(_, weight)| *weight == 0.0) {
+        return Ok(vec![(known.to_vec(), 1.0)]);
+    }
+    let total = leaves.iter().map(|(_, weight)| weight).sum::<f64>();
+    if !leaves.is_empty() && !(total > 0.0 && total.is_finite()) {
+        return Err("kept: weights must sum to a finite number above 0".into());
+    }
+    Ok(leaves)
+}
+
+// what the opponent may hold from the caller's known tiles, its kept leaves,
+// or an inference, never the leaves and an inference both; an inference's
+// leaves checked as known tiles are, none of them copied, and its racks
+// checked as drawn from these tiles unseen (with known tiles, those racks that
+// hold them, a copy of the weights with the rest weighing 0)
+fn opponent_leaves(
+    opponent: OpponentTiles<'_>,
+    (opponent_rack, unseen): (usize, &[u8]),
+) -> error::Returns<OpponentLeaves> {
+    let OpponentTiles {
+        known,
+        kept,
+        inferred,
+    } = opponent;
+    let Some((leaves, racks)) = inferred else {
+        return Ok(OpponentLeaves::Listed(kept_leaves_of(
+            known,
+            kept,
+            (opponent_rack, unseen),
+        )?));
+    };
+    if !kept.is_empty() {
+        return Err("kept, inferred: give one or the other".into());
+    }
+    if let Some(racks) = &racks
+        && (racks.pool() != unseen || racks.rack_size() != opponent_rack)
+    {
+        return Err("inferred: its racks are of other tiles unseen or another rack's size".into());
+    }
+    let mut left = vec![0u8; unseen.len()];
+    for i in 0..leaves.len() {
+        let leave = leaves.leave(i);
+        if leave.len() > opponent_rack {
+            return Err(format!(
+                "inferred: leave {i} has {} tiles, but the opponent's rack holds {opponent_rack}",
+                leave.len()
+            )
+            .into());
+        }
+        left.copy_from_slice(unseen);
+        for &tile in leave {
+            match left.get_mut(tile as usize) {
+                Some(count) if *count > 0 => *count -= 1,
+                _ => {
+                    return Err(format!(
+                        "inferred: leave {i}, {leave:?}, is not all among the tiles unseen"
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    if known.is_empty() {
+        return Ok(OpponentLeaves::Inferred(leaves, racks));
+    }
+    check_known(|| "known".into(), known, (opponent_rack, unseen), &mut left)?;
+    if let Some(racks) = &racks {
+        let mut want = vec![0u8; unseen.len()];
+        for &tile in known {
+            want[tile as usize] += 1;
+        }
+        let mut weights = Vec::new();
+        (weights.try_reserve_exact(racks.weights().len())).map_err(|_| "out_of_memory")?;
+        weights.extend_from_slice(racks.weights());
+        let mut any = false;
+        racks.each_rack(|i, counts, _| {
+            if counts.iter().zip(&want).all(|(&have, &need)| have >= need) {
+                any = true;
+            } else {
+                weights[i] = 0.0;
+            }
+        });
+        if !any {
+            return Ok(OpponentLeaves::Listed(vec![(known.to_vec(), 1.0)]));
+        }
+        let held =
+            infer::ExchangeRacks::from_weights(racks.pool().to_vec(), racks.rack_size(), weights)
+                .map_err(|e| format!("inferred: {e}"))?;
+        return Ok(OpponentLeaves::Inferred(
+            leaves,
+            Some(std::sync::Arc::new(held)),
+        ));
+    }
+    let mut rest = Vec::new();
+    let held = (0..leaves.len())
+        .filter(|&i| leaves.weight(i) > 0.0 && holds_known(leaves.leave(i), known, &mut rest))
+        .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
+        .collect::<Vec<_>>();
+    if held.is_empty() {
+        return Ok(OpponentLeaves::Listed(vec![(known.to_vec(), 1.0)]));
+    }
+    Ok(OpponentLeaves::Listed(held))
 }
 
 // how a step prunes: every so many of the sim's iterations, each running
@@ -265,6 +476,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
             turn,
             zero_turns,
             pass_turns,
+            opponent,
             plies,
             seed,
             policy,
@@ -319,6 +531,22 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
                 (game_state.bag).replenish(&mut game_state.players[i].rack, drawn, i);
             }
         }
+        // the tiles known to be on the opponent's rack, or the leaves it may
+        // hold: each iteration puts them there first (a leave chosen by its
+        // weight) and draws the rest of it from the tiles unseen
+        let next = (turn + 1) % num_players;
+        let (listed, packed) =
+            match opponent_leaves(opponent, (game_state.players[next].rack.len(), &unseen))? {
+                OpponentLeaves::Listed(listed) => (listed, None),
+                OpponentLeaves::Inferred(leaves, racks) => (
+                    Vec::new(),
+                    Some(simmer::KeptLeaves {
+                        seat: next as u8,
+                        leaves,
+                        racks,
+                    }),
+                ),
+            };
         let mut simmer = simmer::Simmer::with_generator(game_config, move_generator, policy)?;
         simmer.prepare(
             game_config,
@@ -326,8 +554,8 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
             &simmer::SimChoices {
                 num_sim_plies: plies.unwrap_or(usize::MAX),
                 report_win_prob: true,
-                kept_leaves: &[],
-                packed: &[],
+                kept_leaves: &listed,
+                packed: packed.as_slice(),
                 opponents_pass: false,
             },
         )?;
@@ -674,6 +902,27 @@ mod tests {
         game_state: &game_state::GameState,
         (plies, seed): (Option<usize>, u64),
     ) -> Sim {
+        sim_holding(
+            game_config,
+            game_state,
+            OpponentTiles {
+                known: &[],
+                kept: Vec::new(),
+                inferred: None,
+            },
+            (plies, seed),
+        )
+        .unwrap()
+    }
+
+    // the same, the opponent holding what is given
+    #[inline]
+    fn sim_holding(
+        game_config: &game_config::GameConfig,
+        game_state: &game_state::GameState,
+        opponent: OpponentTiles<'_>,
+        (plies, seed): (Option<usize>, u64),
+    ) -> error::Returns<Sim> {
         let scores = [game_state.players[0].score, game_state.players[1].score];
         Sim::new(
             game_config,
@@ -685,6 +934,7 @@ mod tests {
                 turn: game_state.turn,
                 zero_turns: game_state.zero_turns,
                 pass_turns: game_state.pass_turns,
+                opponent,
                 plies,
                 seed,
                 policy: simmer::RolloutPolicy {
@@ -694,7 +944,6 @@ mod tests {
                 },
             },
         )
-        .unwrap()
     }
 
     // the plays added as candidates
@@ -1114,5 +1363,96 @@ mod tests {
             -later.equity.mean()
         );
         assert!(sim.against(0, 3).is_none() && sim.against(3, 0).is_none());
+    }
+
+    #[test]
+    #[inline]
+    fn a_sims_opponent_holds_what_it_is_given() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let graphs = movegen::Vocab::bare(&kwg);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 6, ([7, 7], 9));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &graphs,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 3,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let other = &game_state.players[1 - game_state.turn as usize].rack;
+        let known = &other[..2];
+        let run = |opponent: OpponentTiles<'_>| {
+            let mut sim = sim_holding(&game_config, &game_state, opponent, (Some(2), 5)).unwrap();
+            add_all(&mut sim, (&game_config, &graphs, &klv), &field.plays);
+            sim.step::<false, _, _>(&game_config, &graphs, &klv, (12, None, None), || false)
+                .unwrap();
+            (sim.candidates.iter())
+                .map(|c| (c.equity.mean(), c.win.mean()))
+                .collect::<Vec<_>>()
+        };
+        let none = run(OpponentTiles {
+            known: &[],
+            kept: Vec::new(),
+            inferred: None,
+        });
+        let held = run(OpponentTiles {
+            known,
+            kept: Vec::new(),
+            inferred: None,
+        });
+        assert_ne!(held, none);
+        let one = run(OpponentTiles {
+            known: &[],
+            kept: vec![(known.to_vec(), 1.0)],
+            inferred: None,
+        });
+        assert_eq!(one, held);
+        let holding = run(OpponentTiles {
+            known,
+            kept: vec![(other[..3].to_vec(), 2.0), (other[2..5].to_vec(), 1.0)],
+            inferred: None,
+        });
+        assert_ne!(holding, held);
+        let mut packed = infer::PackedLeaves::new();
+        packed.push(known, 1.0).unwrap();
+        let inferred = run(OpponentTiles {
+            known: &[],
+            kept: Vec::new(),
+            inferred: Some((std::sync::Arc::new(packed), None)),
+        });
+        assert_eq!(inferred, held);
+        let refused = |opponent: OpponentTiles<'_>| {
+            sim_holding(&game_config, &game_state, opponent, (Some(2), 5)).is_err()
+        };
+        assert!(refused(OpponentTiles {
+            known: &[1; 8],
+            kept: Vec::new(),
+            inferred: None,
+        }));
+        assert!(refused(OpponentTiles {
+            known: &[],
+            kept: vec![(known.to_vec(), -1.0)],
+            inferred: None,
+        }));
+        assert!(refused(OpponentTiles {
+            known: &[],
+            kept: vec![(known.to_vec(), 0.0)],
+            inferred: None,
+        }));
+        assert!(refused(OpponentTiles {
+            known: &[],
+            kept: vec![(known.to_vec(), 1.0)],
+            inferred: Some((std::sync::Arc::new(infer::PackedLeaves::new()), None)),
+        }));
     }
 }
