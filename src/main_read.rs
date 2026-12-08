@@ -1065,6 +1065,9 @@ fn do_wg_prob(kwg_bytes: &[u8], out: &str, alphabet: &alphabet::Alphabet) -> err
     let word_cell = std::cell::RefCell::new(Vec::new());
     let reader = &KbwgReader {};
     let vec_out_cell = std::cell::RefCell::new(Vec::new());
+    // every word, and every word's tiles sorted, one after another, each row
+    // holding where its own are
+    let (mut words, mut keys) = (String::new(), Vec::new());
     iter_dawg(
         DawgSource {
             a: &WolgesAlphabetLabel { alphabet },
@@ -1078,9 +1081,13 @@ fn do_wg_prob(kwg_bytes: &[u8], out: &str, alphabet: &alphabet::Alphabet) -> err
             let this_wp = word_prob.word_draw_ways(&word);
             let mut vec_out = vec_out_cell.borrow_mut();
             let vec_len = vec_out.len();
-            let mut anagram_key = word.clone();
-            anagram_key.sort_unstable();
-            vec_out.push(((s.to_string(), word.len(), this_wp), (anagram_key, vec_len)));
+            let at = words.len();
+            words.push_str(s);
+            let key = keys.len();
+            keys.extend_from_slice(&word);
+            keys[key..].sort_unstable();
+            let (word_at, key_at) = (at..words.len(), key..keys.len());
+            vec_out.push(((word_at, word.len(), this_wp), (key_at, vec_len)));
             Ok(())
         },
         &mut |b: u8| {
@@ -1095,27 +1102,28 @@ fn do_wg_prob(kwg_bytes: &[u8], out: &str, alphabet: &alphabet::Alphabet) -> err
     let mut vec_out = vec_out_cell.into_inner();
     vec_out.sort_unstable_by(|a, b| {
         a.0.1.cmp(&b.0.1).then_with(|| {
-            b.0.2
-                .cmp(&a.0.2)
-                .then_with(|| a.1.0.cmp(&b.1.0).then_with(|| a.1.1.cmp(&b.1.1)))
+            b.0.2.cmp(&a.0.2).then_with(|| {
+                (keys[a.1.0.clone()].cmp(&keys[b.1.0.clone()])).then_with(|| a.1.1.cmp(&b.1.1))
+            })
         })
     });
     let mut csv_out = csv::Writer::from_writer(make_writer(out)?);
-    let mut last_anagram_key = Vec::new();
+    let mut last_anagram_key = &keys[..0];
     let mut num_sets = 0;
     let mut num_in_set = 0;
-    for elt in vec_out {
-        if last_anagram_key != elt.1.0 {
-            if last_anagram_key.len() != elt.1.0.len() {
+    for ((word_at, len, ways), (key_at, _)) in vec_out {
+        let anagram_key = &keys[key_at];
+        if last_anagram_key != anagram_key {
+            if last_anagram_key.len() != anagram_key.len() {
                 num_sets = 1;
             } else {
                 num_sets += 1;
             }
             num_in_set = 0;
-            last_anagram_key.clone_from(&elt.1.0);
+            last_anagram_key = anagram_key;
         }
         num_in_set += 1;
-        csv_out.serialize((elt.0, num_sets, num_in_set))?;
+        csv_out.serialize(((&words[word_at], len, ways), num_sets, num_in_set))?;
     }
     Ok(())
 }
