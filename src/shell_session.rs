@@ -908,6 +908,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "with tiles in the bag, value every move fast in the early passes and exactly in the passes after (on), or exactly in every pass (off, as at first)",
     ),
     (
+        "endgame cuts on|off",
+        "with tiles in the bag, stop valuing a move once it cannot win as often as the best so far (on, as at first), or value every move whole (off)",
+    ),
+    (
         "endgame only MOVE[, MOVE...]",
         "search only these first moves in the endgame's solves of this position",
     ),
@@ -1146,6 +1150,7 @@ impl Session {
             public_view: false,
             peg: PegSettings {
                 model: endgame::PegModel::InfoSets,
+                cuts: true,
                 estimates: false,
                 part: (0, 1),
             },
@@ -1258,6 +1263,7 @@ impl Session {
                 Ok(Some(n))
             }
             ("endgame", Some("model"))
+            | ("endgame", Some("cuts"))
             | ("endgame", Some("estimates"))
             | ("endgame", Some("part")) => {
                 if self.current_of(&Work::Endgame).is_ok() {
@@ -2900,6 +2906,15 @@ impl Session {
                         [on] if on == "on" => true,
                         [off] if off == "off" => false,
                         _ => return Err("endgame estimates on|off".into()),
+                    };
+                    self.kept_endgame = None;
+                    return Ok(());
+                }
+                if args.first().is_some_and(|word| word == "cuts") {
+                    self.peg.cuts = match &args[1..] {
+                        [on] if on == "on" => true,
+                        [off] if off == "off" => false,
+                        _ => return Err("endgame cuts on|off".into()),
                     };
                     self.kept_endgame = None;
                     return Ok(());
@@ -6041,10 +6056,12 @@ type Name<'a> = &'a dyn Fn(&movegen::Play) -> error::Returns<String>;
 
 // how an endgame command searches with tiles in the bag: what each player
 // knows (PegBagPosition::model), which part of how many it values
-// (PegBagChoices::part), and whether its early passes estimate
-// (PegBagChoices::estimates)
+// (PegBagChoices::part), whether its early passes estimate
+// (PegBagChoices::estimates), and whether it stops valuing a move that cannot
+// win as often as the best (PegBagChoices::cuts)
 struct PegSettings {
     model: endgame::PegModel,
+    cuts: bool,
     estimates: bool,
     part: (usize, usize),
 }
@@ -6054,6 +6071,7 @@ impl Clone for PegSettings {
     fn clone(&self) -> Self {
         Self {
             model: self.model.clone(),
+            cuts: self.cuts,
             estimates: self.estimates,
             part: self.part,
         }
@@ -6257,7 +6275,7 @@ fn pre_endgame_progress(
     let choices = endgame::PegBagChoices {
         part: peg.part,
         estimates: peg.estimates,
-        cuts: true,
+        cuts: peg.cuts,
         mover_unknown: unknown,
         roots,
     };
@@ -10376,6 +10394,21 @@ mod tests {
         let (done, best) = kept_best(&session);
         assert!(done && best == kept_best(&whole).1);
         assert!(run(&mut session, "endgame estimates maybe").is_err());
+    }
+
+    #[test]
+    #[inline]
+    fn a_pre_endgame_cuts_as_set() {
+        // cuts off: searched to its end, to the answer it has with them on
+        let mut whole = small_pre_endgame();
+        run(&mut whole, "endgame").unwrap();
+        let mut session = small_pre_endgame();
+        run(&mut session, "endgame cuts off").unwrap();
+        assert!(!session.peg.cuts);
+        run(&mut session, "endgame").unwrap();
+        let (done, best) = kept_best(&session);
+        assert!(done && best == kept_best(&whole).1);
+        assert!(run(&mut session, "endgame cuts maybe").is_err());
     }
 
     #[test]
