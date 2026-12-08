@@ -4197,6 +4197,94 @@ mod tests {
         }
     }
 
+    // a candidate retired by hand or by the pruner sits out, and readmitted
+    // with its history comes back with the statistics it had and goes on from
+    // them
+    #[test]
+    #[inline]
+    fn a_retired_candidate_keeps_its_statistics_through_a_readmit() {
+        let game_config = std::sync::Arc::new(game_config::make_english_game_config());
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_lexicon().to_vec(), false).unwrap(),
+        );
+        let klv =
+            std::sync::Arc::new(klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap());
+        let arm_tables =
+            std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
+        let mut game_state = game_state::GameState::new(&game_config);
+        let mut deal_rng = simmer::DefaultRng::seed_from_u64(7);
+        game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
+        game_state.set_current_rack(&[1, 1, 5, 5, 20, 20, 0]);
+        let tabled =
+            crate::movegen::Vocab::bare(&kwg).with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        gen_simmer_candidates(
+            &mut move_filter::GenMoves::Unfiltered,
+            &mut move_generator,
+            &movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &tabled, &klv),
+            &game_state.current_player().rack,
+            0,
+            SIMMER_FIELD,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let mut simmer = Simmer::<_, _, false>::new(
+            &game_config,
+            &tabled,
+            &klv,
+            SimmerParams {
+                num_sim_iters: 96,
+                num_sim_plies: 2,
+                sim_threads: 1,
+                win_pct_table: None,
+                quiet: true,
+                memory: None,
+            },
+        )
+        .unwrap();
+        simmer.reseed(11);
+        simmer
+            .begin_decision(&move_generator, &game_state, 32, &[])
+            .unwrap();
+        let stats_of = |simmer: &Simmer<'_, _, _, false>, stream_id: u64| {
+            let candidate = (simmer.candidates.iter().chain(&simmer.retired))
+                .find(|candidate| candidate.stream_id == stream_id)
+                .unwrap();
+            (candidate.stats.count(), candidate.stats.mean())
+        };
+        // the first the pruner retired, at the first look, and one still in,
+        // retired by hand, with more than one left in to roll out
+        let pruned = simmer.retired_stream_ids().next().unwrap();
+        let by_hand = simmer.active_stream_ids().next().unwrap();
+        assert!(simmer.retire_stream(by_hand));
+        assert!(simmer.active_stream_ids().count() > 1);
+        let streams = [pruned, by_hand];
+        let kept = streams.map(|stream_id| stats_of(&simmer, stream_id));
+        assert_eq!(kept.map(|(count, _)| count), [16.0, 32.0]);
+        // retired, each sits out
+        simmer.resume(&move_generator, 8).unwrap();
+        assert_eq!(simmer.iters_done, 40);
+        assert_eq!(streams.map(|stream_id| stats_of(&simmer, stream_id)), kept);
+        // readmitted, each comes back with what it had
+        for stream_id in streams {
+            assert!(simmer.readmit_with_history(stream_id));
+        }
+        let active = simmer.active_stream_ids().collect::<Vec<_>>();
+        assert!(streams.iter().all(|stream_id| active.contains(stream_id)));
+        assert!(
+            !simmer
+                .retired_stream_ids()
+                .any(|stream_id| streams.contains(&stream_id))
+        );
+        assert_eq!(streams.map(|stream_id| stats_of(&simmer, stream_id)), kept);
+        // and goes on from it
+        simmer.resume(&move_generator, 8).unwrap();
+        assert_eq!(
+            streams.map(|stream_id| simmer.stream_count(stream_id)),
+            [Some(24.0), Some(40.0)]
+        );
+    }
+
     // a play challenged off rolls out as one on threads and a block at a time
     // as in the sequential loop: as a pass does, on every iteration
     #[test]

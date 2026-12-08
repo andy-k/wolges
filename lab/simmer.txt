@@ -128,9 +128,10 @@ Readmitting a retired candidate is exactly as safe as any other candidate in
 the working set -- there is nothing special to isolate.
 
 None of this touches ordinary batch play: pick_a_move never calls these
-operations, so its output is unchanged. leave sim-mutate-check is a headless
-self-check confirming a readmitted candidate really does keep its statistics
-across the round trip.
+operations, so its output is unchanged. The test
+a_retired_candidate_keeps_its_statistics_through_a_readmit (src/move_picker.rs)
+confirms a readmitted candidate really does keep its statistics across the
+round trip, whether the pruner or a caller retired it.
 
 
 LOOKING IN ON A DECISION WITHOUT DISTURBING IT
