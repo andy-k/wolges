@@ -632,6 +632,7 @@ pub struct Session {
     sim_left: u64, // the iterations the last sim run stopped short of
     kibitz: Option<usize>, // how many of a rack's moves to list once known
     listed: Option<Listed>, // the last list of moves shown
+    listed_moves: Vec<(movegen::Play, bool)>, // as sim add holds each
 }
 
 // each command as it is typed, and what it does, for help
@@ -667,6 +668,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("play exch TILES", "the side to move exchanges these tiles"),
     ("play pass", "the side to move passes"),
+    (
+        "play N",
+        "the side to move plays move N of the last list of its moves shown (gen, kibitz, reply, sim show, sim against), as typed; a sim's candidate taken back is then withdrawn, and one with a bonus given it",
+    ),
     (
         "nonstandard on|off",
         "whether this game takes a move the rules forbid (off at first)",
@@ -944,6 +949,7 @@ impl Session {
             sim_left: 0,
             kibitz: None,
             listed: None,
+            listed_moves: Vec::new(),
         })
     }
 
@@ -1800,6 +1806,12 @@ impl Session {
                 String::new()
             }
             "play" => {
+                // a number alone is a move of the last list of moves shown
+                if let [n] = args
+                    && let Ok(n) = n.parse::<usize>()
+                {
+                    return self.play_listed(n);
+                }
                 let placed = self.placed_by_word(args)?;
                 let args = &placed[..];
                 if self.game.is_some() && self.seats[self.state.turn as usize] == Seat::Given {
@@ -3653,6 +3665,7 @@ impl Session {
             )?;
         }
         self.list_here();
+        self.list_plays();
         Ok(())
     }
 
@@ -3716,6 +3729,61 @@ impl Session {
             bag: state.bag.len(),
             exchanges: mover.num_exchanges,
         });
+    }
+
+    // play N: the move numbered N on the last list of moves shown, while the
+    // position shown is the one it was of, run as play typed with its
+    // coordinate and word (and logged so), said first; a sim's candidate is
+    // then taken back, if it was, or given the bonus its score holds beyond
+    // the board's
+    fn play_listed(&mut self, n: usize) -> error::Returns<()> {
+        if !self.listed_here() {
+            return Err("no list of this position's moves shown: k lists them".into());
+        }
+        let count = self.listed_moves.len();
+        let (play, withdrawn) = (n.checked_sub(1))
+            .and_then(|at| self.listed_moves.get(at))
+            .cloned()
+            .ok_or_else(|| format!("play 1 to {count}"))?;
+        let bonus = match &play {
+            movegen::Play::Place { score, .. } if !withdrawn => {
+                let board = self.play_scorer.compute_score(
+                    &movegen::BoardSnapshot::new(
+                        &self.state.board_tiles,
+                        self.game_config,
+                        self.walk_vocab()?,
+                        self.klv,
+                    ),
+                    &play,
+                );
+                (score.raw() - board) / equity::SCALE
+            }
+            movegen::Play::Exchange { .. } if withdrawn => {
+                return Err(format!(
+                    "move {n}, a pass or an exchange taken back, is not played by number"
+                )
+                .into());
+            }
+            _ => 0,
+        };
+        self.run_as_played(&play, |session, line| {
+            writeln!(session.out(), "{n}: {line}")?;
+            Ok(())
+        })?;
+        if withdrawn {
+            self.run_line("withdraw")
+        } else if bonus != 0 {
+            self.run_line(&format!("bonus {bonus}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    // the moves the generator made last, as the last list of moves shown's
+    fn list_plays(&mut self) {
+        self.listed_moves.clear();
+        let listed = self.move_generator.plays.iter();
+        (self.listed_moves).extend(listed.map(|valued| (valued.play.clone(), false)));
     }
 
     // whether the last list of moves shown is of the position shown
@@ -3793,6 +3861,8 @@ impl Session {
                 )?,
             }
         }
+        self.list_here();
+        self.list_plays();
         Ok(())
     }
 
@@ -4438,7 +4508,7 @@ impl Session {
     // change in spread plus the win chance's weight, in points) less the
     // candidate MOVE's on the iterations both were rolled out, and how many
     // those were
-    fn sim_against(&self, held: &(movegen::Play, bool)) -> error::Returns<()> {
+    fn sim_against(&mut self, held: &(movegen::Play, bool)) -> error::Returns<()> {
         let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
         let index = Self::sim_index(sim, held).ok_or("not a candidate: sim add it first")?;
         let rows = (sim.simmer.against(sim.stream_of[index])).ok_or("not a candidate")?;
@@ -4449,6 +4519,7 @@ impl Session {
             self.klv,
         );
         let mut out = self.out();
+        self.listed_moves.clear();
         for (rank, (index, diff)) in rows.into_iter().enumerate() {
             writeln!(
                 out,
@@ -4458,7 +4529,10 @@ impl Session {
                 diff.mean(),
                 diff.count(),
             )?;
+            let candidate = &sim.move_generator.plays[index].play;
+            (self.listed_moves).push((candidate.clone(), sim.withdrawn[index]));
         }
+        self.list_here();
         Ok(())
     }
 
@@ -4479,7 +4553,7 @@ impl Session {
     // list the sim's candidates, best mean first: the move, its means (win
     // chance, and the change in spread in points), its rollouts, and whether
     // it is still in (pinned in, for one sim pin keeps)
-    fn sim_show(&self, n: usize, out: &mut impl Write) -> error::Returns<()> {
+    fn sim_show(&mut self, n: usize, out: &mut impl Write) -> error::Returns<()> {
         let sim = self.sim.as_ref().ok_or("no sim: sim first")?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
@@ -4489,6 +4563,7 @@ impl Session {
         );
         let active = sim.simmer.active_stream_ids().collect::<Vec<_>>();
         let pinned = sim.simmer.pinned_stream_ids().collect::<Vec<_>>();
+        self.listed_moves.clear();
         for (rank, (index, _objective, equity, win_rate)) in
             sim.simmer.leaderboard(n).into_iter().enumerate()
         {
@@ -4509,7 +4584,10 @@ impl Session {
                     "out"
                 },
             )?;
+            let candidate = &sim.move_generator.plays[index].play;
+            (self.listed_moves).push((candidate.clone(), sim.withdrawn[index]));
         }
+        self.list_here();
         Ok(())
     }
 
@@ -10131,6 +10209,54 @@ mod tests {
             run(&mut second, line).unwrap();
         }
         assert_eq!(second.kibitz, Some(3));
+    }
+
+    #[test]
+    #[inline]
+    fn a_move_of_the_last_list_is_played_by_its_number() {
+        // the rack typed in for a seat given, play 2 plays the second move
+        // listed, logged as the play it is; no such number, or a list of
+        // another position, plays nothing
+        let mut session = session();
+        for line in [
+            "kz 10",
+            "player 1 given",
+            "player 2 given",
+            "new 7",
+            "r AETAETE",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        let (second, _) = session.listed_moves[1].clone();
+        let text = session.play_text(&second).unwrap();
+        for bad in ["p 0", "p 11"] {
+            assert!(run(&mut session, bad).is_err(), "{bad}");
+        }
+        run(&mut session, "p 2").unwrap();
+        let game = session.game.as_ref().unwrap();
+        assert_eq!(game.turns.len(), 1);
+        assert!(game.turns[0].play == second);
+        assert_eq!(log_of(&session)[5..], [format!("play {text}")]);
+        assert!(run(&mut session, "p 1").is_err());
+        // a sim's candidate: played as typed, then taken back if it was, or
+        // given its bonus
+        let chosen = |candidate: &str| {
+            let mut session = self::session();
+            for line in &GAME[..2] {
+                run(&mut session, line).unwrap();
+            }
+            run(&mut session, &format!("sim add {candidate}")).unwrap();
+            let all = session.sim.as_ref().unwrap().move_generator.plays.len();
+            run(&mut session, &format!("sim show {all}")).unwrap();
+            let words = candidate.split_whitespace().map(String::from);
+            let held = session.read_sim_play(&words.collect::<Vec<_>>()).unwrap();
+            let mut listed = session.listed_moves.iter();
+            let at = listed.position(|listed| *listed == held).unwrap();
+            run(&mut session, &format!("p {}", at + 1)).unwrap();
+            log_of(&session)[2..].to_vec()
+        };
+        assert_eq!(chosen("8G TEAT withdraw"), ["play 8G TEAT", "withdraw"]);
+        assert_eq!(chosen("8G TEAT bonus 5"), ["play 8G TEAT", "bonus 5"]);
     }
 
     #[test]
