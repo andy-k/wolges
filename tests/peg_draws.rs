@@ -140,7 +140,7 @@ fn peg_draw_outcomes() {
                     after.zero_turns,
                 );
                 let solved = solver
-                    .solve_within(after.turn, &endgame::Limits::NONE)
+                    .solve_within(after.turn, &endgame::Limits::NONE, &mut None)
                     .unwrap();
                 let draw = gc.alphabet().fmt_rack(draw).to_string();
                 assert!(solved.exact, "{name}, draw {draw}");

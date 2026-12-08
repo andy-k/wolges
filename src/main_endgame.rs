@@ -431,7 +431,7 @@ fn solve_line<const TWO_SEATS: bool>(
     );
     reserve_table(&mut egs, solving);
     let solve = |egs: &mut AnySolver<'_, TWO_SEATS>| {
-        egs.solve_within_on_threads(line.player, &solving.limits, solving.threads)
+        egs.solve_within_on_threads(line.player, &solving.limits, solving.threads, &mut None)
     };
     if solving.quiet {
         solve(&mut egs)
@@ -2015,7 +2015,7 @@ fn solve_position<N: kwg::Node>(
                 solving.scoreless[0],
                 solving.scoreless[1],
             );
-            let solved = egs.evaluate_on_threads(0, &solving.limits, solving.threads)?;
+            let solved = egs.evaluate_on_threads(0, &solving.limits, solving.threads, &mut None)?;
             if let Some(future_margin) = solved.value {
                 let total_margin = (equity::Points::new(score_diff).checked_scaled())
                     .and_then(|diff| diff.checked_add(future_margin))
@@ -2040,7 +2040,7 @@ fn solve_position<N: kwg::Node>(
                      of a move that beat depth {}'s best",
                     solved.depth,
                 )?;
-                egs.print_best_line(0)?;
+                egs.print_best_line(0, &mut None)?;
             } else if !solved.exact {
                 writeln!(
                     std::io::stdout(),

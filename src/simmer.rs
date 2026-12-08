@@ -272,6 +272,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Searcher<G, 
                     clock: None,
                     stop: None,
                 },
+                &mut None,
             )
         })??;
         self.out_of_memory |= solved.out_of_memory;
@@ -4384,7 +4385,7 @@ pub(crate) mod tests {
             game_state.zero_turns,
         );
         let solved = solver
-            .solve_within_to_depth(game_state.turn, plies, &endgame::Limits::NONE)
+            .solve_within_to_depth(game_state.turn, plies, &endgame::Limits::NONE, &mut None)
             .unwrap();
         solved.value.unwrap().raw()
     }
