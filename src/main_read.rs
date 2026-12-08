@@ -3197,7 +3197,7 @@ enum Task {
     Hash {
         #[arg(help = "the file to hash (- for stdin)")]
         input: String,
-        #[arg(default_value = "-", help = "where to write the digest")]
+        #[arg(long, default_value = "-", help = "where to write the digest")]
         out: String,
     },
     #[command(about = "read klv/klv2 file")]
