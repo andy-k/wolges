@@ -1,23 +1,36 @@
 #!/usr/bin/env bash
-# ./build-pgo.sh CSW24.kwg CSW24.klv2 [KRT]
+# ./build-pgo.sh [--krt KRT] CSW24.kwg CSW24.klv2
 #
 # A profile-guided build of leave for this machine, by hand only (CI and the
 # release stay plain): an instrumented build, a training run on both arms (1000
-# pairs each; the super board, 300 pairs; one thread), and, given a rack table
-# made from that klv (leave racks KLV KRT), one on the tables arm reading it
-# (1000 pairs), the profiles merged with rustup's llvm-profdata (rustup
-# component add llvm-tools), then the final build. It writes only under
-# target/, over the profiles an earlier run left in target/pgo-raw.
+# pairs each; the super board, 300 pairs; one thread), and, given --krt, a rack
+# table made from that klv (leave racks KLV KRT), one on the tables arm
+# reading it (1000 pairs), the profiles merged with rustup's llvm-profdata
+# (rustup component add llvm-tools), then the final build. It writes only
+# under target/, over the profiles an earlier run left in target/pgo-raw.
 
 set -euo pipefail
 
-if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
-  echo "usage: ./build-pgo.sh KWG KLV [KRT]" >&2
+krt=""
+args=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --krt)
+      krt="${2:?--krt needs a rack table}"
+      shift 2
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+if [ "${#args[@]}" -ne 2 ]; then
+  echo "usage: ./build-pgo.sh [--krt KRT] KWG KLV" >&2
   exit 2
 fi
-kwg="$1"
-klv="$2"
-krt="${3:-}"
+kwg="${args[0]}"
+klv="${args[1]}"
 
 host="$(rustc -vV | sed -n 's/^host: //p')"
 profdata="$(rustc --print sysroot)/lib/rustlib/${host}/bin/llvm-profdata"
