@@ -335,13 +335,13 @@ impl Game {
 // who plays a seat: a person whose racks are dealt; a person whose racks are
 // given, never dealt (only what is typed in, or what their moves show); or the
 // computer, its racks dealt and hidden, playing the generator's best move or
-// the best of a sim of so many milliseconds (once the bag is empty, by solving
+// the best of a sim of so many iterations (once the bag is empty, by solving
 // the endgame)
 #[derive(Clone, PartialEq)]
 enum Seat {
     Human,
     Given,
-    Bot(Option<f64>),
+    Bot(Option<u64>),
 }
 
 // a sim of the position shown, run a command at a time: its candidates (the
@@ -831,8 +831,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "a person plays seat N, its racks never dealt: only typed in, or shown by its moves",
     ),
     (
-        "player N bot [sim MS]",
-        "the computer plays seat N, its rack hidden, moving when its turn comes (with sim MS, by a sim of MS ms)",
+        "player N bot [sim N]",
+        "the computer plays seat N, its rack hidden, moving when its turn comes (with sim N, by a sim of N iterations)",
     ),
     (
         "nickname N NICKNAME [FULL NAME]",
@@ -843,8 +843,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "the side to move plays the best move by equity (logged as play)",
     ),
     (
-        "bot sim MS",
-        "the side to move plays the best move of a sim of MS ms, or of a solved endgame once the bag is empty (logged as play)",
+        "bot sim N",
+        "the side to move plays the best move of a sim of N iterations, or of a solved endgame once the bag is empty (logged as play)",
     ),
     ("back [N]", "take back N moves, 1 if not given"),
     ("goto N", "show the game after move N (0 for its start)"),
@@ -1482,7 +1482,7 @@ impl Session {
             *seat = match theirs {
                 Seat::Human => Seat::Human,
                 Seat::Given => Seat::Given,
-                Seat::Bot(ms) => Seat::Bot(*ms),
+                Seat::Bot(n) => Seat::Bot(*n),
             };
         }
         self.racks_given = other.racks_given;
@@ -2161,13 +2161,13 @@ impl Session {
                 return Ok(());
             };
             let mover = self.state.turn as usize;
-            let Seat::Bot(sim_ms) = self.seats[mover] else {
+            let Seat::Bot(sim_iterations) = self.seats[mover] else {
                 return Ok(());
             };
             if self.final_scores.is_some() || game.at != game.turns.len() {
                 return Ok(());
             }
-            let play = self.computer_move(sim_ms)?;
+            let play = self.computer_move(sim_iterations)?;
             self.run_as_played(&play, |session, _| {
                 writeln!(
                     session.out(),
@@ -2989,7 +2989,7 @@ impl Session {
             }
             "player" => {
                 const USAGE: &str =
-                    "player N human, player N given, player N bot, or player N bot sim MS";
+                    "player N human, player N given, player N bot, or player N bot sim N";
                 let [n, kind @ ..] = args else {
                     return Err(USAGE.into());
                 };
@@ -3001,13 +3001,8 @@ impl Session {
                     [kind] if kind == "human" => Seat::Human,
                     [kind] if kind == "given" => Seat::Given,
                     [kind] if kind == "bot" => Seat::Bot(None),
-                    [kind, sim, ms] if kind == "bot" && sim == "sim" => {
-                        let ms = ms.parse::<f64>()?;
-                        let usable = ms.is_finite() && ms >= 0.0;
-                        if !usable {
-                            return Err("bot sim MS: MS 0 or more".into());
-                        }
-                        Seat::Bot(Some(ms))
+                    [kind, sim, n] if kind == "bot" && sim == "sim" => {
+                        Seat::Bot(Some(n.parse::<u64>().map_err(|_| USAGE)?))
                     }
                     _ => return Err(USAGE.into()),
                 };
@@ -3091,19 +3086,13 @@ impl Session {
                 String::new()
             }
             "bot" => {
-                let sim_ms = match args {
+                const USAGE: &str = "bot, or bot sim N";
+                let sim_iterations = match args {
                     [] => None,
-                    [sim, ms] if sim == "sim" => {
-                        let ms = ms.parse::<f64>()?;
-                        let usable = ms.is_finite() && ms >= 0.0;
-                        if !usable {
-                            return Err("bot sim MS: MS 0 or more".into());
-                        }
-                        Some(ms)
-                    }
-                    _ => return Err("bot, or bot sim MS".into()),
+                    [sim, n] if sim == "sim" => Some(n.parse::<u64>().map_err(|_| USAGE)?),
+                    _ => return Err(USAGE.into()),
                 };
-                let play = self.computer_move(sim_ms)?;
+                let play = self.computer_move(sim_iterations)?;
                 // run and logged as the move it chose, so that a replay makes
                 // the same move however the sim went
                 return self.run_as_played(&play, |session, line| {
@@ -4237,7 +4226,7 @@ impl Session {
                 Seat::Human => write!(out, "human")?,
                 Seat::Given => write!(out, "given")?,
                 Seat::Bot(None) => write!(out, "bot")?,
-                Seat::Bot(Some(ms)) => write!(out, "bot sim {ms}")?,
+                Seat::Bot(Some(n)) => write!(out, "bot sim {n}")?,
             }
             write!(out, "): {}", player.score.descaled())?;
             if !player.rack.is_empty() {
@@ -4783,10 +4772,10 @@ impl Session {
     }
 
     // the move the computer would make for the side to move: the generator's
-    // best, or given a time, the sim's best after that many milliseconds
+    // best, or given a count, the sim's best after that many iterations
     // (drawing the opponent's rack from what their last move says they kept),
     // or once the bag is empty, the solved endgame's, a winning move first
-    fn computer_move(&mut self, sim_ms: Option<f64>) -> error::Returns<movegen::Play> {
+    fn computer_move(&mut self, sim_iterations: Option<u64>) -> error::Returns<movegen::Play> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -4796,7 +4785,7 @@ impl Session {
         // with the bag empty, both racks are known (a given seat's rack is all
         // the unseen tiles, once they fit in it), so solve rather than sim;
         // the solve reads no kept leaves, so none are inferred before it
-        if let Some(ms) = sim_ms {
+        if sim_iterations.is_some() {
             let endgame_state = self.endgame_state();
             if endgame_state.bag.is_empty() {
                 let mover = endgame_state.turn as usize;
@@ -4807,7 +4796,7 @@ impl Session {
                     .max()
                     .map_or(score, |most| score - most);
                 let limits = endgame::Limits {
-                    time: Some(std::time::Duration::from_secs_f64(ms / 1000.0)),
+                    time: None,
                     states: None,
                     memory: self.memory.clone(),
                     clock: None,
@@ -4821,7 +4810,7 @@ impl Session {
                 return Ok(play.ok_or("the solve found no move")?);
             }
         }
-        let (kept, packed) = match sim_ms {
+        let (kept, packed) = match sim_iterations {
             Some(_) => self.sim_leaves()?,
             None => (Vec::new(), Vec::new()),
         };
@@ -4833,7 +4822,7 @@ impl Session {
             &self.klv,
         );
         let rack = &self.state.current_player().rack;
-        let Some(ms) = sim_ms else {
+        let Some(iterations) = sim_iterations else {
             move_picker::MovePicker::<kwg::Node24, kwg::Node24>::Hasty.pick_a_move(
                 &mut move_filter::GenMoves::Unfiltered,
                 &mut self.move_generator,
@@ -4859,7 +4848,7 @@ impl Session {
             &self.vocab()?,
             &self.klv,
             move_picker::SimmerParams {
-                num_sim_iters: (ms as u64).max(16),
+                num_sim_iters: iterations,
                 num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
                 sim_threads: parallelism::available(),
                 win_pct_table: None,
@@ -4873,35 +4862,26 @@ impl Session {
             },
         )?;
         simmer.reseed(self.position_seed());
-        const FIRST: u64 = 4;
         let num_candidates = self.move_generator.plays.len();
-        let mut rollouts = (FIRST as usize * num_candidates) as f64;
-        let mut iterations = FIRST;
-        let mut ticked = 0;
-        simmer.begin_decision_of(&self.move_generator, &state, FIRST, &kept, &packed)?;
-        loop {
-            let spent = t0.elapsed().as_secs_f64() * 1000.0;
-            let in_play = simmer.active_stream_ids().count();
-            if spent >= ms || in_play < 2 {
-                break;
-            }
-            let secs = spent as u64 / 1000;
-            if !self.quiet && secs > ticked {
+        simmer.begin_decision_of(&self.move_generator, &state, 0, &kept, &packed)?;
+        let quiet = self.quiet;
+        let (mut done, mut in_play, mut rollouts, mut ticked) = (0, num_candidates, 0, 0);
+        simmer.resume_looking(&self.move_generator, iterations, &mut |now, left| {
+            rollouts += (now - done) as usize * in_play;
+            (done, in_play) = (now, left);
+            let secs = t0.elapsed().as_secs();
+            if !quiet && secs > ticked {
                 ticked = secs;
                 writeln!(
                     std::io::stderr(),
-                    "sim: {iterations} iterations, {in_play} left in, {spent:.0} of {ms} ms"
+                    "sim: {done} of {iterations} iterations, {left} left in, {secs} s"
                 )?;
             }
-            simmer.plan_rollouts((ms - spent) * rollouts / spent)?;
-            let step = simmer.iters_to_next_look();
-            simmer.resume(&self.move_generator, step)?;
-            rollouts += (step as usize * in_play) as f64;
-            iterations += step;
-        }
+            Ok(())
+        })?;
         writeln!(
             self.out(),
-            "sim: {num_candidates} candidates, {iterations} iterations, {rollouts} rollouts, {} left in, {:.0} ms",
+            "sim: {num_candidates} candidates, {done} iterations, {rollouts} rollouts, {} left in, {:.0} ms",
             simmer.active_stream_ids().count(),
             t0.elapsed().as_secs_f64() * 1000.0,
         )?;
@@ -7703,7 +7683,7 @@ mod tests {
         assert_eq!(filled.players[1].rack.len(), 7);
         assert_eq!(filled.bag.len() + 7, session.state.bag.len());
         run(&mut session, "sim 4").unwrap();
-        assert!(session.computer_move(Some(50.0)).is_ok());
+        assert!(session.computer_move(Some(16)).is_ok());
     }
 
     #[test]
@@ -8804,7 +8784,7 @@ mod tests {
         }
         assert!(dealt.iter().any(|rack| *rack != dealt[0]), "{dealt:?}");
         run(&mut session, "sim 8").unwrap();
-        assert!(session.computer_move(Some(50.0)).is_ok());
+        assert!(session.computer_move(Some(16)).is_ok());
         // a rack typed for a seat not given is all its player holds: the sim
         // keeps it as it is, and deals no tile to it
         let mut typed = self::session();
@@ -11114,7 +11094,7 @@ mod tests {
         assert!(text[0].starts_with("  1. player 1 AT "), "{text:?}");
         assert!(text[1].starts_with("  2. player 2 E "), "{text:?}");
         assert!(matches!(
-            session.computer_move(Some(100.0)).unwrap(),
+            session.computer_move(Some(16)).unwrap(),
             movegen::Play::Exchange { tiles } if tiles.is_empty()
         ));
         // with player 2's seat given and nothing known, the bag's one tile,
@@ -11177,7 +11157,7 @@ mod tests {
         }];
         session.state = state;
         assert!(matches!(
-            session.computer_move(Some(100.0)).unwrap(),
+            session.computer_move(Some(16)).unwrap(),
             movegen::Play::Exchange { tiles } if tiles.is_empty()
         ));
         // the solve reads no kept leaves, so none were inferred: the inference
