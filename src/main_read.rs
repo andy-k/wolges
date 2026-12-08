@@ -668,6 +668,24 @@ fn do_wg_check(
     Ok(())
 }
 
+// the tiles as the board labels them, a + before the tile at first_len, where
+// the second of two joined words starts
+#[inline]
+fn write_joined(
+    out: &mut impl std::io::Write,
+    alphabet: &alphabet::Alphabet,
+    tiles: &[u8],
+    first_len: usize,
+) -> error::Returns<()> {
+    for (k, &tile) in tiles.iter().enumerate() {
+        if k == first_len {
+            out.write_all(b"+")?;
+        }
+        out.write_all(alphabet.of_board(tile).ok_or("invalid tile")?.as_bytes())?;
+    }
+    Ok(())
+}
+
 enum AnagramMode {
     Sub,
     Exact,
@@ -2002,12 +2020,28 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             let alphabet = make_alphabet()?;
             let (_, graph) = graph_file.load_with_graph(Some(&alphabet))?;
             let reader = alphabet::AlphabetReader::new_for_words(&alphabet);
-            let mut tiles = Vec::new();
+            let words = (words.iter())
+                .map(|word| {
+                    let mut tiles = Vec::new();
+                    reader.set_word(word, &mut tiles)?;
+                    Ok(tiles)
+                })
+                .collect::<error::Returns<Vec<_>>>()?;
+            // a line a word: the word, a colon, then each of its partitionings
+            let mut writer = std::io::BufWriter::new(std::io::stdout());
             let mut accepted = true;
-            for word in &words {
-                reader.set_word(word, &mut tiles)?;
-                accepted &= woadwage::accepts(&graph, &tiles);
+            for tiles in &words {
+                let partitionings = woadwage::partitionings(&graph, tiles);
+                accepted &= !partitionings.is_empty();
+                write_joined(&mut writer, &alphabet, tiles, tiles.len())?;
+                writer.write_all(b":")?;
+                for first_len in partitionings {
+                    writer.write_all(b" ")?;
+                    write_joined(&mut writer, &alphabet, tiles, first_len)?;
+                }
+                writeln!(writer)?;
             }
+            writer.flush()?;
             writeln!(
                 std::io::stdout(),
                 "{}",

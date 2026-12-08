@@ -104,24 +104,27 @@ impl Default for StackedStep {
     }
 }
 
+// whether the tiles are a dictionary word from the dawg root
+#[inline(always)]
+fn from_root<N: Node>(graph: &Kwg<N>, tiles: &[u8]) -> bool {
+    let mut p = 0;
+    for &tile in tiles {
+        p = graph.seek(p, tile);
+        if p <= 0 {
+            return false;
+        }
+    }
+    graph.node_in_run(p).accepts()
+}
+
 // accept a dictionary word or two joined words from the dawg root
 pub fn accepts<N: Node>(graph: &Kwg<N>, word: &[u8]) -> bool {
     if graph.0.is_empty() || word.contains(&0) {
         return false;
     }
-    let from_root = |tiles: &[u8]| {
-        let mut p = 0;
-        for &tile in tiles {
-            p = graph.seek(p, tile);
-            if p <= 0 {
-                return false;
-            }
-        }
-        graph.node_in_run(p).accepts()
-    };
     let mut p = 0;
     for (k, &tile) in word.iter().enumerate() {
-        if k > 0 && graph.node_in_run(p).accepts() && from_root(&word[k..]) {
+        if k > 0 && graph.node_in_run(p).accepts() && from_root(graph, &word[k..]) {
             return true;
         }
         p = graph.seek(p, tile);
@@ -130,6 +133,25 @@ pub fn accepts<N: Node>(graph: &Kwg<N>, word: &[u8]) -> bool {
         }
     }
     graph.node_in_run(p).accepts()
+}
+
+// each way to read a word as a word or two joined words, by the first word's
+// length: the whole length when the word alone is a word, then each split into
+// two words, the shorter first word first
+fn partitionings_by(word: &[u8], mut is_word: impl FnMut(&[u8]) -> bool) -> Vec<usize> {
+    let whole = is_word(word).then_some(word.len());
+    whole
+        .into_iter()
+        .chain((1..word.len()).filter(|&k| is_word(&word[..k]) && is_word(&word[k..])))
+        .collect()
+}
+
+// each way accepts takes a word, by the first word's length (partitionings_by)
+pub fn partitionings<N: Node>(graph: &Kwg<N>, word: &[u8]) -> Vec<usize> {
+    if graph.0.is_empty() || word.contains(&0) {
+        return Vec::new();
+    }
+    partitionings_by(word, |tiles| from_root(graph, tiles))
 }
 
 struct AnagramFrame {
@@ -270,6 +292,31 @@ mod tests {
         let long = graph_for(&[vec![1; 150], vec![2; 100]]);
         assert!(accepts(&long, &[[1; 150], [2; 150]].concat()[..250]));
         assert!(!accepts(&long, &[[1; 150], [2; 150]].concat()[..251]));
+    }
+
+    #[test]
+    fn lists_the_word_alone_then_each_split_into_two_words() {
+        let words = vec![vec![1], vec![1, 1], vec![1, 2], vec![2, 3], vec![3, 2, 1]];
+        let graph = graph_for(&words);
+        let is_word = |tiles: &[u8]| words.iter().any(|word| word == tiles);
+        for word in tile_strings(&[1, 2, 3, 4], 6) {
+            let expected = (word.len()..=word.len())
+                .chain(1..word.len())
+                .filter(|&k| {
+                    k > 0 && is_word(&word[..k]) && (k == word.len() || is_word(&word[k..]))
+                })
+                .collect::<Vec<_>>();
+            let got = partitionings(&graph, &word);
+            assert_eq!(got, expected, "{word:?}");
+            assert_eq!(!got.is_empty(), accepts(&graph, &word), "{word:?}");
+        }
+        assert_eq!(partitionings(&graph, &[1, 1, 1]), [1, 2]);
+        assert_eq!(partitionings(&graph, &[1, 1]), [2, 1]);
+        assert!(partitionings(&graph, &[1, 0, 2]).is_empty());
+        let long = graph_for(&[vec![1; 150], vec![2; 100]]);
+        let tiles = [[1; 150], [2; 150]].concat();
+        assert_eq!(partitionings(&long, &tiles[..250]), [150]);
+        assert!(partitionings(&long, &tiles[..251]).is_empty());
     }
 
     #[test]
