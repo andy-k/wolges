@@ -858,6 +858,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "the same, the opponent known to hold TILES: their racks hold them, and of the leaves weighed only those holding them count, if any do",
     ),
     (
+        "reply N kept LEAVE WEIGHT ...",
+        "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
+    ),
+    (
         "kibitz N|off",
         "list the side to move's N best moves by equity as gen does, once its whole rack is known (dealt, or typed in for a seat given); off (as at first) stops it",
     ),
