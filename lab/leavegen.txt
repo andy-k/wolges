@@ -54,16 +54,15 @@ two binaries with no arguments to see every option:
 
 The first step plays games and logs what happened. Each run writes a batch of
 games to a randomly named log file such as log-60abcdef; the name carries a
-run stamp, and two runs never overwrite each other's logs. These three are the
+run stamp, and two runs never overwrite each other's logs. These two are the
 same -- play with no leave table on either side:
 
-  cargo run --release --bin leave -- autoplay CSW24.kwg
   cargo run --release --bin leave -- autoplay CSW24.kwg - -
   cargo run --release --bin leave -- autoplay CSW24.kwg - - 1000000
 
 The two arguments after the word graph are the tables for player 0 and player
-1; they need not match, and "-" means no table (the default for both). The last
-number is how many games to play.
+1; they need not match, and "-" means no table. The last number is how many
+games to play.
 
 The game is English on the standard board unless options before the task say
 otherwise. --preset picks another bundled game (french, super-english,
@@ -74,7 +73,7 @@ preset file, whose format is described where src/game_config.rs reads it.
 preset, --jumbled plays the anagram rules, and --kbwg reads a word graph in the
 wider format:
 
-  cargo run --release --bin leave -- --preset french autoplay french.kwg
+  cargo run --release --bin leave -- --preset french autoplay french.kwg - -
 
 The second step tallies a log into one row per rack -- the rack, the sum of the
 best-play equities seen for it, and how many times it was seen:

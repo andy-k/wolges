@@ -357,9 +357,9 @@ fn read_klv_with_racks(
 struct SelfPlay {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(default_value = "-", help = "player 1's leaves (- for none)")]
+    #[arg(help = "player 1's leaves (- for none)")]
     leave0: String,
-    #[arg(default_value = "-", help = "player 2's leaves (- for none)")]
+    #[arg(help = "player 2's leaves (- for none)")]
     leave1: String,
     #[arg(default_value_t = 1_000_000)]
     games: u64,
@@ -409,9 +409,9 @@ struct SelfPlay {
 struct Gilles {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(default_value = "-", help = "player 1's leaves (- for none)")]
+    #[arg(help = "player 1's leaves (- for none)")]
     leave0: String,
-    #[arg(default_value = "-", help = "player 2's leaves (- for none)")]
+    #[arg(help = "player 2's leaves (- for none)")]
     leave1: String,
     #[arg(default_value_t = 1_000_000)]
     games: u64,
@@ -458,9 +458,9 @@ struct Gilles {
 struct Census {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(default_value = "-", help = "player 1's leaves (- for none)")]
+    #[arg(help = "player 1's leaves (- for none)")]
     leave0: String,
-    #[arg(default_value = "-", help = "player 2's leaves (- for none)")]
+    #[arg(help = "player 2's leaves (- for none)")]
     leave1: String,
     #[arg(
         default_value = "500",
@@ -509,9 +509,9 @@ struct Racks {
 struct Compare {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(default_value = "-", help = "player 1's leaves (- for none)")]
+    #[arg(help = "player 1's leaves (- for none)")]
     klv0: String,
-    #[arg(default_value = "-", help = "player 2's leaves (- for none)")]
+    #[arg(help = "player 2's leaves (- for none)")]
     klv1: String,
     #[arg(default_value_t = 10_000)]
     pairs: u64,
@@ -856,7 +856,7 @@ struct Position {
 struct SimRecall {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(default_value = "-", help = "the leaves (- for none)")]
+    #[arg(help = "the leaves (- for none)")]
     klv: String,
     #[arg(long, default_value_t = 100, help = "how many positions to decide")]
     positions: u64,
@@ -947,7 +947,7 @@ struct Generate {
 struct Playability {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(default_value = "-", help = "the leaves (- for none)")]
+    #[arg(help = "the leaves (- for none)")]
     leave: String,
     #[arg(default_value_t = 1_000_000)]
     games: u64,
