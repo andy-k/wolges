@@ -39,9 +39,10 @@ struct Cli {
     kbwg: bool,
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
-    #[arg(default_value = "lexbin/CSW24.kwg", help = "the word graph")]
+    #[arg(long, default_value = "lexbin/CSW24.kwg", help = "the word graph")]
     kwg: String,
     #[arg(
+        long,
         default_value = "lexbin/super-CSW24.klv2",
         help = "the leaves (- for none)"
     )]
