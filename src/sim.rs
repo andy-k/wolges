@@ -115,6 +115,27 @@ pub struct Pruning {
     pub decided: f64,
 }
 
+// a candidate less another, on the iterations both ran: in the chance to win,
+// in equity, and in objective
+pub struct SimAgainst {
+    pub win: stats::Stats,
+    pub equity: stats::Stats,
+    pub objective: stats::Stats,
+}
+
+// a candidate's objective on each iteration from its first, as its rollout
+// made it: its equity plus its chance to win at the sim's weight (NaN where it
+// sat one out), read one at a time as move_picker::paired_difference_of reads
+// it
+#[inline(always)]
+fn objectives(candidate: &SimCandidate, weight: f64) -> (impl Fn(usize) -> f64 + '_, usize, u64) {
+    (
+        move |i| candidate.equities[i] + candidate.wins[i] * weight,
+        candidate.equities.len().min(candidate.wins.len()),
+        candidate.first_iter,
+    )
+}
+
 // how a chance to win has its game
 enum Outcome {
     Won,
@@ -595,6 +616,31 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
         self.out_of_memory
     }
 
+    // the candidate at less the one at other, on the iterations both ran; none
+    // if either is not a candidate
+    pub fn against(&self, at: usize, other: usize) -> Option<SimAgainst> {
+        let (c, other) = (self.candidates.get(at)?, self.candidates.get(other)?);
+        let weight = self.simmer.win_prob_weightage();
+        Some(SimAgainst {
+            win: move_picker::paired_difference(
+                &c.wins,
+                c.first_iter,
+                &other.wins,
+                other.first_iter,
+            ),
+            equity: move_picker::paired_difference(
+                &c.equities,
+                c.first_iter,
+                &other.equities,
+                other.first_iter,
+            ),
+            objective: move_picker::paired_difference_of(
+                objectives(c, weight),
+                objectives(other, weight),
+            ),
+        })
+    }
+
     // what the chance to win weighs in a rollout's objective
     #[inline(always)]
     pub fn win_prob_weightage(&self) -> f64 {
@@ -1012,5 +1058,61 @@ mod tests {
         }
         let lead = leader(&pruned.candidates, pruning.decided).unwrap();
         assert!(matches!(pruned.candidates[lead].state, SimState::Running));
+    }
+
+    #[test]
+    #[inline]
+    fn a_candidate_less_another_counts_the_iterations_both_ran() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let graphs = movegen::Vocab::bare(&kwg);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 3, ([7, 7], 9));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &graphs,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 3,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let mut sim = sim_of(&game_config, &game_state, (Some(2), 9));
+        let tables = (&game_config, &graphs, &klv);
+        add_all(&mut sim, tables, &field.plays[..2]);
+        let step = |sim: &mut Sim, max: u64| {
+            sim.step::<false, _, _>(&game_config, &graphs, &klv, (max, None, None), || false)
+                .unwrap()
+        };
+        step(&mut sim, 6);
+        add_all(&mut sim, tables, &field.plays[2..]);
+        step(&mut sim, 4);
+        let itself = sim.against(0, 0).unwrap();
+        for part in [&itself.win, &itself.equity, &itself.objective] {
+            assert_eq!(
+                (part.count(), part.mean(), part.variance()),
+                (10.0, 0.0, 0.0)
+            );
+        }
+        let both = sim.against(0, 1).unwrap();
+        assert!(
+            [&both.win, &both.equity, &both.objective]
+                .iter()
+                .all(|part| part.count() == 10.0)
+        );
+        let later = sim.against(0, 2).unwrap();
+        assert_eq!(later.equity.count(), 4.0);
+        assert_eq!(
+            sim.against(2, 0).unwrap().equity.mean(),
+            -later.equity.mean()
+        );
+        assert!(sim.against(0, 3).is_none() && sim.against(3, 0).is_none());
     }
 }
