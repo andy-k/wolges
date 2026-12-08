@@ -443,6 +443,30 @@ type PlayedSearch = (Option<(movegen::Play, bool)>, endgame::PegBagProgress);
 struct KeptEndgame {
     of: EndgameOf,
     searches: Vec<PlayedSearch>,
+    steer: Steer,
+}
+
+// how an endgame command's solves steer the side to move's first moves: the
+// only ones searched (none: every one), the ones searched first, in order, the
+// changes to make before the next solve (add, remove, pause, resume), and with
+// the bag empty, the first moves as steered so far
+struct Steer {
+    only: Option<Vec<movegen::Play>>,
+    first: Vec<movegen::Play>,
+    changes: Vec<(movegen::Play, endgame::PegBagChange)>,
+    roots: Option<endgame::RootSteering>,
+}
+
+impl Default for Steer {
+    #[inline(always)]
+    fn default() -> Self {
+        Self {
+            only: None,
+            first: Vec::new(),
+            changes: Vec::new(),
+            roots: None,
+        }
+    }
 }
 
 // how a job in the background says a line above the prompt: through
@@ -851,6 +875,18 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
     ),
     (
+        "endgame only MOVE[, MOVE...]",
+        "search only these first moves in the endgame's solves of this position",
+    ),
+    (
+        "endgame first MOVE[, MOVE...]",
+        "search these first moves before the others, in this order, with tiles in the bag",
+    ),
+    (
+        "endgame add|remove|pause|resume MOVE",
+        "add a first move to the endgame's solves of this position, take it out, hold it out with what it found kept, or let it run again",
+    ),
+    (
         "pause",
         "stop the current job where it is, saying what it found so far: the same command again goes on where it stopped",
     ),
@@ -1169,6 +1205,14 @@ impl Session {
                     .filter(|&n| self.job_running(n))
                     .ok_or("nothing runs in the background")?;
                 self.stop_job(n)?;
+                Ok(Some(n))
+            }
+            ("endgame", Some("only" | "first" | "add" | "remove" | "pause" | "resume")) => {
+                let n = match self.current_of(&Work::Endgame) {
+                    Ok(n) => n,
+                    Err(_) => self.new_job(&Work::Endgame)?,
+                };
+                self.act_on_job(n, line, words)?;
                 Ok(Some(n))
             }
             ("endgame", _) => self.start_job(Work::Endgame, line, words).map(Some),
@@ -1572,7 +1616,10 @@ impl Session {
         let of = self.endgame_of();
         let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
         let renew = kept.is_none();
-        let mut kept = kept.map_or_else(Vec::new, |kept| kept.searches);
+        let (mut kept, mut steer) = match kept {
+            Some(kept) => (kept.searches, kept.steer),
+            None => (Vec::new(), Steer::default()),
+        };
         let state = self.endgame_state();
         // the move played as the sim lists one: withdrawn, said so
         let played_text = match played {
@@ -1608,9 +1655,12 @@ impl Session {
                     searches.push(kept.swap_remove(at));
                     continue;
                 }
-                let roots = match &valuing {
-                    Some((play, withdrawn)) => played_roots((play, *withdrawn)),
-                    None => endgame::PegBagRoots::Every,
+                let roots = match (&valuing, &steer.only) {
+                    (Some((play, withdrawn)), _) => played_roots((play, *withdrawn)),
+                    (None, None) => endgame::PegBagRoots::Every,
+                    (None, Some(only)) => {
+                        endgame::PegBagRoots::Only(self.root_moves(&state, only)?)
+                    }
                 };
                 let search = pre_endgame_progress(
                     self.game_config,
@@ -1627,12 +1677,21 @@ impl Session {
                     movegen::BoardSnapshot::new(&state.board_tiles, game_config, walk, klv);
                 Ok(play.fmt(&board_snapshot)?.to_string())
             };
+            // the changes asked for, made to the best move's search
+            if let Some((_, search)) = searches.iter_mut().find(|(its, _)| its.is_none()) {
+                for (play, change) in steer.changes.drain(..) {
+                    let was = search.change(&play, change);
+                    writeln!(found, "{}: was {}", name(&play)?, standing_name(&was))?;
+                }
+            }
             let how_far = self.how_far.clone();
             let mut solver = self.take_solver::<true>(renew)?;
+            let first = &steer.first;
             let solved = (searches.iter_mut())
                 .map(|(valuing, search)| {
                     let passes = valuing.is_none().then_some((t0, &name as _, &*how_far));
-                    solve_pre_endgame(&mut solver, search, &limits, (self.quiet, printer), passes)
+                    let quiet = (self.quiet, printer);
+                    solve_pre_endgame(&mut solver, search, &limits, quiet, (passes, first))
                 })
                 .collect::<error::Returns<Vec<_>>>();
             self.keep_endgame_solver(solver)?;
@@ -1640,7 +1699,11 @@ impl Session {
             // kept to go on with, beside those of other moves played kept
             // before
             searches.append(&mut kept);
-            self.kept_endgame = Some(KeptEndgame { of, searches });
+            self.kept_endgame = Some(KeptEndgame {
+                of,
+                searches,
+                steer,
+            });
             let (solved, valued) = (&solved[0], solved.get(1));
             // a given rack known only in part holds tiles no one knows, said
             // on the line
@@ -1678,15 +1741,21 @@ impl Session {
             }
             return Ok(found);
         }
-        let (solved, line) = if state.players.len() == 2 {
-            self.solve_and_line::<true>(&state, &limits, renew, (t0, printer))
+        let solved = if state.players.len() == 2 {
+            self.solve_and_line::<true>(&state, &limits, (renew, &mut steer), (t0, printer))
         } else {
-            self.solve_and_line::<false>(&state, &limits, renew, (t0, printer))
-        }?;
+            self.solve_and_line::<false>(&state, &limits, (renew, &mut steer), (t0, printer))
+        };
+        let solved = solved.and_then(|(said, solved)| {
+            found.push_str(&said);
+            solved.ok_or_else(|| "every first move is paused or removed".into())
+        });
         self.kept_endgame = Some(KeptEndgame {
             of,
             searches: Vec::new(),
+            steer,
         });
+        let (solved, line) = solved?;
         let gains = |value: Option<equity::Equity>| {
             value.map_or_else(|| "-".to_string(), |v| v.to_string())
         };
@@ -1708,6 +1777,57 @@ impl Session {
             )?;
         }
         Ok(found)
+    }
+
+    // an endgame command's steering of the side to move's first moves, kept
+    // with this position's solves for the next: only these moves searched,
+    // these searched first, in order (moves split by commas), or one move
+    // added, removed, paused, or resumed
+    fn steer_endgame(&mut self, verb: &str, args: &[String]) -> error::Returns<()> {
+        let mut plays = Vec::new();
+        for words in args.split(|word| word == ",") {
+            let words = words.iter().map(|word| word.trim_end_matches(','));
+            let words = words.map(String::from).collect::<Vec<_>>();
+            if !words.is_empty() {
+                plays.push(self.read_play(&words)?);
+            }
+        }
+        let of = self.endgame_of();
+        let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
+        let mut kept = kept.unwrap_or_else(|| KeptEndgame {
+            of,
+            searches: Vec::new(),
+            steer: Steer::default(),
+        });
+        let change = match verb {
+            "add" => Some(endgame::PegBagChange::Add),
+            "remove" => Some(endgame::PegBagChange::Remove),
+            "pause" => Some(endgame::PegBagChange::Pause),
+            "resume" => Some(endgame::PegBagChange::Resume),
+            _ => None,
+        };
+        let steered = match (verb, change, &plays[..]) {
+            ("only", _, [_, ..]) => {
+                kept.searches.clear();
+                kept.steer.roots = None;
+                kept.steer.only = Some(plays);
+                Ok(())
+            }
+            ("first", _, _) => {
+                kept.steer.first = plays;
+                Ok(())
+            }
+            (_, Some(change), [play]) => {
+                kept.steer.changes.push((play.clone(), change));
+                Ok(())
+            }
+            _ => Err(
+                "endgame only MOVE[, MOVE...], endgame first MOVE[, MOVE...], or endgame add|remove|pause|resume MOVE"
+                    .into(),
+            ),
+        };
+        self.kept_endgame = Some(kept);
+        steered
     }
 
     // while the side to move is the computer's, the game is not over, and its
@@ -2661,6 +2781,13 @@ impl Session {
                 if self.final_scores.is_some() {
                     return Err("the game is over".into());
                 }
+                // its first moves steered, for its next solve
+                let verb = args.first().map(String::as_str);
+                if let Some(verb @ ("only" | "first" | "add" | "remove" | "pause" | "resume")) =
+                    verb
+                {
+                    return self.steer_endgame(verb, &args[1..]);
+                }
                 // a move played to value too, as sim add takes one
                 let played = match args {
                     [] => None,
@@ -3008,12 +3135,13 @@ impl Session {
         &mut self,
         state: &game_state::GameState,
         limits: &endgame::Limits,
-        renew: bool,
+        (renew, steer): (bool, &mut Steer),
         (t0, printer): (std::time::Instant, Option<&Printer>),
-    ) -> error::Returns<(endgame::Solved, Vec<String>)>
+    ) -> error::Returns<SteeredSolve>
     where
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
+        use std::fmt::Write as _;
         let (game_config, walk, klv) = (self.game_config, &self.walk_vocab()?, &self.klv.clone());
         let name = |play: &movegen::Play| -> error::Returns<String> {
             let board_snapshot =
@@ -3022,18 +3150,68 @@ impl Session {
         };
         let flags = (self.pass_stop, self.pass_ended);
         let how_far = self.how_far.clone();
+        let mut given = match &steer.only {
+            Some(only) => Some(self.root_moves(state, only)?),
+            None => None,
+        };
+        let changes = std::mem::take(&mut steer.changes);
+        // the first moves steered, from the solver's first moves (renewed
+        // where a change asked for leaves another set of them)
+        let mut renew = renew;
+        let mut said = String::new();
         let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, renew)?;
-        let solved = solve_endgame_by_passes(
-            &mut solver,
-            state,
-            limits,
-            (self.quiet, printer),
-            flags,
-            (t0, &name, &how_far),
-        )
-        .and_then(|solved| Ok((solved, self.endgame_line(&mut solver, state)?)));
+        let solved = (|| -> error::Returns<Option<(endgame::Solved, Vec<String>)>> {
+            if !changes.is_empty() && steer.roots.is_none() {
+                let plays = solver.root_plays(state.turn, &mut given)?;
+                steer.roots = Some(endgame::RootSteering::new(plays.unwrap_or_default()));
+            }
+            if let Some(roots) = &mut steer.roots {
+                for (play, change) in changes {
+                    let (was, changed) = roots.change(&play, change)?;
+                    writeln!(said, "{}: was {}", name(&play)?, standing_name(&was))?;
+                    renew |= changed;
+                }
+            }
+            if renew {
+                solver.renew_for_another_solve(0);
+                solver.init_seats_after_scoreless_turns(
+                    &state.board_tiles,
+                    state.players.iter().map(|player| &player.rack[..]),
+                    state.pass_turns,
+                    state.zero_turns,
+                );
+            }
+            let roots = match &mut steer.roots {
+                Some(roots) => roots.roots(&mut given),
+                None => Some(&mut given),
+            };
+            let Some(roots) = roots else {
+                return Ok(None);
+            };
+            let solved = solve_endgame_by_passes(
+                &mut solver,
+                state,
+                limits,
+                (self.quiet, printer),
+                flags,
+                ((t0, &name, &how_far), roots),
+            )?;
+            Ok(Some((solved, self.endgame_line(&mut solver, state)?)))
+        })();
         self.keep_endgame_solver(solver)?;
-        solved
+        Ok((said, solved?))
+    }
+
+    // the plays given, checked as the first moves of the endgame from state
+    fn root_moves(
+        &mut self,
+        state: &game_state::GameState,
+        plays: &[movegen::Play],
+    ) -> error::Returns<endgame::RootMoves> {
+        let walk = self.walk_vocab()?;
+        let snapshot =
+            movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
+        endgame::RootMoves::checked(&snapshot, state, plays.to_vec(), &mut self.play_scorer)
     }
 
     // what the side to move gains from state (its bag empty) by a move they
@@ -5734,6 +5912,19 @@ fn print_on(printer: &Printer, text: String) -> error::Returns<()> {
 // a move named, for a line said
 type Name<'a> = &'a dyn Fn(&movegen::Play) -> error::Returns<String>;
 
+// what an endgame's steered solve said of the changes it made, and what it
+// found and its best line; none where every first move is paused or removed
+type SteeredSolve = (String, Option<(endgame::Solved, Vec<String>)>);
+
+// a first move's standing, as said
+fn standing_name(standing: &endgame::PegBagStanding) -> &'static str {
+    match standing {
+        endgame::PegBagStanding::Absent => "absent",
+        endgame::PegBagStanding::Running => "running",
+        endgame::PegBagStanding::Paused => "paused",
+    }
+}
+
 // how a search says each pass as it ends: the time it began, how it names a
 // move, and where it says how far it has got (ps reads it)
 type Passes<'a> = (std::time::Instant, Name<'a>, &'a std::sync::Mutex<String>);
@@ -5764,7 +5955,7 @@ fn solve_endgame_by_passes<const TWO_SEATS: bool>(
         &'static std::sync::atomic::AtomicBool,
         &'static std::sync::atomic::AtomicBool,
     ),
-    (t0, name, how_far): Passes<'_>,
+    ((t0, name, how_far), roots): (Passes<'_>, &mut Option<endgame::RootMoves>),
 ) -> error::Returns<endgame::Solved> {
     use std::sync::atomic::Ordering::SeqCst;
     let stop = limits.stop;
@@ -5804,10 +5995,8 @@ fn solve_endgame_by_passes<const TWO_SEATS: bool>(
             pass_stop.store(false, SeqCst);
             pass_ended.store(false, SeqCst);
             let solved = match finished {
-                None => solver.solve_within(state.turn, &by_pass, &mut None),
-                Some(finished) => {
-                    solver.solve_within_after(state.turn, &by_pass, finished, &mut None)
-                }
+                None => solver.solve_within(state.turn, &by_pass, roots),
+                Some(finished) => solver.solve_within_after(state.turn, &by_pass, finished, roots),
             }?;
             if !pass_ended.load(SeqCst) {
                 return Ok(solved);
@@ -5947,7 +6136,7 @@ fn solve_pre_endgame(
     progress: &mut endgame::PegBagProgress,
     limits: &endgame::Limits,
     (quiet, printer): (bool, Option<&Printer>),
-    passes: Option<Passes<'_>>,
+    (passes, first): (Option<Passes<'_>>, &[movegen::Play]),
 ) -> error::Returns<PreEndgame> {
     let threads = parallelism::available();
     // a pass's line: its depth (i8::MAX: to the end), its best move, its
@@ -5979,12 +6168,12 @@ fn solve_pre_endgame(
         )
     };
     let solved = listened(solver, quiet, printer, |solver| match passes {
-        Some(_) => solver.resume_peg_reporting(progress, limits, threads, &[], |pass| {
+        Some(_) => solver.resume_peg_reporting(progress, limits, threads, first, |pass| {
             let leader = &pass.leader;
             let value = (leader.win_pct, leader.expected_margin);
             say_pass(pass.depth, &leader.play, value, pass.moves)
         }),
-        None => solver.resume_peg(progress, limits, threads, &[]),
+        None => solver.resume_peg(progress, limits, threads, first),
     })?;
     if let Ok(result) = &solved
         && result.exact
@@ -9138,8 +9327,14 @@ mod tests {
                 endgame::PegBagRoots::Every,
             )
             .unwrap();
-            let solved =
-                solve_pre_endgame(&mut solver, &mut progress, &limits, (true, None), None).unwrap();
+            let solved = solve_pre_endgame(
+                &mut solver,
+                &mut progress,
+                &limits,
+                (true, None),
+                (None, &[]),
+            )
+            .unwrap();
             assert!(solved.exact);
             assert!(matches!(
                 &solved.best_move,
@@ -9300,7 +9495,7 @@ mod tests {
             progress,
             &endgame::Limits::NONE,
             (true, None),
-            None,
+            (None, &[]),
         );
         session.keep_endgame_solver(solver).unwrap();
         let solved = solved.unwrap();
@@ -9988,6 +10183,65 @@ mod tests {
         assert!(kept_best(job) == kept_best(&whole));
         let lines = passes(&said.lock().unwrap());
         assert!(!lines.is_empty());
+    }
+
+    #[test]
+    #[inline]
+    fn an_endgames_first_moves_are_steered() {
+        // only the best move searched, the answer stands; that move paused,
+        // the others answer; only it and it paused, nothing is left to search
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        let state = small_endgame(&mut session, (0, 0));
+        run(&mut session, "endgame").unwrap();
+        let whole = answered_at_once(&mut session, &state);
+        let mut solver = session.take_endgame_solver::<true>(&state, false).unwrap();
+        let mut line = Vec::new();
+        solver.collect_pv(state.turn, &mut line, &mut None).unwrap();
+        session.keep_endgame_solver(solver).unwrap();
+        let walk = session.walk_vocab().unwrap();
+        let snapshot = movegen::BoardSnapshot::new(
+            &state.board_tiles,
+            session.game_config,
+            &walk,
+            &session.klv,
+        );
+        let best = line[0].1.fmt(&snapshot).unwrap().to_string();
+        let best = best.rsplit_once(' ').unwrap().0.to_string();
+        run(&mut session, &format!("endgame only {best}")).unwrap();
+        run(&mut session, "endgame").unwrap();
+        assert_eq!(answered_at_once(&mut session, &state), whole);
+        run(&mut session, &format!("endgame pause {best}")).unwrap();
+        assert!(run(&mut session, "endgame").is_err());
+        run(&mut session, &format!("endgame resume {best}")).unwrap();
+        run(&mut session, "endgame").unwrap();
+        let mut others = super::Session::new(true, None, session.game_config, None).unwrap();
+        others.use_kwg("tiny", session.kwg.as_ref().unwrap().1.clone());
+        run(&mut others, "new 7").unwrap();
+        small_endgame(&mut others, (0, 0));
+        run(&mut others, &format!("endgame pause {best}")).unwrap();
+        run(&mut others, "endgame").unwrap();
+        let steer = &others.kept_endgame.as_ref().unwrap().steer;
+        let roots = steer.roots.as_ref().unwrap();
+        assert!(matches!(
+            roots.standing(&line[0].1),
+            endgame::PegBagStanding::Paused
+        ));
+        // with tiles in the bag, the best move removed, another is best
+        let mut pre = small_pre_endgame();
+        run(&mut pre, "endgame").unwrap();
+        let (_, Some((best, _, _))) = kept_best(&pre) else {
+            unreachable!("valued")
+        };
+        let walk = pre.walk_vocab().unwrap();
+        let snapshot =
+            movegen::BoardSnapshot::new(&pre.state.board_tiles, pre.game_config, &walk, &pre.klv);
+        let text = best.fmt(&snapshot).unwrap().to_string();
+        let text = text.rsplit_once(' ').unwrap().0.to_string();
+        run(&mut pre, &format!("endgame remove {text}")).unwrap();
+        run(&mut pre, "endgame").unwrap();
+        let (_, now) = kept_best(&pre);
+        assert!(now.is_some_and(|(play, _, _)| play != best));
     }
 
     #[test]
