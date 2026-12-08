@@ -69,7 +69,7 @@ struct OpennessMoves {
         help = "how many points of equity below the best a candidate may be"
     )]
     window: f64,
-    #[arg(long, default_value_t = 5, help = "how many candidates a move at most")]
+    #[arg(long, help = "how many candidates a move at most")]
     candidates: usize,
     #[arg(long, help = "print no progress")]
     quiet: bool,
