@@ -3,7 +3,7 @@
 use super::zone::{Footprint, Squares, footprint_on_board, zone_lanes_on_board};
 use super::{
     anagrams, bites, build, endgame, equity, error, game_config, game_state, glance, infer, klv,
-    kwg, move_filter, movegen, simmer, stats, text, win_pct,
+    kwg, move_filter, movegen, sim, simmer, stats, text, win_pct,
 };
 use rand::SeedableRng;
 use std::io::Write;
@@ -15,9 +15,41 @@ struct Candidate {
     equity_stats: stats::Stats,
     win_rate_stats: stats::Stats,
     first_iter: u64,
-    objectives: Vec<f64>, // from first_iter on, NaN while retired
-    pinned: bool,         // never retired for its results, only dropped
-    challenged_off: bool, // rolled out as taken back off the board
+    objectives: Vec<f64>,       // from first_iter on, NaN while retired
+    pinned: bool,               // never retired for its results, only dropped
+    challenged_off: bool,       // rolled out as taken back off the board
+    wins: Vec<f64>,             // chances to win, as objectives holds them
+    equities: Vec<f64>,         // equities, as objectives holds them
+    spread_stats: stats::Stats, // the equity's part in points
+    leaves_stats: stats::Stats, // the equity's part in leaves
+    plies: Vec<sim::SimPly>,    // each ply's
+    id: Option<u32>,            // the caller's for it
+    paused: bool,               // held out by the caller, not retired
+}
+
+impl Candidate {
+    // a candidate of the play with nothing rolled out yet
+    #[inline(always)]
+    fn fresh(play_index: usize, stream_id: u64, first_iter: u64, objectives: Vec<f64>) -> Self {
+        Self {
+            play_index,
+            stats: stats::Stats::new(),
+            stream_id,
+            equity_stats: stats::Stats::new(),
+            win_rate_stats: stats::Stats::new(),
+            first_iter,
+            objectives,
+            pinned: false,
+            challenged_off: false,
+            wins: Vec::new(),
+            equities: Vec::new(),
+            spread_stats: stats::Stats::new(),
+            leaves_stats: stats::Stats::new(),
+            plies: Vec::new(),
+            id: None,
+            paused: false,
+        }
+    }
 }
 
 pub const DEFAULT_NUM_SIM_ITERS: u64 = 1000;
@@ -201,7 +233,12 @@ pub fn stratum_at(decision_seed: u64, sim_iter: u64) -> f64 {
 pub const PRUNE_CADENCE: u64 = 16;
 
 #[inline(always)]
-fn rollout_objective<N: kwg::Node, L: kwg::Node, R: rand::Rng + SeedableRng + simmer::CopyState>(
+fn rollout_objective<
+    const LEAN: bool,
+    N: kwg::Node,
+    L: kwg::Node,
+    R: rand::Rng + SeedableRng + simmer::CopyState,
+>(
     simmer: &mut simmer::Simmer<R>,
     game_config: &game_config::GameConfig,
     graphs: &'_ movegen::Vocab<N>,
@@ -209,10 +246,11 @@ fn rollout_objective<N: kwg::Node, L: kwg::Node, R: rand::Rng + SeedableRng + si
     (play, challenged_off): (&movegen::Play, bool),
     table: Option<&win_pct::WinPctTable>,
 ) -> error::Returns<(f64, i32, f64)> {
-    let game_ended = if challenged_off {
-        simmer.simulate_challenged_off(game_config, graphs, klv)?
-    } else {
-        simmer.simulate(game_config, graphs, klv, play)?
+    let game_ended = match (LEAN, challenged_off) {
+        (true, true) => simmer.simulate_lean_challenged_off(game_config, graphs, klv)?,
+        (true, false) => simmer.simulate_lean(game_config, graphs, klv, play)?,
+        (false, true) => simmer.simulate_challenged_off(game_config, graphs, klv)?,
+        (false, false) => simmer.simulate(game_config, graphs, klv, play)?,
     };
     let final_spread = simmer.final_equity_spread()?;
     let win_prob = if simmer.wants_win_prob() {
@@ -285,8 +323,11 @@ fn normal_quantile(p: f64) -> f64 {
 pub fn paired_z_among(budget: u64, candidates: usize) -> f64 {
     let looks = (budget / PRUNE_CADENCE).max(1) as f64;
     let others = candidates.saturating_sub(1).max(1) as f64;
-    -normal_quantile(0.05 / (looks * others))
+    -normal_quantile(BEST_RETIRED / (looks * others))
 }
+
+// the chance a decision may retire its best candidate: one in twenty
+const BEST_RETIRED: f64 = 0.05;
 
 #[inline]
 pub fn z_among(z: f64, candidates: usize) -> f64 {
@@ -458,13 +499,28 @@ fn limit_surviving_candidates(
 // clock on two to eight threads with budgets of 100 to 3000
 #[inline]
 pub fn late_graph_pays(bag: usize, blank_off_board: bool, budget: u64, threads: usize) -> bool {
+    late_graph_pays_within(bag, blank_off_board, Some(budget), threads)
+}
+
+// the same, for a budget or none, a run of any length: where the bag holds
+// what a budget without end makes those bounds
+#[inline]
+fn late_graph_pays_within(
+    bag: usize,
+    blank_off_board: bool,
+    budget: Option<u64>,
+    threads: usize,
+) -> bool {
     if threads <= 1 {
         let blank_shift = if blank_off_board { 7.0 } else { 0.0 };
-        return bag as f64 <= 25.0 - 3000.0 / (budget as f64 + 200.0) - blank_shift;
+        let cost = budget.map_or(0.0, |budget| 3000.0 / (budget as f64 + 200.0));
+        return bag as f64 <= 25.0 - cost - blank_shift;
     }
     let blank_shift = if blank_off_board { 6.0 } else { 0.0 };
-    let share = budget as f64 / threads as f64;
-    bag as f64 <= 28.0 - 5250.0 / (share + 200.0) - blank_shift
+    let cost = budget.map_or(0.0, |budget| {
+        5250.0 / (budget as f64 / threads as f64 + 200.0)
+    });
+    bag as f64 <= 28.0 - cost - blank_shift
 }
 
 // Simmer can only be reused for the same game_config and kwg.
@@ -484,8 +540,8 @@ pub struct Simmer<
     klv: std::sync::Arc<klv::Klv<L>>, // a share of the leaves
     candidates: Vec<Candidate>,
     simmer: simmer::Simmer<R>,
-    num_sim_iters: u64,
-    num_sim_plies: usize,
+    num_sim_iters: Option<u64>,   // none: a sim begun by its caller
+    num_sim_plies: Option<usize>, // none: to the game's end
     retired: Vec<Candidate>,
     spare_objectives: Vec<Vec<f64>>, // emptied, for the next candidates
     iters_done: u64,
@@ -515,8 +571,18 @@ pub struct Simmer<
     late_board: Box<[u8]>, // the board the late graph was pruned for
     late_prune: LatePrune, // what each late graph is pruned with
     memory: Option<endgame::MemoryLimit>, // what the program stays within
+    #[cfg(not(target_family = "wasm"))]
     thread_kept: Vec<SimWorker<R>>, // the sim's threads, kept for its life
     spare_plays: Vec<usize>, // the last block's plays, for the next
+    serial_rows: SimRows,  // an iteration's rows, run on no thread
+    ply_offsets: Vec<usize>, // where each row's plies start
+    part: u64,             // a sim begin_open began: its part
+    parts: u64,            // of how many parts
+    open: bool,            // whether begin_open began it
+    lean: bool,            // whether its rollouts take the lean arm
+    behind: Vec<bool>,     // scratch its looks and changes use
+    spare_state: game_state::GameState,
+    spare_packed: Vec<simmer::KeptLeaves>,
 }
 
 // what a sim's late graph is pruned with, kept from one decision to the next:
@@ -558,14 +624,28 @@ type LateGraph = (
     Option<std::sync::Arc<kwg::Kwg<kwg::Node24>>>,
 );
 
-// a sim thread: where its jobs go (the iterations after lo up to hi, and the
-// decision's seed), where it says each is done, and what it works in: its
-// simmer, its rows, and the state each iteration is restored to; and what all
-// the threads share: the plays of the block they roll out (each with whether
-// it is challenged off), and the late graph they roll out on while a run lends
-// it to them
+// a sim thread's job: the iterations after lo up to hi, the decision's seed,
+// which part of how many the sim is, whether its rollouts take the lean arm,
+// the most plies a row lists, and the memory limit
+#[cfg(not(target_family = "wasm"))]
+struct Job {
+    lo: u64,
+    hi: u64,
+    decision_seed: u64,
+    part: (u64, u64),
+    lean: bool,
+    plies: usize,
+    memory: Option<endgame::MemoryLimit>,
+}
+
+// a sim thread: where its jobs go, where it says each is done, and what it
+// works in: its simmer, its rows, and the state each iteration is restored to;
+// and what all the threads share: the plays of the block they roll out (each
+// with whether it is challenged off), and the late graph they roll out on
+// while a run lends it to them
+#[cfg(not(target_family = "wasm"))]
 type SimWorker<R> = (
-    std::sync::mpsc::SyncSender<(u64, u64, u64)>,
+    std::sync::mpsc::SyncSender<Job>,
     std::sync::mpsc::Receiver<error::Returns<()>>,
     std::sync::Arc<std::sync::Mutex<(simmer::Simmer<R>, SimRows, game_state::GameState)>>,
     std::sync::Arc<std::sync::RwLock<Vec<(movegen::Play, bool)>>>,
@@ -573,11 +653,16 @@ type SimWorker<R> = (
 );
 
 // a block's rows, by iteration and then by play: the objectives, and when
-// observing, the equities and win rates
+// observing, the equities and win rates, the equities' parts in points and in
+// leaves, and the plies each rollout played (as many as num_plies says)
 pub struct SimRows {
     pub objective: Vec<f64>,
     pub equity: Vec<f64>,
     pub win_rate: Vec<f64>,
+    pub points: Vec<f64>,
+    pub leaves: Vec<f64>,
+    pub num_plies: Vec<usize>,
+    pub plies: Vec<simmer::PlyPlayed>,
 }
 
 impl SimRows {
@@ -587,6 +672,24 @@ impl SimRows {
         self.objective.clear();
         self.equity.clear();
         self.win_rate.clear();
+        self.points.clear();
+        self.leaves.clear();
+        self.num_plies.clear();
+        self.plies.clear();
+    }
+
+    // none, to be filled
+    #[inline(always)]
+    fn new() -> Self {
+        Self {
+            objective: Vec::new(),
+            equity: Vec::new(),
+            win_rate: Vec::new(),
+            points: Vec::new(),
+            leaves: Vec::new(),
+            num_plies: Vec::new(),
+            plies: Vec::new(),
+        }
     }
 
     #[inline(always)]
@@ -598,8 +701,14 @@ impl SimRows {
         let room = |list: &mut Vec<f64>| {
             endgame::room_in(memory, list, size.saturating_sub(list.len())).is_ok()
         };
+        let num_plies = size.saturating_sub(self.num_plies.len());
         room(&mut self.objective)
-            && (!OBSERVE || (room(&mut self.equity) && room(&mut self.win_rate)))
+            && (!OBSERVE
+                || (room(&mut self.equity)
+                    && room(&mut self.win_rate)
+                    && room(&mut self.points)
+                    && room(&mut self.leaves)
+                    && endgame::room_in(memory, &mut self.num_plies, num_plies).is_ok()))
     }
 
     // append a copy of the rows of the iterations that follow these
@@ -608,6 +717,10 @@ impl SimRows {
         self.objective.extend_from_slice(&later.objective);
         self.equity.extend_from_slice(&later.equity);
         self.win_rate.extend_from_slice(&later.win_rate);
+        self.points.extend_from_slice(&later.points);
+        self.leaves.extend_from_slice(&later.leaves);
+        self.num_plies.extend_from_slice(&later.num_plies);
+        self.plies.extend_from_slice(&later.plies);
     }
 
     // append the rows of the iterations that follow these
@@ -628,16 +741,91 @@ struct RowsOf<'a, 'g, N: kwg::Node, L: kwg::Node> {
     decision_seed: u64,
     late_graph: Option<&'g LateGraph>,
     memory: Option<endgame::MemoryLimit>, // what the program stays within
+    plies: usize,                         // the most plies a row lists
+    part: (u64, u64),                     // which part of how many the sim is
 }
 
 impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
+    // one iteration's rows for plays (each with whether it is rolled out
+    // challenged off), appended to rows, on a simmer prepared as pristine is,
+    // which the iteration is restored to, on the late graph if given; the
+    // iteration seeded by its index alone
+    #[inline(always)]
+    fn push_iteration<
+        'p,
+        const OBSERVE: bool,
+        const LEAN: bool,
+        R: rand::Rng + SeedableRng + simmer::CopyState,
+    >(
+        &self,
+        simmer: &mut simmer::Simmer<R>,
+        pristine: &game_state::GameState,
+        sim_iter: u64,
+        plays: impl Iterator<Item = (&'p movegen::Play, bool)>,
+        late: Option<&movegen::Vocab<kwg::Node24>>,
+        rows: &mut SimRows,
+    ) -> error::Returns<()> {
+        // a part's iterations are part + 1, part + 1 + parts, and so on of one
+        // sim's
+        let (part, parts) = self.part;
+        let sim_iter = (part + 1).wrapping_add(parts.wrapping_mul(sim_iter - 1));
+        simmer.restore_prepared(pristine);
+        simmer.reseed(mix(self.decision_seed, sim_iter));
+        simmer.prepare_iteration(Some(stratum_at(self.decision_seed, sim_iter)))?;
+        for (play, challenged_off) in plays {
+            let (value, sim_spread, win_prob) = match late {
+                Some(late) => rollout_objective::<LEAN, _, _, _>(
+                    simmer,
+                    self.game_config,
+                    late,
+                    self.klv,
+                    (play, challenged_off),
+                    self.win_pct_table,
+                )?,
+                None => rollout_objective::<LEAN, _, _, _>(
+                    simmer,
+                    self.game_config,
+                    self.graphs,
+                    self.klv,
+                    (play, challenged_off),
+                    self.win_pct_table,
+                )?,
+            };
+            rows.objective.push(value);
+            if OBSERVE {
+                rows.equity.push(simmer::spread_points(sim_spread));
+                rows.win_rate.push(win_prob);
+                let (points, leaves) = simmer.final_spread_and_leaves()?;
+                let points =
+                    (points.checked_sub(simmer.initial_score_spread)).ok_or("score overflow")?;
+                rows.points.push(simmer::spread_points(points));
+                rows.leaves.push(simmer::spread_points(leaves));
+                let played = simmer.plies_played();
+                let num_plies = played.len().min(self.plies);
+                if endgame::room_in(self.memory.as_ref(), &mut rows.plies, num_plies).is_err() {
+                    return Err(out_of_memory());
+                }
+                rows.plies.extend_from_slice(&played[..num_plies]);
+                rows.num_plies.push(num_plies);
+            }
+        }
+        if simmer.out_of_memory() {
+            return Err(out_of_memory());
+        }
+        Ok(())
+    }
+
     // the rows of the iterations after lo up to hi for plays (each with
     // whether it is rolled out challenged off), in place of those held, on a
     // simmer prepared as pristine is, which each iteration is restored to; the
     // rows and the rollouts within the memory limit, the block refused out of
     // memory where it has no room for them
     #[inline]
-    fn push_rows<const OBSERVE: bool, R: rand::Rng + SeedableRng + simmer::CopyState>(
+    fn push_rows<
+        const OBSERVE: bool,
+        const LEAN: bool,
+        R: rand::Rng + SeedableRng + simmer::CopyState,
+    >(
         &self,
         simmer: &mut simmer::Simmer<R>,
         pristine: &game_state::GameState,
@@ -656,37 +844,15 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
             movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
         });
         for sim_iter in lo + 1..=hi {
-            simmer.restore_prepared(pristine);
-            simmer.reseed(mix(self.decision_seed, sim_iter));
-            simmer.prepare_iteration(Some(stratum_at(self.decision_seed, sim_iter)))?;
-            for &(ref play, challenged_off) in plays {
-                let (value, sim_spread, win_prob) = match &late {
-                    Some(late) => rollout_objective(
-                        simmer,
-                        self.game_config,
-                        late,
-                        self.klv,
-                        (play, challenged_off),
-                        self.win_pct_table,
-                    )?,
-                    None => rollout_objective(
-                        simmer,
-                        self.game_config,
-                        self.graphs,
-                        self.klv,
-                        (play, challenged_off),
-                        self.win_pct_table,
-                    )?,
-                };
-                rows.objective.push(value);
-                if OBSERVE {
-                    rows.equity.push(simmer::spread_points(sim_spread));
-                    rows.win_rate.push(win_prob);
-                }
-            }
-            if simmer.out_of_memory() {
-                return Err(out_of_memory());
-            }
+            let plays = plays.iter().map(|(play, off)| (play, *off));
+            self.push_iteration::<OBSERVE, LEAN, R>(
+                simmer,
+                pristine,
+                sim_iter,
+                plays,
+                late.as_ref(),
+                rows,
+            )?;
         }
         Ok(())
     }
@@ -697,9 +863,296 @@ fn out_of_memory() -> error::BoxAnyError {
     error::new("out_of_memory".into()).into()
 }
 
+// a candidate of a sim as its caller reads it: its stream, the caller's id for
+// it, its play, whether it was challenged off, its static equity, where it
+// stands, whether it is pinned, the iteration it joined at, its rollouts'
+// chances to win and equities from then on (NaN where it sat one out), and the
+// statistics of its rollouts: their objective, equity, that equity's parts in
+// points and in leaves, chance to win, and each ply's
+pub struct OpenCandidate<'c> {
+    pub stream_id: u64,
+    pub id: Option<u32>,
+    pub play: &'c movegen::Play,
+    pub challenged_off: bool,
+    pub static_equity: f64,
+    pub state: sim::SimState,
+    pub pinned: bool,
+    pub first_iter: u64,
+    pub wins: &'c [f64],
+    pub equities: &'c [f64],
+    pub objective: &'c stats::Stats,
+    pub equity: &'c stats::Stats,
+    pub spread: &'c stats::Stats,
+    pub leaves: &'c stats::Stats,
+    pub win: &'c stats::Stats,
+    pub plies: &'c [sim::SimPly],
+}
+
+// whether an error is a sim's running out of memory
+#[inline]
+pub fn is_out_of_memory(e: &error::BoxAnyError) -> bool {
+    e.to_string() == "out_of_memory"
+}
+
+// take in rows of iterations for the candidates, by iteration and then by
+// candidate, each candidate's in iteration order (combining variances is not
+// associative in floating point), within the memory limit; when observing,
+// offsets is where each row's plies start
+#[inline(always)]
+fn take_rows<const OBSERVE: bool>(
+    candidates: &mut [Candidate],
+    rows: &SimRows,
+    (iterations, rack_size): (usize, usize),
+    memory: Option<&endgame::MemoryLimit>,
+    offsets: &mut Vec<usize>,
+) -> error::Returns<()> {
+    let num_candidates = candidates.len();
+    let size = iterations * num_candidates;
+    if !candidates.iter_mut().all(|candidate| {
+        endgame::room_in(memory, &mut candidate.objectives, iterations).is_ok()
+            && (!OBSERVE
+                || (endgame::room_in(memory, &mut candidate.wins, iterations).is_ok()
+                    && endgame::room_in(memory, &mut candidate.equities, iterations).is_ok()))
+    }) {
+        return Err(out_of_memory());
+    }
+    if OBSERVE {
+        offsets.clear();
+        if endgame::room_in(memory, offsets, size).is_err() {
+            return Err(out_of_memory());
+        }
+        let mut at = 0;
+        for &num_plies in &rows.num_plies[..size] {
+            offsets.push(at);
+            at += num_plies;
+        }
+        let most = rows.num_plies[..size].iter().copied().max().unwrap_or(0);
+        if !(candidates.iter_mut()).all(|candidate| {
+            let more = most.saturating_sub(candidate.plies.len());
+            endgame::room_in(memory, &mut candidate.plies, more).is_ok()
+        }) {
+            return Err(out_of_memory());
+        }
+    }
+    for (candidate_index, candidate) in candidates.iter_mut().enumerate() {
+        for k in (candidate_index..size).step_by(num_candidates) {
+            candidate.stats.update(rows.objective[k]);
+            candidate.objectives.push(rows.objective[k]);
+            if OBSERVE {
+                candidate.equity_stats.update(rows.equity[k]);
+                candidate.win_rate_stats.update(rows.win_rate[k]);
+                candidate.wins.push(rows.win_rate[k]);
+                candidate.equities.push(rows.equity[k]);
+                candidate.spread_stats.update(rows.points[k]);
+                candidate.leaves_stats.update(rows.leaves[k]);
+                let num_plies = rows.num_plies[k];
+                if candidate.plies.len() < num_plies {
+                    candidate
+                        .plies
+                        .resize_with(num_plies, sim::SimPly::unreached);
+                }
+                let played = &rows.plies[offsets[k]..offsets[k] + num_plies];
+                for (ply, played) in candidate.plies.iter_mut().zip(played) {
+                    ply.score.update(simmer::spread_points(played.score));
+                    ply.bingo
+                        .update(f64::from(u8::from(usize::from(played.tiles) == rack_size)));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// how a chance to win has its game
+enum Outcome {
+    Won,
+    Lost,
+    Open,
+}
+
+// a chance to win within decided of 1 has its game won, within it of 0 lost
+#[inline(always)]
+fn outcome(win: f64, decided: f64) -> Outcome {
+    if win >= 1.0 - decided {
+        Outcome::Won
+    } else if win <= decided {
+        Outcome::Lost
+    } else {
+        Outcome::Open
+    }
+}
+
+// the candidate a page sorting by the chance to win lists first: if any game
+// is won, the won one of the highest equity; if every game is lost, the one of
+// the highest equity; else the one of the highest chance to win
+#[inline(always)]
+fn leader(candidates: &[Candidate], decided: f64) -> Option<usize> {
+    let all = || candidates.iter().enumerate();
+    let by_equity = |(_, a): &(usize, &Candidate), (_, b): &(usize, &Candidate)| {
+        a.equity_stats.mean().total_cmp(&b.equity_stats.mean())
+    };
+    let won = |(_, c): &(usize, &Candidate)| {
+        matches!(outcome(c.win_rate_stats.mean(), decided), Outcome::Won)
+    };
+    let led = if all().any(|c| won(&c)) {
+        all().filter(won).max_by(by_equity)
+    } else if all().all(|(_, c)| matches!(outcome(c.win_rate_stats.mean(), decided), Outcome::Lost))
+    {
+        all().max_by(by_equity)
+    } else {
+        all().max_by(|(_, a), (_, b)| (a.win_rate_stats.mean()).total_cmp(&b.win_rate_stats.mean()))
+    };
+    led.map(|(at, _)| at)
+}
+
+// whether a candidate is compared with the leader by equity: when both games
+// are won, or both lost, the chance to win cannot tell them apart
+#[inline(always)]
+fn by_equity(win: f64, lead_win: f64, decided: f64) -> bool {
+    matches!(
+        (outcome(win, decided), outcome(lead_win, decided)),
+        (Outcome::Won, Outcome::Won) | (Outcome::Lost, Outcome::Lost)
+    )
+}
+
+// at a look, the caller's pruning: each candidate behind the leader on the
+// iterations both ran retired, behind by the chance to win, or, where the
+// chance to win cannot tell them apart, by equity, by z standard errors split
+// over the candidates; the rest kept in their order; behind, the scratch
+#[inline(always)]
+fn pruning_look(
+    candidates: &mut Vec<Candidate>,
+    retired: &mut Vec<Candidate>,
+    pruning: &sim::Pruning,
+    behind: &mut Vec<bool>,
+) {
+    let decided = pruning.decided;
+    let Some(lead) = leader(candidates, decided) else {
+        return;
+    };
+    let z = z_among(pruning.z, candidates.len());
+    let lead = &candidates[lead];
+    behind.clear();
+    behind.extend(candidates.iter().map(|c| {
+        let (mine, leads) =
+            if by_equity(c.win_rate_stats.mean(), lead.win_rate_stats.mean(), decided) {
+                (&c.equities, &lead.equities)
+            } else {
+                (&c.wins, &lead.wins)
+            };
+        !c.pinned && behind_paired(mine, c.first_iter, leads, lead.first_iter, z)
+    }));
+    let mut flags = behind.iter();
+    retired.extend(candidates.extract_if(.., |_| flags.next().is_some_and(|&b| b)));
+}
+
+// how a run prunes at its looks: as a decision's budget says, as the caller's
+// pruning says, or not at all
+pub enum Prune<'p> {
+    Budget,
+    Every(&'p sim::Pruning),
+    Off,
+}
+
+// how a run looks at its candidates: every cadence iterations, pruning as it
+// says, running on while at least least of them are in
+struct Looks<'p> {
+    prune: Prune<'p>,
+    cadence: u64,
+    least: usize,
+}
+
+// a decision's looks: every PRUNE_CADENCE iterations by its budget, until one
+// candidate is left
+const BUDGET_LOOKS: Looks<'static> = Looks {
+    prune: Prune::Budget,
+    cadence: PRUNE_CADENCE,
+    least: 2,
+};
+
+// at a look with no budget, at iterations: each candidate behind the leader
+// retired where the stitched boundary holds at every look at once, the chance
+// of ever retiring the best behind another split over the others
+#[inline(always)]
+fn stitched_look(candidates: &mut Vec<Candidate>, retired: &mut Vec<Candidate>, at: u64) {
+    let others = candidates.len().saturating_sub(1).max(1) as f64;
+    retire_paired(candidates, retired, stitched_z(at, BEST_RETIRED / others));
+}
+
+// at a look at iterations, as looks says, by the budget if any
+#[inline(always)]
+fn look_at(
+    looks: &Looks<'_>,
+    (candidates, retired, behind): (&mut Vec<Candidate>, &mut Vec<Candidate>, &mut Vec<bool>),
+    budget: Option<u64>,
+    at: u64,
+) {
+    if !at.is_multiple_of(looks.cadence) {
+        return;
+    }
+    match looks.prune {
+        Prune::Budget => match budget {
+            Some(budget) => budget_look(candidates, retired, budget, at),
+            None => stitched_look(candidates, retired, at),
+        },
+        Prune::Every(pruning) => pruning_look(candidates, retired, pruning, behind),
+        Prune::Off => {}
+    }
+}
+
+// a sim its caller begins: the plies each rollout plays after its candidate
+// (none: every ply to the game's end), whether every seat but the mover's
+// passes in them, the leaves the opponent may hold (listed with their weights,
+// and packed, each in place of any listed for its seat), and which part of how
+// many the sim is (its iterations part + 1, part + 1 + parts, and so on of one
+// sim's)
+pub struct Opening<'o> {
+    pub plies: Option<usize>,
+    pub opponents_pass: bool,
+    pub kept_leaves: &'o [(Vec<u8>, f64)],
+    pub packed: &'o [simmer::KeptLeaves],
+    pub part: u64,
+    pub parts: std::num::NonZeroU64,
+}
+
+// at a look, budget the decision's, at iterations: each candidate behind the
+// leader beyond the budget's doubt retired, then the field cut to what the
+// looks left can tell apart
+#[inline(always)]
+fn budget_look(
+    candidates: &mut Vec<Candidate>,
+    retired: &mut Vec<Candidate>,
+    budget: u64,
+    at: u64,
+) {
+    const Z: f64 = 1.96; // 95% confidence interval
+    let z = paired_z_among(budget, candidates.len());
+    retire_paired(candidates, retired, z);
+    let prune_periods_remaining = budget.saturating_sub(at) / PRUNE_CADENCE;
+    limit_surviving_candidates(
+        candidates,
+        retired,
+        Z,
+        1 + 2 * prune_periods_remaining as usize,
+    );
+}
+
 // what a sim's caller does at a look (Simmer::resume_looking): given the
 // iterations done so far of those asked for and the candidates still in
 pub type Look<'l> = dyn FnMut(u64, usize) -> error::Returns<()> + 'l;
+
+// how a sim runs but for its budget and plies, as SimmerParams says
+pub struct OpenRun<'a> {
+    pub sim_threads: usize,
+    pub win_pct_table: Option<&'a std::sync::Arc<win_pct::WinPctTable>>,
+    pub quiet: bool,
+    pub memory: Option<endgame::MemoryLimit>,
+    pub positional: Option<PositionalTerm>,
+    pub dynamic_root: Option<klv::DynamicLeavesRef<'a>>,
+    pub turn_time: Option<std::time::Duration>,
+    pub endgame_search: Option<simmer::EndgameSearch>,
+    pub emptying_search: Option<simmer::EmptyingSearch>,
+}
 
 pub struct SimmerParams<'a> {
     pub num_sim_iters: u64,
@@ -745,6 +1198,61 @@ impl<
         vocab: &movegen::Vocab<N>,
         klv: &std::sync::Arc<klv::Klv<L>>,
         params: SimmerParams<'a>,
+        rng: R,
+    ) -> Self {
+        let SimmerParams {
+            num_sim_iters,
+            num_sim_plies,
+            sim_threads,
+            win_pct_table,
+            quiet,
+            memory,
+            positional,
+            dynamic_root,
+            turn_time,
+            endgame_search,
+            emptying_search,
+        } = params;
+        let run = OpenRun {
+            sim_threads,
+            win_pct_table,
+            quiet,
+            memory,
+            positional,
+            dynamic_root,
+            turn_time,
+            endgame_search,
+            emptying_search,
+        };
+        Self::made(
+            (game_config, vocab, klv),
+            (Some(num_sim_iters), Some(num_sim_plies)),
+            run,
+            rng,
+        )
+    }
+
+    // a sim its caller begins (begin_open) and runs (run_open), with no
+    // budget, run as given
+    pub fn open(
+        game_config: &'a std::sync::Arc<game_config::GameConfig>,
+        vocab: &movegen::Vocab<N>,
+        klv: &std::sync::Arc<klv::Klv<L>>,
+        run: OpenRun<'a>,
+        rng: R,
+    ) -> Self {
+        Self::made((game_config, vocab, klv), (None, None), run, rng)
+    }
+
+    #[inline]
+    fn made(
+        (game_config, vocab, klv): (
+            &'a std::sync::Arc<game_config::GameConfig>,
+            &movegen::Vocab<N>,
+            &std::sync::Arc<klv::Klv<L>>,
+        ),
+        (num_sim_iters, num_sim_plies): (Option<u64>, Option<usize>),
+        params: OpenRun<'a>,
         mut rng: R,
     ) -> Self {
         let decision_seed = rng.next_u64();
@@ -764,8 +1272,8 @@ impl<
                     emptying_search: params.emptying_search,
                 },
             ),
-            num_sim_iters: params.num_sim_iters,
-            num_sim_plies: params.num_sim_plies,
+            num_sim_iters,
+            num_sim_plies,
             retired: Vec::new(),
             spare_objectives: Vec::new(),
             iters_done: 0,
@@ -803,8 +1311,18 @@ impl<
                 spare_kad: None,
                 arm_scratch: Default::default(),
             },
+            #[cfg(not(target_family = "wasm"))]
             thread_kept: Vec::new(),
             spare_plays: Vec::new(),
+            serial_rows: SimRows::new(),
+            ply_offsets: Vec::new(),
+            part: 0,
+            parts: 1,
+            open: false,
+            lean: false,
+            behind: Vec::new(),
+            spare_state: game_state::GameState::new(game_config),
+            spare_packed: Vec::new(),
         }
     }
 
@@ -854,17 +1372,12 @@ impl<
         }
         candidates.reserve(num_plays);
         for idx in 0..num_plays {
-            candidates.push(Candidate {
-                play_index: idx,
-                stats: stats::Stats::new(),
-                stream_id: idx as u64,
-                equity_stats: stats::Stats::new(),
-                win_rate_stats: stats::Stats::new(),
-                first_iter: 1,
-                objectives: self.spare_objectives.pop().unwrap_or_default(),
-                pinned: false,
-                challenged_off: false,
-            });
+            candidates.push(Candidate::fresh(
+                idx,
+                idx as u64,
+                1,
+                self.spare_objectives.pop().unwrap_or_default(),
+            ));
         }
         candidates
     }
@@ -916,17 +1429,12 @@ impl<
     pub fn add_play(&mut self, play_index: usize) -> u64 {
         let stream_id = self.next_stream_id;
         self.next_stream_id += 1;
-        self.candidates.push(Candidate {
+        self.candidates.push(Candidate::fresh(
             play_index,
-            stats: stats::Stats::new(),
             stream_id,
-            equity_stats: stats::Stats::new(),
-            win_rate_stats: stats::Stats::new(),
-            first_iter: self.iters_done + 1,
-            objectives: self.spare_objectives.pop().unwrap_or_default(),
-            pinned: false,
-            challenged_off: false,
-        });
+            self.iters_done + 1,
+            self.spare_objectives.pop().unwrap_or_default(),
+        ));
         stream_id
     }
 
@@ -942,12 +1450,27 @@ impl<
         stream_id
     }
 
+    // the candidate of a stream, in or out, and whether it is in
+    #[inline(always)]
+    fn stream_mut(&mut self, stream_id: u64) -> Option<(&mut Candidate, bool)> {
+        let at = self
+            .candidates
+            .iter()
+            .position(|c| c.stream_id == stream_id);
+        match at {
+            Some(at) => Some((&mut self.candidates[at], true)),
+            None => (self.retired.iter_mut())
+                .find(|c| c.stream_id == stream_id)
+                .map(|c| (c, false)),
+        }
+    }
+
     // keep the candidate in this stream in the sim whatever its results, until
-    // it is dropped; false for a stream not in the sim
+    // it is dropped; false for a stream not in the sim, in or out
     #[inline]
     pub fn pin_stream(&mut self, stream_id: u64) -> bool {
-        match (self.candidates.iter_mut()).find(|candidate| candidate.stream_id == stream_id) {
-            Some(candidate) => {
+        match self.stream_mut(stream_id) {
+            Some((candidate, _)) => {
                 candidate.pinned = true;
                 true
             }
@@ -1012,6 +1535,11 @@ impl<
             let next = candidate.first_iter + candidate.objectives.len() as u64;
             for _ in next..=self.iters_done {
                 candidate.objectives.push(f64::NAN);
+            }
+            if OBSERVE {
+                let len = candidate.objectives.len();
+                candidate.wins.resize(len, f64::NAN);
+                candidate.equities.resize(len, f64::NAN);
             }
             self.candidates.push(candidate);
             true
@@ -1099,7 +1627,7 @@ impl<
             left -= cost;
             looks += 1;
         }
-        self.num_sim_iters = next_look.saturating_add(PRUNE_CADENCE.saturating_mul(looks));
+        self.num_sim_iters = Some(next_look.saturating_add(PRUNE_CADENCE.saturating_mul(looks)));
         Ok(())
     }
 }
@@ -1111,17 +1639,24 @@ fn tick(
     decision_t0: Option<std::time::Instant>,
     ticked: &mut u64,
     sim_iter: u64,
-    budget: u64,
+    budget: Option<u64>,
     num_candidates: usize,
 ) {
     if let Some(t0) = decision_t0 {
         let secs = t0.elapsed().as_secs();
         if secs > *ticked {
             *ticked = secs;
-            writeln!(
-                std::io::stdout(),
-                "After {secs} seconds, doing iteration {sim_iter} of {budget} with {num_candidates} candidates"
-            )
+            let mut out = std::io::stdout();
+            match budget {
+                Some(budget) => writeln!(
+                    out,
+                    "After {secs} seconds, doing iteration {sim_iter} of {budget} with {num_candidates} candidates"
+                ),
+                None => writeln!(
+                    out,
+                    "After {secs} seconds, doing iteration {sim_iter} with {num_candidates} candidates"
+                ),
+            }
             .ok();
         }
     }
@@ -2516,99 +3051,105 @@ impl<
     fn run_iterations(
         &mut self,
         move_generator: &movegen::KurniaMoveGenerator,
-        budget: u64,
-        count: u64,
+        (budget, count): (Option<u64>, u64),
+        looks: &Looks<'_>,
         look: &mut Look<'_>,
     ) -> error::Returns<()> {
-        if self.candidates.len() < 2 || self.turn_time_up() {
+        if self.candidates.len() < looks.least || self.turn_time_up() {
             return Ok(());
         }
 
         #[cfg(not(target_family = "wasm"))]
         if self.sim_threads > 1 {
-            return self.run_iterations_parallel(move_generator, count, look);
+            return self.run_iterations_parallel(move_generator, count, looks, look);
         }
+        if self.lean {
+            self.run_serial::<true>(move_generator, (budget, count), looks, look)
+        } else {
+            self.run_serial::<false>(move_generator, (budget, count), looks, look)
+        }
+    }
+
+    // run_iterations's on no thread, by the lean arm or the other; its
+    // candidates are put back whatever comes of it
+    #[inline(always)]
+    fn run_serial<const LEAN: bool>(
+        &mut self,
+        move_generator: &movegen::KurniaMoveGenerator,
+        (budget, count): (Option<u64>, u64),
+        looks: &Looks<'_>,
+        look: &mut Look<'_>,
+    ) -> error::Returns<()> {
         let mut candidates = std::mem::take(&mut self.candidates);
         let mut retired = std::mem::take(&mut self.retired);
-        const Z: f64 = 1.96; // 95% confidence interval
+        let mut rows = std::mem::replace(&mut self.serial_rows, SimRows::new());
         let start = self.iters_done;
         let memory = self.memory.clone();
         self.simmer.begin_within(memory.clone());
         let late = self.late_graph.as_ref().map(|(late, tables, kad)| {
             movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
         });
-        for sim_iter in (start + 1)..=(start + count) {
-            self.iters_done = sim_iter;
-            self.simmer.restore_prepared(&self.prepared_pristine);
-            self.simmer.reseed(mix(self.decision_seed, sim_iter));
-            self.simmer
-                .prepare_iteration(Some(stratum_at(self.decision_seed, sim_iter)))?;
-            for candidate in candidates.iter_mut() {
-                let play = &move_generator.plays[candidate.play_index].play;
-                let (value, sim_spread, win_prob) = match &late {
-                    Some(late) => rollout_objective(
-                        &mut self.simmer,
-                        self.game_config,
-                        late,
-                        &self.rollout_klv,
-                        (play, candidate.challenged_off),
-                        self.win_pct_table.map(|table| &**table),
-                    )?,
-                    None => rollout_objective(
-                        &mut self.simmer,
-                        self.game_config,
-                        &self.graphs,
-                        &self.rollout_klv,
-                        (play, candidate.challenged_off),
-                        self.win_pct_table.map(|table| &**table),
-                    )?,
-                };
-                if endgame::room_in(memory.as_ref(), &mut candidate.objectives, 1).is_err() {
-                    return Err(out_of_memory());
-                }
-                candidate.stats.update(value);
-                candidate.objectives.push(value);
-                if OBSERVE {
-                    candidate
-                        .equity_stats
-                        .update(simmer::spread_points(sim_spread));
-                    candidate.win_rate_stats.update(win_prob);
-                }
-            }
-            if self.simmer.out_of_memory() {
-                return Err(out_of_memory());
-            }
-            tick(
-                self.decision_t0,
-                &mut self.ticked,
-                sim_iter,
-                budget,
-                candidates.len(),
-            );
-            if sim_iter % PRUNE_CADENCE == 0 {
-                let z = paired_z_among(budget, candidates.len());
-                retire_paired(&mut candidates, &mut retired, z);
-
-                let prune_periods_remaining = budget.saturating_sub(sim_iter) / PRUNE_CADENCE;
-                limit_surviving_candidates(
+        let rows_of = RowsOf {
+            game_config: self.game_config,
+            graphs: &self.graphs,
+            klv: &self.rollout_klv,
+            win_pct_table: self.win_pct_table.map(|table| &**table),
+            decision_seed: self.decision_seed,
+            late_graph: None,
+            memory: memory.clone(),
+            plies: self.num_sim_plies.unwrap_or(usize::MAX),
+            part: (self.part, self.parts),
+        };
+        let rack_size = usize::from(self.game_config.rack_size());
+        let result = (|| -> error::Returns<()> {
+            for sim_iter in (start + 1)..=(start + count) {
+                rows.clear();
+                let plays = (candidates.iter())
+                    .map(|c| (&move_generator.plays[c.play_index].play, c.challenged_off));
+                rows_of.push_iteration::<OBSERVE, LEAN, R>(
+                    &mut self.simmer,
+                    &self.prepared_pristine,
+                    sim_iter,
+                    plays,
+                    late.as_ref(),
+                    &mut rows,
+                )?;
+                take_rows::<OBSERVE>(
                     &mut candidates,
-                    &mut retired,
-                    Z,
-                    1 + 2 * prune_periods_remaining as usize,
+                    &rows,
+                    (1, rack_size),
+                    memory.as_ref(),
+                    &mut self.ply_offsets,
+                )?;
+                self.iters_done = sim_iter;
+                tick(
+                    self.decision_t0,
+                    &mut self.ticked,
+                    sim_iter,
+                    budget,
+                    candidates.len(),
                 );
-            }
-            let out_of_time = self.turn_time_up();
-            if sim_iter % PRUNE_CADENCE == 0 || sim_iter == start + count || out_of_time {
-                look(sim_iter - start, candidates.len())?;
-                if candidates.len() < 2 || out_of_time {
-                    break;
+                let held = (&mut candidates, &mut retired, &mut self.behind);
+                look_at(looks, held, budget, sim_iter);
+                let out_of_time =
+                    (self.turn_clock).is_some_and(|(began, time)| began.elapsed() >= time);
+                if sim_iter.is_multiple_of(looks.cadence)
+                    || sim_iter == start + count
+                    || out_of_time
+                {
+                    look(sim_iter - start, candidates.len())?;
+                    if candidates.len() < looks.least || out_of_time {
+                        break;
+                    }
                 }
             }
-        }
+            Ok(())
+        })();
         self.simmer.restore_prepared(&self.prepared_pristine);
         self.candidates = candidates;
         self.retired = retired;
-        Ok(())
+        self.serial_rows = rows;
+        result
     }
 
     // the next block to roll out: from the iterations done up to the next look
@@ -2617,7 +3158,13 @@ impl<
     // made in the memory of the spare one, which a run puts back
     #[inline]
     pub fn next_block(&mut self, end: u64) -> Option<SimBlock> {
-        if self.candidates.len() < 2 || self.iters_done >= end {
+        self.next_block_by(end, &BUDGET_LOOKS)
+    }
+
+    // the same, by looks
+    #[inline]
+    fn next_block_by(&mut self, end: u64, looks: &Looks<'_>) -> Option<SimBlock> {
+        if self.candidates.len() < looks.least || self.iters_done >= end {
             return None;
         }
         let lo = self.iters_done;
@@ -2626,7 +3173,7 @@ impl<
         plays.extend(self.candidates.iter().map(|candidate| candidate.play_index));
         Some(SimBlock {
             lo,
-            hi: end.min((lo / PRUNE_CADENCE + 1) * PRUNE_CADENCE),
+            hi: end.min((lo / looks.cadence + 1) * looks.cadence),
             plays,
         })
     }
@@ -2665,13 +3212,9 @@ impl<
     ) -> error::Returns<SimRows> {
         let mut simmer = self.simmer.prepared_clone(self.game_config)?;
         let pristine = simmer.prepared_state().clone();
-        let mut rows = SimRows {
-            objective: Vec::new(),
-            equity: Vec::new(),
-            win_rate: Vec::new(),
-        };
+        let mut rows = SimRows::new();
         let plays = self.block_plays(move_generator, plays).collect::<Vec<_>>();
-        (self.rows_of(self.late_graph.as_ref())).push_rows::<OBSERVE, R>(
+        (self.rows_of(self.late_graph.as_ref())).push_rows::<OBSERVE, false, R>(
             &mut simmer,
             &pristine,
             lo,
@@ -2694,6 +3237,8 @@ impl<
             decision_seed: self.decision_seed,
             late_graph,
             memory: self.memory.clone(),
+            plies: self.num_sim_plies.unwrap_or(usize::MAX),
+            part: (self.part, self.parts),
         }
     }
 
@@ -2702,6 +3247,17 @@ impl<
     // look at the block's end if it ends on one
     #[inline]
     pub fn absorb_block(&mut self, block: &SimBlock, rows: &SimRows) -> error::Returns<()> {
+        self.absorb_block_by(block, rows, &BUDGET_LOOKS)
+    }
+
+    // the same, by looks
+    #[inline]
+    fn absorb_block_by(
+        &mut self,
+        block: &SimBlock,
+        rows: &SimRows,
+        looks: &Looks<'_>,
+    ) -> error::Returns<()> {
         let num_candidates = block.plays.len();
         let iterations = block.hi.checked_sub(block.lo).ok_or("reversed sim block")?;
         let size = usize::try_from(iterations)?
@@ -2714,27 +3270,25 @@ impl<
                 .map(|candidate| candidate.play_index)
                 .eq(block.plays.iter().copied())
             || rows.objective.len() != size
-            || (OBSERVE && (rows.equity.len() != size || rows.win_rate.len() != size))
+            || (OBSERVE
+                && (rows.equity.len() != size
+                    || rows.win_rate.len() != size
+                    || rows.points.len() != size
+                    || rows.leaves.len() != size
+                    || rows.num_plies.len() != size
+                    || rows.plies.len() != rows.num_plies.iter().sum::<usize>()))
         {
             return Err("the rows are not the block's the simmer is at".into());
         }
         let more = (block.hi - block.lo) as usize;
-        let memory = self.memory.as_ref();
-        if !(self.candidates.iter_mut())
-            .all(|candidate| endgame::room_in(memory, &mut candidate.objectives, more).is_ok())
-        {
-            return Err(out_of_memory());
-        }
-        for (candidate_index, candidate) in self.candidates.iter_mut().enumerate() {
-            for k in (candidate_index..size).step_by(num_candidates) {
-                candidate.stats.update(rows.objective[k]);
-                candidate.objectives.push(rows.objective[k]);
-                if OBSERVE {
-                    candidate.equity_stats.update(rows.equity[k]);
-                    candidate.win_rate_stats.update(rows.win_rate[k]);
-                }
-            }
-        }
+        let rack_size = usize::from(self.game_config.rack_size());
+        take_rows::<OBSERVE>(
+            &mut self.candidates,
+            rows,
+            (more, rack_size),
+            self.memory.as_ref(),
+            &mut self.ply_offsets,
+        )?;
         self.iters_done = block.hi;
         let budget = self.num_sim_iters;
         tick(
@@ -2744,18 +3298,8 @@ impl<
             budget,
             self.candidates.len(),
         );
-        if block.hi.is_multiple_of(PRUNE_CADENCE) {
-            const Z: f64 = 1.96; // 95% confidence interval
-            let z = paired_z_among(budget, self.candidates.len());
-            retire_paired(&mut self.candidates, &mut self.retired, z);
-            let prune_periods_remaining = budget.saturating_sub(block.hi) / PRUNE_CADENCE;
-            limit_surviving_candidates(
-                &mut self.candidates,
-                &mut self.retired,
-                Z,
-                1 + 2 * prune_periods_remaining as usize,
-            );
-        }
+        let held = (&mut self.candidates, &mut self.retired, &mut self.behind);
+        look_at(looks, held, budget, block.hi);
         Ok(())
     }
 
@@ -2767,6 +3311,7 @@ impl<
         &mut self,
         move_generator: &movegen::KurniaMoveGenerator,
         count: u64,
+        looks: &Looks<'_>,
         look: &mut Look<'_>,
     ) -> error::Returns<()> {
         let stopped = || "a sim thread stopped";
@@ -2794,7 +3339,7 @@ impl<
         let mut broken = false;
         let result = (|| -> error::Returns<()> {
             while !self.turn_time_up() {
-                let Some(block) = self.next_block(end) else {
+                let Some(block) = self.next_block_by(end, looks) else {
                     break;
                 };
                 {
@@ -2809,11 +3354,15 @@ impl<
                 for (thread_index, (job_tx, ..)) in workers.iter().enumerate() {
                     let lo = thread_index * base + thread_index.min(extra);
                     let hi = lo + base + if thread_index < extra { 1 } else { 0 };
-                    let job = (
-                        block.lo + lo as u64,
-                        block.lo + hi as u64,
-                        self.decision_seed,
-                    );
+                    let job = Job {
+                        lo: block.lo + lo as u64,
+                        hi: block.lo + hi as u64,
+                        decision_seed: self.decision_seed,
+                        part: (self.part, self.parts),
+                        lean: self.lean,
+                        plies: self.num_sim_plies.unwrap_or(usize::MAX),
+                        memory: self.memory.clone(),
+                    };
                     if job_tx.send(job).is_err() {
                         broken = true;
                         break;
@@ -2841,9 +3390,13 @@ impl<
                 }
                 for (_, _, later, ..) in &workers[1..] {
                     let later = later.lock().map_err(|_| stopped())?;
+                    let more = later.1.plies.len();
+                    if endgame::room_in(self.memory.as_ref(), &mut first.1.plies, more).is_err() {
+                        return Err(out_of_memory());
+                    }
                     first.1.extend_from(&later.1);
                 }
-                self.absorb_block(&block, &first.1)?;
+                self.absorb_block_by(&block, &first.1, looks)?;
                 drop(first);
                 self.spare_plays = block.plays;
                 look(block.hi - start, self.candidates.len())?;
@@ -2866,15 +3419,11 @@ impl<
     #[cfg(not(target_family = "wasm"))]
     #[inline]
     fn start_worker(&self, shared: Option<&SimWorker<R>>) -> error::Returns<SimWorker<R>> {
-        let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<(u64, u64, u64)>(1);
+        let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<Job>(1);
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
         let kept = std::sync::Arc::new(std::sync::Mutex::new((
             self.simmer.prepared_clone(self.game_config)?,
-            SimRows {
-                objective: Vec::new(),
-                equity: Vec::new(),
-                win_rate: Vec::new(),
-            },
+            SimRows::new(),
             self.prepared_pristine.clone(),
         )));
         let theirs = std::sync::Arc::clone(&kept);
@@ -2884,7 +3433,6 @@ impl<
         let tables = self.graphs.shared_tables().cloned();
         let klv = std::sync::Arc::clone(&self.rollout_klv);
         let win_pct_table = self.win_pct_table.cloned();
-        let memory = self.memory.clone();
         let (plays, late) = match shared {
             Some((.., plays, late)) => (std::sync::Arc::clone(plays), std::sync::Arc::clone(late)),
             None => Default::default(),
@@ -2892,7 +3440,7 @@ impl<
         let (ours, our_late) = (std::sync::Arc::clone(&plays), std::sync::Arc::clone(&late));
         std::thread::Builder::new().spawn(move || {
             let graphs = &movegen::Vocab::with_parts(&kwg, kad, tables);
-            for (lo, hi, decision_seed) in job_rx {
+            for job in job_rx {
                 let made = (|| -> error::Returns<()> {
                     let stopped = || "a sim thread's share was dropped";
                     let plays = plays.read().map_err(|_| stopped())?;
@@ -2904,11 +3452,20 @@ impl<
                         graphs,
                         klv: &klv,
                         win_pct_table: win_pct_table.as_deref(),
-                        decision_seed,
+                        decision_seed: job.decision_seed,
                         late_graph: late.as_ref(),
-                        memory: memory.clone(),
+                        memory: job.memory,
+                        plies: job.plies,
+                        part: job.part,
                     };
-                    rows_of.push_rows::<OBSERVE, R>(simmer, pristine, lo, hi, &plays, rows)
+                    let (lo, hi) = (job.lo, job.hi);
+                    if job.lean {
+                        rows_of
+                            .push_rows::<OBSERVE, true, R>(simmer, pristine, lo, hi, &plays, rows)
+                    } else {
+                        rows_of
+                            .push_rows::<OBSERVE, false, R>(simmer, pristine, lo, hi, &plays, rows)
+                    }
                 })();
                 if done_tx.send(made).is_err() {
                     break;
@@ -3005,37 +3562,25 @@ impl<
         Ok(())
     }
 
+    // the simmer prepared on the position, the leaves the opponent may hold
+    // listed and packed, every seat but the mover's passing in the rollouts if
+    // so, and the late graph built where it pays
     #[inline]
-    pub fn begin_decision(
+    fn prepare_decision(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
         game_state: &game_state::GameState,
-        iters: u64,
-        kept_leaves: &[(Vec<u8>, f64)], // leaves the opponent may have kept
-    ) -> error::Returns<()> {
-        self.begin_decision_of(move_generator, game_state, iters, kept_leaves, &[])
-    }
-
-    // as begin_decision, a seat's leaves also given packed, each in place of
-    // any listed for its seat
-    #[inline]
-    pub fn begin_decision_of(
-        &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
-        game_state: &game_state::GameState,
-        iters: u64,
-        kept_leaves: &[(Vec<u8>, f64)],
-        packed: &[simmer::KeptLeaves],
+        (kept_leaves, packed): (&[(Vec<u8>, f64)], &[simmer::KeptLeaves]),
+        opponents_pass: bool,
     ) -> error::Returns<()> {
         self.simmer.prepare(
             self.game_config,
             game_state,
             &simmer::SimChoices {
-                num_sim_plies: self.num_sim_plies,
+                num_sim_plies: self.num_sim_plies.unwrap_or(usize::MAX),
                 report_win_prob: OBSERVE,
                 kept_leaves,
                 packed,
-                opponents_pass: false,
+                opponents_pass,
             },
         )?;
         self.prepared_pristine
@@ -3060,7 +3605,7 @@ impl<
         }
         // under a memory limit the late graph is pruned within it, and only
         // for a sim of no arm tables (whose memory the limit cannot foresee)
-        let late = late_graph_pays(
+        let late = late_graph_pays_within(
             game_state.bag.len(),
             blanks_on_board < self.game_config.alphabet().freq(0) as usize,
             self.num_sim_iters,
@@ -3079,6 +3624,7 @@ impl<
             late && self.late_graph.is_some() && self.late_board[..] == game_state.board_tiles[..];
         if !keep && (late || self.late_graph.is_some()) {
             self.simmer.reset_for_another_kwg();
+            #[cfg(not(target_family = "wasm"))]
             for (_, _, kept, ..) in &self.thread_kept {
                 if let Ok(mut kept) = kept.lock() {
                     kept.0.reset_for_another_kwg();
@@ -3226,6 +3772,33 @@ impl<
             }
             None
         };
+        Ok(())
+    }
+
+    #[inline]
+    pub fn begin_decision(
+        &mut self,
+        move_generator: &movegen::KurniaMoveGenerator,
+        game_state: &game_state::GameState,
+        iters: u64,
+        kept_leaves: &[(Vec<u8>, f64)], // leaves the opponent may have kept
+    ) -> error::Returns<()> {
+        self.begin_decision_of(move_generator, game_state, iters, kept_leaves, &[])
+    }
+
+    // as begin_decision, a seat's leaves also given packed, each in place of
+    // any listed for its seat
+    #[inline]
+    pub fn begin_decision_of(
+        &mut self,
+        move_generator: &movegen::KurniaMoveGenerator,
+        game_state: &game_state::GameState,
+        iters: u64,
+        kept_leaves: &[(Vec<u8>, f64)],
+        packed: &[simmer::KeptLeaves],
+    ) -> error::Returns<()> {
+        self.prepare_decision(game_state, (kept_leaves, packed), false)?;
+        (self.part, self.parts, self.open, self.lean) = (0, 1, false, false);
         self.candidates = self.take_candidates(move_generator.plays.len());
         self.next_stream_id = self.candidates.len() as u64;
         self.retired.clear();
@@ -3233,7 +3806,288 @@ impl<
         self.decision_t0 = (!self.quiet).then(std::time::Instant::now);
         self.ticked = 0;
         let budget = self.num_sim_iters;
-        self.run_iterations(move_generator, budget, iters, &mut |_, _| Ok(()))
+        let looks = &BUDGET_LOOKS;
+        self.run_iterations(move_generator, (budget, iters), looks, &mut |_, _| Ok(()))
+    }
+
+    // no candidates, in or out, and nothing run
+    #[inline]
+    pub fn clear_candidates(&mut self) {
+        self.candidates = self.take_candidates(0);
+        self.next_stream_id = 0;
+        self.retired.clear();
+        self.iters_done = 0;
+    }
+
+    // a sim its caller begins on the position, as opening says, with no
+    // candidates (add_play adds them) and nothing run
+    #[inline]
+    pub fn begin_open(
+        &mut self,
+        game_state: &game_state::GameState,
+        opening: &Opening<'_>,
+    ) -> error::Returns<()> {
+        let parts = opening.parts.get();
+        if opening.part >= parts {
+            return Err(format!(
+                "part: must be >= 0 and < parts={parts}, found {}",
+                opening.part
+            )
+            .into());
+        }
+        self.num_sim_plies = opening.plies;
+        let held = (opening.kept_leaves, opening.packed);
+        self.prepare_decision(game_state, held, opening.opponents_pass)?;
+        self.clear_candidates();
+        self.decision_t0 = None;
+        self.ticked = 0;
+        (self.part, self.parts, self.open, self.lean) = (opening.part, parts, true, false);
+        Ok(())
+    }
+
+    // the caller's sim prepared again from its start as it was, but for the
+    // plies a rollout plays, if given (none: every ply to the game's end), and
+    // the leaves a seat may hold, if given, in place of any it held; the
+    // results so far kept, the change counting from the next iteration on
+    #[inline]
+    pub fn reopen(
+        &mut self,
+        plies: Option<Option<usize>>,
+        kept: Option<simmer::KeptLeaves>,
+    ) -> error::Returns<()> {
+        if let Some(plies) = plies {
+            self.num_sim_plies = plies;
+        }
+        self.spare_packed.clear();
+        self.spare_packed
+            .extend_from_slice(self.simmer.kept_leaves());
+        self.spare_packed.extend(kept);
+        let opponents_pass = self.simmer.opponents_pass();
+        std::mem::swap(&mut self.spare_state, &mut self.prepared_pristine);
+        let prepared = self.simmer.prepare(
+            self.game_config,
+            &self.spare_state,
+            &simmer::SimChoices {
+                num_sim_plies: self.num_sim_plies.unwrap_or(usize::MAX),
+                report_win_prob: OBSERVE,
+                kept_leaves: &[],
+                packed: &self.spare_packed,
+                opponents_pass,
+            },
+        );
+        std::mem::swap(&mut self.spare_state, &mut self.prepared_pristine);
+        prepared?;
+        self.prepared_pristine
+            .clone_from(self.simmer.prepared_state());
+        Ok(())
+    }
+
+    // the sim run up to count more iterations, until stop says so before a
+    // look, within the memory given (none: no limit), its rollouts by the lean
+    // arm or the other, pruning as prune says: by the budget, until one
+    // candidate is left; else while a candidate runs; look called as
+    // resume_looking calls it. The iterations run, and whether it ran out of
+    // memory (it then stops where it was)
+    #[inline]
+    pub fn run_open(
+        &mut self,
+        move_generator: &movegen::KurniaMoveGenerator,
+        (count, prune, memory, lean): (u64, Prune<'_>, Option<endgame::MemoryLimit>, bool),
+        mut stop: impl FnMut() -> bool,
+        look: &mut Look<'_>,
+    ) -> error::Returns<(u64, bool)> {
+        let looks = match prune {
+            Prune::Every(pruning) => Looks {
+                prune: Prune::Every(pruning),
+                cadence: pruning.every.get(),
+                least: 1,
+            },
+            Prune::Off => Looks {
+                prune: Prune::Off,
+                cadence: PRUNE_CADENCE,
+                least: 1,
+            },
+            Prune::Budget => BUDGET_LOOKS,
+        };
+        self.memory = memory;
+        self.lean = lean;
+        let start = self.iters_done;
+        let end = start.saturating_add(count);
+        while self.iters_done < end && self.candidates.len() >= looks.least && !stop() {
+            // a step at a time up to the next look or the next of every
+            // PRUNE_CADENCE iterations, so that stop is asked that often
+            let done = self.iters_done;
+            let next = |cadence: u64| (done / cadence + 1) * cadence;
+            let step = end.min(next(looks.cadence)).min(next(PRUNE_CADENCE)) - done;
+            let budget = self.num_sim_iters;
+            match self.run_iterations(move_generator, (budget, step), &looks, look) {
+                Ok(()) => {}
+                Err(e) if is_out_of_memory(&e) => return Ok((self.iters_done - start, true)),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((self.iters_done - start, false))
+    }
+
+    // the iterations run so far
+    #[inline(always)]
+    pub fn iterations(&self) -> u64 {
+        self.iters_done
+    }
+
+    // what the chance to win weighs in a rollout's objective
+    #[inline(always)]
+    pub fn win_prob_weightage(&self) -> f64 {
+        self.simmer.win_prob_weightage()
+    }
+
+    // the caller's id for the candidate of a stream
+    #[inline]
+    pub fn give_id(&mut self, stream_id: u64, id: Option<u32>) {
+        if let Some((candidate, _)) = self.stream_mut(stream_id) {
+            candidate.id = id;
+        }
+    }
+
+    // where the candidate of a stream stands, none if there is none
+    #[inline]
+    pub fn stream_state(&self, stream_id: u64) -> Option<sim::SimState> {
+        if self.candidates.iter().any(|c| c.stream_id == stream_id) {
+            return Some(sim::SimState::Running);
+        }
+        (self.retired.iter())
+            .find(|c| c.stream_id == stream_id)
+            .map(|c| {
+                if c.paused {
+                    sim::SimState::Paused
+                } else {
+                    sim::SimState::Pruned
+                }
+            })
+    }
+
+    // the candidate of a stream held out by the caller, its rollouts kept;
+    // false for one already out or none
+    #[inline]
+    pub fn pause_stream(&mut self, stream_id: u64) -> bool {
+        match self
+            .candidates
+            .iter()
+            .position(|c| c.stream_id == stream_id)
+        {
+            Some(at) => {
+                let mut candidate = self.candidates.remove(at);
+                candidate.paused = true;
+                self.retired.push(candidate);
+                true
+            }
+            None => match (self.retired.iter_mut()).find(|c| c.stream_id == stream_id) {
+                Some(candidate) => {
+                    candidate.paused = true;
+                    false
+                }
+                None => false,
+            },
+        }
+    }
+
+    // the candidate of a stream rolled out again from the next iteration on,
+    // its rollouts kept; in a caller's sim, in its place among the candidates
+    // by when it joined
+    #[inline]
+    pub fn resume_stream(&mut self, stream_id: u64) -> bool {
+        if !self.readmit_with_history(stream_id) {
+            return false;
+        }
+        if let Some(mut candidate) = self.candidates.pop() {
+            candidate.paused = false;
+            let at = if self.open {
+                (self.candidates.iter()).position(|c| c.stream_id > stream_id)
+            } else {
+                None
+            };
+            self.candidates
+                .insert(at.unwrap_or(self.candidates.len()), candidate);
+        }
+        true
+    }
+
+    // the candidate of a stream gone, its rollouts forgotten
+    #[inline]
+    pub fn remove_stream(&mut self, stream_id: u64) -> bool {
+        let candidate = match self
+            .candidates
+            .iter()
+            .position(|c| c.stream_id == stream_id)
+        {
+            Some(at) => self.candidates.remove(at),
+            None => match self.retired.iter().position(|c| c.stream_id == stream_id) {
+                Some(at) => self.retired.remove(at),
+                None => return false,
+            },
+        };
+        let mut objectives = candidate.objectives;
+        objectives.clear();
+        self.spare_objectives.push(objectives);
+        true
+    }
+
+    // the candidate of a stream retired again for its results; false for a
+    // stream not in the sim
+    #[inline]
+    pub fn unpin_stream(&mut self, stream_id: u64) -> bool {
+        match self.stream_mut(stream_id) {
+            Some((candidate, _)) => {
+                candidate.pinned = false;
+                true
+            }
+            None => false,
+        }
+    }
+
+    // the candidates of a caller's sim in the order they joined, each with its
+    // play and static equity as plays (the move generator's) holds it; order,
+    // the memory a caller asking again keeps
+    #[inline]
+    pub fn sim_candidates<'b>(
+        &'b self,
+        plays: &'b [movegen::ValuedMove],
+        order: &'b mut Vec<(u64, usize, bool)>,
+    ) -> impl Iterator<Item = OpenCandidate<'b>> + 'b {
+        order.clear();
+        order.extend((self.candidates.iter().enumerate()).map(|(at, c)| (c.stream_id, at, true)));
+        order.extend((self.retired.iter().enumerate()).map(|(at, c)| (c.stream_id, at, false)));
+        order.sort_unstable_by_key(|&(stream_id, ..)| stream_id);
+        order.iter().map(move |&(_, at, running)| {
+            let c = if running {
+                &self.candidates[at]
+            } else {
+                &self.retired[at]
+            };
+            let valued = &plays[c.play_index];
+            OpenCandidate {
+                stream_id: c.stream_id,
+                id: c.id,
+                play: &valued.play,
+                challenged_off: c.challenged_off,
+                static_equity: f64::from(valued.equity.raw()) / f64::from(equity::SCALE),
+                state: match (running, c.paused) {
+                    (true, _) => sim::SimState::Running,
+                    (false, true) => sim::SimState::Paused,
+                    (false, false) => sim::SimState::Pruned,
+                },
+                pinned: c.pinned,
+                first_iter: c.first_iter,
+                wins: &c.wins,
+                equities: &c.equities,
+                objective: &c.stats,
+                equity: &c.equity_stats,
+                spread: &c.spread_stats,
+                leaves: &c.leaves_stats,
+                win: &c.win_rate_stats,
+                plies: &c.plies,
+            }
+        })
     }
 
     #[inline]
@@ -3257,7 +4111,7 @@ impl<
         look: &mut Look<'_>,
     ) -> error::Returns<()> {
         let budget = self.num_sim_iters;
-        self.run_iterations(move_generator, budget, extra_iters, look)
+        self.run_iterations(move_generator, (budget, extra_iters), &BUDGET_LOOKS, look)
     }
 }
 
@@ -3452,7 +4306,8 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     }
                     _ => None,
                 };
-                let budget = simmer.num_sim_iters;
+                let budget =
+                    (simmer.num_sim_iters).ok_or("a sim begun by its caller picks no move")?;
                 simmer.turn_clock = t0.zip(simmer.turn_time);
                 let result = simmer.begin_decision_of(
                     move_generator,
@@ -3858,17 +4713,10 @@ mod tests {
 
     #[inline]
     fn candidate_from_iter(play_index: usize, first_iter: u64, values: &[f64]) -> Candidate {
-        Candidate {
-            play_index,
-            stats: stats_from(values),
-            stream_id: play_index as u64,
-            equity_stats: stats::Stats::new(),
-            win_rate_stats: stats::Stats::new(),
-            first_iter,
-            objectives: values.to_vec(),
-            pinned: false,
-            challenged_off: false,
-        }
+        let mut candidate =
+            Candidate::fresh(play_index, play_index as u64, first_iter, values.to_vec());
+        candidate.stats = stats_from(values);
+        candidate
     }
 
     #[inline]
@@ -4172,11 +5020,7 @@ mod tests {
         while let Some(block) = blocked.next_block(64) {
             let a = block.lo + (block.hi - block.lo) / 3;
             let b = a + (block.hi - a) / 2;
-            let mut rows = SimRows {
-                objective: Vec::new(),
-                equity: Vec::new(),
-                win_rate: Vec::new(),
-            };
+            let mut rows = SimRows::new();
             for (lo, hi) in [(block.lo, a), (a, b), (b, block.hi)] {
                 rows.extend(
                     blocked
@@ -5041,7 +5885,7 @@ mod tests {
             simmer.plan_rollouts(rollouts_left as f64).unwrap();
             assert_eq!(
                 simmer.num_sim_iters,
-                by_hand(rollouts_left as f64),
+                Some(by_hand(rollouts_left as f64)),
                 "{rollouts_left}"
             );
         }
