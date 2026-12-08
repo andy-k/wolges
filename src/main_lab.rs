@@ -5,7 +5,10 @@ use std::io::Write as _;
 use wolges::glance::{
     BoardOpenness, Glance, OpennessScratch, board_after, exact_openness, glance_at,
 };
-use wolges::infer::{LnBinom, SpellTables};
+use wolges::infer::{
+    InferSheet, LnBinom, MoveTiles, SpellTables, WeighScratch, fuzz_ln_weight, infer_sheet_for,
+    move_tiles_and_value, weigh_racks,
+};
 use wolges::{
     census, equity, error, game_config, game_state, klv, kwg, move_filter, move_picker, movegen,
 };
@@ -14,9 +17,35 @@ mod game_args;
 mod leave_shared;
 mod run_line;
 use leave_shared::{
-    GameRng, Streams, boxed_stdout_or_stderr, checked_rounded_millipoints, read_klv, read_kwg,
+    BulkGenerator, GameRng, SeatParams, SeatPicker, Streams, boxed_stdout_or_stderr, census_mix64,
+    checked_rounded_millipoints, full_rack_values, picker_name, read_klv, read_kwg, seat_picker,
     seed_or_random, write_run_line,
 };
+
+#[derive(clap::Args)]
+struct InferFit {
+    #[arg(help = "the word graph (- for stdin)")]
+    kwg: String,
+    #[arg(help = "the leaves both players use (- for none)")]
+    klv: String,
+    #[arg(help = "the games to play")]
+    games: u64,
+    #[arg(long, help = "prints the one it picks if omitted")]
+    seed: Option<u64>,
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = SeatPicker::Simmer,
+        help = "how the mover picks its moves"
+    )]
+    mover: SeatPicker,
+    #[arg(long, default_value_t = move_picker::DEFAULT_NUM_SIM_ITERS, help = "rollouts a move")]
+    iters: u64,
+    #[arg(long, help = "generate with the lean arm")]
+    lean: bool,
+    #[arg(long, help = "print no progress")]
+    quiet: bool,
+}
 
 #[derive(clap::Args)]
 struct OpennessMoves {
@@ -63,6 +92,7 @@ struct SimRecall {
 }
 
 enum Task {
+    InferFit(InferFit),
     OpennessMoves(OpennessMoves),
     SimRecall(SimRecall),
 }
@@ -71,6 +101,9 @@ enum Task {
 impl clap::FromArgMatches for Task {
     fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
         match matches.subcommand() {
+            Some(("infer-fit", matches)) => Ok(Self::InferFit(
+                clap::FromArgMatches::from_arg_matches(matches)?,
+            )),
             Some(("openness-moves", matches)) => Ok(Self::OpennessMoves(
                 clap::FromArgMatches::from_arg_matches(matches)?,
             )),
@@ -91,6 +124,10 @@ impl clap::Subcommand for Task {
     fn augment_subcommands(command: clap::Command) -> clap::Command {
         command
             .subcommand(
+                <InferFit as clap::Args>::augment_args(clap::Command::new("infer-fit"))
+                    .about("play games and find the fuzz of infer under which the movers' true racks were likeliest"),
+            )
+            .subcommand(
                 <OpennessMoves as clap::Args>::augment_args(clap::Command::new("openness-moves"))
                     .about("play hasty games and weigh, at every move, the candidates near its best by how open each leaves the board for the opponent, exactly, and how well each glance at the board orders them"),
             )
@@ -105,7 +142,7 @@ impl clap::Subcommand for Task {
     }
 
     fn has_subcommand(name: &str) -> bool {
-        matches!(name, "openness-moves" | "sim-recall")
+        matches!(name, "infer-fit" | "openness-moves" | "sim-recall")
     }
 }
 
@@ -177,6 +214,24 @@ fn run(
     kbwg: bool,
 ) -> error::Returns<()> {
     match task {
+        Task::InferFit(a) => {
+            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let klv = read_klv(&game_config, &a.klv)?;
+            infer_fit(
+                game_config,
+                kwg,
+                klv,
+                InferFitParams {
+                    num_games: a.games,
+                    seed: a.seed,
+                    threads,
+                    num_sim_iters: a.iters,
+                    mover: a.mover,
+                    lean: a.lean,
+                    quiet: a.quiet,
+                },
+            )
+        }
         Task::OpennessMoves(a) => {
             if a.window.is_nan() || a.window < 0.0 || a.candidates < 1 {
                 wolges::return_error!(
@@ -439,6 +494,473 @@ fn print_sim_recall(tally: &[RecallOne], a: &SimRecall) -> error::Returns<()> {
             None => "-".to_string(),
         }
     )?;
+    Ok(())
+}
+
+// one move the fit saw (game and turn): the racks the pool could have dealt
+// the mover, summed by the equity each gives up (gap ascending, each with its
+// racks' chance to be dealt; where they begin and end in the buckets' one
+// list), and the true rack's chance and gap
+struct FitMove {
+    at: (u64, u32),
+    buckets: (usize, usize),
+    true_prior: f64,
+    true_gap: i32,
+    num_short: usize,
+    kind: MoveKind,
+}
+
+// the moves a fit saw, and the one list of their buckets
+type FitMoves = (Vec<FitMove>, Vec<(i32, f64)>);
+
+#[derive(PartialEq)]
+enum MoveKind {
+    Placed,
+    Exchanged,
+    Passed,
+}
+
+// the log of the chance that each true rack made its move, summed over the
+// moves: exp(-gap / fuzz) times the chance to be dealt, over the same for
+// every rack the pool could have dealt. At fuzz 0 it is minus infinity once a
+// true rack gave up more than the smallest gap.
+#[inline]
+fn fit_log_likelihood(moves: &[FitMove], buckets: &[(i32, f64)], fuzz: f64) -> f64 {
+    let fuzz = fuzz * f64::from(equity::SCALE);
+    moves
+        .iter()
+        .map(|m| {
+            let buckets = &buckets[m.buckets.0..m.buckets.1];
+            let g0 = buckets[0].0.max(0);
+            let z: f64 = buckets
+                .iter()
+                .map(|&(g, s)| s * fuzz_ln_weight(g, g0, fuzz).exp())
+                .sum();
+            m.true_prior.ln() + fuzz_ln_weight(m.true_gap, g0, fuzz) - z.ln()
+        })
+        .sum()
+}
+
+struct InferFitParams {
+    num_games: u64,
+    seed: Option<u64>,
+    threads: usize,
+    num_sim_iters: u64,
+    mover: SeatPicker,
+    lean: bool,
+    quiet: bool,
+}
+
+// play games, the mover against a hasty watcher, and at every move the mover
+// makes that leaves tiles in the bag after its own draw (the moves an
+// inference serves: one that draws the bag empty leaves the mover every unseen
+// tile, whatever they kept) weigh every rack the watcher cannot rule out, as
+// infer does; then the fuzz under which the true racks were likeliest
+#[inline]
+fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 'static>(
+    game_config: game_config::GameConfig,
+    kwg: kwg::Kwg<N>,
+    klv: klv::Klv<L>,
+    InferFitParams {
+        num_games,
+        seed,
+        threads,
+        num_sim_iters,
+        mover,
+        lean,
+        quiet,
+    }: InferFitParams,
+) -> error::Returns<()> {
+    let seed = seed_or_random(seed)?;
+    writeln!(std::io::stdout(), "seed: {seed}")?;
+    let num_letters = game_config.alphabet().len() as usize;
+    let rack_size = game_config.rack_size() as usize;
+    census::check_letters(num_letters)?;
+    let lat = census::MultisetLattice::new(num_letters, rack_size)?;
+    let mut leave = lat.dense(0i32)?;
+    census::fill_lattice_klv_leaves(&lat, &mut leave, &klv);
+    let ln_binom = LnBinom::new(game_config.alphabet().num_tiles() as usize);
+    let (game_config, kwg, klv) = (
+        std::sync::Arc::new(game_config),
+        std::sync::Arc::new(kwg),
+        std::sync::Arc::new(klv),
+    );
+    let vocab = &if lean {
+        wolges::movegen::Vocab::bare(&kwg)
+    } else {
+        wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::None)?
+    };
+
+    let dyn_ctx = if matches!(mover, SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot) {
+        Some((
+            census::AddTable::new_with_threads(&lat, threads),
+            full_rack_values(&lat, &klv)?,
+        ))
+    } else {
+        None
+    };
+    let dyn_ref = dyn_ctx.as_ref().map(|(add, full_v)| klv::DynamicLeavesRef {
+        lat: &lat,
+        add,
+        full_v,
+        min_keep: 0,
+        take_kept: false,
+    });
+    writeln!(
+        std::io::stdout(),
+        "infer-fit: the mover {}{}, the watcher hasty; {num_games} games{}",
+        picker_name(mover.clone()),
+        if matches!(mover, SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot) {
+            format!(" ({num_sim_iters} rollouts a move)")
+        } else {
+            String::new()
+        },
+        if lean { " on the lean arm" } else { "" },
+    )?;
+    let t0 = std::time::Instant::now();
+    let claimed_games = std::sync::atomic::AtomicU64::new(0);
+    let finished_games = std::sync::atomic::AtomicU64::new(0);
+    let tick = std::sync::atomic::AtomicU64::new(0);
+    let weighed = std::sync::atomic::AtomicU64::new(0);
+    let (mut moves, buckets) = std::thread::scope(|s| -> error::Returns<FitMoves> {
+        let mut thread_handles = Vec::new();
+        for _ in 0..threads {
+            let game_config = &game_config;
+            let klv = &klv;
+            let claimed_games = &claimed_games;
+            let (finished_games, tick, weighed) = (&finished_games, &tick, &weighed);
+            let is = InferSheet {
+                lat: &lat,
+                sheet: &[],
+                leave: &leave,
+                ln_binom: &ln_binom,
+            };
+            let dyn_ref = dyn_ref.clone();
+            let mover = mover.clone();
+            thread_handles.push(s.spawn(move || -> error::Returns<FitMoves> {
+                let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
+                // the watcher's and the hasty mover's moves, only their top
+                // plays
+                let mut top_generator = BulkGenerator::new(game_config, lean);
+                let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
+                let mut driver = seat_picker(
+                    mover,
+                    game_config,
+                    vocab,
+                    klv,
+                    SeatParams {
+                        dynamic_leaves: dyn_ref,
+                        turn_time: None,
+                        simmer_params: move_picker::SimmerParams {
+                            num_sim_iters,
+                            num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
+                            sim_threads: 1,
+                            win_pct_table: None,
+                            quiet: true,
+                            memory: None,
+                        },
+                        deft_window: move_picker::DEFAULT_DEFT_WINDOW,
+                        positional: None,
+                    },
+                );
+                let mut game_state = game_state::GameState::new(game_config);
+                let mut final_scores = vec![0i32; game_config.num_players() as usize];
+                let mut sheet = Vec::new();
+                let (mut movegen_rack, mut blank_deltas) = (Vec::new(), Vec::new());
+                let mut placed = vec![0u8; num_letters];
+                let mut true_tally = vec![0u8; num_letters];
+                let mut racks = Vec::new();
+                let mut out = Vec::new();
+                let mut buckets: Vec<(i32, f64)> = Vec::new();
+                let mut weigh = WeighScratch::new();
+                let mut pool = Vec::new();
+                let mut play = None::<movegen::Play>;
+                let graphs = vocab;
+                loop {
+                    let game_idx = claimed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if game_idx >= num_games {
+                        break;
+                    }
+                    let mut rng = GameRng::from_stream(seed, game_idx);
+                    game_state.reset_and_draw_tiles(game_config, &mut rng);
+                    let mut num_turns = 0u32;
+                    loop {
+                        let is_mover = game_state.turn == 0;
+                        let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, klv);
+                        let plays = if !is_mover || matches!(driver, move_picker::MovePicker::Hasty) {
+                            let gen_params = movegen::GenMovesParams {
+                                board_snapshot: &board_snapshot,
+                                rack: &game_state.current_player().rack,
+                                max_gen: 1,
+                                num_exchanges_by_this_player: game_state
+                                    .current_player()
+                                    .num_exchanges,
+                                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                                dynamic_leaves: None,
+                            };
+                            top_generator.gen_moves_unfiltered(&gen_params)?;
+                            top_generator.plays()
+                        } else {
+                            if let move_picker::MovePicker::Simmer(simmer_driver) = &mut driver {
+                                // https://doi.org/10.1145/2714064.2660195
+                                // https://prng.di.unimi.it/splitmix64.c
+                                simmer_driver.reseed(census_mix64(seed.wrapping_add(
+                                    census_mix64(
+                                        game_idx
+                                            .wrapping_mul(0x9e3779b97f4a7c15)
+                                            .wrapping_add(u64::from(num_turns)),
+                                    ),
+                                )));
+                            }
+                            driver.pick_a_move(
+                                &mut filtered_movegen,
+                                &mut move_generator,
+                                &board_snapshot,
+                                &game_state,
+                                &game_state.current_player().rack,
+                            )?;
+                            &move_generator.plays
+                        };
+                        let play = match &mut play {
+                            Some(play) => {
+                                play.clone_from(&plays[0].play);
+                                &*play
+                            }
+                            None => &*play.insert(plays[0].play.clone()),
+                        };
+                        // the moves an inference serves: tiles are left in the
+                        // bag after the move's own draw (an exchange leaves
+                        // the bag as it was)
+                        let num_placed = match play {
+                            movegen::Play::Place { word, .. } => {
+                                word.iter().filter(|&&tile| tile != 0).count()
+                            }
+                            movegen::Play::Exchange { .. } => 0,
+                        };
+                        if is_mover && num_placed < game_state.bag.len() {
+                            // what the watcher cannot see: the bag and the
+                            // mover's rack
+                            game_config.tiles_off_board_into(&game_state.board_tiles, &mut pool)?;
+                            game_config.take_rack(&mut pool, &game_state.players[1].rack)?;
+                            let (exchanged, move_value) =
+                                move_tiles_and_value(&board_snapshot, play, &mut placed)?;
+                            let can_exchange = game_state.bag.len()
+                                >= game_config.exchange_tile_limit() as usize;
+                            infer_sheet_for(
+                                &mut move_generator,
+                                &game_state.board_tiles,
+                                SpellTables {
+                                    game_config,
+                                    graphs,
+                                    klv,
+                                    lat: is.lat,
+                                },
+                                &pool,
+                                can_exchange,
+                                (&mut movegen_rack, &mut blank_deltas),
+                                &mut sheet,
+                            )?;
+                            true_tally.iter_mut().for_each(|c| *c = 0);
+                            for &t in game_state.current_player().rack.iter() {
+                                true_tally[t as usize] += 1;
+                            }
+                            let true_rank = is.lat.rank(&true_tally)?;
+                            let kind = match exchanged {
+                                Some(_) => MoveKind::Exchanged,
+                                None if placed.iter().all(|&c| c == 0) => MoveKind::Passed,
+                                None => MoveKind::Placed,
+                            };
+                            let mut seen = None;
+                            let mut num_short = 0usize;
+                            racks.clear();
+                            weigh_racks(
+                                &InferSheet {
+                                    lat: is.lat,
+                                    sheet: &sheet,
+                                    leave: is.leave,
+                                    ln_binom: is.ln_binom,
+                                },
+                                &pool,
+                                match exchanged {
+                                    Some(n) => MoveTiles::Exchanged(n),
+                                    None => MoveTiles::Placed(&placed),
+                                },
+                                move_value,
+                                1,
+                                &mut weigh,
+                                &mut |rank, ln_prior, gap, _| {
+                                    let prior = ln_prior.exp();
+                                    if rank == true_rank {
+                                        seen = Some((prior, gap));
+                                    }
+                                    num_short += usize::from(gap < 0);
+                                    racks.push((gap, prior));
+                                },
+                            );
+                            let (true_prior, true_gap) = seen.ok_or_else(|| {
+                                format!(
+                                    "game {game_idx} turn {num_turns}: the mover's own rack is not among the racks that make its move"
+                                )
+                            })?;
+                            racks.sort_unstable_by_key(|&(gap, _)| gap);
+                            let start = buckets.len();
+                            for &(gap, prior) in &racks {
+                                match buckets[start..].last_mut() {
+                                    Some(last) if last.0 == gap => last.1 += prior,
+                                    _ => buckets.push((gap, prior)),
+                                }
+                            }
+                            out.push(FitMove {
+                                at: (game_idx, num_turns),
+                                buckets: (start, buckets.len()),
+                                true_prior,
+                                true_gap,
+                                num_short,
+                                kind,
+                            });
+                            weighed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        game_state.play(game_config, &mut rng, play)?;
+                        num_turns += 1;
+                        let secs = t0.elapsed().as_secs();
+                        if !quiet && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs {
+                            writeln!(
+                                boxed_stdout_or_stderr(),
+                                "After {secs} seconds, have played {} of {num_games} games, weighed {} moves",
+                                finished_games.load(std::sync::atomic::Ordering::Relaxed),
+                                weighed.load(std::sync::atomic::Ordering::Relaxed),
+                            )
+                            .ok();
+                        }
+                        match game_state.check_game_ended(game_config, &mut final_scores)? {
+                            game_state::CheckGameEnded::PlayedOut
+                            | game_state::CheckGameEnded::ZeroScores => break,
+                            game_state::CheckGameEnded::NotEnded => {}
+                        }
+                        game_state.next_turn()?;
+                    }
+                    finished_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok((out, buckets))
+            }));
+        }
+        let mut moves = Vec::new();
+        let mut all_buckets = Vec::new();
+        for handle in thread_handles {
+            let (theirs, buckets) = handle.join().map_err(|_| "a fit thread panicked")??;
+            let base = all_buckets.len();
+            moves.extend(theirs.into_iter().map(|m| FitMove {
+                buckets: (base + m.buckets.0, base + m.buckets.1),
+                ..m
+            }));
+            all_buckets.extend(buckets);
+        }
+        Ok((moves, all_buckets))
+    })?;
+    // in game and turn order, whichever thread played them, so the sums are
+    // the same at any thread count
+    moves.sort_unstable_by_key(|m| m.at);
+    let n = moves.len();
+    if n == 0 {
+        wolges::return_error!("no move leaving tiles in the bag: play more games".to_string());
+    }
+    let count_of = |kind: MoveKind| moves.iter().filter(|m| m.kind == kind).count();
+    writeln!(
+        std::io::stdout(),
+        "{n} moves leaving tiles in the bag ({} placing, {} exchanges, {} passes) in {:?}",
+        count_of(MoveKind::Placed),
+        count_of(MoveKind::Exchanged),
+        count_of(MoveKind::Passed),
+        t0.elapsed(),
+    )?;
+    let zero = moves.iter().filter(|m| m.true_gap <= 0).count();
+    let mut gaps: Vec<i32> = moves.iter().map(|m| m.true_gap.max(0)).collect();
+    gaps.sort_unstable();
+    let points = |g: i32| equity::Equity::new(g).as_f64();
+    writeln!(
+        std::io::stdout(),
+        "  the true rack gave up nothing in {zero} ({:.2}%); its gap: mean {:.3}, median {:.3}, 90th percentile {:.3}, largest {:.3}",
+        100.0 * zero as f64 / n as f64,
+        gaps.iter().map(|&g| points(g)).sum::<f64>() / n as f64,
+        points(gaps[n.div_ceil(2) - 1]),
+        points(gaps[(n * 9).div_ceil(10) - 1]),
+        points(gaps[n - 1]),
+    )?;
+    let num_short: usize = moves.iter().map(|m| m.num_short).sum();
+    let short_moves = moves.iter().filter(|m| m.num_short > 0).count();
+    writeln!(
+        std::io::stdout(),
+        "  racks whose best is below the move itself: {num_short} in {short_moves} moves"
+    )?;
+    let prior_only: f64 = moves
+        .iter()
+        .map(|m| {
+            let buckets = &buckets[m.buckets.0..m.buckets.1];
+            (m.true_prior / buckets.iter().map(|&(_, s)| s).sum::<f64>()).ln()
+        })
+        .sum();
+    // fuzz is in points; the likelihood is read on a grid of 0.01 to 1000,
+    // then narrowed by golden sections around the grid's best
+    let grid: Vec<f64> = (0..=250)
+        .map(|i| 10f64.powf(-2.0 + f64::from(i) / 50.0))
+        .collect();
+    let lls: Vec<f64> = grid
+        .iter()
+        .map(|&fuzz| fit_log_likelihood(&moves, &buckets, fuzz))
+        .collect();
+    let best_i = (1..grid.len()).fold(0, |best, i| if lls[i] > lls[best] { i } else { best });
+    let (mut lo, mut hi) = (
+        grid[best_i.saturating_sub(1)].ln(),
+        grid[(best_i + 1).min(grid.len() - 1)].ln(),
+    );
+    let golden = (5f64.sqrt() - 1.0) / 2.0;
+    for _ in 0..60 {
+        let a = hi - golden * (hi - lo);
+        let b = lo + golden * (hi - lo);
+        if fit_log_likelihood(&moves, &buckets, a.exp())
+            < fit_log_likelihood(&moves, &buckets, b.exp())
+        {
+            lo = a;
+        } else {
+            hi = b;
+        }
+    }
+    let fuzz = ((lo + hi) / 2.0).exp();
+    let ll = fit_log_likelihood(&moves, &buckets, fuzz);
+    // the likelihood's curvature in ln fuzz at its top gives one standard
+    // error; at the grid's edge there is no top to read it from
+    let h = 0.01f64;
+    let curvature = (fit_log_likelihood(&moves, &buckets, fuzz * h.exp()) - 2.0 * ll
+        + fit_log_likelihood(&moves, &buckets, fuzz / h.exp()))
+        / (h * h);
+    let within = if curvature < 0.0 {
+        let se = (-1.0 / curvature).sqrt();
+        format!(
+            " ({:.3} to {:.3} within one standard error)",
+            fuzz / se.exp(),
+            fuzz * se.exp()
+        )
+    } else {
+        String::new()
+    };
+    writeln!(
+        std::io::stdout(),
+        "fuzz {fuzz:.3} points is the likeliest{within}: {:.4} nats a move, against {:.4} for the pool alone; the move tells {:.3} bits of the rack",
+        ll / n as f64,
+        prior_only / n as f64,
+        (ll - prior_only) / n as f64 / std::f64::consts::LN_2,
+    )?;
+    if best_i == 0 || best_i == grid.len() - 1 {
+        writeln!(
+            std::io::stdout(),
+            "  at the grid's edge: the likeliest fuzz may lie beyond {:.2} points",
+            grid[best_i]
+        )?;
+    }
+    writeln!(std::io::stdout(), "        fuzz nats a move")?;
+    for (fuzz, ll) in grid.iter().zip(&lls).step_by(25) {
+        writeln!(std::io::stdout(), "  {fuzz:>10.3} {:.4}", ll / n as f64)?;
+    }
     Ok(())
 }
 
@@ -789,6 +1311,46 @@ mod tests {
         assert_eq!(tally.len(), 6);
         assert!(tally.iter().all(|one| one.in_field));
         assert_eq!(tally, sim_recall(&game_config, &kwg, &klv, &a, 1).unwrap());
+    }
+
+    #[test]
+    #[inline]
+    fn fit_log_likelihood_reads_the_true_rack_against_the_rest() {
+        let buckets = [(0, 0.5), (1_000, 0.5)];
+        let moves = [FitMove {
+            at: (0, 0),
+            buckets: (0, 2),
+            true_prior: 0.5,
+            true_gap: 0,
+            num_short: 0,
+            kind: MoveKind::Placed,
+        }];
+        let want = -(1.0 + (-1.0f64).exp()).ln();
+        assert!((fit_log_likelihood(&moves, &buckets, 1.0) - want).abs() < 1e-12);
+    }
+
+    #[test]
+    #[inline]
+    fn fit_log_likelihood_at_0_is_minus_infinity_past_the_smallest_gap() {
+        let buckets = [(-300, 0.25), (0, 0.25), (1_000, 0.5)];
+        let fit_move = |true_gap| FitMove {
+            at: (0, 0),
+            buckets: (0, 3),
+            true_prior: 0.25,
+            true_gap,
+            num_short: 1,
+            kind: MoveKind::Placed,
+        };
+        assert_eq!(
+            fit_log_likelihood(&[fit_move(1_000)], &buckets, 0.0),
+            f64::NEG_INFINITY
+        );
+        assert_eq!(
+            fit_log_likelihood(&[fit_move(0), fit_move(1_000)], &buckets, 0.0),
+            f64::NEG_INFINITY
+        );
+        // at the smallest gap, the true rack's share of the racks there
+        assert!((fit_log_likelihood(&[fit_move(0)], &buckets, 0.0) - 0.5f64.ln()).abs() < 1e-12);
     }
 
     #[test]
