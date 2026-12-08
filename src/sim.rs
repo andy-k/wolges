@@ -54,6 +54,7 @@ pub struct SimCandidate {
     pub challenged_off: bool,
     pub static_equity: f64,
     pub state: SimState,
+    pub pinned: bool, // never pruned
     pub first_iter: u64,
     pub wins: Vec<f64>,
     pub equities: Vec<f64>,
@@ -86,6 +87,8 @@ pub enum SimChange {
     Remove, // taken out, its rollouts forgotten
     Pause,  // held out, its rollouts kept
     Resume, // rolled out again from the next iteration on
+    Pin,    // never pruned, made one if absent, resumed if pruned
+    Unpin,  // pruned again as its results say
 }
 
 // a sim's position and rollouts: the board, the rack of the seat to move, each
@@ -673,27 +676,38 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
         (play, challenged_off, static_equity): (&movegen::Play, bool, f64),
     ) {
         match (change, at) {
-            (SimChange::Add, None) => self.candidates.push(SimCandidate {
-                id,
-                play: play.clone(),
-                challenged_off,
-                static_equity,
-                state: SimState::Running,
-                first_iter: self.iterations + 1,
-                wins: Vec::new(),
-                equities: Vec::new(),
-                objective: stats::Stats::new(),
-                equity: stats::Stats::new(),
-                spread: stats::Stats::new(),
-                leaves: stats::Stats::new(),
-                win: stats::Stats::new(),
-                plies: Vec::new(),
-            }),
+            (change @ (SimChange::Add | SimChange::Pin), None) => {
+                self.candidates.push(SimCandidate {
+                    id,
+                    play: play.clone(),
+                    challenged_off,
+                    static_equity,
+                    state: SimState::Running,
+                    pinned: matches!(change, SimChange::Pin),
+                    first_iter: self.iterations + 1,
+                    wins: Vec::new(),
+                    equities: Vec::new(),
+                    objective: stats::Stats::new(),
+                    equity: stats::Stats::new(),
+                    spread: stats::Stats::new(),
+                    leaves: stats::Stats::new(),
+                    win: stats::Stats::new(),
+                    plies: Vec::new(),
+                })
+            }
             (SimChange::Remove, Some(at)) => {
                 self.candidates.remove(at);
             }
             (SimChange::Pause, Some(at)) => self.candidates[at].state = SimState::Paused,
             (SimChange::Resume, Some(at)) => self.candidates[at].state = SimState::Running,
+            (SimChange::Pin, Some(at)) => {
+                let candidate = &mut self.candidates[at];
+                candidate.pinned = true;
+                if matches!(candidate.state, SimState::Pruned) {
+                    candidate.state = SimState::Running;
+                }
+            }
+            (SimChange::Unpin, Some(at)) => self.candidates[at].pinned = false,
             _ => {}
         }
     }
@@ -846,6 +860,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
                 (&c.wins, &lead.wins)
             };
             matches!(c.state, SimState::Running)
+                && !c.pinned
                 && move_picker::behind_paired(mine, c.first_iter, leads, lead.first_iter, z)
         }));
         for (candidate, &behind) in self.candidates.iter_mut().zip(&self.behind) {
@@ -1412,6 +1427,67 @@ mod tests {
         }
         let lead = leader(&pruned.candidates, pruning.decided).unwrap();
         assert!(matches!(pruned.candidates[lead].state, SimState::Running));
+    }
+
+    #[test]
+    #[inline]
+    fn a_pinned_candidate_is_never_pruned_until_unpinned() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_common_tiles());
+        let graphs = movegen::Vocab::bare(&kwg);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let game_state = near_the_end(&game_config, 4, ([7, 7], 9));
+        let mut field = movegen::KurniaMoveGenerator::new(&game_config);
+        field
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &movegen::BoardSnapshot::new(
+                    &game_state.board_tiles,
+                    &game_config,
+                    &graphs,
+                    &klv,
+                ),
+                rack: &game_state.current_player().rack,
+                max_gen: 3,
+                num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let pruning = Pruning {
+            every: std::num::NonZeroU64::new(4).unwrap(),
+            z: 1.0,
+            decided: 0.0,
+        };
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let mut sim = sim_of(&game_config, &game_state, (Some(2), 6));
+        add_all(&mut sim, (&game_config, &graphs, &klv), &field.plays);
+        let held = sim
+            .held(&game_config, &graphs, &klv, (&pass, 0, false))
+            .unwrap();
+        assert_eq!(sim.change(SimChange::Pin, &held), "absent");
+        assert!(sim.candidates[3].pinned);
+        let step = |sim: &mut Sim| {
+            sim.step::<false, _, _>(
+                &game_config,
+                &graphs,
+                &klv,
+                (40, Some(&pruning), None),
+                || false,
+            )
+            .unwrap()
+        };
+        assert_eq!(step(&mut sim), 40);
+        assert!(matches!(sim.candidates[3].state, SimState::Running));
+        assert_eq!(sim.candidates[3].objective.count(), 40.0);
+        assert_eq!(sim.change(SimChange::Unpin, &held), "running");
+        assert!(!sim.candidates[3].pinned);
+        step(&mut sim);
+        assert!(matches!(sim.candidates[3].state, SimState::Pruned));
+        assert_eq!(sim.change(SimChange::Pin, &held), "pruned");
+        assert!(matches!(sim.candidates[3].state, SimState::Running));
+        assert!(sim.candidates[3].pinned);
     }
 
     #[test]
