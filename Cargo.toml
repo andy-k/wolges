@@ -60,6 +60,10 @@ name = "json"
 path = "src/main_json.rs"
 
 [[bin]]
+name = "lab"
+path = "src/main_lab.rs"
+
+[[bin]]
 name = "leave"
 path = "src/main_leave.rs"
 
