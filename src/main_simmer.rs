@@ -430,13 +430,16 @@ fn simulate(
     let t0 = std::time::Instant::now();
     driver.begin_decision(&move_generator, &game_state, chunk, &[])?;
     done += chunk;
+    let mut leaders = Vec::new();
     loop {
         writeln!(
             std::io::stdout(),
             "\niter {done} of {sim_iters}, after {:?}",
             t0.elapsed()
         )?;
-        for (i, (play_index, _obj, equity_mean, win_rate)) in (1..).zip(driver.leaderboard(10)) {
+        for (i, (play_index, _obj, equity_mean, win_rate)) in
+            (1..).zip(driver.leaderboard_in(10, &mut leaders))
+        {
             writeln!(
                 std::io::stdout(),
                 "{:3} {:6.2} {:6.2} {}",

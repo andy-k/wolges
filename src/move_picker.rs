@@ -881,19 +881,35 @@ impl<
 
     #[inline]
     pub fn leaderboard(&self, top_n: usize) -> Vec<(usize, f64, f64, f64)> {
-        let mut all: Vec<&Candidate> = self.candidates.iter().chain(self.retired.iter()).collect();
-        all.sort_unstable_by(|a, b| b.stats.mean().total_cmp(&a.stats.mean()));
-        all.iter()
-            .take(top_n)
-            .map(|c| {
-                (
-                    c.play_index,
-                    c.stats.mean(),
-                    c.equity_stats.mean(),
-                    c.win_rate_stats.mean(),
-                )
-            })
-            .collect()
+        self.leaderboard_in(top_n, &mut Vec::new()).collect()
+    }
+
+    // leaderboard's rows, ranked in order, whose memory a caller asking again
+    // keeps
+    #[inline]
+    pub fn leaderboard_in<'b>(
+        &'b self,
+        top_n: usize,
+        order: &'b mut Vec<usize>,
+    ) -> impl Iterator<Item = (usize, f64, f64, f64)> + 'b {
+        let candidate = |i: usize| match self.candidates.get(i) {
+            Some(candidate) => candidate,
+            None => &self.retired[i - self.candidates.len()],
+        };
+        order.clear();
+        order.extend(0..self.candidates.len() + self.retired.len());
+        order.sort_unstable_by(|&a, &b| {
+            (candidate(b).stats.mean()).total_cmp(&candidate(a).stats.mean())
+        });
+        order.iter().take(top_n).map(move |&i| {
+            let c = candidate(i);
+            (
+                c.play_index,
+                c.stats.mean(),
+                c.equity_stats.mean(),
+                c.win_rate_stats.mean(),
+            )
+        })
     }
 
     #[inline]
