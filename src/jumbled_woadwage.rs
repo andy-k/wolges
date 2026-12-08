@@ -13,9 +13,14 @@ pub fn accepts<N: Node>(kad: &Kwg<N>, word: &[u8]) -> bool {
         return false;
     }
     let len = *word.iter().max().unwrap() as usize + 1;
+    // the word graph counts each tile of a word in a byte, so no word of it
+    // holds 256 of one tile
     let mut suffix = [0u8; MAX_LETTERS];
     for &tile in word {
-        suffix[tile as usize] += 1;
+        match suffix[tile as usize].checked_add(1) {
+            Some(count) => suffix[tile as usize] = count,
+            None => return false,
+        }
     }
     if kad.accepts_alpha_of_len(&suffix[..len], len as u8) {
         return true;
@@ -179,5 +184,14 @@ pub(crate) mod tests {
             lexicons.len() * (0..=most).map(|len| letters.len().pow(len)).sum::<usize>()
         );
         assert!(!accepts(&kad_for(&l1()), &[T, 0, A]));
+    }
+
+    #[test]
+    fn a_word_of_256_of_one_tile_is_refused_not_overflowed() {
+        let kad = kad_for(&l1());
+        assert!(!accepts(&kad, &[T; 256]));
+        let mut long = vec![A, I, N];
+        long.extend([T; 300]);
+        assert!(!accepts(&kad, &long));
     }
 }
