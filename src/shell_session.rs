@@ -453,6 +453,8 @@ pub struct Session {
     names: [Option<(String, String)>; 2], // a seat's nickname and full name
     challenge_rule: ChallengeRule,
     public_view: bool, // a sim's inference knows neither rack, as an annotator
+    sim_endgame: Option<simmer::EndgameSearch>, // set by sim endgame
+    sim_emptying: Option<simmer::EmptyingSearch>, // set by sim emptying
     printing: bool,    // false while a file's game is read in
     log: Log,
     quiet: bool, // no progress printed while a sim or a solve runs
@@ -607,6 +609,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "end the sim; any change to the game ends it too",
     ),
     (
+        "sim endgame PLIES [BAG]",
+        "end the sim; in each sim after it, a rollout whose bag is empty after its candidate searches the rest of its game PLIES deep, counting the spread at the end the search finds (only where the bag shown holds at most BAG tiles, if given); sim endgame off plays it out by equity, as at first",
+    ),
+    (
+        "sim emptying MOVES PLIES",
+        "end the sim; in each sim after it, the side to move in a rollout with at most a rack's worth of tiles in the bag picks, of its MOVES best moves by equity, the one worth the most: a move that empties the bag by what follows it searched PLIES deep, on a draw of the tiles it cannot see, and any other by its equity; sim emptying off picks the best by equity, as at first",
+    ),
+    (
         "endgame [SECONDS]",
         "solve the endgame for the side to move within SECONDS (10 if not given), or with tiles in the bag, the pre-endgame",
     ),
@@ -695,6 +705,8 @@ impl Session {
                 per_word: false,
             },
             public_view: false,
+            sim_endgame: None,
+            sim_emptying: None,
             printing: true,
             log: Log::default(),
             quiet,
@@ -1782,8 +1794,39 @@ impl Session {
                     _ => Err("gcg save FILE, gcg load FILE, or gcg words OUT PATH...".into()),
                 };
             }
+            "sim" if args.first().is_some_and(|word| word == "endgame") => {
+                const USAGE: &str = "sim endgame PLIES [BAG], or sim endgame off";
+                self.sim_endgame = match &args[1..] {
+                    [off] if off == "off" => None,
+                    [plies, bag @ ..] if bag.len() <= 1 => Some(simmer::EndgameSearch {
+                        plies: plies.parse().map_err(|_| USAGE)?,
+                        most_in_bag: (bag.first())
+                            .map(|bag| bag.parse())
+                            .transpose()
+                            .map_err(|_| USAGE)?,
+                    }),
+                    _ => return Err(USAGE.into()),
+                };
+                self.end_sim();
+                self.sim_driver = None;
+                String::new()
+            }
+            "sim" if args.first().is_some_and(|word| word == "emptying") => {
+                const USAGE: &str = "sim emptying MOVES PLIES, or sim emptying off";
+                self.sim_emptying = match &args[1..] {
+                    [off] if off == "off" => None,
+                    [moves, plies] => Some(simmer::EmptyingSearch {
+                        moves: moves.parse().map_err(|_| USAGE)?,
+                        plies: plies.parse().map_err(|_| USAGE)?,
+                    }),
+                    _ => return Err(USAGE.into()),
+                };
+                self.end_sim();
+                self.sim_driver = None;
+                String::new()
+            }
             "sim" => {
-                const USAGE: &str = "sim [ITERATIONS], sim add MOVE [bonus POINTS | withdraw], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], or sim stop";
+                const USAGE: &str = "sim [ITERATIONS], sim add MOVE [bonus POINTS | withdraw], sim drop MOVE, sim pin MOVE, sim against MOVE, sim show [N], sim stop, sim endgame PLIES [BAG] | off, or sim emptying MOVES PLIES | off";
                 match args.first().map(String::as_str) {
                     None => self.sim_run(DEFAULT_SIM_ITERATIONS)?,
                     Some("add") => {
@@ -3126,8 +3169,18 @@ impl Session {
                         positional: None,
                         dynamic_root: None,
                         turn_time: None,
-                        endgame_search: None,
-                        emptying_search: None,
+                        endgame_search: (self.sim_endgame.as_ref()).map(|search| {
+                            simmer::EndgameSearch {
+                                plies: search.plies,
+                                most_in_bag: search.most_in_bag,
+                            }
+                        }),
+                        emptying_search: (self.sim_emptying.as_ref()).map(|search| {
+                            simmer::EmptyingSearch {
+                                moves: search.moves,
+                                plies: search.plies,
+                            }
+                        }),
                     },
                 )?,
             };
@@ -5770,6 +5823,64 @@ mod tests {
         run(&mut session, "sim stop").unwrap();
         run(&mut session, &format!("sim add {first}")).unwrap();
         assert!(session.sim.is_some());
+    }
+
+    #[test]
+    #[inline]
+    fn a_sims_rollout_searches_are_set_for_the_sims_after_them() {
+        let mut session = session();
+        for line in &GAME[..2] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "sim 1").unwrap();
+        run(&mut session, "sim endgame 3 7").unwrap();
+        assert!(session.sim.is_none() && session.sim_driver.is_none());
+        run(&mut session, "sim emptying 4 2").unwrap();
+        assert!(matches!(
+            session.sim_endgame,
+            Some(simmer::EndgameSearch {
+                plies,
+                most_in_bag: Some(7),
+            }) if plies.get() == 3
+        ));
+        assert!(matches!(
+            session.sim_emptying,
+            Some(simmer::EmptyingSearch { moves, plies }) if moves.get() == 4 && plies.get() == 2
+        ));
+        run(&mut session, "sim endgame 5").unwrap();
+        assert!(matches!(
+            session.sim_endgame,
+            Some(simmer::EndgameSearch {
+                plies,
+                most_in_bag: None,
+            }) if plies.get() == 5
+        ));
+        run(&mut session, "sim 1").unwrap();
+        for refused in [
+            "sim endgame",
+            "sim endgame 0",
+            "sim endgame 3 7 1",
+            "sim endgame x",
+            "sim emptying 4",
+            "sim emptying 0 2",
+            "sim emptying 4 0",
+        ] {
+            assert!(run(&mut session, refused).is_err(), "{refused}");
+        }
+        assert!(session.sim.is_some());
+        run(&mut session, "sim endgame off").unwrap();
+        run(&mut session, "sim emptying off").unwrap();
+        assert!(session.sim_endgame.is_none() && session.sim_emptying.is_none());
+        assert_eq!(
+            &log_of(&session)[2..],
+            [
+                "sim endgame 3 7",
+                "sim emptying 4 2",
+                "sim endgame 5",
+                "sim endgame off",
+                "sim emptying off"
+            ]
+        );
     }
 
     #[test]
