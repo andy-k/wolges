@@ -187,7 +187,7 @@ fn gen_simmer_field<N: kwg::Node, L: kwg::Node>(
 // an iteration's draw depends only on (decision seed, iteration index), which
 // is what makes the parallel result independent of the thread count.
 #[inline(always)]
-fn mix(decision_seed: u64, sim_iter: u64) -> u64 {
+pub(crate) fn mix(decision_seed: u64, sim_iter: u64) -> u64 {
     let mut z = decision_seed.wrapping_add(sim_iter.wrapping_mul(0x9e3779b97f4a7c15));
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
