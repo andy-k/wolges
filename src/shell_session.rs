@@ -9071,7 +9071,13 @@ mod tests {
                 session.vocab().unwrap(),
                 session.klv,
             );
-            let root = endgame::RootMoves::checked(board_snapshot, &state, only.to_vec()).unwrap();
+            let root = endgame::RootMoves::checked(
+                board_snapshot,
+                &state,
+                only.to_vec(),
+                &mut play_scorer::PlayScorer::new(),
+            )
+            .unwrap();
             roots = endgame::PegBagRoots::Only(root);
         }
         let at = (rack, bag_size, unknown);

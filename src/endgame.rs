@@ -826,12 +826,12 @@ impl RootMoves {
         snapshot: &movegen::BoardSnapshot<'_, N, L>,
         state: &game_state::GameState,
         plays: Vec<movegen::Play>,
+        scorer: &mut play_scorer::PlayScorer,
     ) -> error::Returns<Self> {
         if plays.is_empty() {
             return Err(format!("root_moves: expected 1 to {PASS_PLAY} plays").into());
         }
         use std::hash::BuildHasher;
-        let mut scorer = play_scorer::PlayScorer::new();
         let mut checked = Vec::new();
         checked.try_reserve_exact(plays.len())?;
         let hasher = fash::MyHasherDefault::default();
@@ -14014,10 +14014,11 @@ mod tests {
             let pass = movegen::Play::Exchange {
                 tiles: [][..].into(),
             };
+            let mut scorer = crate::play_scorer::PlayScorer::new();
             for (kind, play) in [Some(pass), place].into_iter().enumerate() {
                 let Some(play) = play else { continue };
-                let mut root =
-                    Some(super::RootMoves::checked(&snapshot, &state, vec![play]).unwrap());
+                let checked = super::RootMoves::checked(&snapshot, &state, vec![play], &mut scorer);
+                let mut root = Some(checked.unwrap());
                 let mut solve = |threads| {
                     let vocab = crate::movegen::Vocab::bare(&kwg);
                     let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&tables)));
@@ -15233,6 +15234,7 @@ mod tests {
             ),
             &state,
             vec![pass.play.clone()],
+            &mut crate::play_scorer::PlayScorer::new(),
         )
         .unwrap();
         let mut root = Some(root);
@@ -15291,6 +15293,7 @@ mod tests {
             ),
             &state,
             vec![plays[0].clone()],
+            &mut crate::play_scorer::PlayScorer::new(),
         )
         .unwrap();
         let vocab = crate::movegen::Vocab::bare(&kwg);
@@ -15332,11 +15335,14 @@ mod tests {
         assert!(plays.len() >= 2);
         let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
         let snapshot = movegen::BoardSnapshot::new(&state.board_tiles, &gc, &vocab_view, &klv);
-        let once = super::RootMoves::checked(&snapshot, &state, plays.clone()).unwrap();
+        let mut scorer = crate::play_scorer::PlayScorer::new();
+        let once = super::RootMoves::checked(&snapshot, &state, plays.clone(), &mut scorer);
+        let once = once.unwrap();
         for play in &plays {
             let mut named = plays.clone();
             named.push(play.clone());
-            let twice = super::RootMoves::checked(&snapshot, &state, named).unwrap();
+            let twice = super::RootMoves::checked(&snapshot, &state, named, &mut scorer);
+            let twice = twice.unwrap();
             assert!(twice.plays == once.plays);
             assert_eq!(twice.key, once.key);
         }
@@ -19690,6 +19696,7 @@ mod tests {
             ),
             &state,
             vec![pass.clone()],
+            &mut crate::play_scorer::PlayScorer::new(),
         )
         .unwrap();
         let choices = super::PegBagChoices {
@@ -22402,6 +22409,7 @@ mod tests {
                 &movegen::BoardSnapshot::new(&state.board_tiles, &gc, &vocab, &klv),
                 &state,
                 vec![exchange.clone()],
+                &mut crate::play_scorer::PlayScorer::new(),
             )
             .unwrap();
             let choices = super::PegBagChoices {
