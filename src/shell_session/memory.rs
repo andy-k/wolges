@@ -133,4 +133,26 @@ mod tests {
         run(&mut session, "memory reserve 0").unwrap();
         assert!(renewed(&mut session));
     }
+
+    // a job takes the caps, the reserve, and the inference's settings of the
+    // session it is of
+    #[test]
+    fn a_job_takes_the_sessions_caps_and_settings() {
+        let (mut typed, _) = super::super::tests::printing();
+        for line in [
+            "memory sim 1.5",
+            "memory reserve 4",
+            "infer fuzz 0",
+            "infer passes on",
+            "new 7",
+        ] {
+            run(&mut typed, line).unwrap();
+        }
+        let n = typed.new_job(&super::super::Work::Sim).unwrap();
+        let job = super::super::tests::job_after(&mut typed, n);
+        assert_eq!(job.sim_memory.as_ref().unwrap().bytes, 1_500_000_000);
+        assert_eq!(job.table_reserve, 4 << 20);
+        assert_eq!(job.infer_fuzz, 0.0);
+        assert!(job.weigh_passes);
+    }
 }

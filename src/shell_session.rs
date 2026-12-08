@@ -1392,6 +1392,10 @@ impl Session {
         });
         self.quiet = other.quiet;
         self.memory.clone_from(&other.memory);
+        self.sim_memory.clone_from(&other.sim_memory);
+        self.table_reserve = other.table_reserve;
+        self.infer_fuzz = other.infer_fuzz;
+        self.weigh_passes = other.weigh_passes;
         self.printer.clone_from(&other.printer);
         self.printing = false;
         self.kibitz = None;
@@ -10119,7 +10123,7 @@ mod tests {
     // a session with a printer, as main_shell makes one at a terminal, so that
     // a sim or an endgame typed runs in the background, and what the printer
     // says
-    fn printing() -> (Session, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    pub(super) fn printing() -> (Session, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let saying = said.clone();
         let printer: Printer = std::sync::Arc::new(std::sync::Mutex::new(move |text| {
@@ -10130,7 +10134,7 @@ mod tests {
     }
 
     // a line as typed, at a terminal: the job it started or went on with
-    fn run_typed(session: &mut Session, line: &str) -> Option<usize> {
+    pub(super) fn run_typed(session: &mut Session, line: &str) -> Option<usize> {
         let words = line
             .split_whitespace()
             .map(String::from)
@@ -10139,7 +10143,7 @@ mod tests {
     }
 
     // job n's session, once its thread has ended
-    fn job_after(session: &mut Session, n: usize) -> &mut Session {
+    pub(super) fn job_after(session: &mut Session, n: usize) -> &mut Session {
         session.join_job(n, true).unwrap();
         match &mut session.job_slot(n).unwrap().run {
             Some(JobRun::Held(job)) => job,
