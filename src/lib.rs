@@ -45,6 +45,7 @@ pub mod move_filter;
 pub mod move_picker;
 pub mod movegen;
 pub mod notation;
+pub mod opponent;
 pub mod parallelism;
 pub mod play_scorer;
 #[cfg(not(target_family = "wasm"))]
