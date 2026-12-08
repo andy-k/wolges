@@ -356,7 +356,7 @@ for full_arg in "$@"; do
     racks_flag=(--racks leaves.krt)
   fi
   time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
-    "$autoplay_subcommand" --no-games-log ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" "$after_colon" ${gen_seed:+--seed "$gen_seed"}
+    "$autoplay_subcommand" --no-games-log ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" --min-samples "$after_colon" ${gen_seed:+--seed "$gen_seed"}
   log_file="$(ls -1td summary-log-* | head -1 | cut -f2- -d-)"
   echo "$log_file"
   mv -fv "summary-${log_file}" "summary${num_processed}.csv"
