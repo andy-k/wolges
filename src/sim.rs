@@ -550,6 +550,13 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
                 (game_state.bag).replenish(&mut game_state.players[i].rack, drawn, i);
             }
         }
+        // a mover short of a full rack while the tiles unseen allow holds the
+        // rack given, the rest of it drawn on each iteration; its plays are
+        // still of the rack given
+        let short = rack.len() < rack_size && left > 0;
+        if short {
+            (game_state.bag).replenish(&mut game_state.players[turn].rack, rack_size, turn);
+        }
         // the tiles known to be on the opponent's rack, or the leaves it may
         // hold: each iteration puts them there first (a leave chosen by its
         // weight) and draws the rest of it from the tiles unseen
@@ -566,6 +573,9 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
                     }),
                 ),
             };
+        let packed = (packed.into_iter())
+            .chain(short.then(|| simmer::KeptLeaves::listed(turn as u8, &[(rack.to_vec(), 1.0)])))
+            .collect::<Vec<_>>();
         let mut simmer = simmer::Simmer::with_generator(game_config, move_generator, policy)?;
         simmer.prepare(
             game_config,
@@ -574,11 +584,14 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Sim<G, JUMPS
                 num_sim_plies: plies.unwrap_or(usize::MAX),
                 report_win_prob: true,
                 kept_leaves: &listed,
-                packed: packed.as_slice(),
+                packed: &packed,
                 opponents_pass,
             },
         )?;
         let pristine = simmer.prepared_state().clone();
+        let mover = &mut game_state.players[turn].rack;
+        game_state.bag.return_tiles(&mover[rack.len()..]);
+        mover.truncate(rack.len());
         Ok(Self {
             game_state,
             simmer,
@@ -1427,6 +1440,23 @@ mod tests {
         }
         let lead = leader(&pruned.candidates, pruning.decided).unwrap();
         assert!(matches!(pruned.candidates[lead].state, SimState::Running));
+    }
+
+    #[test]
+    #[inline]
+    fn a_short_movers_rack_is_filled_from_the_unseen_on_each_iteration() {
+        let game_config = game_config::make_english_game_config();
+        let mut game_state = game_state::GameState::new(&game_config);
+        game_state.players[0].rack.extend_from_slice(&[1, 5]);
+        let mut sim = sim_of(&game_config, &game_state, (Some(2), 3));
+        for _ in 0..4 {
+            sim.simmer.restore_prepared(&sim.pristine);
+            sim.simmer.prepare_iteration(None).unwrap();
+            let rack = &sim.simmer.prepared_state().players[0].rack;
+            assert_eq!(rack.len(), usize::from(game_config.rack_size()));
+            assert!(rack.contains(&1));
+            assert!(rack.contains(&5));
+        }
     }
 
     #[test]
