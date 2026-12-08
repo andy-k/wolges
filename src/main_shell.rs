@@ -7,6 +7,7 @@ mod rlhelper;
 mod run_line;
 mod shell_session;
 
+use rustyline::ExternalPrinter as _;
 use std::io::{IsTerminal, Write};
 
 // --help says what the shell takes, --version which commit it was built from
@@ -32,119 +33,385 @@ struct Cli {
     game: game_args::GameArgs,
 }
 
+// what a line waits for before the lines after it run: a job's end, the end of
+// every job, or a time
+enum Waiting {
+    Job(usize),
+    Jobs,
+    Until(std::time::Instant),
+}
+
+// a file source runs, a job of its own: its number, its name, its lines left
+// (the last first, each with the file it is of and its number there), how many
+// it has, how many have run, and what its line runs waits for
+struct File {
+    number: usize,
+    name: String,
+    lines: Vec<(String, String, usize)>,
+    total: usize,
+    done: usize,
+    waiting: Option<Waiting>,
+}
+
+// what the shell keeps between lines: the files sourced (the first runs, the
+// others wait in line), the lines typed not yet run, what a line typed waits
+// for (wait, sleep), and whether the prompt shows
+struct Shell {
+    files: std::collections::VecDeque<File>,
+    typed: std::collections::VecDeque<String>,
+    waiting: Option<Waiting>,
+    reading: bool,
+}
+
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
+    let mut rl = rlhelper::new_rl_editor()?;
+    let terminal = std::io::stdin().is_terminal();
+    let prompt = if terminal { ">> " } else { "" };
+    // at a terminal, a sim or an endgame runs as a job, saying what it finds
+    // above the prompt, through the line editor
+    let printer: Option<shell_session::Printer> = match terminal {
+        true => {
+            let mut printer = rl.create_external_printer()?;
+            Some(std::sync::Arc::new(std::sync::Mutex::new(move |text| {
+                Ok(printer.print(text)?)
+            })))
+        }
+        false => None,
+    };
     let mut session = shell_session::Session::new(
         cli.quiet,
         endgame_watch::memory_limit(cli.max_memory)?,
         Box::leak(Box::new(std::sync::Arc::new(cli.game.make_game_config()?))),
+        printer,
     )?;
-    let mut rl = rlhelper::new_rl_editor()?;
-    let prompt = if std::io::stdin().is_terminal() {
-        ">> "
-    } else {
-        ""
+    // lines are read on a thread of their own, each once the shell has nothing
+    // to run, so that the prompt shows while jobs run
+    let (ready, read_ready) = std::sync::mpsc::channel::<()>();
+    let reads = session.events();
+    std::thread::spawn(move || {
+        while read_ready.recv().is_ok() {
+            let read = rl.readline(prompt).and_then(|text| {
+                for line in text::lines(&text) {
+                    rl.add_history_entry(line)?;
+                }
+                Ok(text)
+            });
+            if reads.send(shell_session::Event::Read(read)).is_err() {
+                break;
+            }
+        }
+    });
+    let mut shell = Shell {
+        files: Default::default(),
+        typed: Default::default(),
+        waiting: None,
+        reading: false,
     };
-    let mut cmd_stack = Vec::<(String, Option<(String, usize)>)>::new();
-    // the lines of commands run, emptied, for the next ones typed
-    let mut spare_lines = Vec::<String>::new();
     loop {
-        if let Some((line, source)) = cmd_stack.pop() {
-            if let Some((filename, line_num)) = &source {
-                writeln!(std::io::stdout(), "{filename}:{line_num}> {line}")?;
+        session.stop_late_jobs()?;
+        // a wait typed waits for the files too
+        let files_done =
+            |n: Option<usize>| !(shell.files.iter()).any(|file| n.is_none_or(|n| file.number == n));
+        let typed_waited = match &shell.waiting {
+            Some(Waiting::Job(n)) => files_done(Some(*n)) && !session.job_running(*n),
+            Some(Waiting::Jobs) => files_done(None) && !session.any_running(),
+            Some(waiting) => waited(waiting, &session),
+            None => false,
+        };
+        if typed_waited {
+            shell.waiting = None;
+        }
+        if shell.waiting.is_none()
+            && let Some(line) = shell.typed.pop_front()
+        {
+            if !run_line(&mut shell, &mut session, &line, true)? {
+                break;
             }
-            let split = if cfg!(windows) {
-                split_keeping_backslashes(&line)
-            } else {
-                shell_words::split(&line)
-            };
-            match split {
-                Ok(strings) => {
-                    if !strings.is_empty() {
-                        match strings[0].as_str() {
-                            "help" => {
-                                let width = shell_session::COMMANDS
-                                    .iter()
-                                    .map(|(command, _)| command.len())
-                                    .max()
-                                    .unwrap_or(0);
-                                for (command, what) in shell_session::COMMANDS {
-                                    writeln!(std::io::stdout(), "{command:<width$}  {what}")?;
-                                }
-                            }
-                            "exit" => {
-                                break;
-                            }
-                            "source" => {
-                                if strings.len() > 1 {
-                                    if let Err(err) = (|| -> error::Returns<()> {
-                                        let v = cmd_stack.len();
-                                        let file = std::fs::read_to_string(&strings[1])?;
-                                        for (line_num, line) in text::lines(&file).enumerate() {
-                                            cmd_stack.push((
-                                                line.to_string(),
-                                                Some((strings[1].clone(), line_num + 1)),
-                                            ));
-                                        }
-                                        cmd_stack[v..].reverse();
-                                        Ok(())
-                                    })() {
-                                        writeln!(std::io::stdout(), "cannot read file: {err:?}")?;
-                                    }
-                                } else {
-                                    writeln!(std::io::stdout(), "need another arg")?;
-                                }
-                            }
-                            _ => {
-                                // a line from a file replays what was logged,
-                                // including the computer's moves
-                                let typed = source.is_none();
-                                if let Err(err) = session.run(&line, &strings, typed) {
-                                    writeln!(std::io::stdout(), "error: {err}")?;
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
-                    writeln!(std::io::stdout(), "Bad quoting: {err:?}")?;
-                }
+            continue;
+        }
+        if let Some((line, name, line_num)) = shell.next_file_line(&session) {
+            writeln!(session.out(), "{name}:{line_num}> {line}")?;
+            if !run_line(&mut shell, &mut session, &line, false)? {
+                break;
             }
-            spare_lines.push(line);
-        } else {
-            match rl.readline(prompt) {
-                Ok(text) => {
+            continue;
+        }
+        // nothing to run: the next line may be typed, unless a line typed
+        // waits; then whatever is heard first
+        if shell.waiting.is_none() && !shell.reading {
+            ready.send(())?;
+            shell.reading = true;
+            session.prompt_shown(terminal);
+        }
+        match session.next_event(shell.next_time(&session)) {
+            Some(shell_session::Event::Read(read)) => {
+                shell.reading = false;
+                session.prompt_shown(false);
+                match read {
                     // a paste of several lines comes back as one: each line is
                     // a command of its own, run in the order pasted
-                    let v = cmd_stack.len();
-                    for line in text::lines(&text) {
-                        rl.add_history_entry(line)?;
-                        let mut kept = spare_lines.pop().unwrap_or_default();
-                        kept.clear();
-                        kept.push_str(line);
-                        cmd_stack.push((kept, None));
+                    Ok(text) => shell.typed.extend(text::lines(&text).map(String::from)),
+                    Err(rustyline::error::ReadlineError::Interrupted) => {
+                        writeln!(std::io::stdout(), "CTRL-C")?;
+                        break;
                     }
-
-                    cmd_stack[v..].reverse();
-                }
-                Err(rustyline::error::ReadlineError::Interrupted) => {
-                    writeln!(std::io::stdout(), "CTRL-C")?;
-                    break;
-                }
-                Err(rustyline::error::ReadlineError::Eof) => {
-                    writeln!(std::io::stdout(), "CTRL-D")?;
-                    break;
-                }
-                Err(err) => {
-                    writeln!(std::io::stdout(), "Error: {err:?}")?;
-                    break;
+                    Err(rustyline::error::ReadlineError::Eof) => {
+                        writeln!(std::io::stdout(), "CTRL-D")?;
+                        break;
+                    }
+                    Err(err) => {
+                        writeln!(std::io::stdout(), "Error: {err:?}")?;
+                        break;
+                    }
                 }
             }
+            Some(shell_session::Event::Done) => session.reap_jobs()?,
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+impl Shell {
+    // the next line of the file that runs, unless what its last line runs is
+    // still to be waited for
+    fn next_file_line(
+        &mut self,
+        session: &shell_session::Session,
+    ) -> Option<(String, String, usize)> {
+        loop {
+            let file = self.files.front_mut()?;
+            if file.waiting.as_ref().is_some_and(|w| waited(w, session)) {
+                file.waiting = None;
+            }
+            if file.waiting.is_some() {
+                return None;
+            }
+            if let Some(line) = file.lines.pop() {
+                file.done += 1;
+                return Some(line);
+            }
+            self.files.pop_front();
         }
     }
 
-    Ok(())
+    // the soonest time a line waits for, or a job is to be stopped
+    fn next_time(&self, session: &shell_session::Session) -> Option<std::time::Instant> {
+        let until = |waiting: &Option<Waiting>| match waiting {
+            Some(Waiting::Until(until)) => Some(*until),
+            _ => None,
+        };
+        let files = self.files.front().and_then(|file| until(&file.waiting));
+        [until(&self.waiting), files, session.next_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+}
+
+// whether what a line waits for has come
+fn waited(waiting: &Waiting, session: &shell_session::Session) -> bool {
+    match waiting {
+        Waiting::Job(n) => !session.job_running(*n),
+        Waiting::Jobs => !session.any_running(),
+        Waiting::Until(until) => std::time::Instant::now() >= *until,
+    }
+}
+
+// a line run, typed or from the file that runs: a line of a file runs to its
+// end before the next unless it ends with &; a line typed at a terminal leaves
+// the job it starts in the background. False to leave the shell
+fn run_line(
+    shell: &mut Shell,
+    session: &mut shell_session::Session,
+    line: &str,
+    typed: bool,
+) -> error::Returns<bool> {
+    let (line, in_background) = match line.trim_end().strip_suffix('&') {
+        Some(line) => (line, true),
+        None => (line, false),
+    };
+    let split = if cfg!(windows) {
+        split_keeping_backslashes(line)
+    } else {
+        shell_words::split(line)
+    };
+    let strings = match split {
+        Ok(strings) => strings,
+        Err(err) => {
+            writeln!(session.out(), "Bad quoting: {err:?}")?;
+            return Ok(true);
+        }
+    };
+    if strings.is_empty() {
+        return Ok(true);
+    }
+    // a job a line of a file started is waited for, unless the line ends with
+    // &
+    let wait_for = |shell: &mut Shell, n: usize| {
+        if let (false, false, Some(file)) = (typed, in_background, shell.files.front_mut()) {
+            file.waiting = Some(Waiting::Job(n));
+        }
+    };
+    let ran = (|| -> error::Returns<bool> {
+        match strings[0].as_str() {
+            "help" => {
+                let width = (shell_session::COMMANDS.iter())
+                    .map(|(command, _)| command.len())
+                    .max()
+                    .unwrap_or(0);
+                let mut out = session.out();
+                for (command, what) in shell_session::COMMANDS {
+                    writeln!(out, "{command:<width$}  {what}")?;
+                }
+            }
+            "exit" => return Ok(false),
+            "source" => {
+                let [_, name] = &strings[..] else {
+                    return Err("source FILE".into());
+                };
+                let text = std::fs::read_to_string(name)?;
+                let mut lines = (text::lines(&text).enumerate())
+                    .map(|(at, line)| (line.to_string(), name.clone(), at + 1))
+                    .collect::<Vec<_>>();
+                lines.reverse();
+                let total = lines.len();
+                match (typed, shell.files.front_mut()) {
+                    // a file a file sources runs there, its lines in place
+                    (false, Some(file)) => {
+                        file.lines.append(&mut lines);
+                        file.total += total;
+                    }
+                    _ => {
+                        let number = session.take_job_number();
+                        if !shell.files.is_empty() {
+                            writeln!(session.out(), "job {number} waits for the files before it")?;
+                        }
+                        shell.files.push_back(File {
+                            number,
+                            name: name.clone(),
+                            lines,
+                            total,
+                            done: 0,
+                            waiting: None,
+                        });
+                    }
+                }
+            }
+            "ps" => {
+                let mut rows = session.job_rows()?;
+                for (at, file) in shell.files.iter().enumerate() {
+                    let state = if at == 0 { "running" } else { "waiting" };
+                    rows.push((
+                        file.number,
+                        format!(
+                            "{:>3}  source   {}  {state}  line {} of {}",
+                            file.number, file.name, file.done, file.total
+                        ),
+                    ));
+                }
+                rows.sort_unstable_by_key(|(n, _)| *n);
+                let mut out = session.out();
+                for (_, row) in rows {
+                    writeln!(out, "{row}")?;
+                }
+            }
+            "kill" => {
+                let n = job_number(&strings, "kill N")?;
+                match shell.files.iter().position(|file| file.number == n) {
+                    Some(at) => {
+                        if let Some(file) = shell.files.remove(at)
+                            && let Some(Waiting::Job(job)) = file.waiting
+                            && session.has_job(job)
+                        {
+                            session.kill_job(job)?;
+                        }
+                    }
+                    None => session.kill_job(n)?,
+                }
+            }
+            "fg" => session.fg_job(job_number(&strings, "fg N")?)?,
+            "bg" => {
+                let file = shell.files.front_mut();
+                let job = file.and_then(|file| match file.waiting.take() {
+                    Some(Waiting::Job(n)) => Some(n),
+                    waiting => {
+                        file.waiting = waiting;
+                        None
+                    }
+                });
+                let n = job.ok_or("no line of a file runs to send to the background")?;
+                writeln!(session.out(), "job {n} runs in the background")?;
+            }
+            "wait" => {
+                let waiting = match &strings[1..] {
+                    [] => Waiting::Jobs,
+                    [_] => Waiting::Job(job_number(&strings, "wait [N]")?),
+                    _ => return Err("wait [N]".into()),
+                };
+                match (typed, shell.files.front_mut()) {
+                    (false, Some(file)) => file.waiting = Some(waiting),
+                    _ => shell.waiting = Some(waiting),
+                }
+            }
+            "sleep" => {
+                let [_, seconds] = &strings[..] else {
+                    return Err("sleep SECONDS".into());
+                };
+                let until = Waiting::Until(std::time::Instant::now() + seconds_of(seconds)?);
+                match (typed, shell.files.front_mut()) {
+                    (false, Some(file)) => file.waiting = Some(until),
+                    _ => shell.waiting = Some(until),
+                }
+            }
+            "timeout" => {
+                let [_, seconds, command @ ..] = &strings[..] else {
+                    return Err("timeout SECONDS COMMAND".into());
+                };
+                let after = seconds_of(seconds)?;
+                if command.is_empty() {
+                    return Err("timeout SECONDS COMMAND".into());
+                }
+                let line = command.join(" ");
+                if let Some(n) = session.run(&line, command, typed)? {
+                    if session.job_running(n) {
+                        session.job_deadline(n, after)?;
+                    }
+                    wait_for(shell, n);
+                }
+            }
+            _ => {
+                if let Some(n) = session.run(line, &strings, typed)? {
+                    wait_for(shell, n);
+                }
+            }
+        }
+        Ok(true)
+    })();
+    match ran {
+        Ok(went_on) => Ok(went_on),
+        Err(err) => {
+            writeln!(session.out(), "error: {err}")?;
+            Ok(true)
+        }
+    }
+}
+
+// the job number a command gives, N of its usage
+fn job_number(strings: &[String], usage: &str) -> error::Returns<usize> {
+    match strings {
+        [_, n] => Ok(n.parse::<usize>().map_err(|_| usage.to_string())?),
+        _ => Err(usage.into()),
+    }
+}
+
+// a time given in seconds, as a sleep or a timeout takes it
+fn seconds_of(seconds: &str) -> error::Returns<std::time::Duration> {
+    Ok(std::time::Duration::try_from_secs_f64(
+        seconds.parse::<f64>()?,
+    )?)
 }
 
 // shell_words::split, but with a backslash an ordinary character, as it is in
