@@ -4,12 +4,12 @@ use super::opponent_rack::{TOLD, Told};
 use super::{GameRng, Session};
 use rand::{Rng as _, SeedableRng as _};
 use std::io::Write;
-use wolges::{equity, error, move_picker, movegen, sim, simmer};
+use wolges::{equity, error, kwg, move_picker, movegen, parallelism, sim, simmer};
 
 // a sim of the caller's plays alone (sim new), as sim::Sim runs one: the sim,
 // and how its steps prune, if they do
 pub(super) struct CallerSim {
-    pub(super) sim: sim::Sim,
+    pub(super) sim: sim::Sim<'static, kwg::Node24, kwg::Node24>,
     pruning: Option<sim::Pruning>,
 }
 
@@ -154,7 +154,7 @@ impl Session {
             kept,
             inferred,
         };
-        let state = self.filled_state();
+        let state = &self.state;
         let scores = (state.players.iter())
             .map(|player| player.score)
             .collect::<Vec<equity::Equity>>();
@@ -169,12 +169,19 @@ impl Session {
                 plies: search.plies,
             }),
         };
+        let (vocab, klv) = (self.vocab()?, self.klv.clone());
         let made = sim::Sim::new(
-            self.game_config,
-            movegen::KurniaMoveGenerator::new(self.game_config),
+            sim::SimRun {
+                game_config: self.game_config,
+                vocab: &vocab,
+                klv: &klv,
+                threads: parallelism::available(),
+                policy,
+            },
             sim::SimParams {
                 board_tiles: &state.board_tiles,
                 rack: &state.current_player().rack,
+                rack_whole: !self.racks_given[usize::from(state.turn)],
                 scores: &scores,
                 turn: state.turn,
                 zero_turns: state.zero_turns,
@@ -185,7 +192,6 @@ impl Session {
                 seed,
                 part: part.0,
                 parts: part.1,
-                policy,
             },
         )?;
         self.end_sim();
@@ -238,19 +244,16 @@ impl Session {
     // the sim stepped this many more iterations, or until the pause flag is
     // raised, pruning as set; then what it shows
     fn caller_sim_run(&mut self, iterations: u64) -> error::Returns<()> {
-        let (game_config, graphs, klv) = (self.game_config, self.vocab()?, self.klv.clone());
         let (pause, memory) = (self.pause, self.sim_memory.clone());
         let t0 = std::time::Instant::now();
         let caller = self.caller.as_mut().ok_or("no sim: sim new first")?;
-        let pruning = caller.pruning.as_ref();
+        let prune =
+            (caller.pruning.as_ref()).map_or(move_picker::Prune::Off, move_picker::Prune::Every);
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
-        let stepped = caller.sim.step::<false, _, _>(
-            game_config,
-            &graphs,
-            &klv,
-            (iterations, pruning, memory),
-            stop,
-        )?;
+        let stepped =
+            caller
+                .sim
+                .step::<false>((iterations, prune, memory), stop, &mut |_, _| Ok(()))?;
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let mut out = self.out();
         writeln!(out, "sim: {stepped} more iterations, {ms:.0} ms")?;
@@ -267,16 +270,12 @@ impl Session {
         let walk = self.walk_vocab()?;
         let snapshot =
             movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
-        let caller = self.caller.as_ref().ok_or("no sim: sim new first")?;
-        let candidates = &caller.sim.candidates;
-        let mut order = (0..candidates.len()).collect::<Vec<_>>();
-        order.sort_unstable_by(|&a, &b| {
-            (candidates[b].objective.mean()).total_cmp(&candidates[a].objective.mean())
-        });
+        let caller = self.caller.as_mut().ok_or("no sim: sim new first")?;
         writeln!(out, "{} iterations", caller.sim.iterations())?;
         let plies = caller.sim.listed_plies();
-        for (rank, &at) in order.iter().take(n).enumerate() {
-            let c = &candidates[at];
+        let mut candidates = caller.sim.candidates().collect::<Vec<_>>();
+        candidates.sort_unstable_by(|a, b| (b.objective.mean()).total_cmp(&a.objective.mean()));
+        for (rank, c) in candidates.iter().take(n).enumerate() {
             let stat = |stats: &wolges::stats::Stats| {
                 format!("{:.3} sd {:.3}", stats.mean(), stats.standard_deviation())
             };
@@ -289,11 +288,11 @@ impl Session {
                 c.state.name(),
                 if c.pinned { ", pinned" } else { "" },
                 c.equity.count(),
-                stat(&c.win),
-                stat(&c.equity),
-                stat(&c.spread),
-                stat(&c.leaves),
-                stat(&c.objective),
+                stat(c.win),
+                stat(c.equity),
+                stat(c.spread),
+                stat(c.leaves),
+                stat(c.objective),
                 c.static_equity,
             )?;
             for ply in 0..plies {
@@ -321,11 +320,13 @@ impl Session {
         let walk = self.walk_vocab()?;
         let snapshot =
             movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
-        let caller = self.caller.as_ref().ok_or("no sim: sim new first")?;
-        let candidates = &caller.sim.candidates;
-        let other = (candidates.iter().position(|c| held.is(c))).ok_or("not a candidate")?;
         let mut out = self.out();
-        for (at, c) in candidates.iter().enumerate().filter(|&(at, _)| at != other) {
+        let caller = self.caller.as_mut().ok_or("no sim: sim new first")?;
+        let texts = (caller.sim.candidates())
+            .map(|c| Ok((held.is(&c), c.play.fmt(&snapshot)?.to_string())))
+            .collect::<error::Returns<Vec<_>>>()?;
+        let other = (texts.iter().position(|(is, _)| *is)).ok_or("not a candidate")?;
+        for (at, (_, text)) in texts.iter().enumerate().filter(|&(at, _)| at != other) {
             let Some(against) = caller.sim.against(at, other) else {
                 continue;
             };
@@ -339,8 +340,7 @@ impl Session {
             };
             writeln!(
                 out,
-                "{}: win {}; equity {}; objective {}",
-                c.play.fmt(&snapshot)?,
+                "{text}: win {}; equity {}; objective {}",
                 stat(&against.win),
                 stat(&against.equity),
                 stat(&against.objective),

@@ -10837,21 +10837,20 @@ mod tests {
             run(&mut session, "sim 16").unwrap();
             (session, texts)
         };
-        let ((mut session, texts), (other, _)) = (made(), made());
-        let means = |session: &Session| {
-            let sim = &session.caller.as_ref().unwrap().sim;
-            (sim.candidates.iter())
+        let ((mut session, texts), (mut other, _)) = (made(), made());
+        let means = |session: &mut Session| {
+            let sim = &mut session.caller.as_mut().unwrap().sim;
+            (sim.candidates())
                 .map(|c| (c.equity.count(), c.equity.mean()))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(means(&session), means(&other));
-        assert_eq!(
-            means(&session),
-            [(16.0, means(&session)[0].1), (16.0, means(&session)[1].1)]
-        );
+        let mine = means(&mut session);
+        assert_eq!(mine, means(&mut other));
+        assert_eq!(mine, [(16.0, mine[0].1), (16.0, mine[1].1)]);
         run(&mut session, &format!("sim against {}", texts[0])).unwrap();
         run(&mut session, &format!("sim remove {}", texts[1])).unwrap();
-        assert_eq!(session.caller.as_ref().unwrap().sim.candidates.len(), 1);
+        let sim = &mut session.caller.as_mut().unwrap().sim;
+        assert_eq!(sim.candidates().count(), 1);
         run(&mut session, &format!("sim pause {}", texts[0])).unwrap();
         run(&mut session, "sim 8").unwrap();
         assert_eq!(session.caller.as_ref().unwrap().sim.iterations(), 16);
@@ -10884,13 +10883,14 @@ mod tests {
         }
         run(&mut session, "sim prune 4 0 0").unwrap();
         run(&mut session, "sim 16").unwrap();
-        let sim = &session.caller.as_ref().unwrap().sim;
-        assert!((sim.candidates.iter()).all(|c| c.pinned
+        let sim = &mut session.caller.as_mut().unwrap().sim;
+        assert!((sim.candidates()).all(|c| c.pinned
             && matches!(c.state, wolges::sim::SimState::Running)
             && c.equity.count() == 16.0));
         run(&mut session, &format!("sim unpin {}", texts[1])).unwrap();
-        let sim = &session.caller.as_ref().unwrap().sim;
-        assert!(sim.candidates[0].pinned && !sim.candidates[1].pinned);
+        let sim = &mut session.caller.as_mut().unwrap().sim;
+        let pinned = sim.candidates().map(|c| c.pinned).collect::<Vec<_>>();
+        assert_eq!(pinned, [true, false]);
     }
 
     #[test]
