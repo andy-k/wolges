@@ -32,10 +32,10 @@ type Opponent = (
 
 const NEW: &str = "sim new [plies N|end] [seed S] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]";
 
-const USAGE: &str = "sim ITERATIONS, sim new ..., sim add|pin MOVE [bonus POINTS | withdraw], sim unpin|drop|remove|pause|resume MOVE, sim show N, sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., sim stop, sim endgame PLIES [BAG] | off, or sim emptying MOVES PLIES | off";
+const USAGE: &str = "sim ITERATIONS, sim new ..., sim add|pin MOVE [bonus POINTS | withdraw], sim unpin|drop|remove|pause|resume MOVE, sim show N, sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., sim stop, sim endgame PLIES [BAG] | off, sim emptying MOVES PLIES | off, or sim exact on|off";
 
 impl Session {
-    // a sim command, but sim endgame and sim emptying
+    // a sim command, but sim endgame, sim emptying, and sim exact
     pub(super) fn sim_command(&mut self, args: &[String]) -> error::Returns<()> {
         match args.first().map(String::as_str) {
             Some("new") => self.sim_new(&args[1..]),
@@ -140,7 +140,7 @@ impl Session {
                             plies: search.plies,
                         }
                     }),
-                    exact_emptying: false,
+                    exact_emptying: self.sim_exact,
                 };
                 let (vocab, klv) = (self.vocab()?, self.klv.clone());
                 sim::Sim::new(

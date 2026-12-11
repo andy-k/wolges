@@ -658,6 +658,7 @@ pub struct Session {
     peg: PegSettings,  // how an endgame searches with tiles in the bag
     sim_endgame: Option<simmer::EndgameSearch>, // set by sim endgame
     sim_emptying: Option<simmer::EmptyingSearch>, // set by sim emptying
+    sim_exact: bool,   // set by sim exact
     printing: bool,    // false while a file's game is read in
     log: Log,
     quiet: bool, // no progress printed while a sim or a solve runs
@@ -886,6 +887,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "sim emptying MOVES PLIES",
         "end the sim; in each sim after it, the side to move in a rollout with at most a rack's worth of tiles in the bag picks, of its MOVES best moves by equity, the one worth the most: a move that empties the bag by what follows it searched PLIES deep, on a draw of the tiles it cannot see, and any other by its equity; sim emptying off picks the best by equity, as at first",
+    ),
+    (
+        "sim exact on|off",
+        "end the sim; in each sim after it, a candidate that empties the bag is rolled out once on each rack the opponent can hold, weighed by its chance, in place of a draw each iteration (on), or drawn each iteration (off, as at first)",
     ),
     (
         "endgame [MOVE [bonus POINTS | withdraw]]",
@@ -1162,6 +1167,7 @@ impl Session {
             },
             sim_endgame: None,
             sim_emptying: None,
+            sim_exact: false,
             printing: true,
             log: Log::default(),
             quiet,
@@ -1461,6 +1467,7 @@ impl Session {
             moves: search.moves,
             plies: search.plies,
         });
+        self.sim_exact = other.sim_exact;
         self.quiet = other.quiet;
         self.memory.clone_from(&other.memory);
         self.sim_memory.clone_from(&other.sim_memory);
@@ -3247,6 +3254,16 @@ impl Session {
                         plies: plies.parse().map_err(|_| USAGE)?,
                     }),
                     _ => return Err(USAGE.into()),
+                };
+                self.end_sim();
+                self.sim_kept = None;
+                String::new()
+            }
+            "sim" if args.first().is_some_and(|word| word == "exact") => {
+                self.sim_exact = match &args[1..] {
+                    [on] if on == "on" => true,
+                    [off] if off == "off" => false,
+                    _ => return Err("sim exact on|off".into()),
                 };
                 self.end_sim();
                 self.sim_kept = None;
