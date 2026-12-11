@@ -437,12 +437,7 @@ pub fn behind_paired(
 // leader's is below 0 even at the top of its interval, unless it is pinned
 #[inline(always)]
 fn retire_paired(candidates: &mut Vec<Candidate>, retired: &mut Vec<Candidate>, z: f64) {
-    let mut lead = candidates
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.stats.mean().total_cmp(&b.stats.mean()))
-        .unwrap()
-        .0;
+    let mut lead = leading(candidates);
     let mut write = 0;
     for read in 0..candidates.len() {
         let (candidate, leader) = (&candidates[read], &candidates[lead]);
@@ -982,12 +977,13 @@ fn outcome(win: f64, decided: f64) -> Outcome {
     }
 }
 
-// the candidate a page sorting by the chance to win lists first: if any game
-// is won, the won one of the highest equity; if every game is lost, the one of
-// the highest equity; else the one of the highest chance to win
+// the candidate a page sorting by the chance to win lists first, of those
+// rolled out: if any game is won, the won one of the highest equity; if every
+// game is lost, the one of the highest equity; else the one of the highest
+// chance to win; none if none was rolled out
 #[inline(always)]
 fn leader(candidates: &[Candidate], decided: f64) -> Option<usize> {
-    let all = || candidates.iter().enumerate();
+    let all = || (candidates.iter().enumerate()).filter(|(_, c)| rolled_out(c));
     let by_equity = |(_, a): &(usize, &Candidate), (_, b): &(usize, &Candidate)| {
         a.equity_stats.mean().total_cmp(&b.equity_stats.mean())
     };
@@ -1384,11 +1380,7 @@ impl<
 
     #[inline]
     pub fn leader_summary(&self) -> (usize, f64, f64) {
-        let leader = self
-            .candidates
-            .iter()
-            .max_by(|a, b| a.stats.mean().total_cmp(&b.stats.mean()))
-            .unwrap();
+        let leader = &self.candidates[leading(&self.candidates)];
         (leader.play_index, leader.stats.mean(), leader.stats.count())
     }
 
@@ -1411,9 +1403,7 @@ impl<
         };
         order.clear();
         order.extend(0..self.candidates.len() + self.retired.len());
-        order.sort_unstable_by(|&a, &b| {
-            (candidate(b).stats.mean()).total_cmp(&candidate(a).stats.mean())
-        });
+        order.sort_unstable_by(|&a, &b| best_first((a, candidate(a)), (b, candidate(b))));
         order.iter().take(top_n).map(move |&i| {
             let c = candidate(i);
             (
@@ -1485,11 +1475,13 @@ impl<
     pub fn against(&self, stream_id: u64) -> Option<Vec<(usize, stats::Stats)>> {
         let other = (self.candidates.iter().chain(&self.retired))
             .find(|candidate| candidate.stream_id == stream_id)?;
-        let mut all = (self.candidates.iter().chain(&self.retired)).collect::<Vec<_>>();
-        all.sort_unstable_by(|a, b| b.stats.mean().total_cmp(&a.stats.mean()));
+        let mut all = (self.candidates.iter().chain(&self.retired))
+            .enumerate()
+            .collect::<Vec<_>>();
+        all.sort_unstable_by(|&a, &b| best_first(a, b));
         Some(
             (all.into_iter())
-                .map(|candidate| {
+                .map(|(_, candidate)| {
                     (
                         candidate.play_index,
                         paired_difference(
@@ -1662,13 +1654,41 @@ fn tick(
     }
 }
 
+// whether a candidate was rolled out at all: one that was not has no mean, so
+// it is never ranked against one that was
+#[inline(always)]
+fn rolled_out(candidate: &Candidate) -> bool {
+    candidate.stats.count() > 0.0
+}
+
+// the place of the candidate with the highest mean of those rolled out, or of
+// the first if none was
+#[inline(always)]
+fn leading(candidates: &[Candidate]) -> usize {
+    (candidates.iter().enumerate())
+        .filter(|(_, candidate)| rolled_out(candidate))
+        .max_by(|(_, a), (_, b)| a.stats.mean().total_cmp(&b.stats.mean()))
+        .map_or(0, |(at, _)| at)
+}
+
+// two candidates, each with its place, best mean first: one not rolled out
+// after every one that was, those in the order of their places
+#[inline(always)]
+fn best_first(
+    (a_at, a): (usize, &Candidate),
+    (b_at, b): (usize, &Candidate),
+) -> std::cmp::Ordering {
+    match (rolled_out(a), rolled_out(b)) {
+        (true, true) => b.stats.mean().total_cmp(&a.stats.mean()),
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => a_at.cmp(&b_at),
+    }
+}
+
 #[inline(always)]
 fn top_candidate_play_index_by_mean(candidates: &[Candidate]) -> usize {
-    candidates
-        .iter()
-        .max_by(|a, b| a.stats.mean().total_cmp(&b.stats.mean()))
-        .unwrap()
-        .play_index
+    candidates[leading(candidates)].play_index
 }
 
 #[inline(always)]
@@ -4322,11 +4342,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     && let Some(t0) = t0
                 {
                     const Z: f64 = 1.96; // 95% confidence interval
-                    let top = simmer
-                        .candidates
-                        .iter()
-                        .max_by(|a, b| a.stats.mean().total_cmp(&b.stats.mean()))
-                        .unwrap();
+                    let top = &simmer.candidates[leading(&simmer.candidates)];
                     writeln!(
                         std::io::stdout(),
                         "top candidate mean = {} (sd={} count={} range {}..{}) took {:?}",
