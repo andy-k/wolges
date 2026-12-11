@@ -391,6 +391,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
                 turn_time: None,
                 endgame_search: policy.endgame_search,
                 emptying_search: policy.emptying_search,
+                exact_emptying: policy.exact_emptying,
             },
             simmer::DefaultRng::seed_from_u64(params.seed),
         );
@@ -865,6 +866,7 @@ mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             },
             SimParams {

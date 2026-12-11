@@ -4773,6 +4773,7 @@ impl Session {
                 turn_time: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )?;
         simmer.reseed(self.position_seed());
@@ -8302,6 +8303,7 @@ mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -8352,6 +8354,7 @@ mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();

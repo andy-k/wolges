@@ -1,6 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{bites, equity, error, fash, kwg, movegen, zone};
+use crate::simmer::each_draw;
 
 #[inline(always)]
 fn placed(word: &[u8]) -> impl Iterator<Item = u8> + '_ {
@@ -23,35 +24,6 @@ fn gen_all<N: kwg::Node, L: kwg::Node>(
         pass_policy: movegen::PassPolicy::OnlyWhenForced,
         dynamic_leaves: None,
     })
-}
-
-#[inline(always)]
-fn choose(n: u8, k: u8) -> u128 {
-    (0..u128::from(k)).fold(1, |a, i| a * (u128::from(n) - i) / (i + 1))
-}
-
-fn each_draw(
-    tally: &[u8],
-    k: u8,
-    at: usize,
-    cur: &mut Vec<u8>,
-    w: u128,
-    out: &mut Vec<(Vec<u8>, u128)>,
-) {
-    if k == 0 {
-        out.push((cur.clone(), w));
-        return;
-    }
-    if at >= tally.len() {
-        return;
-    }
-    for j in 0..=k.min(tally[at]) {
-        for _ in 0..j {
-            cur.push(at as u8);
-        }
-        each_draw(tally, k - j, at + 1, cur, w * choose(tally[at], j), out);
-        cur.truncate(cur.len() - j as usize);
-    }
 }
 
 // the best score of a play placing every tile of the rack, if one exists
@@ -793,6 +765,7 @@ pub fn best_play<N: kwg::Node, L: kwg::Node>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simmer::choose;
     use crate::{bites, build, game_config, klv};
 
     #[test]
@@ -1410,6 +1383,7 @@ mod tests {
                 turn_time: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -1592,6 +1566,7 @@ mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
