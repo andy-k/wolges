@@ -317,14 +317,14 @@ fn run_line(
     let ran = (|| -> error::Returns<bool> {
         match strings[0].as_str() {
             "help" => {
-                let width = (shell_session::COMMANDS.iter())
-                    .map(|(command, _)| command.len())
-                    .max()
-                    .unwrap_or(0);
-                let mut out = session.out();
-                for (command, what) in shell_session::COMMANDS {
-                    writeln!(out, "{command:<width$}  {what}")?;
-                }
+                let size = TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+                let word = (strings.len() > 1).then(|| strings[1..].join(" "));
+                write_help(
+                    &mut session.out(),
+                    shell_session::COMMANDS,
+                    word.as_deref(),
+                    usize::try_from(size >> 32).unwrap_or(0),
+                )?;
             }
             "exit" => return Ok(false),
             "size" => {
@@ -474,6 +474,61 @@ fn run_line(
     }
 }
 
+// the rows of help, each the command, two spaces, and what it does, those
+// naming word only (in either, case ignored) when it is given: each wrapped at
+// its spaces to width columns, its later lines indented two, a word longer
+// than a line on a line of its own; unwrapped where the width is zero (not a
+// terminal)
+fn write_help(
+    out: &mut impl Write,
+    commands: &[(&str, &str)],
+    word: Option<&str>,
+    width: usize,
+) -> error::Returns<()> {
+    let lower = word.map(str::to_lowercase);
+    let mut found = false;
+    for (command, what) in commands {
+        if let Some(lower) = &lower
+            && !command.to_lowercase().contains(lower)
+            && !what.to_lowercase().contains(lower)
+        {
+            continue;
+        }
+        found = true;
+        let row = format!("{command}  {what}");
+        if width == 0 {
+            writeln!(out, "{row}")?;
+            continue;
+        }
+        // the columns the line holds so far, whether the row has no word yet,
+        // and the spaces before the next word
+        let (mut used, mut bare, mut spaces) = (0, true, 0);
+        for piece in row.split(' ') {
+            if piece.is_empty() {
+                spaces += 1;
+                continue;
+            }
+            let length = piece.chars().count();
+            if bare {
+                write!(out, "{piece}")?;
+                used += length;
+            } else if used + spaces + 1 + length <= width {
+                write!(out, "{:spaces$} {piece}", "")?;
+                used += spaces + 1 + length;
+            } else {
+                write!(out, "\n  {piece}")?;
+                used = 2 + length;
+            }
+            (bare, spaces) = (false, 0);
+        }
+        writeln!(out)?;
+    }
+    if let (Some(word), false) = (word, found) {
+        writeln!(out, "no command names {word}")?;
+    }
+    Ok(())
+}
+
 // the job number a command gives, N of its usage
 fn job_number(strings: &[String], usage: &str) -> error::Returns<usize> {
     match strings {
@@ -601,7 +656,7 @@ fn split_keeping_backslashes(line: &str) -> Result<Vec<String>, shell_words::Par
 
 #[cfg(test)]
 mod tests {
-    use super::{bang, ctrl_c, split_keeping_backslashes};
+    use super::{bang, ctrl_c, split_keeping_backslashes, write_help};
 
     // a line of ! runs through the user's shell, saying how it exited
     #[test]
@@ -610,6 +665,88 @@ mod tests {
         if cfg!(unix) {
             assert!(bang("exit 0").unwrap().success());
             assert_eq!(bang("exit 3").unwrap().code(), Some(3));
+        }
+    }
+
+    // help's lines for these rows, as write_help writes them
+    fn help(commands: &[(&str, &str)], word: Option<&str>, width: usize) -> String {
+        let mut out = Vec::new();
+        write_help(&mut out, commands, word, width).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    const ROWS: &[(&str, &str)] = &[
+        ("new", "start a game"),
+        (
+            "position BOARD scores P P",
+            "set the position to the board and scores given",
+        ),
+        ("rack TILES", "give the side to move these tiles"),
+    ];
+
+    // each row the command, two spaces, and what it does, wrapped at its
+    // spaces to the width, its later lines indented two; unwrapped at width
+    // zero
+    #[test]
+    fn help_wraps_each_row_to_the_width() {
+        assert_eq!(
+            help(ROWS, None, 0),
+            "new  start a game\n\
+             position BOARD scores P P  set the position to the board and scores given\n\
+             rack TILES  give the side to move these tiles\n"
+        );
+        assert_eq!(
+            help(ROWS, None, 30),
+            "new  start a game\n\
+             position BOARD scores P P  set\n  \
+             the position to the board\n  \
+             and scores given\n\
+             rack TILES  give the side to\n  \
+             move these tiles\n"
+        );
+        // a line holds the width exactly; a word longer than a line goes on
+        // one of its own
+        assert_eq!(help(&[("ab", "cd ef")], None, 9), "ab  cd ef\n");
+        assert_eq!(help(&[("ab", "cd ef")], None, 8), "ab  cd\n  ef\n");
+        assert_eq!(
+            help(&[("ab", "abcdefghij k")], None, 6),
+            "ab\n  abcdefghij\n  k\n"
+        );
+        // every line within the width but those of one long word
+        let wrapped = help(ROWS, None, 12);
+        assert!(
+            wrapped
+                .lines()
+                .all(|line| line.len() <= 12 || !line.trim_start().contains(' ')),
+            "{wrapped}"
+        );
+    }
+
+    // help with a word: only the rows naming it in their command or what they
+    // do, case ignored; none found, it says so
+    #[test]
+    fn help_word_lists_only_the_rows_naming_it() {
+        assert_eq!(
+            help(ROWS, Some("TILES"), 0),
+            "rack TILES  give the side to move these tiles\n"
+        );
+        assert_eq!(
+            help(ROWS, Some("the"), 0).lines().count(),
+            2,
+            "both position and rack say the"
+        );
+        assert_eq!(help(ROWS, Some("scores p"), 0), help(&ROWS[1..2], None, 0));
+        assert_eq!(help(ROWS, Some("Zebra"), 40), "no command names Zebra\n");
+        // every command of the shell's own help finds its own row
+        let commands = super::shell_session::COMMANDS;
+        for (command, _) in commands {
+            let found = help(commands, Some(command), 0);
+            assert!(
+                found
+                    .lines()
+                    .any(|line| line.starts_with(&format!("{command}  "))),
+                "{command}"
+            );
         }
     }
 
