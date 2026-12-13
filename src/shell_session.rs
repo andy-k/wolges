@@ -15,6 +15,7 @@ use wolges::{
 mod evict;
 mod hooks;
 mod inference;
+mod lookup;
 mod memory;
 mod opponent_rack;
 mod position;
@@ -985,6 +986,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "kibitz N|off",
         "list the side to move's N best moves by equity as gen does, once its whole rack is known (dealt, or typed in for a seat given); off (as at first) stops it",
+    ),
+    (
+        "check WORD...",
+        "say how the rules take each word: yes or no, or under woadwage rules each way it reads as two words joined (A+B)",
+    ),
+    (
+        "value TILES...",
+        "say each leave's value in the leave values read",
     ),
     (
         "hooks",
@@ -3223,6 +3232,8 @@ impl Session {
                 return Err("nothing runs in the background".into());
             }
             "hooks" => return self.hooks(args, &mut std::io::stdout()),
+            "check" => return self.check(args, &mut std::io::stdout()),
+            "value" => return self.value(args, &mut std::io::stdout()),
             "score" => return self.score(args, &mut std::io::stdout()),
             "prune" => return self.prune(args, &mut std::io::stdout()),
             "memory" => return self.memory_command(args, &mut std::io::stdout()),
