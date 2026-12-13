@@ -5351,8 +5351,16 @@ impl Session {
                     unseen[seat] |= gcg_move.rack.contains('_');
                 }
             }
+            // a file of a game not over (no line counting a rack at its end)
+            // that gives no rack for a seat at its end (#rackN) leaves that
+            // rack unknown, so the seat is given and the shell deals it no
+            // rack the game never had (which gcg save would then write)
+            let ended = (moves.iter()).any(|m| matches!(m.kind, GcgKind::Out | GcgKind::Shown));
+            let rack_at_end = |seat: usize| {
+                (moves.iter()).any(|m| m.seat == seat && matches!(m.kind, GcgKind::Rack))
+            };
             for (seat, (&lines, &unseen)) in lines.iter().zip(&unseen).enumerate() {
-                let given = unseen || !lines;
+                let given = unseen || !lines || (!ended && !rack_at_end(seat));
                 if given != (self.seats[seat] == Seat::Given) {
                     let kind = if given { "given" } else { "human" };
                     self.run_line(&format!("player {} {kind}", seat + 1))?;
@@ -12014,5 +12022,33 @@ mod tests {
         assert_eq!(home_relative(&format!("~{sep}a")), Some("a"));
         assert_eq!(home_relative("~user"), None);
         assert_eq!(home_relative("a~"), None);
+    }
+
+    // gcg save writes the whole game wherever it is shown, and with shown the
+    // moves up to the one shown; a file read in and saved again is the same
+    #[test]
+    fn gcg_save_writes_the_whole_game_unless_shown() {
+        let mut played = session();
+        for line in [
+            "new 7",
+            "rack AETAETE",
+            "play 8G AET",
+            "play pass",
+            "goto end",
+        ] {
+            run(&mut played, line).unwrap();
+        }
+        let whole = played.gcg_text().unwrap();
+        run(&mut played, "goto 1").unwrap();
+        assert_eq!(played.whole_gcg_text().unwrap(), whole);
+        assert_eq!(played.game.as_ref().unwrap().at, 1);
+        let shown = played.gcg_text().unwrap();
+        assert_eq!(
+            shown.matches("\n>").count() + 1,
+            whole.matches("\n>").count()
+        );
+        let mut again = session();
+        again.load_moves(&gcg_moves(&whole).unwrap()).unwrap();
+        assert_eq!(again.gcg_text().unwrap(), whole);
     }
 }
