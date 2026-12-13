@@ -1207,7 +1207,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "! COMMAND",
-        "run COMMAND through the user's shell (SHELL, or /bin/sh; COMSPEC, or cmd.exe, on Windows), saying its exit status if not zero; only a line typed, never one of a file, and never logged",
+        "run COMMAND through the user's shell (SHELL, or /bin/sh; COMSPEC, or cmd.exe, on Windows), saying its exit status if not zero, from a line typed or of a file, and never logged",
     ),
     (
         "!",

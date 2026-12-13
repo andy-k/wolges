@@ -281,7 +281,7 @@ fn run_line(
     // a line of ! goes to the user's shell whole, & and quotes and all, and is
     // never logged
     if let Some(command) = line.trim_start().strip_prefix('!') {
-        match bang(command.trim(), typed) {
+        match bang(command.trim()) {
             Ok(status) if !status.success() => writeln!(session.out(), "{status}")?,
             Ok(_) => {}
             Err(err) => writeln!(session.out(), "error: {err}")?,
@@ -485,12 +485,8 @@ fn job_number(strings: &[String], usage: &str) -> error::Returns<usize> {
 // run a line of ! (the command after it, empty for a bare !) through the
 // user's shell, SHELL (or /bin/sh) with -c, or on Windows COMSPEC (or cmd.exe)
 // with /C, a bare ! starting that shell itself, with the shell's input and
-// output, till it exits: its exit status. Only a line typed at the prompt
-// runs, never one of a file
-fn bang(command: &str, typed: bool) -> error::Returns<std::process::ExitStatus> {
-    if !typed {
-        return Err("! COMMAND, or !, only as a line typed at the prompt, not in a file".into());
-    }
+// output, till it exits: its exit status, from a line typed or one of a file
+fn bang(command: &str) -> error::Returns<std::process::ExitStatus> {
     let (variable, fallback) = if cfg!(windows) {
         ("COMSPEC", "cmd.exe")
     } else {
@@ -607,18 +603,13 @@ fn split_keeping_backslashes(line: &str) -> Result<Vec<String>, shell_words::Par
 mod tests {
     use super::{bang, ctrl_c, split_keeping_backslashes};
 
-    // a line of ! from a file runs nothing: it says ! is for a line typed
+    // a line of ! runs through the user's shell, saying how it exited
     #[test]
     #[inline]
-    fn bang_from_a_file_is_refused() {
-        for command in ["echo hi", ""] {
-            let err = bang(command, false).unwrap_err().to_string();
-            assert!(err.contains("only as a line typed"), "{err}");
-        }
-        // typed, it runs, saying how it exited
+    fn bang_runs_through_the_users_shell() {
         if cfg!(unix) {
-            assert!(bang("exit 0", true).unwrap().success());
-            assert_eq!(bang("exit 3", true).unwrap().code(), Some(3));
+            assert!(bang("exit 0").unwrap().success());
+            assert_eq!(bang("exit 3").unwrap().code(), Some(3));
         }
     }
 
