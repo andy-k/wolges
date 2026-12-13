@@ -1612,7 +1612,8 @@ impl Session {
     }
 
     // this session made one of other's position, to analyze it apart: its
-    // rules, lexicon, leaves, game and the state shown, seats, and settings
+    // rules, lexicon, leaves, game and the state shown, seats, the players'
+    // names, and settings
     fn take_position_of(&mut self, other: &Self) -> error::Returns<()> {
         if !std::ptr::eq(self.game_config, other.game_config) {
             self.game_config = other.game_config;
@@ -1651,6 +1652,7 @@ impl Session {
             };
         }
         self.racks_given = other.racks_given;
+        self.names.clone_from(&other.names);
         self.public_view = other.public_view;
         self.peg.clone_from(&other.peg);
         self.sim_endgame = (other.sim_endgame.as_ref()).map(|search| simmer::EndgameSearch {
@@ -12448,12 +12450,14 @@ mod tests {
         assert_eq!(home_path(&format!("~{unknown}{sep}a")), None);
     }
 
-    // gcg save writes the whole game wherever it is shown, and with shown the
-    // moves up to the one shown; a file read in and saved again is the same
+    // gcg save writes the whole game wherever it is shown, the players named
+    // as they are, and with shown the moves up to the one shown; a file read
+    // in and saved again is the same
     #[test]
     fn gcg_save_writes_the_whole_game_unless_shown() {
         let mut played = session();
         for line in [
+            "nickname 1 ann Ann Lee",
             "new 7",
             "rack AETAETE",
             "play 8G AET",
@@ -12463,6 +12467,7 @@ mod tests {
             run(&mut played, line).unwrap();
         }
         let whole = played.gcg_text().unwrap();
+        assert!(whole.contains("#player1 ann Ann Lee\n"), "{whole}");
         run(&mut played, "goto 1").unwrap();
         assert_eq!(played.whole_gcg_text().unwrap(), whole);
         assert_eq!(played.game.as_ref().unwrap().at, 1);
