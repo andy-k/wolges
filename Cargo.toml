@@ -33,6 +33,7 @@ ryu = "1.0.23"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 shell-words = { version = "1.1.1", optional = true }
+ureq = { version = "3.6.0", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2.191", optional = true }
@@ -42,10 +43,11 @@ getrandom = { version = "0.4.3", features = ["wasm_js"] }
 
 [features]
 # The interactive shell (main_shell + rlhelper) is the only consumer of the
-# REPL crates, and those crates do not build for wasm32. Gating them keeps a
-# default `wolges` build wasm-friendly so downstreams (wolges-wasm) can depend
-# on the crate directly instead of vendoring modules.
-shell = ["dep:ctrlc", "dep:libc", "dep:rustyline", "dep:rustyline-derive", "dep:shell-words"]
+# REPL crates and of the web client gcg load fetches with, and those crates do
+# not build for wasm32. Gating them keeps a default `wolges` build
+# wasm-friendly so downstreams (wolges-wasm) can depend on the crate directly
+# instead of vendoring modules.
+shell = ["dep:ctrlc", "dep:libc", "dep:rustyline", "dep:rustyline-derive", "dep:shell-words", "dep:ureq"]
 
 [[bin]]
 name = "auto"

@@ -1236,6 +1236,18 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "start a new game from a GCG file's moves, logged as the commands it runs",
     ),
     (
+        "gcg load URL",
+        "the same from the web: a Woogles game or annotated game link, a cross-tables annotated game link, or any other link to a GCG file",
+    ),
+    (
+        "gcg load woogles ID",
+        "the same from the Woogles game (or annotated game) with this id",
+    ),
+    (
+        "gcg load xt N",
+        "the same from the cross-tables annotated game with this number",
+    ),
+    (
         "gcg words OUT PATH...",
         "write to OUT, a new file, a line for each word each move of the GCG files (or a directory's .gcg files) formed",
     ),
@@ -3457,14 +3469,15 @@ impl Session {
                         file.write_all(text.as_bytes())?;
                         Ok(())
                     }
-                    [load, path] if load == "load" => {
-                        let moves = gcg_moves(&gcg_decode(&std::fs::read(path)?)?)?;
+                    [load, named @ ..] if load == "load" && let Some(source) = gcg_source(named) => {
+                        let moves = gcg_moves(&gcg_decode(&gcg_bytes(&source)?)?)?;
                         self.load_moves(&moves)
                     }
                     [words, out, paths @ ..] if words == "words" && !paths.is_empty() => {
                         self.gcg_words(out, paths)
                     }
-                    _ => Err("gcg save FILE, gcg load FILE, or gcg words OUT PATH...".into()),
+                    _ => Err("gcg save FILE, gcg load FILE|URL, gcg load woogles ID, gcg load xt N, or gcg words OUT PATH..."
+                            .into()),
                 };
             }
             "sim" if args.first().is_some_and(|word| word == "endgame") => {
@@ -6581,6 +6594,111 @@ struct GcgMove {
     kind: GcgKind,
     score: i32,
     correct: Option<i32>, // the board's score for the move, if a note gives it
+}
+
+// where gcg load reads a game from: a file, a Woogles game (its JSON reply
+// holds the GCG text), or a web page that is the GCG text itself
+#[derive(Debug, PartialEq)]
+enum GcgSource {
+    File(String),
+    Woogles(String),
+    Web(String),
+}
+
+// the GCG of a Woogles game or annotated game is posted for by its id
+const WOOGLES_GCG_URL: &str = "https://woogles.io/api/game_service.GameMetadataService/GetGCG";
+
+// a cross-tables annotated game's GCG, as plain text, by its number
+fn cross_tables_gcg_url(number: &str) -> String {
+    format!("https://www.cross-tables.com/annotatedselfgcg.php?u={number}")
+}
+
+// the source gcg load's words name: woogles ID, xt N, a Woogles game or
+// annotated game link, a cross-tables annotated game link, any other http or
+// https link (fetched as the GCG text), or else a file
+fn gcg_source(words: &[String]) -> Option<GcgSource> {
+    match words {
+        [site, id] if site == "woogles" => Some(GcgSource::Woogles(id.clone())),
+        [site, number] if site == "xt" => (!number.is_empty()
+            && number.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| GcgSource::Web(cross_tables_gcg_url(number))),
+        [name] => Some(gcg_source_of(name)),
+        _ => None,
+    }
+}
+
+fn gcg_source_of(name: &str) -> GcgSource {
+    let Some(rest) = (name.split_once("://"))
+        .filter(|(scheme, _)| {
+            ["http", "https"]
+                .iter()
+                .any(|s| scheme.eq_ignore_ascii_case(s))
+        })
+        .map(|(_, rest)| rest)
+    else {
+        return GcgSource::File(name.to_string());
+    };
+    let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..split].to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let (path, query) = rest[split..]
+        .split_once('?')
+        .unwrap_or((&rest[split..], ""));
+    let path = path.split('#').next().unwrap_or("");
+    let query = query.split('#').next().unwrap_or("");
+    if host == "woogles.io"
+        && let Some(id) = (path
+            .strip_prefix("/game/")
+            .or_else(|| path.strip_prefix("/anno/")))
+        .map(|id| id.trim_end_matches('/'))
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+    {
+        return GcgSource::Woogles(id.to_string());
+    }
+    if host == "cross-tables.com"
+        && path == "/annotated.php"
+        && let Some(number) = (query.split('&'))
+            .find_map(|pair| pair.strip_prefix("u="))
+            .filter(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return GcgSource::Web(cross_tables_gcg_url(number));
+    }
+    GcgSource::Web(name.to_string())
+}
+
+// the GCG file's bytes, read or fetched; a fetch failing is an error line
+fn gcg_bytes(source: &GcgSource) -> error::Returns<Vec<u8>> {
+    // a generic name, and a minute before giving up on a site; Woogles says
+    // why it gives no game in the reply of a failing status, so that status is
+    // read as a reply there
+    let agent = |status_as_error| {
+        ureq::Agent::config_builder()
+            .user_agent("wolges-shell")
+            .timeout_global(Some(std::time::Duration::from_secs(60)))
+            .http_status_as_error(status_as_error)
+            .build()
+            .new_agent()
+    };
+    match source {
+        GcgSource::File(path) => Ok(std::fs::read(path)?),
+        GcgSource::Web(url) => (agent(true).get(url).call())
+            .and_then(|mut reply| reply.body_mut().read_to_vec())
+            .map_err(|err| format!("{url}: {err}").into()),
+        GcgSource::Woogles(id) => {
+            let body = serde_json::json!({ "gameId": id }).to_string();
+            let (status, reply) = (agent(false).post(WOOGLES_GCG_URL))
+                .header("Content-Type", "application/json")
+                .send(body)
+                .and_then(|mut reply| Ok((reply.status(), reply.body_mut().read_to_string()?)))
+                .map_err(|err| format!("woogles {id}: {err}"))?;
+            let json = serde_json::from_str::<serde_json::Value>(&reply).unwrap_or_default();
+            match (json["gcg"].as_str(), json["message"].as_str()) {
+                (Some(gcg), _) => Ok(gcg.as_bytes().to_vec()),
+                (None, Some(message)) => Err(format!("woogles {id}: {status}, {message}").into()),
+                (None, None) => Err(format!("woogles {id}: {status}, {}", reply.trim()).into()),
+            }
+        }
+    }
 }
 
 // decode a GCG file's text by the encoding it declares, UTF-8 or ISO 8859-1
@@ -12188,5 +12306,65 @@ mod tests {
         let mut again = session();
         again.load_moves(&gcg_moves(&whole).unwrap()).unwrap();
         assert_eq!(again.gcg_text().unwrap(), whole);
+    }
+
+    // which source each form of gcg load's words names, with no fetch
+    #[test]
+    fn gcg_load_sources() {
+        let source = |line: &str| {
+            let words = line.split(' ').map(String::from).collect::<Vec<_>>();
+            gcg_source(&words)
+        };
+        let woogles = |id: &str| Some(GcgSource::Woogles(id.to_string()));
+        let web = |url: &str| Some(GcgSource::Web(url.to_string()));
+        let file = |path: &str| Some(GcgSource::File(path.to_string()));
+        let xt = "https://www.cross-tables.com/annotatedselfgcg.php?u=19009";
+        assert_eq!(source("woogles RSwBsyCj"), woogles("RSwBsyCj"));
+        assert_eq!(
+            source("https://woogles.io/game/RSwBsyCj"),
+            woogles("RSwBsyCj")
+        );
+        assert_eq!(
+            source("https://woogles.io/game/RSwBsyCj?turn=3"),
+            woogles("RSwBsyCj")
+        );
+        assert_eq!(
+            source("http://www.woogles.io/game/RSwBsyCj/"),
+            woogles("RSwBsyCj")
+        );
+        assert_eq!(
+            source("https://woogles.io/anno/Mg9vSnGMGruBgKpYgduU56"),
+            woogles("Mg9vSnGMGruBgKpYgduU56"),
+        );
+        assert_eq!(source("xt 19009"), web(xt));
+        assert_eq!(
+            source("https://www.cross-tables.com/annotated.php?u=19009"),
+            web(xt)
+        );
+        assert_eq!(
+            source("HTTPS://cross-tables.com/annotated.php?x=1&u=19009#top"),
+            web(xt)
+        );
+        assert_eq!(source("xt 19009x"), None);
+        assert_eq!(source("xt"), file("xt"));
+        assert_eq!(source("woogles"), file("woogles"));
+        assert_eq!(source("woogles a b"), None);
+        // links of those sites to no game, and other links, are read as GCG
+        for url in [
+            "https://woogles.io/game/",
+            "https://woogles.io/profile/someone",
+            "https://www.cross-tables.com/annotated.php",
+            "http://example.com/game.gcg",
+        ] {
+            assert_eq!(source(url), web(url));
+        }
+        for path in [
+            "game.gcg",
+            "/a/b.gcg",
+            "ftp://example.com/game.gcg",
+            "woogles.io/game/x",
+        ] {
+            assert_eq!(source(path), file(path));
+        }
     }
 }
