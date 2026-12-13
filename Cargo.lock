@@ -620,6 +620,7 @@ dependencies = [
  "csv",
  "ctrlc",
  "getrandom",
+ "libc",
  "rand",
  "rand_xoshiro",
  "rustyline",

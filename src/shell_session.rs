@@ -744,16 +744,76 @@ fn leave_and_score(rack: &[u8], play: &movegen::Play) -> (Vec<u8>, equity::Equit
     }
 }
 
-// a file name from the home directory: ~ alone, or ~ and a separator, as the
-// rest to join to it; ~user and every other name are not
-pub fn home_relative(name: &str) -> Option<&str> {
+// a file name from a home directory, as the path it names: ~ alone, or ~ and a
+// separator and the rest, from the home directory; ~user the same, from that
+// user's. None for every other name, and for a home not found (an unknown
+// user, or any ~user on Windows), the name then left as typed
+pub fn home_path(name: &str) -> Option<std::path::PathBuf> {
     let rest = name.strip_prefix('~')?;
-    let mut chars = rest.chars();
-    match chars.next() {
-        None => Some(""),
-        Some(c) if std::path::is_separator(c) => Some(chars.as_str()),
-        Some(_) => None,
+    let (user, rest) = match rest.find(std::path::is_separator) {
+        Some(at) => (&rest[..at], &rest[at + 1..]),
+        None => (rest, ""),
+    };
+    let home = match user {
+        "" => std::env::home_dir()?,
+        user => user_home(user)?,
+    };
+    Some(if rest.is_empty() {
+        home
+    } else {
+        home.join(rest)
+    })
+}
+
+// a user's home directory, as the user database (getpwnam_r) gives it
+#[cfg(unix)]
+fn user_home(user: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(user).ok()?;
+    // the buffer for the entry's strings starts at 1 KiB, which most entries
+    // fit, doubling while getpwnam_r says it is too small, up to 1 MiB, so
+    // that an entry that never fits cannot grow it without end
+    let mut size = 1 << 10;
+    loop {
+        let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut buf = vec![0 as libc::c_char; size];
+        let mut found = std::ptr::null_mut();
+        // safety: name is a string that ends in a zero byte, entry and found
+        // are valid to write, and buf is valid to write for the length given;
+        // getpwnam_r writes only through these
+        let error = unsafe {
+            libc::getpwnam_r(
+                name.as_ptr(),
+                entry.as_mut_ptr(),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut found,
+            )
+        };
+        match error {
+            0 if found.is_null() => return None,
+            0 => {}
+            libc::ERANGE if size < 1 << 20 => {
+                size *= 2;
+                continue;
+            }
+            _ => return None,
+        }
+        // safety: on success found points at entry, which getpwnam_r filled,
+        // its strings each ending in a zero byte in buf; entry and buf outlive
+        // this block, and pw_dir is checked not null before it is read
+        let dir = unsafe {
+            let dir = (*found).pw_dir;
+            (!dir.is_null()).then(|| std::ffi::CStr::from_ptr(dir).to_bytes().to_vec())
+        };
+        return dir.map(|dir| std::ffi::OsStr::from_bytes(&dir).into());
     }
+}
+
+// on Windows, ~user names no home: it is left as typed
+#[cfg(not(unix))]
+fn user_home(_user: &str) -> Option<std::path::PathBuf> {
+    None
 }
 
 // each command as it is typed, and what it does, for help
@@ -1178,6 +1238,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "~",
         "in a file name, the home directory, as in ~/games/r1.txt",
+    ),
+    (
+        "~user",
+        "in a file name, that user's home directory, as in ~ann/games/r1.txt (on Windows, left as typed)",
     ),
     (
         "+N",
@@ -2320,23 +2384,26 @@ impl Session {
                 .collect::<Vec<_>>();
             return self.run_one(&words.join(" "), &words);
         }
-        // a file named from ~ is read from the home directory, the line logged
-        // as typed (none of these commands takes another word starting with ~)
+        // a file named from ~ or ~user is read from that home directory, the
+        // line logged as typed (none of these commands takes another word
+        // starting with ~)
         const NAMES_FILES: &[&str] = &[
             "evict", "gcg", "infer", "leaves", "lexicon", "prune", "rules", "save",
         ];
-        if NAMES_FILES.contains(&words[0].as_str())
-            && let Some(home) = std::env::home_dir()
-            && words[1..].iter().any(|word| home_relative(word).is_some())
+        let from_home;
+        let words = if NAMES_FILES.contains(&words[0].as_str())
+            && words[1..].iter().any(|word| home_path(word).is_some())
         {
-            let words = (words.iter().enumerate())
-                .map(|(at, word)| match home_relative(word) {
-                    Some(rest) if at > 0 => home.join(rest).to_string_lossy().into_owned(),
+            from_home = (words.iter().enumerate())
+                .map(|(at, word)| match home_path(word) {
+                    Some(path) if at > 0 => path.to_string_lossy().into_owned(),
                     _ => word.clone(),
                 })
                 .collect::<Vec<_>>();
-            return self.run_one(line, &words);
-        }
+            &from_home[..]
+        } else {
+            words
+        };
         let args = &words[1..];
         // what is logged: an empty String logs the line as it was typed
         let logged = match words[0].as_str() {
@@ -12000,7 +12067,7 @@ mod tests {
 
     // goto end shows the last move; adj is adjust; ~ names the home directory
     #[test]
-    fn goto_end_adj_and_home_relative_names() {
+    fn goto_end_adj_and_home_paths() {
         let mut session = session();
         for line in [
             "new 7",
@@ -12018,10 +12085,31 @@ mod tests {
         run(&mut session, "adj 2").unwrap();
         assert_eq!(session.game.as_ref().unwrap().turns[0].adjust(), 2);
         let sep = std::path::MAIN_SEPARATOR;
-        assert_eq!(home_relative("~"), Some(""));
-        assert_eq!(home_relative(&format!("~{sep}a")), Some("a"));
-        assert_eq!(home_relative("~user"), None);
-        assert_eq!(home_relative("a~"), None);
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(home_path("~"), Some(home.clone()));
+        assert_eq!(home_path(&format!("~{sep}a")), Some(home.join("a")));
+        assert_eq!(home_path("a~"), None);
+        assert_eq!(home_path("a"), None);
+    }
+
+    // ~user names that user's home: one's own login name the same home as ~
+    // (on unix), and a name no user has is left as typed
+    #[test]
+    fn a_users_home_by_name() {
+        let sep = std::path::MAIN_SEPARATOR;
+        if cfg!(unix)
+            && let Ok(user) = std::env::var("USER")
+        {
+            let home = std::env::home_dir().unwrap();
+            assert_eq!(home_path(&format!("~{user}")), Some(home.clone()));
+            assert_eq!(
+                home_path(&format!("~{user}{sep}a{sep}b")),
+                Some(home.join("a").join("b"))
+            );
+        }
+        let unknown = "no-such-user-of-wolges";
+        assert_eq!(home_path(&format!("~{unknown}")), None);
+        assert_eq!(home_path(&format!("~{unknown}{sep}a")), None);
     }
 
     // gcg save writes the whole game wherever it is shown, and with shown the

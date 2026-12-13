@@ -332,11 +332,10 @@ fn run_line(
                 let [_, name] = &strings[..] else {
                     return Err("source FILE, or . FILE".into());
                 };
-                // a file named from ~ is read from the home directory
-                let path = match (shell_session::home_relative(name), std::env::home_dir()) {
-                    (Some(rest), Some(home)) => home.join(rest),
-                    _ => std::path::PathBuf::from(name),
-                };
+                // a file named from ~ or ~user is read from that home
+                // directory
+                let path = shell_session::home_path(name)
+                    .unwrap_or_else(|| std::path::PathBuf::from(name));
                 let text = std::fs::read_to_string(path)?;
                 let mut lines = (text::lines(&text).enumerate())
                     .map(|(at, line)| (line.to_string(), name.clone(), at + 1))
