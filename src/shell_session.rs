@@ -4450,7 +4450,7 @@ impl Session {
     }
 
     // a row a move, the moves ahead of the one shown marked ~; under it, the
-    // words it formed that the lexicon lacks, then its notes
+    // words it formed that the lexicon lacks, then its notes and penalties
     fn move_rows(&mut self, out: &mut impl Write) -> error::Returns<()> {
         if let (Some(game), Some(_)) = (&self.game, &self.kwg) {
             let (mut replay, mut rng) = self.dealt(game)?;
@@ -4517,9 +4517,29 @@ impl Session {
                 if !phonies.is_empty() {
                     writeln!(out, "      not in the lexicon: {phonies}")?;
                 }
-                for after in &turn.after {
-                    if let After::Note(note) = after {
-                        writeln!(out, "      note: {note}")?;
+                // its notes and its penalties (a challenge's under minus among
+                // them), in their order, each penalty with its player's total
+                // as it left it
+                for (k, after) in turn.after.iter().enumerate() {
+                    match after {
+                        After::Note(note) => writeln!(out, "      note: {note}")?,
+                        After::Penalty(seat, points) => {
+                            let later = (turn.after[k + 1..].iter())
+                                .filter_map(|after| match after {
+                                    After::Penalty(s, p) if s == seat => Some(*p),
+                                    _ => None,
+                                })
+                                .sum::<i32>();
+                            let total = replay.state.players[*seat].score.descaled().raw();
+                            writeln!(
+                                out,
+                                "      penalty: player {} {:+} (total {})",
+                                seat + 1,
+                                -points,
+                                total + later
+                            )?;
+                        }
+                        _ => {}
                     }
                 }
                 replay.state.next_turn()?;
@@ -8226,6 +8246,18 @@ mod tests {
         // a move after them keeps them
         run(&mut session, "play pass").unwrap();
         assert_eq!(first - score(&session, 0), points(30));
+        // the move list gives each under the move it followed, with the total
+        // it left its player
+        let mut rows = Vec::new();
+        session.move_rows(&mut rows).unwrap();
+        let rows = String::from_utf8(rows).unwrap();
+        let total = |seat: usize| session.state.players[seat].score.descaled();
+        let given = format!(
+            "\n      penalty: player 1 -30 (total {})\n      penalty: player 2 +5 (total {})\n",
+            total(0),
+            total(1)
+        );
+        assert!(rows.contains(&given), "{rows}");
         // its GCG gives each after the move it followed, and reads back
         let text = session.gcg_text().unwrap();
         assert!(text.contains(" (penalty) -30 "), "{text}");
