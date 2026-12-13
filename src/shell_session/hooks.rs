@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::Session;
+use super::{Session, coordinates};
 use std::io::Write;
-use wolges::{display, error, hooks, movegen};
+use wolges::{error, hooks, movegen};
 
 impl Session {
     // each empty square beside a tile on the board shown, row by row, with the
@@ -25,8 +25,10 @@ impl Session {
         );
         hooks::hooks_into(&mut self.move_generator, board_snapshot, &mut self.hooks);
         let alphabet = self.game_config.alphabet();
+        let flipped = self.flipped();
         for hook in &self.hooks {
-            write!(out, "{:>3}{}", hook.row + 1, display::column(hook.col)?)?;
+            let (row, col) = (hook.row, hook.col);
+            write!(out, "{}", coordinates::Square { row, col, flipped })?;
             for (way, bits) in [("across", hook.across), ("down", hook.down)] {
                 let Some(letters) = hooks::letters(bits, alphabet.len()) else {
                     continue;

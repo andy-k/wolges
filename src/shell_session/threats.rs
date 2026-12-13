@@ -1,11 +1,11 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::opponent_rack::{TOLD, Told};
-use super::{Seat, Session, completed};
+use super::{Seat, Session, completed, coordinates};
 use std::fmt::Write as _;
 use std::io::Write;
 use wolges::{
-    display, equity, error, game_config, game_state, glance, klv, kwg, movegen, notation, opponent,
+    equity, error, game_config, game_state, glance, klv, kwg, movegen, notation, opponent,
 };
 
 type Question = wolges::threats::Threats<u128, true, true>;
@@ -106,8 +106,9 @@ impl Session {
                 }
                 rest = &rest[taken..];
             }
+            let flipped = self.flipped();
             let held = (self.threats.as_mut()).ok_or("no threats question yet: threats first")?;
-            return write_answer(held, &listing, out);
+            return write_answer(held, (&listing, flipped), out);
         }
         if self.game.is_none() {
             return Err("no game: new first".into());
@@ -122,7 +123,7 @@ impl Session {
             if held.asked == args && held.position.same_as(&position) {
                 self.weigh_threats(&mut held)?;
                 let listing = std::mem::replace(&mut held.listing, listing);
-                let written = write_answer(&mut held, &listing, out);
+                let written = write_answer(&mut held, (&listing, self.flipped()), out);
                 held.listing = listing;
                 self.threats = Some(held);
                 return written;
@@ -258,7 +259,7 @@ impl Session {
             position,
         };
         self.weigh_threats(&mut held)?;
-        let written = write_answer(&mut held, &listing, out);
+        let written = write_answer(&mut held, (&listing, self.flipped()), out);
         held.listing = listing;
         self.threats = Some(held);
         written
@@ -384,12 +385,13 @@ impl Session {
 // with the chance the opponent's rack holds it; then, if asked, each square
 // some play reaches, row by row, with its best score, the chance of a play
 // there that scores it, the expected best score there, and the chance of any
-// play there
+// play there; each coordinate flipped if asked
 fn write_answer(
     held: &mut HeldThreats,
-    listing: &Listing,
+    (listing, flipped): (&Listing, bool),
     out: &mut impl Write,
 ) -> error::Returns<()> {
+    let dim = held.rules.board_layout().dim();
     let tables = wolges::threats::ThreatsTables {
         game_config: held.rules,
         vocab: &held.vocab,
@@ -406,7 +408,10 @@ fn write_answer(
     write!(
         out,
         "{}: {} racks, {} plays, expected best {:.2}",
-        held.of, answer.racks, answer.count, answer.expected_best
+        coordinates::shown_text(held.of.clone(), flipped, dim),
+        answer.racks,
+        answer.count,
+        answer.expected_best
     )?;
     if let Some(bingo) = answer.bingo {
         write!(out, ", bingo {:.2}%", 100.0 * bingo)?;
@@ -440,7 +445,7 @@ fn write_answer(
             "{:>3}. {:>7.3}% {}",
             rank + 1,
             100.0 * play.chance,
-            place.fmt(board_snapshot)?
+            coordinates::shown_text(place.fmt(board_snapshot)?.to_string(), flipped, dim)
         )?;
     }
     if listing.squares {
@@ -454,9 +459,12 @@ fn write_answer(
             }
             writeln!(
                 out,
-                "{:>3}{} best {} chance {:.3}% expected {:.2} reach {:.3}%",
-                at / cols + 1,
-                display::column((at % cols) as i8)?,
+                "{} best {} chance {:.3}% expected {:.2} reach {:.3}%",
+                coordinates::Square {
+                    row: (at / cols) as i8,
+                    col: (at % cols) as i8,
+                    flipped
+                },
                 square.best,
                 100.0 * square.chance,
                 square.expected,
