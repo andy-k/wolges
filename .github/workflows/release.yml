@@ -74,6 +74,17 @@ jobs:
           n=$(grep -a -c -F -e "$home" -e "$GITHUB_WORKSPACE" "target/release/$b$exe" || true)
           echo "$b: $n"
           [ "$n" = 0 ] || bad=1
+          if [ "$n" != 0 ]; then
+            python -c 'import sys
+        data = open(sys.argv[1], "rb").read()
+        for needle in sys.argv[2:]:
+            n = needle.encode()
+            at = data.find(n)
+            while at >= 0:
+                print(repr(data[max(0, at - 80):at + len(n) + 160]))
+                at = data.find(n, at + 1)
+        ' "target/release/$b$exe" "$home" "$GITHUB_WORKSPACE"
+          fi
         done
         exit "$bad"
     - name: No C runtime DLL that Windows may lack
