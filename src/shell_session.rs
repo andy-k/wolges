@@ -1155,8 +1155,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "run COMMAND, stopping its job after this many seconds",
     ),
     (
-        "gcg save FILE",
-        "write the moves shown to FILE, a new GCG file (without the bag order or seed)",
+        "gcg save FILE [shown]",
+        "write the whole game to FILE, a new GCG file (without the bag order or seed), wherever it is shown; with shown, only the moves up to the one shown",
     ),
     (
         "gcg load FILE",
@@ -3337,8 +3337,18 @@ impl Session {
             }
             "gcg" => {
                 return match args {
-                    [save, path] if save == "save" => {
-                        let text = self.gcg_text()?;
+                    [save, path, shown @ ..]
+                        if save == "save" && (shown.is_empty() || shown == ["shown"]) =>
+                    {
+                        // the whole game wherever it is shown; with shown, the
+                        // moves up to the one shown
+                        let back =
+                            (self.game.as_ref()).is_some_and(|game| game.at < game.turns.len());
+                        let text = if back && shown.is_empty() {
+                            self.whole_gcg_text()?
+                        } else {
+                            self.gcg_text()?
+                        };
                         let mut file = std::fs::OpenOptions::new()
                             .write(true)
                             .create_new(true)
@@ -5510,6 +5520,32 @@ impl Session {
         };
         self.run_line(&format!("rack {} {rack}", counted + 1))?;
         Ok(())
+    }
+
+    // the GCG of the whole game, written from its end by a spare session that
+    // takes the position, the game shown here unmoved
+    fn whole_gcg_text(&mut self) -> error::Returns<String> {
+        let mut end = match self.spares.pop() {
+            Some(session) => session,
+            None => Box::new(Session::new(
+                self.quiet,
+                self.memory.clone(),
+                self.game_config,
+                self.printer.clone(),
+            )?),
+        };
+        let text = (end.take_position_of(self))
+            .and_then(|()| {
+                end.change(|game| {
+                    let game = game.as_mut().ok_or("no game: new first")?;
+                    game.at = game.turns.len();
+                    game.rack = None;
+                    Ok(())
+                })
+            })
+            .and_then(|()| end.gcg_text());
+        self.spares.push(end);
+        text
     }
 
     // the moves shown as GCG: a header (the players' nicknames and full names,
