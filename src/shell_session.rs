@@ -21,6 +21,7 @@ mod memory;
 mod opponent_rack;
 mod position;
 mod prune;
+mod review;
 mod rollouts;
 mod score;
 mod threats;
@@ -749,6 +750,19 @@ fn leave_and_score(rack: &[u8], play: &movegen::Play) -> (Vec<u8>, equity::Equit
     }
 }
 
+// how a move stands among the moves from its rack, by equity (ranked): its
+// rank, of how many moves where the generator gave them all, the best's equity
+// less its own, how the best compares with it, the best with its leave, and
+// its own equity
+struct Ranked {
+    rank: usize,
+    of: Option<usize>,
+    gap: f64,
+    best_is: std::cmp::Ordering,
+    best_text: String,
+    equity: f64,
+}
+
 // a file name from a home directory, as the path it names: ~ alone, or ~ and a
 // separator and the rest, from the home directory; ~user the same, from that
 // user's. None for every other name, and for a home not found (an unknown
@@ -1106,6 +1120,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "reply N kept LEAVE WEIGHT ...",
         "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
+    ),
+    (
+        "review [sim N [gap G]] [endgame]",
+        "grade each move of the game whose whole rack is known (dealt, typed in, or read from a GCG file), a line each: its rank by equity among that rack's moves, its gap to the best, and the best with its leave; then each player's gaps totaled; with sim N, each move less than G points (5 if not given) below the best also simmed N iterations against the static best five, and graded so; with endgame, each move made with the bag empty graded by the endgame's solve",
     ),
     (
         "kibitz N|off",
@@ -3491,6 +3509,10 @@ impl Session {
                 self.log.push(line);
                 return Ok(());
             }
+            "review" => {
+                let mut out = self.out();
+                return self.review(args, &mut out);
+            }
             "log" => {
                 let mut out = self.out();
                 for line in self.log.lines() {
@@ -4775,6 +4797,27 @@ impl Session {
     // gives does not beat the move, or it gives fewer than asked. None, where
     // its equity cannot be counted
     fn standing(&mut self, play: &movegen::Play) -> error::Returns<Option<String>> {
+        let Some(ranked) = self.ranked(play)? else {
+            return Ok(None);
+        };
+        let Ranked { rank, of, gap, .. } = ranked;
+        let of = of.map_or_else(String::new, |of| format!(" of {of}"));
+        let best_text = ranked.best_text;
+        Ok(Some(match ranked.best_is {
+            std::cmp::Ordering::Equal => format!("rank 1{of} by equity, the best"),
+            std::cmp::Ordering::Greater => {
+                format!("rank {rank}{of} by equity, {gap:.3} below the best, {best_text}")
+            }
+            std::cmp::Ordering::Less => {
+                let gap = -gap;
+                format!("rank 1{of} by equity, {gap:.3} above the best, {best_text}")
+            }
+        }))
+    }
+
+    // how a move from the side to move's rack stands among the moves from it
+    // (standing, which says it): none, where its equity cannot be counted
+    fn ranked(&mut self, play: &movegen::Play) -> error::Returns<Option<Ranked>> {
         let held_vocab = self.vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
@@ -4815,12 +4858,6 @@ impl Session {
                     .iter()
                     .take_while(|valued| valued.equity > equity)
                     .count();
-                let of = if all {
-                    format!(" of {}", plays.len())
-                } else {
-                    String::new()
-                };
-                let gap = best.equity.as_f64() - equity.as_f64();
                 let best_text = format!(
                     "{} {}",
                     self.shown_play(&best.play, board_snapshot)?,
@@ -4831,15 +4868,13 @@ impl Session {
                         &best.play
                     )
                 );
-                return Ok(Some(match best.equity.cmp(&equity) {
-                    std::cmp::Ordering::Equal => format!("rank 1{of} by equity, the best"),
-                    std::cmp::Ordering::Greater => {
-                        format!("rank {rank}{of} by equity, {gap:.3} below the best, {best_text}")
-                    }
-                    std::cmp::Ordering::Less => {
-                        let gap = -gap;
-                        format!("rank 1{of} by equity, {gap:.3} above the best, {best_text}")
-                    }
+                return Ok(Some(Ranked {
+                    rank,
+                    of: all.then_some(plays.len()),
+                    gap: best.equity.as_f64() - equity.as_f64(),
+                    best_is: best.equity.cmp(&equity),
+                    best_text,
+                    equity: equity.as_f64(),
                 }));
             }
             asked = asked.saturating_mul(2);
@@ -12538,6 +12573,130 @@ mod tests {
             "woogles.io/game/x",
         ] {
             assert_eq!(source(path), file(path));
+        }
+    }
+
+    // a lexicon of words a rack of OOLNINE makes, ONION its only five letters
+    // long, and a few more
+    fn onion_lexicon() -> kwg::Kwg<kwg::Node24> {
+        let mut words = [
+            "EON", "ENOL", "INN", "ION", "LENO", "LIEN", "LIN", "LINE", "LINO", "LION", "LOIN",
+            "LONE", "NIL", "NINE", "NOEL", "NOIL", "NOLE", "NON", "NOON", "OIL", "OLE", "OLIO",
+            "ONE", "ONION",
+        ]
+        .map(|word| {
+            let tiles = word.bytes().map(|b| b - b'A' + 1).collect::<Vec<u8>>();
+            wolges::bites::Bites::from(&tiles[..])
+        })
+        .to_vec();
+        words.sort_unstable();
+        let bytes = build::build_big(
+            build::BuildContent::Gaddawg,
+            build::BuildLayout::Wolges,
+            build::BuildOrder::Sorted,
+            &words,
+        )
+        .unwrap();
+        kwg::Kwg::<kwg::Node24>::from_bytes_alloc(&bytes).unwrap()
+    }
+
+    // review grades each move whose whole rack is known: the best at rank 1
+    // with no gap, a worse one at its rank with its gap, a move from a rack
+    // known only in part not at all; each player's gaps totaled, and the game
+    // shown left where it was
+    #[test]
+    fn review_ranks_each_move_from_a_rack_known_and_totals_the_gaps() {
+        let mut session = session();
+        session.use_kwg("onion", std::sync::Arc::new(onion_lexicon()));
+        for line in ["player 1 given", "player 2 given", "new 7", "rack OOLNINE"] {
+            run(&mut session, line).unwrap();
+        }
+        // every move of a rack, best first, each with its text as typed and as
+        // shown with its score
+        let every = |session: &mut Session| {
+            let vocab = session.vocab().unwrap();
+            let board_snapshot = &movegen::BoardSnapshot::new(
+                &session.state.board_tiles,
+                session.game_config,
+                &vocab,
+                &session.klv,
+            );
+            (session.move_generator)
+                .gen_moves_unfiltered(&movegen::GenMovesParams {
+                    board_snapshot,
+                    rack: &session.state.current_player().rack,
+                    max_gen: usize::MAX,
+                    num_exchanges_by_this_player: session.state.current_player().num_exchanges,
+                    pass_policy: movegen::PassPolicy::AsACandidate,
+                    dynamic_leaves: None,
+                })
+                .unwrap();
+            let rack = session.state.current_player().rack.clone();
+            (session.move_generator.plays.clone().iter())
+                .map(|valued| {
+                    let shown = valued.play.fmt(board_snapshot).unwrap().to_string();
+                    let kept = kept_text(
+                        session.game_config.alphabet(),
+                        &session.klv,
+                        &rack,
+                        &valued.play,
+                    );
+                    let typed = session.play_text(&valued.play).unwrap();
+                    (valued.equity.as_f64(), typed, shown, kept)
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = every(&mut session);
+        let (_, typed, shown, kept) = &first[0];
+        assert!(typed.ends_with(" ONION"), "{typed}");
+        let best_line = format!("  1. p1 {shown}: rank 1, gap 0.000, best {shown} {kept}");
+        run(&mut session, &format!("play {typed}")).unwrap();
+        run(&mut session, "rack OOLNINE").unwrap();
+        let second = every(&mut session);
+        let at = (1..second.len())
+            .find(|&at| second[at].0 < second[0].0)
+            .unwrap();
+        let rank = 1
+            + (second.iter())
+                .take_while(|(equity, ..)| *equity > second[at].0)
+                .count();
+        let gap = second[0].0 - second[at].0;
+        let (_, best_shown, best_kept) = (&second[0].1, &second[0].2, &second[0].3);
+        let worse_line = format!(
+            "  2. p2 {}: rank {rank}, gap {gap:.3}, best {best_shown} {best_kept}",
+            second[at].2,
+        );
+        run(&mut session, &format!("play {}", second[at].1)).unwrap();
+        // the first player's rack is known now only in part: no grade
+        run(&mut session, "play pass").unwrap();
+        run(&mut session, "goto 1").unwrap();
+        let mut out = Vec::new();
+        session.review(&[], &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        // of how many moves is said only where the generator gave every one
+        let without_of = |line: &str| match line.find(" of ") {
+            Some(of) => {
+                let end = of + line[of..].find(',').unwrap();
+                format!("{}{}", &line[..of], &line[end..])
+            }
+            None => line.to_string(),
+        };
+        assert_eq!(
+            text.lines().map(without_of).collect::<Vec<_>>(),
+            [
+                best_line,
+                worse_line,
+                "p1: 1 move graded, 0.000 below the best in all".to_string(),
+                format!("p2: 1 move graded, {gap:.3} below the best in all"),
+            ],
+            "{text}"
+        );
+        assert_eq!(session.game.as_ref().unwrap().at, 1);
+        // what it takes
+        for args in [&["sim"][..], &["sim", "x"], &["sim", "9", "gap"], &["what"]] {
+            let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+            let refused = session.review(&args, &mut Vec::new()).unwrap_err();
+            assert_eq!(refused.to_string(), "review [sim N [gap G]] [endgame]");
         }
     }
 }

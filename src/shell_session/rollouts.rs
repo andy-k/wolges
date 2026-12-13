@@ -92,7 +92,7 @@ impl Session {
     // opponents passing in them if so, and the opponent holding what is given;
     // the side to move, if its seat is given, known to hold its rack (the rest
     // drawn on each iteration); on every core
-    fn begin_sim(
+    pub(super) fn begin_sim(
         &mut self,
         opponent: sim::OpponentTiles<'_>,
         (plies, opponents_pass, seed): (Option<usize>, bool, u64),
