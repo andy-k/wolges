@@ -163,6 +163,7 @@ struct BoardPrinter<'a> {
     alphabet: &'a alphabet::Alphabet,
     board_layout: &'a board_layout::BoardLayout,
     board_tiles: &'a [u8],
+    flipped: bool,
 }
 
 impl std::fmt::Display for BoardPrinter<'_> {
@@ -176,20 +177,64 @@ impl std::fmt::Display for BoardPrinter<'_> {
 }
 
 impl BoardPrinter<'_> {
+    // the column labels: a line of letters, or flipped, numbers written a
+    // digit a line, the highest place first, a digit left out where the number
+    // has none in that place
+    #[inline(always)]
+    fn write_column_labels(
+        &self,
+        f: &mut impl std::fmt::Write,
+        row_label_width: usize,
+        w: usize,
+    ) -> std::fmt::Result {
+        let ncols = usize::try_from(self.board_layout.dim().cols).map_err(|_| std::fmt::Error)?;
+        if !self.flipped {
+            write!(f, "{:row_label_width$}", "")?;
+            for index in 0..ncols {
+                write!(f, " {:^w$}", ColumnStr(index))?;
+            }
+            return writeln!(f);
+        }
+        let mut unit = 1;
+        while unit * 10 <= ncols {
+            unit *= 10;
+        }
+        while unit > 0 {
+            write!(f, "{:row_label_width$}", "")?;
+            for number in 1..=ncols {
+                if number >= unit {
+                    write!(f, " {:^w$}", number / unit % 10)?;
+                } else {
+                    write!(f, " {:^w$}", "")?;
+                }
+            }
+            writeln!(f)?;
+            unit /= 10;
+        }
+        Ok(())
+    }
+
     #[inline(always)]
     fn write_unpadded(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
         let ncols: i8 = self.board_layout.dim().cols;
-        let max_col_label_width = 1 + usize::from(ncols > 26);
+        // flipped, a column's number is written a digit a line
+        let max_col_label_width = if self.flipped {
+            1
+        } else {
+            1 + usize::from(ncols > 26)
+        };
         let nrows: i8 = self.board_layout.dim().rows;
         let max_row_num_width = 1 + usize::from(nrows >= 10) + usize::from(nrows >= 100);
+        // flipped, a row's letters take the width its number would, or more
+        let row_label_width = if self.flipped {
+            max_row_num_width.max(1 + usize::from(nrows > 26))
+        } else {
+            max_row_num_width
+        };
         let max_tile_width = self.alphabet.widest_label_len();
         let w = max_col_label_width.max(max_tile_width);
-        write!(f, "{:max_row_num_width$}", "")?;
-        for (index, _) in (0..ncols).enumerate() {
-            write!(f, " {:^w$}", ColumnStr(index))?;
-        }
-        writeln!(f)?;
-        write!(f, "{:max_row_num_width$}+", "")?;
+        self.write_column_labels(f, row_label_width, w)?;
+        write!(f, "{:row_label_width$}+", "")?;
         for _ in 0..ncols {
             write!(f, "{:-<w$}", "")?;
         }
@@ -198,7 +243,11 @@ impl BoardPrinter<'_> {
         }
         writeln!(f, "+")?;
         for r in 0..nrows {
-            write!(f, "{:max_row_num_width$}|", r + 1)?;
+            if self.flipped {
+                write!(f, "{:>row_label_width$}|", ColumnStr(r as usize))?;
+            } else {
+                write!(f, "{:row_label_width$}|", r + 1)?;
+            }
             for c in 0..ncols {
                 if c > 0 {
                     write!(f, " ")?
@@ -216,9 +265,13 @@ impl BoardPrinter<'_> {
                         ))
                 )?;
             }
-            writeln!(f, "|{}", r + 1)?;
+            if self.flipped {
+                writeln!(f, "|{}", ColumnStr(r as usize))?;
+            } else {
+                writeln!(f, "|{}", r + 1)?;
+            }
         }
-        write!(f, "{:max_row_num_width$}+", "")?;
+        write!(f, "{:row_label_width$}+", "")?;
         for _ in 0..ncols {
             write!(f, "{:-<w$}", "")?;
         }
@@ -226,11 +279,7 @@ impl BoardPrinter<'_> {
             write!(f, "-")?;
         }
         writeln!(f, "+")?;
-        write!(f, "{:max_row_num_width$}", "")?;
-        for (index, _) in (0..ncols).enumerate() {
-            write!(f, " {:^w$}", ColumnStr(index))?;
-        }
-        writeln!(f)?;
+        self.write_column_labels(f, row_label_width, w)?;
         Ok(())
     }
 }
@@ -250,13 +299,26 @@ pub fn write_board(
     board_layout: &board_layout::BoardLayout,
     board_tiles: &[u8],
 ) -> std::io::Result<()> {
+    write_board_labeled(out, alphabet, board_layout, board_tiles, false)
+}
+
+// the board as write_board writes it, or flipped: its rows lettered, and its
+// columns numbered
+pub fn write_board_labeled(
+    out: &mut dyn std::io::Write,
+    alphabet: &alphabet::Alphabet,
+    board_layout: &board_layout::BoardLayout,
+    board_tiles: &[u8],
+    flipped: bool,
+) -> std::io::Result<()> {
     write!(
         out,
         "{}",
         BoardPrinter {
             alphabet,
             board_layout,
-            board_tiles
+            board_tiles,
+            flipped,
         }
     )
 }
@@ -486,6 +548,7 @@ impl<'a> GameStatePrinter<'a> {
                 alphabet: self.game_config.alphabet(),
                 board_layout: self.game_config.board_layout(),
                 board_tiles: &self.game_state.board_tiles,
+                flipped: false,
             },
             BoardFenner {
                 alphabet: self.game_config.alphabet(),
@@ -575,6 +638,45 @@ mod tests {
         assert_eq!(column(25).unwrap().to_string(), "Z");
         assert_eq!(column(26).unwrap().to_string(), "AA");
         assert_eq!(column(i8::MAX - 1).unwrap().to_string(), "DW");
+    }
+
+    // a board flipped: its rows lettered on both sides, its columns numbered a
+    // digit a line, the tens above the units, above and below it
+    #[test]
+    #[inline]
+    fn a_flipped_board_letters_its_rows_and_numbers_its_columns() {
+        let game_config = game_config::make_english_game_config();
+        let board_layout = game_config.board_layout();
+        let dim = board_layout.dim();
+        let mut board_tiles = vec![0u8; (dim.rows as usize) * (dim.cols as usize)];
+        // A on the 8th row's 4th column (8D, flipped H4)
+        board_tiles[dim.at_on_board(7, 3)] = 1;
+        let board = |flipped| {
+            let mut out = Vec::new();
+            let alphabet = game_config.alphabet();
+            write_board_labeled(&mut out, alphabet, board_layout, &board_tiles, flipped).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let standard = board(false);
+        let mut plain = Vec::new();
+        let alphabet = game_config.alphabet();
+        write_board(&mut plain, alphabet, board_layout, &board_tiles).unwrap();
+        assert_eq!(standard, String::from_utf8(plain).unwrap());
+        let lines = standard.lines().collect::<Vec<_>>();
+        assert_eq!(lines[0], "   A B C D E F G H I J K L M N O");
+        assert!(lines[9].starts_with(" 8|") && lines[9].ends_with("|8"));
+        assert_eq!(lines[9].as_bytes()[3 + 3 * 2], b'A');
+        let flipped = board(true);
+        let lines = flipped.lines().collect::<Vec<_>>();
+        let tens = "                     1 1 1 1 1 1";
+        let units = "   1 2 3 4 5 6 7 8 9 0 1 2 3 4 5";
+        assert_eq!(lines[..2], [tens, units]);
+        assert!(lines[2].starts_with("  +-"));
+        assert!(lines[10].starts_with(" H|") && lines[10].ends_with("|H"));
+        assert_eq!(lines[10].as_bytes()[3 + 3 * 2], b'A');
+        assert!(lines[3].starts_with(" A|") && lines[17].starts_with(" O|"));
+        assert_eq!(lines[19..], [tens, units]);
+        assert_eq!(lines.len(), 21);
     }
 
     #[test]
@@ -673,6 +775,7 @@ mod tests {
             alphabet: game_config.alphabet(),
             board_layout: game_config.board_layout(),
             board_tiles: &[0u8; 15 * 15],
+            flipped: false,
         };
         let text = board_printer.to_string();
         assert!(text.contains(" A B C "));
