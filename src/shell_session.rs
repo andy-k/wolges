@@ -1072,6 +1072,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "list the jobs: each one's number, what it does, its position, whether it runs, and how far it has got",
     ),
     ("kill N", "stop job N and let it go"),
+    ("kill done", "let go of every job that does not run"),
+    (
+        "size",
+        "say the terminal's columns and rows (as the line was typed)",
+    ),
     (
         "fg N",
         "make job N the current one, which sim and endgame commands act on",
@@ -1506,6 +1511,19 @@ impl Session {
     pub fn job_running(&self, n: usize) -> bool {
         let running = |job: &JobSlot| matches!(job.run, Some(JobRun::Running(_)));
         self.jobs.iter().any(|job| job.number == n && running(job))
+    }
+
+    // let go of every job whose thread does not run (kill done), each as kill
+    // N lets one go
+    pub fn kill_done_jobs(&mut self) -> error::Returns<()> {
+        let done = (self.jobs.iter())
+            .filter(|job| !matches!(job.run, Some(JobRun::Running(_))))
+            .map(|job| job.number)
+            .collect::<Vec<_>>();
+        for n in done {
+            self.kill_job(n)?;
+        }
+        Ok(())
     }
 
     // whether any job's thread runs
@@ -10258,6 +10276,9 @@ mod tests {
         job_after(&mut typed, other);
         typed.kill_job(n).unwrap();
         assert!(!typed.has_job(n) && typed.has_job(other));
+        // kill done lets go of every job not running, as kill N does
+        typed.kill_done_jobs().unwrap();
+        assert!(!typed.has_job(other));
         // a pre-endgame, the same
         let mut whole = small_pre_endgame();
         run(&mut whole, "endgame").unwrap();

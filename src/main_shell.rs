@@ -64,6 +64,10 @@ struct Shell {
     sourcing: &'static std::sync::atomic::AtomicBool,
 }
 
+// the terminal's columns (high half) and rows (low half) as the last line was
+// typed, 0 when not known (not a terminal)
+static TERMINAL_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
@@ -108,6 +112,11 @@ fn main() -> error::Returns<()> {
                 }
                 Ok(text)
             });
+            // the terminal's size as the line was typed, for size to say
+            let size = rl.dimensions().map_or(0, |(columns, rows)| {
+                (u64::from(columns) << 32) | u64::from(rows)
+            });
+            TERMINAL_SIZE.store(size, std::sync::atomic::Ordering::Relaxed);
             if reads.send(shell_session::Event::Read(read)).is_err() {
                 break;
             }
@@ -308,7 +317,18 @@ fn run_line(
                 }
             }
             "exit" => return Ok(false),
-            "source" => {
+            "size" => {
+                if strings.len() != 1 {
+                    return Err("size takes nothing more".into());
+                }
+                let size = TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+                let mut out = session.out();
+                match (size >> 32, size & u64::from(u32::MAX)) {
+                    (0, _) | (_, 0) => writeln!(out, "not a terminal")?,
+                    (columns, rows) => writeln!(out, "{columns} columns, {rows} rows")?,
+                }
+            }
+            "source" | "." => {
                 let [_, name] = &strings[..] else {
                     return Err("source FILE, or . FILE".into());
                 };
@@ -363,8 +383,9 @@ fn run_line(
                     writeln!(out, "{row}")?;
                 }
             }
+            "kill" if strings.len() == 2 && strings[1] == "done" => session.kill_done_jobs()?,
             "kill" => {
-                let n = job_number(&strings, "kill N")?;
+                let n = job_number(&strings, "kill N, or kill done")?;
                 match shell.files.iter().position(|file| file.number == n) {
                     Some(at) => {
                         if let Some(file) = shell.files.remove(at)
