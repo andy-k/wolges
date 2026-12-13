@@ -689,6 +689,18 @@ pub struct Session {
     words_session: Option<Box<Session>>, // gcg words' own, kept for the next
 }
 
+// a file name from the home directory: ~ alone, or ~ and a separator, as the
+// rest to join to it; ~user and every other name are not
+pub fn home_relative(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix('~')?;
+    let mut chars = rest.chars();
+    match chars.next() {
+        None => Some(""),
+        Some(c) if std::path::is_separator(c) => Some(chars.as_str()),
+        Some(_) => None,
+    }
+}
+
 // each command as it is typed, and what it does, for help
 pub const COMMANDS: &[(&str, &str)] = &[
     ("lexicon FILE", "use the lexicon in FILE (a kwg)"),
@@ -822,6 +834,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("back [N]", "take back N moves, 1 if not given"),
     ("goto N", "show the game after move N (0 for its start)"),
+    ("goto end", "show the game after its last move"),
     (
         "undo",
         "undo the last thing done to the move shown (the moves after it are kept as a line)",
@@ -1092,6 +1105,12 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("z", "short for pause"),
     ("kz", "short for kibitz"),
     ("<, >, g", "short for back, forward, and goto"),
+    ("adj", "short for adjust"),
+    (". FILE", "short for source FILE"),
+    (
+        "~",
+        "in a file name, the home directory, as in ~/games/r1.txt",
+    ),
     (
         "+N",
         "short for bonus N: +5 twice gives the last move's player 10 more points",
@@ -2211,6 +2230,7 @@ impl Session {
             "<" => Some("back"),
             ">" => Some("forward"),
             "g" => Some("goto"),
+            "adj" => Some("adjust"),
             _ => None,
         };
         if let Some(longer) = longer {
@@ -2218,6 +2238,23 @@ impl Session {
                 .chain(words[1..].iter().cloned())
                 .collect::<Vec<_>>();
             return self.run_one(&words.join(" "), &words);
+        }
+        // a file named from ~ is read from the home directory, the line logged
+        // as typed (none of these commands takes another word starting with ~)
+        const NAMES_FILES: &[&str] = &[
+            "evict", "gcg", "infer", "leaves", "lexicon", "prune", "rules", "save",
+        ];
+        if NAMES_FILES.contains(&words[0].as_str())
+            && let Some(home) = std::env::home_dir()
+            && words[1..].iter().any(|word| home_relative(word).is_some())
+        {
+            let words = (words.iter().enumerate())
+                .map(|(at, word)| match home_relative(word) {
+                    Some(rest) if at > 0 => home.join(rest).to_string_lossy().into_owned(),
+                    _ => word.clone(),
+                })
+                .collect::<Vec<_>>();
+            return self.run_one(line, &words);
         }
         let args = &words[1..];
         // what is logged: an empty String logs the line as it was typed
@@ -3015,12 +3052,16 @@ impl Session {
             }
             "goto" => {
                 let [n] = args else {
-                    return Err("goto N".into());
+                    return Err("goto N, or goto end".into());
                 };
-                let n = n.parse::<usize>()?;
-                // the end of move N, the start of move N + 1
+                // the end of move N, the start of move N + 1; end, the last
+                let n = match n.as_str() {
+                    "end" => None,
+                    n => Some(n.parse::<usize>().map_err(|_| "goto N, or goto end")?),
+                };
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
+                    let n = n.unwrap_or(game.turns.len());
                     if n > game.turns.len() {
                         return Err(format!("goto 0 to {}", game.turns.len()).into());
                     }
@@ -11804,5 +11845,31 @@ mod tests {
         let mut third = session();
         third.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&third), snapshot(&first));
+    }
+
+    // goto end shows the last move; adj is adjust; ~ names the home directory
+    #[test]
+    fn goto_end_adj_and_home_relative_names() {
+        let mut session = session();
+        for line in [
+            "new 7",
+            "rack AETAETE",
+            "play 8G AET",
+            "play pass",
+            "goto 0",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "goto end").unwrap();
+        assert_eq!(session.game.as_ref().unwrap().at, 2);
+        assert!(run(&mut session, "goto last").is_err());
+        run(&mut session, "goto 1").unwrap();
+        run(&mut session, "adj 2").unwrap();
+        assert_eq!(session.game.as_ref().unwrap().turns[0].adjust(), 2);
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(home_relative("~"), Some(""));
+        assert_eq!(home_relative(&format!("~{sep}a")), Some("a"));
+        assert_eq!(home_relative("~user"), None);
+        assert_eq!(home_relative("a~"), None);
     }
 }

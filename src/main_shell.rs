@@ -310,9 +310,14 @@ fn run_line(
             "exit" => return Ok(false),
             "source" => {
                 let [_, name] = &strings[..] else {
-                    return Err("source FILE".into());
+                    return Err("source FILE, or . FILE".into());
                 };
-                let text = std::fs::read_to_string(name)?;
+                // a file named from ~ is read from the home directory
+                let path = match (shell_session::home_relative(name), std::env::home_dir()) {
+                    (Some(rest), Some(home)) => home.join(rest),
+                    _ => std::path::PathBuf::from(name),
+                };
+                let text = std::fs::read_to_string(path)?;
                 let mut lines = (text::lines(&text).enumerate())
                     .map(|(at, line)| (line.to_string(), name.clone(), at + 1))
                     .collect::<Vec<_>>();
