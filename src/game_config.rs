@@ -768,14 +768,20 @@ pub fn parse_num_played_bonus(s: &str, rack_size: u8) -> error::Returns<[i16; 25
     Ok(make_num_played_bonus(&bonuses))
 }
 
+// a part of a game a preset file gives by one of its two keys, bundled by its
+// name or a file, never both.
 #[inline]
-fn take<'a>(
+fn take_part<'a>(
     values: &mut std::collections::BTreeMap<&str, &'a str>,
-    key: &str,
-) -> error::Returns<&'a str> {
-    values
-        .remove(key)
-        .ok_or_else(|| error::new(format!("{key} is missing")).into())
+    name_key: &str,
+    file_key: &str,
+) -> error::Returns<Source<'a>> {
+    match (values.remove(name_key), values.remove(file_key)) {
+        (Some(name), None) => Ok(Source::Name(name)),
+        (None, Some(file)) => Ok(Source::File(file)),
+        (Some(_), Some(_)) => return_error!(format!("{name_key} and {file_key} are both given")),
+        (None, None) => return_error!(format!("{name_key} or {file_key} is missing")),
+    }
 }
 
 #[inline]
@@ -806,10 +812,42 @@ fn next_to(file: &str, path: &str) -> String {
 
 // a part of a game given by an option: bundled by its name, or a file; a name
 // is never read as a file, nor a file taken as a name.
+#[derive(Clone)]
 pub enum Source<'a> {
     Name(&'a str),
     File(&'a str),
 }
+
+impl Source<'_> {
+    #[inline]
+    fn make_alphabet(
+        self,
+        read_file: &impl Fn(&str) -> error::Returns<String>,
+    ) -> error::Returns<alphabet::Alphabet> {
+        match self {
+            Self::Name(name) => alphabet::make_alphabet_named(name),
+            Self::File(file) => alphabet::make_alphabet_from_file(file, read_file),
+        }
+    }
+
+    #[inline]
+    fn make_board_layout(
+        self,
+        read_file: &impl Fn(&str) -> error::Returns<String>,
+    ) -> error::Returns<board_layout::BoardLayout> {
+        match self {
+            Self::Name(name) => board_layout::make_board_layout_named(name),
+            Self::File(file) => board_layout::make_board_layout_from_file(file, read_file),
+        }
+    }
+}
+
+// the keys of a preset file that give its tiles and its board, bundled by
+// their name or a file, and the flags of the same names that replace them.
+pub const TILES_KEY: &str = "tiles";
+pub const TILES_FILE_KEY: &str = "tiles-file";
+pub const BOARD_KEY: &str = "board";
+pub const BOARD_FILE_KEY: &str = "board-file";
 
 // a rules key of a game: a line of a preset file, and the flag of the same
 // name that replaces the preset's value, taking the values the file takes. The
@@ -986,21 +1024,11 @@ impl<V: AsRef<str>> Options<'_, V> {
         read_file: &impl Fn(&str) -> error::Returns<String>,
     ) -> error::Returns<GameConfig> {
         let GameConfig::Static(mut config) = given;
-        match self.tiles {
-            Some(Source::Name(name)) => config.alphabet = alphabet::make_alphabet_named(name)?,
-            Some(Source::File(file)) => {
-                config.alphabet = alphabet::make_alphabet_from_file(file, read_file)?
-            }
-            None => {}
+        if let Some(tiles) = self.tiles.clone() {
+            config.alphabet = tiles.make_alphabet(read_file)?;
         }
-        match self.board {
-            Some(Source::Name(name)) => {
-                config.board_layout = board_layout::make_board_layout_named(name)?
-            }
-            Some(Source::File(file)) => {
-                config.board_layout = board_layout::make_board_layout_from_file(file, read_file)?
-            }
-            None => {}
+        if let Some(board) = self.board.clone() {
+            config.board_layout = board.make_board_layout(read_file)?;
         }
         if let Some((key, _)) =
             (self.keys.iter()).find(|(key, _)| RULES_KEYS.iter().all(|r| r.key != *key))
@@ -1022,12 +1050,13 @@ impl<V: AsRef<str>> Options<'_, V> {
 
 impl GameConfig {
     // a game as text: one "key value" a line, each of these keys once -- tiles
-    // (bundled tiles by their name, else a file like src/alphabets/*), board
-    // (a bundled board layout by its name, else a board file), and each key of
-    // RULES_KEYS with one of its values, such as rules classic, rack-size 7,
-    // or bingo-bonus 7:50, none left out. A line starting with # is a comment
-    // and a blank line is ignored. A file is what read_file returns for its
-    // path.
+    // (bundled tiles by their name) or tiles-file (a file like
+    // src/alphabets/*), board (a bundled board layout by its name) or
+    // board-file (a board file), and each key of RULES_KEYS with one of its
+    // values, such as rules classic, rack-size 7, or bingo-bonus 7:50, none
+    // left out. A name is never read as a file, nor a file taken as a name. A
+    // line starting with # is a comment and a blank line is ignored. A file is
+    // what read_file returns for its path.
     #[inline]
     pub fn new_static_from_text(
         s: &str,
@@ -1047,11 +1076,10 @@ impl GameConfig {
         }
         // the rules fields start at nothing, each set from its key below
         let mut config = StaticGameConfig {
-            alphabet: alphabet::make_alphabet_from(take(&mut values, "tiles")?, read_file)?,
-            board_layout: board_layout::make_board_layout_from(
-                take(&mut values, "board")?,
-                read_file,
-            )?,
+            alphabet: take_part(&mut values, TILES_KEY, TILES_FILE_KEY)?
+                .make_alphabet(read_file)?,
+            board_layout: take_part(&mut values, BOARD_KEY, BOARD_FILE_KEY)?
+                .make_board_layout(read_file)?,
             game_rules: GameRules::Classic,
             rack_size: 0,
             num_played_bonus: [0; 256],
@@ -1386,14 +1414,20 @@ mod tests {
     }
 
     #[inline]
-    fn preset_text_of(tiles: &str, board: &str, gc: &GameConfig) -> String {
+    fn preset_text_of(tiles: Source<'_>, board: Source<'_>, gc: &GameConfig) -> String {
+        let part = |source, name_key, file_key| match source {
+            Source::Name(name) => format!("{name_key} {name}"),
+            Source::File(file) => format!("{file_key} {file}"),
+        };
+        let tiles = part(tiles, TILES_KEY, TILES_FILE_KEY);
+        let board = part(board, BOARD_KEY, BOARD_FILE_KEY);
         let bonuses = (0..=u8::MAX)
             .filter(|&n| gc.num_played_bonus(n) != 0)
             .map(|n| format!("{n}:{}", gc.num_played_bonus(n)))
             .collect::<Vec<_>>();
         let yes_no = |b| if b { "yes" } else { "no" };
         format!(
-            "# written by the test\n\ntiles {tiles}\nboard {board}\nrules {}\nrack-size {}\n\
+            "# written by the test\n\n{tiles}\n{board}\nrules {}\nrack-size {}\n\
              bingo-bonus {}\nplayers {}\npasses-to-end {}\nchallenges-are-passes {}\n\
              zeros-to-end {}\nzeros-can-end-empty-board {}\nexchanges-are-zeros {}\n\
              exchanges {}\nexchange-limit {}\ngoing-out-doubles {}\n",
@@ -1508,12 +1542,12 @@ mod tests {
             let tiles = (name.strip_prefix("jumbled-woadwage-"))
                 .or_else(|| name.strip_prefix("woadwage-"))
                 .unwrap_or(name);
-            let text = preset_text_of(tiles, board, &gc);
+            let text = preset_text_of(Source::Name(tiles), Source::Name(board), &gc);
             let read = GameConfig::new_static_from_text(&text, &no_files).unwrap();
             assert!(same_game_config(&read, &gc), "{name}");
         }
         let gc = make_jumbled_english_game_config();
-        let text = preset_text_of("english", "standard", &gc);
+        let text = preset_text_of(Source::Name("english"), Source::Name("standard"), &gc);
         let read = GameConfig::new_static_from_text(&text, &no_files).unwrap();
         assert!(same_game_config(&read, &gc), "jumbled");
         assert!(!same_game_config(&read, &make_english_game_config()));
@@ -1542,7 +1576,7 @@ mod tests {
             let tiles = (name.strip_prefix("jumbled-woadwage-"))
                 .or_else(|| name.strip_prefix("woadwage-"))
                 .unwrap_or(name);
-            let text = preset_text_of(tiles, board, &gc);
+            let text = preset_text_of(Source::Name(tiles), Source::Name(board), &gc);
             let keys = (text.lines())
                 .filter(|line| !line.is_empty() && !line.starts_with('#'))
                 .map(|line| line.split_once(' ').unwrap())
@@ -1619,7 +1653,8 @@ mod tests {
             } else {
                 "standard"
             };
-            let text = preset_text_of(name, board, &gc).replace("rules classic", "rules jumbled");
+            let text = preset_text_of(Source::Name(name), Source::Name(board), &gc)
+                .replace("rules classic", "rules jumbled");
             let read = GameConfig::new_static_from_text(&text, &no_files).unwrap();
             assert!(same_game_config(&gc.jumbled(), &read), "{name}");
             assert!(!same_game_config(&gc.jumbled(), &gc), "{name}");
@@ -1631,8 +1666,8 @@ mod tests {
     #[inline]
     fn a_woadwage_game_is_its_classic_one_under_the_woadwage_rules() {
         let gc = make_english_game_config();
-        let text =
-            preset_text_of("english", "standard", &gc).replace("rules classic", "rules woadwage");
+        let text = preset_text_of(Source::Name("english"), Source::Name("standard"), &gc)
+            .replace("rules classic", "rules woadwage");
         let read = GameConfig::new_static_from_text(&text, &no_files).unwrap();
         assert!(same_game_config(&gc.woadwage(), &read));
         assert!(same_game_config(
@@ -1642,7 +1677,7 @@ mod tests {
         assert!(!same_game_config(&gc, &read));
         assert!(!same_game_config(&gc.jumbled(), &read));
         assert!(matches!(read.game_rules(), GameRules::Woadwage));
-        let text = preset_text_of("english", "standard", &read);
+        let text = preset_text_of(Source::Name("english"), Source::Name("standard"), &read);
         assert!(text.contains("\nrules woadwage\n"));
         let options = |rules| Options {
             preset: Source::Name("english"),
@@ -1654,10 +1689,10 @@ mod tests {
             .make_game_config(&no_files)
             .unwrap();
         assert!(same_game_config(&woadwage, &read));
-        let text =
-            preset_text_of("english", "standard", &gc).replace("rules classic", "rules both");
+        let text = preset_text_of(Source::Name("english"), Source::Name("standard"), &gc)
+            .replace("rules classic", "rules both");
         assert!(GameConfig::new_static_from_text(&text, &no_files).is_err());
-        let text = preset_text_of("english", "standard", &gc)
+        let text = preset_text_of(Source::Name("english"), Source::Name("standard"), &gc)
             .replace("rules classic", "rules jumbled-woadwage");
         let read = GameConfig::new_static_from_text(&text, &no_files).unwrap();
         assert!(matches!(read.game_rules(), GameRules::JumbledWoadwage));
@@ -1669,7 +1704,7 @@ mod tests {
         assert!(!same_game_config(&gc, &read));
         assert!(!same_game_config(&gc.jumbled(), &read));
         assert!(!same_game_config(&gc.woadwage(), &read));
-        let text = preset_text_of("english", "standard", &read);
+        let text = preset_text_of(Source::Name("english"), Source::Name("standard"), &read);
         assert!(text.contains("\nrules jumbled-woadwage\n"));
         let both = options(&[("rules", "jumbled-woadwage")])
             .make_game_config(&no_files)
@@ -1690,19 +1725,64 @@ mod tests {
                 _ => no_files(path),
             }
         };
-        let text = preset_text_of("tiles.txt", "board.txt", &gc);
+        let text = preset_text_of(Source::File("tiles.txt"), Source::File("board.txt"), &gc);
         let read = GameConfig::new_static_from_text(&text, &files).unwrap();
         assert_eq!(read.alphabet().len(), 2);
         assert_eq!(read.alphabet().num_tiles(), 100);
         assert_eq!(read.board_layout().dim().rows, 3);
         assert_eq!(read.board_layout().star_col(), 1);
         assert!(GameConfig::new_static_from_text(&text, &no_files).is_err());
+        // tiles and board take a bundled name only, tiles-file and board-file
+        // a file only, and each part is given by one of its two keys
+        for (old, new, error) in [
+            (
+                "tiles-file tiles.txt\n",
+                "tiles tiles.txt\n",
+                "\"tiles.txt\" is not bundled tiles (",
+            ),
+            (
+                "board-file board.txt\n",
+                "board board.txt\n",
+                "\"board.txt\" is not a bundled board (",
+            ),
+            (
+                "tiles-file tiles.txt\n",
+                "tiles-file english\n",
+                "\"english\" is not a readable file",
+            ),
+            (
+                "board-file board.txt\n",
+                "board-file standard\n",
+                "\"standard\" is not a readable file",
+            ),
+            (
+                "tiles-file tiles.txt\n",
+                "tiles-file tiles.txt\ntiles english\n",
+                "tiles and tiles-file are both given",
+            ),
+            (
+                "board-file board.txt\n",
+                "",
+                "board or board-file is missing",
+            ),
+        ] {
+            assert_eq!(text.matches(old).count(), 1, "{old:?}");
+            let refused = GameConfig::new_static_from_text(&text.replace(old, new), &files)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(refused.starts_with(error), "{refused}");
+        }
     }
 
     #[test]
     #[inline]
     fn a_preset_file_that_cannot_be_played_is_refused() {
-        let good = preset_text_of("english", "standard", &make_english_game_config());
+        let good = preset_text_of(
+            Source::Name("english"),
+            Source::Name("standard"),
+            &make_english_game_config(),
+        );
         assert!(GameConfig::new_static_from_text(&good, &no_files).is_ok());
         let edits: &[(&str, &str)] = &[
             ("rack-size 7\n", ""),
@@ -1749,7 +1829,11 @@ mod tests {
     #[test]
     #[inline]
     fn a_game_file_error_says_where_in_plain_text() {
-        let good = preset_text_of("english", "standard", &make_english_game_config());
+        let good = preset_text_of(
+            Source::Name("english"),
+            Source::Name("standard"),
+            &make_english_game_config(),
+        );
         let seven = good.replace("rack-size 7\n", "rack-size seven\n");
         let e = GameConfig::new_static_from_text(&seven, &no_files)
             .err()
@@ -1789,9 +1873,17 @@ mod tests {
                 _ => no_files(path),
             }
         };
-        let text = preset_text_of("english", "board.txt", &make_english_game_config());
+        let text = preset_text_of(
+            Source::Name("english"),
+            Source::File("board.txt"),
+            &make_english_game_config(),
+        );
         assert!(GameConfig::new_static_from_text(&text, &files).is_err());
-        let text = preset_text_of("english", "super", &make_english_game_config());
+        let text = preset_text_of(
+            Source::Name("english"),
+            Source::Name("super"),
+            &make_english_game_config(),
+        );
         assert!(GameConfig::new_static_from_text(&text, &files).is_ok());
     }
 
@@ -1865,7 +1957,11 @@ mod tests {
             unread.starts_with("\"chess\" is not a bundled preset"),
             "{unread}"
         );
-        let preset_text = preset_text_of("english", "standard", &make_spanish_game_config());
+        let preset_text = preset_text_of(
+            Source::Name("english"),
+            Source::Name("standard"),
+            &make_spanish_game_config(),
+        );
         let files = |path: &str| -> error::Returns<String> {
             match path {
                 "spanish-ish.txt" => Ok(preset_text.clone()),
@@ -1937,10 +2033,18 @@ mod tests {
     #[test]
     #[inline]
     fn a_preset_file_reads_its_parts_next_to_it() {
-        let preset_text = preset_text_of("tiles.txt", "board.txt", &make_english_game_config());
+        let preset_text = preset_text_of(
+            Source::File("tiles.txt"),
+            Source::File("board.txt"),
+            &make_english_game_config(),
+        );
         let tiles = "?\t?\t2\t0\t0\t0\t0\nA\ta\t98\t1\t1\t0\t0\n";
         let board = "star 1 1\n|# #|\n|   |\n|#-#|\n";
-        let broken_text = preset_text_of("tiles.txt", "nowhere.txt", &make_english_game_config());
+        let broken_text = preset_text_of(
+            Source::File("tiles.txt"),
+            Source::File("nowhere.txt"),
+            &make_english_game_config(),
+        );
         let is = |path: &str, file: &str| std::path::Path::new(path) == std::path::Path::new(file);
         let files = |path: &str| -> error::Returns<String> {
             if is(path, "games/small.txt") {
@@ -2012,7 +2116,7 @@ mod tests {
         let unread = broken.make_game_config(&files).err().unwrap().to_string();
         assert!(unread.starts_with("games/broken.txt: \""), "{unread}");
         assert!(
-            unread.contains("nowhere.txt\" is not a bundled board"),
+            unread.contains("nowhere.txt\" is not a readable file"),
             "{unread}"
         );
     }

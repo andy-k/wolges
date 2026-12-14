@@ -68,7 +68,9 @@ otherwise. --preset picks another bundled game by name (french, super-english,
 hong-kong-english, and the rest of GAME_CONFIGS in src/game_config.rs), and
 --preset-file a preset file instead, whose format is described where
 src/game_config.rs reads it; a name is never read as a file, nor a file taken
-as a name.
+as a name. A preset file gives its tiles by tiles NAME or tiles-file FILE and
+its board by board NAME or board-file FILE, the same as the options, a file
+found next to the preset file.
 --tiles or --tiles-file and --board or --board-file each replace one part of
 the preset, and each rules key of a preset file is a flag of its name taking
 its values, replacing the preset's: --rules (classic, jumbled for the anagram
