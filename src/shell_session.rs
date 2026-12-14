@@ -5843,11 +5843,15 @@ impl Session {
     // the board's
     fn play_listed(&mut self, n: usize) -> error::Returns<()> {
         let (play, withdrawn, bonus) = self.listed_move(n)?;
-        if withdrawn && matches!(play, movegen::Play::Exchange { .. }) {
-            return Err(format!(
-                "move {n}, a pass or an exchange withdrawn, is not played by number"
-            )
-            .into());
+        // what withdraw would refuse once the move is played, refused before
+        if withdrawn && let movegen::Play::Exchange { tiles } = &play {
+            if tiles.is_empty() {
+                return Err(format!("move {n}: a pass has nothing to withdraw").into());
+            }
+            if !self.game.as_ref().is_some_and(|game| game.nonstandard) {
+                let only = "only a move that placed tiles is withdrawn";
+                return Err(format!("move {n}: {only} {NONSTANDARD}").into());
+            }
         }
         self.run_as_played(&play, |session, line| {
             writeln!(
