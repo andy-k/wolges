@@ -1128,7 +1128,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ("play pass", "the side to move passes"),
             (
                 "play N",
-                "the side to move plays move N of the last list of its moves shown (gen, kibitz, reply, sim show, sim against), as typed; a sim's candidate taken back is then withdrawn, and one with a bonus given it",
+                "the side to move plays move N of the last list of its moves shown (gen, kibitz, reply, sim show, sim against), as typed; a sim's candidate added with withdraw is withdrawn once played, and one added with a bonus is given it",
             ),
             (
                 "bot [PICKER] [SETTINGS]",
@@ -1136,12 +1136,9 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "challenge [WORD ...]",
-                "challenge the last move's words (only those given, if any): a phony is taken back, else the challenge rule applies (under minus, as a penalty to the challenger)",
+                "challenge the last move's words (only those given, if any): a phony is withdrawn, else the challenge rule applies (under minus, as a penalty to the challenger)",
             ),
-            (
-                "withdraw",
-                "take back the last move as a phony challenged off",
-            ),
+            ("withdraw", "withdraw the last move as a phony"),
             (
                 "lost N",
                 "player N lost the game on a challenge of the last move",
@@ -1196,7 +1193,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "list",
-                "list the moves, a row each, its columns lined up (number, player's nickname, rack, coordinate, tiles, score, total), then every other word it formed; under each the words it formed that the lexicon lacks (whether they stood or were taken back), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
+                "list the moves, a row each, its columns lined up (number, player's nickname, rack, coordinate, tiles, score, total), then every other word it formed; under each the words it formed that the lexicon lacks (whether they stood or were withdrawn), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
             ),
             (
                 "list sheet",
@@ -1312,7 +1309,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "sim add MOVE [bonus POINTS | withdraw]",
-                "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate, starting the sim if there is none; one held out runs again with what it had; bonus adds POINTS to a placement's score, withdraw takes it back as challenged off",
+                "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate, starting the sim if there is none; one held out runs again with what it had; bonus adds POINTS to a placement's score, and withdraw sims it as withdrawn, scoring nothing",
             ),
             (
                 "sim drop MOVE",
@@ -3189,7 +3186,7 @@ impl Session {
                         return Err("the game was lost on a challenge".into());
                     }
                     if turn.withdrawn() {
-                        return Err("the last move was taken back already".into());
+                        return Err("the last move was withdrawn already".into());
                     }
                     // a penalty to the challenger after it, of any points
                     // (none under minus 0), is what a challenge that stood
@@ -3333,12 +3330,12 @@ impl Session {
                         match (stands, self.challenge_rule.clone()) {
                             _ if free => "it stands, at no cost to the challenger".to_string(),
                             (false, ChallengeRule::Triple) if forbidden =>
-                                "against the rules: taken back, and its player loses the game"
+                                "against the rules: withdrawn, and its player loses the game"
                                     .to_string(),
-                            (false, _) if forbidden => "against the rules: taken back".to_string(),
+                            (false, _) if forbidden => "against the rules: withdrawn".to_string(),
                             (false, ChallengeRule::Triple) =>
-                                "a phony: taken back, and its player loses the game".to_string(),
-                            (false, _) => "a phony: taken back".to_string(),
+                                "a phony: withdrawn, and its player loses the game".to_string(),
+                            (false, _) => "a phony: withdrawn".to_string(),
                             (true, ChallengeRule::Double) =>
                                 "it stands: the challenger loses the turn".to_string(),
                             (true, ChallengeRule::Bonus { .. }) =>
@@ -3366,17 +3363,17 @@ impl Session {
                     }
                     if withdraw {
                         if turn.withdrawn() {
-                            return Err("the last move was taken back already".into());
+                            return Err("the last move was withdrawn already".into());
                         }
-                        // a pass, or a turn lost, has nothing to take back; an
-                        // exchange is taken back by hand only in a nonstandard
+                        // a pass, or a turn lost, has nothing to withdraw; an
+                        // exchange is withdrawn by hand only in a nonstandard
                         // game (by a challenge, if the rules forbid it)
                         match &turn.play {
                             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
-                                return Err("a pass has nothing to take back".into());
+                                return Err("a pass has nothing to withdraw".into());
                             }
                             movegen::Play::Exchange { .. } if by_hand && !nonstandard => {
-                                let only = "only a move that placed tiles is taken back";
+                                let only = "only a move that placed tiles is withdrawn";
                                 return Err(format!("{only} {NONSTANDARD}").into());
                             }
                             _ => {}
@@ -5387,7 +5384,7 @@ impl Session {
                 said.push(format!("also {also}"));
             }
             if turn.withdrawn() {
-                said.push("taken back".to_string());
+                said.push("withdrawn".to_string());
             }
             if let Some(bonus) = turn.bonus() {
                 said.push(format!("{bonus:+} after a challenge"));
@@ -5760,7 +5757,7 @@ impl Session {
         let (play, withdrawn, bonus) = self.listed_move(n)?;
         if withdrawn && matches!(play, movegen::Play::Exchange { .. }) {
             return Err(format!(
-                "move {n}, a pass or an exchange taken back, is not played by number"
+                "move {n}, a pass or an exchange withdrawn, is not played by number"
             )
             .into());
         }
@@ -7203,7 +7200,7 @@ impl Session {
     // write the words each move shown formed, one line a word, tab separated:
     // the file's name, the move's number, its player's nickname, the word
     // (with the tiles it played through, and a blank as its letter), main or
-    // cross (a hook), and "taken back" for a phony withdrawn
+    // cross (a hook), and "withdrawn" for a phony
     fn write_words(&mut self, name: &str, out: &mut impl Write) -> error::Returns<()> {
         let Some(game) = &self.game else {
             return Ok(());
@@ -7214,7 +7211,7 @@ impl Session {
         for (number, turn) in (1..).zip(&game.turns[..game.at]) {
             let held = replay.ready_rack(&self.game_config, turn)?;
             let (nickname, _) = self.gcg_name(replay.state.turn as usize);
-            let taken_back = if turn.withdrawn() { "\ttaken back" } else { "" };
+            let taken_back = if turn.withdrawn() { "\twithdrawn" } else { "" };
             let mut kind = "main";
             let mut written = Ok(());
             self.play_scorer.words_all(
@@ -10044,7 +10041,7 @@ pub(crate) mod tests {
         run(&mut session, &format!("play exch {one}")).unwrap();
         run(&mut session, "nonstandard off").unwrap();
         let err = run(&mut session, "withdraw").unwrap_err().to_string();
-        let only = "only a move that placed tiles is taken back";
+        let only = "only a move that placed tiles is withdrawn";
         assert_eq!(err, format!("{only} {NONSTANDARD}"));
         run(&mut session, "nonstandard on").unwrap();
         run(&mut session, "withdraw").unwrap();
@@ -11597,7 +11594,7 @@ pub(crate) mod tests {
         let phony = ["rack EEE", "play H8 TEEE", "challenge"];
         let text = words(&[&GAME[..3], &phony].concat());
         assert!(
-            text.ends_with("g.gcg\t2\tp2\tTEEE\tmain\ttaken back\n"),
+            text.ends_with("g.gcg\t2\tp2\tTEEE\tmain\twithdrawn\n"),
             "{text}"
         );
     }
@@ -13806,7 +13803,7 @@ pub(crate) mod tests {
         let error = run(&mut session, "challenge").unwrap_err().to_string();
         assert_eq!(error, "the last move made no word to challenge");
         let error = run(&mut session, "withdraw").unwrap_err().to_string();
-        assert_eq!(error, "a pass has nothing to take back");
+        assert_eq!(error, "a pass has nothing to withdraw");
         // the log replays to the same game, and so does its GCG
         let mut second = Session::new(
             true,
@@ -14164,7 +14161,7 @@ pub(crate) mod tests {
             assert!(lines[1].contains(", also ATEE"), "{text}");
             assert_eq!(lines[2], "    not in the lexicon: EEEE, ATEE", "{text}");
         }
-        assert!(taken_back.contains(", taken back"), "{taken_back}");
+        assert!(taken_back.contains(", withdrawn"), "{taken_back}");
     }
 
     #[test]
@@ -14309,7 +14306,7 @@ pub(crate) mod tests {
         }
         run(&mut session, "challenge").unwrap();
         let text = sheet(&mut session, 0);
-        let said = "p2: also ATEE; taken back; not in the lexicon: EEEE, ATEE";
+        let said = "p2: also ATEE; withdrawn; not in the lexicon: EEEE, ATEE";
         assert_eq!(
             text.lines().nth(2),
             Some(&format!("   {said}")[..]),

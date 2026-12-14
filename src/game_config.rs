@@ -935,7 +935,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
     RulesKey {
         key: "challenges-are-passes",
         values: "yes|no",
-        about: "whether a play challenged off is a pass (no: a scoreless turn)",
+        about: "whether a play withdrawn is a pass (no: a scoreless turn)",
         set: |config, value| {
             config.challenges_are_passes = yes_no(value)?;
             Ok(())
