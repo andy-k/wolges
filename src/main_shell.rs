@@ -482,7 +482,8 @@ fn run_line(
                 let [_, seconds] = &strings[..] else {
                     return Err("sleep SECONDS".into());
                 };
-                let until = Waiting::Until(std::time::Instant::now() + seconds_of(seconds)?);
+                let seconds = seconds_of(seconds).map_err(|_| "sleep SECONDS")?;
+                let until = Waiting::Until(std::time::Instant::now() + seconds);
                 match (typed, shell.files.front_mut()) {
                     (false, Some(file)) => file.waiting = Some(until),
                     _ => shell.waiting = Some(until),
@@ -492,7 +493,7 @@ fn run_line(
                 let [_, seconds, command @ ..] = &strings[..] else {
                     return Err("timeout SECONDS COMMAND".into());
                 };
-                let after = seconds_of(seconds)?;
+                let after = seconds_of(seconds).map_err(|_| "timeout SECONDS COMMAND")?;
                 if command.is_empty() {
                     return Err("timeout SECONDS COMMAND".into());
                 }
