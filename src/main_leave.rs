@@ -823,7 +823,7 @@ enum Task {
         about = "one board given as fen: the board, the tiles not on it, its words and its shape; with a rack, the rack's moves and dynamic leaves"
     )]
     Position(Position),
-    #[command(about = "record an empirical win% table from Hasty self-play")]
+    #[command(about = "record an empirical win% table from hasty self-play")]
     Winpct(Winpct),
     #[command(about = "score a win% table and the simmer's sigmoid by Brier (lower is better)")]
     WinpctEval(WinpctEval),
