@@ -4881,7 +4881,8 @@ impl Session {
             Start::Rack(seat, tiles) => Some((*seat, tiles.clone())),
             Start::Note(_) => None,
         });
-        replay.type_racks(&last_each(racks.collect()))?;
+        let full = self.game_config.rack_size() as usize;
+        replay.type_racks(&last_each(racks.collect()), full)?;
         Ok((replay, rng))
     }
 
@@ -4957,7 +4958,9 @@ impl Session {
             }
             replay.given[to_move] = given;
             match (&game.rack, game.next_rack()) {
-                (Some(rack), _) | (None, Some(rack)) => replay.give_rack(rack)?,
+                (Some(rack), _) | (None, Some(rack)) => {
+                    replay.give_rack(rack, self.game_config.rack_size() as usize)?
+                }
                 (None, None) if !given => top_up(&self.game_config, &mut replay.state, to_move),
                 (None, None) => {}
             }
@@ -8497,7 +8500,7 @@ impl Replay {
             state.bag.return_tiles(&drawn);
         }
         let shown = turn.shown();
-        self.type_racks(&shown)?;
+        self.type_racks(&shown, game_config.rack_size() as usize)?;
         let state = &self.state;
         if turn.loser().is_none()
             && !turn.ended()
@@ -8568,10 +8571,12 @@ impl Replay {
 
     // set racks, in any order, each then counted as typed: each rack's tiles
     // go back in the bag first, then each new tile is taken from the bag, or
-    // else from a dealt rack that is not being set and holds a copy the shell
-    // drew (that rack drawing a replacement while the bag has one); never a
-    // typed tile, and never from a rack given
-    fn type_racks(&mut self, shown: &[(usize, Vec<u8>)]) -> error::Returns<()> {
+    // else from a rack that is not being set and holds a copy no one typed
+    // (that rack drawing a replacement while the bag has one); never a typed
+    // tile. Then, with the bag empty once the racks not set are full (it holds
+    // no more than they lack of full racks, full tiles each), those racks hold
+    // the rest of the unseen tiles at once, a rack given too
+    fn type_racks(&mut self, shown: &[(usize, Vec<u8>)], full: usize) -> error::Returns<()> {
         for (seat, _) in shown {
             let rack = std::mem::take(&mut self.state.players[*seat].rack);
             self.state.bag.return_tiles(&rack);
@@ -8585,13 +8590,26 @@ impl Replay {
             }
             self.typed[*seat].clone_from(tiles);
         }
+        let others = (0..self.state.players.len())
+            .filter(|seat| !set.contains(seat))
+            .collect::<Vec<_>>();
+        let players = &mut self.state.players;
+        let lack = (others.iter())
+            .map(|&seat| full.saturating_sub(players[seat].rack.len()))
+            .sum::<usize>();
+        if !self.state.bag.is_empty() && self.state.bag.len() <= lack {
+            for seat in others {
+                (self.state.bag).replenish(&mut players[seat].rack, full, seat);
+            }
+        }
         Ok(())
     }
 
-    // take a tile out of the bag, or else out of a dealt rack (not one of
-    // these) holding a copy the shell drew (more copies than were typed),
-    // which draws a replacement while the bag has one: a typed tile outweighs
-    // one the shell drew, even with none left to draw
+    // take a tile out of the bag, or else out of a rack (not one of these)
+    // holding a copy no one typed (more copies than were typed: one the shell
+    // drew, or of a rack given, one it was handed as the bag emptied), which
+    // draws a replacement while the bag has one: a typed tile outweighs one
+    // the shell drew, even with none left to draw
     fn take_tile(&mut self, not: &[usize], tile: u8) -> error::Returns<()> {
         let state = &mut self.state;
         if state.bag.remove_tile(tile).is_some() {
@@ -8599,7 +8617,7 @@ impl Replay {
         }
         let count = |tiles: &[u8]| tiles.iter().filter(|&&t| t == tile).count();
         let other = (0..state.players.len())
-            .filter(|&seat| !self.given[seat] && !not.contains(&seat))
+            .filter(|&seat| !not.contains(&seat))
             .find(|&seat| count(&state.players[seat].rack) > count(&self.typed[seat]));
         let Some(other) = other else {
             return Err("those tiles are not all unseen".into());
@@ -8617,10 +8635,10 @@ impl Replay {
         Ok(())
     }
 
-    // the side to move given exactly these tiles
-    fn give_rack(&mut self, rack: &[u8]) -> error::Returns<()> {
+    // the side to move given exactly these tiles, a full rack full tiles
+    fn give_rack(&mut self, rack: &[u8], full: usize) -> error::Returns<()> {
         let mover = self.state.turn as usize;
-        self.type_racks(&[(mover, rack.to_vec())])
+        self.type_racks(&[(mover, rack.to_vec())], full)
     }
 
     // ready the mover's rack before their move, by the move's kind: the tiles
@@ -8638,7 +8656,7 @@ impl Replay {
         }
         self.given[mover] = turn.given;
         match &turn.rack {
-            Some(rack) => self.give_rack(rack)?,
+            Some(rack) => self.give_rack(rack, game_config.rack_size() as usize)?,
             None if !turn.given => top_up(game_config, &mut self.state, mover),
             None => {}
         }
@@ -9599,11 +9617,11 @@ pub(crate) mod tests {
             given: [false; 2],
             typed: Default::default(),
         };
-        replay.type_racks(&[(1, vec![17])]).unwrap();
+        replay.type_racks(&[(1, vec![17])], 7).unwrap();
         assert_eq!(replay.state.players[0].rack, [1]);
         assert_eq!(replay.state.players[1].rack, [17]);
         // and that Q, typed now, is not taken back
-        assert!(replay.type_racks(&[(0, vec![17])]).is_err());
+        assert!(replay.type_racks(&[(0, vec![17])], 7).is_err());
     }
 
     #[test]
