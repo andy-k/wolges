@@ -392,7 +392,7 @@ for full_arg in "$@"; do
   racks_flag=()
   if [ "$racks_mode" ] && [ -z "$census_mode" ] && [ "$last_leave" != "-" ]; then
     time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" leaves.krt
-    racks_flag=(--racks leaves.krt)
+    racks_flag=(--krt leaves.krt)
   fi
 
   if [ "$census_mode" ]; then

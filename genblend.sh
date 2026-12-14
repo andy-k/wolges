@@ -401,7 +401,7 @@ for full_arg in "$@"; do
   racks_flag=()
   if [ "$racks_mode" ]; then
     time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" leaves.krt
-    racks_flag=(--racks leaves.krt)
+    racks_flag=(--krt leaves.krt)
   fi
   time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
     "$autoplay_subcommand" --no-games-log ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" --min-samples "$after_colon" ${gen_seed:+--seed "$gen_seed"}

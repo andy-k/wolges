@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ./build-pgo.sh [--krt KRT] CSW24.kwg CSW24.klv2
+# ./build-pgo.sh [--krt FILE] CSW24.kwg CSW24.klv2
 #
 # A profile-guided build of leave for this machine, by hand only (CI and the
 # release stay plain): an instrumented build, a training run on both arms (1000
@@ -26,7 +26,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ "${#args[@]}" -ne 2 ]; then
-  echo "usage: ./build-pgo.sh [--krt KRT] KWG KLV" >&2
+  echo "usage: ./build-pgo.sh [--krt FILE] KWG KLV" >&2
   exit 2
 fi
 kwg="${args[0]}"
@@ -51,7 +51,7 @@ target/pgo-gen/release/leave --threads 1 compare "$kwg" "$klv" "$klv" 1000 --see
 target/pgo-gen/release/leave --threads 1 --preset super-english compare "$kwg" "$klv" "$klv" 300 --seed 1
 target/pgo-gen/release/leave --threads 1 compare --lean "$kwg" "$klv" "$klv" 1000 --seed 1
 if [ -n "$krt" ]; then
-  target/pgo-gen/release/leave --threads 1 compare --racks "$krt" "$kwg" "$klv" "$klv" 1000 --seed 1
+  target/pgo-gen/release/leave --threads 1 compare --krt "$krt" "$kwg" "$klv" "$klv" 1000 --seed 1
 fi
 "$profdata" merge -o "${raw}/merged.profdata" "$raw"
 RUSTFLAGS="-C target-cpu=native -Cprofile-use=${raw}/merged.profdata" \

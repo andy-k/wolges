@@ -122,19 +122,19 @@ struct SelfPlay {
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
     #[arg(
-        long,
+        long = "krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --racks0 or --racks1 names its own"
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --krt0 or --krt1 names its own"
     )]
     racks: Option<String>,
     #[arg(
-        long,
+        long = "krt0",
         value_name = "FILE",
         help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 0's (player 1's)"
     )]
     racks0: Option<String>,
     #[arg(
-        long,
+        long = "krt1",
         value_name = "FILE",
         help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 1's (player 2's)"
     )]
@@ -176,19 +176,19 @@ struct Gilles {
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
     #[arg(
-        long,
+        long = "krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --racks0 or --racks1 names its own"
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --krt0 or --krt1 names its own"
     )]
     racks: Option<String>,
     #[arg(
-        long,
+        long = "krt0",
         value_name = "FILE",
         help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 0's (player 1's)"
     )]
     racks0: Option<String>,
     #[arg(
-        long,
+        long = "krt1",
         value_name = "FILE",
         help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 1's (player 2's)"
     )]
@@ -260,19 +260,19 @@ struct Compare {
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
     #[arg(
-        long,
+        long = "krt",
         value_name = "FILE",
         help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: both seats'"
     )]
     racks: Option<String>,
     #[arg(
-        long,
+        long = "krt0",
         value_name = "FILE",
         help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: seat 0's (player 1's)"
     )]
     racks0: Option<String>,
     #[arg(
-        long,
+        long = "krt1",
         value_name = "FILE",
         help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: seat 1's (player 2's)"
     )]
@@ -497,7 +497,7 @@ struct HarvestBoards {
     #[arg(long, help = "generate with the lean arm")]
     lean: bool,
     #[arg(
-        long,
+        long = "krt",
         value_name = "FILE",
         help = "read a full rack's subracks' order from this .krt the racks task wrote from the leaves"
     )]
@@ -701,7 +701,7 @@ enum Task {
     #[command(about = "play game pairs between two seats, each with its own leaves and picker")]
     Compare(Compare),
     #[command(
-        about = "write every full rack's subracks' order from these leaves as a .krt, which compare and harvest-boards read with --racks and these leaves"
+        about = "write every full rack's subracks' order from these leaves as a .krt, which compare and harvest-boards read with --krt and these leaves"
     )]
     Racks(Racks),
     #[command(about = "combine compare reports by summing their games")]
