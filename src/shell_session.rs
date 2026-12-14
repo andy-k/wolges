@@ -12,6 +12,7 @@ use wolges::{
     move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer, text,
 };
 
+mod cgp_line;
 mod check;
 mod coordinates;
 mod evict;
@@ -567,6 +568,12 @@ impl Log {
     fn push(&mut self, line: &str) {
         self.text.push_str(line);
         self.ends.push(self.text.len());
+    }
+
+    // its first n commands, the rest dropped
+    fn truncate(&mut self, n: usize) {
+        self.ends.truncate(n);
+        self.text.truncate(self.ends.last().copied().unwrap_or(0));
     }
 
     // none, its buffers kept for the next
@@ -1285,6 +1292,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "gcg load xt N",
         "the same from the cross-tables annotated game with this number",
+    ),
+    (
+        "cgp load CGP",
+        "start a new game from a CGP line, the rest of the line: its board, its racks (the side to move's first, as player 1; another's the tiles known on it), its scores, and its scoreless turns, each seat given; its last move (lm, its tiles played through in parentheses) played into the position before it where it can be; its challenge rule (cr) set where the shell has one like it; its lexicon (lex) and its rules' numbers said where they are not the session's; the rest of it read and left; logged as the commands it runs. CGP has no passes in a row and no exchanges made, so both start at 0",
+    ),
+    (
+        "cgp save [FILE]",
+        "print the position shown as a CGP line, with its lexicon, challenge rule, and last move, or write it to FILE, a new file; the passes in a row and the exchanges made are left out, CGP having neither",
     ),
     (
         "gcg words OUT PATH...",
@@ -2476,7 +2491,7 @@ impl Session {
         // that home directory, the line logged as typed (none of these
         // commands takes another word starting with ~)
         const NAMES_FILES: &[&str] = &[
-            "cd", "evict", "gcg", "infer", "leaves", "lexicon", "prune", "rules", "save",
+            "cd", "cgp", "evict", "gcg", "infer", "leaves", "lexicon", "prune", "rules", "save",
         ];
         let from_home;
         let words = if NAMES_FILES.contains(&words[0].as_str())
@@ -3583,6 +3598,7 @@ impl Session {
                             .into()),
                 };
             }
+            "cgp" => return self.cgp_command(args),
             "sim" if args.first().is_some_and(|word| word == "endgame") => {
                 const USAGE: &str = "sim endgame PLIES [BAG], or sim endgame off";
                 self.sim_endgame = match &args[1..] {
