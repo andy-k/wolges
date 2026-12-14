@@ -109,13 +109,14 @@ fn main() -> error::Returns<()> {
         std::sync::Arc::new(cli.game.make_game_config()?),
         printer,
     )?;
-    // Ctrl-C never ends the shell (ctrl_c): it stops a wait or a sleep typed,
-    // and a file sourced with the command of it that runs; at any other time
-    // it does nothing
+    // Ctrl-C never ends the shell (ctrl_c): it stops the command of a line
+    // typed that runs here, a wait or a sleep typed, and a file sourced with
+    // the command of it that runs; at any other time it does nothing
     let pause = session.pause();
     let sourcing: &'static _ = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
+    let typing: &'static _ = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
     let interrupts = session.events();
-    ctrlc::set_handler(move || ctrl_c(sourcing, pause, &interrupts))?;
+    ctrlc::set_handler(move || ctrl_c(typing, sourcing, pause, &interrupts))?;
     // lines are read on a thread of their own, each once the shell has nothing
     // to run, so that the prompt shows while jobs run
     let (ready, read_ready) = std::sync::mpsc::channel::<()>();
@@ -164,7 +165,12 @@ fn main() -> error::Returns<()> {
         if shell.waiting.is_none()
             && let Some(line) = shell.typed.pop_front()
         {
-            if !run_line(&mut shell, &mut session, &line, true)? {
+            // a Ctrl-C while it runs is its own, and done with once it ends
+            typing.store(true, std::sync::atomic::Ordering::SeqCst);
+            let went_on = run_line(&mut shell, &mut session, &line, true);
+            typing.store(false, std::sync::atomic::Ordering::SeqCst);
+            pause.store(false, std::sync::atomic::Ordering::SeqCst);
+            if !went_on? {
                 break;
             }
             continue;
@@ -637,15 +643,21 @@ fn seconds_of(seconds: &str) -> error::Returns<std::time::Duration> {
     )?)
 }
 
-// what Ctrl-C does (main's handler): while a file's line runs here (sourcing),
-// it raises pause, which stops the command as the pause command would; and it
-// says so to the shell, which stops a wait or a sleep typed, else the file
-// that runs
+// what Ctrl-C does (main's handler): while a line typed runs here (typing), it
+// raises pause, which stops the command as the pause command would, and that
+// is all; while a file's line runs here (sourcing), it raises pause too; and
+// then it says so to the shell, which stops a wait or a sleep typed, else the
+// file that runs
 fn ctrl_c(
+    typing: &std::sync::atomic::AtomicBool,
     sourcing: &std::sync::atomic::AtomicBool,
     pause: &std::sync::atomic::AtomicBool,
     events: &std::sync::mpsc::Sender<shell_session::Event>,
 ) {
+    if typing.load(std::sync::atomic::Ordering::SeqCst) {
+        pause.store(true, std::sync::atomic::Ordering::SeqCst);
+        return;
+    }
     if sourcing.load(std::sync::atomic::Ordering::SeqCst) {
         pause.store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -855,23 +867,37 @@ mod tests {
     #[inline]
     fn ctrl_c_stops_a_files_command_and_is_heard() {
         // while a file's line runs here, Ctrl-C raises the flag that stops its
-        // command; at any time the shell hears it
+        // command, and the shell hears it, as it does at the prompt (not while
+        // a typed line runs, whose command it stops instead, unheard)
         let seq_cst = std::sync::atomic::Ordering::SeqCst;
-        let [sourcing, pause] = [false; 2].map(std::sync::atomic::AtomicBool::new);
+        let [typing, sourcing, pause] = [false; 3].map(std::sync::atomic::AtomicBool::new);
         let (events, heard) = std::sync::mpsc::channel();
-        ctrl_c(&sourcing, &pause, &events);
+        ctrl_c(&typing, &sourcing, &pause, &events);
         assert!(!pause.load(seq_cst));
         assert!(matches!(
             heard.try_recv(),
             Ok(super::shell_session::Event::Interrupt)
         ));
         sourcing.store(true, seq_cst);
-        ctrl_c(&sourcing, &pause, &events);
+        ctrl_c(&typing, &sourcing, &pause, &events);
         assert!(pause.load(seq_cst));
         assert!(matches!(
             heard.try_recv(),
             Ok(super::shell_session::Event::Interrupt)
         ));
+    }
+
+    #[test]
+    #[inline]
+    fn ctrl_c_stops_a_typed_command_and_nothing_else() {
+        // while a line typed runs here, Ctrl-C raises the flag that stops its
+        // command, and the shell hears nothing, so that no file stops
+        let seq_cst = std::sync::atomic::Ordering::SeqCst;
+        let [typing, sourcing, pause] = [true, true, false].map(std::sync::atomic::AtomicBool::new);
+        let (events, heard) = std::sync::mpsc::channel();
+        ctrl_c(&typing, &sourcing, &pause, &events);
+        assert!(pause.load(seq_cst));
+        assert!(heard.try_recv().is_err());
     }
 
     // a line runs in the background only when it ends with an & that sh would
