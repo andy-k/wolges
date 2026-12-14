@@ -70,7 +70,7 @@ impl Session {
         let numbers = [
             (
                 "bb",
-                "bingo bonus",
+                "played bonus",
                 i64::from(game_config.num_played_bonus(rack_size)),
             ),
             (

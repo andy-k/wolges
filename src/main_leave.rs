@@ -8907,7 +8907,7 @@ WCMP_P2_SCORE 402.000000
             preset: game_config::Source::Name("english"),
             tiles: None,
             board: None,
-            keys: &[("rack-size", "4"), ("bingo-bonus", "4:50")],
+            keys: &[("rack-size", "4"), ("played-bonus", "4:50")],
         }
         .make_game_config(&|path| Err(format!("no {} to read", path.display()).into()))
         .unwrap()
