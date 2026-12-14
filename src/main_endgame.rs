@@ -726,7 +726,7 @@ struct Cli {
     kwg: Option<String>,
     #[arg(long, help = "the board, as a fen (quote it -- it contains '/')")]
     fen: Option<String>,
-    #[arg(long, help = "your tiles, e.g. ADENOOO (? for a blank)")]
+    #[arg(long, help = "your tiles, for example ADENOOO (? for a blank)")]
     rack: Option<String>,
     #[arg(
         long = "spread",

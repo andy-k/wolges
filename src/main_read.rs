@@ -3327,7 +3327,7 @@ enum Task {
         leaves: String,
         #[arg(help = "the leaves to write")]
         out: String,
-        #[arg(help = "the rack, such as A?AC")]
+        #[arg(help = "the rack, for example A?AC")]
         rack: String,
     },
     #[command(name = "klv-anagram", about = "list all leaves with anagram")]
@@ -3336,7 +3336,7 @@ enum Task {
         leaves: String,
         #[arg(help = "the leaves to write")]
         out: String,
-        #[arg(help = "the rack, such as A?AC")]
+        #[arg(help = "the rack, for example A?AC")]
         rack: String,
     },
     #[command(name = "klv-anagram+", about = "list all leaves with superanagram")]
@@ -3345,7 +3345,7 @@ enum Task {
         leaves: String,
         #[arg(help = "the leaves to write")]
         out: String,
-        #[arg(help = "the rack, such as A?AC")]
+        #[arg(help = "the rack, for example A?AC")]
         rack: String,
     },
     #[command(
@@ -3358,7 +3358,7 @@ enum Task {
         graph_file: WordGraph,
         #[arg(help = "the words to write")]
         out: String,
-        #[arg(help = "the rack, such as A?AC")]
+        #[arg(help = "the rack, for example A?AC")]
         rack: String,
     },
     #[command(
@@ -3371,7 +3371,7 @@ enum Task {
         graph_file: WordGraph,
         #[arg(help = "the words to write")]
         out: String,
-        #[arg(help = "the rack, such as A?AC")]
+        #[arg(help = "the rack, for example A?AC")]
         rack: String,
     },
     #[command(
@@ -3384,7 +3384,7 @@ enum Task {
         graph_file: WordGraph,
         #[arg(help = "the words to write")]
         out: String,
-        #[arg(help = "the rack, such as A?AC")]
+        #[arg(help = "the rack, for example A?AC")]
         rack: String,
     },
     #[command(about = "list Woadwage words using all the rack's tiles")]
@@ -3395,7 +3395,7 @@ enum Task {
         graph_file: WordGraph,
         #[arg(help = "the words to write")]
         out: String,
-        #[arg(help = "the rack, such as A?AC")]
+        #[arg(help = "the rack, for example A?AC")]
         rack: String,
         #[arg(
             long,
@@ -3562,8 +3562,8 @@ example for i7-8700B (192 kB, 6 cores, 8-way set assoc): 64 8 64.",
     version = wolges::VERSION,
     arg_required_else_help = true,
     after_help = concat!(
-        "the tiles are english unless --tiles gives other bundled tiles, such as
-french, super-english, or hex, as in --tiles french kwg words.kwg words.txt, or
+        "the tiles are english unless --tiles gives other bundled tiles, for
+example french, super-english, or hex, as in --tiles french kwg words.kwg words.txt, or
 --tiles-file a file in the form of src/alphabets/*.txt.
 input/output files can be \"-\" (not advisable for binary files)",
         "\n\n",

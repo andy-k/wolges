@@ -53,8 +53,8 @@ binaries with no arguments to see every option:
   cargo run --release --bin buildlex
 
 The first step plays games and logs what happened. Each run writes a batch of
-games to a randomly named log file such as log-60abcdef; the name carries a run
-stamp, and two runs never overwrite each other's logs. This plays with no
+games to a randomly named log file, for example log-60abcdef; the name carries
+a run stamp, and two runs never overwrite each other's logs. This plays with no
 leaves on either side:
 
   cargo run --release --bin leave -- autoplay CSW24.kwg - - 1000000
@@ -1070,7 +1070,7 @@ just built):
 
 The game is given the way leave takes it: --preset english (the default),
 --preset norwegian, --preset super-english, and any of leave's other game
-options such as --tiles or --rules. The klv is compiled with --tiles
+options, for example --tiles or --rules. The klv is compiled with --tiles
 or --tiles-file if given, else the preset's tiles. Each trailing number is one
 generation's game count, so three numbers means three generations; append :N to
 a count to have autoplay gather N samples of every rack that generation. Run

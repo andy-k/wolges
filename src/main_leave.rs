@@ -225,7 +225,7 @@ struct Census {
     leave1: String,
     #[arg(
         value_name = "RECIPE",
-        help = "boards per generation, such as 3x256,2048"
+        help = "boards per generation, for example 3x256,2048"
     )]
     boards: String,
     #[arg(long, help = "prints the one it picks if omitted")]
@@ -581,7 +581,7 @@ struct CensusBoard {
     klv: String,
     #[arg(value_name = "FEN", help = "the board, as a fen")]
     board: String,
-    #[arg(required = true, help = "the racks, such as AEINRST")]
+    #[arg(required = true, help = "the racks, for example AEINRST")]
     racks: Vec<String>,
 }
 
@@ -599,7 +599,7 @@ struct Infer {
     play: String,
     #[arg(
         long,
-        help = "the rack of the player who watched the move, such as AEINRST: none of its tiles is the mover's"
+        help = "the rack of the player who watched the move, for example AEINRST: none of its tiles is the mover's"
     )]
     rack: Option<String>,
     #[arg(
@@ -615,7 +615,7 @@ struct Infer {
 struct Dynaleaves {
     #[arg(help = "a --full klv")]
     klv: String,
-    #[arg(help = "the rack, such as AEINRST")]
+    #[arg(help = "the rack, for example AEINRST")]
     rack: String,
     #[arg(value_name = "FEN", help = "the board, as a fen")]
     board: String,
@@ -657,7 +657,7 @@ struct Position {
     klv: String,
     #[arg(value_name = "FEN", help = "the board, as a fen")]
     board: String,
-    #[arg(long, help = "the rack of the player to move, such as AEINRST")]
+    #[arg(long, help = "the rack of the player to move, for example AEINRST")]
     rack: Option<String>,
     #[arg(long, help = "how many moves to list (every one if omitted)")]
     moves: Option<usize>,
