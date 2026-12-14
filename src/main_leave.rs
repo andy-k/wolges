@@ -8865,15 +8865,7 @@ WCMP_P1_SCORE 402.000000
             preset: game_config::Source::Name("english"),
             tiles: None,
             board: None,
-            rack_size: Some(4),
-            jumbled: false,
-            woadwage: false,
-            players: None,
-            bingo_bonus: Some("4:50"),
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: &[("rack-size", "4"), ("bingo-bonus", "4:50")],
         }
         .make_game_config(&|path| Err(format!("no {path} to read").into()))
         .unwrap()

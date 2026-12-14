@@ -811,30 +811,152 @@ pub enum Source<'a> {
     File(&'a str),
 }
 
+// a rules key of a game: a line of a preset file, and the flag of the same
+// name that replaces the preset's value, taking the values the file takes. The
+// file reader and the flags are both made from this one list, in its order (a
+// bonus is read for the rack size before it).
+pub struct RulesKey {
+    pub key: &'static str,
+    pub values: &'static str,
+    pub about: &'static str,
+    set: fn(&mut StaticGameConfig, &str) -> error::Returns<()>,
+}
+
+pub const RULES_KEYS: &[RulesKey] = &[
+    RulesKey {
+        key: "rules",
+        values: "classic|jumbled|woadwage|jumbled-woadwage",
+        about: "the rules (jumbled: a word's letters in any order, its word graph a .kad; woadwage: a word, or two words of the lexicon joined)",
+        set: |config, value| {
+            config.game_rules = match value {
+                "classic" => GameRules::Classic,
+                "jumbled" => GameRules::Jumbled,
+                "woadwage" => GameRules::Woadwage,
+                "jumbled-woadwage" => GameRules::JumbledWoadwage,
+                rules => return_error!(format!(
+                    "{rules:?} is not classic, jumbled, woadwage, or jumbled-woadwage"
+                )),
+            };
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "rack-size",
+        values: "N",
+        about: "the rack size",
+        set: |config, value| {
+            config.rack_size = number("rack-size", value)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "players",
+        values: "N",
+        about: "the number of players",
+        set: |config, value| {
+            config.num_players = number("players", value)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "bingo-bonus",
+        values: "TILES:POINTS,...",
+        about: "the bonus by tiles played (none for no bonus)",
+        set: |config, value| {
+            config.num_played_bonus = parse_num_played_bonus(value, config.rack_size)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "zeros-to-end",
+        values: "N",
+        about: "the scoreless turns in a row that end a game (0: never)",
+        set: |config, value| {
+            config.num_zeros_to_end = number("zeros-to-end", value)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "passes-to-end",
+        values: "N",
+        about: "the passes in a row that end a game (0: never)",
+        set: |config, value| {
+            config.num_passes_to_end = number("passes-to-end", value)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "zeros-can-end-empty-board",
+        values: "yes|no",
+        about: "whether the scoreless turns end a game on an empty board",
+        set: |config, value| {
+            config.zeros_can_end_empty_board = yes_no(value)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "challenges-are-passes",
+        values: "yes|no",
+        about: "whether a play challenged off is a pass (no: a scoreless turn)",
+        set: |config, value| {
+            config.challenges_are_passes = yes_no(value)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "exchanges-are-zeros",
+        values: "yes|no",
+        about: "whether an exchange is a scoreless turn",
+        set: |config, value| {
+            config.exchanges_are_zeros = yes_no(value)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "exchanges",
+        values: "N|unlimited",
+        about: "the exchanges each player may make",
+        set: |config, value| {
+            config.exchanges_allowed_per_player = parse_exchanges(value)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "exchange-limit",
+        values: "N",
+        about: "the fewest tiles the bag holds for an exchange",
+        set: |config, value| {
+            config.exchange_tile_limit = number("exchange-limit", value)?;
+            Ok(())
+        },
+    },
+    RulesKey {
+        key: "going-out-doubles",
+        values: "yes|no",
+        about: "whether going out scores the tiles left doubled (no: plus/minus)",
+        set: |config, value| {
+            config.going_out_doubles = yes_no(value)?;
+            Ok(())
+        },
+    },
+];
+
 // the game a set of options makes: a preset (bundled or a file), and what
 // replaces each of its parts.
-pub struct Options<'a> {
+pub struct Options<'a, V: AsRef<str> = &'a str> {
     pub preset: Source<'a>,
     pub tiles: Option<Source<'a>>,
     pub board: Option<Source<'a>>,
-    pub rack_size: Option<u8>,
-    pub jumbled: bool,
-    pub woadwage: bool,
-    pub players: Option<u8>,
-    pub bingo_bonus: Option<&'a str>,
-    pub zeros_to_end: Option<u8>,
-    pub passes_to_end: Option<u8>,
-    pub exchange_limit: Option<i16>,
-    pub exchanges: Option<&'a str>,
+    pub keys: &'a [(&'a str, V)], // rules keys and values, as in a file
 }
 
-impl Options<'_> {
+impl<V: AsRef<str>> Options<'_, V> {
     #[inline]
     pub fn make_game_config(
         &self,
         read_file: &impl Fn(&str) -> error::Returns<String>,
     ) -> error::Returns<GameConfig> {
-        let GameConfig::Static(preset) = match self.preset {
+        let GameConfig::Static(mut config) = match self.preset {
             Source::Name(name) => make_game_config_by_name(name).ok_or_else(|| {
                 error::new(format!(
                     "{name:?} is not a bundled preset ({})",
@@ -852,44 +974,34 @@ impl Options<'_> {
                     .map_err(|e| error::new(format!("{file}: {e}")))?
             }
         };
-        let rack_size = self.rack_size.unwrap_or(preset.rack_size);
-        let game_config = GameConfig::Static(StaticGameConfig {
-            game_rules: match (self.jumbled, self.woadwage) {
-                (true, true) => GameRules::JumbledWoadwage,
-                (true, false) => GameRules::Jumbled,
-                (false, true) => GameRules::Woadwage,
-                (false, false) => preset.game_rules,
-            },
-            alphabet: match self.tiles {
-                Some(Source::Name(name)) => alphabet::make_alphabet_named(name)?,
-                Some(Source::File(file)) => alphabet::make_alphabet_from_file(file, read_file)?,
-                None => preset.alphabet,
-            },
-            board_layout: match self.board {
-                Some(Source::Name(name)) => board_layout::make_board_layout_named(name)?,
-                Some(Source::File(file)) => {
-                    board_layout::make_board_layout_from_file(file, read_file)?
-                }
-                None => preset.board_layout,
-            },
-            rack_size,
-            num_played_bonus: match self.bingo_bonus {
-                Some(bingo_bonus) => parse_num_played_bonus(bingo_bonus, rack_size)?,
-                None => preset.num_played_bonus,
-            },
-            num_players: self.players.unwrap_or(preset.num_players),
-            num_passes_to_end: self.passes_to_end.unwrap_or(preset.num_passes_to_end),
-            challenges_are_passes: preset.challenges_are_passes,
-            num_zeros_to_end: self.zeros_to_end.unwrap_or(preset.num_zeros_to_end),
-            zeros_can_end_empty_board: preset.zeros_can_end_empty_board,
-            exchanges_are_zeros: preset.exchanges_are_zeros,
-            exchanges_allowed_per_player: match self.exchanges {
-                Some(exchanges) => parse_exchanges(exchanges)?,
-                None => preset.exchanges_allowed_per_player,
-            },
-            exchange_tile_limit: self.exchange_limit.unwrap_or(preset.exchange_tile_limit),
-            going_out_doubles: preset.going_out_doubles,
-        });
+        match self.tiles {
+            Some(Source::Name(name)) => config.alphabet = alphabet::make_alphabet_named(name)?,
+            Some(Source::File(file)) => {
+                config.alphabet = alphabet::make_alphabet_from_file(file, read_file)?
+            }
+            None => {}
+        }
+        match self.board {
+            Some(Source::Name(name)) => {
+                config.board_layout = board_layout::make_board_layout_named(name)?
+            }
+            Some(Source::File(file)) => {
+                config.board_layout = board_layout::make_board_layout_from_file(file, read_file)?
+            }
+            None => {}
+        }
+        if let Some((key, _)) =
+            (self.keys.iter()).find(|(key, _)| RULES_KEYS.iter().all(|r| r.key != *key))
+        {
+            return_error!(format!("{key} is not a preset key"));
+        }
+        for rules_key in RULES_KEYS {
+            for (_, value) in self.keys.iter().filter(|(key, _)| *key == rules_key.key) {
+                let value = value.as_ref();
+                (rules_key.set)(&mut config, value)?;
+            }
+        }
+        let game_config = GameConfig::Static(config);
         game_config.check_parts()?;
         game_config.check_scores()?;
         Ok(game_config)
@@ -898,16 +1010,12 @@ impl Options<'_> {
 
 impl GameConfig {
     // a game as text: one "key value" a line, each of these keys once -- tiles
-    // NAME|FILE (a bundled alphabet, or a file like src/alphabets/*), board
-    // NAME|FILE (a bundled board layout, or a board file), rules
-    // classic|jumbled, rack-size N, players N, bingo-bonus TILES:POINTS,... (or
-    // none), such as 7:50, zeros-to-end N and passes-to-end N (the turns in a
-    // row that end a game, 0 for never), zeros-can-end-empty-board yes|no,
-    // challenges-are-passes yes|no, exchanges-are-zeros yes|no, exchanges
-    // N|unlimited (each player's), and exchange-limit N (the fewest tiles the
-    // bag holds for an exchange); and, if given, going-out-doubles yes|no (yes
-    // if not given; no: plus/minus). A line starting with # is a comment and a
-    // blank line is ignored. A FILE is what read_file returns for it.
+    // (bundled tiles by their name, else a file like src/alphabets/*), board
+    // (a bundled board layout by its name, else a board file), and each key of
+    // RULES_KEYS with one of its values, such as rules classic, rack-size 7,
+    // or bingo-bonus 7:50, none left out. A line starting with # is a comment
+    // and a blank line is ignored. A file is what read_file returns for its
+    // path.
     #[inline]
     pub fn new_static_from_text(
         s: &str,
@@ -925,40 +1033,36 @@ impl GameConfig {
                 return_error!(format!("{key} is given twice"));
             }
         }
-        let alphabet = alphabet::make_alphabet_from(take(&mut values, "tiles")?, read_file)?;
-        let board_layout =
-            board_layout::make_board_layout_from(take(&mut values, "board")?, read_file)?;
-        let rack_size = number("rack-size", take(&mut values, "rack-size")?)?;
-        let game_config = Self::Static(StaticGameConfig {
-            game_rules: match take(&mut values, "rules")? {
-                "classic" => GameRules::Classic,
-                "jumbled" => GameRules::Jumbled,
-                "woadwage" => GameRules::Woadwage,
-                "jumbled-woadwage" => GameRules::JumbledWoadwage,
-                rules => return_error!(format!(
-                    "{rules:?} is not classic, jumbled, woadwage, or jumbled-woadwage"
-                )),
-            },
-            alphabet,
-            board_layout,
-            rack_size,
-            num_played_bonus: parse_num_played_bonus(take(&mut values, "bingo-bonus")?, rack_size)?,
-            num_players: number("players", take(&mut values, "players")?)?,
-            num_passes_to_end: number("passes-to-end", take(&mut values, "passes-to-end")?)?,
-            challenges_are_passes: yes_no(take(&mut values, "challenges-are-passes")?)?,
-            num_zeros_to_end: number("zeros-to-end", take(&mut values, "zeros-to-end")?)?,
-            zeros_can_end_empty_board: yes_no(take(&mut values, "zeros-can-end-empty-board")?)?,
-            exchanges_are_zeros: yes_no(take(&mut values, "exchanges-are-zeros")?)?,
-            exchanges_allowed_per_player: parse_exchanges(take(&mut values, "exchanges")?)?,
-            exchange_tile_limit: number("exchange-limit", take(&mut values, "exchange-limit")?)?,
-            going_out_doubles: match values.remove("going-out-doubles") {
-                Some(value) => yes_no(value)?,
-                None => true,
-            },
-        });
+        // the rules fields start at nothing, each set from its key below
+        let mut config = StaticGameConfig {
+            alphabet: alphabet::make_alphabet_from(take(&mut values, "tiles")?, read_file)?,
+            board_layout: board_layout::make_board_layout_from(
+                take(&mut values, "board")?,
+                read_file,
+            )?,
+            game_rules: GameRules::Classic,
+            rack_size: 0,
+            num_played_bonus: [0; 256],
+            num_players: 0,
+            num_passes_to_end: 0,
+            challenges_are_passes: false,
+            num_zeros_to_end: 0,
+            zeros_can_end_empty_board: false,
+            exchanges_are_zeros: false,
+            exchanges_allowed_per_player: 0,
+            exchange_tile_limit: 0,
+            going_out_doubles: false,
+        };
+        for rules_key in RULES_KEYS {
+            let Some(value) = values.remove(rules_key.key) else {
+                return_error!(format!("{} is missing", rules_key.key));
+            };
+            (rules_key.set)(&mut config, value)?;
+        }
         if let Some(key) = values.keys().next() {
             return_error!(format!("{key} is not a preset key"));
         }
+        let game_config = Self::Static(config);
         game_config.check_parts()?;
         game_config.check_scores()?;
         Ok(game_config)
@@ -1409,6 +1513,84 @@ mod tests {
         }
     }
 
+    // the rules keys of a preset file are those of RULES_KEYS, and each one
+    // given as an option sets what it sets in a file: every bundled game is
+    // made again from english with its tiles, its board, and every rules key
+    // of its text as an option
+    #[test]
+    #[inline]
+    fn every_rules_key_sets_as_an_option_what_it_sets_in_a_file() {
+        for (name, make) in GAME_CONFIGS {
+            let board = if name.starts_with("super-") {
+                "super"
+            } else {
+                "standard"
+            };
+            let gc = make();
+            let tiles = (name.strip_prefix("jumbled-woadwage-"))
+                .or_else(|| name.strip_prefix("woadwage-"))
+                .unwrap_or(name);
+            let text = preset_text_of(tiles, board, &gc);
+            let keys = (text.lines())
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .map(|line| line.split_once(' ').unwrap())
+                .filter(|&(key, _)| key != "tiles" && key != "board")
+                .collect::<Vec<_>>();
+            let mut sorted_keys = keys.iter().map(|&(key, _)| key).collect::<Vec<_>>();
+            sorted_keys.sort_unstable();
+            let mut rules_keys = RULES_KEYS.iter().map(|r| r.key).collect::<Vec<_>>();
+            rules_keys.sort_unstable();
+            assert_eq!(sorted_keys, rules_keys, "{name}");
+            let made = Options {
+                preset: Source::Name("english"),
+                tiles: Some(Source::Name(tiles)),
+                board: Some(Source::Name(board)),
+                keys: &keys,
+            }
+            .make_game_config(&no_files)
+            .unwrap();
+            assert!(same_game_config(&made, &gc), "{name}");
+        }
+        let unknown = Options {
+            preset: Source::Name("english"),
+            tiles: None,
+            board: None,
+            keys: &[("rack-sizes", "7")],
+        }
+        .make_game_config(&no_files)
+        .err()
+        .unwrap()
+        .to_string();
+        assert_eq!(unknown, "rack-sizes is not a preset key");
+        // values are read as a preset file reads them
+        for (key, value, error) in [
+            (
+                "rack-size",
+                "seven",
+                "rack-size \"seven\": invalid digit found in string",
+            ),
+            (
+                "rules",
+                "chess",
+                "\"chess\" is not classic, jumbled, woadwage, or jumbled-woadwage",
+            ),
+            ("going-out-doubles", "maybe", "\"maybe\" is not yes or no"),
+            ("bingo-bonus", "8:50", "a rack of 7 cannot play 8 tiles"),
+        ] {
+            let refused = Options {
+                preset: Source::Name("english"),
+                tiles: None,
+                board: None,
+                keys: &[(key, value)],
+            }
+            .make_game_config(&no_files)
+            .err()
+            .unwrap()
+            .to_string();
+            assert_eq!(refused, error, "{key}");
+        }
+    }
+
     #[test]
     #[inline]
     fn a_jumbled_game_is_its_classic_one_under_the_jumbled_rules() {
@@ -1450,21 +1632,15 @@ mod tests {
         assert!(matches!(read.game_rules(), GameRules::Woadwage));
         let text = preset_text_of("english", "standard", &read);
         assert!(text.contains("\nrules woadwage\n"));
-        let options = |jumbled, woadwage| Options {
+        let options = |rules| Options {
             preset: Source::Name("english"),
             tiles: None,
             board: None,
-            rack_size: None,
-            jumbled,
-            woadwage,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: rules,
         };
-        let woadwage = options(false, true).make_game_config(&no_files).unwrap();
+        let woadwage = options(&[("rules", "woadwage")])
+            .make_game_config(&no_files)
+            .unwrap();
         assert!(same_game_config(&woadwage, &read));
         let text =
             preset_text_of("english", "standard", &gc).replace("rules classic", "rules both");
@@ -1483,7 +1659,9 @@ mod tests {
         assert!(!same_game_config(&gc.woadwage(), &read));
         let text = preset_text_of("english", "standard", &read);
         assert!(text.contains("\nrules jumbled-woadwage\n"));
-        let both = options(true, true).make_game_config(&no_files).unwrap();
+        let both = options(&[("rules", "jumbled-woadwage")])
+            .make_game_config(&no_files)
+            .unwrap();
         assert!(same_game_config(&both, &read));
     }
 
@@ -1535,6 +1713,7 @@ mod tests {
             ("exchange-limit 7\n", "exchange-limit 0\n"),
             ("tiles english\n", "tiles klingon\n"),
             ("board standard\n", "board round\n"),
+            ("going-out-doubles yes\n", ""),
         ];
         for (old, new) in edits {
             assert_eq!(good.matches(old).count(), 1, "{old:?}");
@@ -1547,6 +1726,12 @@ mod tests {
         let no_bonus = good.replace("bingo-bonus 7:50\n", "bingo-bonus none\n");
         let read = GameConfig::new_static_from_text(&no_bonus, &no_files).unwrap();
         assert_eq!(read.num_played_bonus(7), 0);
+        // every key given, none taken as a default
+        let missing = good.replace("going-out-doubles yes\n", "");
+        let e = GameConfig::new_static_from_text(&missing, &no_files)
+            .err()
+            .unwrap();
+        assert_eq!(e.to_string(), "going-out-doubles is missing");
     }
 
     #[test]
@@ -1605,15 +1790,7 @@ mod tests {
             preset: Source::Name("english"),
             tiles: None,
             board: None,
-            rack_size: None,
-            jumbled: false,
-            woadwage: false,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: &[] as &[(&str, &str)],
         };
         let gc = options.make_game_config(&no_files).unwrap();
         assert!(same_game_config(&gc, &make_english_game_config()));
@@ -1621,15 +1798,7 @@ mod tests {
             preset: Source::Name("super-english"),
             tiles: None,
             board: None,
-            rack_size: None,
-            jumbled: true,
-            woadwage: false,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: &[("rules", "jumbled")],
         };
         let gc = jumbled.make_game_config(&no_files).unwrap();
         assert!(same_game_config(
@@ -1640,15 +1809,15 @@ mod tests {
             preset: Source::Name("hong-kong-english"),
             tiles: Some(Source::Name("english")),
             board: Some(Source::Name("super")),
-            rack_size: Some(8),
-            jumbled: false,
-            woadwage: false,
-            players: Some(3),
-            bingo_bonus: Some("7:25,8:50"),
-            zeros_to_end: Some(4),
-            passes_to_end: Some(2),
-            exchange_limit: Some(3),
-            exchanges: Some("5"),
+            keys: &[
+                ("rack-size", "8"),
+                ("players", "3"),
+                ("bingo-bonus", "7:25,8:50"),
+                ("zeros-to-end", "4"),
+                ("passes-to-end", "2"),
+                ("exchange-limit", "3"),
+                ("exchanges", "5"),
+            ],
         };
         let gc = every_field.make_game_config(&no_files).unwrap();
         assert_eq!(gc.alphabet().num_tiles(), 100);
@@ -1666,30 +1835,14 @@ mod tests {
             preset: Source::Name("hong-kong-english"),
             tiles: None,
             board: None,
-            rack_size: Some(7),
-            jumbled: false,
-            woadwage: false,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: &[("rack-size", "7")],
         };
         assert!(smaller_rack.make_game_config(&no_files).is_err());
         let unknown = Options {
             preset: Source::Name("chess"),
             tiles: None,
             board: None,
-            rack_size: None,
-            jumbled: false,
-            woadwage: false,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: &[] as &[(&str, &str)],
         };
         let unread = unknown
             .make_game_config(&no_files)
@@ -1711,15 +1864,7 @@ mod tests {
             preset: Source::File("spanish-ish.txt"),
             tiles: None,
             board: None,
-            rack_size: None,
-            jumbled: false,
-            woadwage: false,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: Some("unlimited"),
+            keys: &[("exchanges", "unlimited")],
         };
         let gc = from_file().make_game_config(&files).unwrap();
         assert_eq!(gc.exchange_tile_limit(), 1);
@@ -1802,15 +1947,7 @@ mod tests {
             preset: Source::File("games/small.txt"),
             tiles: None,
             board: None,
-            rack_size: None,
-            jumbled: false,
-            woadwage: false,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: &[] as &[(&str, &str)],
         };
         let gc = in_a_folder.make_game_config(&files).unwrap();
         assert_eq!(gc.alphabet().num_tiles(), 100);
@@ -1821,15 +1958,7 @@ mod tests {
             preset: Source::File("games/small.txt"),
             tiles: None,
             board: Some(board),
-            rack_size: None,
-            jumbled: false,
-            woadwage: false,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: &[] as &[(&str, &str)],
         };
         let unread = board_named_here(Source::File("board.txt"))
             .make_game_config(&files)
@@ -1866,15 +1995,7 @@ mod tests {
             preset: Source::File("games/broken.txt"),
             tiles: None,
             board: None,
-            rack_size: None,
-            jumbled: false,
-            woadwage: false,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: &[] as &[(&str, &str)],
         };
         let unread = broken.make_game_config(&files).err().unwrap().to_string();
         assert!(unread.starts_with("games/broken.txt: \""), "{unread}");

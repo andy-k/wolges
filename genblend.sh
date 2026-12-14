@@ -18,7 +18,7 @@ usage 4: (a small run of every stage)
   ../genblend.sh --recipe 64,256 --preset english --generations 200000:100,200000:200
 usage 5: (jumbled rules, whose word graph is a .kad)
   cp -ip ../.../CSW24.kad .
-  ../genblend.sh --preset english --jumbled
+  ../genblend.sh --preset english --rules jumbled
 usage 6: (no self-play: the two censuses blended, W of the weighted one)
   ../genblend.sh --preset english --census-blend W
 options:
@@ -54,11 +54,14 @@ options:
                     place of cargo run --release --bin leave.
   the game, as leave takes it (see leave --help): --preset NAME (default
   english) or --preset-file FILE, --tiles NAME or --tiles-file FILE,
-  --board NAME or --board-file FILE, --rack-size N, --jumbled,
-  --woadwage (jumbled woadwage with --jumbled), --players N,
-  --bingo-bonus TILES:POINTS,..., --zeros-to-end N, --passes-to-end N,
-  --exchange-limit N, --exchanges N|unlimited. buildlex reads the leaves with
-  --tiles or --tiles-file, else the preset's tiles.
+  --board NAME or --board-file FILE, and each rules key of a preset file:
+  --rules classic|jumbled|woadwage|jumbled-woadwage, --rack-size N,
+  --players N, --bingo-bonus TILES:POINTS,..., --zeros-to-end N,
+  --passes-to-end N, --zeros-can-end-empty-board yes|no,
+  --challenges-are-passes yes|no, --exchanges-are-zeros yes|no,
+  --exchanges N|unlimited, --exchange-limit N, --going-out-doubles yes|no.
+  buildlex reads the leaves with --tiles or --tiles-file, else the preset's
+  tiles.
 defaults, spelled out: the census recipe above, then two self-play generations
 of 10 million games each, with no rack forced, then a half-and-half blend.
 EOF
@@ -82,7 +85,7 @@ preset=""
 preset_file=""
 tiles=""
 tiles_file=""
-jumbled=""
+rules=""
 game_options=()
 completion_weights=false
 per_board_centering=false
@@ -159,16 +162,12 @@ while [ "$#" -gt 0 ]; do
       game_options+=(--tiles-file "$tiles_file")
       shift 2
       ;;
-    --jumbled)
-      jumbled=1
-      game_options+=(--jumbled)
-      shift
+    --rules)
+      rules="${2:?--rules needs a value}"
+      game_options+=(--rules "$rules")
+      shift 2
       ;;
-    --woadwage)
-      game_options+=(--woadwage)
-      shift
-      ;;
-    --board | --board-file | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --exchange-limit | --exchanges)
+    --board | --board-file | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --zeros-can-end-empty-board | --challenges-are-passes | --exchanges-are-zeros | --exchanges | --exchange-limit | --going-out-doubles)
       game_options+=("$1" "${2:?$1 needs a value}")
       shift 2
       ;;
@@ -271,8 +270,18 @@ if [ ! "$kwg" ]; then
   echo "there must be exactly 1 kwg, kbwg, or kad here (found none)" >&2
   exit 1
 fi
-if [ "$kwg" != "${kwg%.kad}" ] && [ ! "$jumbled" ]; then
-  echo "$kwg is for jumbled rules: add --jumbled" >&2
+# the game's rules: --rules, else the preset file's, else a bundled preset's
+# (jumbled for a jumbled- one)
+game_rules="$rules"
+if [ ! "$game_rules" ]; then
+  if [ "$preset_file" ]; then
+    game_rules="$(sed -n 's/^rules //p' "$preset_file" | head -1)"
+  elif [ "$preset" != "${preset#jumbled-}" ]; then
+    game_rules="jumbled"
+  fi
+fi
+if [ "$kwg" != "${kwg%.kad}" ] && [ "$game_rules" = "${game_rules#jumbled}" ]; then
+  echo "$kwg is for jumbled rules: add --rules jumbled" >&2
   exit 1
 fi
 
