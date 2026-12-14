@@ -821,6 +821,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("back [N]", "take back N moves, 1 if not given"),
     ("goto N", "show the game after move N (0 for its start)"),
+    ("goto end", "show the game after its last move"),
     (
         "undo",
         "undo the last thing done to the move shown (the moves after it are kept as a line)",
@@ -3013,12 +3014,16 @@ impl Session {
             }
             "goto" => {
                 let [n] = args else {
-                    return Err("goto N".into());
+                    return Err("goto N, or goto end".into());
                 };
-                let n = n.parse::<usize>()?;
-                // the end of move N, the start of move N + 1
+                // the end of move N, the start of move N + 1; end, the last
+                let n = match n.as_str() {
+                    "end" => None,
+                    n => Some(n.parse::<usize>().map_err(|_| "goto N, or goto end")?),
+                };
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
+                    let n = n.unwrap_or(game.turns.len());
                     if n > game.turns.len() {
                         return Err(format!("goto 0 to {}", game.turns.len()).into());
                     }
@@ -11796,5 +11801,23 @@ mod tests {
         let mut third = session();
         third.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&third), snapshot(&first));
+    }
+
+    // goto end shows the last move
+    #[test]
+    fn goto_end_shows_the_last_move() {
+        let mut session = session();
+        for line in [
+            "new 7",
+            "rack AETAETE",
+            "play 8G AET",
+            "play pass",
+            "goto 0",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "goto end").unwrap();
+        assert_eq!(session.game.as_ref().unwrap().at, 2);
+        assert!(run(&mut session, "goto last").is_err());
     }
 }
