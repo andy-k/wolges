@@ -142,8 +142,13 @@ struct Cli {
         help = "how deep --emptying-moves searches what follows each move that empties the bag"
     )]
     emptying_plies: Option<std::num::NonZeroU8>,
-    #[arg(long, help = "the simulation's seed, printed; random if omitted")]
-    seed: Option<u64>,
+    #[arg(
+        long,
+        help = wolges::streams::Seed::<wolges::simmer::DefaultRng>::help(
+            "the simulation's seed, printed; random if omitted"
+        )
+    )]
+    seed: Option<wolges::streams::Seed<wolges::simmer::DefaultRng>>,
     #[command(flatten)]
     game: game_args::GameArgs,
 }
@@ -216,7 +221,7 @@ fn simulate(
     kwg: &std::sync::Arc<kwg::Kwg<kwg::Node24>>,
     klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
     game_config: &std::sync::Arc<game_config::GameConfig>,
-    seed: Option<u64>,
+    seed: Option<wolges::streams::Seed<wolges::simmer::DefaultRng>>,
     lean: bool,
     memory: Option<wolges::endgame::MemoryLimit>,
     (endgame_search, emptying_search): (
@@ -413,15 +418,9 @@ fn simulate(
             exact_emptying: false,
         },
     )?;
-    let seed = match seed {
-        Some(seed) => seed,
-        None => {
-            use rand::prelude::*;
-            rand_xoshiro::Xoshiro256PlusPlus::try_from_rng(&mut rand::rngs::SysRng)?.next_u64()
-        }
-    };
+    let seed = wolges::streams::Seed::or_random(seed.as_ref())?;
     writeln!(std::io::stdout(), "seed: {seed}")?;
-    driver.reseed(seed);
+    driver.reseed_by(&seed);
 
     let chunk = 50u64;
     let mut done = 0u64;

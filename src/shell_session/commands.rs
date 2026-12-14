@@ -94,7 +94,7 @@ pub(crate) enum SetupCommand {
         swap: bool,
         #[arg(long)]
         random: bool,
-        seed: Option<u64>,
+        seed: Option<super::GameSeed>,
     },
     Challenges {
         #[command(subcommand)]
@@ -407,7 +407,7 @@ pub(crate) struct Threats {
     #[arg(long, value_name = "TILES")]
     pub(crate) unseen: Option<String>,
     #[arg(long, value_name = "S")]
-    pub(crate) seed: Option<u64>,
+    pub(crate) seed: Option<wolges::streams::Seed<rand::rngs::ChaCha20Rng>>,
     #[command(flatten)]
     pub(crate) told: Told,
     #[command(subcommand)]
@@ -460,7 +460,7 @@ pub(crate) struct Position {
     #[arg(allow_negative_numbers = true)]
     pub(crate) exchanges: Vec<i16>,
     #[arg(long, value_name = "SEED")]
-    pub(crate) seed: Option<u64>,
+    pub(crate) seed: Option<super::GameSeed>,
 }
 
 // a move as a sim takes it, with a bonus or taken back
@@ -498,7 +498,7 @@ pub(crate) struct SimNew {
     #[arg(long, value_name = "N|end", value_parser = plies)]
     pub(crate) plies: Option<Plies>,
     #[arg(long, value_name = "SEED")]
-    pub(crate) seed: Option<u64>,
+    pub(crate) seed: Option<wolges::streams::Seed<wolges::simmer::DefaultRng>>,
     #[arg(long, num_args = 2, value_names = ["K", "N"])]
     pub(crate) part: Option<Vec<u64>>,
     #[arg(long)]
@@ -1055,9 +1055,11 @@ fn with_usages(mut command: clap::Command, path: &mut Vec<String>) -> clap::Comm
             .join("\n       ");
         // what its -h and --help say above the usage: its rows, as help WORD
         // lists them
-        let about = (rows.iter().map(|(form, what)| format!("{form}  {what}")))
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let about = (rows
+            .iter()
+            .map(|(form, what)| format!("{form}  {}", super::help_text(what))))
+        .collect::<Vec<_>>()
+        .join("\n\n");
         command = command.mut_subcommand(&name, |sub| {
             // a command of no flags takes words starting with - as they are
             // (but -h or --help, clap's help, as its first word); one with

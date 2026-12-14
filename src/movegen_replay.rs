@@ -1,7 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use crate::{game_args, parse_rack, run_line};
-use rand::SeedableRng;
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -145,13 +144,12 @@ fn this_run_line() -> String {
     run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
 }
 
+// a replay's seed, as typed, or drawn whole from the system
+type ReplaySeed = wolges::streams::Seed<rand_xoshiro::Xoshiro256PlusPlus>;
+
 // the given seed, else one drawn from the system
-fn seed_or_random(seed: Option<u64>) -> error::Returns<u64> {
-    use rand::prelude::*;
-    Ok(match seed {
-        Some(seed) => seed,
-        None => rand_xoshiro::Xoshiro256PlusPlus::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
-    })
+fn seed_or_random(seed: Option<&ReplaySeed>) -> error::Returns<ReplaySeed> {
+    Ok(ReplaySeed::or_random(seed)?)
 }
 
 type Generator<S> = movegen::KurniaMoveGenerator<u128, true, true, false, S>;
@@ -360,8 +358,8 @@ pub(crate) struct CaptureArgs {
     engine: EngineArgs,
     #[arg(long, help = "the games to play")]
     games: std::num::NonZeroU64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = ReplaySeed::help("prints the one it picks if omitted"))]
+    seed: Option<ReplaySeed>,
 }
 
 fn play_game<S: movegen::BoardStore>(
@@ -431,10 +429,10 @@ fn capture_using<S: movegen::BoardStore>(
     let mut state = game_state::GameState::new(gc);
     let mut scores = Vec::new();
     let mut generator = Generator::<S>::try_new(gc)?;
-    let seed = seed_or_random(args.seed)?;
+    let seed = seed_or_random(args.seed.as_ref())?;
     // the trace is stdout, so the seed goes to stderr
     writeln!(std::io::stderr(), "seed: {seed}")?;
-    let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(seed);
+    let mut rng = seed.rng();
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     // each turn's position, written over the last one's
     let mut position = Position {
@@ -491,8 +489,8 @@ pub(crate) struct ThroughputArgs {
     engine: EngineArgs,
     #[arg(long, help = "the games to play")]
     games: std::num::NonZeroUsize,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = ReplaySeed::help("prints the one it picks if omitted"))]
+    seed: Option<ReplaySeed>,
     #[arg(long, help = "worker threads [default: every core]")]
     threads: Option<std::num::NonZeroUsize>,
 }
@@ -522,7 +520,7 @@ fn throughput_using<S: movegen::BoardStore>(
     setup: std::time::Duration,
 ) -> error::Returns<()> {
     check_game_ends(&engine.game)?;
-    let seed = seed_or_random(args.seed)?;
+    let seed = seed_or_random(args.seed.as_ref())?;
     writeln!(std::io::stdout(), "seed: {seed}")?;
     let begun = Instant::now();
     let games = args.games.get();
@@ -534,29 +532,30 @@ fn throughput_using<S: movegen::BoardStore>(
         let workers = (0..threads)
             .map(|_| {
                 let next_game = &next_game;
-                scope.spawn(move || -> error::Returns<u64> {
-                    let mut state = game_state::GameState::new(&engine.game);
-                    let mut scores = Vec::new();
-                    let mut generator = Generator::<S>::try_new(&engine.game)?;
-                    let mut turns = 0;
-                    while let Ok(game) =
-                        next_game.try_update(Ordering::Relaxed, Ordering::Relaxed, |game| {
-                            (game < games).then(|| game + 1)
-                        })
-                    {
-                        let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(
-                            seed.wrapping_add(game as u64),
-                        );
-                        turns += u64::from(play_game(
-                            engine,
-                            graphs,
-                            &mut generator,
-                            (&mut state, &mut scores),
-                            &mut rng,
-                            |_, _, _, _| Ok(()),
-                        )?);
+                scope.spawn({
+                    let value = seed.clone();
+                    move || -> error::Returns<u64> {
+                        let mut state = game_state::GameState::new(&engine.game);
+                        let mut scores = Vec::new();
+                        let mut generator = Generator::<S>::try_new(&engine.game)?;
+                        let mut turns = 0;
+                        while let Ok(game) =
+                            next_game.try_update(Ordering::Relaxed, Ordering::Relaxed, |game| {
+                                (game < games).then(|| game + 1)
+                            })
+                        {
+                            let mut rng = value.wrapping_add(game as u64).rng();
+                            turns += u64::from(play_game(
+                                engine,
+                                graphs,
+                                &mut generator,
+                                (&mut state, &mut scores),
+                                &mut rng,
+                                |_, _, _, _| Ok(()),
+                            )?);
+                        }
+                        Ok(turns)
                     }
-                    Ok(turns)
                 })
             })
             .collect::<Vec<_>>();

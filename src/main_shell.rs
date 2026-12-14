@@ -7,7 +7,6 @@ mod rlhelper;
 mod run_line;
 mod shell_session;
 mod siu_engine;
-mod streams;
 
 use rustyline::ExternalPrinter as _;
 use shell_session::commands::{Command, Killed};
@@ -600,6 +599,7 @@ fn write_help(
     for (heading, commands) in sections {
         let mut headed = false;
         for (command, what) in *commands {
+            let what = shell_session::help_text(what);
             if let Some(lower) = &lower
                 && !command.to_lowercase().contains(lower)
                 && !what.to_lowercase().contains(lower)
@@ -934,6 +934,28 @@ mod tests {
                     .any(|line| line.starts_with(&format!("{command}  "))),
                 "{command}"
             );
+        }
+    }
+
+    // each command that takes a seed says in its help what a seed may be, and
+    // help shows no row with the word it is said in place of
+    #[test]
+    fn help_says_what_a_seed_may_be_where_one_is_taken() {
+        let sections = super::shell_session::COMMANDS;
+        let all = help(sections, None, 0);
+        assert!(!all.contains("SEED_FORMS"));
+        let forms = super::shell_session::GameSeed::forms();
+        assert!(forms.contains("0x and 64 hex digits"), "{forms}");
+        for command in [
+            "new [SEED]",
+            "position FEN",
+            "threats ... --seed S",
+            "sim new [",
+        ] {
+            let row = (all.lines())
+                .find(|line| line.starts_with(command))
+                .unwrap();
+            assert!(row.contains(&forms), "{row}");
         }
     }
 

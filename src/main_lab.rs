@@ -21,16 +21,15 @@ use wolges::{
 mod game_args;
 mod leave_shared;
 mod run_line;
-mod streams;
 use leave_shared::{
-    BulkGenerator, CompareMoveGenerator, GameRng, boxed_stdout_or_stderr, claim_output_path,
-    compare_hasty_params, lexicon_holds, make_reader, read_klv, read_kwg, run_stamp,
-    seed_or_random, use_writer, write_run_line, write_whole,
+    BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,
+    claim_output_path, compare_hasty_params, lexicon_holds, make_reader, read_klv, read_kwg,
+    run_stamp, seed_or_random, use_writer, write_run_line, write_whole,
 };
-use streams::{Streams, census_mix64};
 use wolges::move_picker::{
     PlayerParams, PlayerPicker, checked_rounded_millipoints, picker_name, player_picker,
 };
+use wolges::streams::{Streams, census_mix64};
 
 #[derive(clap::Args)]
 #[command(arg(wolges::twin!(lean, "no-lean")))]
@@ -43,8 +42,8 @@ struct InferFit {
     klv: String,
     #[arg(help = "the games to play")]
     games: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(
         long,
         value_enum,
@@ -76,8 +75,8 @@ struct OpennessMoves {
     klv: String,
     #[arg(help = "the games to play")]
     games: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(
         long,
         default_value_t = move_picker::DEFAULT_DEFT_WINDOW as f64 / equity::SCALE as f64,
@@ -102,8 +101,8 @@ struct SimRecall {
     klv: String,
     #[arg(long, help = "how many positions to decide")]
     positions: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(long, help = "the decision's iterations")]
     iters: u64,
     #[arg(long, default_value_t = move_picker::SIMMER_FIELD, help = "the decision's moves")]
@@ -134,8 +133,8 @@ struct Study {
     sizes: String,
     #[arg(help = "the game pairs to play")]
     pairs: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
@@ -150,7 +149,7 @@ enum Task {
         out: String,
         games: u64,
         moves: usize,
-        seed: Option<u64>,
+        seed: Option<RunSeed>,
         seeds: std::num::NonZeroU64,
         quiet: bool,
     },
@@ -185,7 +184,7 @@ impl clap::FromArgMatches for Task {
                 out: required(matches, "out")?,
                 games: required(matches, "games")?,
                 moves: required(matches, "moves")?,
-                seed: matches.get_one::<u64>("seed").copied(),
+                seed: matches.get_one::<RunSeed>("seed").cloned(),
                 seeds: required(matches, "seeds")?,
                 quiet: matches.get_flag("quiet"),
             }),
@@ -260,8 +259,8 @@ impl clap::Subcommand for Task {
                         clap::Arg::new("seed")
                             .long("seed")
                             .value_name("SEED")
-                            .value_parser(clap::value_parser!(u64))
-                            .help("the first seed; prints the one it picks if omitted"),
+                            .value_parser(|s: &str| s.parse::<RunSeed>())
+                            .help(RunSeed::help("the first seed; prints the one it picks if omitted")),
                     )
                     .arg(
                         clap::Arg::new("seeds")
@@ -510,7 +509,7 @@ struct StudyParams<'a> {
     playability: &'a str,
     sizes: &'a [usize],
     num_pairs: u64,
-    seed: Option<u64>,
+    seed: Option<RunSeed>,
     threads: usize,
     quiet: bool,
 }
@@ -752,7 +751,7 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         game_config::GameRules::Classic | game_config::GameRules::Woadwage => false,
         game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => true,
     };
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     let alphabet = game_config.alphabet();
     let reader = alphabet::AlphabetReader::new_for_words(alphabet);
@@ -848,6 +847,7 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         for _ in 0..threads {
             let (game_config, klv, lists) = (&game_config, &klv, &lists);
             let (claimed, finished, reported_secs) = (&claimed, &finished, &reported_secs);
+            let seed = seed.clone();
             handles.push(s.spawn(move || -> error::Returns<Vec<(u64, u64)>> {
                     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
                     // the side that knows every word plays only its top plays
@@ -866,7 +866,7 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         }
                         let (list, pair) = ((task / num_pairs) as usize, task % num_pairs);
                         let known = &lists[list].2;
-                        let mut rng = GameRng::from_stream(seed, pair);
+                        let mut rng = GameRng::from_stream(&seed, pair);
                         game_state.reset_and_draw_tiles_double_ended(game_config, &mut rng);
                         saved.clone_from(&game_state);
                         let saved_rng = rng.copy_state();
@@ -1030,9 +1030,9 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
             wolges::movegen::Tables::Anagrams
         },
     )?;
-    let seed = seed_or_random(a.seed)?;
+    let seed = seed_or_random(a.seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
-    let mut rng = GameRng::seed_from_u64(seed);
+    let mut rng = seed.rng();
     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
     let mut game_state = game_state::GameState::new(game_config);
     game_state.reset_and_draw_tiles(game_config, &mut rng);
@@ -1289,7 +1289,7 @@ fn fit_at(moves: &[FitMove], buckets: &[(i32, f64)], fuzz: f64) -> FitAt {
 // mover that sims, which alone reads them
 struct InferFitParams {
     num_games: u64,
-    seed: Option<u64>,
+    seed: Option<RunSeed>,
     threads: usize,
     num_sim_iters: Option<u64>,
     mover: PlayerPicker,
@@ -1317,7 +1317,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
         quiet,
     }: InferFitParams,
 ) -> error::Returns<()> {
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     writeln!(std::io::stdout(), "seed: {seed}")?;
     let num_letters = game_config.alphabet().len() as usize;
     let rack_size = game_config.rack_size() as usize;
@@ -1389,6 +1389,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
             };
             let dyn_ref = dyn_ref.clone();
             let mover = mover.clone();
+            let seed = seed.clone();
             thread_handles.push(s.spawn(move || -> error::Returns<FitMoves> {
                 let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
                 // the watcher's and the hasty mover's moves, only their top
@@ -1437,7 +1438,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                     if game_idx >= num_games {
                         break;
                     }
-                    let mut rng = GameRng::from_stream(seed, game_idx);
+                    let mut rng = GameRng::from_stream(&seed, game_idx);
                     game_state.reset_and_draw_tiles(game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
                     // autoplay draws it
@@ -1463,13 +1464,15 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             if let move_picker::MovePicker::Simmer(simmer_driver) = &mut driver {
                                 // https://doi.org/10.1145/2714064.2660195
                                 // https://prng.di.unimi.it/splitmix64.c
-                                simmer_driver.reseed(census_mix64(seed.wrapping_add(
-                                    census_mix64(
-                                        game_idx
-                                            .wrapping_mul(0x9e3779b97f4a7c15)
-                                            .wrapping_add(u64::from(num_turns)),
-                                    ),
-                                )));
+                                simmer_driver.reseed_by(
+                                    &seed
+                                        .wrapping_add(census_mix64(
+                                            game_idx
+                                                .wrapping_mul(0x9e3779b97f4a7c15)
+                                                .wrapping_add(u64::from(num_turns)),
+                                        ))
+                                        .mixed(),
+                                );
                             }
                             driver.pick_a_move(
                                 &mut filtered_movegen,
@@ -1729,7 +1732,7 @@ fn least_of<T>(items: &[T], mut f: impl FnMut(&T) -> f64) -> usize {
 
 struct OpennessMovesParams {
     num_games: u64,
-    seed: Option<u64>,
+    seed: Option<RunSeed>,
     threads: usize,
     window: i32,
     num_candidates: usize,
@@ -1760,7 +1763,7 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
 ) -> error::Returns<()> {
     let kwg = std::sync::Arc::new(kwg);
     let vocab = &wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::None)?;
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     writeln!(std::io::stdout(), "seed: {seed}")?;
     let num_letters = game_config.alphabet().len() as usize;
     let rack_size = game_config.rack_size() as usize;
@@ -1785,6 +1788,7 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                 let (game_config, klv, claimed_games) = (&game_config, &klv, &claimed_games);
                 let (lat, leave, no_leave, ln_binom) = (&lat, &leave, &no_leave, &ln_binom);
                 let (tick, weighed) = (&tick, &weighed);
+                let seed = seed.clone();
                 thread_handles.push(s.spawn(move || -> error::Returns<(Vec<Position>, Vec<Candidate>)> {
                 let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
                 let mut sheet_generator = movegen::KurniaMoveGenerator::new(game_config);
@@ -1802,7 +1806,7 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     if game_idx >= num_games {
                         break;
                     }
-                    let mut rng = GameRng::from_stream(seed, game_idx);
+                    let mut rng = GameRng::from_stream(&seed, game_idx);
                     game_state.reset_and_draw_tiles(game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
                     // autoplay draws it
@@ -2405,7 +2409,7 @@ struct PositionalFitParams {
     out: String,
     num_games: u64,
     min_moves: usize,
-    seed: Option<u64>,
+    seed: Option<RunSeed>,
     num_seeds: u64,
     threads: usize,
     quiet: bool,
@@ -2427,7 +2431,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     }: PositionalFitParams,
 ) -> error::Returns<()> {
     let kwg = std::sync::Arc::new(kwg);
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     use_writer(&out);
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     let rack_size = game_config.rack_size() as usize;
@@ -2453,12 +2457,14 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let sums = (0..parts)
         .map(|_| std::sync::Mutex::new(WithinSums::new(columns.count())))
         .collect::<Vec<_>>();
+    let seed = seed.clone();
     std::thread::scope(|s| -> error::Returns<()> {
         let mut thread_handles = Vec::new();
         for _ in 0..threads {
             let tables = (&game_config, vocab, &klv);
             let (claimed, tick, weighed, columns) = (&claimed, &tick, &weighed, &columns);
             let sums = &sums;
+            let seed = seed.clone();
             thread_handles.push(s.spawn(move || -> error::Returns<()> {
                 let (game_config, _, klv) = tables;
                 let mut candidates = movegen::KurniaMoveGenerator::new(game_config);
@@ -2485,7 +2491,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         break;
                     }
                     let (seed_at, game) = (job / num_games, job % num_games);
-                    let mut rng = GameRng::from_stream(seed.wrapping_add(seed_at), game);
+                    let mut rng = GameRng::from_stream(&seed.wrapping_add(seed_at), game);
                     game_state.reset_and_draw_tiles_double_ended(game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
                     // autoplay draws it
@@ -2802,7 +2808,7 @@ mod tests {
                         playability: &path,
                         sizes: &[4],
                         num_pairs: 1,
-                        seed: Some(1),
+                        seed: Some(RunSeed::Short(1)),
                         threads: 2,
                         quiet: true,
                     },
@@ -2889,7 +2895,7 @@ mod tests {
             kwg: String::new(),
             klv: String::new(),
             positions: 6,
-            seed: Some(1),
+            seed: Some(RunSeed::Short(1)),
             iters: 32,
             field,
             reference_iters: 64,
@@ -3019,7 +3025,7 @@ mod tests {
             klv,
             OpennessMovesParams {
                 num_games: 1,
-                seed: Some(1),
+                seed: Some(RunSeed::Short(1)),
                 threads: 1,
                 window: 0,
                 num_candidates: 1,
@@ -3069,7 +3075,7 @@ mod tests {
                 out: out.clone(),
                 num_games: 1,
                 min_moves: 2,
-                seed: Some(1),
+                seed: Some(RunSeed::Short(1)),
                 num_seeds: 1,
                 threads: 1,
                 quiet: true,

@@ -4,7 +4,6 @@ use super::{
     endgame, equity, error, game_config, game_state, infer, klv, kwg, move_filter, move_picker,
     movegen, play_scorer, simmer, stats,
 };
-use rand::SeedableRng;
 
 // where a sim's candidate stands
 pub enum SimState {
@@ -86,7 +85,7 @@ pub struct SimParams<'a> {
     pub opponent: OpponentTiles<'a>,
     pub plies: Option<usize>,
     pub opponents_pass: bool,
-    pub seed: u64,
+    pub seed: crate::streams::Seed<simmer::DefaultRng>,
     pub part: u64,
     pub parts: std::num::NonZeroU64,
 }
@@ -393,7 +392,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
                 emptying_search: policy.emptying_search,
                 exact_emptying: policy.exact_emptying,
             },
-            simmer::DefaultRng::seed_from_u64(params.seed),
+            params.seed.rng(),
         );
         let mut plays = movegen::KurniaMoveGenerator::new(game_config);
         plays.plays.clear();
@@ -513,7 +512,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         let packed = (packed.into_iter())
             .chain(short.then(|| simmer::KeptLeaves::listed(turn as u8, &[(rack.to_vec(), 1.0)])))
             .collect::<Vec<_>>();
-        self.engine.reseed(seed);
+        self.engine.reseed_by(&seed);
         self.engine.begin_open(
             game_state,
             &move_picker::Opening {
@@ -880,7 +879,7 @@ mod tests {
                 opponent,
                 plies,
                 opponents_pass,
-                seed,
+                seed: crate::streams::Seed::Short(seed),
                 part,
                 parts: std::num::NonZeroU64::new(parts).ok_or("parts: 0")?,
             },

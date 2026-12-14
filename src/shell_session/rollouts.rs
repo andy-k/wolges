@@ -1,8 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::opponent_rack::Told;
-use super::{GameRng, Session, commands, coordinates, say_on};
-use rand::{Rng as _, SeedableRng as _};
+use super::{Session, commands, coordinates, say_on};
 use std::io::Write;
 use wolges::{equity, error, kwg, move_filter, move_picker, movegen, sim, simmer};
 
@@ -128,7 +127,7 @@ impl Session {
     fn begin_sim(
         &mut self,
         opponent: sim::OpponentTiles<'_>,
-        (plies, opponents_pass, seed): (Option<usize>, bool, u64),
+        (plies, opponents_pass, seed): (Option<usize>, bool, super::GameSeed),
         (part, parts): (u64, std::num::NonZeroU64),
     ) -> error::Returns<SimBox> {
         if self.game.is_none() {
@@ -206,7 +205,7 @@ impl Session {
     // game's end), drawn from seed, its field the best max_gen moves
     pub(super) fn sim_started_with(
         &mut self,
-        (plies, seed): (Option<usize>, u64),
+        (plies, seed): (Option<usize>, super::GameSeed),
         max_gen: usize,
     ) -> error::Returns<&mut ShellSim> {
         if self.sim.is_none() {
@@ -314,12 +313,12 @@ impl Session {
             },
             _ => (0, std::num::NonZeroU64::MIN),
         };
-        let (seed, opponents_pass) = (new.seed, new.pass);
+        let (seed, opponents_pass) = (new.seed.clone(), new.pass);
         let told = self.read_told(&new.told)?;
         let seed = match seed {
             Some(seed) => seed,
             None => {
-                let seed = GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64();
+                let seed = super::GameSeed::random()?;
                 writeln!(self.out(), "sim new: seed {seed}")?;
                 seed
             }

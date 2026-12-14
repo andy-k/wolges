@@ -3,7 +3,6 @@
 // what the leave and lab programs both use
 
 use crate::run_line::{self, note_input, read_input, run_line};
-use rand::prelude::*;
 use std::io::Write as _;
 use wolges::{error, game_config, game_state, klv, kwg, movegen};
 
@@ -89,13 +88,13 @@ fn write_whole_claimed_by(
     unreachable!()
 }
 
+// a run's seed, as typed, or drawn whole from the system
+pub type RunSeed = wolges::streams::Seed<GameRng>;
+
 // the given seed, else one drawn from the system
 #[inline]
-pub fn seed_or_random(seed: Option<u64>) -> error::Returns<u64> {
-    Ok(match seed {
-        Some(seed) => seed,
-        None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
-    })
+pub fn seed_or_random(seed: Option<&RunSeed>) -> error::Returns<RunSeed> {
+    Ok(RunSeed::or_random(seed)?)
 }
 
 #[inline]
@@ -383,6 +382,7 @@ pub fn compare_hasty_params<'a, N: kwg::Node, L: kwg::Node>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::prelude::*;
     use wolges::{bites, build};
 
     #[test]

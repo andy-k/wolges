@@ -1080,6 +1080,12 @@ where
         self.rng = R::seed_from_u64(seed);
     }
 
+    // reseeded with this generator
+    #[inline(always)]
+    pub(crate) fn reseed_rng(&mut self, rng: R) {
+        self.rng = rng;
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn set_preempty(&mut self, filter: Option<&crate::move_filter::GenMoves<'_>>) {
         self.preempty = filter.map(crate::move_filter::GenMoves::owned);

@@ -30,7 +30,7 @@ const OPTIONS: &[(&str, &str)] = &[
 // what a line asks for beyond its answer: a search, or the end
 enum Next {
     On,
-    Go(siu::Go),
+    Go(Box<siu::Go>),
     Quit,
 }
 
@@ -126,7 +126,7 @@ impl Engine {
                     return Next::On;
                 }
                 match siu::Go::read(args) {
-                    Ok(go) => return Next::Go(go),
+                    Ok(go) => return Next::Go(Box::new(go)),
                     Err(e) => say(format!("info string error {e}")),
                 }
             }

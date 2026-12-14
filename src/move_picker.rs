@@ -1378,6 +1378,19 @@ impl<
         self.decision_seed = seed;
     }
 
+    // reseeded as a seed typed says: a Short one as reseed does; a Long one
+    // seeds the generator whole, and the decisions (each rollout's draws
+    // reseeded from 64 bits) by its words mixed (Seed::mix64)
+    pub fn reseed_by(&mut self, seed: &crate::streams::Seed<R>) {
+        match seed {
+            crate::streams::Seed::Short(seed) => self.reseed(*seed),
+            crate::streams::Seed::Long(_) => {
+                self.simmer.reseed_rng(seed.rng());
+                self.decision_seed = seed.mix64();
+            }
+        }
+    }
+
     // the last decision's candidates, those in, and those retired, gone; one a
     // play in their place, each with the memory of a gone one's objectives
     #[inline(always)]
@@ -5489,7 +5502,7 @@ mod tests {
                 },
                 plies: Some(2),
                 opponents_pass: false,
-                seed: 3,
+                seed: crate::streams::Seed::Short(3),
                 part: 0,
                 parts: std::num::NonZeroU64::MIN,
             },

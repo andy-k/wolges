@@ -1,7 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{ChallengeRule, GameRng, PlayerKind, Session, commands};
-use rand::{Rng as _, SeedableRng as _};
+use super::{ChallengeRule, PlayerKind, Session, commands};
 use std::io::Write;
 use wolges::{cgp, display, equity, error, movegen};
 
@@ -121,7 +120,7 @@ impl Session {
         for line in said {
             writeln!(self.out(), "{line}")?;
         }
-        let seed = GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64();
+        let seed = super::GameSeed::random()?;
         let printing = self.printing;
         self.printing = false;
         let loaded = (|| -> error::Returns<()> {
@@ -132,7 +131,7 @@ impl Session {
             }
             let logged = self.log.ends.len();
             let played = match &last {
-                Some(last) => self.cgp_lines(&read, Some(last), seed),
+                Some(last) => self.cgp_lines(&read, Some(last), seed.clone()),
                 None => Err("no last move".into()),
             };
             if let Err(e) = played {
@@ -174,7 +173,7 @@ impl Session {
         &mut self,
         read: &cgp::Cgp,
         last: Option<&(cgp::Move, Option<i32>)>,
-        seed: u64,
+        seed: super::GameSeed,
     ) -> error::Returns<()> {
         let game_config = &self.game_config.clone();
         let (alphabet, dim) = (game_config.alphabet(), game_config.board_layout().dim());

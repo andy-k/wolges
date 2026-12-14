@@ -59,6 +59,7 @@ pub mod racks;
 pub mod sim;
 pub mod simmer;
 pub mod stats;
+pub mod streams;
 pub mod text;
 pub mod threats;
 pub mod whole_file;

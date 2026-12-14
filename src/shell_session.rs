@@ -4,10 +4,10 @@
 // themselves, which save writes out and source replays to build the same state
 // again
 
-use crate::streams::Streams as _;
 use crate::{endgame_watch, run_line};
-use rand::{Rng, RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use std::io::Write;
+use wolges::streams::Streams as _;
 use wolges::{
     alphabet, census, display, endgame, equity, error, fash, game_config, game_state, infer, klv,
     kwg, move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer,
@@ -36,6 +36,8 @@ mod threats;
 use commands::Command;
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
+// a game's seed as typed, or drawn whole from the system
+pub(crate) type GameSeed = wolges::streams::Seed<GameRng>;
 
 // the leaves a sim deals the player after the mover: listed, and packed (with
 // a given mover's own, sim_leaves)
@@ -402,7 +404,7 @@ impl Clone for Start {
 // from, if any, and the file gcg load read it from or gcg save last wrote it
 // to, if any
 struct Game {
-    seed: u64,
+    seed: GameSeed,
     start: Vec<Start>,
     turns: Vec<Turn>,
     at: usize,
@@ -418,7 +420,7 @@ impl Clone for Game {
     #[inline(always)]
     fn clone(&self) -> Self {
         Self {
-            seed: self.seed,
+            seed: self.seed.clone(),
             start: self.start.clone(),
             turns: self.turns.clone(),
             at: self.at,
@@ -432,7 +434,7 @@ impl Clone for Game {
 
     #[inline(always)]
     fn clone_from(&mut self, source: &Self) {
-        self.seed = source.seed;
+        self.seed = source.seed.clone();
         self.start.clone_from(&source.start);
         self.turns.clone_from(&source.turns);
         self.at = source.at;
@@ -1133,6 +1135,15 @@ fn user_home(_user: &str) -> Option<std::path::PathBuf> {
     None
 }
 
+// a help row's text as help shows it: SEED_FORMS in it said as what a seed may
+// be, as new and the rest read one
+pub fn help_text(what: &str) -> std::borrow::Cow<'_, str> {
+    match what.contains("SEED_FORMS") {
+        true => what.replace("SEED_FORMS", &GameSeed::forms()).into(),
+        false => what.into(),
+    }
+}
+
 // help's sections, each its heading and its rows, each command as it is typed
 // and what it does
 pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
@@ -1161,7 +1172,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "new [SEED]",
-                "start a new game, its bag shuffled from SEED (a random one if not given), its players named by their default names",
+                "start a new game, its bag shuffled from SEED (a random one if not given; SEED: SEED_FORMS), its players named by their default names",
             ),
             (
                 "new --same [SEED]",
@@ -1181,7 +1192,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "position FEN --scores POINTS... --turn N --zeros ZEROS --passes PASSES --exchanges EXCHANGES... [--seed SEED]",
-                "start a new game from a position typed in whole: FEN its rows top to bottom, a / between rows, each its tiles (a blank in lowercase) and a number for each run of empty squares; each player's score; player N to move; the scoreless turns and the passes in a row so far; and the exchanges each player has made; its racks dealt from a bag shuffled from SEED (a random one if not given), rack setting them as at any game's start",
+                "start a new game from a position typed in whole: FEN its rows top to bottom, a / between rows, each its tiles (a blank in lowercase) and a number for each run of empty squares; each player's score; player N to move; the scoreless turns and the passes in a row so far; and the exchanges each player has made; its racks dealt from a bag shuffled from SEED (a random one if not given; SEED: SEED_FORMS), rack setting them as at any game's start",
             ),
             (
                 "challenges RULE",
@@ -1389,7 +1400,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "threats ... --seed S",
-                "the same, the racks drawn when a step's time runs out drawn from seed S (else from the position's seed)",
+                "the same, the racks drawn when a step's time runs out drawn from seed S (else from the position's seed; S: SEED_FORMS)",
             ),
             (
                 "threats ... --known TILES",
@@ -1450,7 +1461,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "sim new [--plies N|end] [--seed SEED] [--part K N] [--pass] [--known TILES] [--inferred N] [--kept LEAVE WEIGHT ...]",
-                "start a sim of the position shown with no candidates: its rollouts play N plies after a candidate (end: to the game's end), drawing from seed SEED (a random one, said, if not given), as part K of N, the opponents passing if --pass is given, the opponent holding what is told (else a whole rack drawn); then sim, sim add, and the rest act on it until sim stop",
+                "start a sim of the position shown with no candidates: its rollouts play N plies after a candidate (end: to the game's end), drawing from seed SEED (a random one, said, if not given; SEED: SEED_FORMS), as part K of N, the opponents passing if --pass is given, the opponent holding what is told (else a whole rack drawn); then sim, sim add, and the rest act on it until sim stop",
             ),
             (
                 "sim remove|pause|resume MOVE [--bonus POINTS | --withdraw]",
@@ -3292,10 +3303,7 @@ impl Session {
                 // with --same, the players keep this game's names; else they
                 // take their default names
                 let same = *same;
-                let seed = match *seed {
-                    None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
-                    Some(seed) => seed,
-                };
+                let seed = GameSeed::or_random(seed.as_ref())?;
                 // --rotate N: player N + 1 (N taken mod the players, never
                 // below 0) starts, every player moved on so that it is player
                 // 1; --swap is --rotate 1, --random a rotation drawn from the
@@ -3307,7 +3315,7 @@ impl Session {
                     (Some(n), _, _) => n,
                     (None, true, _) => 1,
                     (None, false, true) => {
-                        let mut pick = GameRng::from_stream(seed, 1);
+                        let mut pick = GameRng::from_stream(&seed, 1);
                         pick.random_range(0..count) as i64
                     }
                     (None, false, false) => 0,
@@ -3320,7 +3328,7 @@ impl Session {
                 self.default_names.rotate_left(rotations);
                 if let Err(e) = self.change(|game| {
                     *game = Some(Game {
-                        seed,
+                        seed: seed.clone(),
                         start: Vec::new(),
                         turns: Vec::new(),
                         at: 0,
@@ -5006,7 +5014,7 @@ impl Session {
     // The players take turns, player 1 first, or from a position typed in
     // whole, as it says.
     fn dealt(&self, game: &Game) -> error::Returns<(Replay, GameRng)> {
-        let mut rng = GameRng::seed_from_u64(game.seed);
+        let mut rng = game.seed.rng();
         let mut state = (self.spare_state.take())
             .unwrap_or_else(|| game_state::GameState::new(&self.game_config));
         match &game.position {
@@ -6297,7 +6305,7 @@ impl Session {
             Some(end) if bag_empty => end,
             _ => &mut picker,
         };
-        let mut rng = simmer::DefaultRng::seed_from_u64(self.position_seed());
+        let mut rng = self.position_seed().rng();
         let mut gen_moves = bot.gen_moves(&self.game_config, self.kwg()?);
         gen_moves.tilt_by_rng(&mut rng);
         let state = if sims {
@@ -6306,7 +6314,7 @@ impl Session {
             std::borrow::Cow::Borrowed(&self.state)
         };
         if let move_picker::MovePicker::Simmer(simmer) = &mut *driver {
-            simmer.reseed(self.position_seed());
+            simmer.reseed_by(&self.position_seed());
             if bot.rollout_pool
                 && let Some((lat, add, full_v)) = dynamic.as_deref()
             {
@@ -6470,10 +6478,10 @@ impl Session {
     // a sim's seed for the position shown: the game's, plus how many moves the
     // board shows, so a sim of the same position repeats (the simmer scrambles
     // its seed for each iteration)
-    fn position_seed(&self) -> u64 {
-        self.game
-            .as_ref()
-            .map_or(0, |game| game.seed.wrapping_add(game.at as u64))
+    fn position_seed(&self) -> GameSeed {
+        self.game.as_ref().map_or(GameSeed::Short(0), |game| {
+            game.seed.wrapping_add(game.at as u64)
+        })
     }
 
     // the leaves the opponent's moves say they kept, each with its weight, for
@@ -6802,7 +6810,7 @@ impl Session {
         let start = position::command_of_notes(texts.get(..2).unwrap_or_default());
         // the moves the two notes are, where the game starts from them
         let taken = start.is_some().then(|| [notes[0].0, notes[1].0]);
-        let seed = GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64();
+        let seed = GameSeed::random()?;
         let printing = self.printing;
         self.printing = false;
         let loaded = (|| -> error::Returns<()> {
@@ -9707,6 +9715,101 @@ pub(crate) mod tests {
         // its rack shows as an _ for each tile
         assert_eq!(first.rack_text(1, &[1, 2, 0]), "___");
         assert_eq!(first.rack_text(0, &[1, 2, 0]), "AB?");
+    }
+
+    // a seed typed as a decimal number deals as seed_from_u64 does, as it
+    // always has; one typed as 0xHEX, two hex digits a byte of the generator's
+    // seed deals as from_seed of those bytes, first byte first; no other seed
+    // is taken. Each is logged as typed, and its saved commands source back to
+    // the same deal; new, --swap, and --random deal alike
+    #[test]
+    fn new_deals_from_a_short_or_a_long_seed() {
+        let racks = |session: &Session| {
+            let state = &session.state;
+            let racks = state.players.iter().map(|player| player.rack.clone());
+            (racks.collect::<Vec<_>>(), state.bag.as_slice().to_vec())
+        };
+        let mut played = session();
+        let dealt = |rng: &mut GameRng| {
+            let game_config = game_config::make_english_game_config();
+            let mut state = game_state::GameState::new(&game_config);
+            state.reset_and_draw_tiles_double_ended(&game_config, rng);
+            let racks = state.players.iter().map(|player| player.rack.clone());
+            (racks.collect::<Vec<_>>(), state.bag.as_slice().to_vec())
+        };
+        // a decimal seed deals as it always has
+        run(&mut played, "new 42").unwrap();
+        assert_eq!(racks(&played), dealt(&mut GameRng::seed_from_u64(42)));
+        let alphabet = played.game_config.alphabet();
+        let shown = (racks(&played).0.iter())
+            .map(|rack| alphabet.fmt_rack(rack).to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(shown, ["WWIUOSA", "YDIETEG"]);
+        // a long seed deals as from_seed of its bytes
+        let mut bytes = <GameRng as SeedableRng>::Seed::default();
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte = i as u8;
+        }
+        let hex = |bytes: &[u8]| {
+            (bytes.iter())
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let long = format!("0x{}", hex(&bytes));
+        run(&mut played, &format!("new {long}")).unwrap();
+        assert_eq!(racks(&played), dealt(&mut GameRng::from_seed(bytes)));
+        assert_eq!(log_of(&played).last(), Some(&format!("new {long}")));
+        // two long seeds apart only in their last byte deal apart
+        let mut other = bytes;
+        other[other.len() - 1] ^= 1;
+        let mut apart = session();
+        run(&mut apart, &format!("new 0x{}", hex(&other))).unwrap();
+        assert_ne!(racks(&apart), racks(&played));
+        // too short, too long, an odd count, not hex, or past 64 bits
+        let digits = &long[2..];
+        for bad in [
+            format!("0x{}", &digits[2..]),
+            format!("{long}00"),
+            format!("{long}0"),
+            format!("0x{}g", &digits[1..]),
+            "0x".to_string(),
+            "18446744073709551616".to_string(),
+            "-1".to_string(),
+        ] {
+            assert!(run(&mut apart, &format!("new {bad}")).is_err(), "{bad}");
+        }
+        // saved and its file run back, each form deals the same
+        let dir = format!(
+            "{}/target/shell-seed-{}",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        for seed in ["42", long.as_str()] {
+            let file = format!("{dir}/seed.txt");
+            let mut saved = session();
+            run(&mut saved, &format!("new {seed}")).unwrap();
+            run(&mut saved, &format!("save {file} --replace")).unwrap();
+            let mut sourced = session();
+            // as source runs them, each line of the file
+            for line in std::fs::read_to_string(&file).unwrap().lines() {
+                run(&mut sourced, line).unwrap();
+            }
+            assert_eq!(log_of(&sourced), log_of(&saved), "{seed}");
+            assert_eq!(racks(&sourced), racks(&saved), "{seed}");
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::remove_dir(&dir).unwrap();
+        // new, --swap, and --random deal alike from a long seed
+        let mut plain = session();
+        run(&mut plain, "preset english --players 3").unwrap();
+        run(&mut plain, &format!("new {long}")).unwrap();
+        for rotate in ["--swap", "--random"] {
+            let mut rotated = session();
+            run(&mut rotated, "preset english --players 3").unwrap();
+            run(&mut rotated, &format!("new {rotate} {long}")).unwrap();
+            assert_eq!(racks(&rotated), racks(&plain), "{rotate}");
+        }
     }
 
     // new --rotate N starts with player N + 1 (N mod the players, never below

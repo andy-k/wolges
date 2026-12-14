@@ -20,15 +20,14 @@ use wolges::{
 mod game_args;
 mod leave_shared;
 mod run_line;
-mod streams;
 use leave_shared::{
-    BulkGenerator, CompareMoveGenerator, GameRng, boxed_stdout_or_stderr, claim_output_path,
-    compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv, read_kwg, run_stamp,
-    seed_or_random, use_writer, write_run_line, write_whole, write_whole_by,
+    BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,
+    claim_output_path, compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv,
+    read_kwg, run_stamp, seed_or_random, use_writer, write_run_line, write_whole, write_whole_by,
 };
 use run_line::read_input;
-use streams::{Streams, census_mix64};
 use wolges::move_picker::{BotArgs, BotTables, EndPicker, PlayerPicker, picker_name};
+use wolges::streams::{Streams, census_mix64};
 
 static BASE62: &[u8; 62] = b"\
 0123456789\
@@ -116,8 +115,8 @@ struct SelfPlay {
         help = "keep playing until every rack has this many samples (summarizing commands only)"
     )]
     min_samples: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(
         long,
         value_name = "SUMMARY",
@@ -175,8 +174,8 @@ struct Gilles {
         help = "at each snapshot, draw this many groups and keep the least likely"
     )]
     draws: std::num::NonZeroU32,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(
         long,
         value_name = "N",
@@ -235,8 +234,8 @@ struct Census {
         help = "boards per generation, for example 3x256,2048"
     )]
     boards: String,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(
         long,
         value_name = "N",
@@ -301,8 +300,8 @@ struct Compare {
     klv1: String,
     #[arg(help = "the game pairs to play")]
     pairs: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
@@ -554,8 +553,8 @@ struct HarvestBoards {
     out: String,
     #[arg(help = "the games to play")]
     games: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(
         long,
         value_name = "K",
@@ -694,8 +693,8 @@ struct Winpct {
     out: String,
     #[arg(help = "the games to play")]
     games: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
@@ -717,8 +716,8 @@ struct WinpctEval {
     table: String,
     #[arg(help = "the games to play")]
     games: u64,
-    #[arg(long, help = "prints the one it picks if omitted; use a held-out seed")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted; use a held-out seed"))]
+    seed: Option<RunSeed>,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
@@ -786,8 +785,8 @@ struct Playability {
     leave: String,
     #[arg(help = "the games to play")]
     games: u64,
-    #[arg(long, help = "prints the one it picks if omitted")]
-    seed: Option<u64>,
+    #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
+    seed: Option<RunSeed>,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
@@ -1350,7 +1349,7 @@ fn main() -> error::Returns<()> {
 struct SelfPlayParams {
     num_games: u64,
     min_samples: u64,
-    seed: Option<u64>,
+    seed: Option<RunSeed>,
     resume: Option<String>,
     threads: usize,
     lean: bool,
@@ -1360,7 +1359,7 @@ struct SelfPlayParams {
 
 struct GamesParams {
     num_games: u64,
-    seed: Option<u64>,
+    seed: Option<RunSeed>,
     threads: usize,
     lean: bool,
     quiet: bool,
@@ -1410,7 +1409,7 @@ fn generate_autoplay_logs<
             .map(|x| format!("p{x}"))
             .collect::<Box<[String]>>(),
     );
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     let num_threads = threads;
 
@@ -1565,6 +1564,7 @@ fn generate_autoplay_logs<
                 std::sync::Arc::clone(&undersampling_remediation_generation_id);
             let mutexed_stuffs = std::sync::Arc::clone(&mutexed_stuffs);
             let failed = &failed;
+            let seed = seed.clone();
             threads.push(s.spawn(move || -> error::Returns<()> {
                 let graphs = vocab;
                 let fail = |e: error::BoxAnyError| {
@@ -1628,7 +1628,7 @@ fn generate_autoplay_logs<
                     }
                     let mut num_prior_games =
                         num_processed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let mut rng = GameRng::from_stream(seed, num_prior_games);
+                    let mut rng = GameRng::from_stream(&seed, num_prior_games);
                     if num_prior_games >= num_games {
                         if !undersampling_remediation_thread_begun {
 
@@ -2216,7 +2216,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
 ) -> error::Returns<()> {
     let game_config = std::sync::Arc::new(game_config);
     let kwg = std::sync::Arc::new(kwg);
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     let num_threads = threads;
 
@@ -2297,6 +2297,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         let forcing = round > 0;
         let forced_racks = &forced;
         let forced_cursor = &forced_next;
+        let seed = seed.clone();
         std::thread::scope(|s| -> error::Returns<()> {
             let mut threads = vec![];
             for _ in 0..num_threads {
@@ -2309,6 +2310,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                 let mutexed = std::sync::Arc::clone(&mutexed);
                 let mutexed_tick = std::sync::Arc::clone(&mutexed_tick);
                 let run_identifier = run_identifier.clone();
+                let seed = seed.clone();
                 threads.push(s.spawn(move || -> error::Returns<()> {
                     let graphs = vocab;
                     let mut move_generator = BulkGenerator::new(&game_config, lean);
@@ -2356,7 +2358,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                             break;
                         }
 
-                        let mut rng = GameRng::from_stream(seed, num_prior_games);
+                        let mut rng = GameRng::from_stream(&seed, num_prior_games);
                         game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                         // who goes first, drawn from the game's own stream, as
                         // autoplay draws it
@@ -2580,7 +2582,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         let passes = deficit.div_ceil(forced.len() as u64);
         forced_len = forced.len() as u64 * passes;
         forced_next.store(0, std::sync::atomic::Ordering::Relaxed);
-        let mut rng = GameRng::seed_from_u64(census_mix64(seed.wrapping_add(round)));
+        let mut rng = seed.wrapping_add(round).mixed().rng();
         for i in (1..forced.len()).rev() {
             forced.swap(i, rng.random_range(0..=i));
         }
@@ -3367,7 +3369,7 @@ fn parse_board_counts(spec: &str) -> error::Returns<Vec<u64>> {
 // seed is one more than that one's
 struct CensusParams {
     board_counts: Vec<u64>,
-    seed: Option<u64>,
+    seed: Option<RunSeed>,
     threads: usize,
     min_boards: u64,
     full: bool,
@@ -3419,7 +3421,7 @@ struct CensusGen<'a, N: kwg::Node> {
     scatter: bool,
     zeta_pool_min: usize,
     base_freqs: &'a [u8],
-    seed: u64,
+    seed: RunSeed,
     window: (usize, usize), // the tiles a board holds, fewest and most
     board_span: u64,        // boards before the targets repeat
     completion_weights: bool,
@@ -3446,7 +3448,7 @@ fn census_board<N: kwg::Node + Sync + Send>(
     let lo = lat.full_rack_start();
     let rack_size = lat.rack_size();
     let (low_tiles, high_tiles) = cg.window;
-    let mut rng = GameRng::from_stream(cg.seed, b);
+    let mut rng = GameRng::from_stream(&cg.seed, b);
     let log_first = !cg.quiet && b == 0;
     let target = if high_tiles <= low_tiles {
         low_tiles
@@ -4311,7 +4313,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
 
     let base_freqs: Vec<u8> = (0..alphabet.len()).map(|t| alphabet.freq(t)).collect();
 
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     if completion_weights {
         writeln!(
@@ -4409,7 +4411,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
             scatter,
             zeta_pool_min,
             base_freqs: &base_freqs,
-            seed: gen_seed,
+            seed: gen_seed.clone(),
             window: (low_tiles, high_tiles),
             board_span,
             completion_weights,
@@ -5360,7 +5362,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let game_config = std::sync::Arc::new(game_config);
     let kwg = std::sync::Arc::new(kwg);
     let klv = std::sync::Arc::new(klv);
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     let num_threads = threads;
     let num_processed_games = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -5414,6 +5416,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
             let logged_games = std::sync::Arc::clone(&logged_games);
             let completed_moves = std::sync::Arc::clone(&completed_moves);
             let mutexed_stuffs = std::sync::Arc::clone(&mutexed_stuffs);
+            let seed = seed.clone();
             threads.push(s.spawn(move || -> error::Returns<()> {
                 let graphs = vocab;
                 let mut game_state = game_state::GameState::new(&game_config);
@@ -5429,7 +5432,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         num_processed_games.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                         break;
                     }
-                    let mut rng = GameRng::from_stream(seed, num_prior_games);
+                    let mut rng = GameRng::from_stream(&seed, num_prior_games);
 
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
@@ -6160,7 +6163,7 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
 ) -> error::Returns<()> {
     let t0 = std::time::Instant::now();
     let game_config = std::sync::Arc::new(game_config);
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     let num_threads = threads.max(1).min(usize::try_from(num_games.max(1))?);
     use_writer(out_path);
     writeln!(
@@ -6198,7 +6201,7 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
                     if g >= num_games {
                         break;
                     }
-                    let mut rng = GameRng::from_stream(seed, g);
+                    let mut rng = GameRng::from_stream(&seed, g);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
                     // autoplay draws it
@@ -6296,7 +6299,7 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let t0 = std::time::Instant::now();
     let game_config = std::sync::Arc::new(game_config);
     let table = std::sync::Arc::new(table);
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     let num_threads = threads.max(1).min(usize::try_from(num_games.max(1))?);
     writeln!(
         boxed_stdout_or_stderr(),
@@ -6335,7 +6338,7 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     if g >= num_games {
                         break;
                     }
-                    let mut rng = GameRng::from_stream(seed, g);
+                    let mut rng = GameRng::from_stream(&seed, g);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
                     // autoplay draws it
@@ -7723,7 +7726,7 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
 
 struct HarvestParams {
     num_games: u64,
-    seed: Option<u64>,
+    seed: Option<RunSeed>,
     stride: Option<std::num::NonZeroU32>,
     lean: bool,
     digest: bool,
@@ -7792,7 +7795,7 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
     let mut game_state = game_state::GameState::new(&game_config);
     let mut final_scores = vec![0i32; game_config.num_players() as usize];
     let mut out = std::io::BufWriter::new(make_writer(out_path)?);
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     let mut line = Vec::new();
     let mut hash = FNV1A64_OFFSET;
@@ -7819,7 +7822,7 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
         Ok(())
     };
     for game in 0..num_games {
-        let mut rng = GameRng::from_stream(seed, game);
+        let mut rng = GameRng::from_stream(&seed, game);
         game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
         // who goes first, drawn from the game's own stream, as autoplay draws
         // it
@@ -8041,7 +8044,7 @@ fn board_stats(
 
 struct CompareParams {
     num_game_pairs: u64,
-    seed: Option<u64>,
+    seed: Option<RunSeed>,
     threads: usize,
     sim_threads: usize,
     bots: [BotArgs; 2],                                             // p1, p2
@@ -8224,7 +8227,7 @@ where
     let (p0_endgame, p1_endgame) = (p0.endgame.clone(), p1.endgame.clone());
     let game_config = std::sync::Arc::new(game_config);
     let kwg = std::sync::Arc::new(kwg);
-    let seed = seed_or_random(seed)?;
+    let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     let num_threads = threads;
     let claimed_pairs = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -8419,6 +8422,7 @@ where
             let dyn_refs = dyn_refs.clone();
             let bots = &bots;
             let kwg = &kwg;
+            let seed = seed.clone();
             thread_handles.push(s.spawn(move || -> error::Returns<GamePairStats> {
                 let mut generator = CompareMoveGenerator::<LEAN>::new(&game_config);
                 let mut paired = movegen::PairedHasty::default();
@@ -8480,7 +8484,7 @@ where
                         break;
                     }
 
-                    let mut rng = GameRng::from_stream(seed, pair_idx);
+                    let mut rng = GameRng::from_stream(&seed, pair_idx);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     let (pair_results, pair_diverged) = if let Some(hasty) = hasty {
                         hasty.pair(
@@ -8526,16 +8530,18 @@ where
                                 {
                                     // https://doi.org/10.1145/2714064.2660195
                                     // https://prng.di.unimi.it/splitmix64.c
-                                    simmer_driver.reseed(census_mix64(
-                                        seed.wrapping_add(census_mix64(
-                                            pair_idx
-                                                .wrapping_mul(0x9e3779b97f4a7c15)
-                                                .wrapping_add(
-                                                    u64::from(game_in_pair).wrapping_shl(40),
-                                                )
-                                                .wrapping_add(u64::from(num_turns)),
-                                        )),
-                                    ));
+                                    simmer_driver.reseed_by(
+                                        &seed
+                                            .wrapping_add(census_mix64(
+                                                pair_idx
+                                                    .wrapping_mul(0x9e3779b97f4a7c15)
+                                                    .wrapping_add(
+                                                        u64::from(game_in_pair).wrapping_shl(40),
+                                                    )
+                                                    .wrapping_add(u64::from(num_turns)),
+                                            ))
+                                            .mixed(),
+                                    );
                                     if fuzz_by_bag[!is_p0_player as usize] {
                                         simmer_driver.set_infer_fuzz(wolges::infer::fitted_fuzz(
                                             last_bag,
@@ -9702,7 +9708,7 @@ WCMP_P2_SCORE 402.000000
     #[inline]
     fn a_turns_tracked_move_best_matches_a_generation_shunning_its_racks() {
         // a made-up lexicon dense enough to give tied tops and shared racks
-        let mut lex_rng = GameRng::from_stream(2, 0);
+        let mut lex_rng = GameRng::from_stream(&RunSeed::Short(2), 0);
         let mut next = || lex_rng.next_u64();
         let mut words = Vec::<bites::Bites>::new();
         for len in 2..=5u32 {
@@ -9742,7 +9748,7 @@ WCMP_P2_SCORE 402.000000
         let mut final_scores = vec![0; game_config.num_players() as usize];
         let (mut known, mut unknown) = (0, 0);
         for game in 0..20 {
-            let mut rng = GameRng::from_stream(1, game);
+            let mut rng = GameRng::from_stream(&RunSeed::Short(1), game);
             game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
             while !game_state.bag.is_empty() {
                 game_state.players[game_state.turn as usize]
@@ -9897,7 +9903,7 @@ WCMP_P2_SCORE 402.000000
                     &boards_path,
                     HarvestParams {
                         num_games: 4,
-                        seed: Some(1),
+                        seed: Some(RunSeed::Short(1)),
                         stride: std::num::NonZeroU32::new(1),
                         lean,
                         digest: false,
@@ -9917,7 +9923,7 @@ WCMP_P2_SCORE 402.000000
                 &boards_path,
                 HarvestParams {
                     num_games: 4,
-                    seed: Some(1),
+                    seed: Some(RunSeed::Short(1)),
                     stride: std::num::NonZeroU32::new(1),
                     lean,
                     digest: true,
@@ -9950,6 +9956,73 @@ WCMP_P2_SCORE 402.000000
         for path in [&boards_path, &racks_path, &leaves_path] {
             std::fs::remove_file(path).unwrap();
         }
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    // a run seeded with a long seed (0xHEX, two hex digits a byte of the
+    // generator's seed) plays the same games on any number of threads
+    #[test]
+    fn a_long_seed_plays_the_same_games_on_any_number_of_threads() {
+        let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
+        let game_config = game_config::GameConfig::Static(game_config::StaticGameConfig {
+            rack_size: 5,
+            ..english
+        });
+        let mut words = [
+            "AE", "AI", "AN", "AR", "AS", "AT", "EA", "EN", "ER", "ES", "ET", "IN", "IS", "IT",
+            "NA", "NE", "NO", "ON", "OR", "OS", "RE", "SO", "TA", "TE", "TI", "TO", "ANT", "ATE",
+            "EAT", "EON", "ERA", "ETA", "ION", "ITS", "NET", "NIT", "NOR", "NOT", "ONE", "ORE",
+            "RAN", "RAT", "ROE", "SAT", "SEA", "SET", "SIT", "TAN", "TEA", "TEN", "TIE", "TIN",
+            "TOE", "TON", "NOTE", "RAIN", "RATE", "REST", "SEAT", "STAR", "TEAR", "TONE", "STONE",
+            "TEARS",
+        ]
+        .iter()
+        .map(|word| word.bytes().map(|c| c - b'A' + 1).collect::<Vec<u8>>()[..].into())
+        .collect::<Vec<bites::Bites>>();
+        words.sort_unstable();
+        let kwg_bytes = build::build(
+            build::BuildContent::Gaddawg,
+            build::BuildLayout::Wolges,
+            build::BuildOrder::Sorted,
+            &words,
+        )
+        .unwrap();
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let klv = std::sync::Arc::new(klv);
+        let dir = format!(
+            "{}/target/long_seed_threads-{}",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = <GameRng as rand::SeedableRng>::Seed::default();
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte = i as u8;
+        }
+        let seed = RunSeed::Long(bytes);
+        let table = |threads: usize| {
+            let out = format!("{dir}/winpct-{threads}.csv");
+            generate_winpct_table(
+                game_config.clone(),
+                kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
+                std::sync::Arc::clone(&klv),
+                &out,
+                GamesParams {
+                    num_games: 12,
+                    seed: Some(seed.clone()),
+                    threads,
+                    lean: false,
+                    quiet: true,
+                },
+            )
+            .unwrap();
+            let written = std::fs::read_to_string(&out).unwrap();
+            std::fs::remove_file(&out).unwrap();
+            written
+        };
+        let one = table(1);
+        assert!(!one.is_empty());
+        assert_eq!(table(3), one);
         std::fs::remove_dir(&dir).unwrap();
     }
 
@@ -10002,7 +10075,7 @@ WCMP_P2_SCORE 402.000000
                 &boards_path,
                 HarvestParams {
                     num_games: 4,
-                    seed: Some(1),
+                    seed: Some(RunSeed::Short(1)),
                     stride: std::num::NonZeroU32::new(1),
                     lean,
                     digest,
