@@ -1017,8 +1017,16 @@ fn with_usages(mut command: clap::Command, path: &mut Vec<String>) -> clap::Comm
     command
 }
 
-// the command words name, read as clap reads it
+// the command words name, read as clap reads it (for the tests; a line run
+// reads its runs too, parse_with_runs)
+#[cfg(test)]
 pub(crate) fn parse(words: &[String]) -> Result<Command, Refused> {
+    parse_with_runs(words).map(|(command, _)| command)
+}
+
+// the command words name, read as clap reads it, with the runs of its words
+// that name moves (move_runs), from the one reading
+pub(crate) fn parse_with_runs(words: &[String]) -> Result<(Command, Vec<MoveRun>), Refused> {
     let mut commands = COMMANDS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1039,10 +1047,15 @@ pub(crate) fn parse(words: &[String]) -> Result<Command, Refused> {
             _ => {}
         }
     }
-    let read = (commands.try_get_matches_from_mut(words))
-        .and_then(|matches| Typed::from_arg_matches(&matches));
+    // whether the command takes a bonus, read from its arguments: clap's
+    // matches answer an argument it lacks as absent in a release build
+    let takes = (at.get_arguments()).any(|arg| arg.get_id() == "bonus");
+    let read = (commands.try_get_matches_from_mut(words)).and_then(|matches| {
+        let typed = Typed::from_arg_matches(&matches)?;
+        Ok((typed.command, move_runs(words, &matches, takes)))
+    });
     match read {
-        Ok(typed) => Ok(typed.command),
+        Ok(read) => Ok(read),
         Err(err) => {
             use clap::error::ErrorKind;
             let text = err.to_string();
@@ -1059,32 +1072,24 @@ pub(crate) fn parse(words: &[String]) -> Result<Command, Refused> {
     }
 }
 
-// the arguments that take moves (the move of a sim's verb, the one an endgame
-// values, the moves of its draws and of its flags that steer), each with
-// whether a bonus or a withdraw goes with its move
-const MOVES: &[(&str, bool)] = &[
-    ("play", true),
-    ("only", false),
-    ("first", false),
-    ("add", false),
-    ("remove", false),
-    ("pause", false),
-    ("resume", false),
-];
+// the arguments that take moves (the move of a sim's verb, of threats, and the
+// one an endgame values, the moves of its draws and of its flags that steer)
+const MOVES: &[&str] = &["play", "only", "first", "add", "remove", "pause", "resume"];
 
-// each run of words that clap reads as moves, its words' positions in words
-// (from where clap puts each value of the command words name, its innermost
-// subcommand's) as where it starts and ends, and whether its move takes a
-// bonus or a withdraw: none where clap reads words as no command
-pub(crate) fn move_runs(words: &[String]) -> Vec<(usize, usize, bool)> {
-    let mut commands = COMMANDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Ok(matches) = commands.try_get_matches_from_mut(words) else {
-        return Vec::new();
-    };
+// a run of words that clap reads as moves: where it starts and ends in the
+// words, and whether the list's bonus or withdraw goes with its move (where
+// the command takes one and none was typed); a word in it may be a flag with
+// its move joined by =, as --only=3
+pub(crate) type MoveRun = (usize, usize, bool);
+
+// each run of words that clap reads as moves in matches, read from words, its
+// words' positions in words (from where clap puts each value of the command
+// words name, counted from 1 after its innermost subcommand's name), as where
+// it starts and ends, and whether its move takes the list's bonus or withdraw
+// (where takes says the command takes a bonus)
+pub(crate) fn move_runs(words: &[String], matches: &clap::ArgMatches, takes: bool) -> Vec<MoveRun> {
     // the innermost subcommand's matches, and where its name is in words
-    let (mut inner, mut named) = (&matches, None::<usize>);
+    let (mut inner, mut named) = (matches, None::<usize>);
     while let Some((name, sub)) = inner.subcommand() {
         let from = named.map_or(0, |at| at + 1);
         let Some(at) = (words[from..].iter()).position(|word| word == name) else {
@@ -1098,17 +1103,30 @@ pub(crate) fn move_runs(words: &[String]) -> Vec<(usize, usize, bool)> {
         return Vec::new();
     };
     // clap counts its positions from 1 after the subcommand's name, a word
-    // with a value joined by = counting twice (the flag, then its value): the
-    // word each position is
+    // with a value joined by = counting twice (the flag, then its value, both
+    // that word): the word each position is
     let mut word_at = vec![None];
     for (at, word) in words.iter().enumerate().skip(named + 1) {
         word_at.push(Some(at));
         if word.starts_with("--") && word.contains('=') {
-            word_at.push(None);
+            word_at.push(Some(at));
         }
     }
+    // the list's bonus or withdraw goes with a move where the command takes
+    // one and the line gives neither
+    let typed = |id: &str| {
+        (inner.try_get_raw(id).is_ok())
+            .then(|| inner.value_source(id))
+            .flatten()
+            .is_some_and(|source| source == clap::parser::ValueSource::CommandLine)
+    };
+    let held_ok = takes
+        && !["bonus", "withdraw", "withdraw_twin"]
+            .into_iter()
+            .any(typed);
     let mut runs = Vec::new();
-    for &(id, held) in MOVES {
+    for &id in MOVES {
+        let held = id == "play" && held_ok;
         let Ok(Some(indices)) = inner.try_get_raw(id).map(|_| inner.indices_of(id)) else {
             continue;
         };
@@ -1134,7 +1152,7 @@ fn path() -> impl clap::builder::TypedValueParser<Value = std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Refused, long_form, parse};
+    use super::{Refused, long_form, parse, parse_with_runs};
 
     // a line's words, its short form written out
     fn written(line: &str) -> Vec<String> {
@@ -1263,5 +1281,27 @@ mod tests {
     #[test]
     fn list_and_hooks_take_their_switches() {
         assert_eq!(written("l -s"), written("list -s"));
+    }
+
+    // the runs of words naming moves, read from the one parse the command is
+    // run from: a move number spaced from its flag or joined to it by =, each
+    // counted from the innermost subcommand's name (sim add's move the third
+    // word); a bonus or withdraw goes with a sim's or an endgame's move, not
+    // with a flag's that steers, nor where the line gives its own
+    #[test]
+    fn move_runs_find_moves_spaced_or_joined() {
+        let runs = |line: &str| {
+            let words = line.split(' ').map(String::from).collect::<Vec<_>>();
+            parse_with_runs(&words).ok().map(|(_, runs)| runs)
+        };
+        assert_eq!(runs("endgame --only 3"), Some(vec![(2, 3, false)]));
+        assert_eq!(runs("endgame --only=3"), Some(vec![(1, 2, false)]));
+        assert_eq!(runs("endgame --only 3 4"), Some(vec![(2, 4, false)]));
+        assert_eq!(runs("sim add 3"), Some(vec![(2, 3, true)]));
+        assert_eq!(runs("sim add 3 --bonus 5"), Some(vec![(2, 3, false)]));
+        assert_eq!(runs("sim add 3 --withdraw"), Some(vec![(2, 3, false)]));
+        assert_eq!(runs("endgame 3"), Some(vec![(1, 2, true)]));
+        assert_eq!(runs("threats 3 --count 1"), Some(vec![(1, 2, false)]));
+        assert_eq!(runs("board"), Some(vec![]));
     }
 }
