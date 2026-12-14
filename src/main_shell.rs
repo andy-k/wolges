@@ -7,6 +7,7 @@ mod rlhelper;
 mod run_line;
 mod shell_session;
 mod siu_engine;
+mod streams;
 
 use rustyline::ExternalPrinter as _;
 use shell_session::commands::{Command, Killed};

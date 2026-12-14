@@ -20,12 +20,14 @@ use wolges::{
 mod game_args;
 mod leave_shared;
 mod run_line;
+mod streams;
 use leave_shared::{
-    BulkGenerator, CompareMoveGenerator, GameRng, Streams, boxed_stdout_or_stderr, census_mix64,
-    claim_output_path, compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv,
-    read_kwg, run_stamp, seed_or_random, use_writer, write_run_line, write_whole, write_whole_by,
+    BulkGenerator, CompareMoveGenerator, GameRng, boxed_stdout_or_stderr, claim_output_path,
+    compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv, read_kwg, run_stamp,
+    seed_or_random, use_writer, write_run_line, write_whole, write_whole_by,
 };
 use run_line::read_input;
+use streams::{Streams, census_mix64};
 use wolges::move_picker::{BotArgs, BotTables, EndPicker, PlayerPicker, picker_name};
 
 static BASE62: &[u8; 62] = b"\
