@@ -59,15 +59,39 @@ impl Session {
         }
         Ok(())
     }
+
+    // each leave's value in the leave values read (by leaves), a line a leave
+    pub(super) fn value(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
+        if args.is_empty() {
+            return Err("value TILES...".into());
+        }
+        let alphabet = self.game_config.alphabet();
+        let reader = alphabet::AlphabetReader::new_for_racks(alphabet);
+        let mut tiles = Vec::new();
+        let mut tally = vec![0u8; alphabet.len() as usize];
+        for arg in args {
+            reader.set_word(arg, &mut tiles)?;
+            tally.iter_mut().for_each(|count| *count = 0);
+            for &tile in &tiles {
+                let count = tally.get_mut(tile as usize).ok_or("no such tile")?;
+                *count = count.checked_add(1).ok_or("too many tiles")?;
+            }
+            let leave: String = (tiles.iter())
+                .map(|&tile| alphabet.of_rack(tile).unwrap_or("?"))
+                .collect();
+            writeln!(out, "{leave}: {}", self.klv.leave_value_from_tally(&tally))?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::session;
+    use super::super::tests::{run, session};
 
-    // the test lexicon's words
+    // the test lexicon's words, and the empty leave table's values
     #[test]
-    fn check_reads_the_lexicon() {
+    fn check_and_value_read_the_lexicon_and_the_leaves() {
         let mut session = session();
         let mut out = Vec::new();
         session
@@ -76,5 +100,10 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(session.check(&[], &mut Vec::new()).is_err());
+        run(&mut session, "leaves -").unwrap();
+        let mut out = Vec::new();
+        session.value(&["AE".to_string()], &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "AE: 0\n");
+        assert!(session.value(&[], &mut Vec::new()).is_err());
     }
 }
