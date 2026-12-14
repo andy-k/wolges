@@ -1079,7 +1079,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "player N bot [PICKER] [SETTINGS]",
-                "the computer plays seat N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a seat, less its p0- or p1-: --iters N, --plies N, --time-ms MS, --win-pct TABLE, --fuzz-by-bag, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, a winning move first, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
+                "the computer plays seat N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a seat, less its p0- or p1-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --fuzz-by-bag, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, a winning move first, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
             ),
             (
                 "nick N NAME [--nick NICK]",
@@ -9845,7 +9845,7 @@ pub(crate) mod tests {
             "bot deft --time-ms 9",
             "bot hasty --fuzz-by-bag",
             "bot hasty --tilt -6",
-            "bot hasty --win-pct no-such-table.csv",
+            "bot hasty --winpct no-such-table.csv",
         ] {
             assert!(run(&mut first, bad).is_err(), "{bad}");
         }

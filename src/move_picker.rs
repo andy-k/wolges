@@ -4784,7 +4784,7 @@ pub struct BotArgs {
     #[arg(value_enum, default_value_t = SeatPicker::Hasty, help = "how the seat picks its moves")]
     pub picker: SeatPicker,
     #[arg(
-        long,
+        long = "winpct",
         value_name = "TABLE",
         help = "the seat reads unfinished games' win chances from this win% table"
     )]
@@ -5052,7 +5052,7 @@ impl BotArgs {
             }
         };
         if let Some(path) = &self.win_pct {
-            add("win-pct", Some(shell_word(path)));
+            add("winpct", Some(shell_word(path)));
         }
         if self.plies != default.plies {
             add("plies", Some(self.plies.to_string()));
@@ -5229,7 +5229,7 @@ mod tests {
             "deft --window 2.5",
             "simmer --iters 500 --endgame solve",
             concat!(
-                "simmer-dynamic-root --win-pct w.csv --plies 2 --iters 9 --time-ms 5",
+                "simmer-dynamic-root --winpct w.csv --plies 2 --iters 9 --time-ms 5",
                 " --fuzz-by-bag --rollout-pool --preempty --preempty-final",
                 " --positional v.txt --endgame hasty --tilt -5",
             ),

@@ -292,13 +292,13 @@ struct Compare {
     )]
     p1_picker: SeatPicker,
     #[arg(
-        long,
+        long = "p0-winpct",
         value_name = "TABLE",
         help = "seat p0 reads unfinished games' win chances from this win% table"
     )]
     p0_win_pct: Option<String>,
     #[arg(
-        long,
+        long = "p1-winpct",
         value_name = "TABLE",
         help = "seat p1 reads unfinished games' win chances from this win% table"
     )]
@@ -9442,7 +9442,7 @@ WCMP_P1_SCORE 402.000000
             "3",
             "--p0-time-ms",
             "9",
-            "--p0-win-pct",
+            "--p0-winpct",
             "w.csv",
             "--p0-fuzz-by-bag",
             "--p0-rollout-pool",
