@@ -6677,13 +6677,19 @@ fn how_solved(solved: &endgame::Solved, plies: i8) -> String {
         "exactly".to_string()
     } else if let Some(partway) = solved.partway {
         format!(
-            "cut short {} moves deep, by a move that beat the best {} moves deep",
-            partway + plies,
-            solved.depth + plies
+            "cut short {}, by a move that beat the best {}",
+            moves_deep(partway + plies),
+            moves_deep(solved.depth + plies)
         )
     } else {
-        format!("as {} moves deep saw it, cut short", solved.depth + plies)
+        format!("as {} saw it, cut short", moves_deep(solved.depth + plies))
     }
+}
+
+// a depth said as moves deep, a depth of 1 as one move
+fn moves_deep(depth: i8) -> String {
+    let moves = if depth == 1 { "move" } else { "moves" };
+    format!("{depth} {moves} deep")
 }
 
 struct PreEndgame {
@@ -13099,5 +13105,30 @@ pub(crate) mod tests {
             let refused = session.review(&args, &mut Vec::new()).unwrap_err();
             assert_eq!(refused.to_string(), "review [sim N] [endgame]");
         }
+    }
+
+    // how far a solve saw says a depth of 1 as one move, any other as moves
+    #[test]
+    fn how_solved_says_1_move_deep() {
+        let solved = |depth, partway| endgame::Solved {
+            value: None,
+            depth,
+            exact: false,
+            partway,
+            out_of_memory: false,
+            out_of_memory_in_moves: false,
+        };
+        assert_eq!(
+            how_solved(&solved(1, None), 0),
+            "as 1 move deep saw it, cut short"
+        );
+        assert_eq!(
+            how_solved(&solved(1, None), 1),
+            "as 2 moves deep saw it, cut short"
+        );
+        assert_eq!(
+            how_solved(&solved(2, Some(1)), 0),
+            "cut short 1 move deep, by a move that beat the best 2 moves deep"
+        );
     }
 }
