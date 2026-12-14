@@ -83,12 +83,15 @@ enum After {
 // what a challenge of a move costs: under double, the challenger's turn if the
 // move stands; under bonus, a number of points to its player if it stands, per
 // word challenged or per challenge (single is a bonus of none, shown as +0);
-// under triple, the game, which ends, lost by the challenger if the move
-// stands and by its player (who takes it back) if it does not
+// under minus, a number of points the challenger loses if it stands, as a
+// penalty, per word challenged or per challenge; under triple, the game, which
+// ends, lost by the challenger if the move stands and by its player (who takes
+// it back) if it does not
 #[derive(Clone, PartialEq)]
 enum ChallengeRule {
     Double,
     Bonus { points: i32, per_word: bool },
+    Minus { points: i32, per_word: bool },
     Triple,
 }
 
@@ -866,11 +869,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "challenge [WORD ...]",
-        "challenge the last move's words (only those given, if any): a phony is taken back, else the challenge rule applies",
+        "challenge the last move's words (only those given, if any): a phony is taken back, else the challenge rule applies (under minus, as a penalty to the challenger)",
     ),
     (
         "challenges RULE",
-        "set the challenge rule: double (the challenger loses a turn), triple (whoever is wrong loses the game), bonus N [word | turn] (N points to the move's player per word or per challenge; the default is bonus 5 turn), or single (no cost, shown as +0)",
+        "set the challenge rule: double (the challenger loses a turn), triple (whoever is wrong loses the game), bonus N [word | turn] (N points to the move's player per word or per challenge; the default is bonus 5 turn), minus N [word | turn] (N points from the challenger per word or per challenge, as a penalty), or single (no cost, shown as +0)",
     ),
     (
         "infer mover|public",
@@ -2695,7 +2698,14 @@ impl Session {
                     if turn.withdrawn() {
                         return Err("the last move was taken back already".into());
                     }
-                    if turn.bonus().is_some() {
+                    // a penalty to the challenger after it, of any points
+                    // (none under minus 0), is what a challenge that stood
+                    // under minus leaves (a file says no more)
+                    let challenger = (game.first_turn() + game.at) % self.seats.len();
+                    let penalized = (turn.after.iter()).any(
+                        |after| matches!(after, After::Penalty(seat, _) if *seat == challenger),
+                    );
+                    if turn.bonus().is_some() || penalized {
                         return Err("the last move stood a challenge already".into());
                     }
                     // a pass, or a turn lost, has nothing to challenge
@@ -2766,18 +2776,31 @@ impl Session {
                 // an exchange that stands costs the challenger nothing
                 let free = matches!(challenged, Some((true, _, true, ..)));
                 let forbidden = matches!(challenged, Some((_, _, _, true, _)));
+                // the points of a challenge that stands, per word challenged
+                // or once
+                let cost = |points: i32, per_word| {
+                    if per_word {
+                        let count = challenged.as_ref().map_or(0, |(_, count, ..)| *count);
+                        points.checked_mul(count as i32).ok_or("too many points")
+                    } else {
+                        Ok(points)
+                    }
+                };
                 let bonus = match (words[0].as_str(), args, &challenged) {
                     ("bonus", [points], _) => Some(points.parse::<i32>()?),
                     ("bonus", _, _) => return Err("bonus POINTS".into()),
                     ("withdraw", [_, ..], _) => return Err("withdraw takes nothing more".into()),
-                    (_, _, Some((true, count, false, ..))) => match self.challenge_rule {
-                        ChallengeRule::Bonus { points, per_word } => Some(if per_word {
-                            points.checked_mul(*count as i32).ok_or("too many points")?
-                        } else {
-                            points
-                        }),
-                        ChallengeRule::Double | ChallengeRule::Triple => None,
+                    (_, _, Some((true, _, false, ..))) => match self.challenge_rule {
+                        ChallengeRule::Bonus { points, per_word } => Some(cost(points, per_word)?),
+                        _ => None,
                     },
+                    _ => None,
+                };
+                // what the challenger loses, under minus, if it stands
+                let minus = match (&challenged, &self.challenge_rule) {
+                    (Some((true, _, false, ..)), ChallengeRule::Minus { points, per_word }) => {
+                        Some(cost(*points, *per_word)?)
+                    }
                     _ => None,
                 };
                 let note = challenged
@@ -2827,6 +2850,8 @@ impl Session {
                                 "it stands: the challenger loses the turn".to_string(),
                             (true, ChallengeRule::Bonus { .. }) =>
                                 format!("it stands: {:+} to its player", bonus.unwrap_or(0)),
+                            (true, ChallengeRule::Minus { .. }) =>
+                                format!("it stands: {:+} to the challenger", -minus.unwrap_or(0)),
                             (true, ChallengeRule::Triple) =>
                                 "it stands: the challenger loses the game".to_string(),
                         }
@@ -2874,6 +2899,16 @@ impl Session {
                     }
                     if let Some(seat) = loser {
                         turn.after.push(After::Lose(seat));
+                    }
+                    // the challenger's loss, a penalty as one given by hand,
+                    // kept even at none (under minus 0), as single keeps its
+                    // bonus of none, so that the move stood a challenge
+                    if let Some(points) = minus {
+                        let challenger = made % seats;
+                        turn.penalty()[challenger]
+                            .checked_add(points)
+                            .ok_or("too many points")?;
+                        turn.after.push(After::Penalty(challenger, points));
                     }
                     if let Some(note) = note {
                         turn.after.push(After::Note(note));
@@ -3110,8 +3145,7 @@ impl Session {
                 String::new()
             }
             "challenges" => {
-                const USAGE: &str =
-                    "challenges double, triple, bonus POINTS [word | turn], or single";
+                const USAGE: &str = "challenges double, triple, bonus POINTS [word | turn], minus POINTS [word | turn], or single";
                 let args = args.iter().map(String::as_str).collect::<Vec<_>>();
                 self.challenge_rule = match args.as_slice() {
                     ["double"] => ChallengeRule::Double,
@@ -3120,14 +3154,19 @@ impl Session {
                         points: 0,
                         per_word: false,
                     },
-                    ["bonus", points, per @ ..] => ChallengeRule::Bonus {
-                        points: points.parse().map_err(|_| USAGE)?,
-                        per_word: match per {
+                    [kind @ ("bonus" | "minus"), points, per @ ..] => {
+                        let points = points.parse().map_err(|_| USAGE)?;
+                        let per_word = match per {
                             [] | ["turn"] => false,
                             ["word"] => true,
                             _ => return Err(USAGE.into()),
-                        },
-                    },
+                        };
+                        if *kind == "bonus" {
+                            ChallengeRule::Bonus { points, per_word }
+                        } else {
+                            ChallengeRule::Minus { points, per_word }
+                        }
+                    }
                     _ => return Err(USAGE.into()),
                 };
                 String::new()
@@ -4532,8 +4571,9 @@ impl Session {
                 if !phonies.is_empty() {
                     writeln!(out, "      not in the lexicon: {phonies}")?;
                 }
-                // its notes and its penalties, in their order, each penalty
-                // with its player's total as it left it
+                // its notes and its penalties (a challenge's under minus among
+                // them), in their order, each penalty with its player's total
+                // as it left it
                 for (k, after) in turn.after.iter().enumerate() {
                     match after {
                         After::Note(note) => writeln!(out, "      note: {note}")?,
@@ -9638,6 +9678,71 @@ mod tests {
             "challenges single 0",
         ] {
             assert!(run(&mut fourth, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    #[inline]
+    fn a_challenge_that_stands_under_minus_costs_the_challenger_a_penalty() {
+        // under AT, by player 2, the good EA (making AE and TA) or the phony
+        // EAEE (making them too), challenged by player 1
+        let after = |rule: &str, play: &str| {
+            let mut session = session();
+            let lines = [rule, "rack EAEE", play];
+            for line in GAME[..3].iter().chain(&lines) {
+                run(&mut session, line).unwrap();
+            }
+            session
+        };
+        let round_trip = |session: &Session| {
+            let text = session.gcg_text().unwrap();
+            let mut again = self::session();
+            again.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+            assert_eq!(again.gcg_text().unwrap(), text);
+            text
+        };
+        let points = |session: &Session| {
+            let players = &session.state.players;
+            [players[0].score, players[1].score]
+        };
+        let ten = equity::Points::new(10).scaled();
+        // two good words at 10 a word: 20 off the challenger, the move stands
+        let mut first = after("challenges minus 10 word", "play 9G EA");
+        let [challenger, mover] = points(&first);
+        run(&mut first, "challenge AE TA").unwrap();
+        assert_eq!(points(&first), [challenger - ten - ten, mover]);
+        assert!(!first.game.as_ref().unwrap().turns[1].withdrawn());
+        let mut rows = Vec::new();
+        first.move_rows(&mut rows).unwrap();
+        let rows = String::from_utf8(rows).unwrap();
+        let total = (challenger - ten - ten).descaled();
+        let row = format!("\n      penalty: player 1 -20 (total {total})\n");
+        assert!(rows.contains(&row), "{rows}");
+        let text = round_trip(&first);
+        assert!(text.contains(" (penalty) -20 "), "{text}");
+        assert!(text.contains("\n#note challenged AE TA\n"), "{text}");
+        let error = run(&mut first, "challenge EA").unwrap_err().to_string();
+        assert_eq!(error, "the last move stood a challenge already");
+        // the same words, at 10 a challenge: 10 off
+        let mut second = after("challenges minus 10 turn", "play 9G EA");
+        run(&mut second, "challenge AE TA").unwrap();
+        assert_eq!(points(&second), [challenger - ten, mover]);
+        let text = round_trip(&second);
+        assert!(text.contains(" (penalty) -10 "), "{text}");
+        // at none a challenge: no points, but the move stood it, as under
+        // single
+        let mut zero = after("challenges minus 0", "play 9G EA");
+        run(&mut zero, "challenge AE TA").unwrap();
+        assert_eq!(points(&zero), [challenger, mover]);
+        let error = run(&mut zero, "challenge EA").unwrap_err().to_string();
+        assert_eq!(error, "the last move stood a challenge already");
+        // the phony challenged: taken back, at no cost to the challenger
+        let mut third = after("challenges minus 10", "play 9G EAEE");
+        run(&mut third, "challenge").unwrap();
+        assert!(third.game.as_ref().unwrap().turns[1].withdrawn());
+        assert_eq!(points(&third)[0], challenger);
+        for bad in ["challenges minus", "challenges minus 10 words"] {
+            assert!(run(&mut third, bad).is_err(), "{bad}");
         }
     }
 
