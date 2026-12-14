@@ -5,7 +5,7 @@ use wolges::{error, game_config};
 // the game a binary plays: a bundled preset or a preset file, and what
 // replaces each of its parts.
 // flatten it last: its help heading carries over to the arguments after it.
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 #[command(next_help_heading = "Game")]
 pub struct GameArgs {
     #[arg(
@@ -21,7 +21,7 @@ pub struct GameArgs {
         conflicts_with = "preset",
         help = "a preset file, instead of a bundled preset"
     )]
-    preset_file: Option<String>,
+    preset_file: Option<std::path::PathBuf>,
     #[arg(
         long = game_config::TILES_KEY,
         value_name = "NAME",
@@ -35,7 +35,7 @@ pub struct GameArgs {
         conflicts_with = "tiles",
         help = "a tiles file, instead of the preset's tiles"
     )]
-    tiles_file: Option<String>,
+    tiles_file: Option<std::path::PathBuf>,
     #[arg(
         long = game_config::BOARD_KEY,
         value_name = "NAME",
@@ -49,7 +49,7 @@ pub struct GameArgs {
         conflicts_with = "board",
         help = "a board file, instead of the preset's board"
     )]
-    board_file: Option<String>,
+    board_file: Option<std::path::PathBuf>,
     #[command(flatten)]
     rules: RulesArgs,
 }
@@ -58,6 +58,7 @@ pub struct GameArgs {
 // values it takes, made from game_config::RULES_KEYS so the two cannot drift.
 // A key a file sets to yes or no is a switch instead, --key for yes and
 // --no-key for no, the later of the two winning.
+#[derive(Clone)]
 pub struct RulesArgs {
     keys: Vec<(&'static str, String)>,
 }
@@ -139,7 +140,10 @@ impl clap::Args for RulesArgs {
 
 // a part given by its file, else by its name.
 #[inline]
-fn source<'a>(name: Option<&'a str>, file: Option<&'a str>) -> Option<game_config::Source<'a>> {
+fn source<'a>(
+    name: Option<&'a str>,
+    file: Option<&'a std::path::Path>,
+) -> Option<game_config::Source<'a>> {
     match file {
         Some(file) => Some(game_config::Source::File(file)),
         None => name.map(game_config::Source::Name),
@@ -153,8 +157,9 @@ impl GameArgs {
         self.make_game_config_on(None)
     }
 
-    // as make_game_config; with a game config given, made of it instead of the
-    // preset (which is not read), the options replacing only their parts
+    // as make_game_config; with a game config given and no preset named (a
+    // bundled one or a file), made of it instead of the preset (which is not
+    // read), the options replacing only their parts
     #[inline]
     pub fn make_game_config_on(
         &self,
@@ -170,8 +175,9 @@ impl GameArgs {
             board: source(self.board.as_deref(), self.board_file.as_deref()),
             keys: &self.rules.keys,
         };
-        let read_file = |path: &str| Ok(std::fs::read_to_string(path)?);
-        match given {
+        let read_file = |path: &std::path::Path| Ok(std::fs::read_to_string(path)?);
+        let named = self.preset.is_some() || self.preset_file.is_some();
+        match given.filter(|_| !named) {
             Some(given) => options.applied_to(given.clone(), &read_file),
             None => options.make_game_config(&read_file),
         }

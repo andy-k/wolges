@@ -789,7 +789,7 @@ fn take_part<'a>(
 ) -> error::Returns<Source<'a>> {
     match (values.remove(name_key), values.remove(file_key)) {
         (Some(name), None) => Ok(Source::Name(name)),
-        (None, Some(file)) => Ok(Source::File(file)),
+        (None, Some(file)) => Ok(Source::File(std::path::Path::new(file))),
         (Some(_), Some(_)) => return_error!(format!("{name_key} and {file_key} are both given")),
         (None, None) => return_error!(format!("{name_key} or {file_key} is missing")),
     }
@@ -814,10 +814,10 @@ fn parse_exchanges(value: &str) -> error::Returns<i16> {
 
 // a path in a preset file is relative to the preset file.
 #[inline]
-fn next_to(file: &str, path: &str) -> String {
-    match std::path::Path::new(file).parent() {
-        Some(dir) => dir.join(path).to_string_lossy().into_owned(),
-        None => path.to_owned(),
+fn next_to(file: &std::path::Path, path: &std::path::Path) -> std::path::PathBuf {
+    match file.parent() {
+        Some(dir) => dir.join(path),
+        None => path.into(),
     }
 }
 
@@ -826,14 +826,14 @@ fn next_to(file: &str, path: &str) -> String {
 #[derive(Clone)]
 pub enum Source<'a> {
     Name(&'a str),
-    File(&'a str),
+    File(&'a std::path::Path),
 }
 
 impl Source<'_> {
     #[inline]
     fn make_alphabet(
         self,
-        read_file: &impl Fn(&str) -> error::Returns<String>,
+        read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
     ) -> error::Returns<alphabet::Alphabet> {
         match self {
             Self::Name(name) => alphabet::make_alphabet_named(name),
@@ -844,7 +844,7 @@ impl Source<'_> {
     #[inline]
     fn make_board_layout(
         self,
-        read_file: &impl Fn(&str) -> error::Returns<String>,
+        read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
     ) -> error::Returns<board_layout::BoardLayout> {
         match self {
             Self::Name(name) => board_layout::make_board_layout_named(name),
@@ -1005,7 +1005,7 @@ impl<V: AsRef<str>> Options<'_, V> {
     #[inline]
     pub fn make_game_config(
         &self,
-        read_file: &impl Fn(&str) -> error::Returns<String>,
+        read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
     ) -> error::Returns<GameConfig> {
         let preset = match self.preset {
             Source::Name(name) => make_game_config_by_name(name).ok_or_else(|| {
@@ -1022,7 +1022,7 @@ impl<V: AsRef<str>> Options<'_, V> {
                 let text = read_file(file)
                     .map_err(|e| error::new(format!("{file:?} is not a readable file: {e}")))?;
                 GameConfig::new_static_from_text(&text, &|path| read_file(&next_to(file, path)))
-                    .map_err(|e| error::new(format!("{file}: {e}")))?
+                    .map_err(|e| error::new(format!("{}: {e}", file.display())))?
             }
         };
         self.applied_to(preset, read_file)
@@ -1034,7 +1034,7 @@ impl<V: AsRef<str>> Options<'_, V> {
     pub fn applied_to(
         &self,
         given: GameConfig,
-        read_file: &impl Fn(&str) -> error::Returns<String>,
+        read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
     ) -> error::Returns<GameConfig> {
         let GameConfig::Static(mut config) = given;
         if let Some(tiles) = self.tiles.clone() {
@@ -1073,7 +1073,7 @@ impl GameConfig {
     #[inline]
     pub fn new_static_from_text(
         s: &str,
-        read_file: &impl Fn(&str) -> error::Returns<String>,
+        read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
     ) -> error::Returns<Self> {
         let mut values = std::collections::BTreeMap::new();
         for line in text::lines(s) {
@@ -1485,7 +1485,7 @@ mod tests {
     fn preset_text_of(tiles: Source<'_>, board: Source<'_>, gc: &GameConfig) -> String {
         let part = |source, name_key, file_key| match source {
             Source::Name(name) => format!("{name_key} {name}"),
-            Source::File(file) => format!("{file_key} {file}"),
+            Source::File(file) => format!("{file_key} {}", file.display()),
         };
         let tiles = part(tiles, TILES_KEY, TILES_FILE_KEY);
         let board = part(board, BOARD_KEY, BOARD_FILE_KEY);
@@ -1566,8 +1566,8 @@ mod tests {
     }
 
     #[inline]
-    fn no_files(path: &str) -> error::Returns<String> {
-        Err(format!("no file {path}").into())
+    fn no_files(path: &std::path::Path) -> error::Returns<String> {
+        Err(format!("no file {}", path.display()).into())
     }
 
     #[test]
@@ -1777,14 +1777,18 @@ mod tests {
         let gc = make_punctured_english_game_config();
         let tiles = "?\t?\t2\t0\t0\t0\t0\nA\ta\t98\t1\t1\t0\t0\n";
         let board = "star 1 1\n|# #|\n|   |\n|#-#|\n";
-        let files = |path: &str| -> error::Returns<String> {
-            match path {
+        let files = |path: &std::path::Path| -> error::Returns<String> {
+            match path.to_str().unwrap_or_default() {
                 "tiles.txt" => Ok(tiles.to_string()),
                 "board.txt" => Ok(board.to_string()),
                 _ => no_files(path),
             }
         };
-        let text = preset_text_of(Source::File("tiles.txt"), Source::File("board.txt"), &gc);
+        let text = preset_text_of(
+            Source::File(std::path::Path::new("tiles.txt")),
+            Source::File(std::path::Path::new("board.txt")),
+            &gc,
+        );
         let read = GameConfig::new_static_from_text(&text, &files).unwrap();
         assert_eq!(read.alphabet().len(), 2);
         assert_eq!(read.alphabet().num_tiles(), 100);
@@ -1925,15 +1929,15 @@ mod tests {
             "star 63 63\n{}",
             format!("|{}|\n", "~".repeat(127)).repeat(127)
         );
-        let files = |path: &str| -> error::Returns<String> {
-            match path {
+        let files = |path: &std::path::Path| -> error::Returns<String> {
+            match path.to_str().unwrap_or_default() {
                 "board.txt" => Ok(quadruple_words.clone()),
                 _ => no_files(path),
             }
         };
         let text = preset_text_of(
             Source::Name("english"),
-            Source::File("board.txt"),
+            Source::File(std::path::Path::new("board.txt")),
             &make_english_game_config(),
         );
         assert!(GameConfig::new_static_from_text(&text, &files).is_err());
@@ -2013,14 +2017,14 @@ mod tests {
             Source::Name("standard"),
             &make_spanish_game_config(),
         );
-        let files = |path: &str| -> error::Returns<String> {
-            match path {
+        let files = |path: &std::path::Path| -> error::Returns<String> {
+            match path.to_str().unwrap_or_default() {
                 "spanish-ish.txt" => Ok(preset_text.clone()),
                 _ => no_files(path),
             }
         };
         let from_file = || Options {
-            preset: Source::File("spanish-ish.txt"),
+            preset: Source::File(std::path::Path::new("spanish-ish.txt")),
             tiles: None,
             board: None,
             keys: &[("exchanges", "unlimited")],
@@ -2044,7 +2048,7 @@ mod tests {
             "{unread}"
         );
         let unread = Options {
-            preset: Source::File("english"),
+            preset: Source::File(std::path::Path::new("english")),
             ..from_file()
         }
         .make_game_config(&files)
@@ -2068,7 +2072,7 @@ mod tests {
             "{unread}"
         );
         let unread = Options {
-            tiles: Some(Source::File("english")),
+            tiles: Some(Source::File(std::path::Path::new("english"))),
             ..from_file()
         }
         .make_game_config(&files)
@@ -2085,19 +2089,19 @@ mod tests {
     #[inline]
     fn a_preset_file_reads_its_parts_next_to_it() {
         let preset_text = preset_text_of(
-            Source::File("tiles.txt"),
-            Source::File("board.txt"),
+            Source::File(std::path::Path::new("tiles.txt")),
+            Source::File(std::path::Path::new("board.txt")),
             &make_english_game_config(),
         );
         let tiles = "?\t?\t2\t0\t0\t0\t0\nA\ta\t98\t1\t1\t0\t0\n";
         let board = "star 1 1\n|# #|\n|   |\n|#-#|\n";
         let broken_text = preset_text_of(
-            Source::File("tiles.txt"),
-            Source::File("nowhere.txt"),
+            Source::File(std::path::Path::new("tiles.txt")),
+            Source::File(std::path::Path::new("nowhere.txt")),
             &make_english_game_config(),
         );
-        let is = |path: &str, file: &str| std::path::Path::new(path) == std::path::Path::new(file);
-        let files = |path: &str| -> error::Returns<String> {
+        let is = |path: &std::path::Path, file: &str| path == std::path::Path::new(file);
+        let files = |path: &std::path::Path| -> error::Returns<String> {
             if is(path, "games/small.txt") {
                 Ok(preset_text.clone())
             } else if is(path, "games/broken.txt") {
@@ -2111,7 +2115,7 @@ mod tests {
             }
         };
         let in_a_folder = Options {
-            preset: Source::File("games/small.txt"),
+            preset: Source::File(std::path::Path::new("games/small.txt")),
             tiles: None,
             board: None,
             keys: &[] as &[(&str, &str)],
@@ -2122,12 +2126,12 @@ mod tests {
         // an option's file is read as given, not next to the preset file, and
         // its name is never read as a file
         let board_named_here = |board| Options {
-            preset: Source::File("games/small.txt"),
+            preset: Source::File(std::path::Path::new("games/small.txt")),
             tiles: None,
             board: Some(board),
             keys: &[] as &[(&str, &str)],
         };
-        let unread = board_named_here(Source::File("board.txt"))
+        let unread = board_named_here(Source::File(std::path::Path::new("board.txt")))
             .make_game_config(&files)
             .err()
             .unwrap()
@@ -2145,11 +2149,11 @@ mod tests {
             unread.starts_with("\"games/board.txt\" is not a bundled board (standard, super)"),
             "{unread}"
         );
-        let gc = board_named_here(Source::File("games/board.txt"))
+        let gc = board_named_here(Source::File(std::path::Path::new("games/board.txt")))
             .make_game_config(&files)
             .unwrap();
         assert_eq!(gc.board_layout().dim().rows, 3);
-        let unread = board_named_here(Source::File("standard"))
+        let unread = board_named_here(Source::File(std::path::Path::new("standard")))
             .make_game_config(&files)
             .err()
             .unwrap()
@@ -2159,7 +2163,7 @@ mod tests {
             "{unread}"
         );
         let broken = Options {
-            preset: Source::File("games/broken.txt"),
+            preset: Source::File(std::path::Path::new("games/broken.txt")),
             tiles: None,
             board: None,
             keys: &[] as &[(&str, &str)],

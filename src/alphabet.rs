@@ -485,12 +485,13 @@ pub fn make_alphabet_named(name: &str) -> error::Returns<Alphabet> {
 // of bundled tiles.
 #[inline]
 pub fn make_alphabet_from_file(
-    path: &str,
-    read_file: &impl Fn(&str) -> error::Returns<String>,
+    path: &std::path::Path,
+    read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
 ) -> error::Returns<Alphabet> {
     let text =
         read_file(path).map_err(|e| error::new(format!("{path:?} is not a readable file: {e}")))?;
-    Ok(Alphabet::new_static_from_text(&text).map_err(|e| error::new(format!("{path}: {e}")))?)
+    Ok(Alphabet::new_static_from_text(&text)
+        .map_err(|e| error::new(format!("{}: {e}", path.display())))?)
 }
 
 // the tiles a program's --tiles and --tiles-file give: the file, if given,
@@ -498,8 +499,8 @@ pub fn make_alphabet_from_file(
 #[inline]
 pub fn make_alphabet_named_or_from_file(
     name: Option<&str>,
-    file: Option<&str>,
-    read_file: &impl Fn(&str) -> error::Returns<String>,
+    file: Option<&std::path::Path>,
+    read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
 ) -> error::Returns<Alphabet> {
     match (file, name) {
         (Some(file), _) => make_alphabet_from_file(file, read_file),
@@ -790,17 +791,17 @@ mod tests {
     #[test]
     #[inline]
     fn a_name_is_bundled_tiles_and_a_file_is_read() {
-        let read_file = |path: &str| -> error::Returns<String> {
-            match path {
+        let read_file = |path: &std::path::Path| -> error::Returns<String> {
+            match path.to_str().unwrap_or_default() {
                 "few.txt" => Ok(tiles_text(5, 3)),
                 "dear.txt" => Ok("?\t?\t2\t0\t0\t0\t0\nA\ta\t1\t128\t0\t0\t0\n".to_string()),
-                _ => Err(format!("no file {path}").into()),
+                _ => Err(format!("no file {}", path.display()).into()),
             }
         };
         let english = make_alphabet_named("english").unwrap();
         assert_eq!(english.len(), make_english_alphabet().len());
         assert_eq!(
-            make_alphabet_from_file("few.txt", &read_file)
+            make_alphabet_from_file(std::path::Path::new("few.txt"), &read_file)
                 .unwrap()
                 .len(),
             5
@@ -810,7 +811,7 @@ mod tests {
             unnamed.starts_with("\"few.txt\" is not bundled tiles"),
             "{unnamed}"
         );
-        let unread = (make_alphabet_from_file("english", &read_file))
+        let unread = (make_alphabet_from_file(std::path::Path::new("english"), &read_file))
             .err()
             .unwrap()
             .to_string();
@@ -818,7 +819,7 @@ mod tests {
             unread.starts_with("\"english\" is not a readable file"),
             "{unread}"
         );
-        let unparsed = (make_alphabet_from_file("dear.txt", &read_file))
+        let unparsed = (make_alphabet_from_file(std::path::Path::new("dear.txt"), &read_file))
             .err()
             .unwrap()
             .to_string();
