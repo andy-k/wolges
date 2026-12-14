@@ -1107,6 +1107,210 @@ impl InferTables {
     }
 }
 
+// whether the racks are valued by generating each (few racks on a board with
+// tiles: each costs less than the census sheet's build), else by the sheet, as
+// an inference and a draw's value choose
+#[inline]
+fn generates_each_rack<N: kwg::Node>(
+    vocab: &movegen::Vocab<N>,
+    num_racks: usize,
+    board_tiles: &[u8],
+) -> bool {
+    let generate_upto = if vocab.anagrams().is_some() {
+        GENERATE_EACH_RACK_UPTO
+    } else {
+        GENERATE_EACH_RACK_UPTO_LEAN
+    };
+    num_racks <= generate_upto && board_tiles.iter().any(|&tile| tile != 0)
+}
+
+// a rack's best play's equity, as move generation's first values it (a pass
+// only when it has no other play), in points; its tiles written in rack_tiles
+#[inline]
+fn best_generated<
+    N: kwg::Node,
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const J: bool,
+    const A: bool,
+>(
+    move_generator: &mut movegen::KurniaMoveGenerator<G, J, A>,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    tally: &[u8],
+    rack_tiles: &mut Vec<u8>,
+) -> error::Returns<f64> {
+    rack_tiles.clear();
+    for (tile, &count) in (0u8..).zip(tally) {
+        rack_tiles.extend(std::iter::repeat_n(tile, usize::from(count)));
+    }
+    move_generator.gen_moves_unfiltered_lean(&movegen::GenMovesParams {
+        board_snapshot,
+        rack: rack_tiles,
+        max_gen: 1,
+        num_exchanges_by_this_player: 0,
+        pass_policy: movegen::PassPolicy::OnlyWhenForced,
+        dynamic_leaves: None,
+    })?;
+    Ok(move_generator.plays.first().map_or(0.0, |best| {
+        f64::from(best.equity.raw()) / f64::from(equity::SCALE)
+    }))
+}
+
+// how many tiles a draw to kept takes: as many as fill the rack, or as many as
+// the bag holds
+#[inline]
+pub fn draw_size(
+    game_config: &game_config::GameConfig,
+    kept: &[u8],
+    bag: &[u8],
+) -> error::Returns<u8> {
+    let held = kept.iter().map(|&count| usize::from(count)).sum::<usize>();
+    let unseen = bag.iter().map(|&count| usize::from(count)).sum::<usize>();
+    let room = usize::from(game_config.rack_size()).saturating_sub(held);
+    Ok(u8::try_from(room.min(unseen))?)
+}
+
+// every draw to kept from bag prepared in room (DrawValueRoom::prepare_by), as
+// many tiles as draw_size says, each rack valued by its best play's equity on
+// the board, in points, as move generation's first play values it (a pass, its
+// leave, only when it has no other play): each rack generated while the draws
+// are few on a board with tiles, else the census sheet built once over the
+// tiles the racks come from and each rack read from it, as an inference
+// chooses; in the tables' rooms
+#[inline]
+pub fn draw_value_best<
+    N: kwg::Node,
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const J: bool,
+    const A: bool,
+>(
+    tables: &mut InferTables,
+    room: &mut crate::simmer::DrawValueRoom,
+    move_generator: &mut movegen::KurniaMoveGenerator<G, J, A>,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    (kept, bag): (&[u8], &[u8]),
+) -> error::Returns<()> {
+    let k = draw_size(board_snapshot.game_config, kept, bag)?;
+    let generate = draw_value_generates(
+        board_snapshot.vocab,
+        board_snapshot.board_tiles,
+        (bag, k),
+        &mut tables.weigh.ways,
+    );
+    draw_value_valued(
+        tables,
+        room,
+        move_generator,
+        board_snapshot,
+        (kept, bag),
+        generate,
+    )
+}
+
+// whether draw_value_best values the draws of k tiles from bag by generating
+// each rack, as an inference chooses (else by the census sheet), counting them
+// in ways
+#[inline]
+pub fn draw_value_generates<N: kwg::Node>(
+    vocab: &movegen::Vocab<N>,
+    board_tiles: &[u8],
+    (bag, k): (&[u8], u8),
+    ways: &mut Vec<usize>,
+) -> bool {
+    let num_racks = count_tallies_of_size_in(bag, usize::from(k), ways);
+    generates_each_rack(vocab, num_racks, board_tiles)
+}
+
+// draw_value_best with each rack generated, its tiles written in a rack the
+// caller keeps (for rules no census sheet is made for)
+#[inline]
+pub fn draw_value_generated<
+    N: kwg::Node,
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const J: bool,
+    const A: bool,
+>(
+    (room, rack_tiles): (&mut crate::simmer::DrawValueRoom, &mut Vec<u8>),
+    move_generator: &mut movegen::KurniaMoveGenerator<G, J, A>,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    (kept, bag): (&[u8], &[u8]),
+) -> error::Returns<()> {
+    let k = draw_size(board_snapshot.game_config, kept, bag)?;
+    room.prepare_by(kept, bag, k, |tally| {
+        best_generated(move_generator, board_snapshot, tally, rack_tiles)
+    })
+}
+
+// draw_value_best, each rack generated, else read from the census sheet
+#[inline]
+fn draw_value_valued<
+    N: kwg::Node,
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const J: bool,
+    const A: bool,
+>(
+    tables: &mut InferTables,
+    room: &mut crate::simmer::DrawValueRoom,
+    move_generator: &mut movegen::KurniaMoveGenerator<G, J, A>,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    (kept, bag): (&[u8], &[u8]),
+    generate: bool,
+) -> error::Returns<()> {
+    let board_tiles = board_snapshot.board_tiles;
+    let game_config = board_snapshot.game_config;
+    let InferTables {
+        lat,
+        leave,
+        sheet,
+        movegen_rack,
+        blank_deltas,
+        pool,
+        weigh,
+        ..
+    } = tables;
+    if generate {
+        return draw_value_generated(
+            (room, &mut weigh.rack_tiles),
+            move_generator,
+            board_snapshot,
+            (kept, bag),
+        );
+    }
+    let k = draw_size(game_config, kept, bag)?;
+    pool.clear();
+    pool.extend(kept.iter().zip(bag).map(|(&k, &b)| k + b));
+    let can_exchange =
+        bag_size(board_tiles, game_config) >= i64::from(game_config.exchange_tile_limit());
+    infer_sheet_for(
+        move_generator,
+        board_tiles,
+        SpellTables {
+            game_config,
+            graphs: board_snapshot.vocab,
+            klv: board_snapshot.klv,
+            lat,
+        },
+        pool,
+        can_exchange,
+        (movegen_rack, blank_deltas),
+        sheet,
+    )?;
+    let (lat, sheet, leave) = (&**lat, &sheet[..], &leave[..]);
+    room.prepare_by(kept, bag, k, |tally| {
+        // with no play and no exchange a rack must pass, keeping every tile
+        let best = census::best_equity_of(lat, sheet, leave, tally).raw();
+        let best = if best < i32::MIN / 8 {
+            leave[lat.rank(tally)? as usize]
+        } else {
+            best
+        };
+        Ok(f64::from(best) / f64::from(equity::SCALE))
+    })
+}
+
 // leaves with their weights, packed for lists of millions, with no allocation
 // for each leave: every leave's tiles one after another, where each one ends,
 // the weights in the same order, and their running sums, which a weighted draw
@@ -2536,12 +2740,7 @@ fn kept_leaves_packed_impl<
             )
         }
     };
-    let generate_upto = if board_snapshot.vocab.anagrams().is_some() {
-        GENERATE_EACH_RACK_UPTO
-    } else {
-        GENERATE_EACH_RACK_UPTO_LEAN
-    };
-    if num_racks <= generate_upto && board_tiles.iter().any(|&tile| tile != 0) {
+    if generates_each_rack(board_snapshot.vocab, num_racks, board_tiles) {
         weigh_racks_by_generation::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
             move_generator,
             board_snapshot,
@@ -3255,6 +3454,135 @@ mod tests {
             let want = leaves_under(&classic, &tiny_kwg(), 0, &at, fuzz);
             assert!(!want.is_empty());
             assert_eq!(leaves_under(&jumbled, &alphagrams, 0, &at, fuzz), want);
+        }
+    }
+
+    // a draw's value prepared through the census sheet is its value prepared
+    // by each rack's move generation: the same draws, ways, values, and
+    // shares, on an empty board (two blanks unseen), a midgame board, and one
+    // near the end, under classic rules and under jumbled ones on the
+    // alphagrams' graph; each draw asked of a room prepared once answers as
+    // the room's mean and deviation, and as its own rack valued alone
+    #[test]
+    #[inline]
+    fn a_draws_value_through_the_sheet_is_its_value_by_each_rack() {
+        let klv = klv::kbwg_from_bytes_alloc(klv::make_klv2(&[
+            (&[0], 6.0),
+            (&[1], 1.5),
+            (&[5], 2.0),
+            (&[1, 5], 3.0),
+            (&[19], 4.0),
+            (&[17], -5.0),
+        ]))
+        .unwrap();
+        let alphagrams = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(
+                build::build(
+                    build::BuildContent::DawgOnly,
+                    build::BuildLayout::Wolges,
+                    build::BuildOrder::Sorted,
+                    &build::make_alphagrams(&tiny_words()).unwrap(),
+                )
+                .unwrap()
+                .to_vec(),
+                false,
+            )
+            .unwrap(),
+        );
+        let classic = tiny_kwg();
+        let english = game_config::make_english_game_config();
+        let jumbled = game_config::make_jumbled_english_game_config();
+        let mut midgame = vec![0u8; 15 * 15];
+        midgame[7 * 15 + 7..7 * 15 + 10].copy_from_slice(&[1, 20, 5]);
+        midgame[8 * 15 + 9] = 0x81;
+        for (game_config, kwg) in [(&english, &classic), (&jumbled, &alphagrams)] {
+            let mut tables = InferTables::new(game_config, &klv).unwrap();
+            let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
+            for (board_tiles, kept, drawn) in [
+                (
+                    vec![0u8; 15 * 15],
+                    vec![(1u8, 2u8), (5, 1), (20, 1)],
+                    vec![(1u8, 1u8), (19, 1), (0, 1)],
+                ),
+                (
+                    midgame.clone(),
+                    vec![(1, 1), (5, 2), (14, 1)],
+                    vec![(0, 1), (19, 1), (5, 1)],
+                ),
+                (
+                    board_of(game_config, 70),
+                    vec![(19, 2), (20, 1)],
+                    vec![(21, 1), (22, 1), (5, 1), (9, 1)],
+                ),
+            ] {
+                let letters = game_config.alphabet().len() as usize;
+                let tally = |tiles: &[(u8, u8)]| {
+                    let mut tally = vec![0u8; letters];
+                    for &(tile, count) in tiles {
+                        tally[tile as usize] += count;
+                    }
+                    tally
+                };
+                let (kept, wanted) = (tally(&kept), tally(&drawn));
+                let mut bag = game_config.tiles_off_board(&board_tiles).unwrap();
+                for (unseen, &held) in bag.iter_mut().zip(&kept) {
+                    *unseen -= held;
+                }
+                // the tiles drawn: those wanted the bag holds, the rest of a
+                // full draw from its last letters
+                let mut left = usize::from(draw_size(game_config, &kept, &bag).unwrap());
+                let mut drawn = vec![0u8; letters];
+                for at in 0..letters {
+                    let take = wanted[at].min(bag[at]).min(left as u8);
+                    drawn[at] = take;
+                    left -= usize::from(take);
+                }
+                for at in (0..letters).rev() {
+                    let take = (bag[at] - drawn[at]).min(left as u8);
+                    drawn[at] += take;
+                    left -= usize::from(take);
+                }
+                assert_eq!(left, 0);
+                let vocab = crate::movegen::Vocab::bare(kwg);
+                let board_snapshot =
+                    movegen::BoardSnapshot::new(&board_tiles, game_config, &vocab, &klv);
+                let room = &mut crate::simmer::DrawValueRoom::empty();
+                let mut value_by = |generate| {
+                    draw_value_valued(
+                        &mut tables,
+                        room,
+                        &mut move_generator,
+                        &board_snapshot,
+                        (&kept, &bag),
+                        generate,
+                    )
+                    .unwrap();
+                    let value = room.of(&drawn).unwrap();
+                    // the drawn rack valued alone, as the room valued it
+                    let rack = (kept.iter().zip(&drawn))
+                        .map(|(&kept, &drawn)| kept + drawn)
+                        .collect::<Vec<_>>();
+                    let mut tiles = Vec::new();
+                    let alone =
+                        best_generated(&mut move_generator, &board_snapshot, &rack, &mut tiles)
+                            .unwrap();
+                    if generate {
+                        assert_eq!(value.value, alone, "{kept:?} {drawn:?}");
+                    }
+                    // every draw asked answers the same mean and deviation
+                    let first = room.of(&drawn).unwrap();
+                    assert_eq!((first.mean, first.deviation), (value.mean, value.deviation));
+                    value
+                };
+                let by_sheet = value_by(false);
+                let by_moves = value_by(true);
+                let fields = |v: &crate::simmer::DrawValue| {
+                    let numbers = (v.value, v.vs_average, v.below, v.equal, v.mean);
+                    (numbers, v.deviation, v.draws, v.ways.clone().count())
+                };
+                assert_eq!(fields(&by_sheet), fields(&by_moves), "{kept:?} {drawn:?}");
+                assert!(by_sheet.draws > 1, "{}", by_sheet.draws);
+            }
         }
     }
 

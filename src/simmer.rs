@@ -167,6 +167,199 @@ pub(crate) fn each_draw_with<W: DrawWays>(
     }
 }
 
+// a draw's value: the value of the rack a player holds once it drew these
+// tiles to the leave it kept, that value less the mean, and, over every draw
+// of as many tiles the bag allowed, each a multiset of tiles weighed by its
+// ways to be drawn, the share of the ways worth less than the drawn rack and
+// the share worth the same, the mean of the value, its standard deviation, the
+// count of draws, and of their ways. Values are as the valuation gives them
+pub struct DrawValue {
+    pub value: f64,
+    pub vs_average: f64,
+    pub below: f64,
+    pub equal: f64,
+    pub mean: f64,
+    pub deviation: f64,
+    pub draws: u64,
+    pub ways: Ways,
+}
+
+// each draw of k tiles from a tally, as the tally drawn (added to drawn from
+// at on) and its ways, the product of each letter's choice; no draw is held,
+// and the first error any draw's f gives stops the walk
+fn each_draw_tally(
+    tally: &[u8],
+    k: u8,
+    at: usize,
+    drawn: &mut [u8],
+    ways: Ways,
+    f: &mut impl FnMut(&[u8], Ways) -> error::Returns<()>,
+) -> error::Returns<()> {
+    if k == 0 {
+        return f(drawn, ways);
+    }
+    if at >= tally.len() {
+        return Ok(());
+    }
+    // as few of this letter as the letters after it leave to draw (as
+    // each_draw_with)
+    let rest = tally[at + 1..].iter().map(|&n| u16::from(n)).sum::<u16>();
+    let least = u16::from(k).saturating_sub(rest) as u8;
+    for j in least..=k.min(tally[at]) {
+        drawn[at] = j;
+        let these = ways
+            .clone()
+            .times_choose(u16::from(tally[at]), u16::from(j));
+        each_draw_tally(tally, k - j, at + 1, drawn, these, f)?;
+    }
+    drawn[at] = 0;
+    Ok(())
+}
+
+// every draw the bag allows a leave, prepared once and asked of many times:
+// each draw's tally (a count a letter, one after another), its value, and its
+// weight (its share of all the ways); the mean and the standard deviation of
+// the value over them, and all the ways; with the rack and the draw prepare
+// fills. Its buffers are kept for the next prepare, and only grown
+pub struct DrawValueRoom {
+    rack: Vec<u8>,
+    draw: Vec<u8>,
+    draws: Vec<u8>,
+    values: Vec<f64>,
+    weights: Vec<f64>,
+    letters: usize,
+    mean: f64,
+    deviation: f64,
+    ways: Option<Ways>, // none until a prepare ends
+}
+
+impl DrawValueRoom {
+    // empty, as a static holds one
+    #[inline]
+    pub const fn empty() -> Self {
+        Self {
+            rack: Vec::new(),
+            draw: Vec::new(),
+            draws: Vec::new(),
+            values: Vec::new(),
+            weights: Vec::new(),
+            letters: 0,
+            mean: 0.0,
+            deviation: 0.0,
+            ways: None,
+        }
+    }
+
+    // every draw of k tiles from bag to leave, each a tally (a count a
+    // letter), taken as given (tallies of one alphabet), each rack (a tally,
+    // the leave and a draw) valued by value_of; the room keeps them for of to
+    // read, and the mean and the standard deviation over them
+    pub fn prepare_by(
+        &mut self,
+        leave: &[u8],
+        bag: &[u8],
+        k: u8,
+        mut value_of: impl FnMut(&[u8]) -> error::Returns<f64>,
+    ) -> error::Returns<()> {
+        self.ways = None;
+        let Self {
+            rack,
+            draw,
+            draws,
+            values,
+            weights,
+            ..
+        } = self;
+        rack.clear();
+        rack.extend_from_slice(leave);
+        draws.clear();
+        values.clear();
+        weights.clear();
+        // every draw's ways: where they fit a u128, each draw's do, and each
+        // weight is its ways over their sum; past it, its share of all
+        let unseen = bag.iter().map(|&n| u16::from(n)).sum::<u16>();
+        let all = Ways::Exact(1).times_choose(unseen, u16::from(k));
+        let mut ways = 0u128;
+        draw.clear();
+        draw.resize(bag.len(), 0);
+        let all = all.clone();
+        each_draw_tally(bag, k, 0, draw, Ways::Exact(1), &mut |draw, w| {
+            for ((held, &kept), &drawn) in rack.iter_mut().zip(leave).zip(draw) {
+                *held = kept + drawn;
+            }
+            values.push(value_of(rack)?);
+            draws.extend_from_slice(draw);
+            weights.push(match (w.clone(), all.clone()) {
+                // a draw's ways are part of all's, so their sum fits as all
+                // does
+                (Ways::Exact(w), Ways::Exact(_)) => {
+                    ways += w;
+                    w as f64
+                }
+                _ => w.of(1.0, all.clone()),
+            });
+            Ok(())
+        })?;
+        if let Ways::Exact(_) = all {
+            let total = ways as f64;
+            weights.iter_mut().for_each(|weight| *weight /= total);
+        }
+        let mean = (values.iter().zip(weights.iter()))
+            .map(|(&value, &weight)| weight * value)
+            .sum::<f64>();
+        let square = (values.iter().zip(weights.iter()))
+            .map(|(&value, &weight)| weight * value * value)
+            .sum::<f64>();
+        self.letters = bag.len();
+        self.mean = mean;
+        self.deviation = (square - mean * mean).max(0.0).sqrt();
+        self.ways = Some(all);
+        Ok(())
+    }
+
+    // the mean and the standard deviation of the value over every draw
+    // prepared, and their ways; none before a prepare ends
+    #[inline(always)]
+    pub fn prepared(&self) -> Option<(f64, f64, Ways)> {
+        Some((self.mean, self.deviation, self.ways.clone()?))
+    }
+
+    // the letters of a draw prepared: the tallies of takes
+    #[inline(always)]
+    pub fn letters(&self) -> usize {
+        self.letters
+    }
+
+    // the value of drawing drawn (a tally, one of the draws prepared) and
+    // where it stands among every draw prepared, read from the room alone
+    pub fn of(&self, drawn: &[u8]) -> error::Returns<DrawValue> {
+        let ways = self.ways.clone().ok_or("no draws prepared")?;
+        let at = (drawn.len() == self.letters)
+            .then(|| (self.draws.chunks_exact(self.letters.max(1))).position(|draw| draw == drawn))
+            .flatten()
+            .ok_or("drawn: no draw of the bag prepared")?;
+        let value = self.values[at];
+        let (mut below, mut equal) = (0.0, 0.0);
+        for (&other, &weight) in self.values.iter().zip(&self.weights) {
+            if other < value {
+                below += weight;
+            } else if other == value {
+                equal += weight;
+            }
+        }
+        Ok(DrawValue {
+            value,
+            vs_average: value - self.mean,
+            below,
+            equal,
+            mean: self.mean,
+            deviation: self.deviation,
+            draws: self.values.len() as u64,
+            ways,
+        })
+    }
+}
+
 // whether a play may empty the bag of a state: a placement of at least as many
 // tiles as the bag holds, one or more
 #[inline(always)]
@@ -5047,6 +5240,51 @@ pub(crate) mod tests {
         }
         assert!(rollouts > 0, "{rollouts}");
         assert!(placed > 0, "{placed}");
+    }
+
+    // a leave of A drawing one tile from a bag of A, B, B, C, prepared once:
+    // the racks AA (one way, worth 3), AB (two ways, worth -2), and AC (one
+    // way, listed nowhere, worth 0); B drawn is worth -2, more than none, the
+    // same as half the ways; A drawn is the best of them; each answer the
+    // room's mean and deviation, unchanged by the asking
+    #[test]
+    fn a_draws_value_is_weighed_over_every_draw_the_bag_allowed() {
+        let klv = klv::kbwg_from_bytes_alloc(klv::make_klv2(&[
+            (&[1], 1.0),
+            (&[1, 1], 3.0),
+            (&[1, 2], -2.0),
+        ]))
+        .unwrap();
+        let (leave, bag) = ([0, 1, 0, 0], [0, 1, 2, 1]);
+        let room = &mut DrawValueRoom::empty();
+        assert!(room.of(&[0, 0, 1, 0]).is_err());
+        // each rack valued by the leave table, a rack it lists no value of
+        // worth 0
+        room.prepare_by(&leave, &bag, 1, |rack| {
+            Ok(f64::from(klv.leave_value_from_tally(rack).raw()) / f64::from(equity::SCALE))
+        })
+        .unwrap();
+        let b = room.of(&[0, 0, 1, 0]).unwrap();
+        let mean = (3.0 * 1.0 + -2.0 * 2.0 + 0.0 * 1.0) / 4.0;
+        let square = (9.0 * 1.0 + 4.0 * 2.0 + 0.0 * 1.0) / 4.0;
+        assert_eq!((b.value, b.draws), (-2.0, 3));
+        assert!(matches!(b.ways, Ways::Exact(4)));
+        assert!((b.mean - mean).abs() < 1e-12);
+        assert!((b.vs_average - (-2.0 - mean)).abs() < 1e-12);
+        let deviation = f64::sqrt(square - mean * mean);
+        assert!((b.deviation - deviation).abs() < 1e-12);
+        assert_eq!((b.below, b.equal), (0.0, 0.5));
+        let best = room.of(&[0, 1, 0, 0]).unwrap();
+        assert_eq!(best.value, 3.0);
+        assert_eq!((best.below, best.equal), (0.75, 0.25));
+        let none = room.of(&[0, 0, 0, 1]).unwrap();
+        assert_eq!((none.value, none.below, none.equal), (0.0, 0.5, 0.25));
+        for asked in [&b, &best, &none] {
+            assert_eq!((asked.mean, asked.deviation), (b.mean, b.deviation));
+        }
+        // a draw the bag does not allow, or of other letters, is refused
+        assert!(room.of(&[0, 0, 0, 2]).is_err());
+        assert!(room.of(&[0, 0, 1]).is_err());
     }
 
     // an endgame searched in a rollout plays the other seat by its own
