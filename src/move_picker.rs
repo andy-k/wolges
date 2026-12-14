@@ -6481,8 +6481,9 @@ mod tests {
         assert!(free.late_graph.is_some() && roomy.late_graph.is_some());
         assert!(small.late_graph.is_none());
         assert!(roomy_ok && !small_ok && !none_ok);
-        let reserved: &'static std::sync::atomic::AtomicUsize =
-            Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
+        // the reserve the limit reads, this test's own, so leaking nothing
+        static RESERVED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let reserved = &RESERVED;
         let mut tight = made(Some(endgame::MemoryLimit {
             bytes: 1 << 20,
             held: || 0,
