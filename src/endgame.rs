@@ -10280,7 +10280,7 @@ fn each_split(pool: &[u8], n: usize, walk: &mut SplitWalk, f: &mut impl FnMut(&[
 // the board, each rack (sorted), the bag's counts, the player to move, the
 // scoreless turns before it (the passes, the zeros, and whether the line's
 // move before was a pass), and each player's exchanges so far
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct InBag {
     board: Vec<u8>,
     racks: [Vec<u8>; 2],
@@ -10290,6 +10290,34 @@ struct InBag {
     zeros: u8,
     answering: bool, // the line's move before was a pass
     exchanges: [i16; 2],
+}
+
+impl Clone for InBag {
+    fn clone(&self) -> Self {
+        let mut pos = Self::default();
+        pos.clone_from(self);
+        pos
+    }
+
+    // a copy in the room this one holds
+    fn clone_from(&mut self, from: &Self) {
+        let Self {
+            board,
+            racks: [rack0, rack1],
+            bag,
+            mover,
+            passes,
+            zeros,
+            answering,
+            exchanges,
+        } = from;
+        self.board.clone_from(board);
+        self.racks[0].clone_from(rack0);
+        self.racks[1].clone_from(rack1);
+        self.bag.clone_from(bag);
+        (self.mover, self.passes, self.zeros) = (*mover, *passes, *zeros);
+        (self.answering, self.exchanges) = (*answering, *exchanges);
+    }
 }
 
 impl InBag {
@@ -10582,7 +10610,7 @@ struct InBagTurn {
 // the other knows are there (shown, sorted), how many of those they cannot see
 // are in the bag, which player they are, the scoreless turns before it, each
 // player's exchanges so far, and their lead
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct InfoSet {
     board: Vec<u8>,
     rack: Vec<u8>,
@@ -10596,6 +10624,40 @@ struct InfoSet {
     answering: bool, // the line's move before was a pass
     exchanges: [i16; 2],
     lead: i32,
+}
+
+impl Clone for InfoSet {
+    fn clone(&self) -> Self {
+        let mut info = Self::default();
+        info.clone_from(self);
+        info
+    }
+
+    // a copy in the room this one holds
+    fn clone_from(&mut self, from: &Self) {
+        let Self {
+            board,
+            rack,
+            unseen,
+            known,
+            shown,
+            bag_len,
+            mover,
+            passes,
+            zeros,
+            answering,
+            exchanges,
+            lead,
+        } = from;
+        self.board.clone_from(board);
+        self.rack.clone_from(rack);
+        self.unseen.clone_from(unseen);
+        self.known.clone_from(known);
+        self.shown.clone_from(shown);
+        (self.bag_len, self.mover, self.passes) = (*bag_len, *mover, *passes);
+        (self.zeros, self.answering) = (*zeros, *answering);
+        (self.exchanges, self.lead) = (*exchanges, *lead);
+    }
 }
 
 impl InfoSet {
@@ -11204,12 +11266,14 @@ fn draw_ways(pool: &[u8], drawn: &[u8]) -> u64 {
 // and kept across its root moves, a ply's room for each ply (PlyRoom). Sized
 // at setup for as many plies as the bag has tiles and one more, each placement
 // drawing at least one; a line of scoreless turns past that adds a ply's room
-// once, kept from then on
+// once, kept from then on. With it, the heap a search on the heap left done
+// (heap_value), emptied, for the next
 struct BagArena {
     tiles: usize,
     plies: Vec<PlyRoom>,
     root: InBag,        // a root split's position
     root_info: InfoSet, // what the mover knows there
+    heap: Option<BagHeap>,
 }
 
 // a ply's room: a count per tile for each of the bag a draw is made from, the
@@ -11270,6 +11334,7 @@ impl BagArena {
             plies: (0..=bag_len).map(|_| Self::room(tiles)).collect(),
             root: Default::default(),
             root_info: Default::default(),
+            heap: None,
         }
     }
 
@@ -11912,6 +11977,9 @@ struct BagHeapFrame {
     checked_splits: usize,
 }
 
+// a search on the heap: its frames, the next one asked for, what it has
+// valued, its own arena while it is not running (boxed, for the outer arena
+// keeps a done heap), and the inputs of frames valued, for the next frames
 struct BagHeap {
     ply: usize,
     split_at: usize,
@@ -11919,7 +11987,8 @@ struct BagHeap {
     stack: Vec<BagHeapFrame>,
     next: Option<BagHeapFrame>,
     values: fash::MyHashMap<BagNeed, (BagHeapValue, bool)>,
-    arena: Option<BagArena>,
+    arena: Option<Box<BagArena>>,
+    spare: Vec<BagHeapInput>,
 }
 
 impl BagHeap {
@@ -11932,7 +12001,17 @@ impl BagHeap {
             next: None,
             values: Default::default(),
             arena: None,
+            spare: Vec::new(),
         }
+    }
+
+    // as new makes it, keeping its room: its arena, the inputs kept, and its
+    // lists
+    fn empty(&mut self) {
+        (self.ply, self.split_at, self.checked_splits) = (0, 0, 0);
+        self.stack.clear();
+        self.next = None;
+        self.values.clear();
     }
 }
 
@@ -12082,17 +12161,27 @@ impl<
         threshold: Option<f64>,
     ) -> error::Returns<BagHeapValue> {
         let bytes = pos.board.len() + pos.bag.len() + pos.racks.iter().map(Vec::len).sum::<usize>();
-        self.heap_value(key, bytes, || match threshold {
-            Some(t) => BagHeapInput::Win(pos.clone(), t),
-            None => BagHeapInput::Node(pos.clone()),
+        self.heap_value(key, bytes, |spare| {
+            let mut kept = match spare {
+                Some(BagHeapInput::Node(kept) | BagHeapInput::Win(kept, _)) => kept,
+                _ => InBag::default(),
+            };
+            kept.clone_from(pos);
+            match threshold {
+                Some(t) => BagHeapInput::Win(kept, t),
+                None => BagHeapInput::Node(kept),
+            }
         })
     }
 
+    // the value at key, by a search on the heap: the one running, which asks
+    // for it as its next frame, else one of its own; input makes the frame's
+    // input from one a frame valued left, if any
     fn heap_value(
         &mut self,
         key: BagNeed,
         bytes: usize,
-        input: impl FnOnce() -> BagHeapInput,
+        input: impl FnOnce(Option<BagHeapInput>) -> BagHeapInput,
     ) -> error::Returns<BagHeapValue> {
         let ply = self.logical_ply();
         if let Some(heap) = self.heap.as_ref() {
@@ -12106,24 +12195,26 @@ impl<
             }
             self.stop_at_a_limit()?;
             let _snapshot = self.limits.reserve(bytes)?;
-            self.heap.as_mut().unwrap().next = Some(BagHeapFrame {
+            let heap = self.heap.as_mut().unwrap();
+            heap.next = Some(BagHeapFrame {
                 key,
                 ply,
-                input: input(),
+                input: input(heap.spare.pop()),
                 checked_splits: 0,
             });
             return Err(Box::new(NeedBagHeapValue));
         }
         self.stop_at_a_limit()?;
         let (slot, resumed) = self.valued.heap_pauses.start(&key, self.limits)?;
-        let mut heap = resumed.unwrap_or_else(BagHeap::new);
+        let mut heap =
+            resumed.unwrap_or_else(|| self.arena.heap.take().unwrap_or_else(BagHeap::new));
         let setup = (|| {
             if heap.stack.is_empty() && heap.next.is_none() {
                 let _snapshot = self.limits.reserve(bytes)?;
                 heap.next = Some(BagHeapFrame {
                     key: key.clone(),
                     ply,
-                    input: input(),
+                    input: input(heap.spare.pop()),
                     checked_splits: 0,
                 });
             }
@@ -12134,32 +12225,38 @@ impl<
             let _scratch = self
                 .limits
                 .reserve(2 * (std::mem::size_of::<PlyRoom>() + 3 * tiles))?;
-            Ok(BagArena::new(tiles, 1))
+            Ok(Box::new(BagArena::new(tiles, 1)))
         })();
-        let inner = match setup {
+        let mut inner = match setup {
             Ok(ready) => ready,
             Err(e) => {
-                self.valued.heap_pauses.finish(
-                    slot,
-                    key,
-                    (!heap.stack.is_empty() || heap.next.is_some()).then_some(heap),
-                );
+                let paused = !heap.stack.is_empty() || heap.next.is_some();
+                self.valued
+                    .heap_pauses
+                    .finish(slot, key, paused.then_some(heap));
                 return Err(e);
             }
         };
         let prior = self.exact;
         let arena_ply = self.ply;
-        let outer = std::mem::replace(self.arena, inner);
+        // the heap's arena in the search's place while it runs, the search's
+        // in the heap's box
+        std::mem::swap(self.arena, &mut inner);
         self.heap = Some(heap);
         let result = self.run_bag_heap();
         let mut heap = self.heap.take().unwrap();
-        heap.arena = Some(std::mem::replace(self.arena, outer));
+        std::mem::swap(self.arena, &mut inner);
+        heap.arena = Some(inner);
         self.ply = arena_ply;
         self.exact &= prior;
         let stopped = result.is_err() && self.limits.stopped.get();
-        self.valued
-            .heap_pauses
-            .finish(slot, key, stopped.then_some(heap));
+        if stopped {
+            self.valued.heap_pauses.finish(slot, key, Some(heap));
+        } else {
+            self.valued.heap_pauses.finish(slot, key, None);
+            heap.empty();
+            self.arena.heap = Some(heap);
+        }
         result
     }
 
@@ -12214,6 +12311,11 @@ impl<
             let heap = self.heap.as_mut().unwrap();
             match value {
                 Ok(value) => {
+                    // its input kept for a frame to come, where the memory
+                    // limit leaves room to keep it
+                    if room_in(limits.memory.as_ref(), &mut heap.spare, 1).is_ok() {
+                        heap.spare.push(frame.input);
+                    }
                     if heap.stack.is_empty() {
                         return Ok(value);
                     }
@@ -13054,8 +13156,14 @@ impl<
         if self.use_heap(&info.board, info.bag_len, info.exchanges) {
             let bytes = info.board.len() + info.rack.len() + info.unseen.len();
             let need = BagNeed::Info(key, self.key_ply());
-            let BagHeapValue::Info(win, margin) =
-                self.heap_value(need, bytes, || BagHeapInput::Info(info.clone()))?
+            let BagHeapValue::Info(win, margin) = self.heap_value(need, bytes, |spare| {
+                let mut kept = match spare {
+                    Some(BagHeapInput::Info(kept)) => kept,
+                    _ => InfoSet::default(),
+                };
+                kept.clone_from(info);
+                BagHeapInput::Info(kept)
+            })?
             else {
                 unreachable!("an info set's value");
             };
