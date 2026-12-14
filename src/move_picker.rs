@@ -4786,72 +4786,72 @@ pub fn seat_picker<
 #[command(arg(crate::twin!(preempty_final, "no-preempty-final")))]
 #[command(after_help = crate::flags::TWINS_HELP)]
 pub struct BotArgs {
-    #[arg(value_enum, default_value_t = SeatPicker::Hasty, help = "how the seat picks its moves")]
+    #[arg(value_enum, default_value_t = SeatPicker::Hasty, help = "how the player picks its moves")]
     pub picker: SeatPicker,
     #[arg(
         long = "winpct",
         value_name = "TABLE",
-        help = "the seat reads unfinished games' win chances from this win% table"
+        help = "the player reads unfinished games' win chances from this win% table"
     )]
     pub win_pct: Option<String>,
     #[arg(
         long,
         default_value_t = DEFAULT_NUM_SIM_PLIES as u8,
-        help = "the moves the seat's simmer plays out after each candidate"
+        help = "the moves the player's simmer plays out after each candidate"
     )]
     pub plies: u8,
     #[arg(
         long,
         default_value_t = DEFAULT_NUM_SIM_ITERS,
-        help = "the rollouts the seat's simmer makes for each move it picks"
+        help = "the rollouts the player's simmer makes for each move it picks"
     )]
     pub iters: u64,
     #[arg(
         long,
-        help = "the time the seat's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
+        help = "the time the player's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
     )]
     pub time_ms: Option<std::num::NonZeroU64>,
     #[arg(
         long,
-        help = "the seat's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
+        help = "the player's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
     )]
     #[arg(overrides_with = "fuzz_by_bag_twin")]
     pub fuzz_by_bag: bool,
     #[arg(
         long,
-        help = "the seat's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
+        help = "the player's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
     )]
     #[arg(overrides_with = "rollout_pool_twin")]
     pub rollout_pool: bool,
     #[arg(
         long,
-        help = "the seat values each move that empties the bag over every draw, less the opponent's best out play then"
+        help = "the player values each move that empties the bag over every draw, less the opponent's best out play then"
     )]
     #[arg(overrides_with = "preempty_twin")]
     pub preempty: bool,
     #[arg(
         long,
-        help = "use the pre-empty pick for the seat's final simmer pick too"
+        help = "use the pre-empty pick for the player's final simmer pick too"
     )]
     #[arg(overrides_with = "preempty_final_twin")]
     pub preempty_final: bool,
     #[arg(
         long,
         value_name = "POINTS",
-        help = "the seat, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
+        help = "the player, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
     )]
     pub window: Option<f64>,
     #[arg(
         long,
         value_name = "FILE",
-        help = "the seat adds to each of its moves' equity the positional term of this values file"
+        help = "the player adds to each of its moves' equity the positional term of this values file"
     )]
     pub positional: Option<String>,
     #[arg(
         long,
         value_enum,
         value_name = "PICKER",
-        help = "the seat picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
+        help = "the player picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     pub endgame: Option<EndPicker>,
     // the lowest level move_filter::Tilt::tilt_by_rng draws a tilt for: below
@@ -4862,7 +4862,7 @@ pub struct BotArgs {
         value_name = "LEVEL",
         allow_negative_numbers = true,
         value_parser = clap::value_parser!(i8).range(-5..),
-        help = "the seat's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
+        help = "the player's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
     )]
     pub tilt: Option<i8>,
 }
@@ -4914,14 +4914,14 @@ impl BotArgs {
     // and given for no seat that is never deft
     pub fn deft_window(&self) -> error::Returns<i32> {
         if self.window.is_some() && !self.ever_deft() {
-            return Err("a window is for a seat that is deft at some point".into());
+            return Err("a window is for a player that is deft at some point".into());
         }
         match self.window {
             None => Ok(DEFAULT_DEFT_WINDOW),
             Some(w) if w.is_finite() && w >= 0.0 => {
                 checked_rounded_millipoints(w * f64::from(equity::SCALE))
             }
-            Some(_) => Err("a deft seat's window is points, 0 or more".into()),
+            Some(_) => Err("a deft player's window is points, 0 or more".into()),
         }
     }
 

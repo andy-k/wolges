@@ -44,25 +44,25 @@ picker build for a single-threaded wasm target, which cannot host a tokio
 runtime at all. Picking a move is now a plain synchronous function call.
 
 
-MEASURING THE SIMMER: A TWO-SEAT COMPARE
+MEASURING THE SIMMER: A TWO-PLAYER COMPARE
 
-lab/leavegen.txt's leave compare measures leave tables: each seat picks its
-move by one greedy look at the board with its own table. The same command
-measures the simmer: with --p1-picker simmer and --p2-picker simmer each seat
-picks its move by running the full rollout instead of a single greedy look, and
-the two seats can each be configured differently. Every seat reads its own
-leave table and its own four options, named for its seat (--p1-picker,
---p1-winpct, --p1-plies, and --p1-iters for p1; the same with p2 for p2): how
-it picks a move, a win% table, the moves its simmer plays out after each
-candidate, and the rollouts it makes for each move it picks. Giving both seats
-identical options and expecting the result to land near 50% is a harness sanity
-check (an unbiased comparison should tie); giving them different options
-measures which one plays better.
+lab/leavegen.txt's leave compare measures leaves: each player picks its move by
+one greedy look at the board with its own table. The same command measures the
+simmer: with --p1-picker simmer and --p2-picker simmer each player picks its
+move by running the full rollout instead of a single greedy look, and the two
+players can each be configured differently. Every player reads its own leaves
+and its own four options, named for its player (--p1-picker, --p1-winpct,
+--p1-plies, and --p1-iters for p1; the same with p2 for p2): how it picks a
+move, a win% table, the moves its simmer plays out after each candidate, and
+the rollouts it makes for each move it picks. Giving both players identical
+options and expecting the result to land near 50% is a harness sanity check (an
+unbiased comparison should tie); giving them different options measures which
+one plays better.
 
-A seat does not have to sim at all. --p1-picker / --p2-picker take "hasty", the
-single greedy look and the default; "dynamic", the same look with every kept
-leave valued against the tiles still unseen, which needs a full-length leave
-table (census --full); "deft", the same look taking, among its moves within
+A player does not have to sim at all. --p1-picker / --p2-picker take "hasty",
+the single greedy look and the default; "dynamic", the same look with every
+kept leave valued against the tiles still unseen, which needs a full-length
+klv (census --full); "deft", the same look taking, among its moves within
 --p1-window points of its best (1 unless given), the one that leaves the board
 the fewest bingo lanes, with an eye on the bag: with it empty, deft goes out
 when that wins, and otherwise weighs each of its moves against the other side's
@@ -71,34 +71,34 @@ two to a rack's worth of tiles in the bag, it leaves exactly one there when a
 move within three points of its best can; or "simmer". So the question the
 simmer exists to answer -- is it worth anything over just taking the
 best-looking move? -- is one run of one subcommand, on the same deals, with the
-same leave table on both sides and nothing else differing. Twenty pairs at 200
-rollouts a move: the simming seat took 58.75%.
+same leaves on both sides and nothing else differing. Twenty pairs at 200
+rollouts a move: the simming player took 58.75%.
 
 That option is also the one to reach for when a run is too slow to finish. A
-hasty seat costs nothing, so a simmer-against-hasty run is about half the price
-of simmer-against-simmer and still answers "is this configuration any good"
-against a fixed reference, where two simming seats only answer "is it better
-than that other configuration".
+hasty player costs nothing, so a simmer-against-hasty run is about half the
+price of simmer-against-simmer and still answers "is this configuration any
+good" against a fixed reference, where two simming players only answer "is it
+better than that other configuration".
 
-Once the bag is empty, a seat can hand over to another picker: --p1-endgame /
---p2-endgame take "hasty" or "deft", so a simmer or a hasty seat can end its
-games as deft does, or a deft seat as hasty does; without it, a seat keeps its
-own picker to the end.
+Once the bag is empty, a player can hand over to another picker: --p1-endgame /
+--p2-endgame take "hasty" or "deft", so a simmer or a hasty player can end its
+games as deft does, or a deft player as hasty does; without it, a player keeps
+its own picker to the end.
 
-A deft seat can add a positional term to its moves' equity: --p1-positional /
+A deft player can add a positional term to its moves' equity: --p1-positional /
 --p2-positional FILE read its values, a line each: a premium square's word
 multiplier, its letter multiplier, its reach (the fewest tiles a play must
 place to cover it), and the points one such square adds, summed over the board
 after a move less the board before it; # starts a comment. Deft then weighs its
 moves in the order of the sums, its own rules unchanged; with every value 0 it
-plays as plain deft. A seat that hands over to deft once the bag is empty
+plays as plain deft. A player that hands over to deft once the bag is empty
 (--p1-endgame deft) ends its games as plain deft.
 
-As with leave tables, each game pair starts from the same deal with the seats
+As with leaves, each game pair starts from the same deal with the players
 swapped, so first-move advantage cancels between the two halves of the pair.
-Each seat's simmer is reseeded before every single move from a mix of the run's
-seed, the pair number, the game number, and the turn number, so the whole run
--- board positions, every rollout's random draws, the final result -- is a
+Each player's simmer is reseeded before every single move from a mix of the
+run's seed, the pair number, the game number, and the turn number, so the whole
+run -- board positions, every rollout's random draws, the final result -- is a
 deterministic function of the seed alone: replaying the same seed at any thread
 count reproduces the same numbers exactly.
 
@@ -194,9 +194,9 @@ for any margin-and-tile-count combination the table never saw enough of to have
 an entry. The table is handed to the simmer by reference and defaults to none,
 so a caller without one uses the sigmoid alone, unchanged.
 
-leave compare can give each simmer seat its own table (--p1-winpct /
+leave compare can give each simmer player its own table (--p1-winpct /
 --p2-winpct), or none for the sigmoid, to weigh the sigmoid against the
-empirical table directly, seat against seat.
+empirical table directly, player against player.
 
 
 OPTIONAL DETERMINISTIC PARALLEL ROLLOUTS

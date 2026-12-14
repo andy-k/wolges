@@ -3264,7 +3264,7 @@ enum Task {
             help = "16 for a klv16 (magpie-retro); a klv and a klv2 are told apart by their content"
         )]
         klv: Option<String>,
-        #[arg(value_name = "KLV", help = "the leave table")]
+        #[arg(value_name = "KLV", help = "the klv")]
         leaves: String,
         #[arg(help = "the csv to write")]
         out: String,
@@ -3323,7 +3323,7 @@ enum Task {
     },
     #[command(name = "klv-anagram-", about = "list all leaves with subanagram")]
     KlvAnagramSub {
-        #[arg(value_name = "KLV", help = "the leave table")]
+        #[arg(value_name = "KLV", help = "the klv")]
         leaves: String,
         #[arg(help = "the leaves to write")]
         out: String,
@@ -3332,7 +3332,7 @@ enum Task {
     },
     #[command(name = "klv-anagram", about = "list all leaves with anagram")]
     KlvAnagram {
-        #[arg(value_name = "KLV", help = "the leave table")]
+        #[arg(value_name = "KLV", help = "the klv")]
         leaves: String,
         #[arg(help = "the leaves to write")]
         out: String,
@@ -3341,7 +3341,7 @@ enum Task {
     },
     #[command(name = "klv-anagram+", about = "list all leaves with superanagram")]
     KlvAnagramSuper {
-        #[arg(value_name = "KLV", help = "the leave table")]
+        #[arg(value_name = "KLV", help = "the klv")]
         leaves: String,
         #[arg(help = "the leaves to write")]
         out: String,
@@ -3479,7 +3479,7 @@ enum Task {
     },
     #[command(about = "just copy out the kwg for further analysis")]
     KlvKwgExtract {
-        #[arg(value_name = "KLV", help = "the leave table")]
+        #[arg(value_name = "KLV", help = "the klv")]
         leaves: String,
         #[arg(help = "the kwg to write")]
         out: String,
@@ -3511,7 +3511,7 @@ example for i7-8700B (192 kB, 6 cores, 8-way set assoc): 64 8 64.",
     },
     #[command(about = "read klv/klv2 file, save quackle superleaves (english/french)")]
     QuackleMakeSuperleaves {
-        #[arg(value_name = "KLV", help = "the leave table")]
+        #[arg(value_name = "KLV", help = "the klv")]
         leaves: String,
         #[arg(help = "the superleaves to write")]
         out: String,
@@ -3558,7 +3558,7 @@ example for i7-8700B (192 kB, 6 cores, 8-way set assoc): 64 8 64.",
 
 #[derive(clap::Parser)]
 #[command(
-    about = "read word graphs, leave tables and other lexicon files",
+    about = "read word graphs, klvs, and other word and leave files",
     version = wolges::VERSION,
     arg_required_else_help = true,
     after_help = concat!(

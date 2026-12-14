@@ -1077,15 +1077,15 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "player N human",
-                "a person plays seat N, its racks dealt by the shell and shown (both seats, at first)",
+                "a person plays as player N, its racks dealt by the shell and shown (both players, at first)",
             ),
             (
                 "player N given",
-                "a person plays seat N, its racks never dealt: only typed in, or shown by its moves",
+                "a person plays as player N, its racks never dealt: only typed in, or shown by its moves",
             ),
             (
                 "player N bot [PICKER] [SETTINGS]",
-                "the computer plays seat N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a seat, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --fuzz-by-bag, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, a winning move first, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
+                "the computer plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --fuzz-by-bag, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, a winning move first, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
             ),
             (
                 "nick N NAME [--nick NICK]",
@@ -1101,7 +1101,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "rotate",
-                "every seat's player (human, given, or bot) and names move one seat on, the last seat's to seat 1, from the next new (the names kept by new same only: new names each seat by its default names)",
+                "every player's kind (human, given, or bot) and names move one player on, the last player's to player 1, from the next new (the names kept by new same only: new names each player by its default names)",
             ),
         ],
     ),
@@ -1219,11 +1219,11 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ("gen N", "list the side to move's N best moves by equity"),
             (
                 "kibitz N|off",
-                "list the side to move's N best moves by equity as gen does, once its whole rack is known (dealt, or typed in for a seat given); off (as at first) stops it",
+                "list the side to move's N best moves by equity as gen does, once its whole rack is known (dealt, or typed in for a player given); off (as at first) stops it",
             ),
             (
                 "reply N",
-                "list them with the opponent's best reply to each, over every rack they could hold, weighed as a sim weighs them (with the tiles a seat given is known to hold): its mean, spread, and chance to bingo, and the move's equity less the mean",
+                "list them with the opponent's best reply to each, over every rack they could hold, weighed as a sim weighs them (with the tiles a player given is known to hold): its mean, spread, and chance to bingo, and the move's equity less the mean",
             ),
             (
                 "reply N known TILES",
@@ -1564,7 +1564,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "cgp load CGP",
-                "start a new game from a CGP line, the rest of the line: its board, its racks (the side to move's first, as player 1; another's the tiles known on it), its scores, and its scoreless turns, each seat given; its last move (lm, its tiles played through in parentheses) played into the position before it where it can be; its challenge rule (cr) set where the shell has one like it; its lexicon (lex) and its rules' numbers said where they are not the session's; the rest of it read and left; logged as the commands it runs. CGP has no passes in a row and no exchanges made, so both start at 0",
+                "start a new game from a CGP line, the rest of the line: its board, its racks (the side to move's first, as player 1; another's the tiles known on it), its scores, and its scoreless turns, each player given; its last move (lm, its tiles played through in parentheses) played into the position before it where it can be; its challenge rule (cr) set where the shell has one like it; its lexicon (lex) and its rules' numbers said where they are not the session's; the rest of it read and left; logged as the commands it runs. CGP has no passes in a row and no exchanges made, so both start at 0",
             ),
             (
                 "cgp save [FILE]",

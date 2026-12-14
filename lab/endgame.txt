@@ -1,13 +1,13 @@
 THE ENDGAME SOLVER: EXACT PLAY ONCE THE BAG IS EMPTY
 
-Every leave table in this repo (lab/leavegen.txt) values a kept rack by an
+Every set of leaves in this repo (lab/leavegen.txt) values a kept rack by an
 estimate, because the rest of the game is still unknown -- more tiles will be
 drawn, the opponent's rack is hidden. Once the tile bag is empty, neither of
 those is true any more: every tile still in play is either on the board or on a
 rack, so with both racks known the whole rest of the game is just a finite,
 fully-visible sequence of plays and passes. Leave values stop applying at that
 point -- lab/leavegen.txt notes that with an empty bag no tiles are drawn, so
-the leave table is not consulted there; this file is about solving that fully-
+the leaves are not consulted there; this file is about solving that fully-
 visible tail exactly, by negamax game-tree search (search every legal reply, at
 each ply picking whichever line values best for the player to move, alternating
 who that is) with iterative deepening (search one ply deeper each pass, using
@@ -143,4 +143,4 @@ Use --preset or --preset-file, --tiles or --tiles-file, --board or
 --board-file, and the flag of each rules key of a preset file (--rules,
 --rack-size, --players, --bingo-bonus, and the rest) to specify the game (see
 lab/leavegen.txt). Use --kbwg for a word graph with wider node indices. This
-command takes two seats.
+command takes two players.

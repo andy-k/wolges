@@ -57,7 +57,7 @@ Good leaves in minutes, the census alone:
 cargo run --release --bin leave -- census CSW24.kwg - - 3x256,2048
 ```
 
-Two leave tables played against each other:
+Two klvs played against each other:
 
 ```
 cargo run --release --bin leave -- compare CSW24.kwg a.klv2 b.klv2 1000000
