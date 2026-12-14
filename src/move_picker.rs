@@ -4424,18 +4424,21 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     (simmer.num_sim_iters).ok_or("a sim begun by its caller picks no move")?;
                 let result = match opponents {
                     Opponents::Infer(last, carried) => {
-                        // the leaves inferred from the last move, packed and
-                        // shared with the simmer, not copied
+                        // the leaves inferred from the last move, of the
+                        // player before the mover, packed and shared with the
+                        // simmer, not copied
+                        let players = game_state.players.len();
+                        let before = (usize::from(game_state.turn) + players - 1) % players;
                         let inferred = match last {
-                            Some(last) if game_state.players.len() == 2 => {
+                            Some(last) => {
                                 simmer.infer_kept(rack, last, Some(carried))?;
                                 Some(simmer::KeptLeaves {
-                                    seat: 1 - game_state.turn,
+                                    seat: before as u8,
                                     leaves: simmer.inferred.clone(),
                                     racks: simmer.exchanged.clone(),
                                 })
                             }
-                            _ => None,
+                            None => None,
                         };
                         simmer.turn_clock = t0.zip(simmer.turn_time);
                         simmer.begin_decision_of(
