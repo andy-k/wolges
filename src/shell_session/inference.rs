@@ -155,8 +155,8 @@ impl Session {
 
     // infer export with a file name: the inference of the position shown, as
     // infer show has it, its bytes (inferred::Inferred::write_bytes) to that
-    // file, a new file
-    pub(super) fn infer_export(&mut self, path: &str) -> error::Returns<()> {
+    // file, a new file unless replace
+    pub(super) fn infer_export(&mut self, path: &str, replace: bool) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -166,7 +166,8 @@ impl Session {
         let bytes = &mut self.infer_scratch.placed;
         bytes.clear();
         made.write_bytes(bytes)?;
-        wolges::whole_file::write_whole(path, false, |file| Ok(file.write_all(bytes)?))
+        let path = super::path_to_write(path.into(), replace);
+        wolges::whole_file::write_whole(path, replace, |file| Ok(file.write_all(bytes)?))
     }
 
     // infer import with a file name: an inference's bytes, as infer export
