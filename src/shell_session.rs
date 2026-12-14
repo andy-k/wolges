@@ -1493,7 +1493,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "memory reserve MIB",
-                "start an endgame solve's table at MIB mebibytes, held to half the endgame cap (0 for the smallest, as at first)",
+                "start an endgame solve's table at MIB mebibytes (0 for the smallest, as at first)",
             ),
             (
                 "memory sim GB",
@@ -4339,11 +4339,7 @@ impl Session {
             &mut self.endgame_solvers,
             &mut self.seats_endgame_solvers,
         );
-        // the table reserved, held to half the cap, as a growing table holds
-        // its old buckets beside the new ones
-        let reserve = (self.memory.as_ref()).map_or(self.table_reserve, |cap| {
-            self.table_reserve.min(cap.bytes / 2)
-        });
+        let reserve = self.table_reserve;
         let mut solver = match kept.remove(path) {
             Some(mut solver) => {
                 if renew {
