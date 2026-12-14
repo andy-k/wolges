@@ -251,6 +251,10 @@ pub(crate) enum Command {
         words: Vec<String>,
     },
     Size,
+    Quote {
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
     Pwd,
     Cd {
         dir: Option<String>,
@@ -1078,6 +1082,12 @@ mod tests {
             assert_eq!(written(short), written(long), "{short}");
             assert!(read(short).is_ok(), "{short}");
         }
+    }
+
+    // quote takes a word starting with - as it is
+    #[test]
+    fn quote_takes_any_words() {
+        assert!(read("quote --x").is_ok());
     }
 
     // l -s, list written short, takes its switch
