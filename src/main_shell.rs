@@ -210,9 +210,11 @@ fn main() -> error::Returns<()> {
                     // a command of its own, run in the order pasted
                     Ok(text) => shell.typed.extend(text::lines(&text).map(String::from)),
                     Err(rustyline::error::ReadlineError::Interrupted) => {}
+                    // the end of the input is an exit typed: at a terminal
+                    // with moves not saved, it asks first as exit does
                     Err(rustyline::error::ReadlineError::Eof) => {
                         writeln!(std::io::stdout(), "CTRL-D")?;
-                        break;
+                        shell.typed.push_back("exit".into());
                     }
                     Err(err) => {
                         writeln!(std::io::stdout(), "Error: {err:?}")?;

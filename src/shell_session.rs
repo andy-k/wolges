@@ -1657,7 +1657,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "exit",
-                "leave the shell; typed at a terminal while the game has moves changed since save, gcg save, cgp save FILE, gcg load, or cgp load, it asks to be typed again first",
+                "leave the shell (Ctrl-D too); typed at a terminal while the game has moves changed since save, gcg save, cgp save FILE, gcg load, or cgp load, it asks to be typed again first",
             ),
         ],
     ),
