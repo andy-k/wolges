@@ -45,7 +45,7 @@ struct Cli {
         help = "write each bag-empty position the games reach to FILE, as endgame --batch reads"
     )]
     harvest: Option<String>,
-    #[arg(long, value_name = "N", help = "stop after N games (default: never)")]
+    #[arg(long, value_name = "N", help = "stop after N games [default: never]")]
     games: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]

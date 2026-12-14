@@ -25,17 +25,17 @@ options (each switch, a flag with no value, also takes its twin: --no-lean for
 --lean; the later of the two wins):
   --generations N[:S],...
                     the self-play generations, comma separated, each a game
-                    count N, or N:S to force every rack to S samples. Default
-                    10000000,10000000.
+                    count N, or N:S to force every rack to S samples
+                    (default: 10000000,10000000).
   --recipe RECIPE   board counts for the census, comma separated, each N or KxN
-                    (K generations of N boards). Default 3x256,2048.
+                    (K generations of N boards) (default: 3x256,2048).
   --completion-weights  weight the census by draws after setting aside the
                     leave.
   --per-board-centering  center leaves on their own board in the census.
                     A folder's tables keep the census options they were made
                     with (census.estimator); other options need a fresh one.
   --weight W        how much of the self-play table to take in the blend: 0 is
-                    the census alone, 1 self-play alone. Default 0.5.
+                    the census alone, 1 self-play alone (default: 0.5).
   --census-blend W  play no self-play: run the census twice, as given
                     (census.klv2) and with --completion-weights
                     (census-weighted.klv2), and blend them, W of the second:
@@ -45,7 +45,7 @@ options (each switch, a flag with no value, also takes its twin: --no-lean for
   --seed S          fix the self-play generations' seeds: S for the first, one
                     more for each after it. Omitted means each picks one and
                     prints it.
-  --threads N       worker threads for every leave run. Default every core.
+  --threads N       worker threads for every leave run (default: every core).
   --lean            play the games with the lean arm (less memory, slower).
   --racks           before each self-play generation, make the rack table of
                     the leaves it plays with (leave racks, to leaves.krt,
@@ -53,7 +53,7 @@ options (each switch, a flag with no value, also takes its twin: --no-lean for
                     and play with it, faster on a classic game.
   --leave-bin PATH  run this leave binary (a profile-guided build, say) in
                     place of cargo run --release --bin leave.
-  the game, as leave takes it (see leave --help): --preset NAME (default
+  the game, as leave takes it (see leave --help): --preset NAME (default:
   english) or --preset-file FILE, --tiles NAME or --tiles-file FILE,
   --board NAME or --board-file FILE, and each rules key of a preset file:
   --rules classic|jumbled|woadwage|jumbled-woadwage, --rack-size N,
