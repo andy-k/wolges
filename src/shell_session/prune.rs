@@ -39,11 +39,7 @@ impl Session {
                     builder,
                 )?
                 .ok_or("the memory limit leaves no room for the pruned graph")?;
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)?
-                    .write_all(bytes)?;
+                wolges::whole_file::write_whole(path, false, |file| Ok(file.write_all(bytes)?))?;
             }
             _ => return Err(USAGE.into()),
         }

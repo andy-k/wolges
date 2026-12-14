@@ -166,12 +166,7 @@ impl Session {
         let bytes = &mut self.infer_scratch.placed;
         bytes.clear();
         made.write_bytes(bytes)?;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        file.write_all(bytes)?;
-        Ok(())
+        wolges::whole_file::write_whole(path, false, |file| Ok(file.write_all(bytes)?))
     }
 
     // infer import with a file name: an inference's bytes, as infer export
