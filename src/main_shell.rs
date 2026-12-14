@@ -95,7 +95,10 @@ fn main() -> error::Returns<()> {
             endgame_watch::memory_limit(cli.max_memory)?,
         );
     }
-    let mut rl = rlhelper::new_rl_editor()?;
+    let mut rl = rlhelper::new_rl_editor(
+        shell_session::commands::completions(),
+        shell_session::commands::SHORT_FORMS,
+    )?;
     // Ctrl-C at the prompt does nothing: the line typed stays
     rl.bind_sequence(rustyline::KeyEvent::ctrl('C'), rustyline::Cmd::Noop);
     let terminal = std::io::stdin().is_terminal();

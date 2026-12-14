@@ -988,9 +988,10 @@ fn preset_args(words: &[String]) -> Result<(game_args::GameArgs, bool), clap::Er
     Ok((game_args, named))
 }
 
-// the preset command's flags: the programs' game options, a preset's name a
-// word of its own, and --file for --preset-file
-fn preset_command() -> clap::Command {
+// preset's words as clap reads them (Tab completes them so): the programs'
+// game options, a preset's name a word of its own, and --file for
+// --preset-file
+pub(crate) fn preset_command() -> clap::Command {
     <game_args::GameArgs as clap::Args>::augment_args(
         clap::Command::new("preset")
             .no_binary_name(true)

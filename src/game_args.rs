@@ -17,6 +17,7 @@ pub struct GameArgs {
     #[arg(
         long,
         value_name = "FILE",
+        value_hint = clap::ValueHint::FilePath,
         conflicts_with = "preset",
         help = "a preset file, instead of a bundled preset"
     )]
@@ -30,6 +31,7 @@ pub struct GameArgs {
     #[arg(
         long = game_config::TILES_FILE_KEY,
         value_name = "FILE",
+        value_hint = clap::ValueHint::FilePath,
         conflicts_with = "tiles",
         help = "a tiles file, instead of the preset's tiles"
     )]
@@ -43,6 +45,7 @@ pub struct GameArgs {
     #[arg(
         long = game_config::BOARD_FILE_KEY,
         value_name = "FILE",
+        value_hint = clap::ValueHint::FilePath,
         conflicts_with = "board",
         help = "a board file, instead of the preset's board"
     )]

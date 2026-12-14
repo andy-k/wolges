@@ -31,9 +31,11 @@ pub(crate) struct Rest {
 #[derive(Clone, clap::Subcommand)]
 pub(crate) enum Command {
     Kwg {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         file: String,
     },
     Klv {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         file: String,
         racks: Option<String>,
     },
@@ -174,7 +176,7 @@ pub(crate) enum Command {
     },
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Prune {
-        #[arg(required = true)]
+        #[arg(required = true, value_hint = clap::ValueHint::FilePath)]
         file: Option<String>,
         #[arg(long)]
         replace: bool,
@@ -231,11 +233,13 @@ pub(crate) enum Command {
     },
     Log,
     Save {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         file: Option<String>,
         #[arg(long)]
         replace: bool,
     },
     Source {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         file: String,
     },
     Gcg {
@@ -257,6 +261,7 @@ pub(crate) enum Command {
     },
     Pwd,
     Cd {
+        #[arg(value_hint = clap::ValueHint::DirPath)]
         dir: Option<String>,
     },
     Exit,
@@ -657,6 +662,7 @@ pub(crate) enum View {
 #[derive(Clone, clap::Subcommand)]
 pub(crate) enum Gcg {
     Save {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         file: Option<String>,
         #[arg(short = 's', long)]
         shown: bool,
@@ -665,10 +671,11 @@ pub(crate) enum Gcg {
     },
     Load(GcgLoad),
     Words {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         out: String,
         #[arg(long)]
         replace: bool,
-        #[arg(required = true, value_name = "PATH")]
+        #[arg(required = true, value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
         paths: Vec<String>,
     },
 }
@@ -679,6 +686,7 @@ pub(crate) enum Gcg {
 #[derive(Clone, clap::Args)]
 #[group(required = true, multiple = false)]
 pub(crate) struct GcgLoad {
+    #[arg(value_hint = clap::ValueHint::FilePath)]
     pub(crate) file: Option<String>,
     #[arg(short = 'w', long, value_name = "ID")]
     pub(crate) woogles: Option<String>,
@@ -723,11 +731,13 @@ pub(crate) enum Infer {
         n: usize,
     },
     Export {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         file: String,
         #[arg(long)]
         replace: bool,
     },
     Import {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         file: String,
     },
     Fuzz {
@@ -747,8 +757,15 @@ pub(crate) enum Memory {
 
 #[derive(Clone, clap::Subcommand)]
 pub(crate) enum Evict {
-    Kwg { file: String },
-    Klv { file: String, racks: Option<String> },
+    Kwg {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        file: String,
+    },
+    Klv {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        file: String,
+        racks: Option<String>,
+    },
 }
 
 #[derive(Clone, clap::Subcommand)]
@@ -758,6 +775,7 @@ pub(crate) enum Cgp {
         cgp: Vec<String>,
     },
     Save {
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         file: Option<String>,
     },
 }
@@ -815,6 +833,26 @@ static COMMANDS: std::sync::LazyLock<std::sync::Mutex<clap::Command>> =
         command.build();
         std::sync::Mutex::new(command)
     });
+
+// the commands as Tab completes them: each as clap reads it, but preset, bot,
+// and player N bot as their own flags read them (the bot's picker and
+// settings)
+pub(crate) fn completions() -> clap::Command {
+    let bot = || <wolges::move_picker::BotArgs as clap::CommandFactory>::command().name("bot");
+    let commands = COMMANDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut root = clap::Command::new("shell");
+    for sub in commands.get_subcommands() {
+        root = root.subcommand(match sub.get_name() {
+            "preset" => super::preset_command(),
+            "bot" => bot(),
+            "player" => sub.clone().mut_subcommand("bot", |_| bot()),
+            _ => sub.clone(),
+        });
+    }
+    root
+}
 
 // each subcommand of command (path its words), and theirs, given as usage the
 // help rows whose words start with its path (but the short forms), a word of
