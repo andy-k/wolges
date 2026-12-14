@@ -244,7 +244,7 @@ every third turn from the first board with tiles on it, takes a snapshot of
 the board, until the bag is empty (with an empty bag no tiles are drawn, so
 the leave table is not consulted there).
 
-At each snapshot it draws several random groups of tiles -- from the whole
+At each snapshot it draws --draws N random groups of tiles -- from the whole
 starting bag -- keeps the least likely group, meaning the rarest,
 hardest-to-draw combination, and then forms every full rack that can be made
 from that group, valuing each rack's best play on that board. Drawing from the
@@ -1036,9 +1036,10 @@ With --completion-weights ("The exact per-board census") the census took
 99.78, both by this recipe; the mixed table above still beat it.
 
 Board sampling (gilles) -- sample-efficient, a touch slower, no stronger. It
-manufactures rare racks by snapshotting midgame boards.
+manufactures rare racks by snapshotting boards. Here each snapshot draws 10
+groups, as GillesB's method does:
 
-    ./genleaves.sh --gilles --preset english 2000000 2000000 2000000
+    ./genleaves.sh --gilles --draws 10 --preset english 2000000 2000000 2000000
 
 The genleaves.sh arguments are explained under "Running genleaves.sh" below.
 
@@ -1083,6 +1084,8 @@ Options, each written before the counts:
   --seed SEED   fix each generation's seed: SEED for the first, one more for
                 each after it (default: each picks one and prints it)
   --gilles      collect samples by board sampling instead of self-play autoplay
+  --draws N     with --gilles, the groups drawn at each snapshot, the least
+                likely kept (leave gilles --draws)
   --census      collect samples by census board sampling instead of self-play
                 autoplay; each generation's table then also values the full
                 racks, and unless --full the last one's leaves without them

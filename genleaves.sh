@@ -47,6 +47,8 @@ options (each switch, a flag with no value, also takes its twin: --no-full for
                 each after it (default: each picks one and prints it)
   --gilles      collect samples via GillesB board sampling instead
                 of autoplay. each count is a number of games.
+  --draws N     with --gilles, the groups drawn at each snapshot, the least
+                likely kept (leave gilles --draws; needed with --gilles)
   --census      collect samples via census board sampling instead of
                 autoplay: a board from each game, every full rack drawable
                 from its unseen tiles valued on it. a count's :N keeps its
@@ -89,6 +91,7 @@ full_mode=""
 klv_format="2"
 logs_mode=""
 gilles_mode=""
+draws=""
 census_mode=""
 completion_weights=""
 per_board_centering=""
@@ -138,6 +141,10 @@ while [ "$#" -gt 0 ]; do
     --no-gilles)
       gilles_mode=""
       shift
+      ;;
+    --draws)
+      draws="${2:?--draws needs a number}"
+      shift 2
       ;;
     --census)
       census_mode=1
@@ -304,6 +311,11 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 
+if [ "$gilles_mode" ] && [ -z "$draws" ]; then
+  echo "--gilles needs --draws N" >&2
+  exit 2
+fi
+
 # buildlex reads the leaves with the game's tiles: --tiles or --tiles-file,
 # else the preset's (a bundled preset's tiles have its name, less a jumbled-
 # or woadwage- in front, those presets playing another game on the same
@@ -465,7 +477,7 @@ for full_arg in "$@"; do
     mv -fv "$(ls -1td census-leaves-*.csv | head -1)" census-leaves.csv
     mv -fv "$(ls -1td census-leaves-*.klv2 | head -1)" census-leaves.klv2
   elif [ "$gilles_mode" ]; then
-    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+--seed "$gen_seed"}
+    time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} "$gilles_subcommand" ${lean_mode:+--lean} "${racks_flag[@]}" --draws "$draws" "$kwg" "$last_leave"{,} "$before_colon" ${gen_seed:+--seed "$gen_seed"}
     summary_file="$(ls -1td gilles-summary-* | head -1)"
     echo "$summary_file"
     mv -fv "$summary_file" "summary${num_processed}.csv"
