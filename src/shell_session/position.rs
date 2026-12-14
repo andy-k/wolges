@@ -250,7 +250,7 @@ mod tests {
         }
         let text = first.gcg_text().unwrap();
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         let (state, again) = (&first.state, &second.state);
         assert_eq!(again.board_tiles, state.board_tiles);
         assert_eq!(again.turn, state.turn);
@@ -277,7 +277,7 @@ mod tests {
             "#rack2 J\n",
         );
         let mut third = session();
-        third.load_moves(&gcg_moves(text).unwrap()).unwrap();
+        third.load_moves(&mut gcg_moves(text).unwrap()).unwrap();
         assert_eq!(third.gcg_text().unwrap(), text);
         let state = &third.state;
         assert_eq!(points(state), [(272, 0), (444, 0)]);
@@ -288,7 +288,7 @@ mod tests {
         let lone = "#note starting position: 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15\n";
         let text = format!("{lone}>p1: AETAETE 8G AT +4 4\n");
         let mut fourth = session();
-        fourth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        fourth.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         let gcg = fourth.gcg_text().unwrap();
         assert!(gcg.contains(&format!("{lone}>p1: ")), "{gcg}");
         assert!(fourth.game.as_ref().unwrap().position.is_none());
@@ -300,7 +300,7 @@ mod tests {
         );
         let text = format!("{notes}>p1: AETAETE 8G AT +4 4\n");
         let mut fifth = session();
-        fifth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        fifth.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         let gcg = fifth.gcg_text().unwrap();
         assert!(gcg.contains("#note before any move\n>p1: "), "{gcg}");
         assert!(fifth.game.as_ref().unwrap().position.is_some());
