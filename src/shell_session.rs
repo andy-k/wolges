@@ -3629,10 +3629,10 @@ impl Session {
                 {
                     return Err("that note would not read back from GCG as itself".into());
                 }
+                // a note changes no move: the moves ahead stay
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     let last = game.at.checked_sub(1).ok_or("no move to note")?;
-                    game.cut();
                     game.turns[last].after.push(After::Note(text));
                     Ok(())
                 })?;
