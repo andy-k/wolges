@@ -6968,12 +6968,22 @@ impl<
     // only if search
     #[inline]
     fn keep_line(&mut self, of: (u64, u8, i8), player_idx: u8, search: bool) -> error::Returns<()> {
-        let mut plies = (self.work_buffer.line.take()).map_or_else(Vec::new, |line| line.plies);
+        // the line read into the one kept, its box and its room
+        let mut kept = self.work_buffer.line.take();
+        let mut plies =
+            (kept.as_mut()).map_or_else(Vec::new, |line| std::mem::take(&mut line.plies));
         let check_limits = std::mem::replace(&mut self.work_buffer.check_limits, false);
         let found = self.collect_pv_of(player_idx, &mut plies, search);
         self.work_buffer.check_limits = check_limits;
         let start = found?;
-        self.work_buffer.line = Some(Box::new(Line { of, start, plies }));
+        let line = Line { of, start, plies };
+        self.work_buffer.line = Some(match kept {
+            Some(mut kept) => {
+                *kept = line;
+                kept
+            }
+            None => Box::new(line),
+        });
         Ok(())
     }
 
