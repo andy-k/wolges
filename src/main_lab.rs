@@ -50,8 +50,12 @@ struct InferFit {
         help = "how the mover picks its moves"
     )]
     mover: SeatPicker,
-    #[arg(long, default_value_t = move_picker::DEFAULT_NUM_SIM_ITERS, help = "rollouts a move")]
-    iters: u64,
+    #[arg(
+        long,
+        required_if_eq_any([("mover", "simmer"), ("mover", "simmer-dynamic-root")]),
+        help = "rollouts a move, of a mover that sims"
+    )]
+    iters: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
@@ -97,7 +101,7 @@ struct SimRecall {
     positions: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
-    #[arg(long, default_value_t = move_picker::DEFAULT_NUM_SIM_ITERS, help = "the decision's iterations")]
+    #[arg(long, help = "the decision's iterations")]
     iters: u64,
     #[arg(long, default_value_t = move_picker::SIMMER_FIELD.max_gen, help = "the decision's tile plays")]
     field: usize,
@@ -1232,11 +1236,13 @@ fn fit_log_likelihood(moves: &[FitMove], buckets: &[(i32, f64)], fuzz: f64) -> f
         .sum()
 }
 
+// what infer_fit takes beyond the game; the rollouts a move are given for a
+// mover that sims, which alone reads them
 struct InferFitParams {
     num_games: u64,
     seed: Option<u64>,
     threads: usize,
-    num_sim_iters: u64,
+    num_sim_iters: Option<u64>,
     mover: SeatPicker,
     lean: bool,
     quiet: bool,
@@ -1302,7 +1308,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
         "infer-fit: the mover {}{}, the watcher hasty; {num_games} games{}",
         picker_name(mover.clone()),
         if matches!(mover, SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot) {
-            format!(" ({num_sim_iters} rollouts a move)")
+            format!(" ({} rollouts a move)", num_sim_iters.unwrap_or_default())
         } else {
             String::new()
         },
@@ -1342,7 +1348,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                     SeatParams {
                         dynamic_leaves: dyn_ref,
                         simmer_params: move_picker::SimmerParams {
-                            num_sim_iters,
+                            num_sim_iters: num_sim_iters.unwrap_or_default(),
                             num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
                             sim_threads: 1,
                             win_pct_table: None,
