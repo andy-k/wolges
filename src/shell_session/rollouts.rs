@@ -492,11 +492,14 @@ impl Session {
     // and a standard deviation), its static equity, and each ply's score and
     // share of whole racks played
     fn sim_show(&mut self, n: usize, out: &mut impl Write) -> error::Returns<()> {
-        let state = self.state.clone();
         let walk = self.walk_vocab()?;
-        let snapshot =
-            movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
+        let snapshot = movegen::BoardSnapshot::new(
+            &self.state.board_tiles,
+            &self.game_config,
+            &walk,
+            &self.klv,
+        );
         let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
         writeln!(out, "{} iterations", shell_sim.sim.iterations())?;
         let plies = shell_sim.sim.listed_plies();
@@ -551,12 +554,15 @@ impl Session {
     // standard deviation
     fn sim_against(&mut self, held: &commands::Held) -> error::Returns<()> {
         let held = self.sim_held(held)?;
-        let state = self.state.clone();
         let walk = self.walk_vocab()?;
-        let snapshot =
-            movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
         let mut out = self.out();
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
+        let snapshot = movegen::BoardSnapshot::new(
+            &self.state.board_tiles,
+            &self.game_config,
+            &walk,
+            &self.klv,
+        );
         let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
         let shown = |play: &movegen::Play| -> error::Returns<String> {
             let text = coordinates::written(play.fmt(&snapshot)?.to_string());
