@@ -208,13 +208,18 @@ pub struct RolloutPolicy {
 // a candidate's value over every rack the opponent can hold, each weighed by
 // its chance: the means of what its rollouts give (sim_objective's, the spread
 // in points, the chance to win, and the spread's parts in points and in
-// leaves)
+// leaves), and how many racks it was rolled out on (deals) and on how many of
+// them the game ended lost or tied for the mover (the rest won), each rack
+// counted once whatever its chance
 pub struct ExactRow {
     pub objective: f64,
     pub equity: f64,
     pub win_rate: f64,
     pub points: f64,
     pub leaves: f64,
+    pub deals: usize,
+    pub lost: usize,
+    pub tied: usize,
 }
 
 // a rollout's endgame searched once its bag is empty after its candidate, in
@@ -1189,6 +1194,56 @@ where
     pub fn keep_exact_row(&mut self, play: &movegen::Play, row: Option<ExactRow>) {
         self.exact_rows
             .push((play.clone(), row.map(std::sync::Arc::new)));
+    }
+
+    // the play's value over every deal (emptying_deals), each rolled out once
+    // by roll (giving the rollout's objective, its change in spread, and its
+    // chance to win, as a sim's iteration rolls one out), kept on the simmer,
+    // which is left prepared as pristine is; for a play no deal lists, that it
+    // has none. A deal's game is lost or tied by the sign of the spread it
+    // ends with (final_equity_spread), as compute_win_prob reads an ended one
+    pub fn value_every_deal(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        pristine: &game_state::GameState,
+        play: &movegen::Play,
+        mut roll: impl FnMut(&mut Self) -> error::Returns<(f64, i32, f64)>,
+    ) -> error::Returns<()> {
+        self.restore_prepared(pristine);
+        let Some(deals) = self.emptying_deals(game_config, play) else {
+            self.keep_exact_row(play, None);
+            return Ok(());
+        };
+        let mut row = ExactRow {
+            objective: 0.0,
+            equity: 0.0,
+            win_rate: 0.0,
+            points: 0.0,
+            leaves: 0.0,
+            deals,
+            lost: 0,
+            tied: 0,
+        };
+        for i in 0..deals {
+            self.restore_prepared(pristine);
+            let chance = self.deal_listed(i)?;
+            let (value, sim_spread, win_prob) = roll(self)?;
+            match self.final_equity_spread()?.signum() {
+                -1 => row.lost += 1,
+                0 => row.tied += 1,
+                _ => {}
+            }
+            let (points, leaves) = self.final_spread_and_leaves()?;
+            let points = (points.checked_sub(self.initial_score_spread)).ok_or("score overflow")?;
+            row.objective += chance * value;
+            row.equity += chance * spread_points(sim_spread);
+            row.win_rate += chance * win_prob;
+            row.points += chance * spread_points(points);
+            row.leaves += chance * spread_points(leaves);
+        }
+        self.restore_prepared(pristine);
+        self.keep_exact_row(play, Some(row));
+        Ok(())
     }
 
     // for a placement that empties the bag (placing at least as many tiles as

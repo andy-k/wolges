@@ -687,10 +687,8 @@ struct RowsOf<'a, 'g, N: kwg::Node, L: kwg::Node> {
 }
 
 impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
-    // the play's value over every deal (simmer::Simmer::emptying_deals), each
-    // rolled out once as an iteration rolls it out, kept on the simmer, which
-    // is left prepared as pristine is; for a play no deal lists, that it has
-    // none
+    // the play's value over every deal (simmer::Simmer::value_every_deal),
+    // each rolled out once as an iteration rolls it out
     fn value_every_deal<const LEAN: bool, R: rand::Rng + SeedableRng + simmer::CopyState>(
         &self,
         simmer: &mut simmer::Simmer<R>,
@@ -698,51 +696,24 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         play: &movegen::Play,
         late: Option<&movegen::Vocab<kwg::Node24>>,
     ) -> error::Returns<()> {
-        simmer.restore_prepared(pristine);
-        let Some(deals) = simmer.emptying_deals(self.game_config, play) else {
-            simmer.keep_exact_row(play, None);
-            return Ok(());
-        };
-        let mut row = simmer::ExactRow {
-            objective: 0.0,
-            equity: 0.0,
-            win_rate: 0.0,
-            points: 0.0,
-            leaves: 0.0,
-        };
-        for i in 0..deals {
-            simmer.restore_prepared(pristine);
-            let chance = simmer.deal_listed(i)?;
-            let (value, sim_spread, win_prob) = match late {
-                Some(late) => rollout_objective::<LEAN, _, _, _>(
-                    simmer,
-                    self.game_config,
-                    late,
-                    self.klv,
-                    (play, false),
-                    self.win_pct_table,
-                )?,
-                None => rollout_objective::<LEAN, _, _, _>(
-                    simmer,
-                    self.game_config,
-                    self.graphs,
-                    self.klv,
-                    (play, false),
-                    self.win_pct_table,
-                )?,
-            };
-            let (points, leaves) = simmer.final_spread_and_leaves()?;
-            let points =
-                (points.checked_sub(simmer.initial_score_spread)).ok_or("score overflow")?;
-            row.objective += chance * value;
-            row.equity += chance * simmer::spread_points(sim_spread);
-            row.win_rate += chance * win_prob;
-            row.points += chance * simmer::spread_points(points);
-            row.leaves += chance * simmer::spread_points(leaves);
-        }
-        simmer.restore_prepared(pristine);
-        simmer.keep_exact_row(play, Some(row));
-        Ok(())
+        simmer.value_every_deal(self.game_config, pristine, play, |simmer| match late {
+            Some(late) => rollout_objective::<LEAN, _, _, _>(
+                simmer,
+                self.game_config,
+                late,
+                self.klv,
+                (play, false),
+                self.win_pct_table,
+            ),
+            None => rollout_objective::<LEAN, _, _, _>(
+                simmer,
+                self.game_config,
+                self.graphs,
+                self.klv,
+                (play, false),
+                self.win_pct_table,
+            ),
+        })
     }
 
     // one iteration's rows for plays (each with whether it is rolled out
@@ -9150,6 +9121,7 @@ mod tests {
                 let row = exact.exact_row(play).unwrap().unwrap();
                 let mut want = [0.0f64; 5];
                 let mut objectives = Vec::new();
+                let (mut lost, mut tied) = (0, 0);
                 for (counts, chance) in &racks {
                     let rack = (0u8..)
                         .zip(counts)
@@ -9181,6 +9153,11 @@ mod tests {
                         None,
                     )
                     .unwrap();
+                    match one.final_equity_spread().unwrap().signum() {
+                        -1 => lost += 1,
+                        0 => tied += 1,
+                        _ => {}
+                    }
                     let (points, leaves) = one.final_spread_and_leaves().unwrap();
                     let points = points - one.initial_score_spread;
                     for (sum, part) in want.iter_mut().zip([
@@ -9209,6 +9186,12 @@ mod tests {
                         "{bag_len}: {got} against {want}"
                     );
                 }
+                // each rack counted once, lost and tied as its game ended
+                assert_eq!(
+                    (row.deals, row.lost, row.tied),
+                    (racks.len(), lost, tied),
+                    "{bag_len}"
+                );
                 varied += objectives.iter().any(|&value| value != objectives[0]) as usize;
             }
         }
