@@ -238,7 +238,10 @@ pub(crate) enum Command {
     Source {
         file: String,
     },
-    Gcg(Rest),
+    Gcg {
+        #[command(subcommand)]
+        what: Gcg,
+    },
     Cgp {
         #[command(subcommand)]
         what: Cgp,
@@ -645,6 +648,26 @@ pub(crate) enum Coordinates {
 pub(crate) enum View {
     Mover,
     Public,
+}
+
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum Gcg {
+    Save {
+        file: Option<String>,
+        #[arg(short = 's', long)]
+        shown: bool,
+        #[arg(long)]
+        replace: bool,
+    },
+    // gcg load's words are read by its handler as they are
+    Load(Rest),
+    Words {
+        out: String,
+        #[arg(long)]
+        replace: bool,
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Clone, clap::Subcommand)]
