@@ -296,9 +296,10 @@ struct Files {
     #[arg(help = "the baseline")]
     baseline: String,
     #[arg(
-        long,
+        long = "repeats",
+        value_name = "N",
         default_value_t = 1,
-        help = "how many timed passes each arm makes alone, after its warming one"
+        help = "how many timed repeats each arm makes alone, after its warming one"
     )]
     passes: usize,
 }
@@ -638,7 +639,7 @@ fn run(
         }
         writeln!(
             boxed_stdout_or_stderr(),
-            "Timed alone, {arm}: {timed:?} over {} passes",
+            "Timed alone, {arm}: {timed:?} over {} repeats",
             files.passes
         )?;
     }

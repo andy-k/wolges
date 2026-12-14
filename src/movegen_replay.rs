@@ -33,7 +33,7 @@ pub(crate) struct ReplayArgs {
     engine: EngineArgs,
     #[arg(help = "the trace as JSON lines")]
     trace: String,
-    #[arg(long)]
+    #[arg(long = "repeats", value_name = "N")]
     passes: std::num::NonZeroUsize,
     #[arg(long, help = "start each position with a fresh generator")]
     #[arg(overrides_with = "cold_twin")]
