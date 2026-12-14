@@ -593,7 +593,7 @@ fn run_batch<N: kwg::Node>(
 
 #[derive(clap::Parser)]
 #[command(
-    about = "solve an endgame position; with no arguments, solve the built-in examples",
+    about = "solve an endgame position; with no arguments, solve the built-in example",
     version = wolges::VERSION
 )]
 #[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
