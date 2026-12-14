@@ -928,17 +928,28 @@ pub(crate) const SHORT_FORMS: &[(&str, &[&str])] = &[
     ("gs", &["gcg", "save"]),
 ];
 
-// a short form's words written out in full: +N is bonus N, and each short
-// command its long one; none for a command typed in full
-pub(crate) fn long_form(words: &[String]) -> Option<Vec<String>> {
-    let first = words.first()?;
+// a short form's words written out in full into out: +N is bonus N, and each
+// short command its long one; false, out untouched, for a command typed in
+// full
+pub(crate) fn long_form(words: &[String], out: &mut super::LineWords) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    out.clear();
     if let Some(points) = first.strip_prefix('+') {
-        let long = ["bonus", points].map(String::from).into_iter();
-        return Some(long.chain(words[1..].iter().cloned()).collect());
+        out.push("bonus");
+        out.push(points);
+    } else if let Some((_, longer)) = SHORT_FORMS.iter().find(|(short, _)| short == first) {
+        for word in *longer {
+            out.push(word);
+        }
+    } else {
+        return false;
     }
-    let (_, longer) = SHORT_FORMS.iter().find(|(short, _)| short == first)?;
-    let longer = longer.iter().map(|word| word.to_string());
-    Some(longer.chain(words[1..].iter().cloned()).collect())
+    for word in &words[1..] {
+        out.push(word);
+    }
+    true
 }
 
 // the commands, each one's usage the rows of help naming it, built once for
@@ -1021,12 +1032,15 @@ fn with_usages(mut command: clap::Command, path: &mut Vec<String>) -> clap::Comm
 // reads its runs too, parse_with_runs)
 #[cfg(test)]
 pub(crate) fn parse(words: &[String]) -> Result<Command, Refused> {
-    parse_with_runs(words).map(|(command, _)| command)
+    parse_with_runs(words, &mut Vec::new())
 }
 
 // the command words name, read as clap reads it, with the runs of its words
-// that name moves (move_runs), from the one reading
-pub(crate) fn parse_with_runs(words: &[String]) -> Result<(Command, Vec<MoveRun>), Refused> {
+// that name moves put in runs (move_runs), from the one reading
+pub(crate) fn parse_with_runs(
+    words: &[String],
+    runs: &mut Vec<MoveRun>,
+) -> Result<Command, Refused> {
     let mut commands = COMMANDS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1052,7 +1066,8 @@ pub(crate) fn parse_with_runs(words: &[String]) -> Result<(Command, Vec<MoveRun>
     let takes = (at.get_arguments()).any(|arg| arg.get_id() == "bonus");
     let read = (commands.try_get_matches_from_mut(words)).and_then(|matches| {
         let typed = Typed::from_arg_matches(&matches)?;
-        Ok((typed.command, move_runs(words, &matches, takes)))
+        move_runs(words, &matches, takes, runs);
+        Ok(typed.command)
     });
     match read {
         Ok(read) => Ok(read),
@@ -1082,36 +1097,46 @@ const MOVES: &[&str] = &["play", "only", "first", "add", "remove", "pause", "res
 // its move joined by =, as --only=3
 pub(crate) type MoveRun = (usize, usize, bool);
 
-// each run of words that clap reads as moves in matches, read from words, its
-// words' positions in words (from where clap puts each value of the command
-// words name, counted from 1 after its innermost subcommand's name), as where
-// it starts and ends, and whether its move takes the list's bonus or withdraw
-// (where takes says the command takes a bonus)
-pub(crate) fn move_runs(words: &[String], matches: &clap::ArgMatches, takes: bool) -> Vec<MoveRun> {
+// each run of words that clap reads as moves in matches, read from words, put
+// in runs: its words' positions in words (from where clap puts each value of
+// the command words name, counted from 1 after its innermost subcommand's
+// name), as where it starts and ends, and whether its move takes the list's
+// bonus or withdraw (where takes says the command takes a bonus)
+pub(crate) fn move_runs(
+    words: &[String],
+    matches: &clap::ArgMatches,
+    takes: bool,
+    runs: &mut Vec<MoveRun>,
+) {
+    runs.clear();
     // the innermost subcommand's matches, and where its name is in words
     let (mut inner, mut named) = (matches, None::<usize>);
     while let Some((name, sub)) = inner.subcommand() {
         let from = named.map_or(0, |at| at + 1);
         let Some(at) = (words[from..].iter()).position(|word| word == name) else {
-            return Vec::new();
+            return;
         };
         (inner, named) = (sub, Some(from + at));
     }
     // play takes move N of the list itself (Session::play_listed), with its
     // bonus or withdraw as a line of its own after it
     let Some(named) = named.filter(|&at| words[at] != "play") else {
-        return Vec::new();
+        return;
     };
     // clap counts its positions from 1 after the subcommand's name, a word
     // with a value joined by = counting twice (the flag, then its value, both
-    // that word): the word each position is
-    let mut word_at = vec![None];
-    for (at, word) in words.iter().enumerate().skip(named + 1) {
-        word_at.push(Some(at));
-        if word.starts_with("--") && word.contains('=') {
-            word_at.push(Some(at));
+    // that word): the word a position is
+    let word_at = |index: usize| {
+        let mut position = 0;
+        for (at, word) in words.iter().enumerate().skip(named + 1) {
+            let counts = 1 + usize::from(word.starts_with("--") && word.contains('='));
+            if index > position && index <= position + counts {
+                return Some(at);
+            }
+            position += counts;
         }
-    }
+        None
+    };
     // the list's bonus or withdraw goes with a move where the command takes
     // one and the line gives neither
     let typed = |id: &str| {
@@ -1124,13 +1149,12 @@ pub(crate) fn move_runs(words: &[String], matches: &clap::ArgMatches, takes: boo
         && !["bonus", "withdraw", "withdraw_twin"]
             .into_iter()
             .any(typed);
-    let mut runs = Vec::new();
     for &id in MOVES {
         let held = id == "play" && held_ok;
         let Ok(Some(indices)) = inner.try_get_raw(id).map(|_| inner.indices_of(id)) else {
             continue;
         };
-        for at in indices.filter_map(|index| word_at.get(index).copied().flatten()) {
+        for at in indices.filter_map(word_at) {
             match runs.last_mut() {
                 Some((_, end, was)) if *end == at && *was == held => *end = at + 1,
                 _ => runs.push((at, at + 1, held)),
@@ -1138,7 +1162,6 @@ pub(crate) fn move_runs(words: &[String], matches: &clap::ArgMatches, takes: boo
         }
     }
     runs.sort_unstable();
-    runs
 }
 
 // a file or directory named, as clap reads it: one from ~ or ~user found in
@@ -1157,7 +1180,11 @@ mod tests {
     // a line's words, its short form written out
     fn written(line: &str) -> Vec<String> {
         let words = line.split(' ').map(String::from).collect::<Vec<_>>();
-        long_form(&words).unwrap_or(words)
+        let mut long = crate::shell_session::LineWords::empty();
+        match long_form(&words, &mut long) {
+            true => long.words().to_vec(),
+            false => words,
+        }
     }
 
     // whether a line is read as a command, or the error or help clap gives
@@ -1292,7 +1319,8 @@ mod tests {
     fn move_runs_find_moves_spaced_or_joined() {
         let runs = |line: &str| {
             let words = line.split(' ').map(String::from).collect::<Vec<_>>();
-            parse_with_runs(&words).ok().map(|(_, runs)| runs)
+            let mut runs = Vec::new();
+            parse_with_runs(&words, &mut runs).ok().map(|_| runs)
         };
         assert_eq!(runs("endgame --only 3"), Some(vec![(2, 3, false)]));
         assert_eq!(runs("endgame --only=3"), Some(vec![(1, 2, false)]));

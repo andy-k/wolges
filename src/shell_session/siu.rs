@@ -6,9 +6,8 @@
 // is the protocol's: its code, a space, and what went wrong
 
 use super::{
-    ChallengeRule, GameRng, Session, commands, pre_endgame_progress, rollouts::ShellSim, same_move,
+    ChallengeRule, Session, commands, pre_endgame_progress, rollouts::ShellSim, same_move,
 };
-use rand::SeedableRng as _;
 use std::sync::atomic::Ordering::SeqCst;
 use wolges::{cgp, endgame, equity, error, game_state, move_filter, move_picker, movegen, stats};
 
@@ -161,7 +160,8 @@ impl Go {
 // with their standard errors, its rollouts, whether it was pruned and whether
 // it is pinned, and each ply's score, its spread, its share of whole racks
 // played, and its rollouts
-struct SimRow {
+pub(super) struct SimRow {
+    objective: f64,
     play: movegen::Play,
     win: (f64, f64),
     equity: (f64, f64),
@@ -298,25 +298,56 @@ impl Session {
     }
 
     // a move to analyze, read against the position shown: a placement, an
-    // exchange, or a pass
+    // exchange, or a pass, made a play as read, then checked and scored as
+    // play checks and scores one
     fn siu_read_play(&mut self, word: &str) -> Said<movegen::Play> {
         let game_config = &self.game_config.clone();
         let (alphabet, dim) = (game_config.alphabet(), game_config.board_layout().dim());
         let bad = |e: error::BoxAnyError| format!("bad-move {word} {e}");
         let (read, rest) = cgp::Move::read(word, alphabet, dim).map_err(bad)?;
-        let (lines, withdrawn) = self.siu_lines(&read).map_err(bad)?;
-        if withdrawn || rest.is_some() || matches!(read, cgp::Move::Hidden(_)) {
-            return Err(format!("bad-move {word} (not a move to analyze)"));
+        if let cgp::Move::Place(place) | cgp::Move::Phony(place) = &read
+            && !place.fits(dim, &self.state.board_tiles)
+        {
+            return Err(bad(
+                "its tiles played through go in parentheses, the rest on empty squares".into(),
+            ));
         }
-        let args = (lines[0].split_whitespace().skip(1))
-            .map(String::from)
-            .collect::<Vec<_>>();
-        self.read_play(&args).map_err(bad)
+        let play = match &read {
+            cgp::Move::Place(place) if rest.is_none() => {
+                let word = &mut self.play_tiles;
+                word.clear();
+                word.extend(
+                    (place.tiles.iter()).map(|&(tile, through)| if through { 0 } else { tile }),
+                );
+                movegen::Play::Place {
+                    down: place.down,
+                    lane: place.lane,
+                    idx: place.idx,
+                    word: word[..].into(),
+                    score: equity::Equity::ZERO,
+                }
+            }
+            cgp::Move::Exchange(tiles) if rest.is_none() => movegen::Play::Exchange {
+                tiles: tiles[..].into(),
+            },
+            cgp::Move::Pass if rest.is_none() => movegen::Play::Exchange {
+                tiles: [][..].into(),
+            },
+            _ => return Err(format!("bad-move {word} (not a move to analyze)")),
+        };
+        self.checked_play(play).map_err(bad)
     }
 
-    // a play of the position shown, as a move writes it
-    fn siu_move(&self, play: &movegen::Play) -> Said<String> {
-        siu_move_on(&self.game_config, &self.state.board_tiles, play)
+    // a play of the position shown, as a move writes it, written to out
+    fn siu_move(&self, play: &movegen::Play, out: &mut String) -> Said<()> {
+        write_siu_move(&self.game_config, &self.state.board_tiles, play, out)
+    }
+
+    // a play of the position shown, as a move writes it, alone
+    fn siu_move_text(&self, play: &movegen::Play) -> Said<String> {
+        let mut text = String::new();
+        self.siu_move(play, &mut text)?;
+        Ok(text)
     }
 
     // a search of the position set, its lines said as it goes: the provenance
@@ -407,18 +438,24 @@ impl Session {
         if !go.only.is_empty() {
             rows.sort_by(|a, b| b.1.total_cmp(&a.1));
         }
-        let rack = self.state.current_player().rack.clone();
+        let rack = &self.state.current_player().rack;
+        let mut leave = Vec::new();
         for (play, equity) in &rows {
-            let (leave, score) = super::leave_and_score(&rack, play);
-            say(format!(
-                "info gen move {} score {} eq {equity:.3} leave {}",
-                self.siu_move(play)?,
+            use std::fmt::Write as _;
+            let score = super::leave_and_score(rack, play, &mut leave);
+            let mut line = String::from("info gen move ");
+            self.siu_move(play, &mut line)?;
+            write!(
+                line,
+                " score {} eq {equity:.3} leave {}",
                 score.descaled().raw(),
                 self.siu_tiles(&leave),
-            ));
+            )
+            .ok();
+            say(line);
         }
         rows.first()
-            .map(|(play, _)| self.siu_move(play))
+            .map(|(play, _)| self.siu_move_text(play))
             .transpose()
     }
 
@@ -449,10 +486,10 @@ impl Session {
     }
 
     // tiles as a leave is said: - for none
-    fn siu_tiles(&self, tiles: &[u8]) -> String {
-        match tiles {
-            [] => "-".to_string(),
-            tiles => self.game_config.alphabet().fmt_rack(tiles).to_string(),
+    fn siu_tiles<'a>(&'a self, tiles: &'a [u8]) -> SiuTiles<'a> {
+        SiuTiles {
+            alphabet: self.game_config.alphabet(),
+            tiles,
         }
     }
 
@@ -475,25 +512,12 @@ impl Session {
         let plies = go.depth.unwrap_or(move_picker::DEFAULT_NUM_SIM_PLIES);
         let seed = go.seed.unwrap_or_else(|| self.position_seed());
         self.end_sim();
-        // a move given, checked, as sim add takes it
-        let to_add = |session: &mut Self, word: &str| -> Said<commands::Held> {
-            session.siu_read_play(word)?;
-            let game_config = &session.game_config.clone();
-            let (alphabet, dim) = (game_config.alphabet(), game_config.board_layout().dim());
-            let (read, _) = cgp::Move::read(word, alphabet, dim).map_err(said("bad-move"))?;
-            let (lines, _) = session.siu_lines(&read).map_err(said("bad-move"))?;
-            let play = lines[0].split_whitespace().skip(1).map(String::from);
-            Ok(commands::Held {
-                play: play.collect(),
-                bonus: None,
-                withdraw: false,
-            })
-        };
-        // a move given, pinned
+        // a move given, checked, pinned as sim pin pins it
         let pin = |session: &mut Self, word: &str| -> Said<()> {
-            let held = to_add(session, word)?;
-            let pin = commands::Sim::Pin(held.clone());
-            session.sim_change(&pin, &held).map_err(said("bad-move"))
+            let play = session.siu_read_play(word)?;
+            session
+                .sim_change_play(super::rollouts::SimVerb::Pin, play, false)
+                .map_err(said("bad-move"))
         };
         if go.only.is_empty() {
             let field = go.candidates.unwrap_or(move_picker::SIMMER_FIELD);
@@ -553,16 +577,18 @@ impl Session {
                 let rollouts = rows.iter().map(|row| row.iterations).sum::<f64>();
                 let ms = t0.elapsed().as_millis();
                 if let Some(best) = rows.first() {
-                    say(format!(
-                        "info progress time {ms} nodes {rollouts} nps {:.0} iters {} wp {:.3} eq {:.3} best {}",
+                    let mut line = format!(
+                        "info progress time {ms} nodes {rollouts} nps {:.0} iters {} wp {:.3} eq {:.3} best ",
                         rollouts / t0.elapsed().as_secs_f64().max(1e-9),
                         self.sim_iterations()?,
                         best.win.0 * 100.0,
                         best.equity.0,
-                        self.siu_move(&best.play)?,
-                    ));
+                    );
+                    self.siu_move(&best.play, &mut line)?;
+                    say(line);
                 }
                 self.siu_sim_lines(&rows, top, say)?;
+                self.siu_rows = rows;
             }
         };
         let rows = self.siu_sim_rows()?;
@@ -574,7 +600,9 @@ impl Session {
             self.threads,
         ));
         self.siu_sim_lines(&rows, top, say)?;
-        rows.first().map(|row| self.siu_move(&row.play)).transpose()
+        let best = rows.first().map(|row| self.siu_move_text(&row.play));
+        self.siu_rows = rows;
+        best.transpose()
     }
 
     // the sim run so many more iterations, until the pause flag is raised: how
@@ -601,53 +629,70 @@ impl Session {
             .iterations())
     }
 
-    // the sim's candidates, the leader first
+    // the sim's candidates, the leader first, in the rows kept on the session
+    // (taken out; siu_sim gives them back), each row's room reused
     fn siu_sim_rows(&mut self) -> Said<Vec<SimRow>> {
+        let mut rows = std::mem::take(&mut self.siu_rows);
         let shell_sim = self.sim_mut().map_err(said("bad-position"))?;
         let plies = shell_sim.sim.listed_plies();
-        let mut rows = (shell_sim.sim.candidates())
-            .map(|c| {
-                let ply = |k: usize| {
-                    let unreached = wolges::sim::SimPly::unreached();
-                    let p = c.plies.get(k).unwrap_or(&unreached);
-                    let score = &p.score;
-                    (
-                        score.mean(),
-                        score.standard_deviation(),
-                        p.bingo.mean(),
-                        score.count(),
-                    )
-                };
+        let mut taken = 0;
+        for c in shell_sim.sim.candidates() {
+            let ply = |k: usize| {
+                let unreached = wolges::sim::SimPly::unreached();
+                let p = c.plies.get(k).unwrap_or(&unreached);
+                let score = &p.score;
                 (
-                    c.objective.mean(),
-                    SimRow {
-                        play: c.play.clone(),
-                        win: mean_and_error(c.win),
-                        equity: mean_and_error(c.equity),
-                        iterations: c.equity.count(),
-                        pruned: c.state.name() == "pruned",
-                        pinned: c.pinned,
-                        plies: (0..plies).map(ply).collect(),
-                    },
+                    score.mean(),
+                    score.standard_deviation(),
+                    p.bingo.mean(),
+                    score.count(),
                 )
-            })
-            .collect::<Vec<_>>();
-        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Ok(rows.into_iter().map(|(_, row)| row).collect())
+            };
+            if taken == rows.len() {
+                rows.push(SimRow {
+                    objective: 0.0,
+                    play: c.play.clone(),
+                    win: (0.0, 0.0),
+                    equity: (0.0, 0.0),
+                    iterations: 0.0,
+                    pruned: false,
+                    pinned: false,
+                    plies: Vec::new(),
+                });
+            } else {
+                rows[taken].play.clone_from(c.play);
+            }
+            let row = &mut rows[taken];
+            row.objective = c.objective.mean();
+            row.win = mean_and_error(c.win);
+            row.equity = mean_and_error(c.equity);
+            row.iterations = c.equity.count();
+            row.pruned = c.state.name() == "pruned";
+            row.pinned = c.pinned;
+            row.plies.clear();
+            row.plies.extend((0..plies).map(ply));
+            taken += 1;
+        }
+        rows.truncate(taken);
+        rows.sort_by(|a, b| b.objective.total_cmp(&a.objective));
+        Ok(rows)
     }
 
     // the sim's lines: the best top candidates, and any pinned (given)
     fn siu_sim_lines(&self, rows: &[SimRow], top: usize, say: &mut dyn FnMut(String)) -> Said<()> {
         use std::fmt::Write as _;
         let rack = &self.state.current_player().rack;
+        let mut leave = Vec::new();
         for (rank, row) in rows.iter().enumerate() {
             if rank >= top && !row.pinned {
                 continue;
             }
-            let (leave, score) = super::leave_and_score(rack, &row.play);
-            let mut line = format!(
-                "info sim move {} score {} leave {} wp {:.3} wpse {:.3} eq {:.3} eqse {:.3} iters {}",
-                self.siu_move(&row.play)?,
+            let score = super::leave_and_score(rack, &row.play, &mut leave);
+            let mut line = String::from("info sim move ");
+            self.siu_move(&row.play, &mut line)?;
+            write!(
+                line,
+                " score {} leave {} wp {:.3} wpse {:.3} eq {:.3} eqse {:.3} iters {}",
                 score.descaled().raw(),
                 self.siu_tiles(&leave),
                 row.win.0 * 100.0,
@@ -655,7 +700,8 @@ impl Session {
                 row.equity.0,
                 row.equity.1,
                 row.iterations,
-            );
+            )
+            .ok();
             if row.pruned {
                 line.push_str(" pruned 1");
             }
@@ -786,35 +832,67 @@ impl Session {
             .take_endgame_solver::<true>(state, true)
             .map_err(said("bad-position"))?;
         let game_config = &self.game_config.clone();
-        let mut best = None;
-        // a pass's best line, said as it ends
+        let mut best = None::<String>;
+        // a pass's best line, said as it ends: its moves written in turn on
+        // the board as each leaves it (the board, its line, and the best
+        // move's text kept from pass to pass)
+        let (mut after, mut moves) = (Vec::new(), String::new());
         let mut say_line = |solved: &endgame::Solved, line: &[(equity::Equity, movegen::Play)]| {
-            let mut moves = Vec::new();
-            let mut after = state.clone();
-            let mut rng = GameRng::seed_from_u64(0);
+            use std::fmt::Write as _;
+            after.clear();
+            after.extend_from_slice(&state.board_tiles);
+            moves.clear();
+            let mut first = 0;
+            let dim = game_config.board_layout().dim();
             for (_, play) in line {
-                moves.push(siu_move_on(game_config, &after.board_tiles, play)?);
-                after
-                    .play(game_config, &mut rng, play)
-                    .map_err(said("bad-position"))?;
-                after.next_turn().map_err(said("bad-position"))?;
+                if !moves.is_empty() {
+                    moves.push(' ');
+                }
+                write_siu_move(game_config, &after, play, &mut moves)?;
+                if first == 0 {
+                    first = moves.len();
+                }
+                if let movegen::Play::Place {
+                    down,
+                    lane,
+                    idx,
+                    word,
+                    ..
+                } = play
+                {
+                    let strider = dim.lane(*down, *lane);
+                    for (i, &tile) in (*idx..).zip(word.iter()) {
+                        if tile != 0 {
+                            after[strider.at(i).map_err(said("bad-move"))?] = tile;
+                        }
+                    }
+                }
             }
-            if let Some(first) = moves.first() {
-                say(format!(
-                    "info endgame depth {} move {first} spread {} exact {} nodes {} time {} line {}",
-                    solved.depth,
-                    solved
-                        .value
-                        .map_or_else(|| "-".to_string(), |value| value.to_string()),
+            if first > 0 {
+                let mut text = format!("info endgame depth {} move ", solved.depth);
+                text.push_str(&moves[..first]);
+                text.push_str(" spread ");
+                match solved.value {
+                    Some(value) => write!(text, "{value}"),
+                    None => write!(text, "-"),
+                }
+                .ok();
+                write!(
+                    text,
+                    " exact {} nodes {} time {} line {moves}",
                     u8::from(solved.exact),
                     nodes.load(SeqCst),
                     t0.elapsed().as_millis(),
-                    moves.join(" "),
-                ));
-                best = Some(first.clone());
+                )
+                .ok();
+                say(text);
+                let kept = best.get_or_insert_with(String::new);
+                kept.clear();
+                kept.push_str(&moves[..first]);
             }
             Ok::<(), String>(())
         };
+        let mut line = Vec::new();
         let solved = solver.listening(watch, |solver| -> error::Returns<endgame::Solved> {
             let mut finished = None;
             loop {
@@ -826,7 +904,7 @@ impl Session {
                         solver.solve_within_after(state.turn, &by_pass, finished, &mut roots)
                     }
                 }?;
-                let mut line = Vec::new();
+                line.clear();
                 solver.collect_pv(state.turn, &mut line, &mut roots)?;
                 say_line(&solved, &line)?;
                 if !pass_ended.load(SeqCst) {
@@ -859,6 +937,7 @@ impl Session {
         (t0, deadline): (std::time::Instant, Option<std::time::Instant>),
         say: &mut dyn FnMut(String),
     ) -> Said<Option<String>> {
+        use std::fmt::Write as _;
         let other = 1 - usize::from(state.turn);
         let opponent_known = match self.racks_given[other] {
             true => self.state.players[other].rack.clone(),
@@ -891,14 +970,15 @@ impl Session {
         let (game_config, board) = (&self.game_config.clone(), state.board_tiles.clone());
         let threads = self.threads;
         let solved = solver.resume_peg_reporting(&mut search, &limits, threads, &[], |pass| {
-            say(format!(
-                "info peg depth {} moves {} time {} best {} winpct {:.4}",
+            let mut line = format!(
+                "info peg depth {} moves {} time {} best ",
                 pass.depth,
                 pass.moves,
                 t0.elapsed().as_millis(),
-                siu_move_on(game_config, &board, &pass.leader.play)?,
-                pass.leader.win_pct * 100.0,
-            ));
+            );
+            write_siu_move(game_config, &board, &pass.leader.play, &mut line)?;
+            write!(line, " winpct {:.4}", pass.leader.win_pct * 100.0).ok();
+            say(line);
             Ok(())
         });
         self.keep_endgame_solver(solver)
@@ -919,38 +999,52 @@ impl Session {
             t0.elapsed().as_millis(),
         ));
         for row in search.answer_moves(0..top.unwrap_or(usize::MAX)) {
-            let play = siu_move_on(game_config, &board, &row.play)?;
+            let mut line = String::from("info peg move ");
+            write_siu_move(game_config, &board, &row.play, &mut line)?;
             match (row.cut, row.expected_margin) {
-                (true, _) => say(format!("info peg move {play} cut 1")),
-                (false, margin) => say(format!(
-                    "info peg move {play} points {:.1} winpct {:.4}{}",
-                    row.win_pct * deals,
-                    row.win_pct * 100.0,
-                    margin.map_or_else(String::new, |margin| format!(" spread {margin}")),
-                )),
+                (true, _) => line.push_str(" cut 1"),
+                (false, margin) => {
+                    write!(
+                        line,
+                        " points {:.1} winpct {:.4}",
+                        row.win_pct * deals,
+                        row.win_pct * 100.0,
+                    )
+                    .ok();
+                    if let Some(margin) = margin {
+                        write!(line, " spread {margin}").ok();
+                    }
+                }
             }
+            say(line);
         }
         solved
             .best_move
-            .map(|play| siu_move_on(game_config, &board, &play))
+            .map(|play| {
+                let mut text = String::new();
+                write_siu_move(game_config, &board, &play, &mut text)?;
+                Ok(text)
+            })
             .transpose()
     }
 }
 
-// a play as a move writes it, on board (before it)
-fn siu_move_on(
+// a play as a move writes it, on board (before it): as cgp::Move writes it
+// (pass, ex. and the tiles, or the coordinate, a dot, and the word, the tiles
+// played through, read from the board, in parentheses), written to out
+fn write_siu_move(
     game_config: &wolges::game_config::GameConfig,
     board: &[u8],
     play: &movegen::Play,
-) -> Said<String> {
+    out: &mut String,
+) -> Said<()> {
+    use std::fmt::Write as _;
     let alphabet = game_config.alphabet();
-    let mut text = String::new();
+    let label = |tile: u8| alphabet.of_board(tile).ok_or("bad-move no such tile");
     match play {
-        movegen::Play::Exchange { tiles } if tiles.is_empty() => text.push_str("pass"),
+        movegen::Play::Exchange { tiles } if tiles.is_empty() => out.push_str("pass"),
         movegen::Play::Exchange { tiles } => {
-            cgp::Move::Exchange(tiles.to_vec())
-                .write(alphabet, &mut text)
-                .map_err(said("bad-move"))?;
+            write!(out, "ex.{}", alphabet.fmt_rack(tiles)).map_err(|e| format!("bad-move {e}"))?;
         }
         movegen::Play::Place {
             down,
@@ -960,10 +1054,57 @@ fn siu_move_on(
             ..
         } => {
             let dim = game_config.board_layout().dim();
-            let place = cgp::Place::of_word(dim, board, (*down, *lane, *idx), word)
+            let column = wolges::display::column(if *down { *lane } else { *idx })
                 .map_err(said("bad-move"))?;
-            place.write(alphabet, &mut text).map_err(said("bad-move"))?;
+            let row = i16::from(if *down { *idx } else { *lane }) + 1;
+            match down {
+                true => write!(out, "{column}{row}."),
+                false => write!(out, "{row}{column}."),
+            }
+            .map_err(|e| format!("bad-move {e}"))?;
+            let mut inside = false;
+            for (i, &tile) in (0i8..).zip(word.iter()) {
+                let through = tile == 0;
+                if through != inside {
+                    out.push(if through { '(' } else { ')' });
+                    inside = through;
+                }
+                let shown = match through {
+                    true => {
+                        let (row, col) = match down {
+                            true => (idx.checked_add(i), Some(*lane)),
+                            false => (Some(*lane), idx.checked_add(i)),
+                        };
+                        match (row, col) {
+                            (Some(row), Some(col)) if row < dim.rows && col < dim.cols => {
+                                board[dim.at_row_col(row, col).map_err(said("bad-move"))?]
+                            }
+                            _ => return Err("bad-move the word runs off the board".to_string()),
+                        }
+                    }
+                    false => tile,
+                };
+                out.push_str(label(shown)?);
+            }
+            if inside {
+                out.push(')');
+            }
         }
     }
-    Ok(text)
+    Ok(())
+}
+
+// tiles as a leave is said: - for none
+struct SiuTiles<'a> {
+    alphabet: &'a wolges::alphabet::Alphabet,
+    tiles: &'a [u8],
+}
+
+impl std::fmt::Display for SiuTiles<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.tiles {
+            [] => f.write_str("-"),
+            tiles => write!(f, "{}", self.alphabet.fmt_rack(tiles)),
+        }
+    }
 }

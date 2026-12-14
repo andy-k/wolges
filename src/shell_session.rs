@@ -262,17 +262,18 @@ struct ListedMove {
 }
 
 impl ListedMove {
-    // its columns as the moves list prints them: its number, its player's, the
-    // rack, the coordinate, the tiles, the score, and the total
-    fn cells(&self) -> [String; 7] {
+    // the printed widths of its columns as the moves list prints them: its
+    // number, its player's, the rack, the coordinate, the tiles, the score,
+    // and the total
+    fn widths(&self) -> [usize; 7] {
         [
-            self.number.to_string(),
-            self.player.clone(),
-            self.rack.clone(),
-            self.coordinate.clone(),
-            self.tiles.clone(),
-            self.score.clone(),
-            self.total.to_string(),
+            shown_width(self.number),
+            printed_width(&self.player),
+            printed_width(&self.rack),
+            printed_width(&self.coordinate),
+            printed_width(&self.tiles),
+            printed_width(&self.score),
+            shown_width(self.total),
         ]
     }
 }
@@ -281,6 +282,21 @@ impl ListedMove {
 // middle dot, L) counts each, as a width in a format counts them
 fn printed_width(text: &str) -> usize {
     text.chars().count()
+}
+
+// how many characters a value prints as, counted as it is written
+fn shown_width(value: impl std::fmt::Display) -> usize {
+    struct Count(usize);
+    impl std::fmt::Write for Count {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0 += printed_width(s);
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // counting fails nowhere, so its result is no error
+    let _ = std::fmt::Write::write_fmt(&mut count, format_args!("{value}"));
+    count.0
 }
 
 // the moves list: a row a move, its columns each padded to its widest entry,
@@ -293,11 +309,20 @@ fn write_move_rows(
     moves: &[ListedMove],
     last: &[String],
 ) -> error::Returns<()> {
-    let [wn, wp, wr, wc, wt, ws, wo] = column_widths(moves.iter().map(ListedMove::cells));
+    let [wn, wp, wr, wc, wt, ws, wo] = column_widths(moves.iter().map(ListedMove::widths));
     // the mark, the number, and its dot and space
     let indent = " ".repeat(wn + 3);
     for listed in moves {
-        let [number, player, rack, coordinate, tiles, score, total] = listed.cells();
+        let ListedMove {
+            number,
+            player,
+            rack,
+            coordinate,
+            tiles,
+            score,
+            total,
+            ..
+        } = listed;
         let mark = if listed.ahead { '~' } else { ' ' };
         write!(
             out,
@@ -320,12 +345,12 @@ fn write_move_rows(
     Ok(())
 }
 
-// the widest entry of each column of these rows, by printed_width
-fn column_widths<const N: usize>(rows: impl IntoIterator<Item = [String; N]>) -> [usize; N] {
+// the widest entry of each column of these rows, each entry its printed width
+fn column_widths<const N: usize>(rows: impl IntoIterator<Item = [usize; N]>) -> [usize; N] {
     let mut widths = [0; N];
     for row in rows {
-        for (width, cell) in widths.iter_mut().zip(&row) {
-            *width = (*width).max(printed_width(cell));
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell);
         }
     }
     widths
@@ -493,12 +518,11 @@ impl Game {
 enum Seat {
     Human,
     Given,
-    Bot(Box<Bot>),
+    Bot(std::sync::Arc<Bot>), // shared: a move it makes holds it cheaply
 }
 
 // a bot as set: its settings, and the files they name, read once as it was set
 // (a file changed after is not read again)
-#[derive(Clone)]
 struct Bot {
     args: move_picker::BotArgs,
     files: std::sync::Arc<BotFiles>,
@@ -958,9 +982,13 @@ pub struct Session {
     kibitz: Option<usize>, // how many of a rack's moves to list once known
     listed: Option<Listed>, // the last list of moves shown
     listed_moves: Vec<(movegen::Play, bool)>, // as sim add holds each
+    siu_rows: Vec<siu::SimRow>, // a SIU sim's rows, kept for the next
     words_session: Option<Box<Session>>, // gcg words' own, kept for the next
     flipped: std::sync::Arc<std::sync::atomic::AtomicBool>, // jobs share it
     threads: usize, // what a sim, an inference, and a pre-endgame run on
+    line_words: [LineWords; 2], // read's words as it rewrites them
+    line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
+    play_text: String, // a play's text, kept for the next
 }
 
 // what a move keeps of the rack (- for nothing), in the rack's order, and that
@@ -973,8 +1001,11 @@ fn kept_text(
     rack: &[u8],
     play: &movegen::Play,
 ) -> error::Returns<String> {
-    let (leave, _) = leave_and_score(rack, play);
-    let mut tally = vec![0u8; alphabet.len() as usize];
+    let mut leave = Vec::new();
+    leave_and_score(rack, play, &mut leave);
+    // a count a tile: the file formats number at most 64 tiles
+    let mut tally = [0u8; 64];
+    let tally = &mut tally[..alphabet.len() as usize];
     for &tile in &leave {
         if let Some(count) = tally.get_mut(tile as usize) {
             *count = count.saturating_add(1);
@@ -990,15 +1021,16 @@ fn kept_text(
     };
     Ok(format!(
         "{tiles} {:+.3}",
-        klv.leave_value_from_tally(&tally).as_f64()
+        klv.leave_value_from_tally(tally).as_f64()
     ))
 }
 
-// the tiles a move keeps of the rack, in the rack's order, and its score (an
-// exchange's 0): a placed blank comes off the rack as a blank, a tile played
-// through takes none
-fn leave_and_score(rack: &[u8], play: &movegen::Play) -> (Vec<u8>, equity::Equity) {
-    let mut leave = rack.to_vec();
+// the tiles a move keeps of the rack, in the rack's order, put in leave, and
+// its score (an exchange's 0): a placed blank comes off the rack as a blank, a
+// tile played through takes none
+fn leave_and_score(rack: &[u8], play: &movegen::Play, leave: &mut Vec<u8>) -> equity::Equity {
+    leave.clear();
+    leave.extend_from_slice(rack);
     let mut take = |tile: u8| {
         if let Some(at) = leave.iter().position(|&held| held == tile) {
             leave.remove(at);
@@ -1007,13 +1039,13 @@ fn leave_and_score(rack: &[u8], play: &movegen::Play) -> (Vec<u8>, equity::Equit
     match play {
         movegen::Play::Exchange { tiles } => {
             tiles.iter().for_each(|&tile| take(tile));
-            (leave, equity::Equity::ZERO)
+            equity::Equity::ZERO
         }
         movegen::Play::Place { word, score, .. } => {
             (word.iter())
                 .filter(|&&tile| tile != 0)
                 .for_each(|&tile| take(if tile & 0x80 != 0 { 0 } else { tile }));
-            (leave, *score)
+            *score
         }
     }
 }
@@ -1852,9 +1884,13 @@ impl Session {
             kibitz: None,
             listed: None,
             listed_moves: Vec::new(),
+            siu_rows: Vec::new(),
             words_session: None,
             flipped: Default::default(),
             threads: parallelism::available(),
+            line_words: std::array::from_fn(|_| LineWords::empty()),
+            line_runs: Vec::new(),
+            play_text: String::new(),
         })
     }
 
@@ -1869,35 +1905,68 @@ impl Session {
         words: &[String],
         typed: bool,
     ) -> error::Returns<Option<(String, Command)>> {
-        let standard = typed.then(|| self.typed_standard(words)).flatten();
-        let words = standard.as_deref().unwrap_or(words);
-        let joined = standard.as_deref().map(line_of);
-        let line = joined.as_deref().unwrap_or(line);
-        let long = commands::long_form(words);
-        let words = long.as_deref().unwrap_or(words);
-        let joined = long.as_deref().map(line_of);
-        let line = joined.as_deref().unwrap_or(line);
-        let Some((command, runs)) = self.parsed(words)? else {
+        // the rooms taken for the line, and given back
+        let [mut first, mut second] = std::mem::replace(
+            &mut self.line_words,
+            std::array::from_fn(|_| LineWords::empty()),
+        );
+        let mut runs = std::mem::take(&mut self.line_runs);
+        let read = self.read_in(line, words, typed, [&mut first, &mut second], &mut runs);
+        self.line_words = [first, second];
+        self.line_runs = runs;
+        read
+    }
+
+    // read, its words rewritten in the two rooms given, by turns
+    fn read_in(
+        &mut self,
+        line: &str,
+        words: &[String],
+        typed: bool,
+        [first, second]: [&mut LineWords; 2],
+        runs: &mut Vec<commands::MoveRun>,
+    ) -> error::Returns<Option<(String, Command)>> {
+        // where the words are now: the caller's (0), the first room's (1), or
+        // the second's (2), each rewriting written to a room not holding them
+        let mut at = 0;
+        if typed && self.typed_standard(words, first) {
+            at = 1;
+        }
+        let read = if at == 1 { first.words() } else { words };
+        if commands::long_form(read, second) {
+            at = 2;
+        }
+        let (words, out): (&[String], &mut LineWords) = match at {
+            2 => (second.words(), first),
+            1 => (first.words(), second),
+            _ => (words, first),
+        };
+        let Some(command) = self.parsed(words, runs)? else {
             return Ok(None);
         };
         // read again only where moves were written out, as the command's
         // values are then those words
-        let Some(written) = self.numbers_written_out(words, &runs)? else {
-            return Ok(Some((line.to_string(), command)));
-        };
+        if !self.numbers_written_out(words, runs, out)? {
+            let line = match at {
+                0 => line.to_string(),
+                _ => line_of(words),
+            };
+            return Ok(Some((line, command)));
+        }
         Ok(self
-            .parsed(&written)?
-            .map(|(command, _)| (line_of(&written), command)))
+            .parsed(out.words(), runs)?
+            .map(|command| (line_of(out.words()), command)))
     }
 
     // the command words name, as clap reads it, with the runs of its words
-    // that name moves: none where they ask for clap's help for a command,
-    // shown
+    // that name moves put in runs: none where they ask for clap's help for a
+    // command, shown
     fn parsed(
         &self,
         words: &[String],
-    ) -> error::Returns<Option<(Command, Vec<commands::MoveRun>)>> {
-        match commands::parse_with_runs(words) {
+        runs: &mut Vec<commands::MoveRun>,
+    ) -> error::Returns<Option<Command>> {
+        match commands::parse_with_runs(words, runs) {
             Ok(read) => Ok(Some(read)),
             Err(commands::Refused::Help(text)) => {
                 write!(self.out(), "{text}")?;
@@ -3064,7 +3133,7 @@ impl Session {
             if self.final_scores.is_some() || game.at != game.turns.len() {
                 return Ok(());
             }
-            let bot = bot.clone();
+            let bot = std::sync::Arc::clone(bot);
             let play = self.bot_move(&bot.args, &bot.files)?;
             self.run_as_played(&play, |session, _| {
                 writeln!(
@@ -3889,7 +3958,7 @@ impl Session {
                     commands::SeatKind::Human => Seat::Human,
                     commands::SeatKind::Given => Seat::Given,
                     commands::SeatKind::Bot(bot) => {
-                        Seat::Bot(Box::new(self.checked_bot(&bot.args)?))
+                        Seat::Bot(std::sync::Arc::new(self.checked_bot(&bot.args)?))
                     }
                 };
                 let before = std::mem::replace(&mut self.seats[n - 1], seat);
@@ -4997,7 +5066,6 @@ impl Session {
         if self.final_scores.is_some() {
             return Err("the game is over".into());
         }
-        let walk = &self.walk_vocab()?;
         let play =
             match args {
                 [pass] if pass == "pass" => movegen::Play::Exchange {
@@ -5028,6 +5096,20 @@ impl Session {
                         .into(),
                 ),
             };
+        self.checked_play(play)
+    }
+
+    // a move as read, checked against the board and the rack, and scored, as
+    // read_play checks and scores one; the words it forms that the lexicon
+    // lacks are noted, the move standing until challenged
+    fn checked_play(&mut self, play: movegen::Play) -> error::Returns<movegen::Play> {
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        if self.final_scores.is_some() {
+            return Err("the game is over".into());
+        }
+        let walk = &self.walk_vocab()?;
         let nonstandard = self.game.as_ref().is_some_and(|game| game.nonstandard);
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
@@ -5302,7 +5384,7 @@ impl Session {
             }
         }
         let sheet_cells = |listed: &ListedMove| {
-            let [_, _, rack, coordinate, tiles, score, total] = listed.cells();
+            let [_, _, rack, coordinate, tiles, score, total] = listed.widths();
             [rack, coordinate, tiles, score, total]
         };
         let widths = (0..seats)
@@ -5351,7 +5433,14 @@ impl Session {
                         return String::new();
                     };
                     let listed = &moves[*at];
-                    let [rack, coordinate, tiles, score, total] = sheet_cells(listed);
+                    let ListedMove {
+                        rack,
+                        coordinate,
+                        tiles,
+                        score,
+                        total,
+                        ..
+                    } = listed;
                     let [wr, wc, wt, ws, wo] = *widths;
                     let mark = if listed.ahead { '~' } else { ' ' };
                     format!(
@@ -5860,59 +5949,79 @@ impl Session {
 
     // a command's moves named by their numbers in the last list shown, written
     // out as the command takes them (sim add N, endgame N, endgame --only N,
-    // N, and the rest): none for a command that names none
+    // N, and the rest) into out: false, out untouched, for a command that
+    // names none
     fn numbers_written_out(
         &mut self,
         words: &[String],
         runs: &[commands::MoveRun],
-    ) -> error::Returns<Option<Vec<String>>> {
+        out: &mut LineWords,
+    ) -> error::Returns<bool> {
+        use std::fmt::Write as _;
         // a word of a run: the flag its move is joined to by =, if any, and
         // the move's text
-        let split = |word: &String| match word.split_once('=') {
-            Some((flag, n)) if word.starts_with("--") => (Some(flag.to_string()), n.to_string()),
-            _ => (None, word.clone()),
+        let split = |word: &str| -> (Option<usize>, usize) {
+            match word.split_once('=') {
+                Some((flag, _)) if word.starts_with("--") => (Some(flag.len()), flag.len() + 1),
+                _ => (None, 0),
+            }
         };
         // a run is written out only if each of its words names a move
-        let names = |word: &String| split(word).1.trim_end_matches(',').parse::<usize>().is_ok();
+        let names = |word: &str| {
+            word[split(word).1..]
+                .trim_end_matches(',')
+                .parse::<usize>()
+                .is_ok()
+        };
         let length = words.len();
-        let runs = (runs.iter())
-            .map(|&(start, end, held)| (start.min(length), end.min(length), held))
-            .filter(|&(start, end, _)| {
-                start < end && (words[start..end].iter()).all(|word| names(word) || word == ",")
-            })
-            .collect::<Vec<_>>();
-        if runs.is_empty() {
-            return Ok(None);
+        let written = |&(start, end, _): &commands::MoveRun| {
+            let (start, end) = (start.min(length), end.min(length));
+            start < end && (words[start..end].iter()).all(|word| names(word) || word == ",")
+        };
+        if !runs.iter().any(written) {
+            return Ok(false);
         }
-        let mut written = Vec::new();
+        out.clear();
         let mut done = 0;
-        for (start, end, held) in runs {
-            written.extend_from_slice(&words[done..start]);
+        let mut text = std::mem::take(&mut self.play_text);
+        for &(start, end, held) in runs.iter().filter(|run| written(run)) {
+            let (start, end) = (start.min(length), end.min(length));
+            for word in &words[done..start] {
+                out.push(word);
+            }
             for word in &words[start..end] {
-                let (flag, word) = split(word);
-                let Ok(n) = word.trim_end_matches(',').parse::<usize>() else {
-                    written.push(word);
+                let (flag, from) = split(word);
+                let Ok(n) = word[from..].trim_end_matches(',').parse::<usize>() else {
+                    out.push(&word[from..]);
                     continue;
                 };
                 // a move joined to its flag is written spaced from it
-                written.extend(flag);
+                if let Some(flag) = flag {
+                    out.push(&word[..flag]);
+                }
                 let (play, withdrawn, bonus) = self.listed_move(n)?;
-                let mut text = String::new();
+                text.clear();
                 self.write_play_text(&play, &mut text)?;
-                written.extend(text.split_whitespace().map(String::from));
+                for part in text.split_whitespace() {
+                    out.push(part);
+                }
                 if held && withdrawn {
-                    written.push("--withdraw".to_string());
+                    out.push("--withdraw");
                 } else if held && bonus != 0 {
-                    written.extend(["--bonus".to_string(), bonus.to_string()]);
+                    out.push("--bonus");
+                    write!(out.next(), "{bonus}")?;
                 }
                 if word.ends_with(',') {
-                    written.push(",".to_string());
+                    out.push(",");
                 }
             }
             done = end;
         }
-        written.extend_from_slice(&words[done..]);
-        Ok(Some(written))
+        self.play_text = text;
+        for word in &words[done..] {
+            out.push(word);
+        }
+        Ok(true)
     }
 
     // the moves the generator made last, as the last list of moves shown's
@@ -6041,13 +6150,13 @@ impl Session {
         // (--endgame solve) solves, reading no kept leaves, so none are
         // inferred for it, while a simmer without one sims, inferring them
         // first (sim_leaves)
-        let endgame_state = self.endgame_state();
-        let bag_empty = endgame_state.bag.is_empty();
+        let bag_empty = self.endgame_bag_empty();
         // the solve as the endgame command's: Ctrl-C (or kill for a job) stops
         // it, its best move so far played, and the bot's time, if it has one,
         // bounds it; stopped before it found one, the bot's picker picks
         let mut solved = None;
         if bag_empty && bot.solves() {
+            let endgame_state = self.endgame_state();
             let limits = endgame::Limits {
                 time: bot.turn_time()?,
                 states: None,
@@ -6115,9 +6224,9 @@ impl Session {
         let mut gen_moves = bot.gen_moves(&self.game_config, self.kwg()?);
         gen_moves.tilt_by_rng(&mut rng);
         let state = if sims {
-            self.filled_state()
+            std::borrow::Cow::Owned(self.filled_state())
         } else {
-            self.state.clone()
+            std::borrow::Cow::Borrowed(&self.state)
         };
         if let move_picker::MovePicker::Simmer(simmer) = &mut *driver {
             simmer.reseed(self.position_seed());
@@ -6208,13 +6317,25 @@ impl Session {
     fn endgame_state(&self) -> game_state::GameState {
         let mut state = self.state.clone();
         let given = self.racks_given;
-        if let [seat] = (0..given.len())
-            .filter(|&seat| given[seat])
-            .collect::<Vec<_>>()[..]
-        {
+        let mut seats = (0..given.len()).filter(|&seat| given[seat]);
+        if let (Some(seat), None) = (seats.next(), seats.next()) {
             top_up(&self.game_config, &mut state, seat);
         }
         state
+    }
+
+    // whether endgame_state's bag is empty, read without making it: the one
+    // rack given, if only one is, takes as many of the bag's tiles as it has
+    // room for
+    fn endgame_bag_empty(&self) -> bool {
+        let given = self.racks_given;
+        let mut seats = (0..given.len()).filter(|&seat| given[seat]);
+        let room = match (seats.next(), seats.next()) {
+            (Some(seat), None) => (self.game_config.rack_size() as usize)
+                .saturating_sub(self.state.players[seat].rack.len()),
+            _ => 0,
+        };
+        self.state.bag.len() <= room
     }
 
     // the side to move's rack as a pre-endgame from state (endgame_state's)
@@ -6510,8 +6631,11 @@ impl Session {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        match self.parsed(&words)? {
-            Some((command, _)) => self.run_one(line, &command),
+        let mut runs = std::mem::take(&mut self.line_runs);
+        let parsed = self.parsed(&words, &mut runs);
+        self.line_runs = runs;
+        match parsed? {
+            Some(command) => self.run_one(line, &command),
             None => Ok(()),
         }
     }
@@ -8380,8 +8504,56 @@ pub fn quote_text(line: &str) -> Option<&str> {
 // words as a line holds them for the shell to split back into them, each
 // quoted as move_picker::shell_word quotes it, a space between them
 pub(crate) fn line_of(words: &[String]) -> String {
-    let quoted = words.iter().map(|word| move_picker::shell_word(word));
-    quoted.collect::<Vec<_>>().join(" ")
+    let mut line = String::new();
+    for word in words {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        move_picker::write_shell_word(word, &mut line);
+    }
+    line
+}
+
+// a line's words, each in a String kept for the next line's (more kept than in
+// use, the rest spare), so that a line rewritten reuses their room
+pub(crate) struct LineWords {
+    words: Vec<String>,
+    len: usize,
+}
+
+impl LineWords {
+    // the LineWords holding nothing
+    pub(crate) fn empty() -> Self {
+        Self {
+            words: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+impl LineWords {
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    // the next word, empty, its room kept from before
+    pub(crate) fn next(&mut self) -> &mut String {
+        if self.len == self.words.len() {
+            self.words.push(String::new());
+        }
+        self.len += 1;
+        let word = &mut self.words[self.len - 1];
+        word.clear();
+        word
+    }
+
+    pub(crate) fn push(&mut self, word: &str) {
+        self.next().push_str(word);
+    }
+
+    pub(crate) fn words(&self) -> &[String] {
+        &self.words[..self.len]
+    }
 }
 
 // each seat's nickname and full name until set otherwise: pN and player N for
@@ -13227,8 +13399,8 @@ pub(crate) mod tests {
             .map(String::from)
             .collect::<Vec<_>>();
         session.live = true;
-        match session.parsed(&words)? {
-            Some((command, _)) => session.run_one(line, &command),
+        match session.parsed(&words, &mut Vec::new())? {
+            Some(command) => session.run_one(line, &command),
             None => Ok(()),
         }
     }
@@ -14407,8 +14579,8 @@ pub(crate) mod tests {
         assert_eq!(at(lines[0], "Pass"), at(lines[1], "Pass"), "{text}");
         assert_eq!(printed_width("L\u{b7}LAAEEI"), 8);
         let widths = column_widths([
-            ["L\u{b7}L".to_string(), "1".to_string()],
-            ["AB".into(), "10".into()],
+            [printed_width("L\u{b7}L"), shown_width(1)],
+            [printed_width("AB"), shown_width(10)],
         ]);
         assert_eq!(widths, [3, 2]);
     }

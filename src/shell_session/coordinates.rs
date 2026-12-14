@@ -15,15 +15,53 @@ use wolges::{display, error, kwg, matrix, movegen, notation};
 // square
 const TAKES_COORDINATES: &[&str] = &["play", "p", "sim", "endgame", "score", "threats"];
 
-// one part of a coordinate traded: a number for its letters, letters for its
-// number (1 for A)
-fn traded_part(part: &str) -> Option<String> {
+// a coordinate's text, in a buffer of its own: 32 bytes hold any a board's
+// coordinate is traded to (a row or a column below 128, at most 3 digits and 2
+// letters), and a write past them fails
+pub(super) struct Coord {
+    bytes: [u8; 32],
+    len: usize,
+}
+
+impl Coord {
+    // the Coord holding nothing
+    pub(super) fn empty() -> Self {
+        Self {
+            bytes: [0; 32],
+            len: 0,
+        }
+    }
+}
+
+impl std::fmt::Write for Coord {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        let room = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+        room.copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for Coord {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        // only whole strs are written in
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
+}
+
+// one part of a coordinate traded, written to out: a number for its letters,
+// letters for its number (1 for A)
+fn traded_part(part: &str, out: &mut Coord) -> Option<()> {
+    use std::fmt::Write as _;
     if part.bytes().all(|c| c.is_ascii_digit()) {
         let at = part.parse::<i8>().ok()?.checked_sub(1)?;
-        Some(display::column(at).ok()?.to_string())
+        write!(out, "{}", display::column(at).ok()?).ok()
     } else if part.bytes().all(|c| c.is_ascii_alphabetic()) {
         let at = display::str_to_column_usize_ignore_case(part.as_bytes())?;
-        Some(at.checked_add(1)?.to_string())
+        write!(out, "{}", at.checked_add(1)?).ok()
     } else {
         None
     }
@@ -32,13 +70,16 @@ fn traded_part(part: &str) -> Option<String> {
 // a coordinate's text with its number and its letters traded, in their order:
 // 8D and H4 are each the other's, as are D8 and 4H; None for any text not a
 // number and letters, in either order
-pub(super) fn traded(coord: &str) -> Option<String> {
+pub(super) fn traded(coord: &str) -> Option<Coord> {
     let digit_first = coord.bytes().next()?.is_ascii_digit();
     let at = coord
         .bytes()
         .position(|c| c.is_ascii_digit() != digit_first)?;
     let (first, second) = coord.split_at(at);
-    Some(traded_part(first)? + &traded_part(second)?)
+    let mut traded = Coord::empty();
+    traded_part(first, &mut traded)?;
+    traded_part(second, &mut traded)?;
+    Some(traded)
 }
 
 impl Session {
@@ -73,37 +114,48 @@ impl Session {
     }
 
     // a line typed, its words split, with each coordinate it gives flipped
-    // made standard, as the commands read it and the log keeps it: None when
-    // the coordinates are standard or the line gives none
-    pub(super) fn typed_standard(&self, words: &[String]) -> Option<Vec<String>> {
+    // made standard, as the commands read it and the log keeps it, written
+    // into out: false, out as it was, when the coordinates are standard or the
+    // line gives none
+    pub(super) fn typed_standard(&self, words: &[String], out: &mut super::LineWords) -> bool {
         if !self.flipped()
             || !words
                 .first()
                 .is_some_and(|word| TAKES_COORDINATES.contains(&&word[..]))
         {
-            return None;
+            return false;
         }
         let dim = self.game_config.board_layout().dim();
-        let mut changed = false;
-        let standard = (words.iter().enumerate())
-            .map(|(at, word)| {
-                // a flag's value after an = is read as the word after it is
-                let (flag, value) = match word.split_once('=') {
-                    Some((flag, value)) if flag.starts_with("--") => (&word[..=flag.len()], value),
-                    _ => ("", &word[..]),
-                };
-                let bare = value.trim_end_matches(',');
-                let comma = &value[bare.len()..];
-                match traded(bare) {
-                    Some(text) if at > 0 && notation::parse_coord(&text, dim).is_some() => {
-                        changed = true;
-                        format!("{flag}{text}{comma}")
-                    }
-                    _ => word.clone(),
+        // a flag's value after an = is read as the word after it is: the flag
+        // and its =, the coordinate, and its comma
+        fn parts(word: &str) -> (&str, &str, &str) {
+            let (flag, value) = match word.split_once('=') {
+                Some((flag, value)) if flag.starts_with("--") => (&word[..=flag.len()], value),
+                _ => ("", word),
+            };
+            let bare = value.trim_end_matches(',');
+            (flag, bare, &value[bare.len()..])
+        }
+        let standard = |word: &str| {
+            traded(parts(word).1).filter(|text| notation::parse_coord(text, dim).is_some())
+        };
+        if !(words.iter().skip(1)).any(|word| standard(word).is_some()) {
+            return false;
+        }
+        out.clear();
+        for (at, word) in words.iter().enumerate() {
+            match standard(word).filter(|_| at > 0) {
+                Some(text) => {
+                    let (flag, _, comma) = parts(word);
+                    let written = out.next();
+                    written.push_str(flag);
+                    written.push_str(&text);
+                    written.push_str(comma);
                 }
-            })
-            .collect::<Vec<_>>();
-        changed.then_some(standard)
+                None => out.push(word),
+            }
+        }
+        true
     }
 
     // a move as the library writes it (8D RAT 6, Exch. ABC, Pass), its
@@ -127,7 +179,7 @@ impl Session {
 // a move's text as the library writes it (8D RAT 6), its word written so that
 // it reads back as the same move: real tiles in capitals and blanks small, a
 // word of no real tile each blank with a ? before it (8D ?a?t)
-pub(super) fn written(text: String) -> String {
+pub(super) fn written(mut text: String) -> String {
     let mut words = text.split(' ');
     let (Some(coord), Some(word)) = (words.next(), words.next()) else {
         return text;
@@ -138,33 +190,41 @@ pub(super) fn written(text: String) -> String {
     {
         return text;
     }
-    let mut marked = String::with_capacity(2 * word.len());
-    for c in word.chars() {
+    // each blank marked in place, from the word's end back to its start
+    let start = coord.len() + 1;
+    let end = start + word.len();
+    let mut at = end;
+    while at > start {
+        let c = text[..at].chars().next_back().unwrap_or(' ');
+        at -= c.len_utf8();
         if c.is_lowercase() {
-            marked.push('?');
+            text.insert(at, '?');
         }
-        marked.push(c);
     }
-    let rest = words.map(|word| format!(" {word}")).collect::<String>();
-    format!("{coord} {marked}{rest}")
+    text
 }
 
 // the same, for one who holds no session: flipped or not, on a board of dim
-pub(super) fn shown_text(text: String, flipped: bool, dim: &matrix::Dim) -> String {
+pub(super) fn shown_text(mut text: String, flipped: bool, dim: &matrix::Dim) -> String {
     if !flipped {
         return text;
     }
-    let mut shown = String::with_capacity(text.len());
-    for (at, word) in text.split(' ').enumerate() {
-        if at > 0 {
-            shown.push(' ');
-        }
-        match traded(word) {
-            Some(flipped) if notation::parse_coord(word, dim).is_some() => shown.push_str(&flipped),
-            _ => shown.push_str(word),
-        }
+    // each coordinate traded in place, a word at a time
+    let mut start = 0;
+    while start <= text.len() {
+        let end = text[start..].find(' ').map_or(text.len(), |at| start + at);
+        let word = &text[start..end];
+        let traded = traded(word).filter(|_| notation::parse_coord(word, dim).is_some());
+        let end = match traded {
+            Some(traded) => {
+                text.replace_range(start..end, &traded);
+                start + traded.len()
+            }
+            None => end,
+        };
+        start = end + 1;
     }
-    shown
+    text
 }
 
 // a square as a list of squares shows it, its row then its column as a play
@@ -302,7 +362,12 @@ mod tests {
                 .map(String::from)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(session.typed_standard(&words("play H4 AT")), None);
+        // the words made standard, if any
+        let mut room = crate::shell_session::LineWords::empty();
+        let mut made = |session: &Session, line: &str| {
+            (session.typed_standard(&words(line), &mut room)).then(|| room.words().to_vec())
+        };
+        assert_eq!(made(&session, "play H4 AT"), None);
         run(&mut session, "coordinates flipped").unwrap();
         for (typed, standard) in [
             ("play H4 AT", "play 8D AT"),
@@ -320,7 +385,7 @@ mod tests {
                 "threats --count=3 --square=8D",
             ),
         ] {
-            assert_eq!(session.typed_standard(&words(typed)), Some(words(standard)));
+            assert_eq!(made(&session, typed), Some(words(standard)));
         }
         for typed in [
             "note H4 was good",
@@ -329,7 +394,7 @@ mod tests {
             "gen 5",
             "play P1 AT",
         ] {
-            assert_eq!(session.typed_standard(&words(typed)), None, "{typed}");
+            assert_eq!(made(&session, typed), None, "{typed}");
         }
     }
 

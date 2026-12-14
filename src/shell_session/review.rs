@@ -279,7 +279,7 @@ impl Session {
             let mut candidates = (made.candidates())
                 .map(|c| {
                     let rolled = c.equity.count() > 0.0;
-                    (c.play.clone(), c.challenged_off, c.equity.mean(), rolled)
+                    (c.play, c.challenged_off, c.equity.mean(), rolled)
                 })
                 .collect::<Vec<_>>();
             candidates.sort_by(|a, b| b.3.cmp(&a.3).then(b.2.total_cmp(&a.2)));
@@ -295,9 +295,9 @@ impl Session {
             let rack = &self.state.current_player().rack;
             let best_text = format!(
                 "{}{} {}",
-                self.shown_play(&best.0, board_snapshot)?,
+                self.shown_play(best.0, board_snapshot)?,
                 if best.1 { " withdrawn" } else { "" },
-                kept_text(self.game_config.alphabet(), &self.klv, rack, &best.0)?,
+                kept_text(self.game_config.alphabet(), &self.klv, rack, best.0)?,
             );
             Ok(Some((
                 at + 1,

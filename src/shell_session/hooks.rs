@@ -60,25 +60,30 @@ impl Session {
     fn hooks_grid(&self, out: &mut impl Write) -> error::Returns<()> {
         let layout = self.game_config.board_layout();
         let cols = layout.dim().cols as usize;
-        let mut marks = vec![MARK_NONE; self.state.board_tiles.len()];
-        for hook in &self.hooks {
-            // the lowest bit says a tile is beside the square that way; the
-            // letters are the other bits, any letter fitting a way with no
-            // tile
-            let way = |bits: u64| match bits {
-                0 => (false, !1),
-                _ => (true, bits & !1),
-            };
-            let ((across, across_fit), (down, down_fit)) = (way(hook.across), way(hook.down));
-            if across_fit & down_fit != 0 {
-                marks[hook.row as usize * cols + hook.col as usize] = match (across, down) {
-                    (true, true) => MARK_BOTH,
-                    (true, false) => MARK_ACROSS,
-                    _ => MARK_DOWN,
-                };
-            }
-        }
-        let mark = |row: i8, col: i8| marks[row as usize * cols + col as usize];
+        // a square's mark from the last hook there some letter fits, read
+        // where the board is drawn
+        let mark = |row: i8, col: i8| {
+            let at = row as usize * cols + col as usize;
+            (self.hooks.iter().rev())
+                .filter(|hook| hook.row as usize * cols + hook.col as usize == at)
+                .find_map(|hook| {
+                    // the lowest bit says a tile is beside the square that
+                    // way; the letters are the other bits, any letter fitting
+                    // a way with no tile
+                    let way = |bits: u64| match bits {
+                        0 => (false, !1),
+                        _ => (true, bits & !1),
+                    };
+                    let ((across, across_fit), (down, down_fit)) =
+                        (way(hook.across), way(hook.down));
+                    (across_fit & down_fit != 0).then_some(match (across, down) {
+                        (true, true) => MARK_BOTH,
+                        (true, false) => MARK_ACROSS,
+                        _ => MARK_DOWN,
+                    })
+                })
+                .unwrap_or(MARK_NONE)
+        };
         display::write_board_marking(
             out,
             self.game_config.alphabet(),
