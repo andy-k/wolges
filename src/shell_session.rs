@@ -3520,14 +3520,19 @@ impl Session {
                     &mut self.names
                 };
                 names[n - 1] = (nickname, full);
-                String::new()
+                // logged, but no position changes: what is found of it stays
+                self.log.push(line);
+                return Ok(());
             }
             "rotate" => {
                 if !args.is_empty() {
                     return Err("rotate".into());
                 }
                 self.rotations += 1;
-                String::new()
+                // logged; the players move at the next new, so the position
+                // shown, and what is found of it, stay
+                self.log.push(line);
+                return Ok(());
             }
             "time" => {
                 // at any point of the game, counted in its final scores
@@ -3718,7 +3723,10 @@ impl Session {
                     }
                     _ => return Err(USAGE.into()),
                 };
-                String::new()
+                // logged; only a challenge reads the rule, so the sim and the
+                // endgame's solves stay
+                self.log.push(line);
+                return Ok(());
             }
             "infer" if args.first().is_some_and(|word| word == "fuzz") => {
                 self.infer_fuzz_setting(args)?;
