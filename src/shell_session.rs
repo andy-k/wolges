@@ -792,6 +792,13 @@ impl Readers {
             racks: alphabet::AlphabetReader::new_for_racks(game_config.alphabet()),
         }
     }
+
+    // tiles typed as a rack (rack, known, unseen, kept), read into v: letters
+    // of either case real tiles, ? or / a blank
+    fn typed_tiles(&self, tiles: &str, v: &mut Vec<u8>) -> error::Returns<()> {
+        self.racks
+            .set_word(&tiles.replace('/', "?").to_uppercase(), v)
+    }
 }
 
 type Vocabs = (movegen::Vocab<kwg::Node24>, movegen::Vocab<kwg::Node24>);
@@ -1142,7 +1149,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "rack TILES",
-                "give the side to move these tiles, ? for a blank",
+                "give the side to move these tiles, in either case, ? or / a blank",
             ),
             (
                 "rack N TILES",
@@ -3167,8 +3174,7 @@ impl Session {
                 };
                 let mut rack = Vec::new();
                 if tiles != "-" {
-                    alphabet::AlphabetReader::new_for_racks(self.game_config.alphabet())
-                        .set_word(tiles, &mut rack)?;
+                    self.readers.typed_tiles(tiles, &mut rack)?;
                 }
                 self.type_rack(seat, rack)?;
                 String::new()

@@ -152,7 +152,7 @@ impl Session {
             let taken = match rest {
                 [unseen, tiles, ..] if unseen == "unseen" && !unseen_typed => {
                     let (tally, read) = (&mut self.infer_scratch.unseen, &mut self.play_tiles);
-                    self.readers.racks.set_word(tiles, read)?;
+                    self.readers.typed_tiles(tiles, read)?;
                     tally.clear();
                     tally.resize(alphabet_len, 0);
                     for &tile in read.iter() {
