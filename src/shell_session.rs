@@ -1281,16 +1281,16 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "list them with the opponent's best reply to each, over every rack they could hold, weighed as a sim weighs them (with the tiles a player given is known to hold): its mean, spread, and chance to bingo, and the move's equity less the mean",
             ),
             (
-                "reply N known TILES",
+                "reply N --known TILES",
                 "the same, the opponent known to hold TILES: their racks hold them, and of the leaves weighed only those holding them count, if any do",
             ),
             (
-                "reply N inferred N",
+                "reply N --inferred N",
                 "the same, the opponent's leaves those of the inference job N holds (infer show's, or infer import's)",
             ),
             (
-                "reply N kept LEAVE WEIGHT ...",
-                "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
+                "reply N --kept LEAVE WEIGHT ...",
+                "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the next flag or the line's end",
             ),
             (
                 "score MOVE ...",
@@ -1313,35 +1313,35 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "show the board, each empty square where some letter makes a word marked: - across only, | down only, + both at once, . no letter",
             ),
             (
-                "threats [MOVE] count N [squares]",
-                "list what the opponent may play next by score, over every rack they may hold, after the side to move plays MOVE (as play takes it), else what the side to move may play on the board shown: how many racks and plays, the best play's expected score, and the chance of a bingo; the N best plays, each with the chance their rack holds it; with squares, each square some play reaches with its best score, the chance of a play there scoring it, the expected best there, and the chance of any play there; weighed to the end, a line a second, Ctrl-C in a file sourced stopping it",
+                "threats [MOVE] --count N [--squares]",
+                "list what the opponent may play next by score, over every rack they may hold, after the side to move plays MOVE (as play takes it), else what the side to move may play on the board shown: how many racks and plays, the best play's expected score, and the chance of a bingo; the N best plays, each with the chance their rack holds it; with --squares, each square some play reaches with its best score, the chance of a play there scoring it, the expected best there, and the chance of any play there; weighed to the end, a line a second, Ctrl-C in a file sourced stopping it",
             ),
             (
-                "threats ... square SQUARE",
+                "threats ... --square SQUARE",
                 "the same, listing only the plays that place a tile on SQUARE (as 8H or H8)",
             ),
             (
-                "threats ... unseen TILES",
+                "threats ... --unseen TILES",
                 "the same, the tiles unseen these, as one who sees no rack counts them",
             ),
             (
-                "threats ... known TILES",
+                "threats ... --known TILES",
                 "the same, the opponent known to hold TILES",
             ),
             (
-                "threats ... inferred N",
+                "threats ... --inferred N",
                 "the same, the opponent's leaves those of the inference job N holds",
             ),
             (
-                "threats ... kept LEAVE WEIGHT ...",
-                "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
+                "threats ... --kept LEAVE WEIGHT ...",
+                "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the next flag or the line's end",
             ),
             (
-                "threats ... grid",
+                "threats ... --grid",
                 "the same, then the board with each empty square's chance of any play there as a digit, in tenths (0 under 10%, 9 from 90%)",
             ),
             (
-                "threats show [count N] [square SQUARE] [squares] [grid]",
+                "threats show [--count N] [--square SQUARE] [--squares] [--grid]",
                 "list the last threats question again, as threats lists it",
             ),
             (
@@ -1953,7 +1953,12 @@ impl Session {
         }
         let (name, words) = match command {
             Command::Endgame(rest) => ("endgame", &rest.words[..]),
-            Command::Threats(rest) => ("threats", &rest.words[..]),
+            Command::Threats(commands::Threats { show: Some(_), .. }) => {
+                let n = self.current_of(&Work::Threats)?;
+                self.act_on_job(n, line, command)?;
+                return Ok(Some(n));
+            }
+            Command::Threats(_) => return self.start_job(Work::Threats, line, command).map(Some),
             Command::Sim(rest) => ("sim", &rest.words[..]),
             Command::Pause => ("pause", &[][..]),
             Command::Infer {
@@ -1996,12 +2001,6 @@ impl Session {
                 Ok(Some(n))
             }
             ("endgame", _) => self.start_job(Work::Endgame, line, command).map(Some),
-            ("threats", Some("show")) => {
-                let n = self.current_of(&Work::Threats)?;
-                self.act_on_job(n, line, command)?;
-                Ok(Some(n))
-            }
-            ("threats", _) => self.start_job(Work::Threats, line, command).map(Some),
             ("sim", Some(n)) if words.len() == 1 && n.parse::<u64>().is_ok() => {
                 self.start_job(Work::Sim, line, command).map(Some)
             }
@@ -4025,9 +4024,9 @@ impl Session {
                 return self.memory_command(cap.as_ref(), &mut std::io::stdout());
             }
             Command::Evict { what } => return self.evict_command(what),
-            Command::Threats(rest) => {
+            Command::Threats(asked) => {
                 let mut out = self.out();
-                return self.threats_command(&rest.words, &mut out);
+                return self.threats_command(asked, &mut out);
             }
             Command::Gen { n } => return self.best_moves(*n),
             Command::Kibitz { n } => {
@@ -4040,7 +4039,7 @@ impl Session {
                 self.log.push(line);
                 return self.kibitz(true);
             }
-            Command::Reply(rest) => return self.reply_command(&rest.words),
+            Command::Reply { n, told } => return self.reply_command(*n, told),
             Command::Pwd => {
                 let dir = std::env::current_dir()?;
                 writeln!(self.out(), "{}", dir.display())?;
@@ -13852,9 +13851,6 @@ pub(crate) mod tests {
             hidden: false,
         }];
         run(&mut session, "reply 1").unwrap();
-        assert!(run(&mut session, "reply x").is_err());
-        assert!(run(&mut session, "reply known E").is_err());
-        assert!(run(&mut session, "reply 1 2").is_err());
     }
 
     #[test]

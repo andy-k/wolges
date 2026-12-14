@@ -87,12 +87,17 @@ impl Session {
         let mut changed = false;
         let standard = (words.iter().enumerate())
             .map(|(at, word)| {
-                let bare = word.trim_end_matches(',');
-                let comma = &word[bare.len()..];
+                // a flag's value after an = is read as the word after it is
+                let (flag, value) = match word.split_once('=') {
+                    Some((flag, value)) if flag.starts_with("--") => (&word[..=flag.len()], value),
+                    _ => ("", &word[..]),
+                };
+                let bare = value.trim_end_matches(',');
+                let comma = &value[bare.len()..];
                 match traded(bare) {
                     Some(text) if at > 0 && notation::parse_coord(&text, dim).is_some() => {
                         changed = true;
-                        text + comma
+                        format!("{flag}{text}{comma}")
                     }
                     _ => word.clone(),
                 }
@@ -282,8 +287,12 @@ mod tests {
             ("sim add H4 AT bonus 5", "sim add 8D AT bonus 5"),
             ("score H4 AT 4H TA", "score 8D AT D8 TA"),
             (
-                "threats H4 AT count 3 square O15",
-                "threats 8D AT count 3 square 15O",
+                "threats H4 AT --count 3 --square O15",
+                "threats 8D AT --count 3 --square 15O",
+            ),
+            (
+                "threats --count=3 --square=H4",
+                "threats --count=3 --square=8D",
             ),
         ] {
             assert_eq!(session.typed_standard(&words(typed)), Some(words(standard)));

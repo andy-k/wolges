@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::opponent_rack::{TOLD, Told};
-use super::{GameRng, Session, coordinates, say_on};
+use super::{GameRng, Session, commands, coordinates, say_on};
 use rand::{Rng as _, SeedableRng as _};
 use std::io::Write;
 use wolges::{equity, error, kwg, move_filter, move_picker, movegen, sim, simmer};
@@ -272,7 +272,7 @@ impl Session {
         let mut seed = None;
         let mut part = (0, std::num::NonZeroU64::MIN);
         let mut opponents_pass = false;
-        let mut told = Told::new();
+        let mut told = crate::shell_session::commands::Told::empty();
         while !args.is_empty() {
             let taken = match args {
                 [word, n, ..] if word == "plies" => {
@@ -299,13 +299,14 @@ impl Session {
                     opponents_pass = true;
                     1
                 }
-                _ => self.read_told(args, &mut told)?,
+                _ => told_words(args, &mut told)?,
             };
             if taken == 0 {
                 return Err(NEW.into());
             }
             args = &args[taken..];
         }
+        let told = self.read_told(&told)?;
         let seed = match seed {
             Some(seed) => seed,
             None => {
@@ -630,15 +631,16 @@ impl Session {
                 self.sim_mut()?.sim.set(game_config, Some(plies), None)
             }
             _ => {
-                let mut told = Told::new();
+                let mut told = crate::shell_session::commands::Told::empty();
                 let mut rest = args;
                 while !rest.is_empty() {
-                    let taken = self.read_told(rest, &mut told)?;
+                    let taken = told_words(rest, &mut told)?;
                     if taken == 0 {
                         return Err(format!("sim set plies N|end, or sim set {TOLD}").into());
                     }
                     rest = &rest[taken..];
                 }
+                let told = self.read_told(&told)?;
                 let (known, kept, inferred) = self.opponent_told(told)?;
                 let opponent = sim::OpponentTiles {
                     known: &known,
@@ -648,5 +650,31 @@ impl Session {
                 self.sim_mut()?.sim.set(game_config, None, Some(opponent))
             }
         }
+    }
+}
+
+// an option at the start of words telling what is known of the opponent's
+// rack, as sim new and sim set take it, read into told: known TILES, inferred
+// N (the inference job N holds), or kept LEAVE WEIGHT ..., whose pairs run to
+// the end of the line; how many words it took, none where words start with no
+// such option. Each is told once
+fn told_words(words: &[String], told: &mut commands::Told) -> error::Returns<usize> {
+    match words {
+        [known, tiles, ..] if known == "known" && told.known.is_none() => {
+            told.known = Some(tiles.clone());
+            Ok(2)
+        }
+        [inferred, n, ..] if inferred == "inferred" && told.inferred.is_none() => {
+            told.inferred = Some(n.parse::<usize>().map_err(|_| TOLD)?);
+            Ok(2)
+        }
+        [kept, pairs @ ..] if kept == "kept" && told.kept.is_none() => {
+            if pairs.is_empty() {
+                return Err(TOLD.into());
+            }
+            told.kept = Some(pairs.to_vec());
+            Ok(words.len())
+        }
+        _ => Ok(0),
     }
 }
