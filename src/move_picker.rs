@@ -4574,7 +4574,7 @@ pub fn checked_rounded_millipoints(value: f64) -> error::Returns<i32> {
     }
 }
 
-#[derive(Clone, PartialEq, clap::ValueEnum)]
+#[derive(Clone, clap::ValueEnum)]
 pub enum SeatPicker {
     Hasty,
     Dynamic,
@@ -4596,7 +4596,7 @@ pub fn picker_name(picker: SeatPicker) -> &'static str {
 
 // how a seat picks its moves once the bag is empty, when not as its own
 // picker: solve solves the position (solved_move), which its caller does
-#[derive(Clone, PartialEq, clap::ValueEnum)]
+#[derive(Clone, clap::ValueEnum)]
 pub enum EndPicker {
     Hasty,
     Deft,
@@ -4698,7 +4698,7 @@ pub fn seat_picker<
 
 // a bot: how one seat picks its moves, and its settings, each as the leave
 // program's compare task takes it for a seat (there with a p1- or p2- prefix)
-#[derive(Clone, PartialEq, clap::Parser)]
+#[derive(Clone, clap::Parser)]
 #[command(name = "bot")]
 #[command(arg(crate::twin!(fuzz_by_bag, "no-fuzz-by-bag")))]
 #[command(arg(crate::twin!(rollout_pool, "no-rollout-pool")))]

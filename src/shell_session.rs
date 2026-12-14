@@ -485,11 +485,19 @@ impl Game {
 // computer, its racks dealt and hidden, picking its moves as its bot says (the
 // picker and settings the leave program takes for a seat). The seat holds its
 // bot, so a seat moved moves its bot with it
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 enum Seat {
     Human,
     Given,
-    Bot(Box<move_picker::BotArgs>),
+    Bot(Box<Bot>),
+}
+
+// a bot as set: its settings, and the files they name, read once as it was set
+// (a file changed after is not read again)
+#[derive(Clone)]
+struct Bot {
+    args: move_picker::BotArgs,
+    files: std::sync::Arc<BotFiles>,
 }
 
 // a bot's win% table and positional term, read from the files its settings
@@ -2871,7 +2879,7 @@ impl Session {
                 return Ok(());
             }
             let bot = bot.clone();
-            let play = self.bot_move(&bot)?;
+            let play = self.bot_move(&bot.args, &bot.files)?;
             self.run_as_played(&play, |session, _| {
                 writeln!(
                     session.out(),
@@ -3197,7 +3205,9 @@ impl Session {
                 let mut standing = None;
                 let placed = self.placed_by_word(args)?;
                 let args = &placed[..];
-                if self.game.is_some() && self.seats[self.state.turn as usize] == Seat::Given {
+                if self.game.is_some()
+                    && matches!(self.seats[self.state.turn as usize], Seat::Given)
+                {
                     // what a player whose seat is given held: what they were
                     // known to hold, plus whatever the move needs that was not
                     // there; for exch N, tiles no one saw
@@ -3438,7 +3448,7 @@ impl Session {
                         }
                     )?;
                 }
-                let challenger_given = self.seats[self.state.turn as usize] == Seat::Given;
+                let challenger_given = matches!(self.seats[self.state.turn as usize], Seat::Given);
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     let last = game.at.checked_sub(1).ok_or("no move before")?;
@@ -3971,7 +3981,7 @@ impl Session {
                 let Some(bot) = self.parse_bot(words)? else {
                     return Ok(());
                 };
-                let play = self.bot_move(&bot)?;
+                let play = self.bot_move(&bot.args, &bot.files)?;
                 // run and logged as the move it chose, so that a replay makes
                 // the same move however the sim went
                 return self.run_as_played(&play, |session, line| {
@@ -4728,7 +4738,7 @@ impl Session {
     // (Game::next_rack); the moves ahead are cut away and kept as a line;
     // hidden is true for an exchange of tiles no one saw
     fn push_turn(&mut self, play: movegen::Play, hidden: bool) -> error::Returns<()> {
-        let given = self.seats[self.state.turn as usize] == Seat::Given;
+        let given = matches!(self.seats[self.state.turn as usize], Seat::Given);
         self.change(|game| {
             let game = game.as_mut().ok_or("no game: new first")?;
             let rack = game.rack.take().or_else(|| game.next_rack().cloned());
@@ -4792,7 +4802,7 @@ impl Session {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
-        let given = self.seats[self.state.turn as usize] == Seat::Given;
+        let given = matches!(self.seats[self.state.turn as usize], Seat::Given);
         let walk = &self.walk_vocab()?;
         let alphabet = self.game_config.alphabet();
         let reader = alphabet::AlphabetReader::new_for_plays(alphabet);
@@ -4944,7 +4954,7 @@ impl Session {
         for (seat, given) in given.iter_mut().enumerate() {
             *given = match game.turns.get((seat + seats - first) % seats) {
                 Some(turn) => turn.given,
-                None => self.seats[seat] == Seat::Given,
+                None => matches!(self.seats[seat], Seat::Given),
             };
             if *given {
                 let rack = std::mem::take(&mut state.players[seat].rack);
@@ -5030,7 +5040,7 @@ impl Session {
         moves_shown.truncate(game.at);
         if final_scores.is_none() {
             let to_move = replay.state.turn as usize;
-            let given = self.seats[to_move] == Seat::Given;
+            let given = matches!(self.seats[to_move], Seat::Given);
             if given && !replay.given[to_move] {
                 replay.forget_drawn(to_move);
             }
@@ -5269,7 +5279,7 @@ impl Session {
             match &self.seats[i] {
                 Seat::Human => write!(out, "human")?,
                 Seat::Given => write!(out, "given")?,
-                Seat::Bot(bot) => write!(out, "bot {}", bot.words())?,
+                Seat::Bot(bot) => write!(out, "bot {}", bot.args.words())?,
             }
             write!(out, "): {}", player.score.descaled())?;
             if !player.rack.is_empty() {
@@ -6038,7 +6048,7 @@ impl Session {
     // takes it): its picker, hasty if none, and its settings, each checked as
     // the leave program checks a seat's, its files read; none, its settings
     // listed, when asked for --help
-    fn parse_bot(&self, words: &[String]) -> error::Returns<Option<move_picker::BotArgs>> {
+    fn parse_bot(&self, words: &[String]) -> error::Returns<Option<Bot>> {
         use clap::Parser as _;
         let bot = match move_picker::BotArgs::try_parse_from(words) {
             Ok(bot) => bot,
@@ -6060,8 +6070,8 @@ impl Session {
         bot.preempty_mode()?;
         bot.turn_time()?;
         bot.check_simmer_settings()?;
-        bot_files(&bot)?;
-        Ok(Some(bot))
+        let files = std::sync::Arc::new(bot_files(&bot)?);
+        Ok(Some(Bot { args: bot, files }))
     }
 
     // the move a bot would make for the side to move, picked by the picker its
@@ -6072,7 +6082,11 @@ impl Session {
     // seed too. Once the bag is empty, a bot that solves plays the solved
     // endgame's move, and one handing over to another picker picks as that one
     // does
-    fn bot_move(&mut self, bot: &move_picker::BotArgs) -> error::Returns<movegen::Play> {
+    fn bot_move(
+        &mut self,
+        bot: &move_picker::BotArgs,
+        (win_pct_table, positional): &BotFiles,
+    ) -> error::Returns<movegen::Play> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -6108,7 +6122,7 @@ impl Session {
         if let Some(play) = solved {
             return Ok(play);
         }
-        let (win_pct_table, positional) = bot_files(bot)?;
+        let positional = positional.as_ref().map(move_picker::PositionalTerm::copied);
         let mut end = bot.end_picker::<kwg::Node24, kwg::Node24>()?;
         let sims = bot.simmer() && !(bag_empty && end.is_some());
         let (kept, packed) = if sims {
@@ -6722,7 +6736,7 @@ impl Session {
             };
             for (seat, (&lines, &unseen)) in lines.iter().zip(&unseen).enumerate() {
                 let given = unseen || !lines || (!ended && !rack_at_end(seat));
-                if given != (self.seats[seat] == Seat::Given) {
+                if given != (matches!(self.seats[seat], Seat::Given)) {
                     let kind = if given { "given" } else { "human" };
                     self.run_line(&format!("player {} {kind}", seat + 1))?;
                 }
@@ -9367,27 +9381,32 @@ pub(crate) mod tests {
         }
         let named = |session: &Session| session.names.clone().map(|(nickname, _)| nickname);
         // the seat's bot, its settings and all, moves with the seat
-        let bot = first.seats[1].clone();
-        assert!(matches!(&bot, Seat::Bot(args) if args.tilt.is_some()));
+        let Seat::Bot(bot) = &first.seats[1] else {
+            panic!("no bot");
+        };
+        let args = bot.args.clone();
+        assert!(args.tilt.is_some());
+        let the_bot =
+            |kind: &Seat| matches!(kind, Seat::Bot(bot) if bot.args.words() == args.words());
         // the game shown is not changed until the next new
-        assert!(first.seats == [Seat::Human, bot.clone()]);
+        assert!(matches!(first.seats[0], Seat::Human) && the_bot(&first.seats[1]));
         assert_eq!(named(&first), ["a", "b"]);
         // the seats' names move with them, kept by new same
         run(&mut first, "new same 7").unwrap();
-        assert!(first.seats == [bot.clone(), Seat::Human]);
+        assert!(the_bot(&first.seats[0]) && matches!(first.seats[1], Seat::Human));
         assert_eq!(named(&first), ["b", "a"]);
         // as many rotates as seats bring every seat back
         for line in ["rotate", "rotate", "new same 7"] {
             run(&mut first, line).unwrap();
         }
-        assert!(first.seats == [bot.clone(), Seat::Human]);
+        assert!(the_bot(&first.seats[0]) && matches!(first.seats[1], Seat::Human));
         assert_eq!(named(&first), ["b", "a"]);
         // the default names move with the seats too, so that new names each
         // seat by the default names moved on
         for line in ["nick --default 1 c", "rotate", "new 7"] {
             run(&mut first, line).unwrap();
         }
-        assert!(first.seats == [Seat::Human, bot]);
+        assert!(matches!(first.seats[0], Seat::Human) && the_bot(&first.seats[1]));
         assert_eq!(named(&first), ["p1", "c"]);
     }
 
@@ -9616,7 +9635,7 @@ pub(crate) mod tests {
         assert_eq!(filled.players[1].rack.len(), 7);
         assert_eq!(filled.bag.len() + 7, session.state.bag.len());
         run(&mut session, "sim 4").unwrap();
-        assert!(session.bot_move(&sim_bot(16)).is_ok());
+        assert!(session.bot_move(&sim_bot(16), &(None, None)).is_ok());
     }
 
     #[test]
@@ -10034,7 +10053,7 @@ pub(crate) mod tests {
             "player 2 bot hasty --window 2",
         ] {
             assert!(run(&mut session, bad).is_err(), "{bad}");
-            assert!(session.seats[1] == Seat::Human, "{bad}");
+            assert!(matches!(session.seats[1], Seat::Human), "{bad}");
         }
         for (line, shown) in [
             ("player 2 bot", "bot hasty"),
@@ -10052,7 +10071,7 @@ pub(crate) mod tests {
             let Seat::Bot(bot) = &session.seats[1] else {
                 panic!("{line}");
             };
-            assert_eq!(format!("bot {}", bot.words()), shown, "{line}");
+            assert_eq!(format!("bot {}", bot.args.words()), shown, "{line}");
         }
     }
 
@@ -10866,7 +10885,7 @@ pub(crate) mod tests {
         }
         assert!(dealt.iter().any(|rack| *rack != dealt[0]), "{dealt:?}");
         run(&mut session, "sim 8").unwrap();
-        assert!(session.bot_move(&sim_bot(16)).is_ok());
+        assert!(session.bot_move(&sim_bot(16), &(None, None)).is_ok());
         // a rack typed for a seat not given is all its player holds: the sim
         // keeps it as it is, and deals no tile to it
         let mut typed = self::session();
@@ -11031,7 +11050,7 @@ pub(crate) mod tests {
         assert!(!text.contains("#rack2"), "{text}");
         let mut second = session();
         second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
-        assert!(second.seats[1] == Seat::Given);
+        assert!(matches!(second.seats[1], Seat::Given));
         assert_eq!(snapshot(&second), snapshot(&first));
         assert!(log_of(&second).iter().any(|i| i == "play exch 3"));
         assert_eq!(second.gcg_text().unwrap(), text);
@@ -11065,7 +11084,7 @@ pub(crate) mod tests {
         assert!(!text.contains('_'), "{text}");
         let mut second = session();
         second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
-        assert!(second.seats[1] == Seat::Given);
+        assert!(matches!(second.seats[1], Seat::Given));
         assert_eq!(second.final_scores, first.final_scores);
         assert_eq!(snapshot(&second), snapshot(&first));
         // their racks given in full: no _ shows it, so they come back human,
@@ -11087,7 +11106,7 @@ pub(crate) mod tests {
         assert!(!text.contains('_'), "{text}");
         let mut second = session();
         second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
-        assert!(second.seats[1] == Seat::Human);
+        assert!(matches!(second.seats[1], Seat::Human));
         assert_eq!(second.final_scores, first.final_scores);
         assert_eq!(snapshot(&second), snapshot(&first));
         assert_eq!(second.gcg_text().unwrap(), text);
@@ -11387,7 +11406,7 @@ pub(crate) mod tests {
         assert_ne!(empty, text);
         let mut second = session();
         second.load_moves(&gcg_moves(&empty).unwrap()).unwrap();
-        assert!(second.seats[1] == Seat::Given);
+        assert!(matches!(second.seats[1], Seat::Given));
         assert_eq!(second.state.board_tiles, first.state.board_tiles);
         assert_eq!(scores(&second), scores(&first));
         // the side to move's rack, by #incomplete
@@ -12588,7 +12607,7 @@ pub(crate) mod tests {
             endgame: Some(move_picker::EndPicker::Solve),
             ..move_picker::BotArgs::hasty()
         };
-        solving.bot_move(&bot).unwrap();
+        solving.bot_move(&bot, &(None, None)).unwrap();
         let (mut asked, heard) = printing();
         run(&mut asked, "new 7").unwrap();
         small_endgame(&mut asked, (0, 0));
@@ -12651,7 +12670,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>();
             let bot = session.parse_bot(&words).unwrap().unwrap();
             session.pause().store(stopped, seq_cst);
-            let play = session.bot_move(&bot).unwrap();
+            let play = session.bot_move(&bot.args, &bot.files).unwrap();
             session.pause().store(false, seq_cst);
             assert!(legal.contains(&play), "{words:?}");
         }
@@ -13613,7 +13632,7 @@ pub(crate) mod tests {
         assert!(text[0].starts_with("  1. player 1 AT "), "{text:?}");
         assert!(text[1].starts_with("  2. player 2 E "), "{text:?}");
         assert!(matches!(
-            session.bot_move(&sim_bot(16)).unwrap(),
+            session.bot_move(&sim_bot(16), &(None, None)).unwrap(),
             movegen::Play::Exchange { tiles } if tiles.is_empty()
         ));
         // with player 2's seat given and nothing known, the bag's one tile,
@@ -13676,7 +13695,7 @@ pub(crate) mod tests {
         }];
         session.state = state;
         assert!(matches!(
-            session.bot_move(&sim_bot(16)).unwrap(),
+            session.bot_move(&sim_bot(16), &(None, None)).unwrap(),
             movegen::Play::Exchange { tiles } if tiles.is_empty()
         ));
         // a hasty bot that solves once the bag is empty plays the solve's move
@@ -13686,7 +13705,7 @@ pub(crate) mod tests {
             ..move_picker::BotArgs::hasty()
         };
         assert!(matches!(
-            session.bot_move(&solving).unwrap(),
+            session.bot_move(&solving, &(None, None)).unwrap(),
             movegen::Play::Exchange { tiles } if tiles.is_empty()
         ));
         // the solve reads no kept leaves, so none were inferred: the inference

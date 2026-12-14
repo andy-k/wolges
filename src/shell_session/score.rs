@@ -45,7 +45,7 @@ impl Session {
     fn score_one(&mut self, typed: &[String], out: &mut impl Write) -> error::Returns<()> {
         // what a seat given held, as play takes it: what it was known to hold,
         // plus whatever the move needs that was not there
-        let given = self.seats[self.state.turn as usize] == Seat::Given;
+        let given = matches!(self.seats[self.state.turn as usize], Seat::Given);
         let needed = given.then(|| self.tiles_needed(typed)).transpose()?;
         let read = needed.as_ref().map_or(typed, |(_, read, _)| &read[..]);
         let dim = self.game_config.board_layout().dim();
