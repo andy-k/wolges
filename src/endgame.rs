@@ -1333,8 +1333,9 @@ enum PoolRoom {
 // once. A rack takes each group its tiles hold. The slots (the rows', then the
 // columns') hold the position searched's keys with their lists; a move placed
 // makes its zone's stale, taking it back puts them back. Past its budget,
-// every list is let go
-struct LanePool {
+// every list is let go. Public only as the default arm's (ArmPool::Lanes), all
+// of it private
+pub struct LanePool {
     deal: Deal,                      // its pool, none outside such a search
     places: [u8; 256],               // each tile's nibble; 0xff off the pool
     moves: Vec<(movegen::Play, u8)>, // kept moves, with the tiles each places
@@ -2000,11 +2001,115 @@ impl PoolCheck {
     }
 }
 
+// the lane pool, its walker, and the deal it is given next, as the default
+// arm's buffer holds them (ArmPool)
+pub struct PoolParts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
+    lanes: LanePool,
+    walker: Option<(u32, movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>)>,
+    next_deal: Deal, // where pool_lanes writes a search's deal, reused
+}
+
+impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Default
+    for PoolParts<G, JUMPS, ANY_SIDE>
+{
+    fn default() -> Self {
+        Self {
+            lanes: LanePool::new(),
+            walker: None,
+            next_deal: Deal::default(),
+        }
+    }
+}
+
+// an arm of the solver, by whether it is lean (as EndgameSolver is)
+pub struct Arm<const LEAN: bool>;
+
+// what an arm's solvers hold of the lane pool, chosen when they are compiled:
+// the default arm the pool's parts, the lean arm, which pools nothing, none
+// (zero-sized), so that a build that runs only that arm (the wasm) holds none
+// of their code. Each function hands the pool to the default arm alone.
+pub trait ArmPool {
+    type Lanes: Default + Send; // a search's pool, kept between its solves
+    type Parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>: Default + Send;
+
+    fn lanes(lanes: &mut Self::Lanes) -> Option<&mut LanePool>;
+
+    fn parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
+        parts: &mut Self::Parts<G, JUMPS, ANY_SIDE>,
+    ) -> Option<&mut PoolParts<G, JUMPS, ANY_SIDE>>;
+
+    // the pool in parts swapped with lanes, kept outside the buffer
+    fn swap_lanes<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
+        parts: &mut Self::Parts<G, JUMPS, ANY_SIDE>,
+        lanes: &mut Self::Lanes,
+    );
+}
+
+impl ArmPool for Arm<false> {
+    type Lanes = LanePool;
+    type Parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> =
+        PoolParts<G, JUMPS, ANY_SIDE>;
+
+    #[inline(always)]
+    fn lanes(lanes: &mut LanePool) -> Option<&mut LanePool> {
+        Some(lanes)
+    }
+
+    #[inline(always)]
+    fn parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
+        parts: &mut PoolParts<G, JUMPS, ANY_SIDE>,
+    ) -> Option<&mut PoolParts<G, JUMPS, ANY_SIDE>> {
+        Some(parts)
+    }
+
+    #[inline(always)]
+    fn swap_lanes<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
+        parts: &mut PoolParts<G, JUMPS, ANY_SIDE>,
+        lanes: &mut LanePool,
+    ) {
+        std::mem::swap(&mut parts.lanes, lanes);
+    }
+}
+
+impl ArmPool for Arm<true> {
+    type Lanes = ();
+    type Parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> = ();
+
+    #[inline(always)]
+    fn lanes(_: &mut ()) -> Option<&mut LanePool> {
+        None
+    }
+
+    #[inline(always)]
+    fn parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
+        _: &mut (),
+    ) -> Option<&mut PoolParts<G, JUMPS, ANY_SIDE>> {
+        None
+    }
+
+    #[inline(always)]
+    fn swap_lanes<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
+        _: &mut (),
+        _: &mut (),
+    ) {
+    }
+}
+
+// the lane pool's parts a buffer of the arm holds (ArmPool)
+type PartsOf<const LEAN: bool, G, const JUMPS: bool, const ANY_SIDE: bool> =
+    <Arm<LEAN> as ArmPool>::Parts<G, JUMPS, ANY_SIDE>;
+
+// a search's lane pool, kept between its solves, as the arm holds it
+type LanesOf<const LEAN: bool> = <Arm<LEAN> as ArmPool>::Lanes;
+
 // WorkBuffer contains reusable allocations.
 // WorkBuffer can only be reused for the same game_config and kwg.
 // (Refer to note at KurniaMoveGenerator.)
 // The EndgameSolver holding it enforces this.
-struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
+struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool>
+where
+    Arm<LEAN>: ArmPool,
+{
     clock: Option<Clock>,             // the clock solves read, std's if none
     t0: Option<Started>,              // the solve's start, for its time limit
     dur_movegen: std::time::Duration, // timed only for a progress listener
@@ -2030,9 +2135,7 @@ struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
     outs: Vec<OutReplies>,         // each ply's plays out by the opponent
     out_skips: u64,                // moves OutReplies skipped, over all solves
     out_checks: u32,               // skips a debug build checked by a solve
-    lane_pool: LanePool,
-    pool_walker: Option<(u32, movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>)>,
-    next_deal: Deal, // where pool_lanes writes a search's deal, reused
+    pool: PartsOf<LEAN, G, JUMPS, ANY_SIDE>,
     #[cfg(test)]
     copied: usize, // the lanes copied from an earlier reply's list
     #[cfg(debug_assertions)]
@@ -2078,7 +2181,11 @@ struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
     split_moves: Vec<(usize, usize, equity::Equity)>, // split_verdicts' moves
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G, JUMPS, ANY_SIDE> {
+impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool>
+    WorkBuffer<G, JUMPS, ANY_SIDE, LEAN>
+where
+    Arm<LEAN>: ArmPool,
+{
     fn new(
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
         run_letter_bits: Option<std::sync::Arc<[u64]>>,
@@ -2111,9 +2218,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
             outs: Vec::new(),
             out_skips: 0,
             out_checks: 0,
-            lane_pool: LanePool::new(),
-            pool_walker: None,
-            next_deal: Deal::default(),
+            pool: Default::default(),
             #[cfg(test)]
             copied: 0,
             #[cfg(debug_assertions)]
@@ -2188,8 +2293,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
             outs: _,
             out_skips,
             out_checks,
-            lane_pool: _,
-            pool_walker: _,
+            pool: _,
             table: _,
             spare_table: _,
             can_grow,
@@ -2319,12 +2423,35 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
         self.movegen_cut = false;
     }
 
+    // the lane pool; never on the lean arm, which holds none
+    #[inline(always)]
+    fn lane_pool(&mut self) -> Option<&mut LanePool> {
+        Arm::<LEAN>::parts(&mut self.pool).map(|parts| &mut parts.lanes)
+    }
+
+    // the lane pool while it deals (inside a search with tiles in the bag)
+    #[inline(always)]
+    fn dealt_pool(&mut self) -> Option<&mut LanePool> {
+        self.lane_pool().filter(|lanes| !lanes.deal.pool.is_empty())
+    }
+
+    // the lane pool swapped with lanes, kept outside the buffer (in a bag
+    // search's progress, or a helper thread's); none on the lean arm
+    #[inline(always)]
+    fn swap_lanes(&mut self, lanes: &mut LanesOf<LEAN>) {
+        Arm::<LEAN>::swap_lanes(&mut self.pool, lanes);
+    }
+
     #[inline(always)]
     fn limit_memory(&mut self, memory: Option<MemoryLimit>) {
         self.table.keep_spares(memory.is_none());
         self.memory_limit = memory.clone();
         self.movegen.begin_within(memory.clone());
-        if let Some((_, walker)) = &mut self.pool_walker {
+        if let Some(PoolParts {
+            walker: Some((_, walker)),
+            ..
+        }) = Arm::<LEAN>::parts(&mut self.pool)
+        {
             walker.begin_within(memory);
         }
     }
@@ -3183,24 +3310,44 @@ impl KeptTable {
 // a helper thread's solver between its searches: all of it but what it
 // borrows, its listener, and its own helpers, so that a thread can be handed
 // it (EndgameSolver::into_helper, EndgameSolver::of_helper)
-struct Helper<L: kwg::Node, G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
+struct Helper<
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+    const LEAN: bool,
+> where
+    Arm<LEAN>: ArmPool,
+{
     klv: Box<klv::Klv<L>>,
     board_tiles: Vec<u8>,
     racks: [Vec<u8>; 2],
     seat_racks: Vec<Vec<u8>>,
-    work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE>,
+    work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE, LEAN>,
     kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
-    kept_sub: Box<Option<KeptSolver<L, G, JUMPS, ANY_SIDE>>>,
+    kept_sub: KeptSub<L, G, JUMPS, ANY_SIDE, LEAN>,
 }
 
 // a solver kept apart from any (EndgameSolver::into_kept), to be made whole
 // only by one of the game_config, kwg, and arm_tables it was made with, by
-// address (EndgameSolver::with_kept)
-pub struct KeptSolver<L: kwg::Node, G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
-    own: Helper<L, G, JUMPS, ANY_SIDE>, // its bag searches' solver with it
-    helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE>>>,
+// address (EndgameSolver::with_kept), of its arm (lean or not)
+pub struct KeptSolver<
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+    const LEAN: bool = false,
+> where
+    Arm<LEAN>: ArmPool,
+{
+    own: Helper<L, G, JUMPS, ANY_SIDE, LEAN>, // its bag searches' solver
+    helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE, LEAN>>>,
     made_with: [usize; 3],
 }
+
+// a solver's sub-solver, kept between its bag searches' solves
+type KeptSub<L, G, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool> =
+    Box<Option<KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>>>;
 
 pub const DEFAULT_ASPIRATION_WINDOW_POINTS: NonZeroU32 = NonZeroU32::new(32).unwrap();
 
@@ -3248,7 +3395,9 @@ pub struct EndgameSolver<
     const JUMPS: bool = true,
     const ANY_SIDE: bool = true,
     const TWO_SEATS: bool = true,
-> {
+> where
+    Arm<LEAN>: ArmPool,
+{
     game_config: Rules<'a>,
     graphs: movegen::Vocab<N>, // a share of the graph and its tables
     run_letters: kwg::RunBits, // the graph's, for its sub-solvers
@@ -3259,18 +3408,20 @@ pub struct EndgameSolver<
     scoreless: [u8; 2],            // passes and zeros before the position
     root_moves: Option<RootMoves>, // the solve's, lent to it (rooted)
     first: Option<RootFirst>,      // solve_within_first's, while it runs
-    work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE>,
+    work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE, LEAN>,
     progress: Option<ProgressFn>, // its listener, apart from the buffer
     names_passes: bool,           // whether a depth's best move is said
-    helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE>>>, // kept across passes
-    kept_sub: Box<Option<KeptSolver<L, G, JUMPS, ANY_SIDE>>>, // bag searches'
+    helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE, LEAN>>>, // across passes
+    kept_sub: KeptSub<L, G, JUMPS, ANY_SIDE, LEAN>, // bag searches'
     kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
-    kept_peg: Option<Box<PegBagProgress>>, // solve_peg's, renewed for the next
-    kept_reply: Option<Box<Self>>,         // check_out_skip's
+    kept_peg: Option<Box<PegBagProgress<LEAN>>>, // solve_peg's, for the next
+    kept_reply: Option<Box<Self>>,               // check_out_skip's
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_SEATS: bool>
     EndgameSolver<'a, N, L, LEAN, u128, true, true, TWO_SEATS>
+where
+    Arm<LEAN>: ArmPool,
 {
     pub fn new(
         game_config: &'a game_config::GameConfig,
@@ -3301,6 +3452,8 @@ impl<
     const ANY_SIDE: bool,
     const TWO_SEATS: bool,
 > EndgameSolver<'a, N, L, LEAN, G, JUMPS, ANY_SIDE, TWO_SEATS>
+where
+    Arm<LEAN>: ArmPool,
 {
     // as new, generating by the caller's move generator (the wasm's, in u32),
     // with the run letters found where the graph loaded
@@ -3380,7 +3533,7 @@ impl<
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
         (like, memory): (&klv::Klv<L>, Option<MemoryLimit>),
     ) -> error::Returns<Option<Self>> {
-        let rest = std::mem::size_of::<Option<KeptSolver<L, G, JUMPS, ANY_SIDE>>>()
+        let rest = std::mem::size_of::<Option<KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>>>()
             + std::mem::size_of::<klv::Klv<L>>()
             + 2 * like.held_bytes()
             + std::mem::size_of::<[u64; 8]>();
@@ -3417,7 +3570,7 @@ impl<
 
     // the solver a helper thread keeps between its searches, taken apart
     #[inline(always)]
-    fn into_helper(self) -> Helper<L, G, JUMPS, ANY_SIDE> {
+    fn into_helper(self) -> Helper<L, G, JUMPS, ANY_SIDE, LEAN> {
         Helper {
             klv: self.klv,
             board_tiles: self.board_tiles,
@@ -3440,7 +3593,7 @@ impl<
         game_config: &Rules<'a>,
         graphs: &movegen::Vocab<N>,
         run_letters: &kwg::RunBits,
-        helper: Option<Helper<L, G, JUMPS, ANY_SIDE>>,
+        helper: Option<Helper<L, G, JUMPS, ANY_SIDE, LEAN>>,
         (like, memory): (Option<&klv::Klv<L>>, Option<MemoryLimit>),
     ) -> error::Returns<Self> {
         let Some(helper) = helper else {
@@ -3488,7 +3641,7 @@ impl<
     // table it takes first with take_table), with its bag searches' solver and
     // its threads' kept too
     #[inline]
-    pub fn into_kept(self) -> KeptSolver<L, G, JUMPS, ANY_SIDE> {
+    pub fn into_kept(self) -> KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN> {
         KeptSolver {
             made_with: self.made_with(),
             helpers: self.helpers,
@@ -3512,7 +3665,7 @@ impl<
         game_config: &'a game_config::GameConfig,
         graphs: &movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'_>,
-        kept: KeptSolver<L, G, JUMPS, ANY_SIDE>,
+        kept: KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>,
     ) -> error::Returns<Self> {
         let made_with = [
             std::ptr::from_ref(game_config).addr(),
@@ -3694,9 +3847,9 @@ impl<
                 seat,
             ) = score;
         }
-        if !work_buffer.lane_pool.deal.pool.is_empty() {
+        if let Some(lane_pool) = work_buffer.dealt_pool() {
             let dim = self.game_config.board_layout().dim();
-            (work_buffer.lane_pool).reset_slots(dim.rows as usize + dim.cols as usize);
+            lane_pool.reset_slots(dim.rows as usize + dim.cols as usize);
         }
     }
 
@@ -3896,10 +4049,12 @@ impl<
             if !TWO_SEATS {
                 self.add_gain(player_idx, score.raw());
             }
-            if !self.work_buffer.lane_pool.deal.pool.is_empty() {
+            if self.work_buffer.dealt_pool().is_some() {
                 let (rows, cols) = self.zone_lanes(play);
                 let num_rows = self.game_config.board_layout().dim().rows as usize;
-                self.work_buffer.lane_pool.stale(rows, cols, num_rows);
+                if let Some(lane_pool) = self.work_buffer.lane_pool() {
+                    lane_pool.stale(rows, cols, num_rows);
+                }
             }
             let strider = self.game_config.board_layout().dim().lane(*down, *lane);
             let alphabet = self.game_config.alphabet();
@@ -3968,8 +4123,8 @@ impl<
                     ) += alphabet.scaled_score(held).raw();
                 }
             }
-            if !work_buffer.lane_pool.deal.pool.is_empty() {
-                work_buffer.lane_pool.unstale();
+            if let Some(lane_pool) = work_buffer.dealt_pool() {
+                lane_pool.unstale();
             }
         }
     }
@@ -4599,20 +4754,27 @@ impl<
         // the limit for the keys walked once), every lane is walked with the
         // rack, as outside one. The lean arm pools nothing, so its builds
         // carry no pool
-        let mut pooled = !LEAN && walks && {
+        let mut pooled = walks && {
             let rack =
                 seat_of::<TWO_SEATS, _>(&work_buffer.racks, &work_buffer.seat_racks, player_idx);
-            let lane_pool = &mut work_buffer.lane_pool;
-            !lane_pool.deal.pool.is_empty()
-                && rack.len() <= self.game_config.rack_size() as usize
-                && within(rack, &lane_pool.deal.pool)
-                && lane_pool.sees_within(work_buffer.memory_limit.clone())
+            Arm::<LEAN>::parts(&mut work_buffer.pool).is_some_and(|parts| {
+                let lane_pool = &mut parts.lanes;
+                !lane_pool.deal.pool.is_empty()
+                    && rack.len() <= self.game_config.rack_size() as usize
+                    && within(rack, &lane_pool.deal.pool)
+                    && lane_pool.sees_within(work_buffer.memory_limit.clone())
+            })
         };
         let (mut rack_rows, mut rack_cols) = (0u128, 0u128);
-        if pooled {
+        if pooled
+            && let Some(PoolParts {
+                lanes: lane_pool,
+                walker: pool_walker,
+                ..
+            }) = Arm::<LEAN>::parts(&mut work_buffer.pool)
+        {
             let dim = self.game_config.board_layout().dim();
             let num_rows = dim.rows as usize;
-            let lane_pool = &mut work_buffer.lane_pool;
             let board = &work_buffer.board_tiles[..];
             let board_empty = || !board.iter().any(|&tile| tile != 0);
             lane_pool.fresh.clear();
@@ -4682,7 +4844,6 @@ impl<
                 // held to the pool's budget, and to the bound others keep
                 let dense_most = (lane_pool.deal.budget / klv::LEAVE_BYTES)
                     .min(klv::DENSE_LEAVES_MOST as usize) as u32;
-                let pool_walker = &mut work_buffer.pool_walker;
                 let walker = match pool_walker.take() {
                     Some((made_for, walker)) if made_for == dense_most => walker,
                     Some((_, walker)) => walker.with_dense_most(dense_most),
@@ -4773,11 +4934,15 @@ impl<
             pool_check.from_pool.clear();
             pool_check.words.clear();
         }
-        if pooled {
+        if pooled
+            && let Some(PoolParts {
+                lanes: lane_pool, ..
+            }) = Arm::<LEAN>::parts(&mut work_buffer.pool)
+        {
             // each walked lane's list: the groups whose tiles the rack holds,
             // found again only when the list differs from the last fetch's, or
             // the rack's tiles do
-            let held = work_buffer.lane_pool.held_by(rack);
+            let held = lane_pool.held_by(rack);
             let LanePool {
                 lists,
                 needs,
@@ -4788,7 +4953,7 @@ impl<
                 scans,
                 ranges,
                 ..
-            } = &mut work_buffer.lane_pool;
+            } = lane_pool;
             let dim = self.game_config.board_layout().dim();
             let num_rows = dim.rows as usize;
             for (mask, lanes, base, keep_mask) in [
@@ -4917,7 +5082,8 @@ impl<
                 "a lane's pool moves differ from its walk: {} against {}; rack {rack:?}; pool {:?}",
                 from_pool.len(),
                 walked.len(),
-                work_buffer.lane_pool.deal.pool
+                Arm::<LEAN>::parts(&mut work_buffer.pool)
+                    .map_or(&[][..], |parts| &parts.lanes.deal.pool)
             );
         }
         siblings.rows |= keep_rows;
@@ -7347,6 +7513,8 @@ impl<
     const JUMPS: bool,
     const ANY_SIDE: bool,
 > EndgameSolver<'a, N, L, LEAN, G, JUMPS, ANY_SIDE>
+where
+    Arm<LEAN>: ArmPool,
 {
     #[inline(always)]
     fn solve_in_bag_below(
@@ -7430,13 +7598,18 @@ impl<
         memory_limit: Option<MemoryLimit>,
         threads: usize,
     ) {
+        let most = self.game_config.rack_size() as usize;
         // the lean arm, whose builds hold little memory (the wasm's), pools
-        // nothing: each lane is walked with the rack
-        if LEAN {
+        // nothing (holds no pool): each lane is walked with the rack
+        let Some(PoolParts {
+            lanes,
+            next_deal: deal,
+            ..
+        }) = Arm::<LEAN>::parts(&mut self.work_buffer.pool)
+        else {
             return;
-        }
+        };
         // written in the buffer's own deal, as each solve of a search pools
-        let mut deal = std::mem::take(&mut self.work_buffer.next_deal);
         deal.mover.clear();
         deal.mover.extend_from_slice(mover_rack);
         deal.mover.sort_unstable();
@@ -7449,14 +7622,7 @@ impl<
         deal.budget = memory_limit.map_or(usize::MAX, |limit| {
             limit.bytes / (POOL_SHARE * threads.max(1))
         });
-        self.pool_lanes_as(&deal);
-        self.work_buffer.next_deal = deal;
-    }
-
-    // the same pool as another solver's (its deal)
-    fn pool_lanes_as(&mut self, deal: &Deal) {
-        let most = self.game_config.rack_size() as usize;
-        self.work_buffer.lane_pool.adopt_deal(deal, most);
+        lanes.adopt_deal(deal, most);
     }
 
     // the search with any number of tiles in the bag: the mover commits to a
@@ -7496,7 +7662,7 @@ impl<
     #[inline]
     pub fn resume_peg(
         &mut self,
-        progress: &mut PegBagProgress,
+        progress: &mut PegBagProgress<LEAN>,
         limits: &Limits,
         threads: usize,
         first: &[movegen::Play],
@@ -7514,7 +7680,7 @@ impl<
     // resume and report the leader of each pass before the next one starts.
     pub fn resume_peg_reporting(
         &mut self,
-        progress: &mut PegBagProgress,
+        progress: &mut PegBagProgress<LEAN>,
         limits: &Limits,
         threads: usize,
         first: &[movegen::Play],
@@ -7536,7 +7702,7 @@ impl<
     #[inline]
     pub fn resume_peg_best(
         &mut self,
-        progress: &mut PegBagProgress,
+        progress: &mut PegBagProgress<LEAN>,
         limits: &Limits,
         threads: usize,
         first: &[movegen::Play],
@@ -7549,7 +7715,7 @@ impl<
 
     fn resume_peg_best_with(
         &mut self,
-        progress: &mut PegBagProgress,
+        progress: &mut PegBagProgress<LEAN>,
         limits: &Limits,
         threads: usize,
         first: &[movegen::Play],
@@ -7600,7 +7766,7 @@ impl<
         // the one solving them, so each knows what the others found
         self.swap_tables(&mut sub)?;
         // the search's lane pool, kept with its progress between solves
-        std::mem::swap(&mut sub.work_buffer.lane_pool, &mut progress.lanes);
+        sub.work_buffer.swap_lanes(&mut progress.lanes);
         let position = &progress.position;
         // a wasm build has no threads (peg_bag_by)
         let threads = if cfg!(target_family = "wasm") {
@@ -7623,7 +7789,7 @@ impl<
             // the pass under way is the answer, and it may have valued more
             progress.state.rank_answer();
         }
-        std::mem::swap(&mut sub.work_buffer.lane_pool, &mut progress.lanes);
+        sub.work_buffer.swap_lanes(&mut progress.lanes);
         self.swap_tables(&mut sub)?;
         self.keep_sub(sub);
         self.kept_mg = Some(mg);
@@ -7640,7 +7806,7 @@ impl<
     #[inline]
     pub fn peg_bag_rows(
         &mut self,
-        progress: &mut PegBagProgress,
+        progress: &mut PegBagProgress<LEAN>,
         play: &movegen::Play,
         rows: std::ops::Range<usize>,
         limits: &Limits,
@@ -7670,7 +7836,7 @@ impl<
             Err(e) => return Err(e),
         };
         self.swap_tables(&mut sub)?;
-        std::mem::swap(&mut sub.work_buffer.lane_pool, &mut progress.lanes);
+        sub.work_buffer.swap_lanes(&mut progress.lanes);
         let position = &progress.position;
         let arenas = &mut progress.arenas;
         let (rack, unseen) = (&position.mover_rack, &position.unseen_tally);
@@ -7687,7 +7853,7 @@ impl<
             state.answered_searched.as_ref()
         };
         let Some(valued) = searched.map(BagValued::over) else {
-            std::mem::swap(&mut sub.work_buffer.lane_pool, &mut progress.lanes);
+            sub.work_buffer.swap_lanes(&mut progress.lanes);
             self.swap_tables(&mut sub)?;
             self.keep_sub(sub);
             self.kept_mg = Some(mg);
@@ -7733,7 +7899,7 @@ impl<
             }
             Ok(found)
         })();
-        std::mem::swap(&mut sub.work_buffer.lane_pool, &mut progress.lanes);
+        sub.work_buffer.swap_lanes(&mut progress.lanes);
         self.swap_tables(&mut sub)?;
         self.keep_sub(sub);
         self.kept_mg = Some(mg);
@@ -7758,7 +7924,7 @@ impl<
         sub: &mut Self,
         klv: &klv::Klv<L>,
         mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
-        progress: &mut PegBagProgress,
+        progress: &mut PegBagProgress<LEAN>,
         (priority, mut report): PegBagWatch<'_, '_>,
         limits: &BagLimits,
         threads: usize,
@@ -8159,7 +8325,7 @@ impl<
         sub: &mut Self,
         klv: &klv::Klv<L>,
         mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
-        state: &mut PegBagState,
+        state: &mut PegBagState<LanesOf<LEAN>>,
         root: PegBagRoot<'_, At>,
         limits: &BagLimits,
         threads: usize,
@@ -8399,10 +8565,10 @@ impl<
         let hand_overs = &hand_overs[..];
         let memory = limits.memory.clone();
         let others = threads - 1;
-        let pool = &sub.work_buffer.lane_pool.deal;
+        let deal_bytes = (sub.work_buffer.lane_pool())
+            .map_or(0, |lanes| lanes.deal.pool.len() + lanes.deal.mover.len());
         let Ok(_others) = limits.reserve(
-            pool.pool.len()
-                + pool.mover.len()
+            deal_bytes
                 + growth(&state.tables, others.saturating_sub(state.tables.len()))
                 + growth(&state.lanes, others.saturating_sub(state.lanes.len()))
                 + growth(&sub.helpers, others.saturating_sub(sub.helpers.len())),
@@ -8414,12 +8580,15 @@ impl<
         let mut kept = std::mem::take(&mut state.tables);
         kept.resize_with(threads - 1, || None);
         let mut pools = std::mem::take(&mut state.lanes);
-        pools.resize_with(threads - 1, LanePool::new);
-        if !LEAN {
-            // the main solver's deal, read before its search takes sub
-            let (deal, most) = (&sub.work_buffer.lane_pool.deal, gc.rack_size());
+        pools.resize_with(threads - 1, Default::default);
+        // the main solver's deal, read before its search takes sub (none on
+        // the lean arm, which pools nothing)
+        if let Some(main) = sub.work_buffer.lane_pool() {
+            let (deal, most) = (&main.deal, gc.rack_size());
             for lanes in &mut pools {
-                lanes.adopt_deal(deal, most as usize);
+                if let Some(lanes) = Arm::<LEAN>::lanes(lanes) {
+                    lanes.adopt_deal(deal, most as usize);
+                }
             }
         }
         // and its solver and generator, made at its first pass and kept
@@ -8445,12 +8614,15 @@ impl<
                         // made by a solver of this game and lexicon, so taken
                         let _ = own.give_table(table);
                     }
-                    own.work_buffer.lane_pool = lanes;
+                    let mut lanes = lanes;
+                    own.work_buffer.swap_lanes(&mut lanes);
+                    drop(lanes); // the buffer's own, let go as before
                     let limits = BagLimits::on_the_clock(on_one_clock.clone());
                     let mut mg = match own.take_mg(&limits) {
                         Ok(mg) => mg,
                         Err(e) => {
-                            let lanes = std::mem::take(&mut own.work_buffer.lane_pool);
+                            let mut lanes = Default::default();
+                            own.work_buffer.swap_lanes(&mut lanes);
                             let table = own.take_table();
                             return (Err(e), Some(table), lanes, Some(own.into_helper()));
                         }
@@ -8478,7 +8650,8 @@ impl<
                     other_endgames.fetch_add(limits.endgames.get(), Relaxed);
                     other_nodes.fetch_add(limits.nodes.get(), Relaxed);
                     own.kept_mg = Some(mg);
-                    let lanes = std::mem::take(&mut own.work_buffer.lane_pool);
+                    let mut lanes = Default::default();
+                    own.work_buffer.swap_lanes(&mut lanes);
                     let table = own.take_table();
                     (share, Some(table), lanes, Some(own.into_helper()))
                 })
@@ -8706,7 +8879,10 @@ pub enum PegBagRoots {
 // tiles the mover cannot see (the opponent's rack, the bag's counts, the deals
 // giving it), what it is, how far it has got, and the endgames and nodes its
 // solves searched on the thread solving it
-pub struct PegBagProgress {
+pub struct PegBagProgress<const LEAN: bool = false>
+where
+    Arm<LEAN>: ArmPool,
+{
     position: PegBagPosition,
     splits: Vec<(Vec<u8>, Vec<u8>, u64)>,
     moves_at: (Vec<u8>, Vec<u8>), // the whole's first split, for root moves
@@ -8718,16 +8894,19 @@ pub struct PegBagProgress {
     shown: Vec<u8>,                    // tiles a play challenged off showed
     steered: Vec<(movegen::Play, u8)>, // those not running
     cuts: bool,
-    state: PegBagState,
+    state: PegBagState<LanesOf<LEAN>>,
     endgames: u64,
     nodes: u64,
-    lanes: LanePool,         // its endgames' lane pool, on its thread
+    lanes: LanesOf<LEAN>,    // its endgames' lane pool, on its thread
     arenas: Vec<BagArena>,   // each thread's search room, this thread's first
     renewed: bool,           // by renew, not yet solved
     split_lists: SplitLists, // renew's
 }
 
-impl PegBagProgress {
+impl<const LEAN: bool> PegBagProgress<LEAN>
+where
+    Arm<LEAN>: ArmPool,
+{
     // the root moves of PegBagRoots::Played: the move played alone, or a pass
     // where it was challenged off, refused where the board or the mover's rack
     // could not hold it
@@ -8839,7 +9018,7 @@ impl PegBagProgress {
             state: Default::default(),
             endgames: 0,
             nodes: 0,
-            lanes: LanePool::new(),
+            lanes: Default::default(),
             arenas: Vec::new(),
             renewed: false,
             split_lists: SplitLists::new(),
@@ -8900,7 +9079,9 @@ impl PegBagProgress {
         steered.clear();
         state.renew();
         (*endgames, *nodes) = (0, 0);
-        lanes.renew();
+        if let Some(lanes) = Arm::<LEAN>::lanes(lanes) {
+            lanes.renew();
+        }
         *renewed = true;
         Ok(())
     }
@@ -8922,7 +9103,7 @@ impl PegBagProgress {
             (self.splits, self.moves_at) = (splits, moves_at);
         }
         self.state = Default::default();
-        self.lanes = LanePool::new();
+        self.lanes = Default::default();
         self.arenas = Vec::new();
         self.split_lists = SplitLists::new();
     }
@@ -9419,7 +9600,10 @@ fn value_root_move<
     (score_diff, beat, above): (f64, Option<u64>, Option<AboveBest<'_>>),
     order: &[usize],
     (found, kept): (&mut Vec<(f64, f64)>, &mut [Option<RootSplitValue>]),
-) -> error::Returns<PegBagValue> {
+) -> error::Returns<PegBagValue>
+where
+    Arm<LEAN>: ArmPool,
+{
     let depth = search.limits.depth.get();
     let above = above.filter(|_| kept.is_empty());
     if let (Some(above), PegModel::InfoSets, COMPLETE) = (&above, search.model.clone(), depth)
@@ -9529,7 +9713,10 @@ fn value_root_split<
     play: &movegen::Play,
     score_diff: f64,
     draws: Option<&mut Vec<PegBagDraw>>,
-) -> error::Returns<(f64, f64)> {
+) -> error::Returns<(f64, f64)>
+where
+    Arm<LEAN>: ArmPool,
+{
     // the split's position, and what the mover knows there, in the arena's
     // room for the root
     let mut pos = std::mem::take(&mut search.arena.root);
@@ -9564,7 +9751,10 @@ fn value_root_splits_above<
     score_diff: f64,
     above: &AboveBest<'_>,
     found: &mut Vec<(f64, f64)>,
-) -> error::Returns<Option<PegBagValue>> {
+) -> error::Returns<Option<PegBagValue>>
+where
+    Arm<LEAN>: ArmPool,
+{
     let bag_len = (splits.first()).map_or(0, |(_, bag, _)| {
         bag.iter().map(|&count| count as usize).sum::<usize>() - search.mover_unknown
     });
@@ -9631,7 +9821,10 @@ fn value_root_split_from<
     play: &movegen::Play,
     score_diff: f64,
     from: f64,
-) -> error::Returns<Option<(f64, f64)>> {
+) -> error::Returns<Option<(f64, f64)>>
+where
+    Arm<LEAN>: ArmPool,
+{
     let mut pos = std::mem::take(&mut search.arena.root);
     at(search.limits, opp_rack, bag, &mut pos)?;
     let mut info = std::mem::take(&mut search.arena.root_info);
@@ -9659,7 +9852,10 @@ fn value_root_draws<
     play: &movegen::Play,
     score_diff: f64,
     mut draws: Option<&mut Vec<PegBagDraw>>,
-) -> error::Returns<(f64, f64)> {
+) -> error::Returns<(f64, f64)>
+where
+    Arm<LEAN>: ArmPool,
+{
     let limits = search.limits;
     let mut refused = false;
     let value = search.move_value_each(pos, play, |drawn, ways, value| {
@@ -9757,8 +9953,10 @@ struct PegBagRoot<'r, At: Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Ret
 // among them
 type RootSplitValue = (f64, f64, bool);
 
+// the search's state; its helper threads' lane pools each as the arm holds
+// them (ArmPool::Lanes)
 #[derive(Default)]
-struct PegBagState {
+struct PegBagState<P> {
     moves: Vec<movegen::Play>,
     order: Vec<usize>,
     next: usize,
@@ -9769,7 +9967,7 @@ struct PegBagState {
     depth: i8,
     searched: BagValued,
     tables: Vec<Option<KeptTable>>,
-    lanes: Vec<LanePool>,
+    lanes: Vec<P>,
     answer: Option<(usize, i8)>,
     answered: Vec<Option<PegBagValue>>,
     answered_searched: Option<BagValued>,
@@ -9795,7 +9993,7 @@ const STAND_ABSENT: u8 = 2;
 const MARK_REACHED: u8 = 4;
 const MARK_TAKEN: u8 = 8;
 
-impl PegBagState {
+impl<P> PegBagState<P> {
     // as Default makes it, for another search, its lists emptied in place
     fn renew(&mut self) {
         let Self {
@@ -10082,7 +10280,7 @@ pub struct PegBagResult {
     pub out_of_memory: bool, // the memory limit stopped the search
 }
 
-fn peg_bag_answer(state: &PegBagState, out_of_memory: bool) -> PegBagResult {
+fn peg_bag_answer<P>(state: &PegBagState<P>, out_of_memory: bool) -> PegBagResult {
     match state.answer {
         Some((best, depth)) => peg_bag_result(
             &state.moves,
@@ -12064,7 +12262,9 @@ struct BagSearch<
     G: movegen::LaneBits,
     const JUMPS: bool,
     const ANY_SIDE: bool,
-> {
+> where
+    Arm<LEAN>: ArmPool,
+{
     gc: &'s game_config::GameConfig,
     graphs: &'s movegen::Vocab<N>,
     klv: &'s klv::Klv<L>,
@@ -12092,6 +12292,8 @@ impl<
     const JUMPS: bool,
     const ANY_SIDE: bool,
 > BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>
+where
+    Arm<LEAN>: ArmPool,
 {
     // whether a limit has passed, read at each position the search values once
     // it may stop: a line of scoreless turns, as exchanges make with seven or
@@ -15394,7 +15596,7 @@ mod tests {
                 .unwrap();
                 let whole = uncut_peg(&mut egs, position.clone()).unwrap().unwrap();
                 assert!(cut.exact && whole.exact, "{what}");
-                let progress = super::PegBagProgress::new(
+                let progress = super::PegBagProgress::<false>::new(
                     &gc,
                     position,
                     super::PegBagChoices {
@@ -18055,7 +18257,10 @@ mod tests {
     #[inline]
     fn stores_grow_a_big_table_a_piece_at_a_time() {
         let gc = game_config::make_english_game_config();
-        let mut work_buffer = super::WorkBuffer::new(movegen::KurniaMoveGenerator::new(&gc), None);
+        let mut work_buffer = super::WorkBuffer::<_, true, true, false>::new(
+            movegen::KurniaMoveGenerator::new(&gc),
+            None,
+        );
         work_buffer.table.generation = 1;
         let entry = super::Entry {
             value: equity::Equity::ZERO,
@@ -18134,7 +18339,7 @@ mod tests {
             splitmix64(&mut state)
         };
         // a store, its growing sized by what is held before it
-        let store = |work_buffer: &mut super::WorkBuffer<u128, true, true>,
+        let store = |work_buffer: &mut super::WorkBuffer<u128, true, true, false>,
                      stores: &mut u64,
                      rest: usize| {
             work_buffer.memory_limit = Some(limit(counted(&work_buffer.table) + rest));
@@ -18142,7 +18347,7 @@ mod tests {
             *stores += 1;
         };
         // whether a solve stops with this much held, as a bag search does
-        let stops = |work_buffer: &mut super::WorkBuffer<u128, true, true>, held: usize| {
+        let stops = |work_buffer: &mut super::WorkBuffer<u128, true, true, false>, held: usize| {
             let limit = limit(held);
             work_buffer.memory_limit = Some(limit.clone());
             let bag_limits = super::BagLimits::new(
@@ -21913,7 +22118,7 @@ mod tests {
         let mut unseen = vec![0u8; gc.alphabet().len() as usize];
         (unseen[1], unseen[2], unseen[3]) = (2, 1, 1);
         let mut position = bag_position(&board, &[5; 7], &unseen, 2, equity::Equity::new(0));
-        let whole = super::PegBagProgress::new(
+        let whole = super::PegBagProgress::<false>::new(
             &gc,
             position.clone(),
             super::PegBagChoices {
@@ -21926,7 +22131,7 @@ mod tests {
         );
         assert_eq!(whole.unwrap().splits(), (4, 6));
         position.opponent_known = vec![2];
-        let known = super::PegBagProgress::new(
+        let known = super::PegBagProgress::<false>::new(
             &gc,
             position,
             super::PegBagChoices {
@@ -22121,7 +22326,7 @@ mod tests {
         let position = bag_position(&board, &[x, y], &unseen_tally, bag_size, e(1000));
         let result = uncut_peg(&mut egs, position.clone()).unwrap().unwrap();
         assert!(result.exact);
-        let progress = super::PegBagProgress::new(
+        let progress = super::PegBagProgress::<false>::new(
             &gc,
             position.clone(),
             super::PegBagChoices {
@@ -22479,7 +22684,7 @@ mod tests {
             position.model = super::PegModel::InfoSets;
             let (result, rows) = solve_peg_rows(&mut egs, position.clone());
             assert!(result.exact);
-            let progress = super::PegBagProgress::new(
+            let progress = super::PegBagProgress::<false>::new(
                 &gc,
                 position.clone(),
                 super::PegBagChoices {
