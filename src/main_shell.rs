@@ -506,10 +506,10 @@ fn run_line(
 }
 
 // the rows of help, each the command, two spaces, and what it does, those
-// naming word only (in either, case ignored) when it is given: each wrapped at
-// its spaces to width columns, its later lines indented two, a word longer
-// than a line on a line of its own; unwrapped where the width is zero (not a
-// terminal)
+// naming word only (in either, case ignored) when it is given, a blank line
+// between rows: each wrapped at its spaces to width columns, its later lines
+// indented two, a word longer than a line on a line of its own; unwrapped
+// where the width is zero (not a terminal)
 fn write_help(
     out: &mut impl Write,
     commands: &[(&str, &str)],
@@ -524,6 +524,9 @@ fn write_help(
             && !what.to_lowercase().contains(lower)
         {
             continue;
+        }
+        if found {
+            writeln!(out)?;
         }
         found = true;
         let row = format!("{command}  {what}");
@@ -756,22 +759,26 @@ mod tests {
     ];
 
     // each row the command, two spaces, and what it does, wrapped at its
-    // spaces to the width, its later lines indented two; unwrapped at width
-    // zero
+    // spaces to the width, its later lines indented two, a blank line between
+    // rows; unwrapped at width zero
     #[test]
     fn help_wraps_each_row_to_the_width() {
         assert_eq!(
             help(ROWS, None, 0),
             "new  start a game\n\
+             \n\
              position BOARD scores P P  set the position to the board and scores given\n\
+             \n\
              rack TILES  give the side to move these tiles\n"
         );
         assert_eq!(
             help(ROWS, None, 30),
             "new  start a game\n\
+             \n\
              position BOARD scores P P  set\n  \
              the position to the board\n  \
              and scores given\n\
+             \n\
              rack TILES  give the side to\n  \
              move these tiles\n"
         );
@@ -802,8 +809,10 @@ mod tests {
             "rack TILES  give the side to move these tiles\n"
         );
         assert_eq!(
-            help(ROWS, Some("the"), 0).lines().count(),
-            2,
+            help(ROWS, Some("the"), 0),
+            "position BOARD scores P P  set the position to the board and scores given\n\
+             \n\
+             rack TILES  give the side to move these tiles\n",
             "both position and rack say the"
         );
         assert_eq!(help(ROWS, Some("scores p"), 0), help(&ROWS[1..2], None, 0));
