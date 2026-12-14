@@ -1069,7 +1069,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "challenges RULE",
-                "set the challenge rule: double (the challenger loses a turn), triple (whoever is wrong loses the game), bonus POINTS [word | turn] (POINTS to the move's player per word or per challenge; the default is bonus 5 turn), minus POINTS [word | turn] (POINTS from the challenger per word or per challenge, as a penalty), or single (no cost, shown as +0)",
+                "set the challenge rule: double (the challenger loses a turn), triple (whoever is wrong loses the game), bonus POINTS [word | turn] (POINTS to the move's player per word, or with turn per challenge; bonus 5 word at first), minus POINTS [word | turn] (POINTS from the challenger per word, or with turn per challenge, as a penalty), or single (no cost, shown as +0)",
             ),
             (
                 "nonstandard on|off",
@@ -1691,7 +1691,7 @@ impl Session {
             rotations: 0,
             challenge_rule: ChallengeRule::Bonus {
                 points: 5,
-                per_word: false,
+                per_word: true,
             },
             public_view: false,
             peg: PegSettings {
@@ -3695,8 +3695,8 @@ impl Session {
                     [kind @ ("bonus" | "minus"), points, per @ ..] => {
                         let points = points.parse().map_err(|_| USAGE)?;
                         let per_word = match per {
-                            [] | ["turn"] => false,
-                            ["word"] => true,
+                            ["turn"] => false,
+                            [] | ["word"] => true,
                             _ => return Err(USAGE.into()),
                         };
                         if *kind == "bonus" {
@@ -13773,13 +13773,14 @@ pub(crate) mod tests {
             run(&mut session, "challenge").is_err(),
             "nothing new to challenge"
         );
-        // a word that stands: five points to its player by default
+        // a move that stands: five points a word to its player by default, ten
+        // for EA and TE (down from the T of AT)
         run(&mut session, "play 9H EA").unwrap();
         let points = session.state.players[0].score;
         run(&mut session, "challenge").unwrap();
         assert_eq!(
             session.state.players[0].score - points,
-            equity::Points::new(5).scaled()
+            equity::Points::new(10).scaled()
         );
         assert_eq!(session.state.turn, 1);
         // a move is challenged only once: once it stands, there is no second
@@ -13816,7 +13817,7 @@ pub(crate) mod tests {
         let text = session.gcg_text().unwrap();
         assert!(text.contains(">p2: EEE H8 .EEE +"), "{text}");
         assert!(text.contains(">p2: EEE -- -"), "{text}");
-        assert!(text.contains(" (challenge) +5 "), "{text}");
+        assert!(text.contains(" (challenge) +10 "), "{text}");
         let mut third = Session::new(
             true,
             None,

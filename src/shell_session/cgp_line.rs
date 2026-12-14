@@ -101,8 +101,8 @@ impl Session {
                 "single" => Some("challenges single"),
                 "double" => Some("challenges double"),
                 "triple" => Some("challenges triple"),
-                "5pt" => Some("challenges bonus 5 turn"),
-                "10pt" => Some("challenges bonus 10 turn"),
+                "5pt" => Some("challenges bonus 5 word"),
+                "10pt" => Some("challenges bonus 10 word"),
                 rule => {
                     said.push(format!(
                         "the position's challenge rule {rule} is none the shell has: the session's kept"
@@ -314,11 +314,11 @@ impl Session {
             ChallengeRule::Bonus { points: 0, .. } => Some("single"),
             ChallengeRule::Bonus {
                 points: 5,
-                per_word: false,
+                per_word: true,
             } => Some("5pt"),
             ChallengeRule::Bonus {
                 points: 10,
-                per_word: false,
+                per_word: true,
             } => Some("10pt"),
             // CGP names no other bonus, nor a cost to the challenger
             ChallengeRule::Bonus { .. } | ChallengeRule::Minus { .. } => None,
