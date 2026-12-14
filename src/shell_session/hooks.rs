@@ -19,7 +19,7 @@ impl Session {
         let held_walk = self.walk_vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
-            self.game_config,
+            &self.game_config,
             &held_walk,
             &self.klv,
         );

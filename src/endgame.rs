@@ -3147,6 +3147,26 @@ fn subtract_window_bound(left: equity::Equity, right: equity::Equity) -> equity:
     }
 }
 
+// the rules a solver plays by: its caller's, borrowed, or shared with it, so
+// that a solver kept as long as its caller likes holds them as long
+#[derive(Clone)]
+enum Rules<'a> {
+    Borrowed(&'a game_config::GameConfig),
+    Shared(std::sync::Arc<game_config::GameConfig>),
+}
+
+impl std::ops::Deref for Rules<'_> {
+    type Target = game_config::GameConfig;
+
+    #[inline(always)]
+    fn deref(&self) -> &game_config::GameConfig {
+        match self {
+            Rules::Borrowed(game_config) => game_config,
+            Rules::Shared(game_config) => game_config,
+        }
+    }
+}
+
 // EndgameSolver is the main two-player endgame solver.
 // EndgameSolver can only be reused for the same game_config and kwg.
 // (Refer to note at WorkBuffer.)
@@ -3163,7 +3183,7 @@ pub struct EndgameSolver<
     const ANY_SIDE: bool = true,
     const TWO_SEATS: bool = true,
 > {
-    game_config: &'a game_config::GameConfig,
+    game_config: Rules<'a>,
     graphs: movegen::Vocab<N>, // a share of the graph and its tables
     run_letters: kwg::RunBits, // the graph's, for its sub-solvers
     klv: Box<klv::Klv<L>>,
@@ -3225,6 +3245,28 @@ impl<
         run_letters: kwg::RunLetters<'_>,
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     ) -> error::Returns<Self> {
+        Self::with_rules(&Rules::Borrowed(game_config), graphs, run_letters, movegen)
+    }
+
+    // as with_generator, holding a share of the game config, so that the
+    // solver may be kept as long as it is wanted
+    pub fn with_generator_shared(
+        game_config: &std::sync::Arc<game_config::GameConfig>,
+        graphs: &movegen::Vocab<N>,
+        run_letters: kwg::RunLetters<'_>,
+        movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    ) -> error::Returns<Self> {
+        let game_config = Rules::Shared(std::sync::Arc::clone(game_config));
+        Self::with_rules(&game_config, graphs, run_letters, movegen)
+    }
+
+    // as with_generator, by the rules given
+    fn with_rules(
+        game_config: &Rules<'a>,
+        graphs: &movegen::Vocab<N>,
+        run_letters: kwg::RunLetters<'_>,
+        movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    ) -> error::Returns<Self> {
         // the run letters, unless the tables are the lean arm's (rack
         // lengths), which reads no more than the word graph, and only for a
         // graph whose runs ascend, as a walk with them goes straight to a
@@ -3233,7 +3275,7 @@ impl<
             .filter(|_| graphs.rack_lengths().is_none())
             .cloned();
         Ok(Self {
-            game_config,
+            game_config: game_config.clone(),
             graphs: graphs.clone(),
             run_letters: run_letters.run_bits().clone(),
             klv: Box::new(klv::Klv::<L>::empty()?),
@@ -3257,6 +3299,18 @@ impl<
         graphs: &movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'_>,
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        within: (&klv::Klv<L>, Option<MemoryLimit>),
+    ) -> error::Returns<Option<Self>> {
+        let game_config = &Rules::Borrowed(game_config);
+        Self::with_rules_within(game_config, graphs, run_letters, movegen, within)
+    }
+
+    // as with_generator_within, by the rules given
+    fn with_rules_within(
+        game_config: &Rules<'a>,
+        graphs: &movegen::Vocab<N>,
+        run_letters: kwg::RunLetters<'_>,
+        movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
         (like, memory): (&klv::Klv<L>, Option<MemoryLimit>),
     ) -> error::Returns<Option<Self>> {
         let rest = std::mem::size_of::<Option<KeptSolver<L, G, JUMPS, ANY_SIDE>>>()
@@ -3266,7 +3320,7 @@ impl<
         let Some(_rest) = reserve_in(memory.as_ref(), rest) else {
             return Ok(None);
         };
-        Self::with_generator(game_config, graphs, run_letters, movegen).map(Some)
+        Self::with_rules(game_config, graphs, run_letters, movegen).map(Some)
     }
 
     // the solver as with_generator made it, for one kept from search to
@@ -3316,7 +3370,7 @@ impl<
     // like is none only where a helper is given
     #[inline]
     fn of_helper(
-        game_config: &'a game_config::GameConfig,
+        game_config: &Rules<'a>,
         graphs: &movegen::Vocab<N>,
         run_letters: &kwg::RunBits,
         helper: Option<Helper<L, G, JUMPS, ANY_SIDE>>,
@@ -3329,7 +3383,7 @@ impl<
                 return Err(Box::new(MemoryRefused));
             };
             let like = like.ok_or("a solver made afresh needs leaves to be like")?;
-            let made = Self::with_generator_within(
+            let made = Self::with_rules_within(
                 game_config,
                 graphs,
                 run_letters.of(graphs.words())?,
@@ -3339,7 +3393,7 @@ impl<
             return made.ok_or_else(|| Box::new(MemoryRefused) as error::BoxAnyError);
         };
         let mut own = Self {
-            game_config,
+            game_config: game_config.clone(),
             graphs: graphs.clone(),
             run_letters: run_letters.clone(),
             klv: helper.klv,
@@ -3401,7 +3455,7 @@ impl<
         }
         run_letters.of(graphs.words())?;
         let mut own = Self::of_helper(
-            game_config,
+            &Rules::Borrowed(game_config),
             graphs,
             run_letters.run_bits(),
             Some(kept.own),
@@ -3419,7 +3473,7 @@ impl<
             None => (None, Vec::new()),
         };
         let mut sub = Self::of_helper(
-            self.game_config,
+            &self.game_config,
             &self.graphs,
             &self.run_letters,
             own,
@@ -3450,7 +3504,7 @@ impl<
         let mut mg = match self.kept_mg.take() {
             Some(mg) => mg,
             None => {
-                movegen::KurniaMoveGenerator::new_within(self.game_config, limits.memory.clone())
+                movegen::KurniaMoveGenerator::new_within(&self.game_config, limits.memory.clone())
                     .ok_or_else(|| limits.stop_refused())?
             }
         };
@@ -3639,7 +3693,7 @@ impl<
         (!TWO_SEATS
             && matches!(scoreless, Scoreless::Counted { passes, .. }
                 if usize::from(passes) + 1 >= self.seat_racks.len()))
-            || scoreless.a_pass_ends(self.game_config, &self.work_buffer.board_tiles)
+            || scoreless.a_pass_ends(&self.game_config, &self.work_buffer.board_tiles)
     }
 
     #[inline(always)]
@@ -3980,7 +4034,7 @@ impl<
             work.run_letter_bits.as_deref(),
             &movegen::BoardSnapshot::new(
                 &work.board_tiles,
-                self.game_config,
+                &self.game_config,
                 &self.graphs,
                 &self.klv,
             ),
@@ -4319,7 +4373,7 @@ impl<
             work_buffer.run_letter_bits.as_deref(),
             &movegen::BoardSnapshot::new(
                 &work_buffer.board_tiles,
-                self.game_config,
+                &self.game_config,
                 &self.graphs,
                 &self.klv,
             ),
@@ -4350,11 +4404,11 @@ impl<
                 reply
             }
             None => Box::new(
-                Self::with_generator(
-                    self.game_config,
+                Self::with_rules(
+                    &self.game_config,
                     &self.graphs,
                     self.run_letters.of(self.graphs.words()).unwrap(),
-                    movegen::KurniaMoveGenerator::new_in(self.game_config),
+                    movegen::KurniaMoveGenerator::new_in(&self.game_config),
                 )
                 .unwrap(),
             ),
@@ -4566,7 +4620,7 @@ impl<
                     None => {
                         let memory = work_buffer.memory_limit.clone();
                         let Some(walker) =
-                            movegen::KurniaMoveGenerator::new_within(self.game_config, memory)
+                            movegen::KurniaMoveGenerator::new_within(&self.game_config, memory)
                         else {
                             work_buffer.movegen_cut = true;
                             return Ok(());
@@ -4578,7 +4632,7 @@ impl<
                 work_buffer.movegen_cut |= gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
                     walker,
                     work_buffer.run_letter_bits.as_deref(),
-                    &movegen::BoardSnapshot::new(board, self.game_config, &self.graphs, &self.klv),
+                    &movegen::BoardSnapshot::new(board, &self.game_config, &self.graphs, &self.klv),
                     &lane_pool.deal.pool,
                     new_rows,
                     new_cols,
@@ -4608,7 +4662,7 @@ impl<
                 work_buffer.run_letter_bits.as_deref(),
                 &movegen::BoardSnapshot::new(
                     &work_buffer.board_tiles,
-                    self.game_config,
+                    &self.game_config,
                     &self.graphs,
                     &self.klv,
                 ),
@@ -4761,7 +4815,7 @@ impl<
                 work_buffer.run_letter_bits.as_deref(),
                 &movegen::BoardSnapshot::new(
                     &work_buffer.board_tiles,
-                    self.game_config,
+                    &self.game_config,
                     &self.graphs,
                     &self.klv,
                 ),
@@ -6282,7 +6336,7 @@ impl<
             .memory
             .clone()
             .map_or(room, |limit| room.min(limit.room() / threads));
-        let (gc, graphs) = (self.game_config, &self.graphs);
+        let (gc, graphs) = (&self.game_config.clone(), &self.graphs);
         let (run_letters, like) = (&self.run_letters, &*self.klv);
         let (board_tiles, racks, scoreless) = (
             &self.work_buffer.board_tiles,
@@ -6931,7 +6985,7 @@ impl<
                 equity,
                 play.fmt(&movegen::BoardSnapshot::new(
                     &board_tiles,
-                    self.game_config,
+                    &self.game_config,
                     &self.graphs,
                     &self.klv
                 ))?,
@@ -7015,7 +7069,7 @@ impl<
     #[inline(always)]
     fn made_with(&self) -> [usize; 3] {
         [
-            std::ptr::from_ref(self.game_config).addr(),
+            std::ptr::from_ref::<game_config::GameConfig>(&self.game_config).addr(),
             std::ptr::from_ref(self.graphs.words()).addr(),
             self.graphs.tables_addr(),
         ]
@@ -7180,7 +7234,7 @@ impl<
     // game_config, kwg, and arm_tables, so any other solver is an error
     #[inline(always)]
     fn swap_tables(&mut self, sub: &mut Self) -> error::Returns<()> {
-        if !(std::ptr::eq(self.game_config, sub.game_config)
+        if !(std::ptr::eq::<game_config::GameConfig>(&*self.game_config, &*sub.game_config)
             && std::ptr::eq(self.graphs.words(), sub.graphs.words())
             && self.graphs.tables_addr() == sub.graphs.tables_addr())
         {
@@ -7252,10 +7306,10 @@ impl<
     {
         let mut progress = match self.kept_peg.take() {
             Some(mut progress) => {
-                progress.renew(self.game_config, position, choices)?;
+                progress.renew(&self.game_config, position, choices)?;
                 progress
             }
-            None => Box::new(PegBagProgress::new(self.game_config, position, choices)?),
+            None => Box::new(PegBagProgress::new(&self.game_config, position, choices)?),
         };
         let result = self.resume_peg(&mut progress, limits, threads, first);
         self.kept_peg = Some(progress);
@@ -7330,7 +7384,7 @@ impl<
     where
         N: Sync,
     {
-        let gc = self.game_config;
+        let gc = &self.game_config.clone();
         if std::mem::take(&mut progress.renewed) && limits.memory.is_some() {
             progress.let_go_of_kept();
         }
@@ -7431,7 +7485,7 @@ impl<
         limits.estimates = progress.estimates;
         limits.depth.set(depth);
         limits.may_stop.set(true);
-        let gc = self.game_config;
+        let gc = &self.game_config.clone();
         let (mut sub, mut mg) = match self.take_both(&limits) {
             Ok(both) => both,
             Err(_) if limits.stopped.get() => {
@@ -7538,7 +7592,7 @@ impl<
     where
         N: Sync,
     {
-        let gc = sub.game_config;
+        let gc = &sub.game_config.clone();
         let graphs = &sub.graphs.clone(); // a share, as sub is lent on
         let may_stop = limits.is_limited();
         let PegBagProgress {
@@ -7816,7 +7870,7 @@ impl<
                     ) {
                         Ok(value) => {
                             if let Some(kept) = state.kept_splits.get_mut(i) {
-                                *kept = Vec::new();
+                                drop(std::mem::take(kept));
                             }
                             if *cuts {
                                 let halves = halves_down(value.win, splits);
@@ -7866,7 +7920,7 @@ impl<
             }
             state.searched.clear_pauses();
             for kept in &mut state.kept_splits {
-                *kept = Vec::new();
+                drop(std::mem::take(kept));
             }
             let best = peg_bag_best(&state.reached, &state.valued);
             state.answer = Some((best, state.depth));
@@ -7956,7 +8010,7 @@ impl<
             challenged_off,
             shown,
         } = root;
-        let gc = sub.game_config;
+        let gc = &sub.game_config.clone();
         let graphs = &sub.graphs.clone(); // a share, as sub is lent on
         let run_letters = &sub.run_letters.clone();
         let may_stop = limits.is_limited();
@@ -8336,7 +8390,7 @@ impl<
                 state.pass_exact &= exact;
                 state.reached.push(i);
                 taken.push(i);
-                *per_split = Vec::new();
+                drop(std::mem::take(per_split));
             } else if per_split.iter().all(Option::is_some) {
                 let exact = (per_split.iter()).all(|found| found.as_ref().unwrap().2);
                 let (mut win, mut marg, mut total) = (0.0, 0.0, 0u64);
@@ -8351,7 +8405,7 @@ impl<
                 state.valued[i] = Some(value);
                 state.reached.push(i);
                 taken.push(i);
-                *per_split = Vec::new();
+                drop(std::mem::take(per_split));
             } else {
                 left.push(i);
             }
@@ -8671,7 +8725,7 @@ impl PegBagProgress {
         *was_position = position;
         (*was_part, *was_estimates, *was_cuts) = (part, estimates, cuts);
         (*was_unknown, *was_roots, *was_off) = (mover_unknown, root_moves, challenged_off);
-        *steered = Vec::new();
+        steered.clear();
         state.renew();
         (*endgames, *nodes) = (0, 0);
         lanes.renew();
@@ -19652,7 +19706,7 @@ mod tests {
             mover_unknown: 0,
             roots: super::PegBagRoots::Every,
         };
-        let mut progress = super::PegBagProgress::new(egs.game_config, position, choices)?;
+        let mut progress = super::PegBagProgress::new(&egs.game_config, position, choices)?;
         egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[])
     }
 
@@ -19661,7 +19715,7 @@ mod tests {
         position: super::PegBagPosition,
     ) -> (super::PegBagResult, Vec<super::PegBagRows>) {
         let mut progress = super::PegBagProgress::new(
-            egs.game_config,
+            &egs.game_config,
             position,
             super::PegBagChoices {
                 part: (0, 1),
@@ -19844,7 +19898,7 @@ mod tests {
             }
             own.init_after_scoreless_turns(&board, [rack, other], 0, 0);
             let value = own.solve(0, &mut None).unwrap();
-            for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+            for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
                 for lead in [e(0), e(-3000), e(5000)] {
                     let mut position = bag_position(&board, rack, &unseen_tally, 0, lead);
                     position.model = model.clone();
@@ -20281,7 +20335,7 @@ mod tests {
             clock: None,
             stop: None,
         };
-        for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+        for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
@@ -20340,7 +20394,7 @@ mod tests {
             clock: None,
             stop: None,
         };
-        for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+        for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
@@ -20420,7 +20474,7 @@ mod tests {
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
         let t0 = std::time::Instant::now();
-        for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+        for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             let mut position = bag_position(&board, &rack, &unseen_tally, 1, equity::Equity::ZERO);
             position.model = model;
             let result = egs
@@ -20886,7 +20940,7 @@ mod tests {
             unseen_tally[tile as usize] += 1;
         }
         let (mut by_time, mut by_memory) = (0, 0);
-        for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+        for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             let mut position =
                 bag_position(&board, &[1, 2], &unseen_tally, 3, equity::Equity::ZERO);
             position.model = model;
@@ -21126,7 +21180,7 @@ mod tests {
             assert_eq!(empty == e(-9000), ends);
             // two in the bag, the other holding one of the A, H, and T (1, 4,
             // and 1)
-            for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+            for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
                 let mut position = bag_position(&board, &[q], &unseen_tally, 2, e(0));
                 position.model = model;
                 let result = egs
@@ -21181,7 +21235,7 @@ mod tests {
             assert_eq!(empty == e(-9000), ends);
             // two in the bag, the other holding one of the A, H, and T (1, 4,
             // and 1)
-            for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+            for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
                 let mut position = bag_position(&board, &[q], &unseen_tally, 2, e(0));
                 position.scoreless = [passes, 1];
                 position.model = model;
@@ -21259,7 +21313,7 @@ mod tests {
         unseen[20] = 1;
         let lead = 2_147_483_000;
         let e = equity::Equity::new;
-        for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+        for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             for (lead, outcomes, win) in [
                 (3000, [1000, 4000], 1.0),
                 (lead, [lead - 2000, i32::MAX], 1.0),
@@ -22579,7 +22633,7 @@ mod tests {
             let vocab = movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-            for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+            for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
                 let e = equity::Equity::new;
                 let mut position = bag_position(&board, &[h], &unseen_tally, 1, e(0));
                 position.model = model.clone();
@@ -22656,7 +22710,7 @@ mod tests {
             clock: None,
             stop: None,
         };
-        for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+        for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             let mut position = bag_position(&board, &[1], &unseen, 1, equity::Equity::ZERO);
             position.model = model;
             let mut progress = super::PegBagProgress::new(
@@ -22748,7 +22802,7 @@ mod tests {
         let mut solver = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
         let mut endless_solver =
             EndgameSolver::<kwg::Node24, kwg::Node24>::new(&endless, &tabled).unwrap();
-        for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+        for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             let mut position = bag_position(
                 &state.board_tiles,
                 &state.players[0].rack,
@@ -22873,7 +22927,7 @@ mod tests {
         choices: &impl Fn() -> super::PegBagChoices,
         depth: i8,
     ) -> Option<Vec<(movegen::Play, f64, f64)>> {
-        let gc = egs.game_config;
+        let gc = &egs.game_config.clone();
         let mut solve = |limits: &super::Limits| {
             let mut progress = super::PegBagProgress::new(gc, position.clone(), choices()).unwrap();
             let result = (egs.resume_peg(&mut progress, limits, 1, &[]))
@@ -22944,7 +22998,7 @@ mod tests {
                 &mut |drawn, _, ways| deals.push((drawn.to_vec(), ways)),
             );
             let total = deals.iter().map(|&(_, ways)| ways).sum::<u64>() as f64;
-            for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+            for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
                 for (estimates, depth) in [(false, super::COMPLETE), (true, 1), (true, 2)] {
                     let choices = |mover_unknown| {
                         move || super::PegBagChoices {
@@ -23180,7 +23234,7 @@ mod tests {
         for tile in [1, 8, 20, 20] {
             unseen_tally[tile] += 1; // A H T T
         }
-        for model in [super::PegModel::RandomDraws, super::PegModel::InfoSets] {
+        for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             let mut position =
                 bag_position(&board, &[2, 2], &unseen_tally, 3, equity::Equity::ZERO);
             position.model = model;

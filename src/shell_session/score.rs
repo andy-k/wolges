@@ -82,7 +82,7 @@ impl Session {
         let state = match needed {
             Some((tiles, _, hidden)) => {
                 let state =
-                    scratch.get_or_insert_with(|| game_state::GameState::new(self.game_config));
+                    scratch.get_or_insert_with(|| game_state::GameState::new(&self.game_config));
                 state.clone_from(&self.state);
                 let mover = state.turn as usize;
                 state.players[mover].rack = match hidden {
@@ -96,7 +96,7 @@ impl Session {
         let held_walk = self.walk_vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
-            self.game_config,
+            &self.game_config,
             &held_walk,
             &self.klv,
         );

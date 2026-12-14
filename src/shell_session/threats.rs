@@ -17,7 +17,7 @@ type Room = wolges::threats::ThreatsRoom<u128, true, true>;
 // that it is asked again only to go on with it
 pub(super) struct HeldThreats {
     question: Question,
-    rules: &'static std::sync::Arc<game_config::GameConfig>,
+    rules: std::sync::Arc<game_config::GameConfig>,
     vocab: movegen::Vocab<kwg::Node24>,
     no_leaves: std::sync::Arc<klv::Klv<kwg::Node24>>,
     board: Vec<u8>,
@@ -192,7 +192,12 @@ impl Session {
             mover
         } else {
             let play = self.threats_move(typed)?;
-            glance::board_after(self.game_config, &self.state.board_tiles, &play, &mut board);
+            glance::board_after(
+                &self.game_config,
+                &self.state.board_tiles,
+                &play,
+                &mut board,
+            );
             write!(of, "player {}'s threats after", (mover + 1) % seats + 1)?;
             for word in typed {
                 write!(of, " {word}")?;
@@ -222,12 +227,12 @@ impl Session {
             None if !typed.is_empty() && last_mover == Some(opponent) => self.kept_leaves()?,
             None => Vec::new(),
         };
-        let rules = self.game_config;
+        let rules = std::sync::Arc::clone(&self.game_config);
         let vocab = self.walk_vocab()?;
         let no_leaves = self.klvs_read["-"].clone();
         let mut room = (self.threats_room.take()).unwrap_or_else(|| Room::new(None));
         let made = Question::new(
-            rules,
+            &rules,
             &mut room,
             wolges::threats::ThreatsQuestion {
                 board_tiles: &board,
@@ -273,7 +278,7 @@ impl Session {
             Seat::Given => {
                 let (tiles, _, hidden) = self.tiles_needed(typed)?;
                 let state =
-                    scratch.get_or_insert_with(|| game_state::GameState::new(self.game_config));
+                    scratch.get_or_insert_with(|| game_state::GameState::new(&self.game_config));
                 state.clone_from(&self.state);
                 let mover = state.turn as usize;
                 state.players[mover].rack = match hidden {
@@ -318,7 +323,7 @@ impl Session {
         let held_walk = self.walk_vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
-            self.game_config,
+            &self.game_config,
             &held_walk,
             &self.klv,
         );
@@ -346,7 +351,7 @@ impl Session {
     // stops it where it is, its answer then not exact
     fn weigh_threats(&mut self, held: &mut HeldThreats) -> error::Returns<()> {
         let tables = wolges::threats::ThreatsTables {
-            game_config: held.rules,
+            game_config: &held.rules,
             vocab: &held.vocab,
             no_leaves: &held.no_leaves,
         };
@@ -391,7 +396,7 @@ fn write_answer(
     out: &mut impl Write,
 ) -> error::Returns<()> {
     let tables = wolges::threats::ThreatsTables {
-        game_config: held.rules,
+        game_config: &held.rules,
         vocab: &held.vocab,
         no_leaves: &held.no_leaves,
     };
@@ -426,7 +431,7 @@ fn write_answer(
         writeln!(out, "part of the question did not fit in memory")?;
     }
     let board_snapshot =
-        &movegen::BoardSnapshot::new(&held.board, held.rules, &held.vocab, &held.no_leaves);
+        &movegen::BoardSnapshot::new(&held.board, &held.rules, &held.vocab, &held.no_leaves);
     for (rank, play) in answer.plays.iter().enumerate() {
         let place = movegen::Play::Place {
             down: play.down,

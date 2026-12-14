@@ -533,7 +533,7 @@ pub struct Simmer<
     const OBSERVE: bool = false,
     R = simmer::DefaultRng,
 > {
-    game_config: &'a std::sync::Arc<game_config::GameConfig>,
+    game_config: std::sync::Arc<game_config::GameConfig>,
     #[cfg(not(target_family = "wasm"))]
     kwg: std::sync::Arc<kwg::Kwg<N>>, // a share of the graph
     graphs: movegen::Vocab<N>,        // a share of the graph and its tables
@@ -1170,7 +1170,7 @@ pub struct SimmerParams<'a> {
 
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
     pub fn new(
-        game_config: &'a std::sync::Arc<game_config::GameConfig>,
+        game_config: &std::sync::Arc<game_config::GameConfig>,
         vocab: &movegen::Vocab<N>,
         klv: &std::sync::Arc<klv::Klv<L>>,
         params: SimmerParams<'a>,
@@ -1194,7 +1194,7 @@ impl<
 > Simmer<'a, N, L, OBSERVE, R>
 {
     pub fn with_rng(
-        game_config: &'a std::sync::Arc<game_config::GameConfig>,
+        game_config: &std::sync::Arc<game_config::GameConfig>,
         vocab: &movegen::Vocab<N>,
         klv: &std::sync::Arc<klv::Klv<L>>,
         params: SimmerParams<'a>,
@@ -1235,7 +1235,7 @@ impl<
     // a sim its caller begins (begin_open) and runs (run_open), with no
     // budget, run as given
     pub fn open(
-        game_config: &'a std::sync::Arc<game_config::GameConfig>,
+        game_config: &std::sync::Arc<game_config::GameConfig>,
         vocab: &movegen::Vocab<N>,
         klv: &std::sync::Arc<klv::Klv<L>>,
         run: OpenRun<'a>,
@@ -1247,7 +1247,7 @@ impl<
     #[inline]
     fn made(
         (game_config, vocab, klv): (
-            &'a std::sync::Arc<game_config::GameConfig>,
+            &std::sync::Arc<game_config::GameConfig>,
             &movegen::Vocab<N>,
             &std::sync::Arc<klv::Klv<L>>,
         ),
@@ -1257,7 +1257,7 @@ impl<
     ) -> Self {
         let decision_seed = rng.next_u64();
         Self {
-            game_config,
+            game_config: game_config.clone(),
             #[cfg(not(target_family = "wasm"))]
             kwg: vocab.shared_words().clone(),
             graphs: vocab.clone(),
@@ -3090,7 +3090,7 @@ impl<
             movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
         });
         let rows_of = RowsOf {
-            game_config: self.game_config,
+            game_config: &self.game_config,
             graphs: &self.graphs,
             klv: &self.rollout_klv,
             win_pct_table: self.win_pct_table.map(|table| &**table),
@@ -3210,7 +3210,7 @@ impl<
         hi: u64,
         plays: &[usize],
     ) -> error::Returns<SimRows> {
-        let mut simmer = self.simmer.prepared_clone(self.game_config)?;
+        let mut simmer = self.simmer.prepared_clone(&self.game_config)?;
         let pristine = simmer.prepared_state().clone();
         let mut rows = SimRows::new();
         let plays = self.block_plays(move_generator, plays).collect::<Vec<_>>();
@@ -3230,7 +3230,7 @@ impl<
     #[inline(always)]
     fn rows_of<'s, 'g>(&'s self, late_graph: Option<&'g LateGraph>) -> RowsOf<'s, 'g, N, L> {
         RowsOf {
-            game_config: self.game_config,
+            game_config: &self.game_config,
             graphs: &self.graphs,
             klv: &self.rollout_klv,
             win_pct_table: self.win_pct_table.map(|table| &**table),
@@ -3325,7 +3325,7 @@ impl<
         for (_, _, kept, ..) in &workers {
             let mut kept = kept.lock().map_err(|_| stopped())?;
             let (simmer, _, pristine) = &mut *kept;
-            simmer.prepare_as(self.game_config, &self.simmer)?;
+            simmer.prepare_as(&self.game_config, &self.simmer)?;
             pristine.clone_from(simmer.prepared_state());
         }
         let plays = std::sync::Arc::clone(&workers[0].3);
@@ -3422,12 +3422,12 @@ impl<
         let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<Job>(1);
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
         let kept = std::sync::Arc::new(std::sync::Mutex::new((
-            self.simmer.prepared_clone(self.game_config)?,
+            self.simmer.prepared_clone(&self.game_config)?,
             SimRows::new(),
             self.prepared_pristine.clone(),
         )));
         let theirs = std::sync::Arc::clone(&kept);
-        let game_config = std::sync::Arc::clone(self.game_config);
+        let game_config = std::sync::Arc::clone(&self.game_config);
         let kwg = std::sync::Arc::clone(&self.kwg);
         let kad = self.graphs.shared_kad().cloned();
         let tables = self.graphs.shared_tables().cloned();
@@ -3525,8 +3525,8 @@ impl<
             infer @ None => {
                 self.game_config.supports(game_config::Op::Inference)?;
                 infer.insert((
-                    infer::InferTables::new(self.game_config, &self.klv)?,
-                    movegen::KurniaMoveGenerator::new(self.game_config),
+                    infer::InferTables::new(&self.game_config, &self.klv)?,
+                    movegen::KurniaMoveGenerator::new(&self.game_config),
                 ))
             }
         };
@@ -3541,7 +3541,7 @@ impl<
             infer_generator,
             &movegen::BoardSnapshot::new(
                 last.board_before,
-                self.game_config,
+                &self.game_config,
                 &self.graphs.with_tables(None),
                 &self.klv,
             ),
@@ -3573,7 +3573,7 @@ impl<
         opponents_pass: bool,
     ) -> error::Returns<()> {
         self.simmer.prepare(
-            self.game_config,
+            &self.game_config,
             game_state,
             &simmer::SimChoices {
                 num_sim_plies: self.num_sim_plies.unwrap_or(usize::MAX),
@@ -3651,11 +3651,11 @@ impl<
                 // bytes
                 let mut refused = false;
                 let pruned = (generator
-                    .get_or_insert_with(|| movegen::KurniaMoveGenerator::new(self.game_config)))
+                    .get_or_insert_with(|| movegen::KurniaMoveGenerator::new(&self.game_config)))
                 .gen_remaining_words_within(
                     &movegen::BoardSnapshot::new(
                         &game_state.board_tiles,
-                        self.game_config,
+                        &self.game_config,
                         &self.graphs.with_tables(None),
                         &self.klv,
                     ),
@@ -3698,7 +3698,7 @@ impl<
                 let built = if refused {
                     None
                 } else {
-                    match builder.build_for_game_within(self.game_config, words, memory) {
+                    match builder.build_for_game_within(&self.game_config, words, memory) {
                         Ok(bytes) => Some(bytes),
                         Err(e) if e.is::<endgame::Refused>() => None,
                         Err(e) => return Err(e),
@@ -3727,12 +3727,12 @@ impl<
                 };
                 match (lean, std::sync::Arc::get_mut(&mut arm_tables)) {
                     (Some(lean), Some(tables)) => {
-                        tables.rebuild(&kwg, self.game_config, lean, arm_scratch)?
+                        tables.rebuild(&kwg, &self.game_config, lean, arm_scratch)?
                     }
                     (Some(lean), None) => {
                         arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(
                             &kwg,
-                            self.game_config,
+                            &self.game_config,
                             lean,
                         )?)
                     }
@@ -3865,7 +3865,7 @@ impl<
         let opponents_pass = self.simmer.opponents_pass();
         std::mem::swap(&mut self.spare_state, &mut self.prepared_pristine);
         let prepared = self.simmer.prepare(
-            self.game_config,
+            &self.game_config,
             &self.spare_state,
             &simmer::SimChoices {
                 num_sim_plies: self.num_sim_plies.unwrap_or(usize::MAX),
