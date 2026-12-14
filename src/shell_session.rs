@@ -2692,7 +2692,18 @@ impl Session {
         self.kept_endgame = Some(kept);
         let rows = match rows? {
             Ok(rows) => rows,
-            Err(missing) => return Err(format!("no rows of that move: {missing:?}").into()),
+            Err(missing) => {
+                let why = match missing {
+                    endgame::PegBagRowsMissing::Unvalued => {
+                        "the last pre-endgame valued no such move"
+                    }
+                    endgame::PegBagRowsMissing::Stopped {
+                        out_of_memory: true,
+                    } => "their search stopped at the memory cap",
+                    endgame::PegBagRowsMissing::Stopped { .. } => "their search was stopped",
+                };
+                return Err(format!("no rows of that move: {why}").into());
+            }
         };
         let mover = self.state.turn as usize;
         let mut out = self.out();
