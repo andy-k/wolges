@@ -6088,16 +6088,17 @@ impl Session {
         }
     }
 
-    // make a new game of a GCG file's moves, from a fresh seed: its lines are
-    // run and logged as the commands they mean (a word a play forms that the
-    // lexicon lacks stands until challenged), each taking the score the file
-    // gives (one the board makes otherwise is a misscore), every total
-    // following the scores; a seat is given if its rack shows an _ on any line
-    // or it has no line, and not given otherwise; then the racks it gives as
-    // they stand. A file records what happened. A line only a nonstandard game
-    // takes turns nonstandard on (logged), then runs again. The game is
-    // standard after. It stops at the first line that fails, keeping the game
-    // made so far
+    // make a new game of a GCG file's moves, from a fresh seed (and from the
+    // position its notes before its first move give, if they are the pair gcg
+    // save writes for one): its lines are run and logged as the commands they
+    // mean (a word a play forms that the lexicon lacks stands until
+    // challenged), each taking the score the file gives (one the board makes
+    // otherwise is a misscore), every total following the scores; a seat is
+    // given if its rack shows an _ on any line or it has no line, and not
+    // given otherwise; then the racks it gives as they stand. A file records
+    // what happened. A line only a nonstandard game takes turns nonstandard on
+    // (logged), then runs again. The game is standard after. It stops at the
+    // first line that fails, keeping the game made so far
     fn load_moves(&mut self, moves: &[GcgMove]) -> error::Returns<()> {
         for gcg_move in moves {
             if let GcgKind::Lexicon(lexicon) = &gcg_move.kind
@@ -6110,14 +6111,55 @@ impl Session {
                 )?;
             }
         }
+        // the notes before the first move: if they are the pair gcg save
+        // writes for a game started from a position, the game starts from it,
+        // and they are not kept as notes
+        let notes = (moves.iter().enumerate())
+            .take_while(|(_, m)| {
+                matches!(
+                    m.kind,
+                    GcgKind::Note(_) | GcgKind::Lexicon(_) | GcgKind::Player(..)
+                )
+            })
+            .filter_map(|(at, m)| match &m.kind {
+                GcgKind::Note(note) if !note.is_empty() => Some((at, note.as_str())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let texts = notes.iter().map(|&(_, note)| note).collect::<Vec<_>>();
+        let start = position::command_of_notes(&texts);
+        let taken = if start.is_some() { &notes[..] } else { &[] };
         let seed = GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64();
         let printing = self.printing;
         self.printing = false;
         let loaded = (|| -> error::Returns<()> {
-            self.run_line(&format!("new {seed}"))?;
+            match (&start, taken.first()) {
+                (Some(command), Some(&(at, _))) => {
+                    (self.run_line(&format!("{command} seed {seed}")))
+                        .map_err(|e| on_line(moves[at].line_number, &e))?;
+                }
+                _ => self.run_line(&format!("new {seed}"))?,
+            }
+            // the file's players are counted from the one that moved first,
+            // which is the position's seat to move
+            let (first, seats) = (
+                self.game.as_ref().map_or(0, Game::first_turn),
+                self.seats.len(),
+            );
+            let moves = (moves.iter())
+                .map(|m| GcgMove {
+                    seat: if m.seat < seats {
+                        (m.seat + first) % seats
+                    } else {
+                        m.seat
+                    },
+                    ..m.clone()
+                })
+                .collect::<Vec<_>>();
+            let moves = &moves[..];
             // the players' nicknames and full names, as the file gives them,
             // and the nickname pN alone, with no full name, for seat N where
-            // it gives none (not the default names new gave it)
+            // it gives none (not the default names the new game took)
             for seat in 0..self.names.len() {
                 let named = moves.iter().any(|gcg_move| {
                     gcg_move.seat == seat && matches!(gcg_move.kind, GcgKind::Player(..))
@@ -6184,22 +6226,21 @@ impl Session {
                 }
             }
             let mut standing = Vec::new();
-            let seats = self.seats.len();
             // a file giving a rack of a game not over (#rackN, #incomplete) is
             // of a game not over
             let gives_a_rack = |m: &GcgMove| matches!(m.kind, GcgKind::Rack | GcgKind::Incomplete);
             let not_over = moves.iter().any(gives_a_rack);
-            for gcg_move in moves {
+            for (at, gcg_move) in moves.iter().enumerate() {
                 let line_number = gcg_move.line_number;
                 // a move belongs to the side to move; a phony taken back or a
                 // challenge's bonus belongs to the last mover (counted by the
-                // moves made, since a game ended by its last move leaves that
-                // mover to move)
+                // moves made from the seat that moved first, since a game
+                // ended by its last move leaves that mover to move)
                 let made = self.game.as_ref().map_or(0, |game| game.at);
                 let (seat, what) = match &gcg_move.kind {
-                    GcgKind::Play(play) => (made % seats, format!("play {play}")),
-                    GcgKind::Withdraw => ((made + 1) % seats, "withdraw".to_string()),
-                    GcgKind::Bonus(bonus) => ((made + 1) % seats, format!("bonus {bonus}")),
+                    GcgKind::Play(play) => ((first + made) % seats, format!("play {play}")),
+                    GcgKind::Withdraw => ((first + made + 1) % seats, "withdraw".to_string()),
+                    GcgKind::Bonus(bonus) => ((first + made + 1) % seats, format!("bonus {bonus}")),
                     GcgKind::Rack | GcgKind::Incomplete => {
                         standing.push(gcg_move);
                         continue;
@@ -6218,6 +6259,9 @@ impl Session {
                         format!("penalty {} {lost}", gcg_move.seat + 1),
                     ),
                     GcgKind::Note(note) if note.is_empty() => continue,
+                    GcgKind::Note(_) if taken.iter().any(|&(note_at, _)| note_at == at) => {
+                        continue;
+                    }
                     GcgKind::Note(note) if made == 0 => {
                         let said = format!("a note before the first move, not kept: {note}");
                         writeln!(self.out(), "{}", on_line(line_number, &said))?;
@@ -7288,6 +7332,7 @@ fn solve_pre_endgame(
 // player lost as a penalty (below 0 for points given); the lexicon the game
 // was played with; a player's nickname and full name (#player1, #player2); or
 // a note on the line before it
+#[derive(Clone)]
 enum GcgKind {
     Play(String),
     Withdraw,
@@ -7311,6 +7356,7 @@ const GCG_CORRECT: &str = "#note the correct score is ";
 // move; for #rackN, where #playerN's nickname moves, else player N), the rack,
 // what it does, and the score it gives (its total is not read: totals follow
 // the scores)
+#[derive(Clone)]
 struct GcgMove {
     line_number: usize,
     seat: usize,

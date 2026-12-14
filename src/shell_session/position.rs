@@ -49,12 +49,12 @@ impl Position {
             game_config.board_layout(),
             &self.board,
         );
-        writeln!(text, "#note starting position: {board}")?;
+        writeln!(text, "#note {NOTE}{board}")?;
         let [score0, score1] = self.scores;
         let [exchanges0, exchanges1] = self.exchanges;
         writeln!(
             text,
-            "#note starting position: scores {score0} {score1} turn {} zeros {} passes {} exchanges {exchanges0} {exchanges1}",
+            "#note {NOTE}scores {score0} {score1} turn {} zeros {} passes {} exchanges {exchanges0} {exchanges1}",
             self.turn + 1,
             self.zero_turns,
             self.pass_turns
@@ -96,6 +96,22 @@ impl Position {
         }
         Ok(())
     }
+}
+
+// what each note write_notes writes begins with
+const NOTE: &str = "starting position: ";
+
+// the position command, without its seed, for a game whose notes before its
+// first move are the pair write_notes writes and nothing else: none if they
+// are any other notes
+pub(super) fn command_of_notes(notes: &[&str]) -> Option<String> {
+    let [board, rest] = notes else {
+        return None;
+    };
+    let board = board.strip_prefix(NOTE)?;
+    let rest = rest.strip_prefix(NOTE)?;
+    (!board.contains(char::is_whitespace) && rest.starts_with("scores "))
+        .then(|| format!("position {board} {rest}"))
 }
 
 const USAGE: &str = "position BOARD scores POINTS POINTS turn N zeros ZEROS passes PASSES exchanges EXCHANGES EXCHANGES [seed SEED]";
@@ -187,7 +203,9 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use super::super::gcg_moves;
     use super::super::tests::{run, session};
+    use wolges::game_state;
 
     // CAT across the middle row, scores 120 to 98, player 2 to move, one
     // scoreless turn and no pass in a row, player 1 having exchanged once: the
@@ -238,6 +256,71 @@ mod tests {
         let told = "#note starting position: scores 120 98 turn 2 zeros 1 passes 0 exchanges 1 0\n";
         assert!(gcg.contains(told), "{gcg}");
         assert!(gcg.contains(" 9F TEA "), "{gcg}");
+    }
+
+    // a game started from a position, saved as GCG, loads back from its notes
+    // to the same board, scores, and seat to move, and saves the same again
+    #[test]
+    fn a_gcg_of_a_position_loads_from_it() {
+        let mut first = session();
+        let board = "15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15";
+        let line =
+            format!("position {board} scores 120 98 turn 2 zeros 1 passes 0 exchanges 1 0 seed 7");
+        for line in [line.as_str(), "rack TEA", "play 9F TEA"] {
+            run(&mut first, line).unwrap();
+        }
+        let text = first.gcg_text().unwrap();
+        let mut second = session();
+        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        let (state, again) = (&first.state, &second.state);
+        assert_eq!(again.board_tiles, state.board_tiles);
+        assert_eq!(again.turn, state.turn);
+        assert_eq!((again.zero_turns, again.pass_turns), (0, 0));
+        let points = |state: &game_state::GameState| {
+            (state.players.iter())
+                .map(|player| (player.score.descaled().raw(), player.num_exchanges))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(points(again), points(state));
+        assert_eq!(second.gcg_text().unwrap(), text);
+        // a file saved so, a move taken back from it: the board the notes give
+        // takes the move through its tile
+        let text = concat!(
+            "#character-encoding UTF-8\n",
+            "#note starting position: 15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15\n",
+            "#note starting position: scores 272 444 turn 1 zeros 0 passes 0 exchanges 0 0\n",
+            "#player1 p1 player 1\n",
+            "#player2 p2 player 2\n",
+            "#lexicon tiny\n",
+            ">p1: AE 8E AE... +7 279\n",
+            ">p1: AE -- -7 272\n",
+            "#rack1 AE\n",
+            "#rack2 J\n",
+        );
+        let mut third = session();
+        third.load_moves(&gcg_moves(text).unwrap()).unwrap();
+        assert_eq!(third.gcg_text().unwrap(), text);
+        let state = &third.state;
+        assert_eq!(points(state), [(272, 0), (444, 0)]);
+        assert_eq!(state.turn, 1);
+        assert_eq!(&state.board_tiles[7 * 15 + 4..][..5], [0, 0, 3, 1, 20]);
+        // any other notes before the first move are not a position: printed
+        // and not kept, the game started from an empty board
+        for notes in [
+            "#note starting position: 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15\n",
+            concat!(
+                "#note starting position: 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15\n",
+                "#note starting position: scores 0 0 turn 1 zeros 0 passes 0 exchanges 0 0\n",
+                "#note before any move\n",
+            ),
+        ] {
+            let text = format!("{notes}>p1: AETAETE 8G AT +4 4\n");
+            let mut fourth = session();
+            fourth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+            let gcg = fourth.gcg_text().unwrap();
+            assert!(!gcg.contains("#note"), "{gcg}");
+            assert!(fourth.game.as_ref().unwrap().position.is_none());
+        }
     }
 
     // a session that ran these lines, as source runs them
