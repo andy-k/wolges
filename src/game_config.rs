@@ -130,6 +130,14 @@ impl GameConfig {
         }
     }
 
+    // whether the rules allow an exchange with this many tiles in the bag: at
+    // least the exchange tile limit (a count past i64 is past any limit)
+    #[inline(always)]
+    pub fn bag_allows_exchange(&self, bag_len: impl TryInto<i64>) -> bool {
+        (bag_len.try_into().ok())
+            .is_none_or(|bag_len: i64| bag_len >= i64::from(self.exchange_tile_limit()))
+    }
+
     #[inline(always)]
     pub fn going_out_doubles(&self) -> bool {
         match self {

@@ -11725,8 +11725,7 @@ fn refill<T>(limits: &BagLimits, list: &mut Vec<T>, n: usize) -> error::Returns<
 // many tiles in the bag
 #[inline(always)]
 fn exchange_legal(gc: &game_config::GameConfig, bag_len: usize, made: i16) -> bool {
-    bag_len as i64 >= i64::from(gc.exchange_tile_limit())
-        && made < gc.exchanges_allowed_per_player()
+    gc.bag_allows_exchange(bag_len) && made < gc.exchanges_allowed_per_player()
 }
 
 // whether one player's exchanges can go on with no count of scoreless turns

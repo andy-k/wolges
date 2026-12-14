@@ -1282,8 +1282,7 @@ fn draw_value_valued<
     let k = draw_size(game_config, kept, bag)?;
     pool.clear();
     pool.extend(kept.iter().zip(bag).map(|(&k, &b)| k + b));
-    let can_exchange =
-        bag_size(board_tiles, game_config) >= i64::from(game_config.exchange_tile_limit());
+    let can_exchange = game_config.bag_allows_exchange(bag_size(board_tiles, game_config));
     infer_sheet_for(
         move_generator,
         board_tiles,
@@ -2679,7 +2678,7 @@ fn kept_leaves_packed_impl<
     if exchanged.is_none() && placed.iter().map(|&c| c as usize).sum::<usize>() >= bag {
         return Ok(());
     }
-    let can_exchange = bag >= usize::try_from(game_config.exchange_tile_limit())?;
+    let can_exchange = game_config.bag_allows_exchange(bag);
     if exchanged.is_some() && !can_exchange {
         return Ok(());
     }
@@ -3144,7 +3143,7 @@ pub fn reply_to<
     // leaves the bag as it was)
     let drawn = match play {
         movegen::Play::Exchange { tiles } => {
-            if !tiles.is_empty() && bag < usize::try_from(game_config.exchange_tile_limit())? {
+            if !tiles.is_empty() && !game_config.bag_allows_exchange(bag) {
                 return_error!("the bag is too small to exchange".into());
             }
             for &tile in tiles.iter() {
@@ -3177,7 +3176,7 @@ pub fn reply_to<
     if drawn >= bag {
         return Ok(None);
     }
-    let can_exchange = bag - drawn >= usize::try_from(game_config.exchange_tile_limit())?;
+    let can_exchange = game_config.bag_allows_exchange(bag - drawn);
     infer_sheet_for(
         move_generator,
         board_tiles,
