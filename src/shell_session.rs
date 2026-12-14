@@ -4826,12 +4826,14 @@ impl Session {
 
     // a row a move, the moves ahead of the one shown marked ~; under it, the
     // words it formed that the lexicon lacks, then its notes and penalties,
-    // and under the move that ended the game, its end (end_rows)
+    // and under the move that ended the game, its end (end_rows); last, in a
+    // game not over, what time cost each player so far
     fn move_rows(&mut self, out: &mut impl Write) -> error::Returns<()> {
         if let (Some(game), Some(_)) = (&self.game, &self.kwg) {
             let (mut replay, mut rng) = self.dealt(game)?;
             let walk = &self.walk_vocab()?;
             let mut phonies = String::new();
+            let mut ended = false;
             for (i, turn) in game.turns.iter().enumerate() {
                 let held = replay.ready_rack(&self.game_config, turn)?;
                 let board = &mut replay.state;
@@ -4923,8 +4925,17 @@ impl Session {
                 }
                 if let Some(final_scores) = final_scores {
                     self.end_rows(out, &replay, turn, final_scores, &game.turns[..=i])?;
+                    ended = true;
                 }
                 replay.state.next_turn()?;
+            }
+            // in a game not over, what time cost each player so far, off the
+            // score as it stands, as GCG gives it
+            if !ended {
+                let scores = replay.state.players.iter();
+                let scores = scores.map(|player| player.score.raw()).collect();
+                let after = final_after_time(scores, &game.turns)?;
+                time_rows(out, &game.turns, &after, &self.names)?;
             }
             self.spare_state.set(Some(replay.state));
         }
@@ -12885,6 +12896,21 @@ pub(crate) mod tests {
         assert!(
             gcg.contains(&format!(" (time) -10 {}\n", final_of(&session, 0))),
             "{gcg}"
+        );
+    }
+
+    #[test]
+    #[inline]
+    fn the_list_gives_time_in_a_game_not_over_off_the_score_so_far() {
+        let mut session = session();
+        for line in ["new 7", "play pass", "time 2 4"] {
+            run(&mut session, line).unwrap();
+        }
+        let text = listed(&mut session);
+        let score = session.state.players[1].score.descaled().raw() - 4;
+        assert!(
+            text.ends_with(&format!("\n      time: p2 -4 (total {score})\n")),
+            "{text}"
         );
     }
 
