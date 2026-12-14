@@ -1965,7 +1965,7 @@ fn graph_of_bytes<N: kwg::Node>(bytes: &[u8]) -> error::Returns<kwg::Kwg<N>> {
 }
 
 // a dawg of the alphagrams of the words of a graph's dawg
-fn kad_of<N: kwg::Node>(kwg: &kwg::Kwg<N>) -> error::Returns<kwg::Kwg<N>> {
+pub fn kad_of<N: kwg::Node>(kwg: &kwg::Kwg<N>) -> error::Returns<kwg::Kwg<N>> {
     let words = dawg_words(kwg)?;
     graph_of_bytes(build::Builder::default().build_alphagrams_within(&words, None)?)
 }

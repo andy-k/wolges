@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use wolges::{
-    alphabet, alphagram, bites, error, fash, klv, kwg, prob, racks, stats, text, woadwage,
+    alphabet, alphagram, bites, error, fash, klv, kwg, movegen, prob, racks, stats, text, woadwage,
 };
 
 use kwg::{read_le_u16, read_le_u32};
@@ -2004,7 +2004,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             jumbled,
         } => {
             let alphabet = make_alphabet()?;
-            let (_, graph) = graph_file.load_with_graph(Some(&alphabet))?;
+            let graph = graph_file.load_for_woadwage(&alphabet, jumbled)?;
             let reader = alphabet::AlphabetReader::new_for_racks(&alphabet);
             let mut tiles = Vec::new();
             reader.set_word(&rack, &mut tiles)?;
@@ -2032,7 +2032,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             jumbled,
         } => {
             let alphabet = make_alphabet()?;
-            let (_, graph) = graph_file.load_with_graph(Some(&alphabet))?;
+            let graph = graph_file.load_for_woadwage(&alphabet, jumbled)?;
             let reader = alphabet::AlphabetReader::new_for_words(&alphabet);
             let words = (words.iter())
                 .map(|word| {
@@ -3244,6 +3244,22 @@ impl WordGraph {
         }
         Ok((bytes, kwg))
     }
+
+    // the graph a Woadwage task reads: under jumbled rules, a dawg of
+    // alphagrams, made of the words of a graph that is not one, as each
+    // program makes the graph its rules need
+    fn load_for_woadwage(
+        &self,
+        alphabet: &alphabet::Alphabet,
+        jumbled: bool,
+    ) -> error::Returns<kwg::Kwg<kwg::Node24>> {
+        let (_, graph) = self.load_with_graph(Some(alphabet))?;
+        if jumbled && !graph.dawg_holds_alphagrams() {
+            movegen::kad_of(&graph)
+        } else {
+            Ok(graph)
+        }
+    }
 }
 
 #[derive(clap::Subcommand)]
@@ -3400,7 +3416,7 @@ enum Task {
         rack: String,
         #[arg(
             long,
-            help = "under jumbled Woadwage rules, as a word's alphagram or two joined by + (the word graph is then a kad)"
+            help = "under jumbled Woadwage rules, as a word's alphagram or two joined by + (a kwg's words made into a kad)"
         )]
         #[arg(overrides_with = "jumbled_twin")]
         jumbled: bool,
@@ -3415,7 +3431,7 @@ enum Task {
         words: Vec<String>,
         #[arg(
             long,
-            help = "under jumbled Woadwage rules, a part any arrangement of a word (the word graph is then a kad)"
+            help = "under jumbled Woadwage rules, a part any arrangement of a word (a kwg's words made into a kad)"
         )]
         #[arg(overrides_with = "jumbled_twin")]
         jumbled: bool,
