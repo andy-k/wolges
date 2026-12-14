@@ -221,24 +221,107 @@ fn final_after_time(mut final_scores: Vec<i32>, turns: &[Turn]) -> error::Return
 // a row for each player these moves cost time, as the moves list gives it: the
 // player's nickname (names, by seat), the points lost (+ for points given
 // back), and the total left, by scaled score
-fn time_rows(
-    out: &mut impl Write,
-    turns: &[Turn],
-    totals: &[i32],
-    names: &[(String, String)],
-) -> error::Returns<()> {
+fn time_rows(rows: &mut Vec<String>, turns: &[Turn], totals: &[i32], names: &[(String, String)]) {
     for (seat, spent) in time_of(turns).into_iter().enumerate() {
         if spent != 0 {
-            writeln!(
-                out,
-                "      time: {} {:+} (total {})",
+            rows.push(format!(
+                "time: {} {:+} (total {})",
                 names[seat].0,
                 -spent,
                 equity::Equity::new(totals[seat]).descaled()
-            )?;
+            ));
         }
     }
+}
+
+// a move as the moves list gives it: whether it is ahead of the one shown, its
+// number, its player's nickname, their rack as show prints it, its coordinate
+// (or Exch., or Pass), its tiles, its score, and its player's total after it;
+// what is said of it after the total (every other word it formed, taken back,
+// a challenge's bonus, a misscore); the words it formed that the lexicon
+// lacks; and its rows under it (notes, penalties, and the end of the game)
+struct ListedMove {
+    ahead: bool,
+    number: usize,
+    player: String,
+    rack: String,
+    coordinate: String,
+    tiles: String,
+    score: String,
+    total: i32,
+    said: Vec<String>,
+    phonies: String,
+    under: Vec<String>,
+}
+
+impl ListedMove {
+    // its columns as the moves list prints them: its number, its player's, the
+    // rack, the coordinate, the tiles, the score, and the total
+    fn cells(&self) -> [String; 7] {
+        [
+            self.number.to_string(),
+            self.player.clone(),
+            self.rack.clone(),
+            self.coordinate.clone(),
+            self.tiles.clone(),
+            self.score.clone(),
+            self.total.to_string(),
+        ]
+    }
+}
+
+// how many characters text prints as: a tile written as several (Catalan's L,
+// middle dot, L) counts each, as a width in a format counts them
+fn printed_width(text: &str) -> usize {
+    text.chars().count()
+}
+
+// the moves list: a row a move, its columns each padded to its widest entry,
+// the moves ahead of the one shown marked ~, and after its total, what is said
+// of it; under it, the words it formed that the lexicon lacks, then its other
+// rows, in their place under the player column; last, the rows after the last
+// move
+fn write_move_rows(
+    out: &mut impl Write,
+    moves: &[ListedMove],
+    last: &[String],
+) -> error::Returns<()> {
+    let [wn, wp, wr, wc, wt, ws, wo] = column_widths(moves.iter().map(ListedMove::cells));
+    // the mark, the number, and its dot and space
+    let indent = " ".repeat(wn + 3);
+    for listed in moves {
+        let [number, player, rack, coordinate, tiles, score, total] = listed.cells();
+        let mark = if listed.ahead { '~' } else { ' ' };
+        write!(
+            out,
+            "{mark}{number:>wn$}. {player:<wp$} {rack:<wr$} {coordinate:<wc$} {tiles:<wt$} {score:>ws$} (total {total:>wo$})"
+        )?;
+        for said in &listed.said {
+            write!(out, ", {said}")?;
+        }
+        writeln!(out)?;
+        if !listed.phonies.is_empty() {
+            writeln!(out, "{indent}not in the lexicon: {}", listed.phonies)?;
+        }
+        for row in &listed.under {
+            writeln!(out, "{indent}{row}")?;
+        }
+    }
+    for row in last {
+        writeln!(out, "{indent}{row}")?;
+    }
     Ok(())
+}
+
+// the widest entry of each column of these rows, by printed_width
+fn column_widths<const N: usize>(rows: impl IntoIterator<Item = [String; N]>) -> [usize; N] {
+    let mut widths = [0; N];
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(&row) {
+            *width = (*width).max(printed_width(cell));
+        }
+    }
+    widths
 }
 
 // of racks set, in the order set, each seat's last
@@ -1034,7 +1117,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "list",
-                "list the moves, a row each, then every other word it formed; under each the words it formed that the lexicon lacks (whether they stood or were taken back), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
+                "list the moves, a row each, its columns lined up (number, player's nickname, rack, coordinate, tiles, score, total), then every other word it formed; under each the words it formed that the lexicon lacks (whether they stood or were taken back), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
             ),
             (
                 "show",
@@ -4830,131 +4913,127 @@ impl Session {
         Ok(())
     }
 
-    // a row a move, the moves ahead of the one shown marked ~, each play with
-    // every other word it formed after its own; under it, the words it formed
-    // that the lexicon lacks, then its notes and penalties, and under the move
-    // that ended the game, its end (end_rows); last, in a game not over, what
-    // time cost each player so far
+    // the moves list (write_move_rows) of the game's moves (ListedMove)
     fn move_rows(&mut self, out: &mut impl Write) -> error::Returns<()> {
-        if let (Some(game), Some(_)) = (&self.game, &self.kwg) {
-            let (mut replay, mut rng) = self.dealt(game)?;
-            let walk = &self.walk_vocab()?;
+        let (moves, last) = self.listed_moves()?;
+        write_move_rows(out, &moves, &last)
+    }
+
+    // the moves of the game as the moves list gives them, then the rows after
+    // the last move: in a game not over, what time cost each player so far,
+    // off the score as it stands, as GCG gives it
+    fn listed_moves(&mut self) -> error::Returns<(Vec<ListedMove>, Vec<String>)> {
+        let (mut moves, mut last) = (Vec::new(), Vec::new());
+        let (Some(game), Some(_)) = (&self.game, &self.kwg) else {
+            return Ok((moves, last));
+        };
+        let (mut replay, mut rng) = self.dealt(game)?;
+        let walk = &self.walk_vocab()?;
+        let mut ended = false;
+        for (i, turn) in game.turns.iter().enumerate() {
+            let held = replay.ready_rack(&self.game_config, turn)?;
+            let mover = replay.state.turn as usize;
+            let rack = self.rack_text(mover, &replay.state.players[mover].rack);
+            let board_snapshot = &movegen::BoardSnapshot::new(
+                &replay.state.board_tiles,
+                &self.game_config,
+                walk,
+                &self.klv,
+            );
+            let shown = match self.exchange_shown(mover, turn) {
+                Some(shown) => shown,
+                None => self.shown_play(&turn.play, board_snapshot)?,
+            };
             let (mut phonies, mut also) = (String::new(), String::new());
-            let mut ended = false;
-            for (i, turn) in game.turns.iter().enumerate() {
-                let held = replay.ready_rack(&self.game_config, turn)?;
-                let board = &mut replay.state;
-                let mover = board.turn as usize;
-                write!(
-                    out,
-                    "{}{:>3}. {} {:<7} ",
-                    if i < game.at { " " } else { "~" },
-                    i + 1,
-                    self.nickname(mover),
-                    self.rack_shown(mover, &board.players[mover].rack),
-                )?;
-                match self.exchange_shown(mover, turn) {
-                    Some(shown) => write!(out, "{shown}")?,
-                    None => write!(
-                        out,
-                        "{}",
-                        self.shown_play(
-                            &turn.play,
-                            &movegen::BoardSnapshot::new(
-                                &board.board_tiles,
-                                &self.game_config,
-                                walk,
-                                &self.klv
-                            )
-                        )?
-                    )?,
-                }
-                phonies.clear();
-                also.clear();
-                write_phonies(
-                    &mut self.play_scorer,
-                    &movegen::BoardSnapshot::new(
-                        &replay.state.board_tiles,
-                        &self.game_config,
-                        walk,
-                        &self.klv,
-                    ),
-                    &turn.play,
-                    &mut phonies,
-                    Some(&mut also),
-                );
-                if turn.withdrawn() {
-                    write!(out, ", taken back")?;
-                }
-                if let Some(bonus) = turn.bonus() {
-                    write!(out, ", {bonus:+} after a challenge")?;
-                }
-                if turn.adjust() != 0 {
-                    // a pass or an exchange scores nothing on the board
-                    let board = match &turn.play {
-                        movegen::Play::Place { score, .. } => score.descaled().raw(),
-                        movegen::Play::Exchange { .. } => 0,
-                    };
-                    write!(out, ", scored as {}", board + turn.adjust())?;
-                }
-                replay.play_turn(&self.game_config, &mut rng, turn)?;
-                let final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
-                write!(
-                    out,
-                    " (total {})",
-                    replay.state.players[mover].score.descaled(),
-                )?;
-                // every other word it formed, after its own, and after the
-                // total
-                if !also.is_empty() {
-                    write!(out, ", also {also}")?;
-                }
-                writeln!(out)?;
-                if !phonies.is_empty() {
-                    writeln!(out, "      not in the lexicon: {phonies}")?;
-                }
-                // its notes and its penalties (a challenge's under minus among
-                // them), in their order, each penalty with its player's total
-                // as it left it
-                for (k, after) in turn.after.iter().enumerate() {
-                    match after {
-                        After::Note(note) => writeln!(out, "      note: {note}")?,
-                        After::Penalty(seat, points) => {
-                            let later = (turn.after[k + 1..].iter())
-                                .filter_map(|after| match after {
-                                    After::Penalty(s, p) if s == seat => Some(*p),
-                                    _ => None,
-                                })
-                                .sum::<i32>();
-                            let total = replay.state.players[*seat].score.descaled().raw();
-                            writeln!(
-                                out,
-                                "      penalty: {} {:+} (total {})",
-                                self.nickname(*seat),
-                                -points,
-                                total + later
-                            )?;
-                        }
-                        _ => {}
+            write_phonies(
+                &mut self.play_scorer,
+                board_snapshot,
+                &turn.play,
+                &mut phonies,
+                Some(&mut also),
+            );
+            // the move as the library writes it (8D RAT 6, Exch. ABC, Pass),
+            // in its columns: a pass or an exchange scores 0
+            let (coordinate, rest) = shown.split_once(' ').unwrap_or((&shown, ""));
+            let (tiles, score) = match &turn.play {
+                movegen::Play::Place { .. } => rest.rsplit_once(' ').unwrap_or((rest, "")),
+                movegen::Play::Exchange { .. } => (rest, "0"),
+            };
+            // what is said after the total: every other word it formed (after
+            // its own), taken back, a challenge's bonus, and a score corrected
+            let mut said = Vec::new();
+            if !also.is_empty() {
+                said.push(format!("also {also}"));
+            }
+            if turn.withdrawn() {
+                said.push("taken back".to_string());
+            }
+            if let Some(bonus) = turn.bonus() {
+                said.push(format!("{bonus:+} after a challenge"));
+            }
+            if turn.adjust() != 0 {
+                // a pass or an exchange scores nothing on the board
+                let board = match &turn.play {
+                    movegen::Play::Place { score, .. } => score.descaled().raw(),
+                    movegen::Play::Exchange { .. } => 0,
+                };
+                said.push(format!("scored as {}", board + turn.adjust()));
+            }
+            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            let final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
+            let total = replay.state.players[mover].score.descaled().raw();
+            // its notes and its penalties (a challenge's under minus among
+            // them), in their order, each penalty with its player's total as
+            // it left it
+            let mut under = Vec::new();
+            for (k, after) in turn.after.iter().enumerate() {
+                match after {
+                    After::Note(note) => under.push(format!("note: {note}")),
+                    After::Penalty(seat, points) => {
+                        let later = (turn.after[k + 1..].iter())
+                            .filter_map(|after| match after {
+                                After::Penalty(s, p) if s == seat => Some(*p),
+                                _ => None,
+                            })
+                            .sum::<i32>();
+                        let total = replay.state.players[*seat].score.descaled().raw();
+                        under.push(format!(
+                            "penalty: {} {:+} (total {})",
+                            self.nickname(*seat),
+                            -points,
+                            total + later
+                        ));
                     }
+                    _ => {}
                 }
-                if let Some(final_scores) = final_scores {
-                    self.end_rows(out, &replay, turn, final_scores, &game.turns[..=i])?;
-                    ended = true;
-                }
-                replay.state.next_turn()?;
             }
-            // in a game not over, what time cost each player so far, off the
-            // score as it stands, as GCG gives it
-            if !ended {
-                let scores = replay.state.players.iter();
-                let scores = scores.map(|player| player.score.raw()).collect();
-                let after = final_after_time(scores, &game.turns)?;
-                time_rows(out, &game.turns, &after, &self.names)?;
+            if let Some(final_scores) = final_scores {
+                self.end_rows(&mut under, &replay, turn, final_scores, &game.turns[..=i])?;
+                ended = true;
             }
-            self.spare_state.set(Some(replay.state));
+            moves.push(ListedMove {
+                ahead: i >= game.at,
+                number: i + 1,
+                player: self.nickname(mover).to_string(),
+                rack,
+                coordinate: coordinate.to_string(),
+                tiles: tiles.to_string(),
+                score: score.to_string(),
+                total,
+                said,
+                phonies,
+                under,
+            });
+            replay.state.next_turn()?;
         }
-        Ok(())
+        if !ended {
+            let scores = replay.state.players.iter();
+            let scores = scores.map(|player| player.score.raw()).collect();
+            let after = final_after_time(scores, &game.turns)?;
+            time_rows(&mut last, &game.turns, &after, &self.names);
+        }
+        self.spare_state.set(Some(replay.state));
+        Ok((moves, last))
     }
 
     // the rows of the end of the game, under the move that ended it: each rack
@@ -4962,7 +5041,7 @@ impl Session {
     // what time cost each player, with their final score
     fn end_rows(
         &self,
-        out: &mut impl Write,
+        rows: &mut Vec<String>,
         replay: &Replay,
         last: &Turn,
         final_scores: Vec<i32>,
@@ -4970,16 +5049,16 @@ impl Session {
     ) -> error::Returns<()> {
         let alphabet = self.game_config.alphabet();
         for rack in replay.end_racks(&self.game_config, last)? {
-            writeln!(
-                out,
-                "      end: {} {} (total {})",
+            rows.push(format!(
+                "end: {} {} (total {})",
                 self.nickname(rack.seat),
                 rack.text(alphabet),
                 equity::Equity::new(final_scores[rack.seat]).descaled()
-            )?;
+            ));
         }
         let after = final_after_time(final_scores, turns)?;
-        time_rows(out, turns, &after, &self.names)
+        time_rows(rows, turns, &after, &self.names);
+        Ok(())
     }
 
     // whether the game is over, and how: the final scores, a loss on a
@@ -8919,17 +8998,17 @@ pub(crate) mod tests {
         let rows = String::from_utf8(rows).unwrap();
         let total = |seat: usize| session.state.players[seat].score.descaled();
         let given = format!(
-            "\n      penalty: p1 -30 (total {})\n      penalty: p2 +5 (total {})\n",
+            "\n    penalty: p1 -30 (total {})\n    penalty: p2 +5 (total {})\n",
             total(0),
             total(1)
         );
         assert!(rows.contains(&given), "{rows}");
-        // each by the player's nickname, as the move rows give it
+        // each by the player's nickname, as the player column gives it
         run(&mut session, "nick 2 bob").unwrap();
         let mut rows = Vec::new();
         session.move_rows(&mut rows).unwrap();
         let rows = String::from_utf8(rows).unwrap();
-        assert!(rows.contains("\n      penalty: bob +5 (total "), "{rows}");
+        assert!(rows.contains("\n    penalty: bob +5 (total "), "{rows}");
         // its GCG gives each after the move it followed, and reads back
         let text = session.gcg_text().unwrap();
         assert!(text.contains(" (penalty) -30 "), "{text}");
@@ -10314,7 +10393,7 @@ pub(crate) mod tests {
         first.move_rows(&mut rows).unwrap();
         let rows = String::from_utf8(rows).unwrap();
         let total = (challenger - ten - ten).descaled();
-        let row = format!("\n      penalty: p1 -20 (total {total})\n");
+        let row = format!("\n    penalty: p1 -20 (total {total})\n");
         assert!(rows.contains(&row), "{rows}");
         let text = round_trip(&first);
         assert!(text.contains(" (penalty) -20 "), "{text}");
@@ -12833,7 +12912,7 @@ pub(crate) mod tests {
             assert_eq!(lines.len(), 3, "{text}");
             assert!(lines[1].contains(" J7 EEEE "), "{text}");
             assert!(lines[1].contains(", also ATEE"), "{text}");
-            assert_eq!(lines[2], "      not in the lexicon: EEEE, ATEE", "{text}");
+            assert_eq!(lines[2], "    not in the lexicon: EEEE, ATEE", "{text}");
         }
         assert!(taken_back.contains(", taken back"), "{taken_back}");
     }
@@ -12854,6 +12933,56 @@ pub(crate) mod tests {
         assert!(lines[1].contains(" 9H EA "), "{text}");
         assert!(lines[1].ends_with(", also TE"), "{text}");
         assert!(!lines[2].contains("also"), "{text}");
+    }
+
+    #[test]
+    #[inline]
+    fn the_list_pads_each_column_to_its_widest_entry() {
+        // the moves' rows line up, their scores right-aligned: the columns
+        // after each start at one place in every row
+        let mut session = session();
+        for line in GAME.iter().chain(&["play pass"; 5]) {
+            run(&mut session, line).unwrap();
+        }
+        let text = listed(&mut session);
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 8, "{text}");
+        assert!(lines[0].starts_with(" 1. p1 "), "{text}");
+        let at = |line: &str, what: &str| line[..line.find(what).unwrap()].chars().count();
+        let total = at(lines[0], "(total");
+        assert!(
+            lines.iter().all(|line| at(line, "(total") == total),
+            "{text}"
+        );
+        assert_eq!(at(lines[1], "9H"), at(lines[7], "Pass"), "{text}");
+        // each score ends just before its total
+        let scored =
+            |line: &&str| line[..line.find(" (total").unwrap()].ends_with(char::is_numeric);
+        assert!(lines.iter().all(scored), "{text}");
+        // the player column gives each player's nickname, padded to the
+        // longest
+        run(&mut session, "nick 2 bob").unwrap();
+        let text = listed(&mut session);
+        let lines = text.lines().collect::<Vec<_>>();
+        assert!(lines[0].starts_with(" 1. p1  "), "{text}");
+        assert!(lines[1].starts_with(" 2. bob "), "{text}");
+        assert_eq!(at(lines[0], "(total"), at(lines[1], "(total"), "{text}");
+        // a rack of a tile written as several characters (Catalan's L, middle
+        // dot, L) counts each one: the column after it lines up
+        run(&mut session, "rules catalan").unwrap();
+        for line in ["new 7", "rack L\u{b7}LAAEEI", "play pass", "play pass"] {
+            run(&mut session, line).unwrap();
+        }
+        let text = listed(&mut session);
+        let lines = text.lines().collect::<Vec<_>>();
+        assert!(lines[0].contains(" L\u{b7}LAAEEI "), "{text}");
+        assert_eq!(at(lines[0], "Pass"), at(lines[1], "Pass"), "{text}");
+        assert_eq!(printed_width("L\u{b7}LAAEEI"), 8);
+        let widths = column_widths([
+            ["L\u{b7}L".to_string(), "1".to_string()],
+            ["AB".into(), "10".into()],
+        ]);
+        assert_eq!(widths, [3, 2]);
     }
 
     // the move list of a session, as list prints it
@@ -12896,7 +13025,7 @@ pub(crate) mod tests {
         let lines = text.lines().collect::<Vec<_>>();
         assert_eq!(lines.len(), 2, "{text}");
         let total = final_of(&session, 0);
-        assert_eq!(lines[1], format!("      end: p1 (A) +2 (total {total})"));
+        assert_eq!(lines[1], format!("    end: p1 (A) +2 (total {total})"));
         // GCG writes the same rack and points
         let gcg = session.gcg_text().unwrap();
         assert!(gcg.contains(&format!(">p1: (A) +2 {total}\n")), "{gcg}");
@@ -12926,13 +13055,13 @@ pub(crate) mod tests {
         assert_eq!(
             lines[6..],
             [
-                format!("      end: p1 ({}) -3 (total {before})", rack(0)),
+                format!("    end: p1 ({}) -3 (total {before})", rack(0)),
                 format!(
-                    "      end: p2 ({}) -1 (total {})",
+                    "    end: p2 ({}) -1 (total {})",
                     rack(1),
                     final_of(&session, 1)
                 ),
-                format!("      time: p1 -10 (total {})", final_of(&session, 0)),
+                format!("    time: p1 -10 (total {})", final_of(&session, 0)),
             ],
             "{text}"
         );
@@ -12958,7 +13087,7 @@ pub(crate) mod tests {
         let text = listed(&mut session);
         let score = session.state.players[1].score.descaled().raw() - 4;
         assert!(
-            text.ends_with(&format!("\n      time: p2 -4 (total {score})\n")),
+            text.ends_with(&format!("\n    time: p2 -4 (total {score})\n")),
             "{text}"
         );
     }
