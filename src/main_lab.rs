@@ -116,7 +116,7 @@ struct SimRecall {
 struct Study {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(help = "the leaves (- for none)")]
+    #[arg(value_name = "KLV", help = "the leaves (- for none)")]
     leave: String,
     #[arg(help = "a playability file with its losses, of a run of its own seed")]
     playability: String,

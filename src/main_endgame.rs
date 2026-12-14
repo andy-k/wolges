@@ -633,7 +633,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "FILE",
-        requires = "kwg_file",
+        requires = "kwg",
         conflicts_with_all = ["fen", "rack"],
         help = "solve each line of FILE (board fen, each player's rack, the player to move \
                 (from 1), tab-separated, then the passes and the scoreless turns before it if \
@@ -723,7 +723,7 @@ struct Cli {
     )]
     no_peg_cuts: bool,
     #[arg(long, help = "path to a word graph built for the game")]
-    kwg_file: Option<String>,
+    kwg: Option<String>,
     #[arg(long, help = "board in FEN notation (quote it -- it contains '/')")]
     fen: Option<String>,
     #[arg(long, help = "your tiles, e.g. ADENOOO (? for a blank)")]
@@ -770,7 +770,7 @@ fn main() -> error::Returns<()> {
     cli.digest.apply();
     let game_config = cli.game.make_game_config()?;
     if let Some(out_path) = &cli.prune_words {
-        let (Some(kwg_path), Some(fen)) = (&cli.kwg_file, &cli.fen) else {
+        let (Some(kwg_path), Some(fen)) = (&cli.kwg, &cli.fen) else {
             wolges::return_error!("--prune-words needs a word graph and a fen".to_string());
         };
         return prune_words(&game_config, cli.kbwg, kwg_path, fen, out_path);
@@ -804,7 +804,7 @@ fn main() -> error::Returns<()> {
             PegModelArg::RandomDraws => endgame::PegModel::RandomDraws,
         },
     };
-    match (cli.batch, cli.kwg_file, cli.fen, cli.rack) {
+    match (cli.batch, cli.kwg, cli.fen, cli.rack) {
         (Some(batch_path), Some(kwg_path), None, None) => {
             let kwg = kwg::kbwg_from_bytes_alloc(run_line::read_input(&kwg_path)?, cli.kbwg)?;
             refuse_a_wider_graph(&kwg, &game_config, &kwg_path)?;

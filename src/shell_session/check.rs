@@ -100,7 +100,7 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(session.check(&[], &mut Vec::new()).is_err());
-        run(&mut session, "leaves -").unwrap();
+        run(&mut session, "klv -").unwrap();
         let mut out = Vec::new();
         session.value(&["AE".to_string()], &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "AE: 0\n");
