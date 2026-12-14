@@ -380,6 +380,8 @@ fn run(
             files.kwg
         ));
     }
+    // the graph these rules generate on, made of it if it is of another kind
+    let kwg = &movegen::graph_for_rules(game_config, kwg)?;
     let alphabet = game_config.alphabet();
     let board_layout = game_config.board_layout();
 

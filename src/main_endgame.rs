@@ -785,6 +785,7 @@ fn main() -> error::Returns<()> {
         (Some(batch_path), Some(kwg_path), None, None) => {
             let kwg = kwg::kbwg_from_bytes_alloc(run_line::read_input(&kwg_path)?, cli.kbwg)?;
             refuse_a_wider_graph(&kwg, &game_config, &kwg_path)?;
+            let kwg = movegen::into_graph_for_rules(&game_config, kwg)?;
             // stdout, or stderr while the answers take stdout
             writeln!(
                 stdout_unless_dash(&cli.out),
@@ -1541,6 +1542,7 @@ fn run_cli(
         kbwg,
     )?);
     refuse_a_wider_graph(&kwg, game_config, kwg_path)?;
+    let kwg = movegen::graph_for_rules(game_config, &kwg)?;
     writeln!(
         std::io::stdout(),
         "{}",
@@ -1565,6 +1567,7 @@ fn prune_words(
         kbwg,
     )?);
     refuse_a_wider_graph(&kwg, game_config, kwg_path)?;
+    let kwg = movegen::graph_for_rules(game_config, &kwg)?;
     let mut fen_parser =
         display::BoardFenParser::new(game_config.alphabet(), game_config.board_layout());
     let board_tiles = fen_parser.parse(fen)?.to_vec();
@@ -1676,6 +1679,7 @@ fn solve_question(question: &Question, score_diff: i32, solving: &Solving) -> er
     )?);
     let game_config = game_config::make_english_game_config();
     refuse_a_wider_graph(&kwg, &game_config, &kwg_path)?;
+    let kwg = movegen::graph_for_rules(&game_config, &kwg)?;
 
     solve_position(&game_config, &kwg, question, score_diff, solving)
 }
