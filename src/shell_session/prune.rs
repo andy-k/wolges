@@ -4,14 +4,15 @@ use super::Session;
 use std::io::Write;
 use wolges::{error, movegen, prune};
 
-const USAGE: &str = "prune pays USES, or prune FILE";
+const USAGE: &str = "prune pays USES, or prune FILE [replace]";
 
 impl Session {
     // prune pays USES: whether a graph of the lexicon pruned for the board
     // shown pays for that many searches on it, as a sim decides for itself;
     // prune FILE: that graph, the lexicon's words the board can still take
-    // whatever the racks, written to FILE, a new file in kbwg's layout, which
-    // lexicon reads, within the memory limit
+    // whatever the racks, written to FILE, a new file (with replace, written
+    // over any file FILE) in kbwg's layout, which lexicon reads, within the
+    // memory limit
     pub(super) fn prune(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
@@ -22,7 +23,12 @@ impl Session {
                 let pays = prune::pays(&self.game_config, &self.state.board_tiles, uses);
                 writeln!(out, "{}", if pays { "pays" } else { "does not pay" })?;
             }
-            [path] => {
+            [path] | [path, _] => {
+                let replace = match args {
+                    [_] => false,
+                    [_, replace] if replace == "replace" => true,
+                    _ => return Err(USAGE.into()),
+                };
                 let held_walk = self.walk_vocab()?;
                 let board_snapshot = &movegen::BoardSnapshot::new(
                     &self.state.board_tiles,
@@ -39,7 +45,8 @@ impl Session {
                     builder,
                 )?
                 .ok_or("the memory limit leaves no room for the pruned graph")?;
-                wolges::whole_file::write_whole(path, false, |file| Ok(file.write_all(bytes)?))?;
+                let path = super::path_to_write(path.into(), replace);
+                wolges::whole_file::write_whole(&path, replace, |file| Ok(file.write_all(bytes)?))?;
             }
             _ => return Err(USAGE.into()),
         }
@@ -81,6 +88,10 @@ mod tests {
                 .prune(std::slice::from_ref(&path), &mut Vec::new())
                 .is_err()
         );
+        // with replace, written over
+        session
+            .prune(&[path.clone(), "replace".into()], &mut Vec::new())
+            .unwrap();
         let pruned = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(std::fs::read(&path).unwrap(), true).unwrap(),
         );
