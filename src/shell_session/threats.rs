@@ -331,7 +331,7 @@ impl Session {
 
     // the question weighed to its end, how far it has got said each second
     // (for ps); the pause flag (a job stopped, or Ctrl-C in a file sourced)
-    // stops it where it is, its answer then not exact
+    // stops it where it is, before its next step, its answer then not exact
     fn weigh_threats(&mut self, held: &mut HeldThreats) -> error::Returns<()> {
         let tables = wolges::threats::ThreatsTables {
             game_config: &held.rules,
@@ -341,6 +341,9 @@ impl Session {
         let t0 = std::time::Instant::now();
         let now = || t0.elapsed().as_secs_f64() * 1000.0;
         loop {
+            if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(());
+            }
             let deadline = Some(now() + 1000.0);
             let step = wolges::threats::ThreatsStep {
                 half: deadline,
@@ -350,8 +353,7 @@ impl Session {
                 square: None,
             };
             let answer = held.question.step(&tables, step, &now)?;
-            let stopped = self.pause.load(std::sync::atomic::Ordering::SeqCst);
-            if answer.exact || answer.out_of_memory || stopped {
+            if answer.exact || answer.out_of_memory {
                 return Ok(());
             }
             let mut how_far = self.how_far.lock().map_err(|_| "a job failed")?;
@@ -492,7 +494,7 @@ const TENTHS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{run, session};
+    use super::super::tests::{run, session, small_bag_session};
 
     // a threats command's lines
     fn asked(session: &mut super::Session, line: &str) -> Vec<String> {
@@ -519,7 +521,7 @@ mod tests {
     // play of it; with squares, a row for each square some play reaches
     #[test]
     fn threats_list_the_opponents_plays_by_their_chance() {
-        let mut session = session();
+        let mut session = small_bag_session();
         for line in ["new 7", "rack AETAETE", "play 8G AT", "rack AEETTAE"] {
             run(&mut session, line).unwrap();
         }
@@ -577,7 +579,7 @@ mod tests {
     // known to hold an A, or keeping the leaves told
     #[test]
     fn threats_take_a_square_the_tiles_unseen_and_what_is_known() {
-        let mut session = session();
+        let mut session = small_bag_session();
         for line in ["new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut session, line).unwrap();
         }
@@ -635,7 +637,7 @@ mod tests {
     // words of another position ask it afresh
     #[test]
     fn threats_asked_again_go_on_where_they_were() {
-        let mut session = session();
+        let mut session = small_bag_session();
         for line in ["new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut session, line).unwrap();
         }
