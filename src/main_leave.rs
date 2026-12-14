@@ -415,6 +415,22 @@ struct Compare {
         help = "seat p1 picks its moves as this picker would once the bag is empty [default: as its own]"
     )]
     p1_endgame: Option<EndPicker>,
+    #[arg(
+        long,
+        value_name = "LEVEL",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(i8).range(-5..),
+        help = "seat p0's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
+    )]
+    p0_tilt: Option<i8>,
+    #[arg(
+        long,
+        value_name = "LEVEL",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(i8).range(-5..),
+        help = "seat p1's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
+    )]
+    p1_tilt: Option<i8>,
     #[arg(long, default_value = "1", help = "rollout threads a seat")]
     sim_threads: std::num::NonZeroUsize,
     #[arg(long, help = "print no progress")]
@@ -439,6 +455,7 @@ impl Compare {
                 window: self.p0_window,
                 positional: self.p0_positional.clone(),
                 endgame: self.p0_endgame.clone(),
+                tilt: self.p0_tilt,
             },
             BotArgs {
                 picker: self.p1_picker.clone(),
@@ -453,6 +470,7 @@ impl Compare {
                 window: self.p1_window,
                 positional: self.p1_positional.clone(),
                 endgame: self.p1_endgame.clone(),
+                tilt: self.p1_tilt,
             },
         ]
     }
@@ -952,6 +970,7 @@ fn run(
             )?;
             let hasty_only = bots.iter().all(|bot| {
                 bot.hasty_throughout()
+                    && bot.tilt.is_none()
                     && bot.positional.is_none()
                     && !bot.preempty
                     && !bot.preempty_final
@@ -8230,6 +8249,15 @@ fn compare_seats<
         }
     }
 
+    for (seat, bot) in bots.iter().enumerate() {
+        if let Some(level) = bot.tilt {
+            writeln!(
+                boxed_stdout_or_stderr(),
+                "compare: p{seat} generates its moves through a tilt at level {level}",
+            )?;
+        }
+    }
+
     let vocab = movegen::Vocab::new(
         &game_config,
         &kwg,
@@ -8264,10 +8292,12 @@ fn compare_seats<
             let preempty = &preempty;
             let dyn_refs = dyn_refs.clone();
             let bots = &bots;
+            let kwg = &kwg;
             thread_handles.push(s.spawn(move || -> error::Returns<GamePairStats> {
                 let mut generator = CompareMoveGenerator::<LEAN>::new(&game_config);
                 let mut paired = movegen::PairedHasty::default();
-                let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
+                let mut filtered_movegen =
+                    bots.each_ref().map(|bot| bot.gen_moves(&game_config, kwg));
                 let mut driver_p0 = bots[0].move_picker(
                     &game_config,
                     vocab,
@@ -8418,7 +8448,12 @@ fn compare_seats<
                                     );
                                 #[cfg(target_family = "wasm")]
                                 let preempty_turn = false;
+                                // a tilted seat's tilt, drawn again each turn
+                                // from the game's generator, as autoplay's is
+                                let filtered_movegen = &mut filtered_movegen[!is_p0_seat as usize];
+                                filtered_movegen.tilt_by_rng(&mut rng);
                                 let play = if matches!(driver, move_picker::MovePicker::Hasty)
+                                    && matches!(filtered_movegen, move_filter::GenMoves::Unfiltered)
                                     && !preempty_turn
                                 {
                                     let params = compare_hasty_params(
@@ -8435,7 +8470,7 @@ fn compare_seats<
                                         });
                                     #[cfg(not(target_family = "wasm"))]
                                     driver.pick_a_move_after_with_preempty(
-                                        &mut filtered_movegen,
+                                        filtered_movegen,
                                         &mut generator.general,
                                         &board_snapshot,
                                         &game_state,
@@ -8444,7 +8479,7 @@ fn compare_seats<
                                     )?;
                                     #[cfg(target_family = "wasm")]
                                     driver.pick_a_move_after(
-                                        &mut filtered_movegen,
+                                        filtered_movegen,
                                         &mut generator.general,
                                         &board_snapshot,
                                         &game_state,
@@ -9416,6 +9451,8 @@ WCMP_P1_SCORE 402.000000
             "--p1-positional",
             "v.txt",
             "--p1-preempty",
+            "--p0-tilt",
+            "3",
         ])
         .unwrap();
         let Task::Compare(a) = cli.task else {
@@ -9429,6 +9466,8 @@ WCMP_P1_SCORE 402.000000
         assert!(p0.fuzz_by_bag && p0.rollout_pool && !p0.preempty && p0.preempty_final);
         assert!(matches!(p0.endgame, Some(EndPicker::Deft)));
         assert_eq!(p0.window, Some(2.0));
+        assert_eq!(p0.tilt, Some(3));
+        assert!(p1.tilt.is_none());
         assert!(p0.positional.is_none());
         assert_eq!(picker_name(p1.picker.clone()), "deft");
         assert_eq!(
