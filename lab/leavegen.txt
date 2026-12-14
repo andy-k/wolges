@@ -59,8 +59,8 @@ leave table on either side:
 
   cargo run --release --bin leave -- autoplay CSW24.kwg - - 1000000
 
-The two arguments after the word graph are the tables for player 0 and player
-1; they need not match, and "-" means no table. The last number is how many
+The two arguments after the word graph are the tables for player 1 and player
+2; they need not match, and "-" means no table. The last number is how many
 games to play.
 
 The game is English on the standard board unless options before the task say
@@ -125,9 +125,9 @@ config, the config for the leave set, and one game count per generation.
 HOW LEAVE QUALITY IS MEASURED
 
 Two leave tables are compared by having them play each other. The
-leave compare command runs self-play games in which player 0 uses the first
-table and player 1 uses the second, everything else identical, and reports
-player 0's share of the games:
+leave compare command runs self-play games in which player 1 uses the first
+table and player 2 uses the second, everything else identical, and reports
+player 1's share of the games:
 
   cargo run --release --bin leave -- \
     compare CSW24.kwg a.klv2 b.klv2 1000000
@@ -138,7 +138,7 @@ luck of the draw and the first-move advantage cancel between the two halves and
 only the tables' own skill is left to separate them. Passing "-" in place of a
 table file means the null table, described next.
 
-Player 0's win share is its fraction of all the games, counting a draw as half
+Player 1's win share is its fraction of all the games, counting a draw as half
 a game to each side. 50 percent is a tie; above 50 means the first table won
 more and is the better table in that head-to-head. The share is reported in
 percentage points, written "pp": 50.13 means 0.13 pp above a tie.
@@ -910,21 +910,20 @@ fewer tiles an ordinary leave keeps -- the kind leave generate writes with
 full racks turned on.
 
 A pair of players isolated the effect: leave compare, given the same
-full-length table to both seats, with the reweight on for player zero only.
-Player zero valued its midgame leaves against the live pool; player one read
-the static table. The two tables were identical, so the win rate measured one
-thing -- whether pool-aware leaves play stronger than the very same leaves read
-flat.
+full-length table to both seats, with the reweight on for player 1 only. Player
+1 valued its midgame leaves against the live pool; player 2 read the static
+table. The two tables were identical, so the win rate measured one thing --
+whether pool-aware leaves play stronger than the very same leaves read flat.
 
 
 THE VERDICT: POOL-AWARE LEAVES BEAT STATIC ONES
 
 They do. Reweighting the static full-rack table against the live pool wins, and
-the win is real: with the smallest-keep floor at two, pool-aware player zero
-takes 50.66 percent of fifty thousand pairs against the identical static table
--- about 0.66 pp over an even split, at confidence 99.99. Raise the floor to
-three and it is 50.32 percent (confidence 97.8), still a win; raise it to four
-and it is 49.84 percent, back to a tie. The gain is largest when the most kept
+the win is real: with the smallest-keep floor at two, pool-aware player 1 takes
+50.66 percent of fifty thousand pairs against the identical static table --
+about 0.66 pp over an even split, at confidence 99.99. Raise the floor to three
+and it is 50.32 percent (confidence 97.8), still a win; raise it to four and it
+is 49.84 percent, back to a tie. The gain is largest when the most kept
 subracks are reweighted and fades as the floor shuts more of them out -- and
 the higher floors are the cheaper ones, so the floor trades strength against
 cost.

@@ -4777,7 +4777,7 @@ pub fn seat_picker<
 }
 
 // a bot: how one seat picks its moves, and its settings, each as the leave
-// program's compare task takes it for a seat (there with a p0- or p1- prefix)
+// program's compare task takes it for a seat (there with a p1- or p2- prefix)
 #[derive(Clone, PartialEq, clap::Parser)]
 #[command(name = "bot")]
 pub struct BotArgs {

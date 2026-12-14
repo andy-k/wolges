@@ -48,22 +48,22 @@ MEASURING THE SIMMER: A TWO-SEAT COMPARE
 
 lab/leavegen.txt's leave compare measures leave tables: each seat picks its
 move by one greedy look at the board with its own table. The same command
-measures the simmer: with --p0-picker simmer and --p1-picker simmer each seat
+measures the simmer: with --p1-picker simmer and --p2-picker simmer each seat
 picks its move by running the full rollout instead of a single greedy look, and
 the two seats can each be configured differently. Every seat reads its own
-leave table and its own four options, named for its seat (--p0-picker,
---p0-winpct, --p0-plies, and --p0-iters for p0; the same with p1 for p1): how
+leave table and its own four options, named for its seat (--p1-picker,
+--p1-winpct, --p1-plies, and --p1-iters for p1; the same with p2 for p2): how
 it picks a move, a win% table, the moves its simmer plays out after each
 candidate, and the rollouts it makes for each move it picks. Giving both seats
 identical options and expecting the result to land near 50% is a harness sanity
 check (an unbiased comparison should tie); giving them different options
 measures which one plays better.
 
-A seat does not have to sim at all. --p0-picker / --p1-picker take "hasty", the
+A seat does not have to sim at all. --p1-picker / --p2-picker take "hasty", the
 single greedy look and the default; "dynamic", the same look with every kept
 leave valued against the tiles still unseen, which needs a full-length leave
 table (census --full); "deft", the same look taking, among its moves within
---p0-window points of its best (1 unless given), the one that leaves the board
+--p1-window points of its best (1 unless given), the one that leaves the board
 the fewest bingo lanes, with an eye on the bag: with it empty, deft goes out
 when that wins, and otherwise weighs each of its moves against the other side's
 best reply (going out, passing, or blocking its outs) to go out in two; with
@@ -80,19 +80,19 @@ of simmer-against-simmer and still answers "is this configuration any good"
 against a fixed reference, where two simming seats only answer "is it better
 than that other configuration".
 
-Once the bag is empty, a seat can hand over to another picker: --p0-endgame /
---p1-endgame take "hasty" or "deft", so a simmer or a hasty seat can end its
+Once the bag is empty, a seat can hand over to another picker: --p1-endgame /
+--p2-endgame take "hasty" or "deft", so a simmer or a hasty seat can end its
 games as deft does, or a deft seat as hasty does; without it, a seat keeps its
 own picker to the end.
 
-A deft seat can add a positional term to its moves' equity: --p0-positional /
---p1-positional FILE read its values, a line each: a premium square's word
+A deft seat can add a positional term to its moves' equity: --p1-positional /
+--p2-positional FILE read its values, a line each: a premium square's word
 multiplier, its letter multiplier, its reach (the fewest tiles a play must
 place to cover it), and the points one such square adds, summed over the board
 after a move less the board before it; # starts a comment. Deft then weighs its
 moves in the order of the sums, its own rules unchanged; with every value 0 it
 plays as plain deft. A seat that hands over to deft once the bag is empty
-(--p0-endgame deft) ends its games as plain deft.
+(--p1-endgame deft) ends its games as plain deft.
 
 As with leave tables, each game pair starts from the same deal with the seats
 swapped, so first-move advantage cancels between the two halves of the pair.
@@ -194,8 +194,8 @@ for any margin-and-tile-count combination the table never saw enough of to have
 an entry. The table is handed to the simmer by reference and defaults to none,
 so a caller without one uses the sigmoid alone, unchanged.
 
-leave compare can give each simmer seat its own table (--p0-winpct /
---p1-winpct), or none for the sigmoid, to weigh the sigmoid against the
+leave compare can give each simmer seat its own table (--p1-winpct /
+--p2-winpct), or none for the sigmoid, to weigh the sigmoid against the
 empirical table directly, seat against seat.
 
 
