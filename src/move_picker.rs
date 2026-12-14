@@ -4561,6 +4561,368 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
     }
 }
 
+#[inline(always)]
+pub fn checked_rounded_millipoints(value: f64) -> error::Returns<i32> {
+    let value = value.round();
+    if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) {
+        Ok(value as i32)
+    } else {
+        Err(format!("{value} millipoints does not fit in i32").into())
+    }
+}
+
+#[derive(Clone, clap::ValueEnum)]
+pub enum SeatPicker {
+    Hasty,
+    Dynamic,
+    Simmer,
+    SimmerDynamicRoot, // a simmer whose field is ranked by dynamic leaves
+    Deft,
+}
+
+#[inline]
+pub fn picker_name(picker: SeatPicker) -> &'static str {
+    match picker {
+        SeatPicker::Hasty => "hasty",
+        SeatPicker::Dynamic => "dynamic",
+        SeatPicker::Simmer => "simmer",
+        SeatPicker::SimmerDynamicRoot => "simmer-dynamic-root",
+        SeatPicker::Deft => "deft",
+    }
+}
+
+// how a seat picks its moves once the bag is empty, when not as its own picker
+#[derive(Clone, clap::ValueEnum)]
+pub enum EndPicker {
+    Hasty,
+    Deft,
+}
+
+// the picker a seat hands over to once the bag is empty, deft within window
+#[inline]
+pub fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
+    endgame: EndPicker,
+    window: i32,
+) -> MovePicker<'a, N, L> {
+    match endgame {
+        EndPicker::Hasty => MovePicker::Hasty,
+        EndPicker::Deft => MovePicker::Deft(Deft::new(window, None)),
+    }
+}
+
+pub struct SeatParams<'a> {
+    pub dynamic_leaves: Option<klv::DynamicLeavesRef<'a>>,
+    pub simmer_params: SimmerParams<'a>,
+    pub deft_window: i32,
+}
+
+#[inline]
+pub fn seat_picker<
+    'a,
+    N: kwg::Node + Send + Sync + 'static,
+    L: kwg::Node + Send + Sync + 'static,
+>(
+    picker: SeatPicker,
+    game_config: &'a std::sync::Arc<game_config::GameConfig>,
+    vocab: &'a movegen::Vocab<N>,
+    klv: &'a std::sync::Arc<klv::Klv<L>>,
+    SeatParams {
+        dynamic_leaves,
+        simmer_params,
+        deft_window,
+    }: SeatParams<'a>,
+) -> MovePicker<'a, N, L> {
+    // the seat's positional term, which every picker takes
+    let SimmerParams {
+        num_sim_iters,
+        num_sim_plies,
+        sim_threads,
+        win_pct_table,
+        quiet,
+        memory,
+        positional,
+        dynamic_root: _,
+        turn_time,
+        endgame_search,
+        emptying_search,
+        exact_emptying,
+    } = simmer_params;
+    match (picker.clone(), positional) {
+        (SeatPicker::Hasty, None) => MovePicker::Hasty,
+        (SeatPicker::Hasty, Some(term)) => {
+            MovePicker::Positional(Box::new(Positional::new(None, term)))
+        }
+        (SeatPicker::Deft, positional) => MovePicker::Deft(Deft::new(deft_window, positional)),
+        (SeatPicker::Dynamic, None) => MovePicker::Dynamic(dynamic_leaves.unwrap()),
+        (SeatPicker::Dynamic, Some(term)) => MovePicker::Positional(Box::new(Positional::new(
+            Some(dynamic_leaves.unwrap()),
+            term,
+        ))),
+        // reseeded before each of its turns, so its first generator is fixed
+        // rather than drawn from the system
+        (SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot, positional) => {
+            let simmer = Simmer::with_rng(
+                game_config,
+                vocab,
+                klv,
+                SimmerParams {
+                    num_sim_iters,
+                    num_sim_plies,
+                    sim_threads,
+                    win_pct_table,
+                    quiet,
+                    memory,
+                    positional,
+                    dynamic_root: match picker {
+                        SeatPicker::SimmerDynamicRoot => Some(dynamic_leaves.unwrap()),
+                        _ => None,
+                    },
+                    turn_time,
+                    endgame_search,
+                    emptying_search,
+                    exact_emptying,
+                },
+                simmer::DefaultRng::seed_from_u64(0),
+            );
+            MovePicker::Simmer(Box::new(simmer))
+        }
+    }
+}
+
+// a bot: how one seat picks its moves, and its settings, each as the leave
+// program's compare task takes it for a seat (there with a p0- or p1- prefix)
+#[derive(clap::Parser)]
+#[command(name = "bot")]
+pub struct BotArgs {
+    #[arg(value_enum, default_value_t = SeatPicker::Hasty, help = "how the seat picks its moves")]
+    pub picker: SeatPicker,
+    #[arg(
+        long,
+        value_name = "TABLE",
+        help = "the seat reads unfinished games' win chances from this win% table"
+    )]
+    pub win_pct: Option<String>,
+    #[arg(
+        long,
+        default_value_t = DEFAULT_NUM_SIM_PLIES as u8,
+        help = "the moves the seat's simmer plays out after each candidate"
+    )]
+    pub plies: u8,
+    #[arg(
+        long,
+        default_value_t = DEFAULT_NUM_SIM_ITERS,
+        help = "the rollouts the seat's simmer makes for each move it picks"
+    )]
+    pub iters: u64,
+    #[arg(
+        long,
+        help = "the time the seat's simmer may take for each move it picks, in ms"
+    )]
+    pub time_ms: Option<std::num::NonZeroU64>,
+    #[arg(
+        long,
+        help = "the seat's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
+    )]
+    pub fuzz_by_bag: bool,
+    #[arg(
+        long,
+        help = "the seat's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
+    )]
+    pub rollout_pool: bool,
+    #[arg(
+        long,
+        help = "the seat values each move that empties the bag over every draw, less the opponent's best out play then"
+    )]
+    pub preempty: bool,
+    #[arg(
+        long,
+        help = "use the pre-empty pick for the seat's final simmer pick too"
+    )]
+    pub preempty_final: bool,
+    #[arg(
+        long,
+        value_name = "POINTS",
+        help = "the seat, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
+    )]
+    pub window: Option<f64>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "the seat adds to each of its moves' equity the positional term of this values file"
+    )]
+    pub positional: Option<String>,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "PICKER",
+        help = "the seat picks its moves as this picker would once the bag is empty [default: as its own]"
+    )]
+    pub endgame: Option<EndPicker>,
+}
+
+impl BotArgs {
+    // the hasty bot's settings, as leave takes them with no flag
+    pub fn hasty() -> Self {
+        Self {
+            picker: SeatPicker::Hasty,
+            win_pct: None,
+            plies: DEFAULT_NUM_SIM_PLIES as u8,
+            iters: DEFAULT_NUM_SIM_ITERS,
+            time_ms: None,
+            fuzz_by_bag: false,
+            rollout_pool: false,
+            preempty: false,
+            preempty_final: false,
+            window: None,
+            positional: None,
+            endgame: None,
+        }
+    }
+}
+
+impl BotArgs {
+    // whether the seat is deft at some point, and so takes a window
+    #[inline(always)]
+    pub fn ever_deft(&self) -> bool {
+        matches!(self.picker, SeatPicker::Deft) || matches!(self.endgame, Some(EndPicker::Deft))
+    }
+
+    // whether the seat is hasty throughout
+    #[inline(always)]
+    pub fn hasty_throughout(&self) -> bool {
+        matches!(self.picker, SeatPicker::Hasty)
+            && matches!(self.endgame, None | Some(EndPicker::Hasty))
+    }
+
+    #[inline(always)]
+    pub fn simmer(&self) -> bool {
+        matches!(
+            self.picker,
+            SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot
+        )
+    }
+
+    // a deft seat's window, in points to milli-points: 1 point unless given,
+    // and given for no seat that is never deft
+    pub fn deft_window(&self) -> error::Returns<i32> {
+        if self.window.is_some() && !self.ever_deft() {
+            return Err("a window is for a seat that is deft at some point".into());
+        }
+        match self.window {
+            None => Ok(DEFAULT_DEFT_WINDOW),
+            Some(w) if w.is_finite() && w >= 0.0 => {
+                checked_rounded_millipoints(w * f64::from(equity::SCALE))
+            }
+            Some(_) => Err("a deft seat's window is points, 0 or more".into()),
+        }
+    }
+
+    pub fn preempty_mode(&self) -> error::Returns<PreemptyMode> {
+        let mode = if self.preempty_final {
+            PreemptyMode::WithSimmerRoot
+        } else if self.preempty {
+            PreemptyMode::Static
+        } else {
+            PreemptyMode::Off
+        };
+        if cfg!(target_family = "wasm") && !matches!(mode, PreemptyMode::Off) {
+            return Err("the pre-empty pick requires a native build".into());
+        }
+        Ok(mode)
+    }
+
+    pub fn turn_time(&self) -> error::Returns<Option<std::time::Duration>> {
+        if self.time_ms.is_some() && !self.simmer() {
+            return Err("a decision time budget requires a simmer picker".into());
+        }
+        Ok(self
+            .time_ms
+            .map(|ms| std::time::Duration::from_millis(ms.get())))
+    }
+
+    // what only a simmer takes
+    pub fn check_simmer_settings(&self) -> error::Returns<()> {
+        if self.fuzz_by_bag && !self.simmer() {
+            return Err("fuzz by bag requires a simmer picker".into());
+        }
+        if self.rollout_pool && !self.simmer() {
+            return Err("a rollout pool requires a simmer picker".into());
+        }
+        Ok(())
+    }
+
+    // whether the seat values its leaves dynamically, at its root or
+    // throughout, and so needs the full racks' values
+    #[inline(always)]
+    pub fn dynamic(&self) -> bool {
+        matches!(
+            self.picker,
+            SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot
+        )
+    }
+
+    // the picker the seat moves with, made by seat_picker of its settings and
+    // of the tables its caller read for them
+    pub fn move_picker<
+        'a,
+        N: kwg::Node + Send + Sync + 'static,
+        L: kwg::Node + Send + Sync + 'static,
+    >(
+        &self,
+        game_config: &'a std::sync::Arc<game_config::GameConfig>,
+        vocab: &'a movegen::Vocab<N>,
+        klv: &'a std::sync::Arc<klv::Klv<L>>,
+        tables: BotTables<'a>,
+    ) -> error::Returns<MovePicker<'a, N, L>> {
+        Ok(seat_picker(
+            self.picker.clone(),
+            game_config,
+            vocab,
+            klv,
+            SeatParams {
+                dynamic_leaves: tables.dynamic_leaves,
+                simmer_params: SimmerParams {
+                    num_sim_iters: self.iters,
+                    num_sim_plies: self.plies.into(),
+                    sim_threads: tables.sim_threads,
+                    win_pct_table: tables.win_pct_table,
+                    quiet: tables.quiet,
+                    memory: tables.memory,
+                    positional: tables.positional,
+                    dynamic_root: None,
+                    turn_time: self.turn_time()?,
+                    endgame_search: None,
+                    emptying_search: None,
+                    exact_emptying: false,
+                },
+                deft_window: self.deft_window()?,
+            },
+        ))
+    }
+
+    // the picker the seat hands over to once the bag is empty, if any
+    pub fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
+        &self,
+    ) -> error::Returns<Option<MovePicker<'a, N, L>>> {
+        let window = self.deft_window()?;
+        Ok(self
+            .endgame
+            .clone()
+            .map(|endgame| end_picker(endgame, window)))
+    }
+}
+
+// what a bot's picker reads that its settings only name: the tables read from
+// their files, and what the program running it decides
+pub struct BotTables<'a> {
+    pub dynamic_leaves: Option<klv::DynamicLeavesRef<'a>>,
+    pub win_pct_table: Option<&'a std::sync::Arc<win_pct::WinPctTable>>,
+    pub positional: Option<PositionalTerm>,
+    pub sim_threads: usize,
+    pub quiet: bool,
+    pub memory: Option<endgame::MemoryLimit>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4569,6 +4931,78 @@ mod tests {
         matrix,
         zone::{footprint, zone_lanes},
     };
+
+    #[test]
+    fn a_bot_takes_a_picker_and_the_leave_programs_settings_for_a_seat() {
+        use clap::Parser as _;
+        let bot = |words: &[&str]| {
+            BotArgs::try_parse_from(std::iter::once("bot").chain(words.iter().copied()))
+        };
+        // no words, the default: hasty, with the compare task's defaults
+        let plain = bot(&[]).unwrap();
+        let default = BotArgs::hasty();
+        for b in [&plain, &default] {
+            assert_eq!(picker_name(b.picker.clone()), "hasty");
+            assert_eq!(b.plies, DEFAULT_NUM_SIM_PLIES as u8);
+            assert_eq!(b.iters, DEFAULT_NUM_SIM_ITERS);
+            assert!(b.win_pct.is_none() && b.time_ms.is_none() && b.window.is_none());
+            assert!(!b.fuzz_by_bag && !b.rollout_pool && !b.preempty && !b.preempty_final);
+            assert!(b.positional.is_none() && b.endgame.is_none());
+            assert!(b.hasty_throughout() && !b.ever_deft());
+            assert_eq!(b.deft_window().unwrap(), DEFAULT_DEFT_WINDOW);
+        }
+        let simmer = bot(&[
+            "simmer",
+            "--iters",
+            "1000",
+            "--plies",
+            "2",
+            "--time-ms",
+            "5",
+        ])
+        .unwrap();
+        assert_eq!(
+            simmer.turn_time().unwrap(),
+            Some(std::time::Duration::from_millis(5))
+        );
+        let deft = bot(&["hasty", "--endgame", "deft", "--window", "2.5"]).unwrap();
+        assert!(deft.ever_deft() && !deft.hasty_throughout());
+        assert_eq!(deft.deft_window().unwrap(), 5 * equity::SCALE / 2);
+        for name in ["hasty", "dynamic", "simmer", "simmer-dynamic-root", "deft"] {
+            assert_eq!(picker_name(bot(&[name]).unwrap().picker), name);
+        }
+        // what leave refuses for a seat, the bot refuses
+        assert!(
+            bot(&["hasty", "--window", "2"])
+                .unwrap()
+                .deft_window()
+                .is_err()
+        );
+        assert!(
+            bot(&["deft", "--window=-1"])
+                .unwrap()
+                .deft_window()
+                .is_err()
+        );
+        assert!(
+            bot(&["deft", "--time-ms", "5"])
+                .unwrap()
+                .turn_time()
+                .is_err()
+        );
+        assert!(
+            bot(&["hasty", "--fuzz-by-bag"])
+                .unwrap()
+                .check_simmer_settings()
+                .is_err()
+        );
+        assert!(
+            bot(&["dynamic", "--rollout-pool"])
+                .unwrap()
+                .check_simmer_settings()
+                .is_err()
+        );
+    }
 
     impl<N: kwg::Node, L: kwg::Node> OutInTwo<'_, N, L> {
         fn values_and_hopes(&self) -> (Vec<i64>, Vec<i64>) {

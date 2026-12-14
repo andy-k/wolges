@@ -22,10 +22,12 @@ mod game_args;
 mod leave_shared;
 mod run_line;
 use leave_shared::{
-    BulkGenerator, CompareMoveGenerator, GameRng, SeatParams, SeatPicker, Streams,
-    boxed_stdout_or_stderr, census_mix64, checked_rounded_millipoints, claim_output_path,
-    compare_hasty_params, full_rack_values, lexicon_holds, make_reader, picker_name, read_klv,
-    read_kwg, run_stamp, seat_picker, seed_or_random, use_writer, write_run_line, write_whole,
+    BulkGenerator, CompareMoveGenerator, GameRng, Streams, boxed_stdout_or_stderr, census_mix64,
+    claim_output_path, compare_hasty_params, full_rack_values, lexicon_holds, make_reader,
+    read_klv, read_kwg, run_stamp, seed_or_random, use_writer, write_run_line, write_whole,
+};
+use wolges::move_picker::{
+    SeatParams, SeatPicker, checked_rounded_millipoints, picker_name, seat_picker,
 };
 
 #[derive(clap::Args)]
