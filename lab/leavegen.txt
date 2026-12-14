@@ -63,7 +63,7 @@ The two arguments after the word graph are the tables for player 1 and player
 2; they need not match, and "-" means no table. The last number is how many
 games to play.
 
-The game is English on the standard board unless options before the task say
+The game is English on the standard board unless options before the command say
 otherwise. --preset picks another bundled game by name (french, super-english,
 hong-kong-english, and the rest of GAME_CONFIGS in src/game_config.rs), and
 --preset-file a preset file instead, whose format is described where
