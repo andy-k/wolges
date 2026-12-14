@@ -900,7 +900,7 @@ fn kept_text(
     klv: &klv::Klv<kwg::Node24>,
     rack: &[u8],
     play: &movegen::Play,
-) -> String {
+) -> error::Returns<String> {
     let (leave, _) = leave_and_score(rack, play);
     let mut tally = vec![0u8; alphabet.len() as usize];
     for &tile in &leave {
@@ -912,13 +912,14 @@ fn kept_text(
         "-".to_string()
     } else {
         (leave.iter())
-            .map(|&tile| alphabet.of_rack(tile).unwrap_or("?"))
-            .collect()
+            .map(|&tile| alphabet.of_rack(tile))
+            .collect::<Option<String>>()
+            .ok_or("a tile has no name")?
     };
-    format!(
+    Ok(format!(
         "{tiles} {:+.3}",
         klv.leave_value_from_tally(&tally).as_f64()
-    )
+    ))
 }
 
 // the tiles a move keeps of the rack, in the rack's order, and its score (an
@@ -5673,7 +5674,7 @@ impl Session {
                 i + 1,
                 valued.equity.as_f64(),
                 self.shown_play(&valued.play, board_snapshot)?,
-                kept_text(alphabet, &self.klv, rack, &valued.play),
+                kept_text(alphabet, &self.klv, rack, &valued.play)?,
             )?;
         }
         self.list_here();
@@ -5794,7 +5795,7 @@ impl Session {
                         &self.klv,
                         &self.state.current_player().rack,
                         &best.play
-                    )
+                    )?
                 );
                 return Ok(Some(Ranked {
                     rank,
@@ -15699,7 +15700,8 @@ pub(crate) mod tests {
                         &session.klv,
                         &rack,
                         &valued.play,
-                    );
+                    )
+                    .unwrap();
                     let typed = session.play_text(&valued.play).unwrap();
                     (valued.equity.as_f64(), typed, shown, kept)
                 })

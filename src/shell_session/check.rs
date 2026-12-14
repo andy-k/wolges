@@ -39,12 +39,13 @@ impl Session {
             let readings = (readings.into_iter())
                 .filter(|&first| !one_word || first == tiles.len())
                 .collect::<Vec<_>>();
-            let word = |range: std::ops::Range<usize>| -> String {
-                (tiles[range].iter())
-                    .map(|&tile| alphabet.of_board(tile).unwrap_or("?"))
-                    .collect()
+            let word = |range: std::ops::Range<usize>| -> error::Returns<String> {
+                Ok((tiles[range].iter())
+                    .map(|&tile| alphabet.of_board(tile))
+                    .collect::<Option<String>>()
+                    .ok_or("a tile has no name")?)
             };
-            write!(out, "{}:", word(0..tiles.len()))?;
+            write!(out, "{}:", word(0..tiles.len())?)?;
             if readings.is_empty() {
                 write!(out, " no")?;
             }
@@ -52,7 +53,7 @@ impl Session {
                 if first == tiles.len() {
                     write!(out, " yes")?;
                 } else {
-                    write!(out, " {}+{}", word(0..first), word(first..tiles.len()))?;
+                    write!(out, " {}+{}", word(0..first)?, word(first..tiles.len())?)?;
                 }
             }
             writeln!(out)?;
@@ -76,9 +77,10 @@ impl Session {
                 let count = tally.get_mut(tile as usize).ok_or("no such tile")?;
                 *count = count.checked_add(1).ok_or("too many tiles")?;
             }
-            let leave: String = (tiles.iter())
-                .map(|&tile| alphabet.of_rack(tile).unwrap_or("?"))
-                .collect();
+            let leave = (tiles.iter())
+                .map(|&tile| alphabet.of_rack(tile))
+                .collect::<Option<String>>()
+                .ok_or("a tile has no name")?;
             writeln!(out, "{leave}: {}", self.klv.leave_value_from_tally(&tally))?;
         }
         Ok(())
