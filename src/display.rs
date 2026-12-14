@@ -66,22 +66,69 @@ pub fn board_label<'a>(
     }
 }
 
-thread_local! {
-    static PAD_BUF: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
+// where a padded display's text goes: counted, its printed width found, or
+// written to the formatter; either way no more than limit characters of it,
+// the formatter's precision
+pub(crate) struct PadWriter<'a, 'b> {
+    out: Option<&'a mut std::fmt::Formatter<'b>>,
+    chars: usize,
+    limit: usize,
 }
 
-// a padded display is written into one buffer per thread, reused; a padded
-// display nested inside finds the buffer taken and grows its own.
+impl std::fmt::Write for PadWriter<'_, '_> {
+    #[inline(always)]
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let room = self.limit - self.chars;
+        let (end, taken) = match s.char_indices().nth(room) {
+            Some((end, _)) => (end, room),
+            None => (s.len(), s.chars().count()),
+        };
+        self.chars += taken;
+        match &mut self.out {
+            Some(f) => f.write_str(&s[..end]),
+            None => Ok(()),
+        }
+    }
+}
+
+// a display padded as the formatter asks (its width, fill, alignment, and
+// precision, as Formatter::pad pads a str, left by default): its text written
+// once to count its printed width, then again between the fill, no buffer
+// holding it
 #[inline]
 pub(crate) fn pad_with(
     f: &mut std::fmt::Formatter<'_>,
-    write: impl FnOnce(&mut String) -> std::fmt::Result,
+    write: impl Fn(&mut PadWriter<'_, '_>) -> std::fmt::Result,
 ) -> std::fmt::Result {
-    let mut s = PAD_BUF.take();
-    s.clear();
-    let r = write(&mut s).and_then(|()| f.pad(&s));
-    PAD_BUF.set(s);
-    r
+    // no precision, no limit
+    let limit = f.precision().unwrap_or(usize::MAX);
+    let mut counted = PadWriter {
+        out: None,
+        chars: 0,
+        limit,
+    };
+    write(&mut counted)?;
+    let fill_len = f
+        .width()
+        .map_or(0, |width| width.saturating_sub(counted.chars));
+    let (before, after) = match f.align() {
+        Some(std::fmt::Alignment::Right) => (fill_len, 0),
+        Some(std::fmt::Alignment::Center) => (fill_len / 2, fill_len - fill_len / 2),
+        Some(std::fmt::Alignment::Left) | None => (0, fill_len),
+    };
+    let fill = f.fill();
+    for _ in 0..before {
+        std::fmt::Write::write_char(f, fill)?;
+    }
+    write(&mut PadWriter {
+        out: Some(f),
+        chars: 0,
+        limit,
+    })?;
+    for _ in 0..after {
+        std::fmt::Write::write_char(f, fill)?;
+    }
+    Ok(())
 }
 
 pub struct ColumnStr(usize);
