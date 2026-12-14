@@ -6,6 +6,7 @@ mod game_args;
 mod rlhelper;
 mod run_line;
 mod shell_session;
+mod siu_engine;
 
 use rustyline::ExternalPrinter as _;
 use std::io::{IsTerminal, Write};
@@ -29,6 +30,12 @@ struct Cli {
                 endgame's table grows only while it fits"
     )]
     max_memory: f64,
+    #[arg(
+        long,
+        help = "speak SIU on the standard input and output in place of the shell, an engine for \
+                a front end"
+    )]
+    siu: bool,
     #[command(flatten)]
     game: game_args::GameArgs,
 }
@@ -71,6 +78,12 @@ static TERMINAL_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
+    if cli.siu {
+        return siu_engine::run(
+            cli.game.make_game_config()?,
+            endgame_watch::memory_limit(cli.max_memory)?,
+        );
+    }
     let mut rl = rlhelper::new_rl_editor()?;
     // Ctrl-C at the prompt does nothing: the line typed stays
     rl.bind_sequence(rustyline::KeyEvent::ctrl('C'), rustyline::Cmd::Noop);
