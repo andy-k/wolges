@@ -366,8 +366,11 @@ the two agree to the last bits of a value, not bit for bit. As with the other
 methods, starting from the null table (pass "-") the first generation values
 plays by their board score alone.
 
-Every generation's table also values the full racks -- what keeping a whole
-rack, a pass, is worth -- and the next generation plays with it. Each
+Every generation's table values every leave the tiles can hold: one its boards
+did not reach takes the mean of the leaves a tile shorter that it holds, a
+single tile the empty leave's 0, so no rack is ever valued by an earlier table.
+It also values the full racks -- what keeping a whole rack, a pass, is worth --
+and the next generation plays with it. Each
 generation is written as it finishes, its table as
 census-gen-<stamp>-<generation>.klv2 with its summary beside it (.csv; the last
 generation's as census-summary-<stamp>.csv), so a run stopped part way keeps
