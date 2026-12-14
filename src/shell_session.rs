@@ -4922,7 +4922,10 @@ impl Session {
                 "unseen by player {}: {} {} (vowels {vowels}, consonants {consonants}, blanks {blanks})",
                 turn + 1,
                 unseen.len(),
-                alphabet.fmt_rack(&unseen),
+                GroupedTiles {
+                    alphabet,
+                    tiles: &unseen,
+                },
             );
             self.spare_unseen.set(unseen);
             written?;
@@ -6940,6 +6943,32 @@ fn write_phonies(
         }
         own = false;
     });
+}
+
+// sorted tiles shown grouped by letter, a space between letters, and each
+// letter's run broken into pieces of at most six, so that "?? AAAAAA A BB" is
+// read at a glance; a tile of more than one character is still one tile
+struct GroupedTiles<'a> {
+    alphabet: &'a alphabet::Alphabet,
+    tiles: &'a [u8],
+}
+
+impl std::fmt::Display for GroupedTiles<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // six tiles to a piece, few enough to count by eye
+        const PIECE: usize = 6;
+        let mut first = true;
+        for run in self.tiles.chunk_by(|a, b| a == b) {
+            for piece in run.chunks(PIECE) {
+                if !first {
+                    f.write_str(" ")?;
+                }
+                first = false;
+                write!(f, "{}", self.alphabet.fmt_rack(piece))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // how many of the tiles are vowels, consonants, and blanks, by the alphabet's
@@ -12464,6 +12493,38 @@ pub(crate) mod tests {
             (2, 2, 2)
         );
         assert_eq!(vowels_consonants_blanks(alphabet, &[]), (0, 0, 0));
+    }
+
+    #[test]
+    #[inline]
+    fn the_unseen_tiles_are_grouped_by_letter_in_pieces_of_six() {
+        let game_config = game_config::make_english_game_config();
+        let alphabet = game_config.alphabet();
+        let shown = |tiles: &[u8]| GroupedTiles { alphabet, tiles }.to_string();
+        // two blanks, seven A, two B, twelve E, and one F
+        let mut tiles = vec![0, 0];
+        tiles.extend([1; 7]);
+        tiles.extend([2; 2]);
+        tiles.extend([5; 12]);
+        tiles.push(6);
+        assert_eq!(shown(&tiles), "?? AAAAAA A BB EEEEEE EEEEEE F");
+        assert_eq!(shown(&[1; 6]), "AAAAAA");
+        assert_eq!(shown(&[]), "");
+        // the Catalan L-L is one tile, so a run of two shows it twice
+        let game_config = game_config::make_catalan_game_config();
+        let alphabet = game_config.alphabet();
+        let l_l = (0..alphabet.len())
+            .find(|&tile| alphabet.of_rack(tile) == Some("L\u{b7}L"))
+            .unwrap();
+        let tiles = [0, l_l, l_l];
+        assert_eq!(
+            GroupedTiles {
+                alphabet,
+                tiles: &tiles,
+            }
+            .to_string(),
+            "? L\u{b7}LL\u{b7}L"
+        );
     }
 
     #[test]
