@@ -1676,12 +1676,17 @@ fn solve_question(question: &Question, score_diff: i32, solving: &Solving) -> er
     // of course this should be cached
     let kwg_path = lexicon_kwg_path(&question.lexicon);
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-        std::fs::read(&kwg_path)?,
+        run_line::read_input(&kwg_path)?,
         false,
     )?);
     let game_config = game_config::make_english_game_config();
     refuse_a_wider_graph(&kwg, &game_config, &kwg_path)?;
     let kwg = movegen::graph_for_rules(&game_config, &kwg)?;
+    writeln!(
+        std::io::stdout(),
+        "{}",
+        run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
+    )?;
 
     solve_position(&game_config, &kwg, question, score_diff, solving)
 }
