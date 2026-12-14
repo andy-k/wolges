@@ -507,26 +507,6 @@ pub fn make_alphabet_named_or_from_file(
     }
 }
 
-// a bundled alphabet by its name, else the text read_file returns for it.
-#[inline]
-pub fn make_alphabet_from(
-    name_or_path: &str,
-    read_file: &impl Fn(&str) -> error::Returns<String>,
-) -> error::Returns<Alphabet> {
-    match make_alphabet_by_name(name_or_path) {
-        Some(alphabet) => Ok(alphabet),
-        None => {
-            let text = read_file(name_or_path).map_err(|e| {
-                error::new(format!(
-                    "{name_or_path:?} is not bundled tiles or a readable file: {e}"
-                ))
-            })?;
-            Ok(Alphabet::new_static_from_text(&text)
-                .map_err(|e| error::new(format!("{name_or_path}: {e}")))?)
-        }
-    }
-}
-
 pub struct AlphabetReader {
     supported_tiles: Box<[(u8, bites::Bites)]>,
     by_first_byte: [Option<(usize, usize)>; 256],
@@ -808,7 +788,7 @@ mod tests {
 
     #[test]
     #[inline]
-    fn an_alphabet_is_a_name_or_else_a_file() {
+    fn a_name_is_bundled_tiles_and_a_file_is_read() {
         let read_file = |path: &str| -> error::Returns<String> {
             match path {
                 "few.txt" => Ok(tiles_text(5, 3)),
@@ -816,18 +796,28 @@ mod tests {
                 _ => Err(format!("no file {path}").into()),
             }
         };
-        let english = make_alphabet_from("english", &read_file).unwrap();
+        let english = make_alphabet_named("english").unwrap();
         assert_eq!(english.len(), make_english_alphabet().len());
-        assert_eq!(make_alphabet_from("few.txt", &read_file).unwrap().len(), 5);
-        let unread = make_alphabet_from("klingon", &read_file)
+        assert_eq!(
+            make_alphabet_from_file("few.txt", &read_file)
+                .unwrap()
+                .len(),
+            5
+        );
+        let unnamed = make_alphabet_named("few.txt").err().unwrap().to_string();
+        assert!(
+            unnamed.starts_with("\"few.txt\" is not bundled tiles"),
+            "{unnamed}"
+        );
+        let unread = (make_alphabet_from_file("english", &read_file))
             .err()
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("\"klingon\" is not bundled tiles"),
+            unread.starts_with("\"english\" is not a readable file"),
             "{unread}"
         );
-        let unparsed = make_alphabet_from("dear.txt", &read_file)
+        let unparsed = (make_alphabet_from_file("dear.txt", &read_file))
             .err()
             .unwrap()
             .to_string();
