@@ -748,6 +748,17 @@ fn leave_and_score(rack: &[u8], play: &movegen::Play) -> (Vec<u8>, equity::Equit
     }
 }
 
+// how a move stands among the moves from its rack, by equity (ranked): its
+// rank, of how many moves where the generator gave them all, the best's equity
+// less its own, how the best compares with it, and the best with its leave
+struct Ranked {
+    rank: usize,
+    of: Option<usize>,
+    gap: f64,
+    best_is: std::cmp::Ordering,
+    best_text: String,
+}
+
 // a file name from a home directory, as the path it names: ~ alone, or ~ and a
 // separator and the rest, from the home directory; ~user the same, from that
 // user's. None for every other name, and for a home not found (an unknown
@@ -4795,6 +4806,27 @@ impl Session {
     // gives does not beat the move, or it gives fewer than asked. None, where
     // its equity cannot be counted
     fn standing(&mut self, play: &movegen::Play) -> error::Returns<Option<String>> {
+        let Some(ranked) = self.ranked(play)? else {
+            return Ok(None);
+        };
+        let Ranked { rank, of, gap, .. } = ranked;
+        let of = of.map_or_else(String::new, |of| format!(" of {of}"));
+        let best_text = ranked.best_text;
+        Ok(Some(match ranked.best_is {
+            std::cmp::Ordering::Equal => format!("rank 1{of} by equity, the best"),
+            std::cmp::Ordering::Greater => {
+                format!("rank {rank}{of} by equity, {gap:.3} below the best, {best_text}")
+            }
+            std::cmp::Ordering::Less => {
+                let gap = -gap;
+                format!("rank 1{of} by equity, {gap:.3} above the best, {best_text}")
+            }
+        }))
+    }
+
+    // how a move from the side to move's rack stands among the moves from it
+    // (standing, which says it): none, where its equity cannot be counted
+    fn ranked(&mut self, play: &movegen::Play) -> error::Returns<Option<Ranked>> {
         let held_vocab = self.vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
@@ -4835,12 +4867,6 @@ impl Session {
                     .iter()
                     .take_while(|valued| valued.equity > equity)
                     .count();
-                let of = if all {
-                    format!(" of {}", plays.len())
-                } else {
-                    String::new()
-                };
-                let gap = best.equity.as_f64() - equity.as_f64();
                 let best_text = format!(
                     "{} {}",
                     self.shown_play(&best.play, board_snapshot)?,
@@ -4851,15 +4877,12 @@ impl Session {
                         &best.play
                     )
                 );
-                return Ok(Some(match best.equity.cmp(&equity) {
-                    std::cmp::Ordering::Equal => format!("rank 1{of} by equity, the best"),
-                    std::cmp::Ordering::Greater => {
-                        format!("rank {rank}{of} by equity, {gap:.3} below the best, {best_text}")
-                    }
-                    std::cmp::Ordering::Less => {
-                        let gap = -gap;
-                        format!("rank 1{of} by equity, {gap:.3} above the best, {best_text}")
-                    }
+                return Ok(Some(Ranked {
+                    rank,
+                    of: all.then_some(plays.len()),
+                    gap: best.equity.as_f64() - equity.as_f64(),
+                    best_is: best.equity.cmp(&equity),
+                    best_text,
                 }));
             }
             asked = asked.saturating_mul(2);
