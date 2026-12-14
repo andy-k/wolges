@@ -3258,7 +3258,7 @@ pub struct EndgameSolver<
     seat_racks: Vec<Vec<u8>>,
     scoreless: [u8; 2],            // passes and zeros before the position
     root_moves: Option<RootMoves>, // the solve's, lent to it (rooted)
-    first: Option<Box<RootFirst>>, // solve_within_first's, while it runs
+    first: Option<RootFirst>,      // solve_within_first's, while it runs
     work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE>,
     progress: Option<ProgressFn>, // its listener, apart from the buffer
     names_passes: bool,           // whether a depth's best move is said
@@ -5420,7 +5420,7 @@ impl<
         root_moves: &mut Option<RootMoves>,
         (play, challenged_off): (&movegen::Play, bool),
     ) -> error::Returns<(Solved, FirstValued)> {
-        self.first = Some(Box::new(RootFirst {
+        self.first = Some(RootFirst {
             play: play.clone(),
             challenged_off,
             valued: FirstValued {
@@ -5428,7 +5428,7 @@ impl<
                 depth: 0,
                 exact: false,
             },
-        }));
+        });
         let solved = self.rooted(root_moves, |solver| {
             solver.start_clock(limits);
             let solved = solver.run_id_loop(
