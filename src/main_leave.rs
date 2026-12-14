@@ -720,13 +720,18 @@ struct WinpctEval {
 
 #[derive(clap::Args)]
 struct InOut {
+    #[arg(value_name = "IN")]
     input: String,
+    #[arg(value_name = "OUT")]
     output: String,
 }
 
 #[derive(clap::Args)]
 struct CompareCombine {
-    #[arg(help = "compare reports, one after another (- for stdin)")]
+    #[arg(
+        value_name = "IN",
+        help = "compare reports, one after another (- for stdin)"
+    )]
     input: String,
 }
 
@@ -734,7 +739,9 @@ struct CompareCombine {
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct SummaryInOut {
+    #[arg(value_name = "IN")]
     input: String,
+    #[arg(value_name = "OUT")]
     output: String,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
