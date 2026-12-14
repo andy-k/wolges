@@ -852,509 +852,575 @@ fn user_home(_user: &str) -> Option<std::path::PathBuf> {
     None
 }
 
-// each command as it is typed, and what it does, for help
-pub const COMMANDS: &[(&str, &str)] = &[
-    (
-        "lexicon FILE",
-        "use the lexicon in FILE (a kwg or a kad, for any rules)",
-    ),
-    (
-        "leaves FILE [RACKS]",
-        "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks)",
-    ),
-    (
-        "rules NAME|FILE [jumbled]",
-        "play by a bundled preset's rules or a preset file's (tiles, board, rack size, ...), ending the game; with jumbled, its tiles and board under the jumbled rules, a word's letters played in any order",
-    ),
-    (
-        "new [SEED]",
-        "start a new game, its bag shuffled from SEED (a random one if not given), its players named by their default names",
-    ),
-    (
-        "new same [SEED]",
-        "start a new game as new does, its players keeping this game's names",
-    ),
-    (
-        "position BOARD scores POINTS POINTS turn N zeros ZEROS passes PASSES exchanges EXCHANGES EXCHANGES [seed SEED]",
-        "start a new game from a position typed in whole: BOARD its rows top to bottom, a / between rows, each its tiles (a blank in lowercase) and a number for each run of empty squares; each player's score; player N to move; the scoreless turns and the passes in a row so far; and the exchanges each player has made; its racks dealt from a bag shuffled from SEED (a random one if not given), rack setting them as at any game's start",
-    ),
-    (
-        "rack TILES",
-        "give the side to move these tiles, ? for a blank",
-    ),
-    (
-        "rack N TILES",
-        "set player N's rack as it is now (- for an empty rack)",
-    ),
-    (
-        "play 8D WORD",
-        "the side to move plays WORD across from 8D (D8 for down)",
-    ),
-    (
-        "play WORD [SCORE]",
-        "the side to move plays WORD where it goes (scoring SCORE), else lists the places",
-    ),
-    ("play exch TILES", "the side to move exchanges these tiles"),
-    ("play pass", "the side to move passes"),
-    (
-        "play N",
-        "the side to move plays move N of the last list of its moves shown (gen, kibitz, reply, sim show, sim against), as typed; a sim's candidate taken back is then withdrawn, and one with a bonus given it",
-    ),
-    (
-        "nonstandard on|off",
-        "whether this game takes a move the rules forbid (off at first)",
-    ),
-    (
-        "challenge [WORD ...]",
-        "challenge the last move's words (only those given, if any): a phony is taken back, else the challenge rule applies (under minus, as a penalty to the challenger)",
-    ),
-    (
-        "challenges RULE",
-        "set the challenge rule: double (the challenger loses a turn), triple (whoever is wrong loses the game), bonus N [word | turn] (N points to the move's player per word or per challenge; the default is bonus 5 turn), minus N [word | turn] (N points from the challenger per word or per challenge, as a penalty), or single (no cost, shown as +0)",
-    ),
-    (
-        "infer mover|public",
-        "what a sim's inference of the opponent's rack knows: the side to move's rack (mover, as at first), or neither rack, as an annotator",
-    ),
-    (
-        "infer show N",
-        "show the inference of the last mover's last move that a sim or reply reads: how many leaves it holds, its N likeliest, and each tile's chance to be on their rack after it, beside its chance dealt from the tiles unseen alone",
-    ),
-    (
-        "infer export FILE",
-        "write the inference infer show shows to FILE, a new file, for infer import to read",
-    ),
-    (
-        "infer import FILE",
-        "read an inference infer export wrote, and say how many leaves it holds",
-    ),
-    (
-        "infer fuzz FUZZ",
-        "how fast, in points of equity, an inference makes a rack less likely as its best play beats the move by more (wolges's own until set)",
-    ),
-    (
-        "infer passes on|off",
-        "whether an inference weighs the racks for a pass too, as for a placement or an exchange (off at first)",
-    ),
-    (
-        "progress on|off",
-        "print a line a second while a sim or an endgame runs (on, unless the shell began with --quiet), or not",
-    ),
-    (
-        "withdraw",
-        "take back the last move as a phony challenged off",
-    ),
-    ("bonus N", "give the last move's player N more points"),
-    ("note TEXT", "add a note to the last move"),
-    (
-        "adjust POINTS",
-        "the last move scored POINTS more than the board makes it (fewer if below 0): a misscore",
-    ),
-    (
-        "time N POINTS",
-        "player N loses POINTS for time from the final score (below 0 to give them back)",
-    ),
-    (
-        "penalty N POINTS",
-        "player N loses POINTS now, as a penalty (below 0 to give points)",
-    ),
-    (
-        "lost N",
-        "player N lost the game on a challenge of the last move",
-    ),
-    (
-        "end",
-        "end the game here; the racks left count as at any end",
-    ),
-    (
-        "player N human",
-        "a person plays seat N, its racks dealt by the shell and shown (both seats, at first)",
-    ),
-    (
-        "player N given",
-        "a person plays seat N, its racks never dealt: only typed in, or shown by its moves",
-    ),
-    (
-        "player N bot [sim N]",
-        "the computer plays seat N, its rack hidden, moving when its turn comes (with sim N, by a sim of N iterations)",
-    ),
-    (
-        "nick N NAME [--nick NICK]",
-        "name player N in this game and its GCG: NAME the full name (in quotes if it has spaces), NICK the nickname (NAME without its spaces if not given)",
-    ),
-    (
-        "nick N --nick NICK",
-        "name player N by the nickname NICK alone, with no full name, as a GCG may",
-    ),
-    (
-        "nick --default N NAME [--nick NICK]",
-        "name player N so in each new game from now on (pN and player N at first)",
-    ),
-    (
-        "bot",
-        "the side to move plays the best move by equity (logged as play)",
-    ),
-    (
-        "bot sim N",
-        "the side to move plays the best move of a sim of N iterations, or of a solved endgame once the bag is empty (logged as play)",
-    ),
-    ("back [N]", "take back N moves, 1 if not given"),
-    ("goto N", "show the game after move N (0 for its start)"),
-    ("goto end", "show the game after its last move"),
-    (
-        "undo",
-        "undo the last thing done to the move shown (the moves after it are kept as a line)",
-    ),
-    ("forward [N]", "replay N moves taken back, 1 if not given"),
-    (
-        "lines",
-        "list the games that moves played after back cut away, and where each parts from this one",
-    ),
-    (
-        "line K",
-        "switch to line K (this game is kept as a line), shown where they part",
-    ),
-    (
-        "sim ITERATIONS",
-        "sim the position shown this many more iterations, started with no sim as the move picker starts one (its field, pruned by its budget until one candidate is left), then name its best candidate (sim show N lists more): at a terminal, as a job, the current one going on where it is a sim of this position",
-    ),
-    (
-        "sim add MOVE [bonus POINTS | withdraw]",
-        "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate, starting the sim if there is none; one held out runs again with what it had; bonus adds POINTS to a placement's score, withdraw takes it back as challenged off",
-    ),
-    (
-        "sim drop MOVE",
-        "hold a running candidate out of the sim, its rollouts kept, unpinned",
-    ),
-    (
-        "sim against MOVE",
-        "show the candidates less the candidate MOVE, best first, on the iterations both ran",
-    ),
-    (
-        "sim new [plies N|end] [seed S] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]",
-        "start a sim of the position shown with no candidates: its rollouts play N plies after a candidate (end: to the game's end), drawing from seed S (a random one, said, if not given), as part K of N, the opponents passing if pass is given, the opponent holding what is told (else a whole rack drawn); then sim, sim add, and the rest act on it until sim stop",
-    ),
-    (
-        "sim remove|pause|resume MOVE",
-        "take a candidate out and forget its rollouts, hold it out with them kept, or let it run again",
-    ),
-    (
-        "sim pin|unpin MOVE",
-        "keep a candidate from being pruned (added as sim add adds it, run again if it was held out), or let it be pruned again",
-    ),
-    (
-        "sim prune EVERY Z DECIDED | off",
-        "every EVERY iterations prune each running candidate behind the leader by Z standard errors, a chance to win within DECIDED of 0 or 1 counting as decided, in place of the budget's pruning; off, prune none (as sim new's sim at first)",
-    ),
-    (
-        "sim z ALPHA",
-        "the Z that keeps within ALPHA the chance of ever pruning the best candidate, at the sim's iterations so far",
-    ),
-    (
-        "sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ...",
-        "change the sim's plies or what the opponent holds, its results kept",
-    ),
-    ("sim show N", "show the sim's N best candidates"),
-    (
-        "sim stop",
-        "end the sim (at a terminal, the current sim job)",
-    ),
-    (
-        "sim endgame PLIES [BAG]",
-        "end the sim; in each sim after it, a rollout whose bag is empty after its candidate searches the rest of its game PLIES deep, counting the spread at the end the search finds (only where the bag shown holds at most BAG tiles, if given); sim endgame off plays it out by equity, as at first",
-    ),
-    (
-        "sim emptying MOVES PLIES",
-        "end the sim; in each sim after it, the side to move in a rollout with at most a rack's worth of tiles in the bag picks, of its MOVES best moves by equity, the one worth the most: a move that empties the bag by what follows it searched PLIES deep, on a draw of the tiles it cannot see, and any other by its equity; sim emptying off picks the best by equity, as at first",
-    ),
-    (
-        "sim exact on|off",
-        "end the sim; in each sim after it, a candidate that empties the bag is rolled out once on each rack the opponent can hold, weighed by its chance, in place of a draw each iteration (on), or drawn each iteration (off, as at first)",
-    ),
-    (
-        "endgame [MOVE [bonus POINTS | withdraw]]",
-        "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
-    ),
-    (
-        "N for MOVE",
-        "in sim add, drop, pin, and against, and in endgame, move N of the last list of moves shown, as play N takes it",
-    ),
-    (
-        "endgame model infosets|randomdraws",
-        "with tiles in the bag, search as each player knows only their own rack and what the moves show (infosets, as at first), or as each draw is averaged after a first move blind to it (randomdraws)",
-    ),
-    (
-        "endgame part K N",
-        "with tiles in the bag, value only the Kth of N shares of the ways the unseen tiles may lie, so that N endgames split one search (part 1 1, as at first, values them all)",
-    ),
-    (
-        "endgame estimates on|off",
-        "with tiles in the bag, value every move fast in the early passes and exactly in the passes after (on), or exactly in every pass (off, as at first)",
-    ),
-    (
-        "endgame cuts on|off",
-        "with tiles in the bag, stop valuing a move once it cannot win as often as the best so far (on, as at first), or value every move whole (off)",
-    ),
-    (
-        "endgame moves [N]",
-        "list the moves the last pre-endgame of this position valued, best first, N of them if given, each with its chance to win and expected margin; with the bag empty, value every first move and list them so, with what each gains",
-    ),
-    (
-        "endgame draws MOVE",
-        "list how MOVE, valued by the last pre-endgame of this position, does for each rack the opponent may hold, and under random draws for each draw it makes",
-    ),
-    (
-        "endgame only MOVE[, MOVE...]",
-        "search only these first moves in the endgame's solves of this position",
-    ),
-    (
-        "endgame first MOVE[, MOVE...]",
-        "search these first moves before the others, in this order (with the bag empty, as endgame moves values them)",
-    ),
-    (
-        "endgame add|remove|pause|resume MOVE",
-        "add a first move to the endgame's solves of this position, take it out, hold it out with what it found kept, or let it run again",
-    ),
-    (
-        "pause",
-        "stop the current job where it is, saying what it found so far: the same command again goes on where it stopped",
-    ),
-    (
-        "board",
-        "show the board, each player's score and rack, the tiles unseen, and how the game ended, if it has",
-    ),
-    (
-        "coordinates standard|flipped",
-        "show and read the coordinates typed as standard (rows numbered, columns lettered: 8D across, D8 down, as at first) or flipped (rows lettered, columns numbered: H4 across, 4H down), and say which; the log, save, and GCG files stay standard, as does a file sourced",
-    ),
-    ("coordinates", "say how coordinates are shown and typed"),
-    (
-        "list",
-        "list the moves, a row each, under each the words it formed that the lexicon lacks (whether they stood or were taken back) and its notes",
-    ),
-    (
-        "show",
-        "show the board, the racks, the scores, and the moves: board and list",
-    ),
-    ("gen N", "list the side to move's N best moves by equity"),
-    (
-        "reply N",
-        "list them with the opponent's best reply to each, over every rack they could hold, weighed as a sim weighs them (with the tiles a seat given is known to hold): its mean, spread, and chance to bingo, and the move's equity less the mean",
-    ),
-    (
-        "reply N known TILES",
-        "the same, the opponent known to hold TILES: their racks hold them, and of the leaves weighed only those holding them count, if any do",
-    ),
-    (
-        "reply N inferred N",
-        "the same, the opponent's leaves those of the inference job N holds (infer show's, or infer import's)",
-    ),
-    (
-        "reply N kept LEAVE WEIGHT ...",
-        "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
-    ),
-    (
-        "review [sim N] [endgame [SECONDS]]",
-        "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first; with endgame SECONDS, that solve stopped past that many seconds, at the deepest depth it finished (the move played's value from the deepest depth its own search finished), its line saying how deep the best and the move played were seen",
-    ),
-    (
-        "kibitz N|off",
-        "list the side to move's N best moves by equity as gen does, once its whole rack is known (dealt, or typed in for a seat given); off (as at first) stops it",
-    ),
-    (
-        "check WORD...",
-        "say how the rules take each word: yes or no, or under woadwage rules each way it reads as two words joined (A+B)",
-    ),
-    (
-        "value TILES...",
-        "say each leave's value in the leave values read",
-    ),
-    (
-        "hooks",
-        "list each empty square beside a tile with the letters a tile placed there may be to make a word across and down (none if no letter does)",
-    ),
-    (
-        "hooks grid",
-        "show the board, each empty square where some letter makes a word marked: - across only, | down only, + both at once, . no letter",
-    ),
-    (
-        "score MOVE ...",
-        "check and score each MOVE (as play takes it) without playing it: its equity, the move as written to be played, and the words it makes that the lexicon lacks, or why it is no move",
-    ),
-    (
-        "prune pays USES",
-        "say whether a graph of the lexicon pruned for the board shown pays for USES searches on it, as a sim decides for itself",
-    ),
-    (
-        "prune FILE",
-        "write that graph, the lexicon's words the board shown can still take whatever the racks, to FILE, a new .kbwg file for lexicon to read",
-    ),
-    (
-        "threats [MOVE] count N [squares]",
-        "list what the opponent may play next by score, over every rack they may hold, after the side to move plays MOVE (as play takes it), else what the side to move may play on the board shown: how many racks and plays, the best play's expected score, and the chance of a bingo; the N best plays, each with the chance their rack holds it; with squares, each square some play reaches with its best score, the chance of a play there scoring it, the expected best there, and the chance of any play there; weighed to the end, a line a second, Ctrl-C in a file sourced stopping it",
-    ),
-    (
-        "threats ... square SQUARE",
-        "the same, listing only the plays that place a tile on SQUARE (as 8H or H8)",
-    ),
-    (
-        "threats ... unseen TILES",
-        "the same, the tiles unseen these, as one who sees no rack counts them",
-    ),
-    (
-        "threats ... known TILES",
-        "the same, the opponent known to hold TILES",
-    ),
-    (
-        "threats ... inferred N",
-        "the same, the opponent's leaves those of the inference job N holds",
-    ),
-    (
-        "threats ... kept LEAVE WEIGHT ...",
-        "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
-    ),
-    (
-        "threats ... grid",
-        "the same, then the board with each empty square's chance of any play there as a digit, in tenths (0 under 10%, 9 from 90%)",
-    ),
-    (
-        "threats show [count N] [square SQUARE] [squares] [grid]",
-        "list the last threats question again, as threats lists it",
-    ),
-    (
-        "evict lexicon FILE",
-        "forget a lexicon read before, with what was built of it, its memory given back once nothing uses it (the one in use once another is)",
-    ),
-    (
-        "evict leaves FILE [RACKS]",
-        "forget leaves read so before, the same",
-    ),
-    (
-        "memory",
-        "say how many bytes the shell holds, as its allocator counts them, and the caps on what an endgame and a sim take",
-    ),
-    (
-        "memory endgame GB",
-        "cap an endgame solve's memory at GB gigabytes (0 for no cap; --max-memory at first)",
-    ),
-    (
-        "memory reserve MB",
-        "start an endgame solve's table at MB mebibytes, held to half the endgame cap (0 for the smallest, as at first)",
-    ),
-    (
-        "memory sim GB",
-        "cap a sim's memory at GB gigabytes (0 for no cap, as at first), a sim under way starting again",
-    ),
-    ("log", "list the commands that built this session"),
-    (
-        "save FILE",
-        "write those commands to FILE, a new file, for source to run",
-    ),
-    (
-        "source FILE",
-        "run the commands in FILE as a job, a line at a time, each to its end unless it ends with &, the lines typed running between them (a file sourced while one runs waits for it; Ctrl-C stops it)",
-    ),
-    (
-        "COMMAND &",
-        "in a file, run COMMAND as a job and go on to the next line",
-    ),
-    (
-        "ps",
-        "list the jobs: each one's number, what it does, its position, whether it runs, and how far it has got",
-    ),
-    ("kill N", "stop job N and let it go"),
-    ("kill done", "let go of every job that does not run"),
-    (
-        "size",
-        "say the terminal's columns and rows (as the line was typed)",
-    ),
-    ("pwd", "say the shell's current directory"),
-    (
-        "cd [DIR]",
-        "make DIR the current directory, that file names are found from (the home directory if not given)",
-    ),
-    (
-        "! COMMAND",
-        "run COMMAND through the user's shell (SHELL, or /bin/sh; COMSPEC, or cmd.exe, on Windows), saying its exit status if not zero, from a line typed or of a file, and never logged",
-    ),
-    (
-        "!",
-        "start that shell, the wolges shell going on when it exits",
-    ),
-    (
-        "fg N",
-        "make job N the current one, which sim and endgame commands act on",
-    ),
-    (
-        "bg",
-        "let the line of a file that runs go on as a job, and the file go on",
-    ),
-    ("wait [N]", "wait for every job to end, or for job N"),
-    ("sleep SECONDS", "wait this many seconds"),
-    (
-        "timeout SECONDS COMMAND",
-        "run COMMAND, stopping its job after this many seconds",
-    ),
-    (
-        "gcg save FILE [shown]",
-        "write the whole game to FILE, a new GCG file (without the bag order or seed), wherever it is shown; with shown, only the moves up to the one shown",
-    ),
-    (
-        "gcg load FILE",
-        "start a new game from a GCG file's moves, logged as the commands it runs",
-    ),
-    (
-        "gcg load URL",
-        "the same from the web: a Woogles game or annotated game link, a cross-tables annotated game link, or any other link to a GCG file",
-    ),
-    (
-        "gcg load woogles ID",
-        "the same from the Woogles game (or annotated game) with this id",
-    ),
-    (
-        "gcg load xt N",
-        "the same from the cross-tables annotated game with this number",
-    ),
-    (
-        "cgp load CGP",
-        "start a new game from a CGP line, the rest of the line: its board, its racks (the side to move's first, as player 1; another's the tiles known on it), its scores, and its scoreless turns, each seat given; its last move (lm, its tiles played through in parentheses) played into the position before it where it can be; its challenge rule (cr) set where the shell has one like it; its lexicon (lex) and its rules' numbers said where they are not the session's; the rest of it read and left; logged as the commands it runs. CGP has no passes in a row and no exchanges made, so both start at 0",
-    ),
-    (
-        "cgp save [FILE]",
-        "print the position shown as a CGP line, with its lexicon, challenge rule, and last move, or write it to FILE, a new file; the passes in a row and the exchanges made are left out, CGP having neither",
-    ),
-    (
-        "gcg words OUT PATH...",
-        "write to OUT, a new file, a line for each word each move of the GCG files (or a directory's .gcg files) formed",
-    ),
-    (
-        "r, p, k, b, l",
-        "short for rack, play, gen, board, and list",
-    ),
-    ("z", "short for pause"),
-    ("kz", "short for kibitz"),
-    ("<, >, g", "short for back, forward, and goto"),
-    ("adj", "short for adjust"),
-    (". FILE", "short for source FILE"),
-    (
-        "~",
-        "in a file name, the home directory, as in ~/games/r1.txt",
-    ),
-    (
-        "~user",
-        "in a file name, that user's home directory, as in ~ann/games/r1.txt (on Windows, left as typed)",
-    ),
-    (
-        "+N",
-        "short for bonus N: +5 twice gives the last move's player 10 more points",
-    ),
-    (
-        "help [WORD]",
-        "this list, or only its rows naming WORD (case ignored), each wrapped to the terminal's width",
-    ),
-    (
-        "exit",
-        "leave the shell; typed at a terminal while the game has moves changed since save, gcg save, cgp save FILE, gcg load, or cgp load, it asks to be typed again first",
+// help's sections, each its heading and its rows, each command as it is typed
+// and what it does
+pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Game and rules",
+        &[
+            (
+                "lexicon FILE",
+                "use the lexicon in FILE (a kwg or a kad, for any rules)",
+            ),
+            (
+                "leaves FILE [RACKS]",
+                "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks)",
+            ),
+            (
+                "rules NAME|FILE [jumbled]",
+                "play by a bundled preset's rules or a preset file's (tiles, board, rack size, ...), ending the game; with jumbled, its tiles and board under the jumbled rules, a word's letters played in any order",
+            ),
+            (
+                "new [SEED]",
+                "start a new game, its bag shuffled from SEED (a random one if not given), its players named by their default names",
+            ),
+            (
+                "new same [SEED]",
+                "start a new game as new does, its players keeping this game's names",
+            ),
+            (
+                "position BOARD scores POINTS POINTS turn N zeros ZEROS passes PASSES exchanges EXCHANGES EXCHANGES [seed SEED]",
+                "start a new game from a position typed in whole: BOARD its rows top to bottom, a / between rows, each its tiles (a blank in lowercase) and a number for each run of empty squares; each player's score; player N to move; the scoreless turns and the passes in a row so far; and the exchanges each player has made; its racks dealt from a bag shuffled from SEED (a random one if not given), rack setting them as at any game's start",
+            ),
+            (
+                "challenges RULE",
+                "set the challenge rule: double (the challenger loses a turn), triple (whoever is wrong loses the game), bonus N [word | turn] (N points to the move's player per word or per challenge; the default is bonus 5 turn), minus N [word | turn] (N points from the challenger per word or per challenge, as a penalty), or single (no cost, shown as +0)",
+            ),
+            (
+                "nonstandard on|off",
+                "whether this game takes a move the rules forbid (off at first)",
+            ),
+            (
+                "player N human",
+                "a person plays seat N, its racks dealt by the shell and shown (both seats, at first)",
+            ),
+            (
+                "player N given",
+                "a person plays seat N, its racks never dealt: only typed in, or shown by its moves",
+            ),
+            (
+                "player N bot [sim N]",
+                "the computer plays seat N, its rack hidden, moving when its turn comes (with sim N, by a sim of N iterations)",
+            ),
+            (
+                "nick N NAME [--nick NICK]",
+                "name player N in this game and its GCG: NAME the full name (in quotes if it has spaces), NICK the nickname (NAME without its spaces if not given)",
+            ),
+            (
+                "nick N --nick NICK",
+                "name player N by the nickname NICK alone, with no full name, as a GCG may",
+            ),
+            (
+                "nick --default N NAME [--nick NICK]",
+                "name player N so in each new game from now on (pN and player N at first)",
+            ),
+        ],
+    ),
+    (
+        "Moves",
+        &[
+            (
+                "rack TILES",
+                "give the side to move these tiles, ? for a blank",
+            ),
+            (
+                "rack N TILES",
+                "set player N's rack as it is now (- for an empty rack)",
+            ),
+            (
+                "play 8D WORD",
+                "the side to move plays WORD across from 8D (D8 for down)",
+            ),
+            (
+                "play WORD [SCORE]",
+                "the side to move plays WORD where it goes (scoring SCORE), else lists the places",
+            ),
+            ("play exch TILES", "the side to move exchanges these tiles"),
+            ("play pass", "the side to move passes"),
+            (
+                "play N",
+                "the side to move plays move N of the last list of its moves shown (gen, kibitz, reply, sim show, sim against), as typed; a sim's candidate taken back is then withdrawn, and one with a bonus given it",
+            ),
+            (
+                "bot",
+                "the side to move plays the best move by equity (logged as play)",
+            ),
+            (
+                "bot sim N",
+                "the side to move plays the best move of a sim of N iterations, or of a solved endgame once the bag is empty (logged as play)",
+            ),
+            (
+                "challenge [WORD ...]",
+                "challenge the last move's words (only those given, if any): a phony is taken back, else the challenge rule applies (under minus, as a penalty to the challenger)",
+            ),
+            (
+                "withdraw",
+                "take back the last move as a phony challenged off",
+            ),
+            (
+                "lost N",
+                "player N lost the game on a challenge of the last move",
+            ),
+            ("bonus N", "give the last move's player N more points"),
+            ("note TEXT", "add a note to the last move"),
+            (
+                "adjust POINTS",
+                "the last move scored POINTS more than the board makes it (fewer if below 0): a misscore",
+            ),
+            (
+                "time N POINTS",
+                "player N loses POINTS for time from the final score (below 0 to give them back)",
+            ),
+            (
+                "penalty N POINTS",
+                "player N loses POINTS now, as a penalty (below 0 to give points)",
+            ),
+            (
+                "end",
+                "end the game here; the racks left count as at any end",
+            ),
+        ],
+    ),
+    (
+        "Back and forth",
+        &[
+            ("back [N]", "take back N moves, 1 if not given"),
+            ("forward [N]", "replay N moves taken back, 1 if not given"),
+            ("goto N", "show the game after move N (0 for its start)"),
+            ("goto end", "show the game after its last move"),
+            (
+                "undo",
+                "undo the last thing done to the move shown (the moves after it are kept as a line)",
+            ),
+            (
+                "lines",
+                "list the games that moves played after back cut away, and where each parts from this one",
+            ),
+            (
+                "line K",
+                "switch to line K (this game is kept as a line), shown where they part",
+            ),
+        ],
+    ),
+    (
+        "Showing the game",
+        &[
+            (
+                "board",
+                "show the board, each player's score and rack, the tiles unseen, and how the game ended, if it has",
+            ),
+            (
+                "list",
+                "list the moves, a row each, under each the words it formed that the lexicon lacks (whether they stood or were taken back) and its notes",
+            ),
+            (
+                "show",
+                "show the board, the racks, the scores, and the moves: board and list",
+            ),
+            (
+                "coordinates standard|flipped",
+                "show and read the coordinates typed as standard (rows numbered, columns lettered: 8D across, D8 down, as at first) or flipped (rows lettered, columns numbered: H4 across, 4H down), and say which; the log, save, and GCG files stay standard, as does a file sourced",
+            ),
+            ("coordinates", "say how coordinates are shown and typed"),
+        ],
+    ),
+    (
+        "Analysis",
+        &[
+            ("gen N", "list the side to move's N best moves by equity"),
+            (
+                "kibitz N|off",
+                "list the side to move's N best moves by equity as gen does, once its whole rack is known (dealt, or typed in for a seat given); off (as at first) stops it",
+            ),
+            (
+                "reply N",
+                "list them with the opponent's best reply to each, over every rack they could hold, weighed as a sim weighs them (with the tiles a seat given is known to hold): its mean, spread, and chance to bingo, and the move's equity less the mean",
+            ),
+            (
+                "reply N known TILES",
+                "the same, the opponent known to hold TILES: their racks hold them, and of the leaves weighed only those holding them count, if any do",
+            ),
+            (
+                "reply N inferred N",
+                "the same, the opponent's leaves those of the inference job N holds (infer show's, or infer import's)",
+            ),
+            (
+                "reply N kept LEAVE WEIGHT ...",
+                "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
+            ),
+            (
+                "score MOVE ...",
+                "check and score each MOVE (as play takes it) without playing it: its equity, the move as written to be played, and the words it makes that the lexicon lacks, or why it is no move",
+            ),
+            (
+                "check WORD...",
+                "say how the rules take each word: yes or no, or under woadwage rules each way it reads as two words joined (A+B)",
+            ),
+            (
+                "value TILES...",
+                "say each leave's value in the leave values read",
+            ),
+            (
+                "hooks",
+                "list each empty square beside a tile with the letters a tile placed there may be to make a word across and down (none if no letter does)",
+            ),
+            (
+                "hooks grid",
+                "show the board, each empty square where some letter makes a word marked: - across only, | down only, + both at once, . no letter",
+            ),
+            (
+                "threats [MOVE] count N [squares]",
+                "list what the opponent may play next by score, over every rack they may hold, after the side to move plays MOVE (as play takes it), else what the side to move may play on the board shown: how many racks and plays, the best play's expected score, and the chance of a bingo; the N best plays, each with the chance their rack holds it; with squares, each square some play reaches with its best score, the chance of a play there scoring it, the expected best there, and the chance of any play there; weighed to the end, a line a second, Ctrl-C in a file sourced stopping it",
+            ),
+            (
+                "threats ... square SQUARE",
+                "the same, listing only the plays that place a tile on SQUARE (as 8H or H8)",
+            ),
+            (
+                "threats ... unseen TILES",
+                "the same, the tiles unseen these, as one who sees no rack counts them",
+            ),
+            (
+                "threats ... known TILES",
+                "the same, the opponent known to hold TILES",
+            ),
+            (
+                "threats ... inferred N",
+                "the same, the opponent's leaves those of the inference job N holds",
+            ),
+            (
+                "threats ... kept LEAVE WEIGHT ...",
+                "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
+            ),
+            (
+                "threats ... grid",
+                "the same, then the board with each empty square's chance of any play there as a digit, in tenths (0 under 10%, 9 from 90%)",
+            ),
+            (
+                "threats show [count N] [square SQUARE] [squares] [grid]",
+                "list the last threats question again, as threats lists it",
+            ),
+            (
+                "review [sim N] [endgame [SECONDS]]",
+                "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first; with endgame SECONDS, that solve stopped past that many seconds, at the deepest depth it finished (the move played's value from the deepest depth its own search finished), its line saying how deep the best and the move played were seen",
+            ),
+            (
+                "prune pays USES",
+                "say whether a graph of the lexicon pruned for the board shown pays for USES searches on it, as a sim decides for itself",
+            ),
+            (
+                "prune FILE",
+                "write that graph, the lexicon's words the board shown can still take whatever the racks, to FILE, a new .kbwg file for lexicon to read",
+            ),
+        ],
+    ),
+    (
+        "Sims",
+        &[
+            (
+                "sim ITERATIONS",
+                "sim the position shown this many more iterations, started with no sim as the move picker starts one (its field, pruned by its budget until one candidate is left), then name its best candidate (sim show N lists more): at a terminal, as a job, the current one going on where it is a sim of this position",
+            ),
+            (
+                "sim add MOVE [bonus POINTS | withdraw]",
+                "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate, starting the sim if there is none; one held out runs again with what it had; bonus adds POINTS to a placement's score, withdraw takes it back as challenged off",
+            ),
+            (
+                "sim drop MOVE",
+                "hold a running candidate out of the sim, its rollouts kept, unpinned",
+            ),
+            (
+                "sim against MOVE",
+                "show the candidates less the candidate MOVE, best first, on the iterations both ran",
+            ),
+            (
+                "sim new [plies N|end] [seed S] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]",
+                "start a sim of the position shown with no candidates: its rollouts play N plies after a candidate (end: to the game's end), drawing from seed S (a random one, said, if not given), as part K of N, the opponents passing if pass is given, the opponent holding what is told (else a whole rack drawn); then sim, sim add, and the rest act on it until sim stop",
+            ),
+            (
+                "sim remove|pause|resume MOVE",
+                "take a candidate out and forget its rollouts, hold it out with them kept, or let it run again",
+            ),
+            (
+                "sim pin|unpin MOVE",
+                "keep a candidate from being pruned (added as sim add adds it, run again if it was held out), or let it be pruned again",
+            ),
+            (
+                "sim prune EVERY Z DECIDED | off",
+                "every EVERY iterations prune each running candidate behind the leader by Z standard errors, a chance to win within DECIDED of 0 or 1 counting as decided, in place of the budget's pruning; off, prune none (as sim new's sim at first)",
+            ),
+            (
+                "sim z ALPHA",
+                "the Z that keeps within ALPHA the chance of ever pruning the best candidate, at the sim's iterations so far",
+            ),
+            (
+                "sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ...",
+                "change the sim's plies or what the opponent holds, its results kept",
+            ),
+            ("sim show N", "show the sim's N best candidates"),
+            (
+                "sim stop",
+                "end the sim (at a terminal, the current sim job)",
+            ),
+            (
+                "sim endgame PLIES [BAG]",
+                "end the sim; in each sim after it, a rollout whose bag is empty after its candidate searches the rest of its game PLIES deep, counting the spread at the end the search finds (only where the bag shown holds at most BAG tiles, if given); sim endgame off plays it out by equity, as at first",
+            ),
+            (
+                "sim emptying MOVES PLIES",
+                "end the sim; in each sim after it, the side to move in a rollout with at most a rack's worth of tiles in the bag picks, of its MOVES best moves by equity, the one worth the most: a move that empties the bag by what follows it searched PLIES deep, on a draw of the tiles it cannot see, and any other by its equity; sim emptying off picks the best by equity, as at first",
+            ),
+            (
+                "sim exact on|off",
+                "end the sim; in each sim after it, a candidate that empties the bag is rolled out once on each rack the opponent can hold, weighed by its chance, in place of a draw each iteration (on), or drawn each iteration (off, as at first)",
+            ),
+        ],
+    ),
+    (
+        "Inference",
+        &[
+            (
+                "infer mover|public",
+                "what a sim's inference of the opponent's rack knows: the side to move's rack (mover, as at first), or neither rack, as an annotator",
+            ),
+            (
+                "infer show N",
+                "show the inference of the last mover's last move that a sim or reply reads: how many leaves it holds, its N likeliest, and each tile's chance to be on their rack after it, beside its chance dealt from the tiles unseen alone",
+            ),
+            (
+                "infer export FILE",
+                "write the inference infer show shows to FILE, a new file, for infer import to read",
+            ),
+            (
+                "infer import FILE",
+                "read an inference infer export wrote, and say how many leaves it holds",
+            ),
+            (
+                "infer fuzz FUZZ",
+                "how fast, in points of equity, an inference makes a rack less likely as its best play beats the move by more (wolges's own until set)",
+            ),
+            (
+                "infer passes on|off",
+                "whether an inference weighs the racks for a pass too, as for a placement or an exchange (off at first)",
+            ),
+        ],
+    ),
+    (
+        "Endgames",
+        &[
+            (
+                "endgame [MOVE [bonus POINTS | withdraw]]",
+                "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
+            ),
+            (
+                "endgame model infosets|randomdraws",
+                "with tiles in the bag, search as each player knows only their own rack and what the moves show (infosets, as at first), or as each draw is averaged after a first move blind to it (randomdraws)",
+            ),
+            (
+                "endgame part K N",
+                "with tiles in the bag, value only the Kth of N shares of the ways the unseen tiles may lie, so that N endgames split one search (part 1 1, as at first, values them all)",
+            ),
+            (
+                "endgame estimates on|off",
+                "with tiles in the bag, value every move fast in the early passes and exactly in the passes after (on), or exactly in every pass (off, as at first)",
+            ),
+            (
+                "endgame cuts on|off",
+                "with tiles in the bag, stop valuing a move once it cannot win as often as the best so far (on, as at first), or value every move whole (off)",
+            ),
+            (
+                "endgame moves [N]",
+                "list the moves the last pre-endgame of this position valued, best first, N of them if given, each with its chance to win and expected margin; with the bag empty, value every first move and list them so, with what each gains",
+            ),
+            (
+                "endgame draws MOVE",
+                "list how MOVE, valued by the last pre-endgame of this position, does for each rack the opponent may hold, and under random draws for each draw it makes",
+            ),
+            (
+                "endgame only MOVE[, MOVE...]",
+                "search only these first moves in the endgame's solves of this position",
+            ),
+            (
+                "endgame first MOVE[, MOVE...]",
+                "search these first moves before the others, in this order (with the bag empty, as endgame moves values them)",
+            ),
+            (
+                "endgame add|remove|pause|resume MOVE",
+                "add a first move to the endgame's solves of this position, take it out, hold it out with what it found kept, or let it run again",
+            ),
+            (
+                "N for MOVE",
+                "in sim add, drop, pin, and against, and in endgame, move N of the last list of moves shown, as play N takes it",
+            ),
+        ],
+    ),
+    (
+        "Jobs",
+        &[
+            (
+                "pause",
+                "stop the current job where it is, saying what it found so far: the same command again goes on where it stopped",
+            ),
+            (
+                "progress on|off",
+                "print a line a second while a sim or an endgame runs (on, unless the shell began with --quiet), or not",
+            ),
+            (
+                "ps",
+                "list the jobs: each one's number, what it does, its position, whether it runs, and how far it has got",
+            ),
+            (
+                "fg N",
+                "make job N the current one, which sim and endgame commands act on",
+            ),
+            (
+                "bg",
+                "let the line of a file that runs go on as a job, and the file go on",
+            ),
+            ("kill N", "stop job N and let it go"),
+            ("kill done", "let go of every job that does not run"),
+            ("wait [N]", "wait for every job to end, or for job N"),
+            ("sleep SECONDS", "wait this many seconds"),
+            (
+                "timeout SECONDS COMMAND",
+                "run COMMAND, stopping its job after this many seconds",
+            ),
+            (
+                "COMMAND &",
+                "in a file, run COMMAND as a job and go on to the next line",
+            ),
+        ],
+    ),
+    (
+        "Memory",
+        &[
+            (
+                "memory",
+                "say how many bytes the shell holds, as its allocator counts them, and the caps on what an endgame and a sim take",
+            ),
+            (
+                "memory endgame GB",
+                "cap an endgame solve's memory at GB gigabytes (0 for no cap; --max-memory at first)",
+            ),
+            (
+                "memory reserve MB",
+                "start an endgame solve's table at MB mebibytes, held to half the endgame cap (0 for the smallest, as at first)",
+            ),
+            (
+                "memory sim GB",
+                "cap a sim's memory at GB gigabytes (0 for no cap, as at first), a sim under way starting again",
+            ),
+            (
+                "evict lexicon FILE",
+                "forget a lexicon read before, with what was built of it, its memory given back once nothing uses it (the one in use once another is)",
+            ),
+            (
+                "evict leaves FILE [RACKS]",
+                "forget leaves read so before, the same",
+            ),
+        ],
+    ),
+    (
+        "Files and the web",
+        &[
+            ("log", "list the commands that built this session"),
+            (
+                "save FILE",
+                "write those commands to FILE, a new file, for source to run",
+            ),
+            (
+                "source FILE",
+                "run the commands in FILE as a job, a line at a time, each to its end unless it ends with &, the lines typed running between them (a file sourced while one runs waits for it; Ctrl-C stops it)",
+            ),
+            (
+                "gcg save FILE [shown]",
+                "write the whole game to FILE, a new GCG file (without the bag order or seed), wherever it is shown; with shown, only the moves up to the one shown",
+            ),
+            (
+                "gcg load FILE",
+                "start a new game from a GCG file's moves, logged as the commands it runs",
+            ),
+            (
+                "gcg load URL",
+                "the same from the web: a Woogles game or annotated game link, a cross-tables annotated game link, or any other link to a GCG file",
+            ),
+            (
+                "gcg load woogles ID",
+                "the same from the Woogles game (or annotated game) with this id",
+            ),
+            (
+                "gcg load xt N",
+                "the same from the cross-tables annotated game with this number",
+            ),
+            (
+                "gcg words OUT PATH...",
+                "write to OUT, a new file, a line for each word each move of the GCG files (or a directory's .gcg files) formed",
+            ),
+            (
+                "cgp load CGP",
+                "start a new game from a CGP line, the rest of the line: its board, its racks (the side to move's first, as player 1; another's the tiles known on it), its scores, and its scoreless turns, each seat given; its last move (lm, its tiles played through in parentheses) played into the position before it where it can be; its challenge rule (cr) set where the shell has one like it; its lexicon (lex) and its rules' numbers said where they are not the session's; the rest of it read and left; logged as the commands it runs. CGP has no passes in a row and no exchanges made, so both start at 0",
+            ),
+            (
+                "cgp save [FILE]",
+                "print the position shown as a CGP line, with its lexicon, challenge rule, and last move, or write it to FILE, a new file; the passes in a row and the exchanges made are left out, CGP having neither",
+            ),
+            (
+                "~",
+                "in a file name, the home directory, as in ~/games/r1.txt",
+            ),
+            (
+                "~user",
+                "in a file name, that user's home directory, as in ~ann/games/r1.txt (on Windows, left as typed)",
+            ),
+        ],
+    ),
+    (
+        "The shell itself",
+        &[
+            (
+                "help [WORD]",
+                "this list, or only its rows naming WORD (case ignored), each wrapped to the terminal's width",
+            ),
+            (
+                "size",
+                "say the terminal's columns and rows (as the line was typed)",
+            ),
+            ("pwd", "say the shell's current directory"),
+            (
+                "cd [DIR]",
+                "make DIR the current directory, that file names are found from (the home directory if not given)",
+            ),
+            (
+                "! COMMAND",
+                "run COMMAND through the user's shell (SHELL, or /bin/sh; COMSPEC, or cmd.exe, on Windows), saying its exit status if not zero, from a line typed or of a file, and never logged",
+            ),
+            (
+                "!",
+                "start that shell, the wolges shell going on when it exits",
+            ),
+            (
+                "exit",
+                "leave the shell; typed at a terminal while the game has moves changed since save, gcg save, cgp save FILE, gcg load, or cgp load, it asks to be typed again first",
+            ),
+        ],
+    ),
+    (
+        "Short forms",
+        &[
+            (
+                "r, p, k, b, l",
+                "short for rack, play, gen, board, and list",
+            ),
+            ("z", "short for pause"),
+            ("kz", "short for kibitz"),
+            ("<, >, g", "short for back, forward, and goto"),
+            ("adj", "short for adjust"),
+            (". FILE", "short for source FILE"),
+            (
+                "+N",
+                "short for bonus N: +5 twice gives the last move's player 10 more points",
+            ),
+        ],
     ),
 ];
 
