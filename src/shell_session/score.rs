@@ -4,7 +4,8 @@ use super::{Seat, Session, completed, coordinates};
 use std::io::Write;
 use wolges::{equity, error, game_state, matrix, movegen, notation, play_scorer};
 
-const USAGE: &str = "score MOVE ..., each MOVE as play takes it: pass, exch TILES, or 8D WORD";
+const USAGE: &str =
+    "score MOVE ..., each MOVE as play takes it: pass, exch TILES, 8D WORD, or N of the last list";
 
 impl Session {
     // each move given (as play takes it, several in a row), checked and scored
@@ -24,6 +25,8 @@ impl Session {
         while !rest.is_empty() {
             let taken = match rest {
                 [pass, ..] if pass == "pass" => 1,
+                // move N of the last list of moves shown
+                [n, ..] if n.parse::<usize>().is_ok() => 1,
                 [_, _, ..] => 2,
                 _ => return Err(USAGE.into()),
             };
@@ -40,6 +43,12 @@ impl Session {
 
     // a move as typed, scored as score says, its line written only once it is
     fn score_one(&mut self, typed: &[String], out: &mut impl Write) -> error::Returns<()> {
+        // N, move N of the last list of moves shown, as play writes it
+        let written = match typed {
+            [n] if n.parse::<usize>().is_ok() => self.move_written_out(typed)?,
+            _ => typed.to_vec(),
+        };
+        let typed = &written[..];
         // what a seat given held, as play takes it: what it was known to hold,
         // plus whatever the move needs that was not there
         let given = matches!(self.seats[self.state.turn as usize], Seat::Given);
