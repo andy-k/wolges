@@ -174,6 +174,8 @@ impl Session {
             });
             Ok(())
         })?;
+        // its players named by their default names, as new names them
+        self.names.clone_from(&self.default_names);
         // no list of moves shown is of the new game
         self.listed = None;
         self.show()?;

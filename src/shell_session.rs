@@ -667,8 +667,9 @@ pub struct Session {
     sim_kept: Option<rollouts::KeptSim>, // an ended sim, for the next
     sim_made_for: [usize; 4],        // the sim's tables, by address
     seats: [Seat; 2],
-    racks_given: [bool; 2], // by seat, whether its current rack is given
-    names: [Option<(String, String)>; 2], // a seat's nickname and full name
+    racks_given: [bool; 2],       // by seat, whether its current rack is given
+    names: [(String, String); 2], // a seat's nickname and full name
+    default_names: [(String, String); 2], // the names a new game gives a seat
     challenge_rule: ChallengeRule,
     public_view: bool, // a sim's inference knows neither rack, as an annotator
     peg: PegSettings,  // how an endgame searches with tiles in the bag
@@ -867,7 +868,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "new [SEED]",
-        "start a new game, its bag shuffled from SEED (a random one if not given)",
+        "start a new game, its bag shuffled from SEED (a random one if not given), its players named by their default names",
+    ),
+    (
+        "new same [SEED]",
+        "start a new game as new does, its players keeping this game's names",
     ),
     (
         "position BOARD scores POINTS POINTS turn N zeros ZEROS passes PASSES exchanges EXCHANGES EXCHANGES [seed SEED]",
@@ -980,6 +985,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "nick N --nick NICK",
         "name player N by the nickname NICK alone, with no full name, as a GCG may",
+    ),
+    (
+        "nick --default N NAME [--nick NICK]",
+        "name player N so in each new game from now on (pN and player N at first)",
     ),
     (
         "bot",
@@ -1404,7 +1413,8 @@ impl Session {
             sim_made_for: [0; 4],
             seats: [const { Seat::Human }; 2],
             racks_given: [false; 2],
-            names: Default::default(),
+            names: seat_names(),
+            default_names: seat_names(),
             challenge_rule: ChallengeRule::Bonus {
                 points: 5,
                 per_word: false,
@@ -2634,10 +2644,17 @@ impl Session {
             }
             "position" => self.position_command(args)?,
             "new" => {
+                const USAGE: &str = "new [SEED], or new same [SEED]";
+                // with same, the players keep this game's names; else they
+                // take their default names
+                let (same, args) = match args {
+                    [same, rest @ ..] if same == "same" => (true, rest),
+                    _ => (false, args),
+                };
                 let seed = match args {
                     [] => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
-                    [seed] => seed.parse::<u64>()?,
-                    _ => return Err("new [SEED]".into()),
+                    [seed] => seed.parse::<u64>().map_err(|_| USAGE)?,
+                    _ => return Err(USAGE.into()),
                 };
                 self.change(|game| {
                     *game = Some(Game {
@@ -2652,10 +2669,13 @@ impl Session {
                     });
                     Ok(())
                 })?;
+                if !same {
+                    self.names.clone_from(&self.default_names);
+                }
                 // no list of moves shown is of the new game
                 self.listed = None;
                 self.show()?;
-                format!("new {seed}")
+                format!("new {}{seed}", if same { "same " } else { "" })
             }
             "nonstandard" => {
                 let on = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -3047,13 +3067,17 @@ impl Session {
                 String::new()
             }
             "nick" => {
-                const USAGE: &str = "nick N NAME [--nick NICK], or nick N --nick NICK";
-                // the flag goes anywhere after nick, once, and takes the word
-                // after it, which is no flag
-                let (mut nick, mut rest) = (None, Vec::new());
+                const USAGE: &str =
+                    "nick [--default] N NAME [--nick NICK], or nick [--default] N --nick NICK";
+                // with --default, the names a new game gives the seat; else
+                // this game's. The flags go anywhere after nick, each once,
+                // --nick taking the word after it, which is no flag
+                let (mut default, mut nick, mut rest) = (false, None, Vec::new());
                 let mut words = args.iter();
                 while let Some(word) = words.next() {
                     match word.as_str() {
+                        "--default" if default => return Err(USAGE.into()),
+                        "--default" => default = true,
                         "--nick" if nick.is_some() => return Err(USAGE.into()),
                         "--nick" => {
                             let value = words.next().filter(|value| !value.starts_with("--"));
@@ -3093,7 +3117,12 @@ impl Session {
                             .into(),
                     );
                 }
-                self.names[n - 1] = Some((nickname, full));
+                let names = if default {
+                    &mut self.default_names
+                } else {
+                    &mut self.names
+                };
+                names[n - 1] = (nickname, full);
                 String::new()
             }
             "time" => {
@@ -3804,6 +3833,8 @@ impl Session {
         self.final_scores = None;
         self.loser = None;
         self.racks_given = [false; 2];
+        // the next game's players named as new names them
+        self.names.clone_from(&self.default_names);
         if let Some((_, _, read)) = &self.kwg
             && !read.fits_alphabet(game_config.alphabet().len())
         {
@@ -5735,8 +5766,19 @@ impl Session {
         self.printing = false;
         let loaded = (|| -> error::Returns<()> {
             self.run_line(&format!("new {seed}"))?;
-            // the players' nicknames and full names, as the file gives them
-            // (a nickname alone has no full name)
+            // the players' nicknames and full names, as the file gives them,
+            // and the nickname pN alone, with no full name, for seat N where
+            // it gives none (not the default names new gave it)
+            for seat in 0..self.names.len() {
+                let named = moves.iter().any(|gcg_move| {
+                    gcg_move.seat == seat && matches!(gcg_move.kind, GcgKind::Player(..))
+                });
+                let nickname = format!("p{}", seat + 1);
+                if !named && self.names[seat] != (nickname.clone(), String::new()) {
+                    self.run_nick(seat, &nickname, "")?;
+                }
+            }
+            // a nickname alone has no full name
             for gcg_move in moves {
                 if let GcgKind::Player(nickname, full) = &gcg_move.kind {
                     self.run_nick(gcg_move.seat, nickname, full)?;
@@ -6270,12 +6312,9 @@ impl Session {
         Ok(text)
     }
 
-    // a seat's names in GCG: its nickname and full name (pN and player N if
-    // not given)
+    // a seat's names in GCG: its nickname and full name
     fn gcg_name(&self, seat: usize) -> (String, String) {
-        self.names[seat]
-            .clone()
-            .unwrap_or_else(|| (format!("p{}", seat + 1), format!("player {}", seat + 1)))
+        self.names[seat].clone()
     }
 
     // the lexicon's name, from its file's name: CSW24 for CSW24.kwg
@@ -6365,7 +6404,6 @@ impl Session {
         }
         session.klv = self.klv.clone();
         session.game = None;
-        session.names = Default::default();
         session.log.clear();
         let loaded = (|| -> error::Returns<()> {
             let moves = gcg_moves(&gcg_decode(&gcg?)?)?;
@@ -7304,6 +7342,12 @@ fn quoted(word: &str) -> String {
         let parts = word.split('\'').map(|part| format!("'{part}'"));
         parts.collect::<Vec<_>>().join("\"'\"")
     }
+}
+
+// each seat's nickname and full name until set otherwise: pN and player N for
+// seat N
+fn seat_names() -> [(String, String); 2] {
+    [1, 2].map(|n| (format!("p{n}"), format!("player {n}")))
 }
 
 // an error message, prefixed with the number of the GCG line it is about
@@ -10166,6 +10210,11 @@ pub(crate) mod tests {
             "nick 1 --nick a --nick",
             "nick 1 --nick",
             "nick 1 ann --nick --nick",
+            "nick --default 3 cy",
+            "nick --default 1",
+            "nick --default --default 1 cy",
+            "nick 1 --default --default",
+            "nick 1 --nick --default",
             "nickname 1 ann",
         ] {
             assert!(run_split(&mut first, bad).is_err(), "{bad}");
@@ -10188,6 +10237,85 @@ pub(crate) mod tests {
         run(&mut second, "nick 2 --nick cy").unwrap();
         let text = second.gcg_text().unwrap();
         assert!(text.contains("\n#player2 cy\n"), "{text}");
+    }
+
+    #[test]
+    #[inline]
+    fn new_names_the_players_by_their_default_names_and_a_load_by_its_own() {
+        let names = |session: &Session| session.names.clone().map(|(nickname, _)| nickname);
+        let mut session = session();
+        // every seat has a name: pN until set otherwise
+        assert_eq!(names(&session), ["p1", "p2"]);
+        run(&mut session, "new 7").unwrap();
+        assert_eq!(names(&session), ["p1", "p2"]);
+        assert_eq!(session.gcg_name(1).1, "player 2");
+        // the nickname the full name without its spaces, unless --nick gives
+        // it, the flags anywhere after nick
+        run_split(&mut session, r#"nick --default 1 "Zed Example""#).unwrap();
+        run(&mut session, "nick 2 --nick oppo Oppo --default").unwrap();
+        // no game's names change until a new game starts
+        assert_eq!(names(&session), ["p1", "p2"]);
+        run(&mut session, "new 7").unwrap();
+        assert_eq!(names(&session), ["ZedExample", "oppo"]);
+        assert_eq!(session.gcg_name(0).1, "Zed Example");
+        assert_eq!(session.gcg_name(1).1, "Oppo");
+        // this game's names, kept by new same and not by new
+        run(&mut session, "nick 2 bob").unwrap();
+        run(&mut session, "new same 7").unwrap();
+        assert_eq!(names(&session), ["ZedExample", "bob"]);
+        run(&mut session, "new same").unwrap();
+        assert_eq!(names(&session), ["ZedExample", "bob"]);
+        assert!(run(&mut session, "new same 7 8").is_err());
+        run(&mut session, "new 7").unwrap();
+        assert_eq!(names(&session), ["ZedExample", "oppo"]);
+        // a GCG file's game has the file's names, whatever the defaults, and
+        // pN for seat N where it gives none; the defaults stay for the next
+        // new
+        let mut other = super::tests::session();
+        for line in GAME {
+            run(&mut other, line).unwrap();
+        }
+        run(&mut other, "nick 2 bob").unwrap();
+        let text = other.gcg_text().unwrap();
+        assert!(text.contains("\n#player1 p1 player 1\n"), "{text}");
+        session.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        assert_eq!(names(&session), ["p1", "bob"]);
+        let full = text.replace("#player2 bob bob\n", "#player2 bob O'Neil \"Bo\" Lee\n");
+        session.load_moves(&gcg_moves(&full).unwrap()).unwrap();
+        assert_eq!(session.gcg_name(1).1, "O'Neil \"Bo\" Lee");
+        let one_line = "#player1 cy\n>cy: AETAETE 8G AT +4 4\n";
+        session.load_moves(&gcg_moves(one_line).unwrap()).unwrap();
+        assert_eq!(names(&session), ["cy", "p2"]);
+        // a nickname alone has no full name, and saves back as it came; the
+        // player the file never names is p2 alone, saved so
+        assert_eq!(session.gcg_name(0).1, "");
+        assert_eq!(session.gcg_name(1).1, "");
+        let saved = session.gcg_text().unwrap();
+        assert!(saved.contains("\n#player1 cy\n"), "{saved}");
+        assert!(saved.contains("\n#player2 p2\n"), "{saved}");
+        // the log of a load gives it again
+        let log = session.log.lines().map(str::to_string).collect::<Vec<_>>();
+        let mut again = super::tests::session();
+        for line in &log {
+            run_split(&mut again, line).unwrap();
+        }
+        assert_eq!(names(&again), names(&session));
+        run(&mut session, "new 7").unwrap();
+        assert_eq!(names(&session), ["ZedExample", "oppo"]);
+        // a position typed in, a CGP line, and other rules each start a new
+        // game, named as new names it
+        let board = "15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15";
+        let line =
+            format!("position {board} scores 0 0 turn 1 zeros 0 passes 0 exchanges 0 0 seed 7");
+        for start in [
+            line,
+            format!("cgp load {board} / 0/0 0"),
+            "rules english".into(),
+        ] {
+            run(&mut session, "nick 1 ann").unwrap();
+            run(&mut session, &start).unwrap();
+            assert_eq!(names(&session), ["ZedExample", "oppo"], "{start}");
+        }
     }
 
     #[test]
