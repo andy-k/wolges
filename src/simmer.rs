@@ -37,16 +37,108 @@ pub(crate) fn choose(n: u16, k: u16) -> u128 {
     (0..u128::from(k)).fold(1, |a, i| a * (u128::from(n) - i) / (i + 1))
 }
 
+// n choose k, exact, or none where it passes a u128: each step's product split
+// as a = q (i + 1) + r, so that only q (n - i), never more than the step's
+// choice, can overflow (r (n - i) is below 2^30, and divides by i + 1 as the
+// whole does)
+#[inline(always)]
+fn choose_checked(n: u16, k: u16) -> Option<u128> {
+    let k = k.min(n.saturating_sub(k));
+    let mut a = 1u128;
+    for i in 0..u128::from(k) {
+        let (q, r, left) = (a / (i + 1), a % (i + 1), u128::from(n) - i);
+        a = q.checked_mul(left)?.checked_add(r * left / (i + 1))?;
+    }
+    Some(a)
+}
+
+// the natural log of n choose k, summed a factor at a time
+fn ln_choose(n: u16, k: u16) -> f64 {
+    let k = k.min(n.saturating_sub(k));
+    (0..k)
+        .map(|i| f64::from(n - i).ln() - f64::from(i + 1).ln())
+        .sum()
+}
+
+// the ways to draw some tiles: exact where they fit a u128, else their natural
+// log (a custom bag of hundreds of tiles, a rack of hundreds drawn)
+#[derive(Clone)]
+pub enum Ways {
+    Exact(u128),
+    Ln(f64),
+}
+
+impl Ways {
+    #[inline(always)]
+    fn ln(self) -> f64 {
+        match self {
+            Ways::Exact(ways) => (ways as f64).ln(),
+            Ways::Ln(ln) => ln,
+        }
+    }
+
+    // these ways times n choose k: exact while the product fits, else its log,
+    // which never overflows (n is at most every tile a game has)
+    #[inline(always)]
+    fn times_choose(self, n: u16, k: u16) -> Self {
+        if let Ways::Exact(ways) = self
+            && let Some(product) = choose_checked(n, k).and_then(|c| ways.checked_mul(c))
+        {
+            return Ways::Exact(product);
+        }
+        Ways::Ln(self.ln() + ln_choose(n, k))
+    }
+
+    // x times these ways over all: in f64 as the exact ways always were where
+    // both fit, else the exp of the logs' difference (at most 0, as no draw
+    // has more ways than all, so it never overflows)
+    #[inline(always)]
+    fn of(self, x: f64, all: Ways) -> f64 {
+        match (self.clone(), all.clone()) {
+            (Ways::Exact(ways), Ways::Exact(all)) => x * (ways as f64) / (all as f64),
+            _ => x * (self.ln() - all.ln()).exp(),
+        }
+    }
+
+    // as a count, in f64 (past f64's range, infinite)
+    pub fn count(self) -> f64 {
+        match self {
+            Ways::Exact(ways) => ways as f64,
+            Ways::Ln(ln) => ln.exp(),
+        }
+    }
+}
+
+// what a draw's ways are kept as: u128 for a pre-endgame (exact, as its values
+// are), Ways for the rest
+pub(crate) trait DrawWays: Clone {
+    fn times_choose(self, n: u8, k: u8) -> Self;
+}
+
+impl DrawWays for u128 {
+    #[inline(always)]
+    fn times_choose(self, n: u8, k: u8) -> Self {
+        self * choose(u16::from(n), u16::from(k))
+    }
+}
+
+impl DrawWays for Ways {
+    #[inline(always)]
+    fn times_choose(self, n: u8, k: u8) -> Self {
+        Ways::times_choose(self, u16::from(n), u16::from(k))
+    }
+}
+
 // each draw of k tiles from tally (a count a letter, from letter at on), after
 // the tiles in cur, with its ways (w times the ways of each letter's count),
 // handed to f
-pub(crate) fn each_draw_with(
+pub(crate) fn each_draw_with<W: DrawWays>(
     tally: &[u8],
     k: u8,
     at: usize,
     cur: &mut Vec<u8>,
-    w: u128,
-    f: &mut impl FnMut(&[u8], u128),
+    w: W,
+    f: &mut impl FnMut(&[u8], W),
 ) {
     if k == 0 {
         f(cur, w);
@@ -55,7 +147,11 @@ pub(crate) fn each_draw_with(
     if at >= tally.len() {
         return;
     }
-    for j in 0..=k.min(tally[at]) {
+    // as few of this letter as the letters after it leave to draw: fewer reach
+    // no draw, and their ways may not fit a u128
+    let rest = tally[at + 1..].iter().map(|&n| u16::from(n)).sum::<u16>();
+    let least = u16::from(k).saturating_sub(rest) as u8;
+    for j in least..=k.min(tally[at]) {
         for _ in 0..j {
             cur.push(at as u8);
         }
@@ -64,7 +160,7 @@ pub(crate) fn each_draw_with(
             k - j,
             at + 1,
             cur,
-            w * choose(u16::from(tally[at]), u16::from(j)),
+            w.clone().times_choose(tally[at], j),
             f,
         );
         cur.truncate(cur.len() - j as usize);
@@ -1322,15 +1418,15 @@ where
             // to every tile a game has (a u16)
             let draw = (rack_len - kept) as u8;
             let unseen = left.iter().map(|&n| u16::from(n)).sum::<u16>();
-            let all = choose(unseen, u16::from(draw)) as f64;
+            let all = Ways::Exact(1).times_choose(unseen, u16::from(draw));
             drawn.clear();
-            each_draw_with(left, draw, 0, drawn, 1, &mut |tiles, ways| {
+            each_draw_with(left, draw, 0, drawn, Ways::Exact(1), &mut |tiles, ways| {
                 let at = found.len();
                 found.extend_from_slice(held);
                 for &tile in tiles {
                     found[at + usize::from(tile)] += 1;
                 }
-                found_chances.push(chance * (ways as f64) / all);
+                found_chances.push(ways.of(chance, all.clone()));
             });
         };
         match (self.kept.iter()).find(|kept| usize::from(kept.seat) == seat) {
