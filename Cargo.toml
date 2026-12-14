@@ -34,6 +34,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 shell-words = { version = "1.1.1", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2.191", optional = true }
+
 [target.wasm32-unknown-unknown.dependencies]
 getrandom = { version = "0.4.3", features = ["wasm_js"] }
 
@@ -42,7 +45,7 @@ getrandom = { version = "0.4.3", features = ["wasm_js"] }
 # REPL crates, and those crates do not build for wasm32. Gating them keeps a
 # default `wolges` build wasm-friendly so downstreams (wolges-wasm) can depend
 # on the crate directly instead of vendoring modules.
-shell = ["dep:ctrlc", "dep:rustyline", "dep:rustyline-derive", "dep:shell-words"]
+shell = ["dep:ctrlc", "dep:libc", "dep:rustyline", "dep:rustyline-derive", "dep:shell-words"]
 
 [[bin]]
 name = "auto"
