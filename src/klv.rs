@@ -133,11 +133,7 @@ impl<'a, L: kwg::Node> LeavePair<'a, L> {
 
     pub fn same_values(self) -> bool {
         let [first, second] = self.tables;
-        std::ptr::eq(first, second)
-            || (self.same_graph
-                && first.racks.is_none()
-                && second.racks.is_none()
-                && first.leaves == second.leaves)
+        std::ptr::eq(first, second) || (self.same_graph && first.leaves == second.leaves)
     }
 
     #[inline(always)]
