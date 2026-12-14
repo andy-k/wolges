@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{Session, commands};
+use super::{KlvRead, Session, commands, no_leaves};
 use wolges::error;
 
 impl Session {
@@ -15,16 +15,15 @@ impl Session {
     pub(super) fn evict_command(&mut self, what: &commands::Evict) -> error::Returns<()> {
         match what {
             commands::Evict::Kwg { file } => self.evict_lexicon(file),
-            commands::Evict::Klv { file, racks: None } => self.evict_leaves(file.clone()),
-            commands::Evict::Klv {
-                file,
-                racks: Some(racks),
-            } => self.evict_leaves(format!("{file}\n{racks}")),
+            commands::Evict::Klv { file, racks } => {
+                self.evict_leaves((file.clone(), racks.clone()))
+            }
         }
     }
 
-    fn evict_lexicon(&mut self, path: &str) -> error::Returns<()> {
-        let kwg = (self.kwgs_read.remove(path)).ok_or_else(|| format!("{path} was not read"))?;
+    fn evict_lexicon(&mut self, path: &std::path::Path) -> error::Returns<()> {
+        let kwg = (self.kwgs_read.remove(path))
+            .ok_or_else(|| format!("{} was not read", path.display()))?;
         if self.kwg.as_ref().is_some_and(|(using, _, _)| using == path) {
             return Ok(());
         }
@@ -34,7 +33,7 @@ impl Session {
         // the graph read, and those made of it for rules that needed another
         // kind (use_kwg)
         let made = [false, true]
-            .map(|alphagrams| self.graphs_made.remove(&(path.to_string(), alphagrams)));
+            .map(|alphagrams| self.graphs_made.remove(&(path.to_path_buf(), alphagrams)));
         let made = made.iter().flatten().map(|(_, kwg)| kwg);
         for graph in std::iter::once(&kwg).chain(made) {
             let addr = std::sync::Arc::as_ptr(graph).addr();
@@ -55,12 +54,12 @@ impl Session {
         Ok(())
     }
 
-    fn evict_leaves(&mut self, read_as: String) -> error::Returns<()> {
-        if read_as == "-" {
+    fn evict_leaves(&mut self, read_as: KlvRead) -> error::Returns<()> {
+        if read_as == no_leaves() {
             return Ok(());
         }
-        let klv =
-            (self.klvs_read.remove(&read_as)).ok_or_else(|| format!("{read_as} was not read"))?;
+        let klv = (self.klvs_read.remove(&read_as))
+            .ok_or_else(|| format!("{} was not read", read_as.0.display()))?;
         if std::sync::Arc::ptr_eq(&klv, &self.klv) {
             return Ok(());
         }
@@ -97,7 +96,7 @@ mod tests {
         assert!(run(&mut session, "evict kwg nowhere").is_err());
         assert!(run(&mut session, "evict klv nowhere").is_err());
         run(&mut session, "evict klv -").unwrap();
-        assert!(session.klvs_read.contains_key("-"));
+        assert!(session.klvs_read.contains_key(&super::no_leaves()));
         let other = std::sync::Arc::new(super::super::tests::tiny_lexicon());
         let other_gone = std::sync::Arc::downgrade(&other);
         session.kwgs_read.insert("other".into(), other.clone());
@@ -109,24 +108,30 @@ mod tests {
         let kept = session.kept_leaves().unwrap();
         assert!(session.threats.is_some());
         run(&mut session, "evict kwg other").unwrap();
-        assert!(!session.kwgs_read.contains_key("other"));
+        assert!(
+            !session
+                .kwgs_read
+                .contains_key(std::path::Path::new("other"))
+        );
         assert!(session.threats.is_none());
         assert!(other_gone.upgrade().is_none());
         assert_eq!(session.kept_leaves().unwrap(), kept);
         // the one in use, held while it is
         session.kwgs_read.insert(tiny.clone(), in_use);
-        run(&mut session, &format!("evict kwg {tiny}")).unwrap();
+        run(&mut session, &format!("evict kwg {}", tiny.display())).unwrap();
         assert!(!session.kwgs_read.contains_key(&tiny));
         assert_eq!(session.kept_leaves().unwrap(), kept);
         let none = wolges::klv::Klv::<wolges::kwg::Node24>::empty().unwrap();
         let read = std::sync::Arc::new(none);
         let read_gone = std::sync::Arc::downgrade(&read);
-        session.klvs_read.insert("held".into(), read.clone());
+        session
+            .klvs_read
+            .insert(("held".into(), None), read.clone());
         session.klv = read;
         session.kept_leaves().unwrap();
-        session.klv = session.klvs_read["-"].clone();
+        session.klv = session.klvs_read[&super::no_leaves()].clone();
         run(&mut session, "evict klv held").unwrap();
-        assert!(!session.klvs_read.contains_key("held"));
+        assert!(!session.klvs_read.contains_key(&("held".into(), None)));
         session.kept_leaves().unwrap();
         assert!(read_gone.upgrade().is_none());
     }

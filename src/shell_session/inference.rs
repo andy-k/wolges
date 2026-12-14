@@ -148,7 +148,11 @@ impl Session {
     // infer export with a file name: the inference of the position shown, as
     // infer show has it, its bytes (inferred::Inferred::write_bytes) to that
     // file, a new file unless replace
-    pub(super) fn infer_export(&mut self, path: &str, replace: bool) -> error::Returns<()> {
+    pub(super) fn infer_export(
+        &mut self,
+        path: &std::path::Path,
+        replace: bool,
+    ) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -165,9 +169,13 @@ impl Session {
     // infer import with a file name: an inference's bytes, as infer export
     // writes them, read from that file and held, said as how many leaves it
     // holds, and whether the whole racks after an exchange come with them
-    pub(super) fn infer_import(&mut self, path: &str, out: &mut impl Write) -> error::Returns<()> {
+    pub(super) fn infer_import(
+        &mut self,
+        path: &std::path::Path,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
         let made = inferred::Inferred::from_bytes(&std::fs::read(path)?)?;
-        write!(out, "{path}: {} leaves", made.leaves.len())?;
+        write!(out, "{}: {} leaves", path.display(), made.leaves.len())?;
         if made.racks.is_some() {
             write!(out, ", and the whole racks they may hold after it")?;
         }
@@ -278,7 +286,7 @@ mod tests {
         run(&mut session, &format!("infer export {path}")).unwrap();
         assert!(run(&mut session, &format!("infer export {path}")).is_err());
         let mut out = Vec::new();
-        session.infer_import(&path, &mut out).unwrap();
+        session.infer_import(path.as_ref(), &mut out).unwrap();
         let made = session.inferred().unwrap().unwrap().1;
         let imported = session.imported.as_ref().unwrap();
         assert_eq!(imported.leaves.len(), made.leaves.len());
@@ -290,7 +298,11 @@ mod tests {
         assert_eq!(said, format!("{path}: {} leaves\n", made.leaves.len()));
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, b"not an inference").unwrap();
-        assert!(session.infer_import(&path, &mut Vec::new()).is_err());
+        assert!(
+            session
+                .infer_import(path.as_ref(), &mut Vec::new())
+                .is_err()
+        );
         std::fs::remove_file(&path).unwrap();
     }
 }
