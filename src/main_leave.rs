@@ -6448,7 +6448,7 @@ where
 {
     let solver = match solver {
         Some(solver) => {
-            solver.renew_for_another_solve(0);
+            solver.renew_for_another_solve(None);
             solver
         }
         None => solver.insert(endgame::EndgameSolver::new(game_config, vocab)?),

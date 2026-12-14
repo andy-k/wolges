@@ -400,7 +400,7 @@ where
                     movegen::KurniaMoveGenerator::new_in(game_config),
                 )?,
             };
-        solver.renew_for_another_solve(0);
+        solver.renew_for_another_solve(None);
         let answer = f(&mut solver);
         if let Some(kept) = endgame::Arm::<LEAN>::kept(self) {
             *kept = Some((made_for, solver.into_kept()));
@@ -4811,7 +4811,7 @@ pub(crate) mod tests {
         game_state: &game_state::GameState,
         plies: std::num::NonZeroU8,
     ) -> i32 {
-        solver.renew_for_another_solve(0);
+        solver.renew_for_another_solve(None);
         solver.init_after_scoreless_turns(
             &game_state.board_tiles,
             [
