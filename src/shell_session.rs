@@ -1034,7 +1034,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "list",
-                "list the moves, a row each, under each the words it formed that the lexicon lacks (whether they stood or were taken back), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
+                "list the moves, a row each, then every other word it formed; under each the words it formed that the lexicon lacks (whether they stood or were taken back), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
             ),
             (
                 "show",
@@ -4676,7 +4676,13 @@ impl Session {
         // noted only where lines print: not while a file's game is read in
         if self.printing {
             let mut phonies = String::new();
-            write_phonies(&mut self.play_scorer, board_snapshot, &play, &mut phonies);
+            write_phonies(
+                &mut self.play_scorer,
+                board_snapshot,
+                &play,
+                &mut phonies,
+                None,
+            );
             if !phonies.is_empty() {
                 writeln!(self.out(), "not in the lexicon: {phonies}")?;
             }
@@ -4824,15 +4830,16 @@ impl Session {
         Ok(())
     }
 
-    // a row a move, the moves ahead of the one shown marked ~; under it, the
-    // words it formed that the lexicon lacks, then its notes and penalties,
-    // and under the move that ended the game, its end (end_rows); last, in a
-    // game not over, what time cost each player so far
+    // a row a move, the moves ahead of the one shown marked ~, each play with
+    // every other word it formed after its own; under it, the words it formed
+    // that the lexicon lacks, then its notes and penalties, and under the move
+    // that ended the game, its end (end_rows); last, in a game not over, what
+    // time cost each player so far
     fn move_rows(&mut self, out: &mut impl Write) -> error::Returns<()> {
         if let (Some(game), Some(_)) = (&self.game, &self.kwg) {
             let (mut replay, mut rng) = self.dealt(game)?;
             let walk = &self.walk_vocab()?;
-            let mut phonies = String::new();
+            let (mut phonies, mut also) = (String::new(), String::new());
             let mut ended = false;
             for (i, turn) in game.turns.iter().enumerate() {
                 let held = replay.ready_rack(&self.game_config, turn)?;
@@ -4862,6 +4869,20 @@ impl Session {
                         )?
                     )?,
                 }
+                phonies.clear();
+                also.clear();
+                write_phonies(
+                    &mut self.play_scorer,
+                    &movegen::BoardSnapshot::new(
+                        &replay.state.board_tiles,
+                        &self.game_config,
+                        walk,
+                        &self.klv,
+                    ),
+                    &turn.play,
+                    &mut phonies,
+                    Some(&mut also),
+                );
                 if turn.withdrawn() {
                     write!(out, ", taken back")?;
                 }
@@ -4876,25 +4897,19 @@ impl Session {
                     };
                     write!(out, ", scored as {}", board + turn.adjust())?;
                 }
-                phonies.clear();
-                write_phonies(
-                    &mut self.play_scorer,
-                    &movegen::BoardSnapshot::new(
-                        &replay.state.board_tiles,
-                        &self.game_config,
-                        walk,
-                        &self.klv,
-                    ),
-                    &turn.play,
-                    &mut phonies,
-                );
                 replay.play_turn(&self.game_config, &mut rng, turn)?;
                 let final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
-                writeln!(
+                write!(
                     out,
                     " (total {})",
                     replay.state.players[mover].score.descaled(),
                 )?;
+                // every other word it formed, after its own, and after the
+                // total
+                if !also.is_empty() {
+                    write!(out, ", also {also}")?;
+                }
+                writeln!(out)?;
                 if !phonies.is_empty() {
                     writeln!(out, "      not in the lexicon: {phonies}")?;
                 }
@@ -6644,22 +6659,37 @@ fn infer_tables_for<'a>(
 
 // the words play forms on board_snapshot that the lexicon lacks, in the order
 // it forms them, its own word first: written after what text holds as the
-// board shows them (? for a tile with no letter), a comma and a space between
+// board shows them (? for a tile with no letter), a comma and a space between;
+// and in the same pass, if also is given, each word it forms after its own
+// (the words across it) written after what also holds, the same way
 fn write_phonies(
     play_scorer: &mut play_scorer::PlayScorer,
     board_snapshot: &movegen::BoardSnapshot<'_, kwg::Node24, kwg::Node24>,
     play: &movegen::Play,
     text: &mut String,
+    mut also: Option<&mut String>,
 ) {
     let alphabet = board_snapshot.game_config.alphabet();
-    let at = text.len();
-    play_scorer.find_invalid_words(board_snapshot, play, |word: &[u8]| {
+    let (at, also_at) = (text.len(), also.as_ref().map_or(0, |also| also.len()));
+    let mut own = true;
+    let write = |text: &mut String, at: usize, word: &[u8]| {
         if text.len() > at {
             text.push_str(", ");
         }
         for &tile in word {
             text.push_str(alphabet.of_board(tile).unwrap_or("?"));
         }
+    };
+    play_scorer.find_words(board_snapshot, play, |word: &[u8], valid| {
+        if !valid {
+            write(text, at, word);
+        }
+        if let Some(also) = also.as_deref_mut()
+            && !own
+        {
+            write(also, also_at, word);
+        }
+        own = false;
     });
 }
 
@@ -12802,9 +12832,28 @@ pub(crate) mod tests {
             let lines = text.lines().collect::<Vec<_>>();
             assert_eq!(lines.len(), 3, "{text}");
             assert!(lines[1].contains(" J7 EEEE "), "{text}");
+            assert!(lines[1].contains(", also ATEE"), "{text}");
             assert_eq!(lines[2], "      not in the lexicon: EEEE, ATEE", "{text}");
         }
         assert!(taken_back.contains(", taken back"), "{taken_back}");
+    }
+
+    #[test]
+    #[inline]
+    fn the_list_gives_every_word_a_play_formed_after_its_own() {
+        // AT forms nothing else; EA under it makes TE down; TEA down through
+        // the T and the E adds only an A, which forms nothing else
+        let mut session = session();
+        for line in GAME {
+            run(&mut session, line).unwrap();
+        }
+        let text = listed(&mut session);
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert!(!lines[0].contains("also"), "{text}");
+        assert!(lines[1].contains(" 9H EA "), "{text}");
+        assert!(lines[1].ends_with(", also TE"), "{text}");
+        assert!(!lines[2].contains("also"), "{text}");
     }
 
     // the move list of a session, as list prints it
