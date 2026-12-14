@@ -1903,7 +1903,9 @@ fn solve_position<N: kwg::Node>(
                             if t == 0 {
                                 word_str.push('.');
                             } else {
-                                word_str.push_str(alphabet.of_board(t).unwrap_or("?"));
+                                word_str.push_str(
+                                    alphabet.of_board(t).ok_or("a placed tile has no name")?,
+                                );
                             }
                         }
                         format!("{coord} {word_str} (scores {})", *score)
