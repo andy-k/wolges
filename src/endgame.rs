@@ -6416,9 +6416,6 @@ impl<
                 if split
                     && i == 1
                     && work_buffer.in_bag.is_none()
-                    && work_buffer.time_limit.is_none()
-                    && work_buffer.state_limit.is_none()
-                    && work_buffer.stop_limit.is_none()
                     && work_buffer.verdicts.is_empty()
                 {
                     self.split_verdicts(t, player_idx, depth)?;
@@ -6642,13 +6639,17 @@ impl<
             self.work_buffer.split_moves = moves;
             return Ok(());
         }
+        // the search's own limits, on its clock: a helper stopped by one
+        // leaves the moves it did not reach to the search
         let limits = Limits {
-            time: None,
-            states: None,
+            time: work_buffer.time_limit,
+            states: work_buffer.state_limit,
             memory: work_buffer.memory_limit.clone(),
-            clock: None,
-            stop: None,
+            clock: work_buffer.clock,
+            stop: work_buffer.stop_limit,
         };
+        let (t0, check_limits) = (work_buffer.t0.clone(), work_buffer.check_limits);
+        let t0 = &t0;
         let room = work_buffer.table.buckets.len() * std::mem::size_of::<[u64; 8]>();
         let mut kept = std::mem::take(&mut self.work_buffer.helper_tables);
         kept.resize_with(threads, || None);
@@ -6682,6 +6683,11 @@ impl<
             own.racks.clone_from(racks);
             own.scoreless = scoreless;
             own.begin_search(limits);
+            own.work_buffer.clock = limits.clock;
+            own.work_buffer.t0.clone_from(t0);
+            own.work_buffer.check_limits = check_limits;
+            own.work_buffer.nodes = 0;
+            own.work_buffer.next_look = own.work_buffer.cadence;
             own.reset_position();
             own.generate(0, player_idx, false)?;
             for (i, at, score) in split.iter().skip(lane).step_by(threads) {
