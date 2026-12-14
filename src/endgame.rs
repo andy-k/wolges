@@ -5125,9 +5125,7 @@ impl<
                 // the depth's best move, read as a verbose solve reads its
                 // line, for a listener that names passes
                 let best = if self.names_passes && self.progress.is_some() {
-                    let mut line = Vec::new();
-                    self.collect_pv_rooted(player_idx, &mut line)?;
-                    line.into_iter().next().map(|(_, play)| play)
+                    self.first_of_pv_rooted(player_idx)?
                 } else {
                     None
                 };
@@ -5731,9 +5729,7 @@ impl<
                 false,
                 DEFAULT_ASPIRATION_WINDOW_POINTS,
             )?;
-            let mut line = Vec::new();
-            solver.collect_pv_rooted(player_idx, &mut line)?;
-            Ok(line.into_iter().next().map(|(_, play)| play))
+            solver.first_of_pv_rooted(player_idx)
         })
     }
 
@@ -6925,6 +6921,24 @@ impl<
         player_idx: u8,
         out: &mut Vec<(equity::Equity, movegen::Play)>,
     ) -> error::Returns<()> {
+        self.keep_line_rooted(player_idx)?;
+        if let Some(line) = &self.work_buffer.line {
+            out.clone_from(&line.plies);
+        }
+        Ok(())
+    }
+
+    // the first move of the line collect_pv_rooted reads, none where it reads
+    // none, with no copy of the line
+    fn first_of_pv_rooted(&mut self, player_idx: u8) -> error::Returns<Option<movegen::Play>> {
+        self.keep_line_rooted(player_idx)?;
+        let line = self.work_buffer.line.as_ref();
+        Ok((line.and_then(|line| line.plies.first())).map(|(_, play)| play.clone()))
+    }
+
+    // the line of player_idx to move kept, read afresh where the one kept is
+    // not of this position, mover and pass
+    fn keep_line_rooted(&mut self, player_idx: u8) -> error::Returns<()> {
         let stopped = self.take_paused_depth();
         let search = stopped.is_none();
         let of = self.line_of(player_idx);
@@ -6937,11 +6951,7 @@ impl<
             self.keep_line(of, player_idx, search)
         };
         self.restore_paused_depth(stopped);
-        found?;
-        if let Some(line) = &self.work_buffer.line {
-            out.clone_from(&line.plies);
-        }
-        Ok(())
+        found
     }
 
     // what a line of player_idx to move is read for: the key of the position
