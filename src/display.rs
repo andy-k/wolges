@@ -159,11 +159,14 @@ pub fn str_to_column_usize_ignore_case(sb: &[u8]) -> Option<usize> {
     }
 }
 
+// the board laid out with its tiles, an empty square showing what empty says
+// of its row and column if given, else its premium
 struct BoardPrinter<'a> {
     alphabet: &'a alphabet::Alphabet,
     board_layout: &'a board_layout::BoardLayout,
     board_tiles: &'a [u8],
     flipped: bool,
+    empty: Option<&'a dyn Fn(i8, i8) -> &'static str>,
 }
 
 impl std::fmt::Display for BoardPrinter<'_> {
@@ -251,12 +254,15 @@ impl BoardPrinter<'_> {
                     "{:^w$}",
                     self.alphabet
                         .of_board(self.board_tiles[self.board_layout.dim().at_on_board(r, c)])
-                        .unwrap_or_else(|| empty_label_at(
-                            self.board_layout,
-                            r,
-                            c,
-                            self.board_layout.dim().at_on_board(r, c)
-                        ))
+                        .unwrap_or_else(|| match self.empty {
+                            Some(empty) => empty(r, c),
+                            None => empty_label_at(
+                                self.board_layout,
+                                r,
+                                c,
+                                self.board_layout.dim().at_on_board(r, c),
+                            ),
+                        })
                 )?;
             }
             if self.flipped {
@@ -313,6 +319,30 @@ pub fn write_board_labeled(
             board_layout,
             board_tiles,
             flipped,
+            empty: None,
+        }
+    )
+}
+
+// the board as write_board lays it out, or flipped, each empty square showing
+// what empty says of its row and column in place of its premium
+pub fn write_board_marking(
+    out: &mut dyn std::io::Write,
+    alphabet: &alphabet::Alphabet,
+    board_layout: &board_layout::BoardLayout,
+    board_tiles: &[u8],
+    empty: &dyn Fn(i8, i8) -> &'static str,
+    flipped: bool,
+) -> std::io::Result<()> {
+    write!(
+        out,
+        "{}",
+        BoardPrinter {
+            alphabet,
+            board_layout,
+            board_tiles,
+            flipped,
+            empty: Some(empty),
         }
     )
 }
@@ -543,6 +573,7 @@ impl<'a> GameStatePrinter<'a> {
                 board_layout: self.game_config.board_layout(),
                 board_tiles: &self.game_state.board_tiles,
                 flipped: false,
+                empty: None,
             },
             BoardFenner {
                 alphabet: self.game_config.alphabet(),
@@ -801,6 +832,7 @@ mod tests {
             board_layout: game_config.board_layout(),
             board_tiles: &[0u8; 15 * 15],
             flipped: false,
+            empty: None,
         };
         let text = board_printer.to_string();
         assert!(text.contains(" A B C "));

@@ -1181,7 +1181,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
     ),
     (
-        "threats show [count N] [square SQUARE] [squares]",
+        "threats ... grid",
+        "the same, then the board with each empty square's chance of any play there as a digit, in tenths (0 under 10%, 9 from 90%)",
+    ),
+    (
+        "threats show [count N] [square SQUARE] [squares] [grid]",
         "list the last threats question again, as threats lists it",
     ),
     (
