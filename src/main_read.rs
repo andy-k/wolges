@@ -1824,14 +1824,15 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
     make_alphabet: AlphabetMaker,
 ) -> error::Returns<()> {
     match task {
-        Task::Hash { input, out } => {
+        Task::Hash { input } => {
             let bytes = read_to_end(&mut make_reader(&input)?)?;
-            let line = format!(
-                "{input:?}[{} bytes {:016x}]\n",
+            // an answer printed, as prob and kwg-check print theirs
+            writeln!(
+                std::io::stdout(),
+                "{input:?}[{} bytes {:016x}]",
                 bytes.len(),
                 wolges::digest::Digest::of(&bytes)
-            );
-            write_out(&out, line.as_bytes())?;
+            )?;
             Ok(())
         }
         Task::Klv { klv, leaves, out } => {
@@ -3252,8 +3253,6 @@ enum Task {
     Hash {
         #[arg(help = "the file to hash (- for stdin)")]
         input: String,
-        #[arg(long, default_value = "-", help = "where to write the digest")]
-        out: String,
     },
     #[command(about = "read klv/klv2 file")]
     Klv {
