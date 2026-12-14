@@ -8920,6 +8920,11 @@ pub(crate) mod tests {
         session_printing_to(small_bag_rules(), None)
     }
 
+    // a session as printing makes it, its bag the small bag's
+    pub(super) fn small_bag_printing() -> (Session, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        printing_of(small_bag_rules())
+    }
+
     // a session of the tiny lexicon under these rules, with the printer given,
     // if any
     fn session_printing_to(rules: game_config::GameConfig, printer: Option<Printer>) -> Session {
