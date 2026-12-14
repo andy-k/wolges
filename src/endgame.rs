@@ -2431,7 +2431,7 @@ impl MemoryLimit {
     }
 
     #[inline(always)]
-    fn room(&self) -> usize {
+    pub(crate) fn room(&self) -> usize {
         let reserved = (self.reserved).map_or(0, |reserved| {
             reserved.load(std::sync::atomic::Ordering::Acquire)
         });

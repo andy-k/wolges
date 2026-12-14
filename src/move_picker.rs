@@ -3684,18 +3684,14 @@ impl<
         {
             return Err(out_of_memory());
         }
-        // under a memory limit the late graph is pruned within it, and only
-        // for a sim of no arm tables (whose memory the limit cannot foresee)
+        // under a memory limit the late graph and its arm tables are built
+        // within it
         let late = late_graph_pays_within(
             game_state.bag.len(),
             blanks_on_board < self.game_config.alphabet().freq(0) as usize,
             self.num_sim_iters,
             threads,
-        ) && (self.memory.is_none()
-            || matches!(
-                self.graphs.shared_tables().map(|tables| &**tables),
-                None | Some(anagrams::ArmTables::None)
-            ));
+        );
         #[cfg(not(target_family = "wasm"))]
         let late = late && !self.simmer.preempty_enabled();
         // only the very board the graph was pruned for keeps it: tiles added
@@ -3806,16 +3802,23 @@ impl<
                     Some(anagrams::ArmTables::RackLengths(_)) => Some(true),
                     Some(anagrams::ArmTables::None) | None => None,
                 };
+                // tables the limit has no room for are none, the lean arm's
+                // walk; like the late graph, they are for speed alone
+                let max_bytes = memory.map_or(usize::MAX, endgame::MemoryLimit::room);
                 match (lean, std::sync::Arc::get_mut(&mut arm_tables)) {
                     (Some(lean), Some(tables)) => {
-                        tables.rebuild(&kwg, &self.game_config, lean, arm_scratch)?
+                        tables.rebuild(&kwg, &self.game_config, lean, arm_scratch, max_bytes)?
                     }
                     (Some(lean), None) => {
-                        arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(
-                            &kwg,
-                            &self.game_config,
-                            lean,
-                        )?)
+                        arm_tables = std::sync::Arc::new(
+                            anagrams::ArmTables::build_within(
+                                &kwg,
+                                &self.game_config,
+                                lean,
+                                max_bytes,
+                            )?
+                            .unwrap_or(anagrams::ArmTables::None),
+                        )
                     }
                     (None, Some(tables)) => *tables = anagrams::ArmTables::None,
                     (None, None) => arm_tables = std::sync::Arc::new(anagrams::ArmTables::None),
