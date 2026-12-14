@@ -7134,7 +7134,8 @@ fn gcg_decode(bytes: &[u8]) -> error::Returns<String> {
 // are neither a pragma nor a move, as more of it), skipping every other # line
 fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
     let mut moves = Vec::new();
-    let mut players = Vec::<String>::new();
+    // each player as the move lines name them, and the line they first moved
+    let mut players = Vec::<(String, usize)>::new();
     let mut nicknames = [None, None];
     let mut note_open = false;
     for (line_number, line) in (1..).zip(text::lines(text)) {
@@ -7242,10 +7243,10 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
         };
         note_open = false;
         let (player, rest) = rest.split_once(':').ok_or_else(|| fail("no colon"))?;
-        let seat = match players.iter().position(|p| p == player) {
+        let seat = match players.iter().position(|(p, _)| p == player) {
             Some(seat) => seat,
             None => {
-                players.push(player.to_string());
+                players.push((player.to_string(), line_number));
                 players.len() - 1
             }
         };
@@ -7318,7 +7319,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
     // N
     let moved = |player: usize| {
         let nickname = nicknames[player].as_ref()?;
-        players.iter().position(|p| p == nickname)
+        players.iter().position(|(p, _)| p == nickname)
     };
     for gcg_move in moves.iter_mut() {
         let player = gcg_move.seat;
@@ -7326,6 +7327,28 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
             gcg_move.seat = moved(player)
                 .or_else(|| moved(1 - player).and_then(|seat| 1usize.checked_sub(seat)))
                 .unwrap_or(player);
+        }
+    }
+    // a seat no #playerN line names is named by its move lines, with no full
+    // name, where that name is one a nickname can be (one word, not starting
+    // with # or >)
+    for (seat, (player, line_number)) in players.into_iter().enumerate().take(2) {
+        let named = moves
+            .iter()
+            .any(|gcg_move| gcg_move.seat == seat && matches!(gcg_move.kind, GcgKind::Player(..)));
+        if !named
+            && !player.is_empty()
+            && !player.contains(char::is_whitespace)
+            && !player.starts_with(['#', '>'])
+        {
+            moves.push(GcgMove {
+                line_number,
+                seat,
+                rack: String::new(),
+                kind: GcgKind::Player(player, String::new()),
+                score: 0,
+                correct: None,
+            });
         }
     }
     Ok(moves)
@@ -10273,9 +10296,9 @@ pub(crate) mod tests {
         assert!(run(&mut session, "new same 7 8").is_err());
         run(&mut session, "new 7").unwrap();
         assert_eq!(names(&session), ["ZedExample", "oppo"]);
-        // a GCG file's game has the file's names, whatever the defaults, and
-        // pN for seat N where it gives none; the defaults stay for the next
-        // new
+        // a GCG file's game has the file's names, whatever the defaults (its
+        // move lines', for a seat no #playerN line names), and pN for seat N
+        // where it gives none; the defaults stay for the next new
         let mut other = super::tests::session();
         for line in GAME {
             run(&mut other, line).unwrap();
@@ -10285,6 +10308,17 @@ pub(crate) mod tests {
         assert!(text.contains("\n#player1 p1 player 1\n"), "{text}");
         session.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(names(&session), ["p1", "bob"]);
+        let unnamed = text.replace("#player2 bob bob\n", "");
+        session.load_moves(&gcg_moves(&unnamed).unwrap()).unwrap();
+        assert_eq!(names(&session), ["p1", "bob"]);
+        // a move line's name alone gives no full name
+        assert_eq!(session.gcg_name(1).1, "");
+        let one_line = ">cesar: AETAETE 8G AT +4 4\n";
+        session.load_moves(&gcg_moves(one_line).unwrap()).unwrap();
+        assert_eq!(names(&session), ["cesar", "p2"]);
+        let saved = session.gcg_text().unwrap();
+        assert!(saved.contains("\n#player1 cesar\n"), "{saved}");
+        assert!(saved.contains("\n#player2 p2\n"), "{saved}");
         let full = text.replace("#player2 bob bob\n", "#player2 bob O'Neil \"Bo\" Lee\n");
         session.load_moves(&gcg_moves(&full).unwrap()).unwrap();
         assert_eq!(session.gcg_name(1).1, "O'Neil \"Bo\" Lee");
@@ -10357,6 +10391,18 @@ pub(crate) mod tests {
         let lines = score_lines(&first.gcg_text().unwrap());
         assert!(lines[0].starts_with("player 1 ann ("), "{lines:?}");
         assert!(lines[1].starts_with("player 2 bob ("), "{lines:?}");
+        // with no #playerN lines, by the names its move lines give
+        let text = first.gcg_text().unwrap();
+        let bare = (text.lines())
+            .filter(|line| !line.starts_with("#player"))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        let lines = score_lines(&bare);
+        assert!(lines[0].starts_with("player 1 ann ("), "{lines:?}");
+        assert!(lines[1].starts_with("player 2 bob ("), "{lines:?}");
+        let lines = score_lines(">cesar: AETAETE 8G AT +4 4\n#player2 dee Dee Lee\n");
+        assert!(lines[0].starts_with("player 1 cesar ("), "{lines:?}");
+        assert!(lines[1].starts_with("player 2 dee ("), "{lines:?}");
     }
 
     #[test]
