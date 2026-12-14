@@ -2356,6 +2356,9 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
 
                         let mut rng = GameRng::from_stream(seed, num_prior_games);
                         game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
+                        // who goes first, drawn from the game's own stream, as
+                        // autoplay draws it
+                        game_state.turn = rng.random_range(0..game_config.num_players());
 
                         let mut turn_idx = 0u32;
                         let mut base_turn: Option<u32> = None;
@@ -3454,6 +3457,9 @@ fn census_board<N: kwg::Node + Sync + Send>(
     loop {
         w.game_state
             .reset_and_draw_tiles_double_ended(game_config, &mut rng);
+        // who goes first, drawn from the game's own stream, as autoplay draws
+        // it
+        w.game_state.turn = rng.random_range(0..game_config.num_players());
         let mut got = false;
         loop {
             let fill = w.game_state.board_tiles.iter().filter(|&&t| t != 0).count();
@@ -5424,6 +5430,9 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     let mut rng = GameRng::from_stream(seed, num_prior_games);
 
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
+                    // who goes first, drawn from the game's own stream, as
+                    // autoplay draws it
+                    game_state.turn = rng.random_range(0..game_config.num_players());
                     loop {
                         game_state.players[game_state.turn as usize]
                             .rack
@@ -6189,6 +6198,9 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
                     }
                     let mut rng = GameRng::from_stream(seed, g);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
+                    // who goes first, drawn from the game's own stream, as
+                    // autoplay draws it
+                    game_state.turn = rng.random_range(0..game_config.num_players());
                     winpct_play_game(
                         WinpctTables {
                             game_config: &game_config,
@@ -6323,6 +6335,9 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     }
                     let mut rng = GameRng::from_stream(seed, g);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
+                    // who goes first, drawn from the game's own stream, as
+                    // autoplay draws it
+                    game_state.turn = rng.random_range(0..game_config.num_players());
                     winpct_play_game(
                         WinpctTables {
                             game_config: &game_config,
@@ -7804,6 +7819,9 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
     for game in 0..num_games {
         let mut rng = GameRng::from_stream(seed, game);
         game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
+        // who goes first, drawn from the game's own stream, as autoplay draws
+        // it
+        game_state.turn = rng.random_range(0..game_config.num_players());
         let mut ply = 0u32;
         loop {
             let board_snapshot =
