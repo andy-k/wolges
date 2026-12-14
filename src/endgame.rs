@@ -8051,6 +8051,115 @@ where
         }
     }
 
+    // a move followed to the game's end for one order of the bag (the bag's
+    // tiles in the order they are drawn, the move's draw first; the opponent's
+    // rack the tiles unseen less these): the move, then each reply as the
+    // random-draws model makes it, both racks known and each later draw
+    // weighed over the tiles it may bring, the draws themselves taken from the
+    // order (tiles an exchange throws back going under the rest), and once the
+    // bag is empty the endgame's best line. The mover's lead at the game's end
+    // gives the outcome. Within the limits: an error where one stops it
+    pub fn peg_line(
+        &mut self,
+        progress: &mut PegBagProgress<LEAN>,
+        play: &movegen::Play,
+        order: &[u8],
+        limits: &Limits,
+    ) -> error::Returns<PegLine> {
+        let position = &progress.position;
+        if progress.mover_unknown != 0 || progress.challenged_off {
+            return Err("a line: only for a mover whose whole rack is known".into());
+        }
+        // the play fits the board and the mover's rack (its words and score
+        // taken as given)
+        PegBagProgress::played_root(&self.game_config, position, play.clone(), false)?;
+        if order.len() != position.bag_size {
+            return Err(format!(
+                "a line: the bag's {} tiles in order, found {}",
+                position.bag_size,
+                order.len()
+            )
+            .into());
+        }
+        // the opponent's rack: the tiles unseen less the bag's, holding those
+        // known to be on it
+        let mut rest = position.unseen_tally.clone();
+        let mut bag = vec![0u8; rest.len()];
+        for &tile in order {
+            let Some(count) = rest.get_mut(tile as usize).filter(|count| **count > 0) else {
+                return Err(format!("a line: tile {tile} is not among those unseen").into());
+            };
+            *count -= 1;
+            bag[tile as usize] += 1;
+        }
+        let mut known = vec![0u8; rest.len()];
+        for &tile in &position.opponent_known {
+            known[tile as usize] += 1;
+        }
+        if known.iter().zip(&rest).any(|(&known, &left)| known > left) {
+            return Err("a line: the order leaves the opponent's known tiles off its rack".into());
+        }
+        let opp_rack = tiles_of(&rest);
+        let given = limits;
+        let limits = BagLimits::new(limits, None);
+        limits.depth.set(COMPLETE);
+        limits.may_stop.set(limits.is_limited());
+        let gc = &self.game_config.clone();
+        let (mut sub, mut mg) = self.take_both(&limits)?;
+        self.swap_tables(&mut sub)?;
+        sub.work_buffer.swap_lanes(&mut progress.lanes);
+        let position = &progress.position;
+        let arenas = &mut progress.arenas;
+        sub.pool_lanes(
+            &position.mover_rack,
+            &position.unseen_tally,
+            limits.memory.clone(),
+            1,
+        );
+        let scoreless = scoreless_counts(position.scoreless);
+        let valued = BagValued::new(1);
+        let mover = position.mover;
+        let found = (|| {
+            let tiles = gc.alphabet().len() as usize;
+            BagArena::at_least(arenas, 1, tiles, position.bag_size, &limits)?;
+            let mut pos = InBag::default();
+            position.after_split(&limits, scoreless, &opp_rack, &bag, &mut pos)?;
+            let mut search = BagSearch {
+                gc,
+                graphs: &self.graphs,
+                klv: &self.klv,
+                sub: &mut sub,
+                mg: &mut mg,
+                valued: &valued,
+                limits: &limits,
+                model: PegModel::RandomDraws,
+                exact: true,
+                hand_overs: &[],
+                hand_over: None,
+                ply: 0,
+                arena: &mut arenas[0],
+                heap: None,
+                mover_unknown: 0,
+                challenged_off: false,
+                shown: &[],
+            };
+            search.line_for_order(&mut pos, (play, order), given)
+        })();
+        sub.work_buffer.swap_lanes(&mut progress.lanes);
+        self.swap_tables(&mut sub)?;
+        self.keep_sub(sub);
+        self.kept_mg = Some(mg);
+        let (plays, gained) = found?;
+        let other = (mover ^ 1) as usize;
+        let margin = i64::from(gained[mover as usize]) - i64::from(gained[other]);
+        let lead = i64::from(position.score_diff.raw()) + margin;
+        Ok(PegLine {
+            plays,
+            gained: gained.map(equity::Equity::new),
+            outcome: lead.cmp(&0),
+        })
+    }
+
     // the search with tiles in the bag, its endgames solved by sub. Deepening,
     // the first pass values the placements by score, highest first, then the
     // other moves, and each later pass the moves best first by the pass
@@ -10401,6 +10510,21 @@ pub struct PegBagRows {
     pub draws: Vec<Vec<PegBagDraw>>,
 }
 
+// a move's line to the game's end for one order of the bag
+// (EndgameSolver::peg_line): each play with its seat, the mover's first, the
+// points each seat gains from now to the end (the plays' scores and the racks
+// counted at the end, as GameState::check_game_ended counts them), by seat,
+// and how the mover's lead then compares with 0 (greater: a win)
+pub struct PegLine {
+    pub plays: Vec<(u8, movegen::Play)>,
+    pub gained: [equity::Equity; 2],
+    pub outcome: std::cmp::Ordering,
+}
+
+// a line for one order of the bag (line_for_order): each play with its seat,
+// and the points each seat gains to the game's end
+type OrderLine = (Vec<(u8, movegen::Play)>, [i32; 2]);
+
 // why a move has no rows: the answer has no value of it, or a limit stopped
 // their search (out of memory when the memory limit did)
 #[derive(Debug)]
@@ -10520,6 +10644,32 @@ fn peg_bag_ranks(valued: &[Option<PegBagValue>], a: usize, b: usize) -> std::cmp
     (y.win.total_cmp(&x.win))
         .then(y.marg.total_cmp(&x.marg))
         .then(a.cmp(&b))
+}
+
+// the points each seat gains to the game's end, those gained by plays given,
+// with the racks counted at the end as GameState::check_game_ended counts
+// them: the seat that went out, if one did, gains twice the other's rack where
+// the rules say so, else each loses its own rack and that seat gains them all
+fn counted_at_end(
+    gc: &game_config::GameConfig,
+    mut gained: [i32; 2],
+    racks: &[Vec<u8>; 2],
+    out: Option<usize>,
+) -> [i32; 2] {
+    let held = racks
+        .each_ref()
+        .map(|rack| gc.alphabet().scaled_rack_score(rack).raw());
+    match out {
+        Some(seat) if gc.going_out_doubles() => gained[seat] += 2 * held[seat ^ 1],
+        _ => {
+            gained[0] -= held[0];
+            gained[1] -= held[1];
+            if let Some(seat) = out {
+                gained[seat] += held[0] + held[1];
+            }
+        }
+    }
+    gained
 }
 
 #[inline(always)]
@@ -13328,6 +13478,101 @@ where
                 Ok(sum / total as f64)
             }
         }
+    }
+
+    // a move and the line after it for one order of the bag's tiles
+    // (EndgameSolver::peg_line, whose limits the endgame's solve takes): each
+    // play with its seat, and the points each seat gains to the game's end
+    fn line_for_order(
+        &mut self,
+        pos: &mut InBag,
+        (play, order): (&movegen::Play, &[u8]),
+        limits: &Limits,
+    ) -> error::Returns<OrderLine> {
+        let tiles = self.gc.alphabet().len() as usize;
+        let tally = |drawn: &[u8]| {
+            let mut tally = vec![0u8; tiles];
+            for &tile in drawn {
+                tally[tile as usize] += 1;
+            }
+            tally
+        };
+        let mut order = order.to_vec();
+        let mut at = 0;
+        let mut plays = Vec::new();
+        let mut gained = [0i32; 2];
+        let mut next = Some(play.clone());
+        while pos.bag_len() > 0 {
+            let play = match next.take() {
+                Some(play) => play,
+                None => self.node_play(pos)?,
+            };
+            let seat = pos.mover;
+            match &play {
+                movegen::Play::Place { word, score, .. } => {
+                    gained[seat as usize] += score.raw();
+                    let placed = word.iter().filter(|&&tile| tile != 0).count();
+                    let to = (at + placed).min(order.len());
+                    pos.place(self.gc, &play);
+                    pos.draw(&tally(&order[at..to]));
+                    at = to;
+                }
+                movegen::Play::Exchange { tiles: thrown } if thrown.is_empty() => {
+                    let ends = pos.a_pass_ends(self.gc);
+                    plays.push((seat, play));
+                    if ends {
+                        return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, None)));
+                    }
+                    pos.pass();
+                    pos.next_turn();
+                    continue;
+                }
+                movegen::Play::Exchange { tiles: thrown } => {
+                    let zeros = if self.gc.exchanges_are_zeros() {
+                        pos.zeros.saturating_add(1)
+                    } else {
+                        0
+                    };
+                    let to = (at + thrown.len()).min(order.len());
+                    pos.exchange(&tally(&order[at..to]), &tally(thrown), zeros);
+                    at = to;
+                    order.extend_from_slice(thrown);
+                    if scoreless_turns_end(self.gc, Some(&pos.board), 0, zeros) {
+                        plays.push((seat, play));
+                        return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, None)));
+                    }
+                }
+            }
+            plays.push((seat, play));
+            pos.next_turn();
+        }
+        // the bag empty: the endgame's best line, from its solve to the end
+        self.sub.init_after_scoreless_turns(
+            &pos.board,
+            [&pos.racks[0], &pos.racks[1]],
+            u16::from(pos.passes),
+            u16::from(pos.zeros),
+        );
+        let solved = self.sub.solve_within(pos.mover, limits, &mut None)?;
+        if !solved.exact {
+            return Err("a line: a limit stopped the endgame's solve".into());
+        }
+        let mut line = Vec::new();
+        self.sub.collect_pv(pos.mover, &mut line, &mut None)?;
+        for (_, play) in line {
+            let seat = pos.mover;
+            if let movegen::Play::Place { score, .. } = &play {
+                gained[seat as usize] += score.raw();
+                pos.place(self.gc, &play);
+            }
+            plays.push((seat, play));
+            if pos.racks[seat as usize].is_empty() {
+                let out = Some(seat as usize);
+                return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, out)));
+            }
+            pos.next_turn();
+        }
+        Ok((plays, counted_at_end(self.gc, gained, &pos.racks, None)))
     }
 
     // a pass's value to its mover: the game's end where the pass answers a
