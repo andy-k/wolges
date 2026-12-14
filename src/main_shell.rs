@@ -46,9 +46,11 @@ struct Cli {
 }
 
 // what a line waits for before the lines after it run: a job's end, the end of
-// every job, or a time
+// every job, a time, or the end of a job fg brought forward (which Ctrl-C
+// stops)
 enum Waiting {
     Job(usize),
+    Fg(usize),
     Jobs,
     Until(std::time::Instant),
 }
@@ -269,10 +271,18 @@ impl Shell {
             .min()
     }
 
-    // Ctrl-C: a wait or a sleep typed ends; else the file that runs stops, and
-    // the job its line runs, the files waiting in line left to run
+    // Ctrl-C: a wait, a sleep, or an fg typed ends (the job fg brought forward
+    // stopped); else the file that runs stops, and the job its line runs, the
+    // files waiting in line left to run
     fn interrupted(&mut self, session: &mut shell_session::Session) -> error::Returns<()> {
-        if self.waiting.take().is_some() {
+        if let Some(waiting) = self.waiting.take() {
+            // the job fg brought forward stops, its work kept, as pause stops
+            // it
+            if let Waiting::Fg(n) = waiting
+                && session.has_job(n)
+            {
+                session.stop_job(n)?;
+            }
             return Ok(());
         }
         if let Some(file) = self.files.pop_front() {
@@ -294,7 +304,7 @@ impl Shell {
 // whether what a line waits for has come
 fn waited(waiting: &Waiting, session: &shell_session::Session) -> bool {
     match waiting {
-        Waiting::Job(n) => !session.job_running(*n),
+        Waiting::Job(n) | Waiting::Fg(n) => !session.job_running(*n),
         Waiting::Jobs => !session.any_running(),
         Waiting::Until(until) => std::time::Instant::now() >= *until,
     }
@@ -448,7 +458,19 @@ fn run_line(
                     None => session.kill_job(n)?,
                 }
             }
-            "fg" => session.fg_job(job_number(&strings, "fg N")?)?,
+            // as a terminal's shell brings a job to the foreground: the
+            // current job, and the lines after wait for its end, Ctrl-C
+            // stopping it
+            "fg" => {
+                let n = job_number(&strings, "fg N")?;
+                session.fg_job(n)?;
+                if session.job_running(n) {
+                    match (typed, shell.files.front_mut()) {
+                        (false, Some(file)) => file.waiting = Some(Waiting::Job(n)),
+                        _ => shell.waiting = Some(Waiting::Fg(n)),
+                    }
+                }
+            }
             "bg" => {
                 let file = shell.files.front_mut();
                 let job = file.and_then(|file| match file.waiting.take() {
