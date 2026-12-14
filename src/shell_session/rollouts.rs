@@ -379,10 +379,10 @@ impl Session {
             "pin" if out => (sim::SimChange::Resume, Some(sim::SimChange::Pin)),
             "pin" => (sim::SimChange::Pin, None),
             "unpin" => (sim::SimChange::Unpin, None),
+            // one held out already, or absent, is only unpinned
             "drop" => match was {
-                None => return Err("not a candidate".into()),
                 Some("running") => (sim::SimChange::Pause, Some(sim::SimChange::Unpin)),
-                Some(_) => return Err("not in the sim".into()),
+                _ => (sim::SimChange::Unpin, None),
             },
             "remove" => (sim::SimChange::Remove, None),
             "resume" => (sim::SimChange::Resume, None),

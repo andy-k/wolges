@@ -1358,7 +1358,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "sim drop MOVE",
-                "hold a running candidate out of the sim, its rollouts kept, unpinned",
+                "hold a candidate out of the sim, its rollouts kept, unpinned (one held out already only unpinned)",
             ),
             (
                 "sim against MOVE",
@@ -10342,7 +10342,9 @@ pub(crate) mod tests {
         run(&mut session, "sim 16").unwrap();
         run(&mut session, "sim show 3").unwrap();
         assert!(run(&mut session, "sim show").is_err());
-        assert!(run(&mut session, &format!("sim drop {}", texts[0])).is_err());
+        // one held out already is only unpinned
+        run(&mut session, &format!("sim drop {}", texts[0])).unwrap();
+        assert_eq!(running(&mut session), 0);
         // one added back comes in with what it had
         run(&mut session, &format!("sim add {}", texts[0])).unwrap();
         assert_eq!(running(&mut session), 1);
@@ -10387,7 +10389,8 @@ pub(crate) mod tests {
         let rollouts = |session: &mut Session, at: usize| candidates_of(session)[at].rollouts;
         assert_eq!(rollouts(&mut session, other), 32.0);
         assert_eq!(rollouts(&mut session, leader), 48.0);
-        assert!(run(&mut session, &format!("sim drop {other_text}")).is_err());
+        run(&mut session, &format!("sim drop {other_text}")).unwrap();
+        assert_eq!(rollouts(&mut session, other), 32.0);
         // added back with what it had; a move outside the field joins as a new
         // candidate
         run(&mut session, &format!("sim add {other_text}")).unwrap();
