@@ -411,6 +411,7 @@ fn simulate(
             turn_time: None,
             endgame_search,
             emptying_search,
+            exact_emptying: false,
         },
     )?;
     let seed = match seed {

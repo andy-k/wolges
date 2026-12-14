@@ -140,6 +140,7 @@ impl Session {
                             plies: search.plies,
                         }
                     }),
+                    exact_emptying: false,
                 };
                 let (vocab, klv) = (self.vocab()?, self.klv.clone());
                 sim::Sim::new(
