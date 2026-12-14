@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::opponent_rack::{TOLD, Told};
-use super::{GameRng, Session, say_on};
+use super::{GameRng, Session, coordinates, say_on};
 use rand::{Rng as _, SeedableRng as _};
 use std::io::Write;
 use wolges::{equity, error, kwg, move_filter, move_picker, movegen, parallelism, sim, simmer};
@@ -460,6 +460,7 @@ impl Session {
             &walk,
             &self.klv,
         );
+        let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let sim = &mut self.sim.as_mut().ok_or("no sim: sim first")?.sim;
         let best =
             (sim.candidates()).max_by(|a, b| a.objective.mean().total_cmp(&b.objective.mean()));
@@ -469,7 +470,9 @@ impl Session {
             } else {
                 ""
             };
-            write!(found, ", best {}{withdrawn}", best.play.fmt(&snapshot)?)?;
+            let text = best.play.fmt(&snapshot)?.to_string();
+            let text = coordinates::shown_text(text, flipped, dim);
+            write!(found, ", best {text}{withdrawn}")?;
         }
         found.push('\n');
         Ok(found)
@@ -485,6 +488,7 @@ impl Session {
         let walk = self.walk_vocab()?;
         let snapshot =
             movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
+        let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
         writeln!(out, "{} iterations", shell_sim.sim.iterations())?;
         let plies = shell_sim.sim.listed_plies();
@@ -499,7 +503,7 @@ impl Session {
                 out,
                 "{:>3}. {}{} [{}{}] n {}: win% {}, equity {} (spread {}, leaves {}), objective {}, static {:.3}",
                 rank + 1,
-                c.play.fmt(&snapshot)?,
+                coordinates::shown_text(c.play.fmt(&snapshot)?.to_string(), flipped, dim),
                 if c.challenged_off { " withdrawn" } else { "" },
                 c.state.name(),
                 if c.pinned { ", pinned" } else { "" },
@@ -540,9 +544,14 @@ impl Session {
         let snapshot =
             movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
         let mut out = self.out();
+        let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
+        let shown = |play: &movegen::Play| -> error::Returns<String> {
+            let text = play.fmt(&snapshot)?.to_string();
+            Ok(coordinates::shown_text(text, flipped, dim))
+        };
         let texts = (shell_sim.sim.candidates())
-            .map(|c| Ok((held.is(&c), c.play.fmt(&snapshot)?.to_string())))
+            .map(|c| Ok((held.is(&c), shown(c.play)?)))
             .collect::<error::Returns<Vec<_>>>()?;
         let other = (texts.iter().position(|(is, _)| *is)).ok_or("not a candidate")?;
         for (at, (_, text)) in texts.iter().enumerate().filter(|&(at, _)| at != other) {

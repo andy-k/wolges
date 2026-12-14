@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{Seat, Session, completed};
+use super::{Seat, Session, completed, coordinates};
 use std::io::Write;
-use wolges::{equity, error, game_state, movegen, notation, play_scorer};
+use wolges::{equity, error, game_state, matrix, movegen, notation, play_scorer};
 
 const USAGE: &str = "score MOVE ..., each MOVE as play takes it: pass, exch TILES, or 8D WORD";
 
@@ -33,7 +33,8 @@ impl Session {
             let (typed, after) = rest.split_at(taken);
             rest = after;
             if let Err(e) = self.score_one(typed, out) {
-                write_typed(out, typed)?;
+                let dim = self.game_config.board_layout().dim();
+                write_typed(out, typed, (self.flipped(), dim))?;
                 writeln!(out, ": {e}")?;
             }
         }
@@ -100,6 +101,7 @@ impl Session {
             &held_walk,
             &self.klv,
         );
+        let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let (invalid, ends) = &mut self.score_words;
         let scored = (self.play_scorer).score_play(board_snapshot, state, play, (invalid, ends));
         self.score_state = scratch;
@@ -115,11 +117,11 @@ impl Session {
             out,
             "{:>8.3} {}",
             equity::Equity::new(equity).as_f64(),
-            play.fmt(board_snapshot)?
+            coordinates::shown_text(play.fmt(board_snapshot)?.to_string(), flipped, dim)
         )?;
         if !canonical {
             write!(out, ", typed ")?;
-            write_typed(out, typed)?;
+            write_typed(out, typed, (flipped, dim))?;
         }
         let alphabet = self.game_config.alphabet();
         let starts = std::iter::once(0).chain(ends.iter().copied());
@@ -140,11 +142,16 @@ impl Session {
 }
 
 // a move as typed, its words a space apart
-fn write_typed(out: &mut impl Write, typed: &[String]) -> std::io::Result<()> {
-    for (k, word) in typed.iter().enumerate() {
-        write!(out, "{}{word}", if k == 0 { "" } else { " " })?;
-    }
-    Ok(())
+fn write_typed(
+    out: &mut impl Write,
+    typed: &[String],
+    (flipped, dim): (bool, &matrix::Dim),
+) -> std::io::Result<()> {
+    write!(
+        out,
+        "{}",
+        coordinates::shown_text(typed.join(" "), flipped, dim)
+    )
 }
 
 #[cfg(test)]

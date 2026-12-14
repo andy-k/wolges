@@ -13,6 +13,7 @@ use wolges::{
 };
 
 mod check;
+mod coordinates;
 mod evict;
 mod hooks;
 mod inference;
@@ -690,6 +691,7 @@ pub struct Session {
     listed: Option<Listed>, // the last list of moves shown
     listed_moves: Vec<(movegen::Play, bool)>, // as sim add holds each
     words_session: Option<Box<Session>>, // gcg words' own, kept for the next
+    flipped: std::sync::Arc<std::sync::atomic::AtomicBool>, // jobs share it
 }
 
 // what a move keeps of the rack (- for nothing), in the rack's order, and that
@@ -1079,6 +1081,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "show the board, each player's score and rack, the tiles unseen, and how the game ended, if it has",
     ),
     (
+        "coordinates standard|flipped",
+        "show and read the coordinates typed as standard (rows numbered, columns lettered: 8D across, D8 down, as at first) or flipped (rows lettered, columns numbered: H4 across, 4H down), and say which; the log, save, and GCG files stay standard, as does a file sourced",
+    ),
+    ("coordinates", "say how coordinates are shown and typed"),
+    (
         "list",
         "list the moves, a row each, under each the words it formed that the lexicon lacks (whether they stood or were taken back) and its notes",
     ),
@@ -1379,6 +1386,7 @@ impl Session {
             listed: None,
             listed_moves: Vec::new(),
             words_session: None,
+            flipped: Default::default(),
         })
     }
 
@@ -1394,6 +1402,12 @@ impl Session {
         words: &[String],
         typed: bool,
     ) -> error::Returns<Option<usize>> {
+        // a coordinate typed flipped is read, and logged, as standard; a
+        // file's are standard already
+        let standard = typed.then(|| self.typed_standard(words)).flatten();
+        let words = standard.as_deref().unwrap_or(words);
+        let joined = standard.as_ref().map(|words| words.join(" "));
+        let line = joined.as_deref().unwrap_or(line);
         let written = self.numbers_written_out(words)?;
         let words = written.as_deref().unwrap_or(words);
         let joined = written.as_ref().map(|words| words.join(" "));
@@ -1661,6 +1675,7 @@ impl Session {
         self.table_reserve = other.table_reserve;
         self.infer_fuzz = other.infer_fuzz;
         self.weigh_passes = other.weigh_passes;
+        self.flipped.clone_from(&other.flipped);
         self.printer.clone_from(&other.printer);
         self.printing = false;
         self.kibitz = None;
@@ -1941,7 +1956,7 @@ impl Session {
                     &held_walk,
                     &self.klv,
                 );
-                let text = play.fmt(board_snapshot)?;
+                let text = self.shown_play(play, board_snapshot)?;
                 let withdrawn = if *withdrawn { " withdrawn" } else { "" };
                 format!("{text}{withdrawn}")
             }
@@ -1985,10 +2000,13 @@ impl Session {
                 &self.walk_vocab()?,
                 &self.klv.clone(),
             );
+            let flipped = self.flipped();
             let name = |play: &movegen::Play| -> error::Returns<String> {
                 let board_snapshot =
                     movegen::BoardSnapshot::new(&state.board_tiles, game_config, walk, klv);
-                Ok(play.fmt(&board_snapshot)?.to_string())
+                let text = play.fmt(&board_snapshot)?.to_string();
+                let dim = game_config.board_layout().dim();
+                Ok(coordinates::shown_text(text, flipped, dim))
             };
             // the changes asked for, made to the best move's search
             if let Some((_, search)) = searches.iter_mut().find(|(its, _)| its.is_none()) {
@@ -2027,14 +2045,15 @@ impl Session {
                 n => format!(", for its rack topped up with {n} unknown tiles"),
             };
             let best = match &solved.best_move {
-                Some(play) => play
-                    .fmt(&movegen::BoardSnapshot::new(
+                Some(play) => self.shown_play(
+                    play,
+                    &movegen::BoardSnapshot::new(
                         &state.board_tiles,
                         &self.game_config,
                         &self.walk_vocab()?,
                         &self.klv,
-                    ))?
-                    .to_string(),
+                    ),
+                )?,
                 None => "none".to_string(),
             };
             writeln!(
@@ -2133,7 +2152,7 @@ impl Session {
                 out,
                 "{:>3}. {}: win% {:.4}, expected game margin {margin}{}{}",
                 at + 1,
-                row.play.fmt(&snapshot)?,
+                self.shown_play(&row.play, &snapshot)?,
                 row.win_pct * 100.0,
                 if row.exact { "" } else { " (provisional)" },
                 if row.cut { ", cut" } else { "" },
@@ -2206,7 +2225,7 @@ impl Session {
                 out,
                 "{:>3}. {}: the side to move gains {gains} on the spread from here{}",
                 at + 1,
-                row.play.fmt(&snapshot)?,
+                self.shown_play(&row.play, &snapshot)?,
                 if row.exact { "" } else { " (provisional)" },
             )?;
         }
@@ -2347,7 +2366,7 @@ impl Session {
                     session.out(),
                     "player {}: {}",
                     mover + 1,
-                    session.computer_says(&play)?
+                    session.shown_text(session.computer_says(&play)?)
                 )?;
                 Ok(())
             })?;
@@ -3326,7 +3345,11 @@ impl Session {
                 // run and logged as the move it chose, so that a replay makes
                 // the same move however the sim went
                 return self.run_as_played(&play, |session, line| {
-                    writeln!(session.out(), "bot: {line}")?;
+                    writeln!(
+                        session.out(),
+                        "bot: {}",
+                        session.shown_text(line.to_string())
+                    )?;
                     Ok(())
                 });
             }
@@ -3419,6 +3442,10 @@ impl Session {
                 return Err("nothing runs in the background".into());
             }
             "hooks" => return self.hooks(args, &mut std::io::stdout()),
+            "coordinates" => {
+                let mut out = self.out();
+                return self.coordinates_command(args, &mut out);
+            }
             "check" => return self.check(args, &mut std::io::stdout()),
             "value" => return self.value(args, &mut std::io::stdout()),
             "score" => return self.score(args, &mut std::io::stdout()),
@@ -3762,10 +3789,13 @@ impl Session {
             &self.walk_vocab()?,
             &self.klv.clone(),
         );
+        let flipped = self.flipped();
         let name = |play: &movegen::Play| -> error::Returns<String> {
             let board_snapshot =
                 movegen::BoardSnapshot::new(&state.board_tiles, game_config, walk, klv);
-            Ok(play.fmt(&board_snapshot)?.to_string())
+            let text = play.fmt(&board_snapshot)?.to_string();
+            let dim = game_config.board_layout().dim();
+            Ok(coordinates::shown_text(text, flipped, dim))
         };
         let flags = (self.pass_stop, self.pass_ended);
         let how_far = self.how_far.clone();
@@ -4110,7 +4140,7 @@ impl Session {
         }
         let listed = places
             .iter()
-            .map(|(at, score)| format!("{at} {word} {score}"))
+            .map(|(at, score)| self.shown_text(format!("{at} {word} {score}")))
             .collect::<Vec<_>>()
             .join(", ");
         Err(match wanted {
@@ -4451,10 +4481,12 @@ impl Session {
     fn board_rows(&self) -> error::Returns<()> {
         let mut out = self.out();
         let alphabet = self.game_config.alphabet();
-        display::print_board(
+        display::write_board_labeled(
+            &mut std::io::stdout(),
             alphabet,
             self.game_config.board_layout(),
             &self.state.board_tiles,
+            self.flipped(),
         )?;
         let turn = self.state.turn as usize;
         for (i, player) in self.state.players.iter().enumerate() {
@@ -4527,12 +4559,15 @@ impl Session {
                     None => write!(
                         out,
                         "{}",
-                        turn.play.fmt(&movegen::BoardSnapshot::new(
-                            &board.board_tiles,
-                            &self.game_config,
-                            walk,
-                            &self.klv
-                        ))?
+                        self.shown_play(
+                            &turn.play,
+                            &movegen::BoardSnapshot::new(
+                                &board.board_tiles,
+                                &self.game_config,
+                                walk,
+                                &self.klv
+                            )
+                        )?
                     )?,
                 }
                 if turn.withdrawn() {
@@ -4705,7 +4740,7 @@ impl Session {
                 "{:>3}. {:>8.3} {} {}",
                 i + 1,
                 valued.equity.as_f64(),
-                valued.play.fmt(board_snapshot)?,
+                self.shown_play(&valued.play, board_snapshot)?,
                 kept_text(alphabet, &self.klv, rack, &valued.play),
             )?;
         }
@@ -4806,7 +4841,7 @@ impl Session {
                 let gap = best.equity.as_f64() - equity.as_f64();
                 let best_text = format!(
                     "{} {}",
-                    best.play.fmt(board_snapshot)?,
+                    self.shown_play(&best.play, board_snapshot)?,
                     kept_text(
                         self.game_config.alphabet(),
                         &self.klv,
@@ -4872,7 +4907,11 @@ impl Session {
             .into());
         }
         self.run_as_played(&play, |session, line| {
-            writeln!(session.out(), "{n}: {line}")?;
+            writeln!(
+                session.out(),
+                "{n}: {}",
+                session.shown_text(line.to_string())
+            )?;
             Ok(())
         })?;
         if withdrawn {
@@ -5002,10 +5041,12 @@ impl Session {
                 dynamic_leaves: None,
             })?;
         let mut out = self.out();
+        let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
         for (i, valued) in self.move_generator.plays.iter().enumerate() {
             let equity = valued.equity.as_f64();
             let shown = valued.play.fmt(board_snapshot)?.to_string();
+            let shown = coordinates::shown_text(shown, flipped, dim);
             match infer::reply_to(
                 tables,
                 &mut self.infer_generator,
@@ -6011,12 +6052,15 @@ impl Session {
                 i + 1,
                 mover + 1,
                 self.rack_text(mover, &state.players[mover].rack),
-                play.fmt(&movegen::BoardSnapshot::new(
-                    &state.board_tiles,
-                    &self.game_config,
-                    walk,
-                    &self.klv
-                ))?
+                self.shown_play(
+                    play,
+                    &movegen::BoardSnapshot::new(
+                        &state.board_tiles,
+                        &self.game_config,
+                        walk,
+                        &self.klv
+                    )
+                )?
             ));
             state.play(&self.game_config, &mut rng, play)?;
             state.next_turn()?;
