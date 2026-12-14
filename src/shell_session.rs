@@ -3383,18 +3383,18 @@ impl Session {
                 let note = challenged
                     .as_ref()
                     .filter(|(.., named)| !named.is_empty())
-                    .map(|(.., named)| {
+                    .map(|(.., named)| -> error::Returns<String> {
                         let alphabet = self.game_config.alphabet();
-                        let text = |word: &Vec<u8>| {
-                            word.iter()
-                                .map(|&tile| alphabet.of_board(tile).unwrap_or("?"))
-                                .collect::<String>()
-                        };
-                        format!(
-                            "challenged {}",
-                            named.iter().map(text).collect::<Vec<_>>().join(" ")
-                        )
-                    });
+                        let mut text = String::from("challenged");
+                        for word in named {
+                            text.push(' ');
+                            for &tile in word {
+                                text.push_str(alphabet.of_board(tile).ok_or("a tile has no name")?);
+                            }
+                        }
+                        Ok(text)
+                    })
+                    .transpose()?;
                 let by_hand = words[0] == "withdraw";
                 let withdraw = by_hand || words_stand == Some(false);
                 // after the game's last move there is no turn to lose

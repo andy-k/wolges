@@ -133,7 +133,11 @@ impl Session {
             };
             write!(out, "{before}")?;
             for &tile in &invalid[from..to] {
-                write!(out, "{}", alphabet.of_board(tile).unwrap_or("?"))?;
+                write!(
+                    out,
+                    "{}",
+                    alphabet.of_board(tile).ok_or("a tile has no name")?
+                )?;
             }
         }
         writeln!(out)?;
