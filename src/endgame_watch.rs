@@ -112,8 +112,9 @@ pub fn memory_limit(gb: f64) -> error::Returns<Option<endgame::MemoryLimit>> {
 const CLOCK_CADENCE: u64 = 1024;
 
 // a listener that prints a solve's progress with print: each finished depth,
-// and the counts every ten seconds, with the time since it began on the clock
-// it keeps, which it reads once every CLOCK_CADENCE nodes
+// and the counts once a second, as a sim's progress is said, with the time
+// since it began on the clock it keeps, which it reads once every
+// CLOCK_CADENCE nodes
 #[inline(always)]
 pub fn ticking(
     mut print: impl FnMut(&endgame::Progress, std::time::Duration) -> error::Returns<()> + 'static,
@@ -127,7 +128,7 @@ pub fn ticking(
             if !nodes.is_multiple_of(CLOCK_CADENCE) {
                 return Ok(());
             }
-            let periods = u64::try_from(t0.elapsed().as_millis() / 10000)?;
+            let periods = t0.elapsed().as_secs();
             if periods == tick_periods {
                 return Ok(());
             }
