@@ -693,7 +693,7 @@ mod tests {
     // tiles unseen, as under any rules, to the end
     #[test]
     fn threats_weigh_woadwage_plays() {
-        for rules in ["rules woadwage-english", "rules jumbled-woadwage-english"] {
+        for rules in ["preset woadwage-english", "preset jumbled-woadwage-english"] {
             let mut session = session();
             run(&mut session, rules).unwrap();
             let kwg = std::sync::Arc::new(super::super::tests::tiny_lexicon());

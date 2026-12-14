@@ -11,10 +11,9 @@ pub struct GameArgs {
     #[arg(
         long,
         value_name = "NAME",
-        default_value = "english",
-        help = "a bundled preset, by its name"
+        help = "a bundled preset, by its name (english if no --preset-file)"
     )]
-    preset: String,
+    preset: Option<String>,
     #[arg(
         long,
         value_name = "FILE",
@@ -108,15 +107,30 @@ impl GameArgs {
     // a preset file and the files the options give are read from disk.
     #[inline]
     pub fn make_game_config(&self) -> error::Returns<game_config::GameConfig> {
-        game_config::Options {
-            preset: match &self.preset_file {
-                Some(file) => game_config::Source::File(file),
-                None => game_config::Source::Name(&self.preset),
+        self.make_game_config_on(None)
+    }
+
+    // as make_game_config; with a game config given, made of it instead of the
+    // preset (which is not read), the options replacing only their parts
+    #[inline]
+    pub fn make_game_config_on(
+        &self,
+        given: Option<&game_config::GameConfig>,
+    ) -> error::Returns<game_config::GameConfig> {
+        let options = game_config::Options {
+            preset: match (&self.preset_file, &self.preset) {
+                (Some(file), _) => game_config::Source::File(file),
+                (None, Some(name)) => game_config::Source::Name(name),
+                (None, None) => game_config::Source::Name("english"),
             },
             tiles: source(self.tiles.as_deref(), self.tiles_file.as_deref()),
             board: source(self.board.as_deref(), self.board_file.as_deref()),
             keys: &self.rules.keys,
+        };
+        let read_file = |path: &str| Ok(std::fs::read_to_string(path)?);
+        match given {
+            Some(given) => options.applied_to(given.clone(), &read_file),
+            None => options.make_game_config(&read_file),
         }
-        .make_game_config(&|path| Ok(std::fs::read_to_string(path)?))
     }
 }

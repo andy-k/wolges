@@ -4,7 +4,7 @@
 // themselves, which save writes out and source replays to build the same state
 // again
 
-use crate::{endgame_watch, run_line};
+use crate::{endgame_watch, game_args, run_line};
 use rand::{Rng, SeedableRng};
 use std::io::Write;
 use wolges::{
@@ -894,6 +894,34 @@ struct Ranked {
     equity: f64,
 }
 
+const PRESET_USAGE: &str =
+    "preset NAME [flags], preset --file FILE [flags], or preset FLAGS (a flag at least)";
+
+// the words after preset, parsed by the flags of the programs' game options
+// (game_args::GameArgs): a bundled preset's name first, or --file and a preset
+// file, in place of --preset and --preset-file, or neither; and whether they
+// name a preset (a name or a file). An error is clap's, help (--help) among
+// them
+fn preset_args(words: &[String]) -> Result<(game_args::GameArgs, bool), clap::Error> {
+    let command = <game_args::GameArgs as clap::Args>::augment_args(
+        clap::Command::new("preset")
+            .no_binary_name(true)
+            .color(clap::ColorChoice::Never),
+    )
+    .mut_arg("preset", |arg| {
+        arg.long(None)
+            .index(1)
+            .help("a bundled preset, by its name")
+    })
+    .mut_arg("preset_file", |arg| arg.long("file"));
+    let matches = command.try_get_matches_from(words)?;
+    let named = ["preset", "preset_file"]
+        .iter()
+        .any(|id| matches.get_one::<String>(id).is_some());
+    let game_args = <game_args::GameArgs as clap::FromArgMatches>::from_arg_matches(&matches)?;
+    Ok((game_args, named))
+}
+
 // a file name from a home directory, as the path it names: ~ alone, or ~ and a
 // separator and the rest, from the home directory; ~user the same, from that
 // user's. None for every other name, and for a home not found (an unknown
@@ -985,8 +1013,16 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks)",
             ),
             (
-                "rules NAME [jumbled]",
-                "play by a bundled preset's rules (tiles, board, rack size, ...), ending the game; with jumbled, its tiles and board under the jumbled rules, a word's letters played in any order",
+                "preset NAME [flags]",
+                "play by a bundled preset's rules (tiles, board, rack size, ...), ending the game; each flag replaces a part of it, as in the programs' game options: --tiles NAME or --tiles-file FILE, --board NAME or --board-file FILE, and a flag for each rules key of a preset file, taking its values (--rules classic|jumbled|woadwage|jumbled-woadwage, --rack-size N, ...; preset --help lists them all)",
+            ),
+            (
+                "preset --file FILE [flags]",
+                "play by the rules of FILE, a preset file read as the line runs and never again (an edit of it plays only once preset --file reads it again), as preset NAME plays by a bundled preset's, with the same flags",
+            ),
+            (
+                "preset FLAGS",
+                "change only the parts of the rules played by that the flags give, as preset NAME takes them, keeping the rest, ending the game",
             ),
             (
                 "new [SEED]",
@@ -1473,7 +1509,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "gcg save",
-                "write the whole game again to its file, the one gcg load read or gcg save last wrote (new, position, cgp load, and rules start a game with none)",
+                "write the whole game again to its file, the one gcg load read or gcg save last wrote (new, position, cgp load, and preset start a game with none)",
             ),
             (
                 "gcg load FILE",
@@ -2801,19 +2837,35 @@ impl Session {
         }
         // a file (or the directory of cd) named from ~ or ~user is found in
         // that home directory, the line logged as typed (none of these
-        // commands takes another word starting with ~)
+        // commands takes another word starting with ~); preset names a file
+        // only after --file, --tiles-file, or --board-file, or joined to one
+        // by =
         const NAMES_FILES: &[&str] = &[
             "cd", "cgp", "evict", "gcg", "infer", "leaves", "lexicon", "prune", "save",
         ];
+        const PRESET_FILE_FLAGS: &[&str] = &["--file", "--tiles-file", "--board-file"];
+        let home = |at: usize, word: &str| -> Option<String> {
+            let path = |word| home_path(word).map(|path| path.to_string_lossy().into_owned());
+            if at == 0 {
+                None
+            } else if NAMES_FILES.contains(&words[0].as_str()) {
+                path(word)
+            } else if words[0] != "preset" {
+                None
+            } else if PRESET_FILE_FLAGS.contains(&words[at - 1].as_str()) {
+                path(word)
+            } else {
+                let (flag, file) = word.split_once('=')?;
+                (PRESET_FILE_FLAGS.contains(&flag))
+                    .then(|| path(file))
+                    .flatten()
+                    .map(|file| format!("{flag}={file}"))
+            }
+        };
         let from_home;
-        let words = if NAMES_FILES.contains(&words[0].as_str())
-            && words[1..].iter().any(|word| home_path(word).is_some())
-        {
+        let words = if (words.iter().enumerate()).any(|(at, word)| home(at, word).is_some()) {
             from_home = (words.iter().enumerate())
-                .map(|(at, word)| match home_path(word) {
-                    Some(path) if at > 0 => path.to_string_lossy().into_owned(),
-                    _ => word.clone(),
-                })
+                .map(|(at, word)| home(at, word).unwrap_or_else(|| word.clone()))
                 .collect::<Vec<_>>();
             &from_home[..]
         } else {
@@ -2896,24 +2948,40 @@ impl Session {
                 }
                 String::new()
             }
-            "rules" => {
-                let (name, jumbled) = match args {
-                    [name] => (name, false),
-                    [name, jumbled] if jumbled == "jumbled" => (name, true),
-                    _ => return Err("rules NAME [jumbled]".into()),
-                };
-                // made from what the line gives each time it runs
-                let game_config = game_config::Options {
-                    preset: game_config::Source::Name(name),
-                    tiles: None,
-                    board: None,
-                    keys: if jumbled {
-                        &[("rules", "jumbled")]
-                    } else {
-                        &[]
-                    },
+            "preset" => {
+                if args.is_empty() {
+                    return Err(PRESET_USAGE.into());
                 }
-                .make_game_config(&|path| Ok(std::fs::read_to_string(path)?))?;
+                let (game_args, named) = match preset_args(args) {
+                    Ok(parsed) => parsed,
+                    // preset --help lists the flags, changing nothing
+                    Err(err) if err.kind() == clap::error::ErrorKind::DisplayHelp => {
+                        return Ok(write!(self.out(), "{}", err.render())?);
+                    }
+                    // the usage, and clap's first paragraph, its lines joined
+                    Err(err) => {
+                        let rendered = err.render().to_string();
+                        let first = (rendered.lines())
+                            .take_while(|line| !line.trim().is_empty())
+                            .map(str::trim)
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        return Err(format!(
+                            "{PRESET_USAGE} ({})",
+                            first.strip_prefix("error: ").unwrap_or(&first)
+                        )
+                        .into());
+                    }
+                };
+                // the rules made afresh each time the line runs: every part
+                // from the preset it names (a bundled one, or a file read as
+                // the line runs, never again after), then its flags; with
+                // flags alone, the rules played by, only the flags' parts
+                // changed
+                let game_config = match named {
+                    true => game_args.make_game_config()?,
+                    false => game_args.make_game_config_on(Some(&self.game_config))?,
+                };
                 self.use_rules(std::sync::Arc::new(game_config))?;
                 String::new()
             }
@@ -8481,16 +8549,16 @@ pub(crate) mod tests {
         let mut session = session();
         let read = session.kwg().unwrap().clone();
         assert!(read.has_gaddag());
-        run(&mut session, "rules english jumbled").unwrap();
+        run(&mut session, "preset english --rules jumbled").unwrap();
         let made = session.kwg().unwrap().clone();
         assert!(!made.has_gaddag());
         assert!(made.dawg_holds_alphagrams());
         for line in ["new 7", "rack AETAETE", "gen 3"] {
             run(&mut session, line).unwrap();
         }
-        run(&mut session, "rules english").unwrap();
+        run(&mut session, "preset english").unwrap();
         assert!(std::sync::Arc::ptr_eq(session.kwg().unwrap(), &read));
-        run(&mut session, "rules english jumbled").unwrap();
+        run(&mut session, "preset english --rules jumbled").unwrap();
         assert!(std::sync::Arc::ptr_eq(session.kwg().unwrap(), &made));
         let made_gone = std::sync::Arc::downgrade(&made);
         drop(made);
@@ -8554,14 +8622,227 @@ pub(crate) mod tests {
     #[test]
     fn rules_are_made_each_time_and_the_old_let_go() {
         let mut session = session();
-        run(&mut session, "rules english").unwrap();
+        run(&mut session, "preset english").unwrap();
         let english = std::sync::Arc::downgrade(&session.game_config);
-        run(&mut session, "rules french").unwrap();
+        run(&mut session, "preset french").unwrap();
         assert!(english.upgrade().is_none());
-        run(&mut session, "rules english").unwrap();
+        run(&mut session, "preset english").unwrap();
         let again = std::sync::Arc::downgrade(&session.game_config);
-        run(&mut session, "rules english").unwrap();
+        run(&mut session, "preset english").unwrap();
         assert!(again.upgrade().is_none());
+    }
+
+    // preset takes a bundled preset by name only, and a preset file only after
+    // --file, a name never read as a file nor a file taken as a name, the same
+    // for --tiles and --tiles-file, and --board and --board-file; only a file
+    // is found from ~, and a preset line that fails changes nothing
+    #[test]
+    fn preset_takes_a_name_or_a_file_after_file() {
+        let mut session = session();
+        run(&mut session, "preset english").unwrap();
+        let english = session.game_config.clone();
+        let failed = |session: &mut Session, line: &str| {
+            let failed = run(session, line).err().unwrap().to_string();
+            assert!(
+                std::sync::Arc::ptr_eq(&session.game_config, &english),
+                "{line}"
+            );
+            failed
+        };
+        assert_eq!(failed(&mut session, "preset"), PRESET_USAGE);
+        for (line, why) in [
+            (
+                "preset --file",
+                "a value is required for '--file <FILE>' but none was supplied",
+            ),
+            ("preset english mixed", "unexpected argument 'mixed' found"),
+            (
+                "preset english --jumbled",
+                "unexpected argument '--jumbled' found",
+            ),
+            (
+                "preset english --file a",
+                "the argument '[NAME]' cannot be used with '--file <FILE>'",
+            ),
+            (
+                "preset english --tiles english --tiles-file a",
+                "the argument '--tiles <NAME>' cannot be used with '--tiles-file <FILE>'",
+            ),
+            (
+                "preset english --rules jumbled --rules classic",
+                "the argument '--rules <classic|jumbled|woadwage|jumbled-woadwage>' cannot be used multiple times",
+            ),
+        ] {
+            assert_eq!(
+                failed(&mut session, line),
+                format!("{PRESET_USAGE} ({why})"),
+                "{line}"
+            );
+        }
+        for (line, why) in [
+            (
+                "preset --file english",
+                "\"english\" is not a readable file",
+            ),
+            (
+                "preset --file=english --rules jumbled",
+                "\"english\" is not a readable file",
+            ),
+            (
+                "preset no-such-file-of-wolges.txt",
+                "\"no-such-file-of-wolges.txt\" is not a bundled preset (catalan, ",
+            ),
+            (
+                "preset ~no-such-file-of-wolges.txt",
+                "\"~no-such-file-of-wolges.txt\" is not a bundled preset",
+            ),
+            (
+                "preset english --tiles-file english",
+                "\"english\" is not a readable file",
+            ),
+            (
+                "preset english --tiles ~no-such-file-of-wolges.txt",
+                "\"~no-such-file-of-wolges.txt\" is not bundled tiles",
+            ),
+            (
+                "preset english --board-file super",
+                "\"super\" is not a readable file",
+            ),
+            (
+                "preset english --board round",
+                "\"round\" is not a bundled board (standard, super)",
+            ),
+            (
+                "preset english --rules chess",
+                "\"chess\" is not classic, jumbled, woadwage, or jumbled-woadwage",
+            ),
+            (
+                "preset english --going-out-doubles maybe",
+                "\"maybe\" is not yes or no",
+            ),
+            (
+                "preset english --rack-size seven",
+                "rack-size \"seven\": invalid digit found in string",
+            ),
+        ] {
+            let unread = failed(&mut session, line);
+            assert!(unread.starts_with(why), "{line}: {unread}");
+        }
+        let home = std::env::home_dir().unwrap();
+        let sep = std::path::MAIN_SEPARATOR;
+        let at = home.join("no-such-file-of-wolges");
+        for line in [
+            format!("preset --file ~{sep}no-such-file-of-wolges"),
+            format!("preset --file=~{sep}no-such-file-of-wolges"),
+            format!("preset english --tiles-file ~{sep}no-such-file-of-wolges"),
+            format!("preset english --board-file=~{sep}no-such-file-of-wolges"),
+        ] {
+            let unread = failed(&mut session, &line);
+            assert!(
+                unread.starts_with(&format!(
+                    "{:?} is not a readable file",
+                    at.to_string_lossy()
+                )),
+                "{line}: {unread}"
+            );
+        }
+    }
+
+    // a preset file is read as preset --file runs, the file as it is then the
+    // one played by; an edit of it after plays only once it is read again
+    #[test]
+    fn a_preset_file_is_read_as_preset_runs() {
+        let dir = format!(
+            "{}/target/shell-preset-file-{}",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{dir}/p.txt");
+        let text = |rack_size: u8| {
+            format!(
+                "tiles english\nboard standard\nrules classic\nrack-size {rack_size}\n\
+                 bingo-bonus 7:50\nplayers 2\npasses-to-end 6\nchallenges-are-passes no\n\
+                 zeros-to-end 6\nzeros-can-end-empty-board yes\nexchanges-are-zeros yes\n\
+                 exchanges unlimited\nexchange-limit 7\ngoing-out-doubles yes\n"
+            )
+        };
+        let mut session = session();
+        for rack_size in [7, 8] {
+            std::fs::write(&path, text(rack_size)).unwrap();
+            run(&mut session, &format!("preset --file {path}")).unwrap();
+            assert_eq!(session.game_config.rack_size(), rack_size);
+        }
+        // edited, it changes nothing till read again
+        std::fs::write(&path, text(7)).unwrap();
+        run(&mut session, "new 7").unwrap();
+        run(&mut session, "preset --players 2").unwrap();
+        assert_eq!(session.game_config.rack_size(), 8);
+        run(&mut session, &format!("preset --file {path}")).unwrap();
+        assert_eq!(session.game_config.rack_size(), 7);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    // each flag of preset replaces its part of the preset, as the programs'
+    // game options do; flags alone replace their parts of the rules played by,
+    // the rest kept; and preset --help lists the flags, changing nothing
+    #[test]
+    fn preset_flags_replace_the_parts_of_the_preset() {
+        let mut session = session();
+        run(&mut session, "preset english").unwrap();
+        let line = "preset english --tiles super-english --board super --rack-size 8 --players 3 \
+                    --bingo-bonus 7:25,8:50 --zeros-to-end 4 --passes-to-end 2 \
+                    --zeros-can-end-empty-board no --challenges-are-passes yes \
+                    --exchanges-are-zeros no --exchanges 5 --exchange-limit 3 \
+                    --going-out-doubles no --rules woadwage";
+        run(&mut session, line).unwrap();
+        let gc = session.game_config.clone();
+        assert_eq!(gc.alphabet().num_tiles(), 200);
+        assert_eq!(gc.board_layout().dim().rows, 21);
+        assert_eq!(gc.rack_size(), 8);
+        assert_eq!(gc.num_players(), 3);
+        assert_eq!(gc.num_played_bonus(7), 25);
+        assert_eq!(gc.num_played_bonus(8), 50);
+        assert_eq!(gc.num_zeros_to_end(), 4);
+        assert_eq!(gc.num_passes_to_end(), 2);
+        assert!(!gc.zeros_can_end_empty_board());
+        assert!(gc.challenges_are_passes());
+        assert!(!gc.exchanges_are_zeros());
+        assert_eq!(gc.exchanges_allowed_per_player(), 5);
+        assert_eq!(gc.exchange_tile_limit(), 3);
+        assert!(!gc.going_out_doubles());
+        assert!(matches!(gc.game_rules(), game_config::GameRules::Woadwage));
+        // flags alone: the rules as they were, but for the flags' parts
+        run(&mut session, "preset --rules jumbled").unwrap();
+        let jumbled = session.game_config.clone();
+        assert!(matches!(
+            jumbled.game_rules(),
+            game_config::GameRules::Jumbled
+        ));
+        assert_eq!(jumbled.rack_size(), 8);
+        assert_eq!(jumbled.board_layout().dim().rows, 21);
+        // a rack of 7 holds no bonus for 8 tiles, so the bonus goes with it
+        run(
+            &mut session,
+            "preset --rules woadwage --rack-size 7 --bingo-bonus 7:25",
+        )
+        .unwrap();
+        assert!(matches!(
+            session.game_config.game_rules(),
+            game_config::GameRules::Woadwage
+        ));
+        assert_eq!(session.game_config.rack_size(), 7);
+        assert_eq!(session.game_config.num_players(), 3);
+        run(&mut session, "preset english").unwrap();
+        assert_eq!(session.game_config.rack_size(), 7);
+        assert_eq!(session.game_config.board_layout().dim().rows, 15);
+        // --help writes the flags and logs nothing
+        let held = session.game_config.clone();
+        let logged = log_of(&session);
+        run(&mut session, "preset --help").unwrap();
+        assert!(std::sync::Arc::ptr_eq(&session.game_config, &held));
+        assert_eq!(log_of(&session), logged);
     }
 
     // english jumbled: the english tiles and board under the jumbled rules, a
@@ -8569,9 +8850,9 @@ pub(crate) mod tests {
     #[test]
     fn rules_jumbled_are_their_presets_under_the_jumbled_rules() {
         let mut session = session();
-        run(&mut session, "rules english").unwrap();
+        run(&mut session, "preset english").unwrap();
         let english = session.game_config.clone();
-        run(&mut session, "rules english jumbled").unwrap();
+        run(&mut session, "preset english --rules jumbled").unwrap();
         let jumbled = session.game_config.clone();
         assert!(matches!(
             english.game_rules(),
@@ -8583,7 +8864,7 @@ pub(crate) mod tests {
         ));
         let dims = [&jumbled, &english].map(|rules| rules.board_layout().dim());
         assert_eq!(dims.map(|dim| (dim.rows, dim.cols)), [(15, 15); 2]);
-        assert!(run(&mut session, "rules english mixed").is_err());
+        assert!(run(&mut session, "preset english mixed").is_err());
     }
 
     // the tables built for rules are let go when the rules change, those built
@@ -8592,7 +8873,7 @@ pub(crate) mod tests {
     #[inline]
     fn tables_built_again_over_a_rules_change_are_as_built_fresh() {
         let mut session = session();
-        run(&mut session, "rules english").unwrap();
+        run(&mut session, "preset english").unwrap();
         let ran = |session: &mut Session| {
             for line in GAME {
                 run(session, line).unwrap();
@@ -8601,8 +8882,8 @@ pub(crate) mod tests {
         ran(&mut session);
         let vocab = session.vocab().unwrap();
         let kept = session.kept_leaves().unwrap();
-        run(&mut session, "rules french").unwrap();
-        run(&mut session, "rules english").unwrap();
+        run(&mut session, "preset french").unwrap();
+        run(&mut session, "preset english").unwrap();
         ran(&mut session);
         let again = session.vocab().unwrap();
         assert_eq!(session.kept_leaves().unwrap(), kept);
@@ -10113,7 +10394,7 @@ pub(crate) mod tests {
             run(&mut first, line).unwrap();
         }
         let english = first.game_config.alphabet().len();
-        run(&mut first, "rules polish").unwrap();
+        run(&mut first, "preset polish").unwrap();
         assert!(first.game.is_none());
         assert!(run(&mut first, "play 8G AT").is_err());
         let polish = first.game_config.alphabet().len();
@@ -10122,16 +10403,16 @@ pub(crate) mod tests {
         let rack = &first.state.players[0].rack;
         assert_eq!(rack.len(), 7);
         assert!(rack.iter().all(|&t| t < polish));
-        assert!(run(&mut first, "rules klingon").is_err());
+        assert!(run(&mut first, "preset klingon").is_err());
         assert!(first.game.is_some());
         assert_eq!(log_of(&first).last().unwrap(), "new 7");
-        assert!(log_of(&first).iter().any(|i| i == "rules polish"));
+        assert!(log_of(&first).iter().any(|i| i == "preset polish"));
         let mut second = session();
         for line in &log_of(&first) {
             run(&mut second, line).unwrap();
         }
         assert_eq!(snapshot(&second), snapshot(&first));
-        run(&mut first, "rules english").unwrap();
+        run(&mut first, "preset english").unwrap();
         assert_eq!(first.game_config.alphabet().len(), english);
         assert!(first.game.is_none());
     }
@@ -10143,7 +10424,7 @@ pub(crate) mod tests {
         // 27, stay under polish rules and go at a change to english
         use wolges::bites;
         let mut session = session();
-        run(&mut session, "rules polish").unwrap();
+        run(&mut session, "preset polish").unwrap();
         let words: Vec<bites::Bites> = vec![[1u8, 30][..].into(), [30u8, 1][..].into()];
         let graph = |content, words: &[bites::Bites]| {
             build::build_big(
@@ -10170,7 +10451,7 @@ pub(crate) mod tests {
             session.klv.leave_range(),
             (equity::Equity::ZERO, equity::Equity::new(1500))
         );
-        run(&mut session, "rules english").unwrap();
+        run(&mut session, "preset english").unwrap();
         assert!(session.kwg.is_none());
         assert_eq!(
             session.klv.leave_range(),
@@ -11112,7 +11393,7 @@ pub(crate) mod tests {
         for start in [
             line,
             format!("cgp load {board} / 0/0 0"),
-            "rules english".into(),
+            "preset english".into(),
         ] {
             run(&mut session, "nick 1 ann").unwrap();
             run(&mut session, &start).unwrap();
@@ -13494,7 +13775,7 @@ pub(crate) mod tests {
         assert_eq!(at(lines[0], "(total"), at(lines[1], "(total"), "{text}");
         // a rack of a tile written as several characters (Catalan's L, middle
         // dot, L) counts each one: the column after it lines up
-        run(&mut session, "rules catalan").unwrap();
+        run(&mut session, "preset catalan").unwrap();
         for line in ["new 7", "rack L\u{b7}LAAEEI", "play pass", "play pass"] {
             run(&mut session, line).unwrap();
         }
@@ -14516,7 +14797,7 @@ pub(crate) mod tests {
         run(&mut loaded, &format!("cgp load {line}")).unwrap();
         no_file(&mut loaded);
         run(&mut loaded, &format!("gcg load {first}")).unwrap();
-        run(&mut loaded, "rules english").unwrap();
+        run(&mut loaded, "preset english").unwrap();
         run(&mut loaded, "new 7").unwrap();
         no_file(&mut loaded);
         std::fs::remove_file(&first).unwrap();
