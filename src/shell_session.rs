@@ -532,6 +532,9 @@ fn bot_files(bot: &move_picker::BotArgs) -> error::Returns<BotFiles> {
 // are built once), as is each sim and solver that uses them, so that either
 // can be kept between commands and evict gives back what nothing uses
 
+// a flag one thread raises and others read, each holding a share of it
+type Flag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
 // an endgame solver the shell keeps for a lexicon, made at its first use
 type ShellSolver = endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>;
 type AnySolver<const TWO_SEATS: bool> =
@@ -685,7 +688,7 @@ struct JobSlot {
     how_far: std::sync::Arc<std::sync::Mutex<String>>,
     hush: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ran: Option<(String, Command)>,
-    stop: &'static std::sync::atomic::AtomicBool,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     deadline: Option<std::time::Instant>,
     stopped: bool,
     run: Option<JobRun>,
@@ -933,9 +936,9 @@ pub struct Session {
     sim_memory: Option<endgame::MemoryLimit>, // a sim's memory cap
     table_reserve: usize, // the bytes an endgame's table starts with
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
-    pause: &'static std::sync::atomic::AtomicBool, // stops a job's step
-    pass_stop: &'static std::sync::atomic::AtomicBool, // a solve's, at a pass
-    pass_ended: &'static std::sync::atomic::AtomicBool, // a pass ended there
+    pause: Flag, // stops a job's step
+    pass_stop: Flag, // a solve's, at a pass
+    pass_ended: Flag, // a pass ended there
     printer: Option<Printer>, // main_shell's, for a job's lines
     jobs: Vec<JobSlot>,
     current: Option<usize>,    // the job sim and endgame commands act on (fg)
@@ -1874,9 +1877,9 @@ impl Session {
             sim_memory: None,
             table_reserve: 0,
             kept_endgame: None,
-            pause: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
-            pass_stop: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
-            pass_ended: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
+            pause: Default::default(),
+            pass_stop: Default::default(),
+            pass_ended: Default::default(),
             printer,
             jobs: Vec::new(),
             current: None,
@@ -1966,8 +1969,8 @@ impl Session {
 
     // the flag that stops what runs here: a solve stops at it as at a limit
     // (endgame::Limits::stop), its work kept to go on with
-    pub fn pause(&self) -> &'static std::sync::atomic::AtomicBool {
-        self.pause
+    pub fn pause(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.pause.clone()
     }
 
     // where a job's thread, the line reader, and Ctrl-C say what happened
@@ -2179,7 +2182,7 @@ impl Session {
             how_far: session.how_far.clone(),
             hush: session.hush.clone(),
             ran: None,
-            stop: session.pause,
+            stop: session.pause.clone(),
             deadline: None,
             stopped: false,
             run: Some(JobRun::Held(session)),
@@ -2444,10 +2447,10 @@ impl Session {
     pub fn stop_job(&mut self, n: usize) -> error::Returns<()> {
         let slot = self.job_slot(n)?;
         if matches!(slot.run, Some(JobRun::Running(_))) {
-            raise(slot.stop);
+            raise(&slot.stop);
             slot.stopped = true;
         }
-        let stop = slot.stop;
+        let stop = slot.stop.clone();
         let joined = self.join_job(n, true);
         stop.store(false, std::sync::atomic::Ordering::SeqCst);
         joined
@@ -2595,7 +2598,7 @@ impl Session {
             states: None,
             memory: self.memory.clone(),
             clock: None,
-            stop: Some(self.pause),
+            stop: Some(self.pause.clone()),
         };
         // the last endgame's solves, if they were of this position, go on
         // where they stopped, on the solver as they left it
@@ -2888,7 +2891,7 @@ impl Session {
             states: None,
             memory: self.memory.clone(),
             clock: None,
-            stop: Some(self.pause),
+            stop: Some(self.pause.clone()),
         };
         let valued = match state.players.len() {
             2 => self.value_first_moves::<true>(&state, renew, &limits, &mut kept),
@@ -2930,7 +2933,7 @@ impl Session {
             states: None,
             memory: self.memory.clone(),
             clock: None,
-            stop: Some(self.pause),
+            stop: Some(self.pause.clone()),
         };
         let rows = match kept.searches.iter_mut().find(|(its, _)| its.is_none()) {
             Some((_, search)) => self.take_solver::<true>(false).and_then(|mut solver| {
@@ -4206,12 +4209,12 @@ impl Session {
                         // a gcg load job's session only fetches the file: the
                         // shell loads it once the job ends (join_job)
                         if self.job_number.is_some() {
-                            self.fetched = Some(gcg_bytes(&source, self.pause)?);
+                            self.fetched = Some(gcg_bytes(&source, &self.pause)?);
                             return Ok(());
                         }
                         // the last gcg load wins: one still fetching stops
                         self.stop_gcg_loads()?;
-                        self.load_gcg_bytes(&gcg_bytes(&source, self.pause)?)?;
+                        self.load_gcg_bytes(&gcg_bytes(&source, &self.pause)?)?;
                         // a game read from a file has it as its own
                         if let GcgSource::File(path) = &source
                             && let Some(game) = &mut self.game
@@ -4516,7 +4519,7 @@ impl Session {
             let dim = game_config.board_layout().dim();
             Ok(coordinates::shown_text(text, flipped, dim))
         };
-        let flags = (self.pass_stop, self.pass_ended);
+        let flags = (self.pass_stop.clone(), self.pass_ended.clone());
         let how_far = self.how_far.clone();
         let mut given = match &steer.only {
             Some(only) => Some(self.root_moves(state, only)?),
@@ -6079,7 +6082,7 @@ impl Session {
                 states: None,
                 memory: self.memory.clone(),
                 clock: None,
-                stop: Some(self.pause),
+                stop: Some(self.pause.clone()),
             };
             let play = if endgame_state.players.len() == 2 {
                 self.solved_move::<true>(&endgame_state, &limits)
@@ -7656,20 +7659,20 @@ fn solve_endgame_by_passes<const TWO_SEATS: bool>(
     limits: &endgame::Limits,
     (quiet, printer): (bool, Option<&Printer>),
     (pass_stop, pass_ended): (
-        &'static std::sync::atomic::AtomicBool,
-        &'static std::sync::atomic::AtomicBool,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
     ),
     ((t0, name, how_far), roots): (Passes<'_>, &mut Option<endgame::RootMoves>),
 ) -> error::Returns<endgame::Solved> {
     use std::sync::atomic::Ordering::SeqCst;
-    let stop = limits.stop;
-    let stopped = move || stop.is_some_and(|stop| stop.load(SeqCst));
+    let stop = limits.stop.clone();
+    let stopped = move || stop.as_ref().is_some_and(|stop| stop.load(SeqCst));
     let by_pass = endgame::Limits {
         time: limits.time,
         states: limits.states,
         memory: limits.memory.clone(),
         clock: limits.clock,
-        stop: Some(pass_stop),
+        stop: Some(pass_stop.clone()),
     };
     let ticks = printer.cloned();
     let mut tick = endgame_watch::ticking(move |progress, _| {
@@ -7678,19 +7681,23 @@ fn solve_endgame_by_passes<const TWO_SEATS: bool>(
             format!("endgame: {}\n", progress.after(t0.elapsed())),
         )
     });
-    let watch = move |progress: &endgame::Progress| {
-        if progress.value.is_some() {
-            pass_ended.store(true, SeqCst);
-            pass_stop.store(true, SeqCst);
-            return Ok(());
+    let watch = {
+        let (pass_stop, pass_ended) = (pass_stop.clone(), pass_ended.clone());
+        let stopped = stopped.clone();
+        move |progress: &endgame::Progress| {
+            if progress.value.is_some() {
+                pass_ended.store(true, SeqCst);
+                pass_stop.store(true, SeqCst);
+                return Ok(());
+            }
+            if stopped() {
+                pass_stop.store(true, SeqCst);
+            }
+            if quiet {
+                return Ok(());
+            }
+            tick(progress)
         }
-        if stopped() {
-            pass_stop.store(true, SeqCst);
-        }
-        if quiet {
-            return Ok(());
-        }
-        tick(progress)
     };
     let mut line = Vec::new();
     let mut finished = None;
@@ -13047,7 +13054,7 @@ pub(crate) mod tests {
         run(&mut typed, "new 7").unwrap();
         small_endgame(&mut typed, (0, 0));
         let n = typed.new_job(&Work::Endgame).unwrap();
-        let stop = typed.job_slot(n).unwrap().stop;
+        let stop = typed.job_slot(n).unwrap().stop.clone();
         stop.store(true, seq_cst);
         let words = ["endgame".to_string()];
         let command = commands::parse(&words).ok().unwrap();
@@ -15368,7 +15375,7 @@ pub(crate) mod tests {
         let pause = session.pause();
         let raising = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(200));
-            super::raise(pause);
+            super::raise(&pause);
         });
         let e = run(&mut session, &format!("gcg load --url {silent}")).unwrap_err();
         raising.join().unwrap();

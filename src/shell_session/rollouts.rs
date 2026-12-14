@@ -407,7 +407,7 @@ impl Session {
             self.sim_started()?;
         }
         let t0 = std::time::Instant::now();
-        let (quiet, pause, memory) = (self.quiet, self.pause, self.sim_memory.clone());
+        let (quiet, pause, memory) = (self.quiet, self.pause.clone(), self.sim_memory.clone());
         let (how_far, printer) = (self.how_far.clone(), self.printer.clone());
         let shell_sim = self.sim_mut()?;
         let prune = match (&shell_sim.pruning, shell_sim.budget) {
