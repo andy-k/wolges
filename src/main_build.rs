@@ -652,11 +652,18 @@ enum Task {
 struct Cli {
     #[arg(
         long,
-        value_name = "NAME|FILE",
+        value_name = "NAME",
         default_value = "english",
-        help = "bundled tiles or an alphabet file"
+        help = "bundled tiles, by their name"
     )]
     tiles: String,
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "tiles",
+        help = "a tiles file, as src/alphabets/*.txt, instead of bundled tiles"
+    )]
+    tiles_file: Option<String>,
     #[command(subcommand)]
     task: Task,
 }
@@ -949,7 +956,9 @@ fn main() -> error::Returns<()> {
     }
     let t0 = std::time::Instant::now();
     do_task(&cli.task, || {
-        alphabet::make_alphabet_from(&cli.tiles, &|path| Ok(std::fs::read_to_string(path)?))
+        alphabet::make_alphabet_named_or_from_file(&cli.tiles, cli.tiles_file.as_deref(), &|path| {
+            Ok(std::fs::read_to_string(path)?)
+        })
     })?;
     writeln!(boxed_stdout_or_stderr(), "time taken: {:?}", t0.elapsed())?;
     Ok(())

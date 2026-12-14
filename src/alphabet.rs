@@ -493,6 +493,20 @@ pub fn make_alphabet_from_file(
     Ok(Alphabet::new_static_from_text(&text).map_err(|e| error::new(format!("{path}: {e}")))?)
 }
 
+// the tiles a program's --tiles and --tiles-file give: the file, if given,
+// else the bundled tiles of the name.
+#[inline]
+pub fn make_alphabet_named_or_from_file(
+    name: &str,
+    file: Option<&str>,
+    read_file: &impl Fn(&str) -> error::Returns<String>,
+) -> error::Returns<Alphabet> {
+    match file {
+        Some(file) => make_alphabet_from_file(file, read_file),
+        None => make_alphabet_named(name),
+    }
+}
+
 // a bundled alphabet by its name, else the text read_file returns for it.
 #[inline]
 pub fn make_alphabet_from(

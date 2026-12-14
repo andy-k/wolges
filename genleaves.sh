@@ -256,22 +256,31 @@ fi
 # buildlex reads the leaves with the game's tiles: --tiles or --tiles-file,
 # else the preset's (a bundled preset's tiles have its name, less a jumbled-
 # or woadwage- in front, those presets playing another game on the same
-# tiles; a preset file names its own)
-buildlex_tiles="${tiles_file:-$tiles}"
-if [ ! "$buildlex_tiles" ]; then
-  if [ "$preset_file" ]; then
-    buildlex_tiles="$(sed -n 's/^tiles //p' "$preset_file" | head -1)"
-    if [ ! "$buildlex_tiles" ]; then
-      echo "$preset_file names no tiles: give --tiles or --tiles-file" >&2
-      exit 1
-    fi
-    if [ -f "$(dirname "$preset_file")/$buildlex_tiles" ]; then
-      buildlex_tiles="$(dirname "$preset_file")/$buildlex_tiles"
-    fi
-  else
-    buildlex_tiles="${preset#jumbled-}"
-    buildlex_tiles="${buildlex_tiles#woadwage-}"
+# tiles; a preset file names its own: a file if there is one, an absolute
+# path as it is and any other from the preset file's directory, as leave
+# reads it, else bundled tiles by that name)
+if [ "$tiles_file" ]; then
+  buildlex_tiles=(--tiles-file "$tiles_file")
+elif [ "$tiles" ]; then
+  buildlex_tiles=(--tiles "$tiles")
+elif [ "$preset_file" ]; then
+  preset_tiles="$(sed -n 's/^tiles //p' "$preset_file" | head -1)"
+  if [ ! "$preset_tiles" ]; then
+    echo "$preset_file names no tiles: give --tiles or --tiles-file" >&2
+    exit 1
   fi
+  case "$preset_tiles" in
+    /* | [A-Za-z]:[/\\]*) preset_tiles_path="$preset_tiles" ;;
+    *) preset_tiles_path="$(dirname "$preset_file")/$preset_tiles" ;;
+  esac
+  if [ -f "$preset_tiles_path" ]; then
+    buildlex_tiles=(--tiles-file "$preset_tiles_path")
+  else
+    buildlex_tiles=(--tiles "$preset_tiles")
+  fi
+else
+  preset_tiles="${preset#jumbled-}"
+  buildlex_tiles=(--tiles "${preset_tiles#woadwage-}")
 fi
 
 kwg=""
@@ -417,12 +426,12 @@ for full_arg in "$@"; do
   fi
   last_leave="${leave_name}$[num_processed + 1]"
   time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} "$effective_generate_subcommand" ${leave_rows_flag:+"$leave_rows_flag"} "summary${num_processed}.csv" "${last_leave}.csv"
-  time cargo run --release --bin buildlex -- --tiles "$buildlex_tiles" klv --klv "$klv_format" "$last_leave".{csv,"$klv_ext"}
+  time cargo run --release --bin buildlex -- "${buildlex_tiles[@]}" klv --klv "$klv_format" "$last_leave".{csv,"$klv_ext"}
   zip -9v result.zip "summary${num_processed}.csv" "$last_leave".{csv,"$klv_ext"}
   # the last census generation's leaves without the full racks, unless --full
   if [ "$census_mode" ] && [ ! "$full_mode" ] && [ "$counts_left" -eq 0 ]; then
     time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} generate ${leave_rows_flag:+"$leave_rows_flag"} "summary${num_processed}.csv" "${last_leave}-nonfull.csv"
-    time cargo run --release --bin buildlex -- --tiles "$buildlex_tiles" klv --klv "$klv_format" "$last_leave"-nonfull.{csv,"$klv_ext"}
+    time cargo run --release --bin buildlex -- "${buildlex_tiles[@]}" klv --klv "$klv_format" "$last_leave"-nonfull.{csv,"$klv_ext"}
     zip -9v result.zip "$last_leave"-nonfull.{csv,"$klv_ext"}
   fi
   last_leave="${last_leave}.${klv_ext}"
