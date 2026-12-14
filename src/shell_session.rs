@@ -1580,7 +1580,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "save FILE",
                 "write those commands to FILE, a new file or their own, for source to run, FILE then being their file",
             ),
-            ("save FILE replace", "the same, written over any file FILE"),
+            (
+                "save [FILE] --replace",
+                "the same, written over any file FILE",
+            ),
             (
                 "save",
                 "write those commands again to their file, the one save last wrote",
@@ -4081,13 +4084,13 @@ impl Session {
             }
             Command::Save { file, replace } => {
                 // the commands' own file is written over, as is any file with
-                // replace; another file is written only if new
+                // --replace; another file is written only if new
                 let own = self.log.file.clone();
                 let (path, replace) = match file {
                     None => (own.ok_or("save FILE: the commands have no file yet")?, true),
                     Some(path) => (
                         std::path::PathBuf::from(path),
-                        replace.is_some() || own.is_some() && file_named(path) == own,
+                        *replace || own.is_some() && file_named(path) == own,
                     ),
                 };
                 let path = path_to_write(path, replace);
@@ -15347,8 +15350,8 @@ pub(crate) mod tests {
     }
 
     // save remembers the file it last wrote, and save alone writes it again;
-    // another file that is there is written over only with replace, and
-    // becomes the file
+    // another file that is there is written over only with --replace, and
+    // becomes the file; a file starting with - is named from where it is
     #[test]
     fn save_writes_again_to_the_commands_file() {
         let dir = format!(
@@ -15377,17 +15380,22 @@ pub(crate) mod tests {
         run(&mut played, "play 8G AET").unwrap();
         run(&mut played, &format!("save {first}")).unwrap();
         assert_eq!(std::fs::read_to_string(&first).unwrap(), logged(&played));
-        // another file there is refused, and with replace written over
+        // another file there is refused, and with --replace written over
         std::fs::write(&second, "other").unwrap();
         assert!(run(&mut played, &format!("save {second}")).is_err());
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "other");
-        run(&mut played, &format!("save {second} replace")).unwrap();
+        run(&mut played, &format!("save {second} --replace")).unwrap();
         assert_eq!(std::fs::read_to_string(&second).unwrap(), logged(&played));
         // the file replaced is now the commands', and the first is not
         run(&mut played, "play pass").unwrap();
         run(&mut played, "save").unwrap();
         assert_eq!(std::fs::read_to_string(&second).unwrap(), logged(&played));
         assert!(run(&mut played, &format!("save {first}")).is_err());
+        // a file named -x, written from where it is
+        let dashed = format!("{dir}/-x");
+        run(&mut played, &format!("save {dir}/./-x")).unwrap();
+        assert_eq!(std::fs::read_to_string(&dashed).unwrap(), logged(&played));
+        std::fs::remove_file(&dashed).unwrap();
         std::fs::remove_file(&first).unwrap();
         std::fs::remove_file(&second).unwrap();
         std::fs::remove_dir(&dir).unwrap();

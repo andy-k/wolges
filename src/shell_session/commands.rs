@@ -232,8 +232,8 @@ pub(crate) enum Command {
     Log,
     Save {
         file: Option<String>,
-        #[arg(value_parser = ["replace"])]
-        replace: Option<String>,
+        #[arg(long)]
+        replace: bool,
     },
     Source {
         file: String,
