@@ -2219,15 +2219,13 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
             .sum()
     };
 
-    let pool_min = (num_tiles / 4) as usize;
-    let pool_max = (num_tiles as usize).saturating_sub(pool_min);
     let group_size = (2 * rack_size as usize).saturating_sub(1);
     let num_draws = 10;
     let turn_stride = 3u32;
 
     writeln!(
         boxed_stdout_or_stderr(),
-        "gilles: rack_size={rack_size} num_tiles={num_tiles} snapshot_pool={pool_min}..={pool_max} group_size={group_size} draws={num_draws} stride={turn_stride}"
+        "gilles: rack_size={rack_size} num_tiles={num_tiles} group_size={group_size} draws={num_draws} stride={turn_stride}"
     )?;
 
     let num_processed_games = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -2340,15 +2338,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                             let board_tiles_count =
                                 game_state.board_tiles.iter().filter(|&&t| t != 0).count();
 
-                            let pool_count = (num_tiles as usize).saturating_sub(board_tiles_count);
-                            if pool_count < pool_min {
-                                // the unseen pool cannot grow as tiles are
-                                // placed
-                                break;
-                            }
-
-                            let at_snapshot = pool_count <= pool_max
-                                && board_tiles_count > 0
+                            let at_snapshot = board_tiles_count > 0
                                 && (turn_idx - *base_turn.get_or_insert(turn_idx))
                                     .is_multiple_of(turn_stride);
                             if at_snapshot && forcing {

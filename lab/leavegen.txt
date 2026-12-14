@@ -239,13 +239,10 @@ change only how fast a run goes, never the table it produces.
 BOARD-SAMPLING LEAVES
 
 The board-sampling method, published by GillesB, manufactures racks instead of
-waiting for self-play to draw them. leave gilles plays greedy games and, every
-few turns while a game is in its middle, takes a snapshot of the board.
-"Middle" means the number of tiles not yet on the board is between a quarter
-and three-quarters of the full set -- for the classic English game, between 25
-and 75 of the 100 tiles -- never the empty opening board, and never the endgame
-once the bag is empty (with an empty bag no tiles are drawn, so the leaves are
-not consulted there).
+waiting for self-play to draw them. leave gilles plays greedy games and,
+every third turn from the first board with tiles on it, takes a snapshot of
+the board, until the bag is empty (with an empty bag no tiles are drawn, so
+the leave table is not consulted there).
 
 At each snapshot it draws several random groups of tiles -- from the whole
 starting bag -- keeps the least likely group, meaning the rarest,
@@ -262,11 +259,8 @@ equity-sum, count rows -- so a board-sampling run and an autoplay run merge
 with each other through leave resummarize and decompose into leaves through
 leave generate in the very same way.
 
-The rules of thumb -- when to snapshot, how big a group to draw, how many
-groups to try, how far apart to snapshot -- are GillesB's. The group size and
-the snapshot window scale with the game's tile count so they fit any variant;
-for the classic English game they reduce to his values (snapshot at 25 to 75
-tiles left, a group of 13 tiles, 7-tile racks).
+The group is one tile short of two racks (13 tiles for racks of 7), and a
+snapshot every third turn.
 
 Board sampling can force the rare tail too. leave gilles takes --min-samples N:
 after its games it plays further rounds of them, and at each snapshot values a
