@@ -5783,7 +5783,7 @@ impl Session {
     // board's
     fn listed_move(&mut self, n: usize) -> error::Returns<(movegen::Play, bool, i32)> {
         if !self.listed_here() {
-            return Err("no list of this position's moves shown: k lists them".into());
+            return Err("no list of this position's moves shown: gen lists them".into());
         }
         let count = self.listed_moves.len();
         let (play, withdrawn) = (n.checked_sub(1))
