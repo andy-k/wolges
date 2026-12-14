@@ -41,8 +41,9 @@ pub(crate) enum Command {
     Preset(Rest),
     Position(Rest),
     New {
-        #[arg(num_args = 0..=2)]
-        words: Vec<String>,
+        #[arg(long)]
+        same: bool,
+        seed: Option<u64>,
     },
     Challenges {
         #[command(subcommand)]

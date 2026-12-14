@@ -1112,7 +1112,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "start a new game, its bag shuffled from SEED (a random one if not given), its players named by their default names",
             ),
             (
-                "new same [SEED]",
+                "new --same [SEED]",
                 "start a new game as new does, its players keeping this game's names",
             ),
             (
@@ -1153,7 +1153,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "rotate",
-                "every player's kind (human, given, or bot), names, and default names move one player on, the last player's to player 1, from the next new",
+                "every player's kind (human, given, or bot), names, and default names move one player on, the last player's to player 1, from the next new (the names kept by new --same only: new names each player by its default names)",
             ),
         ],
     ),
@@ -3135,18 +3135,13 @@ impl Session {
                 String::new()
             }
             Command::Position(rest) => self.position_command(&rest.words)?,
-            Command::New { words: args } => {
-                const USAGE: &str = "new [SEED], or new same [SEED]";
-                // with same, the players keep this game's names; else they
+            Command::New { same, seed } => {
+                // with --same, the players keep this game's names; else they
                 // take their default names
-                let (same, args) = match &args[..] {
-                    [same, rest @ ..] if same == "same" => (true, rest),
-                    args => (false, args),
-                };
-                let seed = match args {
-                    [] => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
-                    [seed] => seed.parse::<u64>().map_err(|_| USAGE)?,
-                    _ => return Err(USAGE.into()),
+                let same = *same;
+                let seed = match *seed {
+                    None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
+                    Some(seed) => seed,
                 };
                 // the seats rotate moved on, their names and default names
                 // with them, put back if the game is not made
@@ -3181,7 +3176,7 @@ impl Session {
                 // no list of moves shown is of the new game
                 self.listed = None;
                 self.board()?;
-                format!("new {}{seed}", if same { "same " } else { "" })
+                format!("new {}{seed}", if same { "--same " } else { "" })
             }
             Command::Nonstandard { on } => {
                 let on = *on == commands::OnOff::On;
@@ -9323,12 +9318,12 @@ pub(crate) mod tests {
         // the game shown is not changed until the next new
         assert!(matches!(first.seats[0], Seat::Human) && the_bot(&first.seats[1]));
         assert_eq!(named(&first), ["a", "b"]);
-        // the seats' names move with them, kept by new same
-        run(&mut first, "new same 7").unwrap();
+        // the seats' names move with them, kept by new --same
+        run(&mut first, "new --same 7").unwrap();
         assert!(the_bot(&first.seats[0]) && matches!(first.seats[1], Seat::Human));
         assert_eq!(named(&first), ["b", "a"]);
         // as many rotates as seats bring every seat back
-        for line in ["rotate", "rotate", "new same 7"] {
+        for line in ["rotate", "rotate", "new --same 7"] {
             run(&mut first, line).unwrap();
         }
         assert!(the_bot(&first.seats[0]) && matches!(first.seats[1], Seat::Human));
@@ -11762,11 +11757,11 @@ pub(crate) mod tests {
         assert_eq!(names(&session), ["ZedExample", "oppo"]);
         assert_eq!(session.gcg_name(0).1, "Zed Example");
         assert_eq!(session.gcg_name(1).1, "Oppo");
-        // this game's names, kept by new same and not by new
+        // this game's names, kept by new --same and not by new
         run(&mut session, "nick 2 bob").unwrap();
-        run(&mut session, "new same 7").unwrap();
+        run(&mut session, "new --same 7").unwrap();
         assert_eq!(names(&session), ["ZedExample", "bob"]);
-        run(&mut session, "new same").unwrap();
+        run(&mut session, "new --same").unwrap();
         assert_eq!(names(&session), ["ZedExample", "bob"]);
         run(&mut session, "new 7").unwrap();
         assert_eq!(names(&session), ["ZedExample", "oppo"]);
