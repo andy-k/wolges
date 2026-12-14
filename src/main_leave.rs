@@ -12,9 +12,9 @@ use wolges::infer::{
 };
 use wolges::simmer::CopyState;
 use wolges::{
-    alphabet, bites, board_layout, build, census, display, equity, error, fash, game_config,
-    game_state, klv, kwg, move_filter, move_picker, movegen, play_scorer, prob, racks, stats, text,
-    win_pct,
+    alphabet, bites, board_layout, build, census, display, endgame, equity, error, fash,
+    game_config, game_state, klv, kwg, move_filter, move_picker, movegen, play_scorer, prob, racks,
+    stats, text, win_pct,
 };
 
 mod game_args;
@@ -329,12 +329,12 @@ struct Compare {
     p1_iters: u64,
     #[arg(
         long,
-        help = "the time seat p0's simmer may take for each move it picks, in ms"
+        help = "the time seat p0's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
     )]
     p0_time_ms: Option<std::num::NonZeroU64>,
     #[arg(
         long,
-        help = "the time seat p1's simmer may take for each move it picks, in ms"
+        help = "the time seat p1's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
     )]
     p1_time_ms: Option<std::num::NonZeroU64>,
     #[arg(
@@ -405,14 +405,14 @@ struct Compare {
         long,
         value_enum,
         value_name = "PICKER",
-        help = "seat p0 picks its moves as this picker would once the bag is empty [default: as its own]"
+        help = "seat p0 picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --p0-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     p0_endgame: Option<EndPicker>,
     #[arg(
         long,
         value_enum,
         value_name = "PICKER",
-        help = "seat p1 picks its moves as this picker would once the bag is empty [default: as its own]"
+        help = "seat p1 picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --p1-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     p1_endgame: Option<EndPicker>,
     #[arg(
@@ -941,6 +941,9 @@ fn run(
         Task::Compare(a) => {
             let bots = a.bots();
             for bot in &bots {
+                if bot.solves() {
+                    game_config.supports(game_config::Op::Endgame)?;
+                }
                 bot.deft_window()?;
                 bot.preempty_mode()?;
                 bot.turn_time()?;
@@ -6326,6 +6329,40 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     Ok(())
 }
 
+// the move a seat that solves plays once the bag is empty: the solve's, a
+// winning move first, as the shell's bot plays it, by the generic solver made
+// at the seat's first solve, its table renewed for each, within the seat's
+// time if it has one; none when the solve finds none (stopped before any)
+#[inline]
+fn solved_move<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool>(
+    solver: &mut Option<endgame::EndgameSolver<'a, N, L, LEAN>>,
+    (game_config, vocab): (&'a game_config::GameConfig, &movegen::Vocab<N>),
+    state: &game_state::GameState,
+    time: Option<std::time::Duration>,
+) -> error::Returns<Option<movegen::Play>> {
+    let solver = match solver {
+        Some(solver) => {
+            solver.renew_for_another_solve(0);
+            solver
+        }
+        None => solver.insert(endgame::EndgameSolver::new(game_config, vocab)?),
+    };
+    solver.init_seats_after_scoreless_turns(
+        &state.board_tiles,
+        state.players.iter().map(|player| &player.rack[..]),
+        state.pass_turns,
+        state.zero_turns,
+    );
+    let limits = endgame::Limits {
+        time,
+        states: None,
+        memory: None,
+        clock: None,
+        stop: None,
+    };
+    solver.best_move_to_win(state.turn, endgame::mover_lead(state), &limits, &mut None)
+}
+
 // the picker a seat moves with: the one it hands over to, once the bag is
 // empty and it has one, else its own
 #[inline(always)]
@@ -8202,6 +8239,9 @@ fn compare_seats<
                 "{line}; once the bag is empty, deft within {}",
                 equity::Equity::new(window),
             ),
+            Some(EndPicker::Solve) => {
+                format!("{line}; once the bag is empty, the solve's move, a winning move first")
+            }
         }
     };
     writeln!(
@@ -8243,7 +8283,12 @@ fn compare_seats<
         if let Some(time) = time {
             writeln!(
                 boxed_stdout_or_stderr(),
-                "compare: p{seat} simmer decision budget {} ms",
+                "compare: p{seat} {} decision budget {} ms",
+                if bots[seat].simmer() {
+                    "simmer"
+                } else {
+                    "solve"
+                },
                 time.as_millis(),
             )?;
         }
@@ -8324,6 +8369,8 @@ fn compare_seats<
                         memory: None,
                     },
                 )?;
+                // each seat's solver, made at its first solve
+                let mut solvers: [Option<endgame::EndgameSolver<N, L, LEAN>>; 2] = [None, None];
                 let mut end_p0 = bots[0].end_picker()?;
                 let mut end_p1 = bots[1].end_picker()?;
                 let mut game_state = game_state::GameState::new(&game_config);
@@ -8452,7 +8499,24 @@ fn compare_seats<
                                 // from the game's generator, as autoplay's is
                                 let filtered_movegen = &mut filtered_movegen[!is_p0_seat as usize];
                                 filtered_movegen.tilt_by_rng(&mut rng);
-                                let play = if matches!(driver, move_picker::MovePicker::Hasty)
+                                // a seat that solves, once the bag is empty,
+                                // plays the solve's move, a winning move
+                                // first; else, or when the solve finds none,
+                                // its picker's
+                                let solved = if bag_empty && bots[!is_p0_seat as usize].solves() {
+                                    solved_move(
+                                        &mut solvers[!is_p0_seat as usize],
+                                        (&game_config, vocab),
+                                        &game_state,
+                                        turn_times[!is_p0_seat as usize],
+                                    )?
+                                } else {
+                                    None
+                                };
+                                let play = if let Some(play) = &solved {
+                                    carried[seat].clear();
+                                    play
+                                } else if matches!(driver, move_picker::MovePicker::Hasty)
                                     && matches!(filtered_movegen, move_filter::GenMoves::Unfiltered)
                                     && !preempty_turn
                                 {
@@ -9396,7 +9460,7 @@ WCMP_P1_SCORE 402.000000
     fn a_seat_hands_over_to_its_end_picker_once_the_bag_is_empty() {
         type Picker<'a> = move_picker::MovePicker<'a, kwg::Node24, kwg::Node24>;
         let mut own: Picker = move_picker::MovePicker::Hasty;
-        let mut end = Some(move_picker::end_picker(EndPicker::Deft, 7));
+        let mut end = move_picker::end_picker(EndPicker::Deft, 7);
         assert!(matches!(
             seat_driver(&mut own, &mut end, false),
             move_picker::MovePicker::Hasty
@@ -9405,7 +9469,7 @@ WCMP_P1_SCORE 402.000000
             seat_driver(&mut own, &mut end, true),
             move_picker::MovePicker::Deft(deft) if deft.window() == 7
         ));
-        let mut end = Some(move_picker::end_picker(EndPicker::Hasty, 7));
+        let mut end = move_picker::end_picker(EndPicker::Hasty, 7);
         let mut own: Picker = move_picker::MovePicker::Deft(move_picker::Deft::new(3, None));
         assert!(matches!(
             seat_driver(&mut own, &mut end, true),
@@ -9481,6 +9545,36 @@ WCMP_P1_SCORE 402.000000
         assert!(!p1.fuzz_by_bag && !p1.rollout_pool && p1.preempty && !p1.preempty_final);
         assert!(p1.endgame.is_none());
         assert_eq!(p1.positional.as_deref(), Some("v.txt"));
+    }
+
+    #[test]
+    #[inline]
+    fn a_seats_bot_solves_once_the_bag_is_empty_when_its_endgame_is_solve() {
+        use clap::Parser as _;
+        let cli = Cli::try_parse_from([
+            "leave",
+            "compare",
+            "k",
+            "-",
+            "-",
+            "1",
+            "--p1-picker",
+            "deft",
+            "--p1-endgame",
+            "solve",
+        ])
+        .unwrap();
+        let Task::Compare(a) = cli.task else {
+            panic!("not compare")
+        };
+        let [p0, p1] = a.bots();
+        assert!(!p0.solves() && p1.solves());
+        // the deft seat that solves hands over to no picker for it
+        assert!(
+            p1.end_picker::<kwg::Node24, kwg::Node24>()
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

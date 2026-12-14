@@ -13716,6 +13716,19 @@ impl<
     }
 }
 
+// the side to move's lead, as best_move_to_win takes it: its score less the
+// most any other seat has (its own score with no other seat)
+#[inline]
+pub fn mover_lead(state: &game_state::GameState) -> equity::Equity {
+    let mover = state.turn as usize;
+    let score = state.players[mover].score;
+    (state.players.iter().enumerate())
+        .filter(|&(seat, _)| seat != mover)
+        .map(|(_, player)| player.score)
+        .max()
+        .map_or(score, |most| score - most)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{EndgameSolver, ordered_play_index, splitmix64};
