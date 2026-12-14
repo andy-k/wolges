@@ -1,16 +1,18 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{Ranked, Session, Turn, kept_text, listened, same_move};
+use super::{Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move};
 use std::io::Write;
 use wolges::{endgame, error, move_picker, movegen, sim};
 
-const USAGE: &str = "review [sim N] [endgame]";
+const USAGE: &str = "review [sim N] [endgame [SECONDS]]";
 
 // what a review does beyond ranking each move by equity: a sim of so many
-// iterations of each move, and a solve of each position whose bag is empty
+// iterations of each move, and a solve of each position whose bag is empty,
+// each solve in the time given if any (none: to its end)
 struct ReviewOptions {
     sim: Option<u64>,
     endgame: bool,
+    endgame_time: Option<std::time::Duration>,
 }
 
 // what a player's moves graded add up to: how many, the gaps to the best (the
@@ -51,12 +53,18 @@ impl Session {
         let mut options = ReviewOptions {
             sim: None,
             endgame: false,
+            endgame_time: None,
         };
         let mut rest = args;
         while !rest.is_empty() {
             let taken = match rest {
                 [word, n, ..] if word == "sim" => {
                     options.sim = Some(n.parse::<u64>().map_err(|_| USAGE)?);
+                    2
+                }
+                [word, seconds, ..] if word == "endgame" && seconds.parse::<f64>().is_ok() => {
+                    options.endgame = true;
+                    options.endgame_time = Some(crate::seconds_of(seconds).map_err(|_| USAGE)?);
                     2
                 }
                 [word, ..] if word == "endgame" => {
@@ -153,8 +161,9 @@ impl Session {
     // its rack's moves, its gap to the best, and the best with its leave; then
     // with sim, its rank and gap in a sim against the field the shell's sim
     // starts with; and with endgame, if the bag is empty, what it gains
-    // against the best by the endgame's one solve; else why it is not graded.
-    // The gap it is graded by and what graded it, or none
+    // against the best by the endgame's one solve, and how deep that solve cut
+    // short by its time saw the best and the move played; else why it is not
+    // graded. The gap it is graded by and what graded it, or none
     fn review_move(
         &mut self,
         at: usize,
@@ -217,11 +226,12 @@ impl Session {
             graded = (gap, Graded::Sim);
         }
         if options.endgame
-            && let Some((gains, gap, best)) = self.review_endgame(&turn.play, withdrawn)?
+            && let Some((gains, gap, best, how)) =
+                self.review_endgame(&turn.play, withdrawn, options.endgame_time)?
         {
             writeln!(
                 out,
-                "     endgame: gains {gains}, gap {:.3}, best {best}",
+                "     endgame: gains {gains}, gap {:.3}, best {best}{how}",
                 gap
             )?;
             graded = (gap, Graded::Endgame);
@@ -314,21 +324,26 @@ impl Session {
 
     // with the bag empty (as an endgame sees it), of two players, what the
     // move played (taken back, if withdrawn) gains on the spread, its gap to
-    // what the best gains, and the best as the solve found it with what it
-    // gains; none with tiles in the bag, or where the solve proved no value.
-    // One solve of the position before the move gives both, the move played
-    // searched first at its root (solve_within_first)
+    // what the best gains, the best as the solve found it with what it gains,
+    // and how deep the solve cut short saw the best and the move played
+    // (nothing where it saw both to every line's end); none with tiles in the
+    // bag, or where the solve proved no value. One solve of the position
+    // before the move gives both, the move played searched first at its root
+    // (solve_within_first); given a time, it stops past it, at the deepest
+    // depth it finished, the move played valued at the deepest depth its own
+    // search finished
     pub(super) fn review_endgame(
         &mut self,
         play: &movegen::Play,
         withdrawn: bool,
-    ) -> error::Returns<Option<(String, f64, String)>> {
+        time: Option<std::time::Duration>,
+    ) -> error::Returns<Option<(String, f64, String, String)>> {
         let state = self.endgame_state();
         if !state.bag.is_empty() || state.players.len() != 2 {
             return Ok(None);
         }
         let limits = endgame::Limits {
-            time: None,
+            time,
             states: None,
             memory: self.memory.clone(),
             clock: None,
@@ -359,6 +374,16 @@ impl Session {
             self.shown_play(best_play, board_snapshot)?
         );
         let gap = best.as_f64() - gains.as_f64();
-        Ok(Some((gains.to_string(), gap, best_text)))
+        let mut how = String::new();
+        if !solved.exact {
+            how = format!("; the best {}", how_solved(&solved, 0));
+        }
+        if !played.exact {
+            how = format!(
+                "{how}; the move played as {} saw it, cut short",
+                moves_deep(played.depth)
+            );
+        }
+        Ok(Some((gains.to_string(), gap, best_text, how)))
     }
 }

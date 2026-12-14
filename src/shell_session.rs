@@ -1141,8 +1141,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
     ),
     (
-        "review [sim N] [endgame]",
-        "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first",
+        "review [sim N] [endgame [SECONDS]]",
+        "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first; with endgame SECONDS, that solve stopped past that many seconds, at the deepest depth it finished (the move played's value from the deepest depth its own search finished), its line saying how deep the best and the move played were seen",
     ),
     (
         "kibitz N|off",
@@ -10702,9 +10702,12 @@ pub(crate) mod tests {
         assert!(once(passes(0)), "{:?}", passes(0));
         (session.quiet, session.printer) = (false, Some(printer));
         let before = lines();
-        let (gains, gap, _) = session.review_endgame(&best, false).unwrap().unwrap();
+        let (gains, gap, _, how) = session.review_endgame(&best, false, None).unwrap().unwrap();
         assert!(once(passes(before)), "{:?}", passes(before));
-        assert_eq!((gains, gap), (best_value.to_string(), 0.0));
+        assert_eq!(
+            (gains, gap, how),
+            (best_value.to_string(), 0.0, String::new())
+        );
         let mut others = 0;
         for play in plays.iter().filter(|play| !same_move(play, &best)) {
             let held = (play.clone(), false);
@@ -10713,10 +10716,11 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(after_how, "exactly");
             let before = lines();
-            let (gains, gap, _) = session.review_endgame(play, false).unwrap().unwrap();
+            let (gains, gap, _, how) = session.review_endgame(play, false, None).unwrap().unwrap();
             assert!(once(passes(before)), "{:?}", passes(before));
             assert_eq!(gains, after.unwrap().to_string());
             assert_eq!(gap, best_value.as_f64() - after.unwrap().as_f64());
+            assert_eq!(how, "");
             others += 1;
         }
         assert!(others > 1, "{others}");
@@ -10738,8 +10742,12 @@ pub(crate) mod tests {
             let (after, _) = session
                 .played_endgame(&state, &held, &limits, None)
                 .unwrap();
-            let (gains, ..) = session.review_endgame(&phony, withdrawn).unwrap().unwrap();
+            let (gains, _, _, how) = session
+                .review_endgame(&phony, withdrawn, None)
+                .unwrap()
+                .unwrap();
             assert_eq!(gains, after.unwrap().to_string(), "{withdrawn}");
+            assert_eq!(how, "", "{withdrawn}");
         };
         check(&mut session, false);
         check(&mut session, true);
@@ -13103,7 +13111,50 @@ pub(crate) mod tests {
         for args in [&["sim"][..], &["sim", "x"], &["sim", "9", "gap"], &["what"]] {
             let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
             let refused = session.review(&args, &mut Vec::new()).unwrap_err();
-            assert_eq!(refused.to_string(), "review [sim N] [endgame]");
+            assert_eq!(refused.to_string(), "review [sim N] [endgame [SECONDS]]");
+        }
+    }
+
+    // review endgame SECONDS stops each endgame turn's one solve past that
+    // time: the small endgame's pass, given no time, graded as the deepest
+    // depth the solve finished saw it (its first, which always finishes), the
+    // line saying how deep it saw the best and the pass; given no time limit,
+    // graded as a solve to every line's end sees it, as review endgame grades
+    // it, the line saying nothing more
+    #[test]
+    fn review_endgame_seconds_cuts_the_turns_one_solve_short_and_says_how_deep() {
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        small_endgame(&mut session, (0, 0));
+        let line = session.cgp_text().unwrap();
+        run(&mut session, &format!("cgp load {line}")).unwrap();
+        run(&mut session, "play pass").unwrap();
+        let mut review = |args: &[&str]| {
+            let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+            let mut out = Vec::new();
+            session.review(&args, &mut out).map(|()| {
+                let text = String::from_utf8(out).unwrap();
+                let endgame = text.lines().find(|line| line.starts_with("     endgame: "));
+                endgame.unwrap().to_string()
+            })
+        };
+        let whole = review(&["endgame"]).unwrap();
+        assert!(!whole.contains("cut short"), "{whole}");
+        let timed = review(&["endgame", "0"]).unwrap();
+        let best = |line: &str| line.split_once(", best ").unwrap().1.to_string();
+        let cut = concat!(
+            "; the best as 1 move deep saw it, cut short",
+            "; the move played as 1 move deep saw it, cut short",
+        );
+        assert_eq!(best(&timed), format!("{}{cut}", best(&whole)));
+        assert_eq!(review(&["endgame", "3600", "sim", "1"]).unwrap(), whole);
+        for refused in [
+            &["endgame", "-1"][..],
+            &["endgame", "nan"],
+            &["endgame", "inf"],
+        ] {
+            let refused = review(refused).unwrap_err();
+            assert_eq!(refused.to_string(), "review [sim N] [endgame [SECONDS]]");
         }
     }
 
