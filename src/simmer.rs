@@ -2537,6 +2537,164 @@ where
 pub(crate) mod tests {
     use super::*;
 
+    // a deal of a rack of 255 from 260 tiles unseen (more than a u8 counts):
+    // the mover holds 255 A, the opponent 255 of the 255 B and 5 C the bag
+    // holds the rest of, and a play of 5 tiles empties the bag; each deal's
+    // chance is its draws over every draw, and they sum to 1
+    #[test]
+    fn a_deal_counts_more_than_255_tiles_unseen() {
+        let alphabet = crate::alphabet::Alphabet::new_static_from_text(
+            "? ? 0 0 0 0 0\nA a 255 1 1 0 0\nB b 255 1 0 0 0\nC c 5 1 0 0 0\n",
+        )
+        .unwrap();
+        let game_config = game_config::GameConfig::Static(game_config::StaticGameConfig {
+            game_rules: game_config::GameRules::Classic,
+            alphabet,
+            board_layout: crate::board_layout::make_standard_board_layout(),
+            rack_size: 255,
+            num_played_bonus: game_config::make_num_played_bonus(&[]),
+            num_players: 2,
+            num_passes_to_end: 0,
+            challenges_are_passes: false,
+            num_zeros_to_end: 6,
+            zeros_can_end_empty_board: true,
+            exchanges_are_zeros: true,
+            exchanges_allowed_per_player: i16::MAX,
+            exchange_tile_limit: 7,
+            going_out_doubles: true,
+        });
+        let mut game_state = game_state::GameState::new(&game_config);
+        for (seat, tile, count) in [(0, 1, 255), (1, 2, 255)] {
+            for _ in 0..count {
+                game_state.bag.remove_tile(tile).unwrap();
+                game_state.players[seat].rack.push(tile);
+            }
+        }
+        assert_eq!(game_state.bag.len(), 5);
+        let mut simmer = Simmer::with_rng(
+            &game_config,
+            DefaultRng::seed_from_u64(1),
+            RolloutPolicy {
+                positional: None,
+                endgame_search: None,
+                emptying_search: None,
+                exact_emptying: true,
+            },
+        );
+        let choices = SimChoices {
+            num_sim_plies: 2,
+            report_win_prob: true,
+            kept_leaves: &[],
+            packed: &[],
+            opponents_pass: false,
+        };
+        t_prepare(&mut simmer, &game_config, &game_state, &choices).unwrap();
+        let play = movegen::Play::Place {
+            down: false,
+            lane: 7,
+            idx: 5,
+            word: [1u8; 5][..].into(),
+            score: equity::Equity::ZERO,
+        };
+        let deals = simmer.emptying_deals(&game_config, &play).unwrap();
+        assert_eq!(deals, 6);
+        let all = 260.0 * 259.0 * 258.0 * 257.0 * 256.0 / 120.0;
+        let mut total = 0.0;
+        // in the order of the counts: 5 C first
+        for i in 0..6u8 {
+            let c = 5 - i;
+            let (rack, chance) = simmer.listed_deal(usize::from(i));
+            assert_eq!(rack, [0, 0, 255 - c, c]);
+            // C(255, 255 - c) C(5, c), the bag's 5 - c C and c B unseen by it
+            let ways =
+                super::choose(255, u16::from(c)) as f64 * super::choose(5, u16::from(c)) as f64;
+            assert!((chance - ways / all).abs() < 1e-12, "{c} {chance}");
+            total += chance;
+        }
+        assert!((total - 1.0).abs() < 1e-12, "{total}");
+    }
+
+    // a deal of a rack of 255 from 510 tiles unseen, its ways past a u128: the
+    // mover holds 255 A, the opponent 255 of the 255 B and 255 C the bag holds
+    // the rest of, and a play of 255 tiles empties the bag
+    #[test]
+    fn a_deal_whose_ways_pass_a_u128_is_weighed_by_their_logs() {
+        let alphabet = crate::alphabet::Alphabet::new_static_from_text(
+            "? ? 0 0 0 0 0\nA a 255 1 1 0 0\nB b 255 1 0 0 0\nC c 255 1 0 0 0\n",
+        )
+        .unwrap();
+        let game_config = game_config::GameConfig::Static(game_config::StaticGameConfig {
+            game_rules: game_config::GameRules::Classic,
+            alphabet,
+            board_layout: crate::board_layout::make_standard_board_layout(),
+            rack_size: 255,
+            num_played_bonus: game_config::make_num_played_bonus(&[]),
+            num_players: 2,
+            num_passes_to_end: 0,
+            challenges_are_passes: false,
+            num_zeros_to_end: 6,
+            zeros_can_end_empty_board: true,
+            exchanges_are_zeros: true,
+            exchanges_allowed_per_player: i16::MAX,
+            exchange_tile_limit: 7,
+            going_out_doubles: true,
+        });
+        let mut game_state = game_state::GameState::new(&game_config);
+        for (seat, tile, count) in [(0, 1, 255), (1, 2, 255)] {
+            for _ in 0..count {
+                game_state.bag.remove_tile(tile).unwrap();
+                game_state.players[seat].rack.push(tile);
+            }
+        }
+        assert_eq!(game_state.bag.len(), 255);
+        let mut simmer = Simmer::with_rng(
+            &game_config,
+            DefaultRng::seed_from_u64(1),
+            RolloutPolicy {
+                positional: None,
+                endgame_search: None,
+                emptying_search: None,
+                exact_emptying: true,
+            },
+        );
+        let choices = SimChoices {
+            num_sim_plies: 2,
+            report_win_prob: true,
+            kept_leaves: &[],
+            packed: &[],
+            opponents_pass: false,
+        };
+        t_prepare(&mut simmer, &game_config, &game_state, &choices).unwrap();
+        let play = movegen::Play::Place {
+            down: false,
+            lane: 7,
+            idx: 5,
+            word: [1u8; 255][..].into(),
+            score: equity::Equity::ZERO,
+        };
+        let deals = simmer.emptying_deals(&game_config, &play).unwrap();
+        assert_eq!(deals, 256);
+        // C(255, 255 - c) C(255, c) over C(510, 255), about 1e152 ways in all:
+        // each deal's chance from the logs, symmetric in B and C
+        let ln = |n: u32, k: u32| -> f64 {
+            (0..k)
+                .map(|i| f64::from(n - i).ln() - f64::from(i + 1).ln())
+                .sum()
+        };
+        let mut total = 0.0;
+        for i in 0..256u32 {
+            let c = 255 - i as u8;
+            let (rack, chance) = simmer.listed_deal(i as usize);
+            assert_eq!(rack, [0, 0, 255 - c, c]);
+            let want = (2.0 * ln(255, u32::from(c)) - ln(510, 255)).exp();
+            assert!((chance - want).abs() <= 1e-9 * want, "{c} {chance} {want}");
+            let mirror = simmer.listed_deal(255 - i as usize).1;
+            assert!((chance - mirror).abs() <= 1e-9 * chance, "{c}");
+            total += chance;
+        }
+        assert!((total - 1.0).abs() < 1e-9, "{total}");
+    }
+
     // the tests call Simmer's #[inline(always)] entry points through these,
     // built once each (not inlined into every test, whose codegen it was)
     #[inline(never)]
