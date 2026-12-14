@@ -1693,6 +1693,11 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ("adj", "short for adjust"),
             (". FILE", "short for source FILE"),
             (
+                "gl FILE, glw ID, glx N, glu URL",
+                "short for gcg load FILE, gcg load --woogles ID, gcg load --xt N, and gcg load --url URL",
+            ),
+            ("gs [FILE]", "short for gcg save [FILE]"),
+            (
                 "list -s, gcg save -s, gcg load -w, -x, -u",
                 "short for list --sheet, gcg save --shown, and gcg load --woogles, --xt, and --url",
             ),
@@ -15253,10 +15258,7 @@ pub(crate) mod tests {
         assert_eq!(moves_of(&typed), 0);
         let n = background(&mut typed, &format!("gcg load --url {silent}")).unwrap();
         let answering = answering_site(a_gcg_of_one_move());
-        assert_eq!(
-            background(&mut typed, &format!("gcg load --url {answering}")),
-            Some(n)
-        );
+        assert_eq!(background(&mut typed, &format!("glu {answering}")), Some(n));
         assert_eq!(moves_of(&typed), 0);
         typed.join_job(n, true).unwrap();
         assert_eq!(moves_of(&typed), 1);
