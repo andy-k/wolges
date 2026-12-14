@@ -8,10 +8,13 @@ use std::time::Instant;
 use wolges::{display, error, game_config, game_state, klv, kwg, movegen, racks, return_error};
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct EngineArgs {
     kwg: String,
     klv: String,
     #[arg(long, help = "generate on the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(
         long = "krt",
@@ -23,6 +26,8 @@ struct EngineArgs {
 
 #[derive(clap::Args)]
 #[command(about = "time static move generation on a frozen chronological trace")]
+#[command(arg(wolges::twin!(cold, "no-cold")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 pub(crate) struct ReplayArgs {
     #[command(flatten)]
     engine: EngineArgs,
@@ -31,6 +36,7 @@ pub(crate) struct ReplayArgs {
     #[arg(long)]
     passes: std::num::NonZeroUsize,
     #[arg(long, help = "start each position with a fresh generator")]
+    #[arg(overrides_with = "cold_twin")]
     cold: bool,
     #[arg(long, help = "maximum static moves retained per position")]
     top: std::num::NonZeroUsize,

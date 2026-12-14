@@ -72,6 +72,9 @@ impl Question {
     about = "simulate the built-in position, printing the leaderboard every 50 iterations",
     version = wolges::VERSION
 )]
+#[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
     #[command(flatten)]
     digest: run_line::DigestArgs,
@@ -86,8 +89,10 @@ struct Cli {
     )]
     max_memory: f64,
     #[arg(long, help = "the word graph is a kbwg")]
+    #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     // actually "NWL20"
     #[arg(long, default_value = "lexbin/NWL23.kwg", help = "the word graph")]

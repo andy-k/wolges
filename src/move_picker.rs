@@ -4780,6 +4780,11 @@ pub fn seat_picker<
 // program's compare task takes it for a seat (there with a p1- or p2- prefix)
 #[derive(Clone, PartialEq, clap::Parser)]
 #[command(name = "bot")]
+#[command(arg(crate::twin!(fuzz_by_bag, "no-fuzz-by-bag")))]
+#[command(arg(crate::twin!(rollout_pool, "no-rollout-pool")))]
+#[command(arg(crate::twin!(preempty, "no-preempty")))]
+#[command(arg(crate::twin!(preempty_final, "no-preempty-final")))]
+#[command(after_help = crate::flags::TWINS_HELP)]
 pub struct BotArgs {
     #[arg(value_enum, default_value_t = SeatPicker::Hasty, help = "how the seat picks its moves")]
     pub picker: SeatPicker,
@@ -4810,21 +4815,25 @@ pub struct BotArgs {
         long,
         help = "the seat's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
     )]
+    #[arg(overrides_with = "fuzz_by_bag_twin")]
     pub fuzz_by_bag: bool,
     #[arg(
         long,
         help = "the seat's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
     )]
+    #[arg(overrides_with = "rollout_pool_twin")]
     pub rollout_pool: bool,
     #[arg(
         long,
         help = "the seat values each move that empties the bag over every draw, less the opponent's best out play then"
     )]
+    #[arg(overrides_with = "preempty_twin")]
     pub preempty: bool,
     #[arg(
         long,
         help = "use the pre-empty pick for the seat's final simmer pick too"
     )]
+    #[arg(overrides_with = "preempty_final_twin")]
     pub preempty_final: bool,
     #[arg(
         long,

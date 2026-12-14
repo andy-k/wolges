@@ -3202,8 +3202,10 @@ enum WmpVersion {
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
 struct WordGraph {
     #[arg(long, help = "the word graph is a kbwg")]
+    #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
     #[arg(help = "the word graph")]
     kwg: String,
@@ -3274,6 +3276,8 @@ enum Task {
         krt: String,
     },
     #[command(about = "read kwg/kad file (dawg, or gaddag)")]
+    #[command(arg(wolges::twin!(blanks, "no-blanks")))]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     Kwg {
         #[command(flatten)]
         graph_file: WordGraph,
@@ -3285,9 +3289,12 @@ enum Task {
             long,
             help = "allow ? (tile 0), such as for klv-kwg-extract's output (dawg only)"
         )]
+        #[arg(overrides_with = "blanks_twin")]
         blanks: bool,
     },
     #[command(about = "read kwg file for human inspection")]
+    #[command(arg(wolges::twin!(blanks, "no-blanks")))]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     KwgNodes {
         #[command(flatten)]
         graph_file: WordGraph,
@@ -3297,9 +3304,11 @@ enum Task {
             long,
             help = "tile 0 as ?, not @, such as for klv-kwg-extract's output (dawg only)"
         )]
+        #[arg(overrides_with = "blanks_twin")]
         blanks: bool,
     },
     #[command(about = "read kwg file (dawg) by probability (output format subject to changes)")]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     KwgProb {
         #[command(flatten)]
         graph_file: WordGraph,
@@ -3342,6 +3351,7 @@ enum Task {
         name = "kwg-anagram-",
         about = "list all words with subanagram (using dawg)"
     )]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     KwgAnagramSub {
         #[command(flatten)]
         graph_file: WordGraph,
@@ -3354,6 +3364,7 @@ enum Task {
         name = "kwg-anagram",
         about = "list all words with anagram (using dawg)"
     )]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     KwgAnagram {
         #[command(flatten)]
         graph_file: WordGraph,
@@ -3366,6 +3377,7 @@ enum Task {
         name = "kwg-anagram+",
         about = "list all words with superanagram (using dawg)"
     )]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     KwgAnagramSuper {
         #[command(flatten)]
         graph_file: WordGraph,
@@ -3375,6 +3387,8 @@ enum Task {
         rack: String,
     },
     #[command(about = "list Woadwage words using all the rack's tiles")]
+    #[command(arg(wolges::twin!(jumbled, "no-jumbled")))]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     WoadwageAnagram {
         #[command(flatten)]
         graph_file: WordGraph,
@@ -3386,9 +3400,12 @@ enum Task {
             long,
             help = "under jumbled Woadwage rules, as a word's alphagram or two joined by + (the word graph is then a kad)"
         )]
+        #[arg(overrides_with = "jumbled_twin")]
         jumbled: bool,
     },
     #[command(about = "check Woadwage words using the dictionary's dawg")]
+    #[command(arg(wolges::twin!(jumbled, "no-jumbled")))]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     WoadwageCheck {
         #[command(flatten)]
         graph_file: WordGraph,
@@ -3398,9 +3415,11 @@ enum Task {
             long,
             help = "under jumbled Woadwage rules, a part any arrangement of a word (the word graph is then a kad)"
         )]
+        #[arg(overrides_with = "jumbled_twin")]
         jumbled: bool,
     },
     #[command(about = "checks if all words are valid (using dawg)")]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     KwgCheck {
         #[command(flatten)]
         graph_file: WordGraph,
@@ -3441,6 +3460,8 @@ enum Task {
         out: String,
     },
     #[command(about = "generate .wmp")]
+    #[command(arg(wolges::twin!(overflow, "no-overflow")))]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     MakeWmp {
         #[arg(help = "the words, one a line")]
         word_list: String,
@@ -3452,6 +3473,7 @@ enum Task {
             long,
             help = "allow overflows (for 1, also disable 2-blank inlining; nothing for 3)"
         )]
+        #[arg(overrides_with = "overflow_twin")]
         overflow: bool,
     },
     #[command(about = "just copy out the kwg for further analysis")]
@@ -3463,10 +3485,14 @@ enum Task {
     },
     #[command(
         about = "check dawg cache hit rate",
-        after_help = "cls = cache line size, 64 is typical.
+        after_help = concat!(
+            "cls = cache line size, 64 is typical.
 csa = cache set associativity, e.g. 8 for 8-way set associativity.
 ncs = number of cache sets = L1D cache size / cores / csa / cls.
-example for i7-8700B (192 kB, 6 cores, 8-way set assoc): 64 8 64."
+example for i7-8700B (192 kB, 6 cores, 8-way set assoc): 64 8 64.",
+            "\n\n",
+            wolges::twins_help!()
+        )
     )]
     KwgHitcheck {
         #[command(flatten)]
@@ -3497,6 +3523,8 @@ example for i7-8700B (192 kB, 6 cores, 8-way set assoc): 64 8 64."
         out: String,
     },
     #[command(about = "read quackle dawg")]
+    #[command(arg(wolges::twin!(small, "no-small")))]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     Quackle {
         #[arg(help = "the dawg")]
         dawg: String,
@@ -3506,6 +3534,7 @@ example for i7-8700B (192 kB, 6 cores, 8-way set assoc): 64 8 64."
             long,
             help = "a quackle small dawg (for example, TWL-only words in older CSW files)"
         )]
+        #[arg(overrides_with = "small_twin")]
         small: bool,
     },
     #[command(about = "read zyzzyva dawg")]
@@ -3531,10 +3560,14 @@ example for i7-8700B (192 kB, 6 cores, 8-way set assoc): 64 8 64."
     about = "read word graphs, leave tables and other lexicon files",
     version = wolges::VERSION,
     arg_required_else_help = true,
-    after_help = "the tiles are english unless --tiles gives other bundled tiles, such as
+    after_help = concat!(
+        "the tiles are english unless --tiles gives other bundled tiles, such as
 french, super-english, or hex, as in --tiles french kwg words.kwg words.txt, or
 --tiles-file a file in the form of src/alphabets/*.txt.
-input/output files can be \"-\" (not advisable for binary files)"
+input/output files can be \"-\" (not advisable for binary files)",
+        "\n\n",
+        wolges::twins_help!()
+    )
 )]
 struct Cli {
     #[arg(
@@ -3570,6 +3603,20 @@ fn main() -> error::Returns<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[inline]
+    fn a_task_switch_takes_its_twin() {
+        let jumbled = |first: &str, then: &str| {
+            let words = ["read", "woadwage-check", first, then, "g.kad", "A"];
+            match <Cli as clap::Parser>::try_parse_from(words).unwrap().task {
+                Task::WoadwageCheck { jumbled, .. } => jumbled,
+                _ => panic!("not woadwage-check"),
+            }
+        };
+        assert!(!jumbled("--jumbled", "--no-jumbled"));
+        assert!(jumbled("--no-jumbled", "--jumbled"));
+    }
 
     #[test]
     #[inline]

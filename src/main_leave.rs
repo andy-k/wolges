@@ -96,6 +96,10 @@ fn read_klv_with_racks(
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(arg(wolges::twin!(no_games_log, "games-log")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct SelfPlay {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -120,6 +124,7 @@ struct SelfPlay {
     )]
     resume: Option<String>,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(
         long = "krt",
@@ -140,15 +145,20 @@ struct SelfPlay {
     )]
     racks1: Option<String>,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
     #[arg(
         long,
         help = "write no games-log-... file, a line a game; the progress lines still count the games"
     )]
+    #[arg(overrides_with = "no_games_log_twin")]
     no_games_log: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Gilles {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -174,6 +184,7 @@ struct Gilles {
     )]
     resume: Option<String>,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(
         long = "krt",
@@ -194,10 +205,17 @@ struct Gilles {
     )]
     racks1: Option<String>,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(full, "no-full")))]
+#[command(arg(wolges::twin!(completion_weights, "no-completion-weights")))]
+#[command(arg(wolges::twin!(per_board_centering, "no-per-board-centering")))]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Census {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -220,20 +238,25 @@ struct Census {
         long,
         help = "also write the full-length leaves (what dynamic leaves read)"
     )]
+    #[arg(overrides_with = "full_twin")]
     full: bool,
     #[arg(
         long,
         help = "weight racks by draws from each board's unseen tiles after setting aside the kept leave"
     )]
+    #[arg(overrides_with = "completion_weights_twin")]
     completion_weights: bool,
     #[arg(
         long,
         help = "subtract each board's fresh-rack mean before averaging leaves"
     )]
+    #[arg(overrides_with = "per_board_centering_twin")]
     per_board_centering: bool,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
@@ -246,6 +269,17 @@ struct Racks {
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(p0_fuzz_by_bag, "no-p1-fuzz-by-bag")))]
+#[command(arg(wolges::twin!(p1_fuzz_by_bag, "no-p2-fuzz-by-bag")))]
+#[command(arg(wolges::twin!(p0_rollout_pool, "no-p1-rollout-pool")))]
+#[command(arg(wolges::twin!(p1_rollout_pool, "no-p2-rollout-pool")))]
+#[command(arg(wolges::twin!(p0_preempty, "no-p1-preempty")))]
+#[command(arg(wolges::twin!(p1_preempty, "no-p2-preempty")))]
+#[command(arg(wolges::twin!(p0_preempty_final, "no-p1-preempty-final")))]
+#[command(arg(wolges::twin!(p1_preempty_final, "no-p2-preempty-final")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Compare {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -258,6 +292,7 @@ struct Compare {
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(
         long = "krt",
@@ -349,41 +384,49 @@ struct Compare {
         long = "p1-fuzz-by-bag",
         help = "player 1's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
     )]
+    #[arg(overrides_with = "p0_fuzz_by_bag_twin")]
     p0_fuzz_by_bag: bool,
     #[arg(
         long = "p2-fuzz-by-bag",
         help = "player 2's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
     )]
+    #[arg(overrides_with = "p1_fuzz_by_bag_twin")]
     p1_fuzz_by_bag: bool,
     #[arg(
         long = "p1-rollout-pool",
         help = "player 1's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
     )]
+    #[arg(overrides_with = "p0_rollout_pool_twin")]
     p0_rollout_pool: bool,
     #[arg(
         long = "p2-rollout-pool",
         help = "player 2's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
     )]
+    #[arg(overrides_with = "p1_rollout_pool_twin")]
     p1_rollout_pool: bool,
     #[arg(
         long = "p1-preempty",
         help = "player 1 values each move that empties the bag over every draw, less the opponent's best out play then"
     )]
+    #[arg(overrides_with = "p0_preempty_twin")]
     p0_preempty: bool,
     #[arg(
         long = "p2-preempty",
         help = "player 2 values each move that empties the bag over every draw, less the opponent's best out play then"
     )]
+    #[arg(overrides_with = "p1_preempty_twin")]
     p1_preempty: bool,
     #[arg(
         long = "p1-preempty-final",
         help = "use the pre-empty pick for player 1's final simmer pick too"
     )]
+    #[arg(overrides_with = "p0_preempty_final_twin")]
     p0_preempty_final: bool,
     #[arg(
         long = "p2-preempty-final",
         help = "use the pre-empty pick for player 2's final simmer pick too"
     )]
+    #[arg(overrides_with = "p1_preempty_final_twin")]
     p1_preempty_final: bool,
     #[arg(
         long = "p1-window",
@@ -442,6 +485,7 @@ struct Compare {
     #[arg(long, default_value = "1", help = "rollout threads a seat")]
     sim_threads: std::num::NonZeroUsize,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
@@ -485,6 +529,10 @@ impl Compare {
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(digest, "no-digest")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct HarvestBoards {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -503,6 +551,7 @@ struct HarvestBoards {
     )]
     stride: u32,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(
         long = "krt",
@@ -514,8 +563,10 @@ struct HarvestBoards {
         long,
         help = "write no fens, only one line: the boards, games, plies (all, then game by game), and the FNV-1a 64 of the fens"
     )]
+    #[arg(overrides_with = "digest_twin")]
     digest: bool,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
@@ -568,14 +619,19 @@ struct Dynaleaves {
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct BoardStats {
     #[arg(help = "the fen file (- for stdin)")]
     boards: String,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Openness {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -584,10 +640,13 @@ struct Openness {
     #[arg(help = "the fen file, one board a line")]
     boards: String,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Position {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -606,10 +665,14 @@ struct Position {
     )]
     dynamic: Option<String>,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Winpct {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -622,12 +685,17 @@ struct Winpct {
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct WinpctEval {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -640,8 +708,10 @@ struct WinpctEval {
     #[arg(long, help = "prints the one it picks if omitted; use a held-out seed")]
     seed: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
@@ -658,14 +728,20 @@ struct CompareCombine {
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct SummaryInOut {
     input: String,
     output: String,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(leave_rows, "no-leave-rows")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Generate {
     summary: String,
     leaves: String,
@@ -673,12 +749,17 @@ struct Generate {
         long,
         help = "read each row as a leave already valued, as census --completion-weights writes them, not as a full rack to split"
     )]
+    #[arg(overrides_with = "leave_rows_twin")]
     leave_rows: bool,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Playability {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -689,8 +770,10 @@ struct Playability {
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
@@ -778,7 +861,8 @@ impl Task {
 #[command(
     about = "leave = listing extrapolated accumulated values empirically",
     version = wolges::VERSION,
-    after_help = "input/output files can be \"-\" (not advisable for binary files).
+    after_help = concat!(
+        "input/output files can be \"-\" (not advisable for binary files).
 for autoplay only the kwg can come from \"-\".
 when low disk space, note that in bash:
   leave autoplay ... 1000
@@ -799,12 +883,17 @@ when low disk space, note that in bash:
   leave summarize <( cat log1 log2 ) summary.csv
   leave generate summary.csv leaves.csv
     but it becomes possible to remove log1 to free up disk space for log2.
-    using resummarize also allows removing summary1.csv earlier."
+    using resummarize also allows removing summary1.csv earlier.",
+        "\n\n",
+        wolges::twins_help!()
+    )
 )]
+#[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
 struct Cli {
     #[command(flatten)]
     digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
+    #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
     #[arg(long, help = "worker threads [default: every core]")]
     threads: Option<std::num::NonZeroUsize>,

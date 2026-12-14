@@ -30,7 +30,8 @@ bash allows this syntax:
   ../genleaves.sh [options] --preset norwegian {1..3}000000
   ../genleaves.sh [options] --preset norwegian {1,3,6,10}00
   ../genleaves.sh [options] --preset norwegian 2000000:{100,500,1000}
-options:
+options (each switch, a flag with no value, also takes its twin: --no-full for
+--full, --forcing for --no-forcing; the later of the two wins):
   --full        generate full-rack leaves
   --klv N       the leave table buildlex writes: 2 (klv2, default), 1 (klv,
                 not recommended), or 16 (klv16)
@@ -76,9 +77,9 @@ options:
   --board NAME or --board-file FILE, and each rules key of a preset file:
   --rules classic|jumbled|woadwage|jumbled-woadwage, --rack-size N,
   --players N, --bingo-bonus TILES:POINTS,..., --zeros-to-end N,
-  --passes-to-end N, --zeros-can-end-empty-board yes|no,
-  --challenges-are-passes yes|no, --exchanges-are-zeros yes|no,
-  --exchanges N|unlimited, --exchange-limit N, --going-out-doubles yes|no.
+  --passes-to-end N, --[no-]zeros-can-end-empty-board,
+  --[no-]challenges-are-passes, --[no-]exchanges-are-zeros,
+  --exchanges N|unlimited, --exchange-limit N, --[no-]going-out-doubles.
   buildlex reads the leaves with --tiles or --tiles-file, else the preset's
   tiles.
 EOF
@@ -89,9 +90,9 @@ klv_format="2"
 logs_mode=""
 gilles_mode=""
 census_mode=""
-census_options=()
+completion_weights=""
+per_board_centering=""
 min_boards=""
-leave_rows_flag=""
 no_forcing_mode=""
 lean_mode=""
 racks_mode=""
@@ -114,6 +115,10 @@ while [ "$#" -gt 0 ]; do
       full_mode=1
       shift
       ;;
+    --no-full)
+      full_mode=""
+      shift
+      ;;
     --klv)
       klv_format="${2:?--klv needs 1, 2, or 16}"
       shift 2
@@ -122,21 +127,40 @@ while [ "$#" -gt 0 ]; do
       logs_mode=1
       shift
       ;;
+    --no-logs)
+      logs_mode=""
+      shift
+      ;;
     --gilles)
       gilles_mode=1
+      shift
+      ;;
+    --no-gilles)
+      gilles_mode=""
       shift
       ;;
     --census)
       census_mode=1
       shift
       ;;
+    --no-census)
+      census_mode=""
+      shift
+      ;;
     --completion-weights)
-      census_options+=(--completion-weights)
-      leave_rows_flag="--leave-rows"
+      completion_weights=1
+      shift
+      ;;
+    --no-completion-weights)
+      completion_weights=""
       shift
       ;;
     --per-board-centering)
-      census_options+=(--per-board-centering)
+      per_board_centering=1
+      shift
+      ;;
+    --no-per-board-centering)
+      per_board_centering=""
       shift
       ;;
     --min-boards)
@@ -147,8 +171,16 @@ while [ "$#" -gt 0 ]; do
       lean_mode=1
       shift
       ;;
+    --no-lean)
+      lean_mode=""
+      shift
+      ;;
     --racks)
       racks_mode=1
+      shift
+      ;;
+    --no-racks)
+      racks_mode=""
       shift
       ;;
     --leave-bin)
@@ -157,6 +189,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --no-forcing)
       no_forcing_mode=1
+      shift
+      ;;
+    --forcing)
+      no_forcing_mode=""
       shift
       ;;
     --threads)
@@ -190,9 +226,13 @@ while [ "$#" -gt 0 ]; do
       game_options+=(--rules "$rules")
       shift 2
       ;;
-    --board | --board-file | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --zeros-can-end-empty-board | --challenges-are-passes | --exchanges-are-zeros | --exchanges | --exchange-limit | --going-out-doubles)
+    --board | --board-file | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --exchanges | --exchange-limit)
       game_options+=("$1" "${2:?$1 needs a value}")
       shift 2
+      ;;
+    --zeros-can-end-empty-board | --no-zeros-can-end-empty-board | --challenges-are-passes | --no-challenges-are-passes | --exchanges-are-zeros | --no-exchanges-are-zeros | --going-out-doubles | --no-going-out-doubles)
+      game_options+=("$1")
+      shift
       ;;
     -h | --help)
       usage
@@ -218,6 +258,17 @@ if [ "$preset_file" ]; then
   leave_options+=(--preset-file "$preset_file")
 fi
 leave_options+=("${game_options[@]}")
+
+# the census's switches, and the rows generate then reads
+census_options=()
+leave_rows_flag=""
+if [ "$completion_weights" ]; then
+  census_options+=(--completion-weights)
+  leave_rows_flag="--leave-rows"
+fi
+if [ "$per_board_centering" ]; then
+  census_options+=(--per-board-centering)
+fi
 
 # the leave binary given, else cargo's release build of it
 run_leave() {

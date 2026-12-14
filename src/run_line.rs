@@ -32,8 +32,10 @@ impl clap::Args for DigestArgs {
             clap::Arg::new("no_digest")
                 .long("no-digest")
                 .action(clap::ArgAction::SetTrue)
+                .overrides_with("no_digest_twin")
                 .help("read inputs without hashing them for the run line"),
         )
+        .arg(wolges::twin!(no_digest, "digest"))
     }
 
     fn augment_args_for_update(cmd: clap::Command) -> clap::Command {

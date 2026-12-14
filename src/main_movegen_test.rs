@@ -323,10 +323,13 @@ enum Task {
     about = "generate moves for fixed positions and check them against a baseline",
     arg_required_else_help = true
 )]
+#[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
     #[command(flatten)]
     digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
+    #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
     #[command(subcommand)]
     task: Task,

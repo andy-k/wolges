@@ -31,6 +31,9 @@ use wolges::move_picker::{
 };
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct InferFit {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -50,12 +53,16 @@ struct InferFit {
     #[arg(long, default_value_t = move_picker::DEFAULT_NUM_SIM_ITERS, help = "rollouts a move")]
     iters: u64,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct OpennessMoves {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -74,10 +81,13 @@ struct OpennessMoves {
     #[arg(long, help = "how many candidates a move at most")]
     candidates: usize,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct SimRecall {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -96,10 +106,13 @@ struct SimRecall {
     #[arg(long, help = "the reference's tile plays")]
     reference_field: usize,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Study {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
@@ -114,6 +127,7 @@ struct Study {
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
 }
 
@@ -253,8 +267,11 @@ impl clap::Subcommand for Task {
                         clap::Arg::new("quiet")
                             .long("quiet")
                             .action(clap::ArgAction::SetTrue)
+                            .overrides_with("quiet_twin")
                             .help("print no progress"),
-                    ),
+                    )
+                    .arg(wolges::twin!(quiet, "no-quiet"))
+                    .after_help(wolges::flags::TWINS_HELP),
             )
             .subcommand(
                 <SimRecall as clap::Args>::augment_args(clap::Command::new("sim-recall"))
@@ -310,14 +327,17 @@ impl clap::CommandFactory for Cli {
     fn command() -> clap::Command {
         let command = clap::Command::new(env!("CARGO_PKG_NAME"))
             .about("research and fitting measurements")
-            .version(wolges::VERSION);
+            .version(wolges::VERSION)
+            .after_help(wolges::flags::TWINS_HELP);
         let command = <run_line::DigestArgs as clap::Args>::augment_args(command)
             .arg(
                 clap::Arg::new("kbwg")
                     .long("kbwg")
                     .action(clap::ArgAction::SetTrue)
+                    .overrides_with("kbwg_twin")
                     .help("the word graph is a kbwg"),
             )
+            .arg(wolges::twin!(kbwg, "no-kbwg"))
             .arg(
                 clap::Arg::new("threads")
                     .long("threads")
