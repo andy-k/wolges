@@ -1992,7 +1992,7 @@ impl Session {
         if started.is_none() {
             self.run_one(line, command)?;
         }
-        if typed && !matches!(command, Command::Undo) {
+        if typed && !matches!(command, Command::Move(commands::MoveCommand::Undo)) {
             self.bots_move()?;
         }
         Ok(started)
@@ -2043,31 +2043,38 @@ impl Session {
             return Ok(None);
         }
         match command {
-            Command::Endgame(endgame) => self.endgame_job(line, command, endgame),
-            Command::Threats(commands::Threats { show: Some(_), .. }) => {
+            Command::Analysis(commands::AnalysisCommand::Endgame(endgame)) => {
+                self.endgame_job(line, command, endgame)
+            }
+            Command::Analysis(commands::AnalysisCommand::Threats(commands::Threats {
+                show: Some(_),
+                ..
+            })) => {
                 let n = self.current_of(&Work::Threats)?;
                 self.act_on_job(n, line, command)?;
                 Ok(Some(n))
             }
-            Command::Threats(_) => self.start_job(Work::Threats, line, command).map(Some),
-            Command::Infer {
+            Command::Analysis(commands::AnalysisCommand::Threats(_)) => {
+                self.start_job(Work::Threats, line, command).map(Some)
+            }
+            Command::Analysis(commands::AnalysisCommand::Infer {
                 what: Some(commands::Infer::Show { .. } | commands::Infer::Import { .. }),
                 ..
-            } => self.start_job(Work::Infer, line, command).map(Some),
-            Command::Pause => {
+            }) => self.start_job(Work::Infer, line, command).map(Some),
+            Command::Job(commands::JobCommand::Pause) => {
                 let n = (self.current)
                     .filter(|&n| self.job_running(n))
                     .ok_or("nothing runs in the background")?;
                 self.stop_job(n)?;
                 Ok(Some(n))
             }
-            Command::Sim {
+            Command::Analysis(commands::AnalysisCommand::Sim {
                 iterations: Some(_),
                 ..
-            } => self.start_job(Work::Sim, line, command).map(Some),
-            Command::Sim {
+            }) => self.start_job(Work::Sim, line, command).map(Some),
+            Command::Analysis(commands::AnalysisCommand::Sim {
                 what: Some(what), ..
-            } => match what {
+            }) => match what {
                 commands::Sim::Stop => {
                     let n = self.current_of(&Work::Sim)?;
                     self.kill_job(n)?;
@@ -2398,9 +2405,9 @@ impl Session {
         typed: bool,
     ) -> error::Returns<Option<usize>> {
         if self.printer.is_some()
-            && let Command::Gcg {
+            && let Command::Shell(commands::ShellCommand::Gcg {
                 what: commands::Gcg::Load(load),
-            } = command
+            }) = command
             && gcg_source(load).is_some_and(|source| !matches!(source, GcgSource::File(_)))
         {
             // ps shows the source as typed: its flag, then its value
@@ -2602,10 +2609,10 @@ impl Session {
             let again = match slot.kind {
                 "sim" if session.sim_left > 0 => {
                     let left = session.sim_left;
-                    let command = Command::Sim {
+                    let command = Command::Analysis(commands::AnalysisCommand::Sim {
                         iterations: Some(left),
                         what: None,
-                    };
+                    });
                     Some((format!("sim {left}"), command))
                 }
                 "sim" => None,
@@ -3173,10 +3180,10 @@ impl Session {
             count += 1;
         }
         words.truncate(count);
-        let command = Command::Play { play: words };
+        let command = Command::Move(commands::MoveCommand::Play { play: words });
         let ran = ran.and_then(|()| self.run_one(&line, &command));
         self.played_line = line;
-        if let Command::Play { play } = command {
+        if let Command::Move(commands::MoveCommand::Play { play }) = command {
             self.played_words = play;
         }
         ran
@@ -3191,7 +3198,7 @@ impl Session {
     fn run_one(&mut self, line: &str, command: &Command) -> error::Returns<()> {
         // what is logged: an empty String logs the line as it was typed
         let logged = match command {
-            Command::Kwg { file: path } => {
+            Command::Setup(commands::SetupCommand::Kwg { file: path }) => {
                 let kwg = match self.kwgs_read.get(path) {
                     Some(kwg) => kwg.clone(),
                     None => {
@@ -3218,7 +3225,7 @@ impl Session {
                 self.use_kwg(path, kwg)?;
                 String::new()
             }
-            Command::Klv { file: path, racks } => {
+            Command::Setup(commands::SetupCommand::Klv { file: path, racks }) => {
                 // a rack table is read with its leaves, so it can only ever
                 // serve the leaves it came in with
                 let read_as = (path.clone(), racks.clone());
@@ -3252,7 +3259,9 @@ impl Session {
                 self.use_klv(klv);
                 String::new()
             }
-            Command::Preset(commands::Preset { game: game_args }) => {
+            Command::Setup(commands::SetupCommand::Preset(commands::Preset {
+                game: game_args,
+            })) => {
                 // the rules made afresh each time the line runs: every part
                 // from the preset it names (a bundled one, or a file read as
                 // the line runs, never again after), then its flags; with
@@ -3262,8 +3271,10 @@ impl Session {
                 self.use_rules(std::sync::Arc::new(game_config))?;
                 String::new()
             }
-            Command::Position(typed) => self.position_command(typed)?,
-            Command::New { same, seed } => {
+            Command::Setup(commands::SetupCommand::Position(typed)) => {
+                self.position_command(typed)?
+            }
+            Command::Setup(commands::SetupCommand::New { same, seed }) => {
                 // with --same, the players keep this game's names; else they
                 // take their default names
                 let same = *same;
@@ -3306,7 +3317,7 @@ impl Session {
                 self.board()?;
                 format!("new {}{seed}", if same { "--same " } else { "" })
             }
-            Command::Nonstandard { on } => {
+            Command::Setup(commands::SetupCommand::Nonstandard { on }) => {
                 let on = *on == commands::OnOff::On;
                 self.change(|game| {
                     game.as_mut().ok_or("no game: new first")?.nonstandard = on;
@@ -3314,7 +3325,7 @@ impl Session {
                 })?;
                 String::new()
             }
-            Command::Rack { n, tiles } => {
+            Command::Move(commands::MoveCommand::Rack { n, tiles }) => {
                 let seat = match *n {
                     None => None,
                     Some(n) => {
@@ -3331,7 +3342,7 @@ impl Session {
                 self.type_rack(seat, rack)?;
                 String::new()
             }
-            Command::Play { play: args } => {
+            Command::Move(commands::MoveCommand::Play { play: args }) => {
                 // a number alone is a move of the last list of moves shown
                 if let [n] = &args[..]
                     && let Ok(n) = n.parse::<usize>()
@@ -3387,7 +3398,7 @@ impl Session {
                 }
                 String::new()
             }
-            Command::End => {
+            Command::Move(commands::MoveCommand::End) => {
                 // declare the game over here; the shell cannot see the end
                 // while a seat given holds tiles it was not told of
                 if self.final_scores.is_some() {
@@ -3404,7 +3415,9 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Withdraw | Command::Bonus { .. } | Command::Challenge { .. } => {
+            Command::Move(commands::MoveCommand::Withdraw)
+            | Command::Move(commands::MoveCommand::Bonus { .. })
+            | Command::Move(commands::MoveCommand::Challenge { .. }) => {
                 // for a challenge, what the last move's words say: the board
                 // before it and the move as played; the words challenged, the
                 // ones given (each a word it made), else every word it made;
@@ -3412,7 +3425,10 @@ impl Session {
                 // nonstandard game takes) does not stand, whatever its words;
                 // an exchange makes no word, and one the rules allow stands at
                 // no cost to the challenger
-                let challenged = if let Command::Challenge { words: args } = command {
+                let challenged = if let Command::Move(commands::MoveCommand::Challenge {
+                    words: args,
+                }) = command
+                {
                     let game = self.game.as_ref().ok_or("no game: new first")?;
                     let turn = game.at.checked_sub(1).map(|at| &game.turns[at]);
                     let turn = turn.ok_or("no move to challenge")?;
@@ -3515,7 +3531,7 @@ impl Session {
                     }
                 };
                 let bonus = match (command, &challenged) {
-                    (Command::Bonus { points }, _) => Some(*points),
+                    (Command::Move(commands::MoveCommand::Bonus { points }), _) => Some(*points),
                     (_, Some((true, _, false, ..))) => match self.challenge_rule {
                         ChallengeRule::Bonus { points, per_word } => Some(cost(points, per_word)?),
                         _ => None,
@@ -3544,7 +3560,7 @@ impl Session {
                         Ok(text)
                     })
                     .transpose()?;
-                let by_hand = matches!(command, Command::Withdraw);
+                let by_hand = matches!(command, Command::Move(commands::MoveCommand::Withdraw));
                 let withdraw = by_hand || words_stand == Some(false);
                 // after the game's last move there is no turn to lose
                 let lose_turn = words_stand == Some(true)
@@ -3658,7 +3674,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Lost { n } => {
+            Command::Move(commands::MoveCommand::Lost { n }) => {
                 // what a challenge under triple does, by hand: player N lost
                 // the game on a challenge of the last move, with the scores as
                 // they are
@@ -3681,12 +3697,12 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Nick {
+            Command::Setup(commands::SetupCommand::Nick {
                 default,
                 n,
                 name,
                 nick,
-            } => {
+            }) => {
                 const USAGE: &str =
                     "nick [--default] N NAME [--nick NICK], or nick [--default] N --nick NICK";
                 // with --default, the names a new game gives the seat; else
@@ -3727,14 +3743,14 @@ impl Session {
                 self.log.push(line);
                 return Ok(());
             }
-            Command::Rotate => {
+            Command::Setup(commands::SetupCommand::Rotate) => {
                 self.rotations += 1;
                 // logged; the players move at the next new, so the position
                 // shown, and what is found of it, stay
                 self.log.push(line);
                 return Ok(());
             }
-            Command::Time { n, points } => {
+            Command::Move(commands::MoveCommand::Time { n, points }) => {
                 // at any point of the game, counted in its final scores
                 let (n, points) = (*n, *points);
                 if !(1..=self.seats.len()).contains(&n) {
@@ -3757,7 +3773,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Penalty { n, points } => {
+            Command::Move(commands::MoveCommand::Penalty { n, points }) => {
                 let (n, points) = (*n, *points);
                 if !(1..=self.seats.len()).contains(&n) {
                     return Err(format!("player 1 to {}", self.seats.len()).into());
@@ -3779,7 +3795,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Adjust { points } => {
+            Command::Move(commands::MoveCommand::Adjust { points }) => {
                 let points = *points;
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
@@ -3805,7 +3821,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Note { text } => {
+            Command::Move(commands::MoveCommand::Note { text }) => {
                 let text = text.join(" ");
                 let read = gcg_moves(&format!("#note {text}"));
                 if !matches!(read.as_deref(), Ok([GcgMove { kind: GcgKind::Note(back), .. }]) if *back == text)
@@ -3838,7 +3854,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Lines => {
+            Command::Move(commands::MoveCommand::Lines) => {
                 let game = self.game.as_ref().ok_or("no game: new first")?;
                 let mut out = self.out();
                 if game.lines.is_empty() {
@@ -3866,7 +3882,7 @@ impl Session {
                 }
                 return Ok(());
             }
-            Command::Line { k } => {
+            Command::Move(commands::MoveCommand::Line { k }) => {
                 let k = *k;
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
@@ -3894,7 +3910,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Challenges { rule } => {
+            Command::Setup(commands::SetupCommand::Challenges { rule }) => {
                 // a word's bonus or minus by default
                 let per_word = |per: &Option<commands::Per>| *per != Some(commands::Per::Turn);
                 self.challenge_rule = match rule {
@@ -3918,7 +3934,7 @@ impl Session {
                 self.log.push(line);
                 return Ok(());
             }
-            Command::Infer { view, what } => match what {
+            Command::Analysis(commands::AnalysisCommand::Infer { view, what }) => match what {
                 Some(commands::Infer::Fuzz { fuzz }) => {
                     self.infer_fuzz_setting(*fuzz)?;
                     String::new()
@@ -3945,11 +3961,11 @@ impl Session {
                     String::new()
                 }
             },
-            Command::Progress { on } => {
+            Command::Job(commands::JobCommand::Progress { on }) => {
                 self.quiet = *on == commands::OnOff::Off;
                 return Ok(());
             }
-            Command::Player { n, kind } => {
+            Command::Setup(commands::SetupCommand::Player { n, kind }) => {
                 let n = *n;
                 if !(1..=self.seats.len()).contains(&n) {
                     return Err(format!("player 1 to {}", self.seats.len()).into());
@@ -3969,8 +3985,12 @@ impl Session {
                 }
                 String::new()
             }
-            Command::Back { n } | Command::Forward { n } => {
-                let (back, n) = (matches!(command, Command::Back { .. }), *n);
+            Command::Move(commands::MoveCommand::Back { n })
+            | Command::Move(commands::MoveCommand::Forward { n }) => {
+                let (back, n) = (
+                    matches!(command, Command::Move(commands::MoveCommand::Back { .. })),
+                    *n,
+                );
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     game.at = if back {
@@ -3988,7 +4008,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Goto { n } => {
+            Command::Move(commands::MoveCommand::Goto { n }) => {
                 // the end of move N, the start of move N + 1; end, the last
                 let n = match *n {
                     commands::Upto::End => None,
@@ -4007,7 +4027,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Undo => {
+            Command::Move(commands::MoveCommand::Undo) => {
                 // undo the last thing done at the move shown: a rack given to
                 // the side to move and not yet played from; else the last
                 // thing done to the move after it was played; else the move
@@ -4033,7 +4053,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Bot(bot) => {
+            Command::Move(commands::MoveCommand::Bot(bot)) => {
                 let bot = self.checked_bot(&bot.args)?;
                 let play = self.bot_move(&bot.args, &bot.files)?;
                 // run and logged as the move it chose, so that a replay makes
@@ -4047,7 +4067,7 @@ impl Session {
                     Ok(())
                 });
             }
-            Command::Endgame(endgame) => {
+            Command::Analysis(commands::AnalysisCommand::Endgame(endgame)) => {
                 // how it searches with tiles in the bag, for this search and
                 // the searches after
                 self.endgame_settings(&endgame.settings)?;
@@ -4082,36 +4102,46 @@ impl Session {
                 }
                 return Ok(());
             }
-            Command::Show => return self.show(),
-            Command::Board => return self.board(),
-            Command::List { sheet } => return self.list(*sheet),
-            Command::Pause => return Err("nothing runs in the background".into()),
-            Command::Hooks { grid } => return self.hooks(*grid, &mut std::io::stdout()),
-            Command::Coordinates { which } => {
+            Command::View(commands::ViewCommand::Show) => return self.show(),
+            Command::View(commands::ViewCommand::Board) => return self.board(),
+            Command::View(commands::ViewCommand::List { sheet }) => return self.list(*sheet),
+            Command::Job(commands::JobCommand::Pause) => {
+                return Err("nothing runs in the background".into());
+            }
+            Command::View(commands::ViewCommand::Hooks { grid }) => {
+                return self.hooks(*grid, &mut std::io::stdout());
+            }
+            Command::View(commands::ViewCommand::Coordinates { which }) => {
                 let mut out = self.out();
                 return self.coordinates_command(which.clone(), &mut out);
             }
-            Command::Check { words } => return self.check(words, &mut std::io::stdout()),
-            Command::Value { tiles } => return self.value(tiles, &mut std::io::stdout()),
-            Command::Score { moves } => return self.score(moves, &mut std::io::stdout()),
-            Command::Prune {
+            Command::View(commands::ViewCommand::Check { words }) => {
+                return self.check(words, &mut std::io::stdout());
+            }
+            Command::View(commands::ViewCommand::Value { tiles }) => {
+                return self.value(tiles, &mut std::io::stdout());
+            }
+            Command::View(commands::ViewCommand::Score { moves }) => {
+                return self.score(moves, &mut std::io::stdout());
+            }
+            Command::Analysis(commands::AnalysisCommand::Prune {
                 file,
                 replace,
                 pays,
-            } => {
+            }) => {
                 let uses = pays.as_ref().map(|commands::Pays::Pays { uses }| *uses);
                 return self.prune((file.as_deref(), *replace), uses, &mut std::io::stdout());
             }
-            Command::Memory { cap } => {
+            Command::Job(commands::JobCommand::Memory { cap }) => {
                 return self.memory_command(cap.as_ref(), &mut std::io::stdout());
             }
-            Command::Evict { what } => return self.evict_command(what),
-            Command::Threats(asked) => {
+            Command::Job(commands::JobCommand::Evict { what }) => return self.evict_command(what),
+            Command::Analysis(commands::AnalysisCommand::Threats(asked)) => {
                 let mut out = self.out();
                 return self.threats_command(asked, &mut out);
             }
-            Command::Gen { n } => return self.best_moves(*n),
-            Command::Kibitz { n } => {
+            Command::View(commands::ViewCommand::Gen { n }) => return self.best_moves(*n),
+            Command::View(commands::ViewCommand::Kibitz { n }) => {
                 self.kibitz = match *n {
                     commands::Kibitz::Off => None,
                     commands::Kibitz::Moves(n) => Some(n),
@@ -4121,13 +4151,15 @@ impl Session {
                 self.log.push(line);
                 return self.kibitz(true);
             }
-            Command::Reply { n, told } => return self.reply_command(*n, told),
-            Command::Pwd => {
+            Command::View(commands::ViewCommand::Reply { n, told }) => {
+                return self.reply_command(*n, told);
+            }
+            Command::Shell(commands::ShellCommand::Pwd) => {
                 let dir = std::env::current_dir()?;
                 writeln!(self.out(), "{}", dir.display())?;
                 return Ok(());
             }
-            Command::Cd { dir } => {
+            Command::Shell(commands::ShellCommand::Cd { dir }) => {
                 let dir = match dir {
                     None => std::env::home_dir().ok_or("cd DIR (no home directory to go to)")?,
                     Some(dir) => std::path::PathBuf::from(dir),
@@ -4139,18 +4171,18 @@ impl Session {
                 self.log.push(line);
                 return Ok(());
             }
-            Command::Review { sim, endgame } => {
+            Command::Analysis(commands::AnalysisCommand::Review { sim, endgame }) => {
                 let mut out = self.out();
                 return self.review(*sim, *endgame, &mut out);
             }
-            Command::Log => {
+            Command::Shell(commands::ShellCommand::Log) => {
                 let mut out = self.out();
                 for line in self.log.lines() {
                     writeln!(out, "{line}")?;
                 }
                 return Ok(());
             }
-            Command::Save { file, replace } => {
+            Command::Shell(commands::ShellCommand::Save { file, replace }) => {
                 // the commands' own file is written over, as is any file with
                 // --replace; another file is written only if new
                 let own = self.log.file.clone();
@@ -4172,7 +4204,7 @@ impl Session {
                 self.mark_saved();
                 return Ok(());
             }
-            Command::Gcg { what } => {
+            Command::Shell(commands::ShellCommand::Gcg { what }) => {
                 return match what {
                     commands::Gcg::Save {
                         file,
@@ -4237,8 +4269,8 @@ impl Session {
                     } => self.gcg_words(out, *replace, paths),
                 };
             }
-            Command::Cgp { what } => return self.cgp_command(what),
-            Command::Sim { iterations, what } => match what {
+            Command::Shell(commands::ShellCommand::Cgp { what }) => return self.cgp_command(what),
+            Command::Analysis(commands::AnalysisCommand::Sim { iterations, what }) => match what {
                 None => return self.sim_run(iterations.ok_or("sim ITERS")?),
                 // sim endgame, sim emptying, and sim exact are settings,
                 // logged
@@ -4252,23 +4284,25 @@ impl Session {
             // the shell's own commands, which main_shell runs
             // quote prints the rest of its line as typed (as main_shell does
             // before it splits a line), as one word
-            Command::Quote { text } => {
+            Command::Shell(commands::ShellCommand::Quote { text }) => {
                 let text = (quote_text(line).filter(|text| !text.is_empty()))
                     .map_or_else(|| text.join(" "), String::from);
                 writeln!(self.out(), "{}", move_picker::shell_word(&text))?;
                 return Ok(());
             }
-            Command::Help { .. }
-            | Command::Size
-            | Command::Source { .. }
-            | Command::Ps
-            | Command::Fg { .. }
-            | Command::Bg
-            | Command::Kill { .. }
-            | Command::Wait { .. }
-            | Command::Sleep { .. }
-            | Command::Timeout { .. }
-            | Command::Exit => return Err("no such command, help for the commands".into()),
+            Command::Shell(commands::ShellCommand::Help { .. })
+            | Command::Shell(commands::ShellCommand::Size)
+            | Command::Shell(commands::ShellCommand::Source { .. })
+            | Command::Job(commands::JobCommand::Ps)
+            | Command::Job(commands::JobCommand::Fg { .. })
+            | Command::Job(commands::JobCommand::Bg)
+            | Command::Job(commands::JobCommand::Kill { .. })
+            | Command::Job(commands::JobCommand::Wait { .. })
+            | Command::Job(commands::JobCommand::Sleep { .. })
+            | Command::Job(commands::JobCommand::Timeout { .. })
+            | Command::Shell(commands::ShellCommand::Exit) => {
+                return Err("no such command, help for the commands".into());
+            }
         };
         self.log
             .push(if logged.is_empty() { line } else { &logged });
@@ -6647,12 +6681,12 @@ impl Session {
         let n = seat + 1;
         if full.is_empty() {
             let line = format!("nick {n} --nick {}", move_picker::shell_word(nickname));
-            let command = Command::Nick {
+            let command = Command::Setup(commands::SetupCommand::Nick {
                 default: false,
                 n,
                 name: None,
                 nick: Some(nickname.to_string()),
-            };
+            });
             return self.run_one(&line, &command);
         }
         let line = format!(
@@ -6660,12 +6694,12 @@ impl Session {
             move_picker::shell_word(full),
             move_picker::shell_word(nickname)
         );
-        let command = Command::Nick {
+        let command = Command::Setup(commands::SetupCommand::Nick {
             default: false,
             n,
             name: Some(full.to_string()),
             nick: Some(nickname.to_string()),
-        };
+        });
         self.run_one(&line, &command)
     }
 
@@ -10720,10 +10754,10 @@ pub(crate) mod tests {
             .map(String::from)
             .collect::<Vec<_>>();
         match commands::parse(&words) {
-            Ok(Command::Sim {
+            Ok(Command::Analysis(commands::AnalysisCommand::Sim {
                 what: Some(commands::Sim::Add(held)),
                 ..
-            }) => held,
+            })) => held,
             _ => panic!("not a move sim add takes: {line}"),
         }
     }
@@ -15784,9 +15818,9 @@ pub(crate) mod tests {
             let words = format!("gcg load {line}");
             let words = words.split(' ').map(String::from).collect::<Vec<_>>();
             match super::commands::parse(&words).ok()? {
-                Command::Gcg {
+                Command::Shell(commands::ShellCommand::Gcg {
                     what: commands::Gcg::Load(load),
-                } => gcg_source(&load).map(describe),
+                }) => gcg_source(&load).map(describe),
                 _ => None,
             }
         };

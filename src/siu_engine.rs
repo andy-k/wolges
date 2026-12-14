@@ -176,10 +176,10 @@ impl Engine {
                     _ => (value.clone(), self.data_file(&value, &["klv2", "klv"])?),
                 };
                 let line = format!("klv {}", path.display());
-                let command = Command::Klv {
+                let command = Command::Setup(shell_session::commands::SetupCommand::Klv {
                     file: path,
                     racks: None,
-                };
+                });
                 self.run(&line, &command)
                     .map_err(|e| format!("data-not-found {value} {e}"))?;
                 self.leaves = id;
@@ -197,8 +197,11 @@ impl Engine {
                     "ten_point" => (bonus(10), "bonus 10 word"),
                     _ => return Err(format!("bad-option ChallengeRule {value}")),
                 };
-                self.run(&format!("challenges {said}"), &Command::Challenges { rule })
-                    .map_err(|e| format!("bad-option {e}"))?;
+                self.run(
+                    &format!("challenges {said}"),
+                    &Command::Setup(shell_session::commands::SetupCommand::Challenges { rule }),
+                )
+                .map_err(|e| format!("bad-option {e}"))?;
             }
             "threads" => {
                 let n = (value.parse::<usize>())
@@ -232,9 +235,9 @@ impl Engine {
     // the lexicon in this file used from here on, read once
     fn use_lexicon(&mut self, path: &std::path::Path) -> Result<(), String> {
         if self.read_lexicon.as_deref() != Some(path) {
-            let command = Command::Kwg {
+            let command = Command::Setup(shell_session::commands::SetupCommand::Kwg {
                 file: path.to_path_buf(),
-            };
+            });
             let shown = path.display();
             self.run(&format!("kwg {shown}"), &command)
                 .map_err(|e| format!("data-not-found {shown} {e}"))?;

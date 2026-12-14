@@ -35,8 +35,28 @@ pub(crate) struct Bot {
     pub(crate) args: wolges::move_picker::BotArgs,
 }
 
+// the shell's commands, each a group's, the groups flattened so that each
+// command is read at the top as before (each group's own parse a function of
+// its own)
 #[derive(Clone, clap::Subcommand)]
 pub(crate) enum Command {
+    #[command(flatten)]
+    Setup(SetupCommand),
+    #[command(flatten)]
+    Move(MoveCommand),
+    #[command(flatten)]
+    View(ViewCommand),
+    #[command(flatten)]
+    Analysis(AnalysisCommand),
+    #[command(flatten)]
+    Job(JobCommand),
+    #[command(flatten)]
+    Shell(ShellCommand),
+}
+
+// the commands of the rules, the lexicon, the leaves, the game and its players
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum SetupCommand {
     Kwg {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
@@ -94,6 +114,11 @@ pub(crate) enum Command {
         nick: Option<String>,
     },
     Rotate,
+}
+
+// the commands of the moves of a game, and moving through them
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum MoveCommand {
     // the player's number, if given, comes before the tiles
     #[command(allow_missing_positional = true)]
     Rack {
@@ -158,6 +183,11 @@ pub(crate) enum Command {
     Line {
         k: usize,
     },
+}
+
+// the commands of the position shown, and the moves of a rack
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum ViewCommand {
     Board,
     #[command(arg(wolges::twin!(sheet, "no-sheet")))]
     List {
@@ -203,6 +233,11 @@ pub(crate) enum Command {
         #[arg(overrides_with = "grid_twin")]
         grid: bool,
     },
+}
+
+// the commands of the searches of a position
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum AnalysisCommand {
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Threats(Threats),
     Review {
@@ -244,6 +279,11 @@ pub(crate) enum Command {
     },
     #[command(args_conflicts_with_subcommands = true)]
     Endgame(Endgame),
+}
+
+// the commands of the jobs, and the memory they take
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum JobCommand {
     Pause,
     Progress {
         #[arg(value_name = "on|off")]
@@ -278,6 +318,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         what: Evict,
     },
+}
+
+// the commands of the shell itself: its files, its help, its directory
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum ShellCommand {
     Log,
     #[command(arg(wolges::twin!(replace, "no-replace")))]
     Save {
@@ -1221,7 +1266,7 @@ mod tests {
         let path = |line: &str| {
             let words = line.split(' ').map(String::from).collect::<Vec<_>>();
             match parse(&words) {
-                Ok(super::Command::Kwg { file }) => file,
+                Ok(super::Command::Setup(super::SetupCommand::Kwg { file })) => file,
                 _ => panic!("not kwg: {line}"),
             }
         };
