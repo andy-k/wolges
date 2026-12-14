@@ -166,7 +166,12 @@ pub(crate) enum Command {
     },
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Threats(Threats),
-    Review(Rest),
+    Review {
+        #[arg(long, value_name = "N")]
+        sim: Option<u64>,
+        #[arg(long, num_args = 0..=1, value_name = "SECONDS")]
+        endgame: Option<Option<f64>>,
+    },
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Prune {
         #[arg(required = true)]

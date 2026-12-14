@@ -4,7 +4,7 @@ use super::{Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, 
 use std::io::Write;
 use wolges::{endgame, error, move_picker, movegen, sim};
 
-const USAGE: &str = "review [sim N] [endgame [SECONDS]]";
+const USAGE: &str = "review [--sim N] [--endgame [SECONDS]]";
 
 // what a review does beyond ranking each move by equity: a sim of so many
 // iterations of each move, and a solve of each position whose bag is empty,
@@ -49,33 +49,21 @@ impl Session {
     // session, the game shown here unmoved, each move given a line
     // (review_move): a graded one its rank, an ungraded one why; then each
     // player's total
-    pub(super) fn review(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
-        let mut options = ReviewOptions {
-            sim: None,
-            endgame: false,
-            endgame_time: None,
+    pub(super) fn review(
+        &mut self,
+        sim: Option<u64>,
+        endgame: Option<Option<f64>>,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let endgame_time = match endgame.flatten() {
+            Some(seconds) => Some(crate::seconds_of(seconds).map_err(|_| USAGE)?),
+            None => None,
         };
-        let mut rest = args;
-        while !rest.is_empty() {
-            let taken = match rest {
-                [word, n, ..] if word == "sim" => {
-                    options.sim = Some(n.parse::<u64>().map_err(|_| USAGE)?);
-                    2
-                }
-                [word, seconds, ..] if word == "endgame" && seconds.parse::<f64>().is_ok() => {
-                    let seconds = seconds.parse::<f64>().map_err(|_| USAGE)?;
-                    options.endgame = true;
-                    options.endgame_time = Some(crate::seconds_of(seconds).map_err(|_| USAGE)?);
-                    2
-                }
-                [word, ..] if word == "endgame" => {
-                    options.endgame = true;
-                    1
-                }
-                _ => return Err(USAGE.into()),
-            };
-            rest = &rest[taken..];
-        }
+        let options = ReviewOptions {
+            sim,
+            endgame: endgame.is_some(),
+            endgame_time,
+        };
         if self.game.is_none() {
             return Err("no game: new first".into());
         }

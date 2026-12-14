@@ -1345,8 +1345,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "list the last threats question again, as threats lists it",
             ),
             (
-                "review [sim N] [endgame [SECONDS]]",
-                "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first; with endgame SECONDS, that solve stopped past that many seconds, at the deepest depth it finished (the move played's value from the deepest depth its own search finished), its line saying how deep the best and the move played were seen",
+                "review [--sim N] [--endgame [SECONDS]]",
+                "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with --sim N, each move also simmed N iterations against the moves sim ITERS would sim, and graded so; with --endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first; with --endgame SECONDS, that solve stopped past that many seconds, at the deepest depth it finished (the move played's value from the deepest depth its own search finished), its line saying how deep the best and the move played were seen",
             ),
             (
                 "prune pays USES",
@@ -4057,9 +4057,9 @@ impl Session {
                 self.log.push(line);
                 return Ok(());
             }
-            Command::Review(rest) => {
+            Command::Review { sim, endgame } => {
                 let mut out = self.out();
-                return self.review(&rest.words, &mut out);
+                return self.review(*sim, *endgame, &mut out);
             }
             Command::Log => {
                 let mut out = self.out();
@@ -15627,7 +15627,7 @@ pub(crate) mod tests {
         run(&mut session, "play pass").unwrap();
         run(&mut session, "goto 1").unwrap();
         let mut out = Vec::new();
-        session.review(&[], &mut out).unwrap();
+        session.review(None, None, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         // of how many moves is said only where the generator gave every one
         let without_of = |line: &str| match line.find(" of ") {
@@ -15652,7 +15652,7 @@ pub(crate) mod tests {
         // with coordinates flipped, each move is shown flipped
         run(&mut session, "coordinates flipped").unwrap();
         let mut out = Vec::new();
-        session.review(&[], &mut out).unwrap();
+        session.review(None, None, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let flipped = |shown: &str| session.shown_text(shown.to_string());
         let (shown_flipped, best_flipped) = (flipped(shown), flipped(best_shown));
@@ -15668,38 +15668,30 @@ pub(crate) mod tests {
             ],
             "{text}"
         );
-        // sim 0 runs no iteration, so no candidate rolls out: the moves sort
+        // --sim 0 runs no iteration, so no candidate rolls out: the moves sort
         // with those that did not last, and none is graded by the sim
-        let args = ["sim", "0"].map(String::from);
         let mut out = Vec::new();
-        session.review(&args, &mut out).unwrap();
+        session.review(Some(0), None, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(!text.contains("     sim 0: "), "{text}");
         // sim N sims every graded move
-        let simmed = |session: &mut Session, args: &[&str]| {
-            let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let simmed = |session: &mut Session, sim| {
             let mut out = Vec::new();
-            session.review(&args, &mut out).unwrap();
+            session.review(Some(sim), None, &mut out).unwrap();
             let text = String::from_utf8(out).unwrap();
             (text.lines())
                 .filter(|line| line.starts_with("     sim 2: "))
                 .count()
         };
-        assert_eq!(simmed(&mut session, &["sim", "2"]), 2);
-        // what it takes
-        for args in [&["sim"][..], &["sim", "x"], &["sim", "9", "gap"], &["what"]] {
-            let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
-            let refused = session.review(&args, &mut Vec::new()).unwrap_err();
-            assert_eq!(refused.to_string(), "review [sim N] [endgame [SECONDS]]");
-        }
+        assert_eq!(simmed(&mut session, 2), 2);
     }
 
-    // review endgame SECONDS stops each endgame turn's one solve past that
+    // review --endgame SECONDS stops each endgame turn's one solve past that
     // time: the small endgame's pass, given no time, graded as the deepest
     // depth the solve finished saw it (its first, which always finishes), the
     // line saying how deep it saw the best and the pass; given no time limit,
-    // graded as a solve to every line's end sees it, as review endgame grades
-    // it, the line saying nothing more
+    // graded as a solve to every line's end sees it, as review --endgame
+    // grades it, the line saying nothing more
     #[test]
     fn review_endgame_seconds_cuts_the_turns_one_solve_short_and_says_how_deep() {
         let mut session = session();
@@ -15708,32 +15700,30 @@ pub(crate) mod tests {
         let line = session.cgp_text().unwrap();
         run(&mut session, &format!("cgp load {line}")).unwrap();
         run(&mut session, "play pass").unwrap();
-        let mut review = |args: &[&str]| {
-            let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let mut review = |sim, endgame| {
             let mut out = Vec::new();
-            session.review(&args, &mut out).map(|()| {
+            session.review(sim, Some(endgame), &mut out).map(|()| {
                 let text = String::from_utf8(out).unwrap();
                 let endgame = text.lines().find(|line| line.starts_with("     endgame: "));
                 endgame.unwrap().to_string()
             })
         };
-        let whole = review(&["endgame"]).unwrap();
+        let whole = review(None, None).unwrap();
         assert!(!whole.contains("cut short"), "{whole}");
-        let timed = review(&["endgame", "0"]).unwrap();
+        let timed = review(None, Some(0.0)).unwrap();
         let best = |line: &str| line.split_once(", best ").unwrap().1.to_string();
         let cut = concat!(
             "; the best as 1 move deep saw it, cut short",
             "; the move played as 1 move deep saw it, cut short",
         );
         assert_eq!(best(&timed), format!("{}{cut}", best(&whole)));
-        assert_eq!(review(&["endgame", "3600", "sim", "1"]).unwrap(), whole);
-        for refused in [
-            &["endgame", "-1"][..],
-            &["endgame", "nan"],
-            &["endgame", "inf"],
-        ] {
-            let refused = review(refused).unwrap_err();
-            assert_eq!(refused.to_string(), "review [sim N] [endgame [SECONDS]]");
+        assert_eq!(review(Some(1), Some(3600.0)).unwrap(), whole);
+        for refused in [-1.0, f64::NAN, f64::INFINITY] {
+            let refused = review(None, Some(refused)).unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                "review [--sim N] [--endgame [SECONDS]]"
+            );
         }
     }
 
