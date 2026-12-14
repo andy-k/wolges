@@ -894,8 +894,8 @@ pub struct Session {
     vocabs_built: std::cell::RefCell<fash::MyHashMap<(std::path::PathBuf, usize), Vocabs>>,
     endgame_solvers: KeptBy<ShellSolver>, // by lexicon path
     seats_endgame_solvers: KeptBy<AnySolver<false>>,
-    infer_tables: Option<([usize; 2], infer::InferTables)>, // built when used
-    bot_leaves: Option<KeptBotLeaves>,                      // built when used
+    infer_tables: Option<(usize, infer::InferTables)>, // built when used
+    bot_leaves: Option<KeptBotLeaves>,                 // built when used
     game: Option<Game>,
     state: game_state::GameState,
     moves_shown: Vec<ShownMove>,
@@ -2175,11 +2175,7 @@ impl Session {
                 sim_generator.reset_for_another_kwg();
             }
         }
-        if !std::sync::Arc::ptr_eq(&self.klv, &other.klv) {
-            self.klv = std::sync::Arc::clone(&other.klv);
-            self.infer_tables = None;
-            self.bot_leaves = None;
-        }
+        self.use_klv(std::sync::Arc::clone(&other.klv));
         (self.vocabs_built.borrow_mut()).clone_from(&other.vocabs_built.borrow());
         self.game.clone_from(&other.game);
         for (seat, theirs) in self.seats.iter_mut().zip(&other.seats) {
@@ -2438,6 +2434,18 @@ impl Session {
     pub fn job_deadline(&mut self, n: usize, after: std::time::Duration) -> error::Returns<()> {
         self.job_slot(n)?.deadline = Some(std::time::Instant::now() + after);
         Ok(())
+    }
+
+    // the leave values used these: the inference tables and the bot leaves
+    // kept where these hold the values they were made of (the same leaves with
+    // a rack table, say), as the leaves alone are what they read, else made
+    // again at their next use
+    fn use_klv(&mut self, klv: std::sync::Arc<klv::Klv<kwg::Node24>>) {
+        if !klv::LeavePair::new([&*self.klv, &*klv]).same_values() {
+            self.infer_tables = None;
+            self.bot_leaves = None;
+        }
+        self.klv = klv;
     }
 
     // the first time a job is to be stopped
@@ -3161,11 +3169,7 @@ impl Session {
                         klv
                     }
                 };
-                if !std::sync::Arc::ptr_eq(&klv, &self.klv) {
-                    self.klv = klv;
-                    self.infer_tables = None;
-                    self.bot_leaves = None;
-                }
+                self.use_klv(klv);
                 String::new()
             }
             Command::Preset(commands::Preset { game: game_args }) => {
@@ -4309,7 +4313,7 @@ impl Session {
             self.use_kwg(&path, read)?;
         }
         if game_config.check_klv(&self.klv).is_err() {
-            self.klv = self.klvs_read[&no_leaves()].clone();
+            self.use_klv(self.klvs_read[&no_leaves()].clone());
             writeln!(
                 self.out(),
                 "the leave values do not fit these rules: none now (klv FILE for others)"
@@ -7205,7 +7209,7 @@ impl Session {
             }
             None => session.kwg = None,
         }
-        session.klv = self.klv.clone();
+        session.use_klv(self.klv.clone());
         session.game = None;
         session.log.clear();
         let loaded = (|| -> error::Returns<()> {
@@ -7310,10 +7314,10 @@ impl Session {
 
 // the multiset lattice, its add table, and the full racks' values that a
 // dynamic bot and a rollout pool read, as the leave program's compare makes
-// them: made once for the rules and the leaves, and kept, as the inference
-// tables are
+// them: made once for the rules (by address) and the leave values used, and
+// kept, as the inference tables are
 type BotLeaves = (census::MultisetLattice, census::AddTable, Vec<i32>);
-type KeptBotLeaves = ([usize; 2], std::sync::Arc<BotLeaves>);
+type KeptBotLeaves = (usize, std::sync::Arc<BotLeaves>);
 
 fn bot_leaves_for(
     kept: &mut Option<KeptBotLeaves>,
@@ -7321,10 +7325,7 @@ fn bot_leaves_for(
     klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
     threads: usize,
 ) -> error::Returns<std::sync::Arc<BotLeaves>> {
-    let made_for = [
-        std::sync::Arc::as_ptr(game_config).addr(),
-        std::sync::Arc::as_ptr(klv).addr(),
-    ];
+    let made_for = std::sync::Arc::as_ptr(game_config).addr();
     if let Some((was_for, made)) = kept
         && *was_for == made_for
     {
@@ -7342,14 +7343,11 @@ fn bot_leaves_for(
 }
 
 fn infer_tables_for<'a>(
-    kept: &'a mut Option<([usize; 2], infer::InferTables)>,
+    kept: &'a mut Option<(usize, infer::InferTables)>,
     game_config: &std::sync::Arc<game_config::GameConfig>,
     klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
 ) -> error::Returns<&'a mut infer::InferTables> {
-    let made_for = [
-        std::sync::Arc::as_ptr(game_config).addr(),
-        std::sync::Arc::as_ptr(klv).addr(),
-    ];
+    let made_for = std::sync::Arc::as_ptr(game_config).addr();
     if kept
         .as_ref()
         .is_none_or(|(was_for, _)| *was_for != made_for)
