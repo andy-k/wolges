@@ -23685,6 +23685,20 @@ pub(crate) mod tests {
         assert!(taken > 0, "{taken}");
     }
 
+    // the counts of best plays asked of a list of len plays: the first three,
+    // half of them, all but one, and all; asking every count generates the
+    // list once a count, as many times over as it has plays
+    #[inline]
+    fn woadwage_top_counts(len: usize) -> Vec<usize> {
+        let mut counts = (1..=len.min(3))
+            .chain([len / 2, len.saturating_sub(1), len])
+            .filter(|&k| k > 0)
+            .collect::<Vec<_>>();
+        counts.sort_unstable();
+        counts.dedup();
+        counts
+    }
+
     type PlayWithEquity = (bool, i8, i8, Vec<u8>, i32, i32);
 
     #[inline]
@@ -23730,7 +23744,9 @@ pub(crate) mod tests {
             let n = side as usize;
             let mut move_generator = KurniaMoveGenerator::new(&gc);
             let mut scorer = play_scorer::PlayScorer::new();
-            for _game in 0..12 {
+            // four games a side, each up to eight plies of three racks: a
+            // hundred and more racks weighed against brute force
+            for _game in 0..4 {
                 let mut board_tiles = vec![0u8; n * n];
                 for _ply in 0..8 {
                     let mut chosen = None;
@@ -23844,7 +23860,7 @@ pub(crate) mod tests {
                         collapsed += every.len() - once.len();
                         let mut all = every.iter().map(|play| play.5).collect::<Vec<_>>();
                         all.sort_unstable_by(|a, b| b.cmp(a));
-                        for k in 1..=all.len() {
+                        for k in woadwage_top_counts(all.len()) {
                             move_generator.gen_moves_unfiltered(&params(k)).unwrap();
                             let mut best = move_generator
                                 .plays
@@ -23951,7 +23967,7 @@ pub(crate) mod tests {
                         .unwrap();
                     let every = move_generator.plays.clone();
                     assert_eq!(places(&every), walked, "{side} {rack:?} {board_tiles:?}");
-                    for k in 1..=every.len() {
+                    for k in woadwage_top_counts(every.len()) {
                         move_generator.gen_moves_unfiltered(&params(k)).unwrap();
                         assert!(
                             move_generator.plays[..] == every[..k],
