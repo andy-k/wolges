@@ -589,7 +589,7 @@ impl Session {
     // win within DECIDED of 0 or 1 counting as decided, in place of the
     // budget's pruning; sim prune off, none
     fn sim_prune(&mut self, args: &[String]) -> error::Returns<()> {
-        const USAGE: &str = "sim prune EVERY Z DECIDED, or sim prune off";
+        const USAGE: &str = "sim prune EVERY Z DECIDED | off";
         let pruning = match args {
             [off] if off == "off" => None,
             [every, z, decided] => Some(sim::Pruning {

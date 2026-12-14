@@ -204,7 +204,7 @@ impl Session {
         self.weigh_passes = match args {
             [_, on] if on == "on" => true,
             [_, off] if off == "off" => false,
-            _ => return Err("infer passes on, or infer passes off".into()),
+            _ => return Err("infer passes on|off".into()),
         };
         Ok(())
     }
