@@ -53,12 +53,12 @@ options:
   --leave-bin PATH  run this leave binary (a profile-guided build, say) in
                     place of cargo run --release --bin leave.
   the game, as leave takes it (see leave --help): --preset NAME (default
-  english) or --preset-file FILE, --tiles NAME|FILE, --board NAME|FILE,
-  --rack-size N, --jumbled,
+  english) or --preset-file FILE, --tiles NAME or --tiles-file FILE,
+  --board NAME or --board-file FILE, --rack-size N, --jumbled,
   --woadwage (jumbled woadwage with --jumbled), --players N,
   --bingo-bonus TILES:POINTS,..., --zeros-to-end N, --passes-to-end N,
   --exchange-limit N, --exchanges N|unlimited. buildlex reads the leaves with
-  --tiles, else the preset's tiles.
+  --tiles or --tiles-file, else the preset's tiles.
 defaults, spelled out: the census recipe above, then two self-play generations
 of 10 million games each, with no rack forced, then a half-and-half blend.
 EOF
@@ -81,6 +81,7 @@ threads=""
 preset=""
 preset_file=""
 tiles=""
+tiles_file=""
 jumbled=""
 game_options=()
 completion_weights=false
@@ -149,8 +150,13 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --tiles)
-      tiles="${2:?--tiles needs a name or a file}"
+      tiles="${2:?--tiles needs a name}"
       game_options+=(--tiles "$tiles")
+      shift 2
+      ;;
+    --tiles-file)
+      tiles_file="${2:?--tiles-file needs a file}"
+      game_options+=(--tiles-file "$tiles_file")
       shift 2
       ;;
     --jumbled)
@@ -162,7 +168,7 @@ while [ "$#" -gt 0 ]; do
       game_options+=(--woadwage)
       shift
       ;;
-    --board | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --exchange-limit | --exchanges)
+    --board | --board-file | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --exchange-limit | --exchanges)
       game_options+=("$1" "${2:?$1 needs a value}")
       shift 2
       ;;
@@ -221,16 +227,16 @@ if [ "$census_blend" ]; then
   fi
 fi
 
-# buildlex reads the leaves with the game's tiles: --tiles, else the preset's
-# (a bundled preset's tiles have its name, less a jumbled- or woadwage- in
-# front, those presets playing another game on the same tiles; a preset file
-# names its own)
-buildlex_tiles="$tiles"
+# buildlex reads the leaves with the game's tiles: --tiles or --tiles-file,
+# else the preset's (a bundled preset's tiles have its name, less a jumbled-
+# or woadwage- in front, those presets playing another game on the same
+# tiles; a preset file names its own)
+buildlex_tiles="${tiles_file:-$tiles}"
 if [ ! "$buildlex_tiles" ]; then
   if [ "$preset_file" ]; then
     buildlex_tiles="$(sed -n 's/^tiles //p' "$preset_file" | head -1)"
     if [ ! "$buildlex_tiles" ]; then
-      echo "$preset_file names no tiles: give --tiles" >&2
+      echo "$preset_file names no tiles: give --tiles or --tiles-file" >&2
       exit 1
     fi
     if [ -f "$(dirname "$preset_file")/$buildlex_tiles" ]; then

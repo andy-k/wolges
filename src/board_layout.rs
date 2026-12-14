@@ -1276,6 +1276,34 @@ pub fn make_board_layout_by_name(name: &str) -> Option<BoardLayout> {
         .map(|(_, make)| make())
 }
 
+// a bundled board layout by its name, never read as a file.
+#[inline]
+pub fn make_board_layout_named(name: &str) -> error::Returns<BoardLayout> {
+    make_board_layout_by_name(name).ok_or_else(|| {
+        error::new(format!(
+            "{name:?} is not a bundled board ({})",
+            BOARD_LAYOUTS
+                .iter()
+                .map(|&(name, _)| name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .into()
+    })
+}
+
+// the board layout of the text read_file returns for path, never taken as the
+// name of a bundled board.
+#[inline]
+pub fn make_board_layout_from_file(
+    path: &str,
+    read_file: &impl Fn(&str) -> error::Returns<String>,
+) -> error::Returns<BoardLayout> {
+    let text =
+        read_file(path).map_err(|e| error::new(format!("{path:?} is not a readable file: {e}")))?;
+    Ok(BoardLayout::new_static_from_text(&text).map_err(|e| error::new(format!("{path}: {e}")))?)
+}
+
 // a bundled board layout by its name, else the text read_file returns for it.
 #[inline]
 pub fn make_board_layout_from(

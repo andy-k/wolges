@@ -804,17 +804,19 @@ fn next_to(file: &str, path: &str) -> String {
     }
 }
 
-// the game a set of options starts from: a bundled preset by its name, or a
-// preset file; a name is never read as a file, nor a file as a name.
+// a part of a game given by an option: bundled by its name, or a file; a name
+// is never read as a file, nor a file taken as a name.
 pub enum Source<'a> {
     Name(&'a str),
     File(&'a str),
 }
 
+// the game a set of options makes: a preset (bundled or a file), and what
+// replaces each of its parts.
 pub struct Options<'a> {
     pub preset: Source<'a>,
-    pub tiles: Option<&'a str>,
-    pub board: Option<&'a str>,
+    pub tiles: Option<Source<'a>>,
+    pub board: Option<Source<'a>>,
     pub rack_size: Option<u8>,
     pub jumbled: bool,
     pub woadwage: bool,
@@ -859,11 +861,15 @@ impl Options<'_> {
                 (false, false) => preset.game_rules,
             },
             alphabet: match self.tiles {
-                Some(tiles) => alphabet::make_alphabet_from(tiles, read_file)?,
+                Some(Source::Name(name)) => alphabet::make_alphabet_named(name)?,
+                Some(Source::File(file)) => alphabet::make_alphabet_from_file(file, read_file)?,
                 None => preset.alphabet,
             },
             board_layout: match self.board {
-                Some(board) => board_layout::make_board_layout_from(board, read_file)?,
+                Some(Source::Name(name)) => board_layout::make_board_layout_named(name)?,
+                Some(Source::File(file)) => {
+                    board_layout::make_board_layout_from_file(file, read_file)?
+                }
                 None => preset.board_layout,
             },
             rack_size,
@@ -1632,8 +1638,8 @@ mod tests {
         ));
         let every_field = Options {
             preset: Source::Name("hong-kong-english"),
-            tiles: Some("english"),
-            board: Some("super"),
+            tiles: Some(Source::Name("english")),
+            board: Some(Source::Name("super")),
             rack_size: Some(8),
             jumbled: false,
             woadwage: false,
@@ -1745,6 +1751,30 @@ mod tests {
             unread.starts_with("\"english\" is not a readable file"),
             "{unread}"
         );
+        let unread = Options {
+            tiles: Some(Source::Name("spanish-ish.txt")),
+            ..from_file()
+        }
+        .make_game_config(&files)
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            unread.starts_with("\"spanish-ish.txt\" is not bundled tiles (catalan, "),
+            "{unread}"
+        );
+        let unread = Options {
+            tiles: Some(Source::File("english")),
+            ..from_file()
+        }
+        .make_game_config(&files)
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            unread.starts_with("\"english\" is not a readable file"),
+            "{unread}"
+        );
     }
 
     #[test]
@@ -1785,10 +1815,12 @@ mod tests {
         let gc = in_a_folder.make_game_config(&files).unwrap();
         assert_eq!(gc.alphabet().num_tiles(), 100);
         assert_eq!(gc.board_layout().dim().rows, 3);
-        let board_named_here = Options {
+        // an option's file is read as given, not next to the preset file, and
+        // its name is never read as a file
+        let board_named_here = |board| Options {
             preset: Source::File("games/small.txt"),
             tiles: None,
-            board: Some("board.txt"),
+            board: Some(board),
             rack_size: None,
             jumbled: false,
             woadwage: false,
@@ -1799,13 +1831,35 @@ mod tests {
             exchange_limit: None,
             exchanges: None,
         };
-        let unread = board_named_here
+        let unread = board_named_here(Source::File("board.txt"))
             .make_game_config(&files)
             .err()
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("\"board.txt\" is not a bundled board"),
+            unread.starts_with("\"board.txt\" is not a readable file"),
+            "{unread}"
+        );
+        let unread = board_named_here(Source::Name("games/board.txt"))
+            .make_game_config(&files)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            unread.starts_with("\"games/board.txt\" is not a bundled board (standard, super)"),
+            "{unread}"
+        );
+        let gc = board_named_here(Source::File("games/board.txt"))
+            .make_game_config(&files)
+            .unwrap();
+        assert_eq!(gc.board_layout().dim().rows, 3);
+        let unread = board_named_here(Source::File("standard"))
+            .make_game_config(&files)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            unread.starts_with("\"standard\" is not a readable file"),
             "{unread}"
         );
         let broken = Options {
