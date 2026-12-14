@@ -490,7 +490,11 @@ fn run_line(
                 }
             }
             _ => {
-                if let Some(n) = session.run(line, &strings, typed)? {
+                let started = match in_background {
+                    true => session.run_in_background(line, &strings, typed)?,
+                    false => session.run(line, &strings, typed)?,
+                };
+                if let Some(n) = started {
                     wait_for(shell, n);
                 }
             }
@@ -655,11 +659,11 @@ fn ctrl_c(
     events: &std::sync::mpsc::Sender<shell_session::Event>,
 ) {
     if typing.load(std::sync::atomic::Ordering::SeqCst) {
-        pause.store(true, std::sync::atomic::Ordering::SeqCst);
+        shell_session::raise(pause);
         return;
     }
     if sourcing.load(std::sync::atomic::Ordering::SeqCst) {
-        pause.store(true, std::sync::atomic::Ordering::SeqCst);
+        shell_session::raise(pause);
     }
     // with the shell gone, no one is there to hear it
     events.send(shell_session::Event::Interrupt).ok();
