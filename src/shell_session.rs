@@ -5490,8 +5490,8 @@ impl Session {
         Ok(())
     }
 
-    // whether the game is over, and how: the final scores, a loss on a
-    // challenge, and points lost for time
+    // whether the game is over, and how: each player's final score, named as
+    // the board names them, a loss on a challenge, and points lost for time
     fn over_row(&self) -> error::Returns<()> {
         let mut out = self.out();
         if let (Some(final_scores), Some(game)) = (&self.final_scores, &self.game) {
@@ -5499,17 +5499,19 @@ impl Session {
                 .at
                 .checked_sub(1)
                 .map_or([0; 2], |at| game.turns[at].time());
-            write!(out, "game over, ")?;
+            let named = |seat: usize| format!("player {} {}", seat + 1, self.nickname(seat));
+            write!(out, "game over:")?;
             for (seat, &score) in final_scores.iter().enumerate() {
-                let to = if seat == 0 { "" } else { " to " };
-                write!(out, "{to}{}", equity::Equity::new(score).descaled())?;
+                let comma = if seat == 0 { "" } else { "," };
+                let score = equity::Equity::new(score).descaled();
+                write!(out, "{comma} {} final score {score}", named(seat))?;
             }
             if let Some(seat) = self.loser {
-                write!(out, ", and player {} lost on a challenge", seat + 1)?;
+                write!(out, ", {} lost on a challenge", named(seat))?;
             }
             for (seat, &lost) in time.iter().enumerate() {
                 if lost != 0 {
-                    write!(out, ", player {} -{lost} for time", seat + 1)?;
+                    write!(out, ", {} -{lost} for time", named(seat))?;
                 }
             }
             writeln!(out)?;
