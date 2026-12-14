@@ -698,17 +698,24 @@ fn do_it(
             {
                 let alphabet = game_config.alphabet();
                 let mut writer = harvest.lock().unwrap();
-                writeln!(
+                write!(
                     writer,
-                    "{}\t{}\t{}\t{}",
+                    "{}",
                     display::BoardFenner::new(
                         alphabet,
                         game_config.board_layout(),
                         &game_state.board_tiles,
                     ),
-                    alphabet.fmt_rack(&game_state.players[0].rack),
-                    alphabet.fmt_rack(&game_state.players[1].rack),
+                )?;
+                for player in game_state.players.iter() {
+                    write!(writer, "\t{}", alphabet.fmt_rack(&player.rack))?;
+                }
+                writeln!(
+                    writer,
+                    "\t{}\t{}\t{}",
                     game_state.turn + 1,
+                    game_state.pass_turns,
+                    game_state.zero_turns,
                 )?;
             }
         }
