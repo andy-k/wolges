@@ -617,10 +617,10 @@ struct Trim {
     #[arg(
         long,
         requires = "csv",
-        default_value = "1",
+        required_if_eq("csv", "true"),
         help = "with --csv, the field that holds the tiles, 1 the first"
     )]
-    column: std::num::NonZeroUsize,
+    column: Option<std::num::NonZeroUsize>,
     #[arg(
         long,
         requires = "csv",
@@ -939,13 +939,14 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             let alphabet = make_alphabet()?;
             // a leave may hold ? (tile 0), as sort-words and sort-leaves allow
             let alphabet_reader = alphabet::AlphabetReader::new_for_racks(&alphabet);
-            if args.csv {
+            // a column is given exactly when the input is a csv
+            if let Some(column) = args.column {
                 let mut out = make_writer(&args.out)?;
                 trim_csv(
                     &alphabet_reader,
                     make_reader(&args.input)?,
                     &mut out,
-                    args.column.get() - 1,
+                    column.get() - 1,
                     args.header,
                     min_len,
                     max_len,
@@ -1428,7 +1429,7 @@ mod tests {
                 min_length: Some(4),
                 max_length: Some(3),
                 csv: false,
-                column: std::num::NonZeroUsize::new(1).unwrap(),
+                column: None,
                 header: 0,
             }),
             || Ok(alphabet::make_english_alphabet()),
