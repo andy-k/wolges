@@ -35,7 +35,8 @@ The table measured strongest was a census table mixed half and half with a
 self-play table, also measured with the census before it became a sampler. One
 script builds it start to finish:
 
-  ./genblend.sh --preset english
+  ./genblend.sh --preset english --recipe 3x256,2048 \
+    --generations 10000000,10000000 --weight 0.5
 
 Why the mixture won is under "Mixing two tables beats either one" below. The
 other methods, and every lever that turned out not to help, are described
@@ -986,7 +987,8 @@ genblend.sh runs exactly that, and keeps both ingredients so the mixture can be
 remade at another weight without replaying a game:
 
     mkdir t && cd t && cp -ip ../.../CSW24.kwg .
-    ../genblend.sh --preset english
+    ../genblend.sh --preset english --recipe 3x256,2048 \
+      --generations 10000000,10000000 --weight 0.5
 
 Its decompose smooths the thin tail with the same fixed floor as genleaves.sh.
 At a hundred million games there is almost nothing left unmeasured to fill in:
@@ -1010,11 +1012,12 @@ Census and self-play mixed -- the strongest measured table. One script builds
 all of it: the census, two self-play generations seeded from it, and the
 half-and-half mix.
 
-    ./genblend.sh --preset english
+    ./genblend.sh --preset english --recipe 3x256,2048 \
+      --generations 10000000,10000000 --weight 0.5
 
-Its defaults are the recipe measured with the census before it became a
-sampler; "Mixing two tables beats either one" above has the numbers, and
-"Running genblend.sh" below has the options.
+Those are the recipe measured with the census before it became a sampler;
+"Mixing two tables beats either one" above has the numbers, and "Running
+genblend.sh" below has the options.
 
 Census -- exact, rack by rack. It values every full rack on a board exactly, on
 one board from each game, its generations in one process.
@@ -1111,9 +1114,9 @@ three stages in one command:
 
 The game options mean what they mean for genleaves.sh. --generations spells
 out the self-play generations, comma separated, each as games, or as
-games:samples-of-every-rack to force every rack to that many samples,
-defaulting to 10000000,10000000 -- two generations of ten million games with
-no rack forced, the recipe "Mixing two tables beats either one" settles on;
+games:samples-of-every-rack to force every rack to that many samples, with no
+default: 10000000,10000000 -- two generations of ten million games with no
+rack forced -- is the recipe "Mixing two tables beats either one" settles on;
 100000000:500,100000000:1000 is the larger recipe it measured level with. Each
 stage is skipped if its result is already on disk, so an interrupted run
 carries on rather than replaying finished generations, and each generation's
@@ -1121,13 +1124,16 @@ per-game log is deleted once its summary is renamed, because that log runs to
 hundreds of megabytes a generation, gigabytes at a hundred million games, and
 nothing downstream reads it.
 
-Options:
+Options (--recipe always, and --generations and --weight unless --census-blend,
+each given, none having a default):
   --generations N[:S],...
-                    the self-play generations, as above (default:
-                    10000000,10000000)
-  --recipe RECIPE   board counts for the census stage (default: 3x256,2048)
+                    the self-play generations, as above (no default; for
+                    example 10000000,10000000)
+  --recipe RECIPE   board counts for the census stage (no default; for
+                    example 3x256,2048)
   --weight W        how much of the self-play table the mix takes, 0 being the
-                    census alone and 1 self-play alone (default: 0.5)
+                    census alone and 1 self-play alone (no default; for
+                    example 0.5)
   --census-seed SEED  fix the census stage's seed so that stage is reproducible
   --seed SEED       fix the self-play generations' seeds: SEED for the first,
                     one more for each after it, so that with --census-seed and

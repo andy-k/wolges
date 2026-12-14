@@ -8,34 +8,40 @@ usage:
   mkdir t
   cd t
   cp -ip ../.../CSW24.kwg .
-  ../genblend.sh --preset english
+  ../genblend.sh --preset english --recipe 3x256,2048 \
+    --generations 10000000,10000000 --weight 0.5
 usage 2: (a game whose word graph is a .kbwg)
   cp -ip ../.../DSW25.kbwg .
-  ../genblend.sh --preset dutch
+  ../genblend.sh --preset dutch --recipe 3x256,2048 \
+    --generations 10000000,10000000 --weight 0.5
 usage 3: (spell out the self-play generations: games[:min_samples_per_rack])
-  ../genblend.sh --preset english --generations 100000000:500,100000000:1000
+  ../genblend.sh --preset english --recipe 3x256,2048 \
+    --generations 100000000:500,100000000:1000 --weight 0.5
 usage 4: (a small run of every stage)
-  ../genblend.sh --recipe 64,256 --preset english --generations 200000:100,200000:200
+  ../genblend.sh --recipe 64,256 --preset english --generations 200000:100,200000:200 \
+    --weight 0.5
 usage 5: (jumbled rules, whose word graph is a .kad)
   cp -ip ../.../CSW24.kad .
-  ../genblend.sh --preset english --rules jumbled
+  ../genblend.sh --preset english --rules jumbled --recipe 3x256,2048 \
+    --generations 10000000,10000000 --weight 0.5
 usage 6: (no self-play: the two censuses blended, W of the weighted one)
-  ../genblend.sh --preset english --census-blend W
-options (each switch, a flag with no value, also takes its twin: --no-lean for
---lean; the later of the two wins):
+  ../genblend.sh --preset english --recipe 3x256,2048 --census-blend W
+options (--recipe always, and --generations and --weight unless --census-blend,
+each given: none has a default; each switch, a flag with no value, also takes
+its twin: --no-lean for --lean; the later of the two wins):
   --generations N[:S],...
                     the self-play generations, comma separated, each a game
-                    count N, or N:S to force every rack to S samples
-                    (default: 10000000,10000000).
+                    count N, or N:S to force every rack to S samples (for
+                    example 10000000,10000000).
   --recipe RECIPE   board counts for the census, comma separated, each N or KxN
-                    (K generations of N boards) (default: 3x256,2048).
+                    (K generations of N boards) (for example 3x256,2048).
   --completion-weights  weight the census by draws after setting aside the
                     leave.
   --per-board-centering  center leaves on their own board in the census.
                     A folder's tables keep the census options they were made
                     with (census.estimator); other options need a fresh one.
   --weight W        how much of the self-play table to take in the blend: 0 is
-                    the census alone, 1 self-play alone (default: 0.5).
+                    the census alone, 1 self-play alone (for example 0.5).
   --census-blend W  play no self-play: run the census twice, as given
                     (census.klv2) and with --completion-weights
                     (census-weighted.klv2), and blend them, W of the second:
@@ -63,8 +69,9 @@ options (each switch, a flag with no value, also takes its twin: --no-lean for
   --exchanges N|unlimited, --exchange-limit N, --[no-]going-out-doubles.
   buildlex reads the leaves with --tiles or --tiles-file, else the preset's
   tiles.
-defaults, spelled out: the census recipe above, then two self-play generations
-of 10 million games each, with no rack forced, then a half-and-half blend.
+the first usage's run: the census recipe 3x256,2048, then two self-play
+generations of 10 million games each, with no rack forced, then a
+half-and-half blend.
 EOF
 }
 
@@ -73,11 +80,9 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
-recipe="3x256,2048"
-generations="10000000,10000000"
-generations_given=false
-weight="0.5"
-weight_given=false
+recipe=""
+generations=""
+weight=""
 census_blend=""
 census_seed=""
 seed=""
@@ -97,7 +102,6 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --generations)
       generations="${2:?--generations needs a list}"
-      generations_given=true
       shift 2
       ;;
     --recipe)
@@ -122,7 +126,6 @@ while [ "$#" -gt 0 ]; do
       ;;
     --weight)
       weight="${2:?--weight needs a number}"
-      weight_given=true
       shift 2
       ;;
     --census-blend)
@@ -233,7 +236,7 @@ if [ "$census_blend" ]; then
     echo "--census-blend runs the census with and without --completion-weights: drop --completion-weights" >&2
     exit 1
   fi
-  if [ "$weight_given" = true ]; then
+  if [ "$weight" ]; then
     echo "--census-blend takes its own weight: drop --weight" >&2
     exit 1
   fi
@@ -241,8 +244,25 @@ if [ "$census_blend" ]; then
     echo "--census-blend plays no self-play: drop --seed" >&2
     exit 1
   fi
-  if [ "$generations_given" = true ]; then
+  if [ "$generations" ]; then
     echo "--census-blend plays no self-play: drop --generations" >&2
+    exit 1
+  fi
+fi
+
+# the census recipe, and with self-play its generations and the blend's
+# weight: each given, none having a default
+if [ ! "$recipe" ]; then
+  echo "--recipe is missing: give the census's board counts, for example --recipe 3x256,2048" >&2
+  exit 1
+fi
+if [ ! "$census_blend" ]; then
+  if [ ! "$generations" ]; then
+    echo "--generations is missing: give the self-play generations, for example --generations 10000000,10000000" >&2
+    exit 1
+  fi
+  if [ ! "$weight" ]; then
+    echo "--weight is missing: give the self-play table's part of the blend, for example --weight 0.5" >&2
     exit 1
   fi
 fi
