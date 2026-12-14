@@ -530,16 +530,6 @@ fn run_batch<N: kwg::Node>(
                 .take_rack(&mut off_board, rack)
                 .map_err(|e| error::new(format!("line {line_number}: {e}")))?;
         }
-        let in_bag = off_board
-            .iter()
-            .map(|&count| usize::from(count))
-            .sum::<usize>();
-        if in_bag != 0 {
-            wolges::return_error!(format!(
-                "line {line_number}: {in_bag} tiles are not on the board or a rack, so the bag \
-                 is not empty"
-            ));
-        }
 
         vec_of_words.clear();
         move_generator.gen_remaining_words(
