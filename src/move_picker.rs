@@ -700,9 +700,9 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
             points: 0.0,
             leaves: 0.0,
         };
-        for (rack, chance) in &deals {
+        for i in 0..deals {
             simmer.restore_prepared(pristine);
-            simmer.deal_exactly(rack)?;
+            let chance = simmer.deal_listed(i)?;
             let (value, sim_spread, win_prob) = match late {
                 Some(late) => rollout_objective::<LEAN, _, _, _>(
                     simmer,
@@ -9103,12 +9103,13 @@ mod tests {
                 // the deals are those racks, by those chances (to within the
                 // rounding of sums of a few dozen terms, far under 1e-12)
                 let deals = exact.emptying_deals(&game_config, play).unwrap();
-                assert_eq!(deals.len(), racks.len(), "{bag_len}");
-                for ((rack, chance), (want, want_chance)) in deals.iter().zip(&racks) {
-                    assert_eq!(rack, want, "{bag_len}");
+                assert_eq!(deals, racks.len(), "{bag_len}");
+                for (i, (want, want_chance)) in racks.iter().enumerate() {
+                    let (rack, chance) = exact.listed_deal(i);
+                    assert_eq!(rack, &want[..], "{bag_len}");
                     assert!((chance - want_chance).abs() < 1e-12, "{bag_len}");
                 }
-                let total = deals.iter().map(|(_, chance)| chance).sum::<f64>();
+                let total = (0..deals).map(|i| exact.listed_deal(i).1).sum::<f64>();
                 assert!((total - 1.0).abs() < 1e-12, "{bag_len} {total}");
                 (rows_of.value_every_deal::<false, _>(&mut exact, &pristine, play, None)).unwrap();
                 let row = exact.exact_row(play).unwrap().unwrap();
