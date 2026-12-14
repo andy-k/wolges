@@ -8073,33 +8073,21 @@ where
         // the play fits the board and the mover's rack (its words and score
         // taken as given)
         PegBagProgress::played_root(&self.game_config, position, play.clone(), false)?;
-        if order.len() != position.bag_size {
-            return Err(format!(
-                "a line: the bag's {} tiles in order, found {}",
-                position.bag_size,
-                order.len()
-            )
-            .into());
-        }
-        // the opponent's rack: the tiles unseen less the bag's, holding those
-        // known to be on it
-        let mut rest = position.unseen_tally.clone();
-        let mut bag = vec![0u8; rest.len()];
+        // the opponent's rack: the tiles unseen less the bag's (the order,
+        // taken as given)
+        let room = &mut progress.line_room;
+        room.rest.clone_from(&position.unseen_tally);
+        room.bag.clear();
+        room.bag.resize(room.rest.len(), 0);
         for &tile in order {
-            let Some(count) = rest.get_mut(tile as usize).filter(|count| **count > 0) else {
-                return Err(format!("a line: tile {tile} is not among those unseen").into());
-            };
-            *count -= 1;
-            bag[tile as usize] += 1;
+            room.rest[tile as usize] -= 1;
+            room.bag[tile as usize] += 1;
         }
-        let mut known = vec![0u8; rest.len()];
-        for &tile in &position.opponent_known {
-            known[tile as usize] += 1;
+        room.opp_rack.clear();
+        for (tile, &count) in (0u8..).zip(room.rest.iter()) {
+            room.opp_rack
+                .extend(std::iter::repeat_n(tile, count as usize));
         }
-        if known.iter().zip(&rest).any(|(&known, &left)| known > left) {
-            return Err("a line: the order leaves the opponent's known tiles off its rack".into());
-        }
-        let opp_rack = tiles_of(&rest);
         let given = limits;
         let limits = BagLimits::new(limits, None);
         limits.depth.set(COMPLETE);
@@ -8110,6 +8098,7 @@ where
         sub.work_buffer.swap_lanes(&mut progress.lanes);
         let position = &progress.position;
         let arenas = &mut progress.arenas;
+        let room = &mut progress.line_room;
         sub.pool_lanes(
             &position.mover_rack,
             &position.unseen_tally,
@@ -8123,7 +8112,7 @@ where
             let tiles = gc.alphabet().len() as usize;
             BagArena::at_least(arenas, 1, tiles, position.bag_size, &limits)?;
             let mut pos = InBag::default();
-            position.after_split(&limits, scoreless, &opp_rack, &bag, &mut pos)?;
+            position.after_split(&limits, scoreless, &room.opp_rack, &room.bag, &mut pos)?;
             let mut search = BagSearch {
                 gc,
                 graphs: &self.graphs,
@@ -8143,7 +8132,7 @@ where
                 challenged_off: false,
                 shown: &[],
             };
-            search.line_for_order(&mut pos, (play, order), given)
+            search.line_for_order(&mut pos, (play, order), (room, given))
         })();
         sub.work_buffer.swap_lanes(&mut progress.lanes);
         self.swap_tables(&mut sub)?;
@@ -8202,6 +8191,7 @@ where
             arenas,
             renewed: _,
             split_lists: _,
+            line_room: _,
         } = progress;
         let cuts = &*cuts;
         let tiles = gc.alphabet().len() as usize;
@@ -9149,6 +9139,35 @@ where
     arenas: Vec<BagArena>,   // each thread's search room, this thread's first
     renewed: bool,           // by renew, not yet solved
     split_lists: SplitLists, // renew's
+    line_room: LineRoom,     // peg_line's
+}
+
+// what peg_line fills, kept for the next: the opponent's rack as a tally and
+// as tiles, the bag's tally, the order (with the tiles exchanges throw back),
+// a draw's and a throw's tallies, and an endgame's line
+struct LineRoom {
+    rest: Vec<u8>,
+    bag: Vec<u8>,
+    opp_rack: Vec<u8>,
+    order: Vec<u8>,
+    drawn: Vec<u8>,
+    thrown: Vec<u8>,
+    line: Vec<(equity::Equity, movegen::Play)>,
+}
+
+impl LineRoom {
+    // the LineRoom holding nothing
+    fn empty() -> Self {
+        Self {
+            rest: Vec::new(),
+            bag: Vec::new(),
+            opp_rack: Vec::new(),
+            order: Vec::new(),
+            drawn: Vec::new(),
+            thrown: Vec::new(),
+            line: Vec::new(),
+        }
+    }
 }
 
 impl<const LEAN: bool> PegBagProgress<LEAN>
@@ -9270,6 +9289,7 @@ where
             arenas: Vec::new(),
             renewed: false,
             split_lists: SplitLists::new(),
+            line_room: LineRoom::empty(),
         }))
     }
 
@@ -9315,6 +9335,7 @@ where
             arenas,
             renewed,
             split_lists,
+            line_room: _,
         } = self;
         Self::split_into(&position, part, None, splits, moves_at, split_lists)?;
         let tiles = game_config.alphabet().len() as usize;
@@ -13487,17 +13508,27 @@ where
         &mut self,
         pos: &mut InBag,
         (play, order): (&movegen::Play, &[u8]),
-        limits: &Limits,
+        (room, limits): (&mut LineRoom, &Limits),
     ) -> error::Returns<OrderLine> {
         let tiles = self.gc.alphabet().len() as usize;
-        let tally = |drawn: &[u8]| {
-            let mut tally = vec![0u8; tiles];
+        // the tiles as a tally, in place
+        let tally = |tally: &mut Vec<u8>, drawn: &[u8]| {
+            tally.clear();
+            tally.resize(tiles, 0);
             for &tile in drawn {
                 tally[tile as usize] += 1;
             }
-            tally
         };
-        let mut order = order.to_vec();
+        let LineRoom {
+            order: kept,
+            drawn: drawn_tally,
+            thrown: thrown_tally,
+            line,
+            ..
+        } = room;
+        kept.clear();
+        kept.extend_from_slice(order);
+        let order = kept;
         let mut at = 0;
         let mut plays = Vec::new();
         let mut gained = [0i32; 2];
@@ -13514,7 +13545,8 @@ where
                     let placed = word.iter().filter(|&&tile| tile != 0).count();
                     let to = (at + placed).min(order.len());
                     pos.place(self.gc, &play);
-                    pos.draw(&tally(&order[at..to]));
+                    tally(drawn_tally, &order[at..to]);
+                    pos.draw(drawn_tally);
                     at = to;
                 }
                 movegen::Play::Exchange { tiles: thrown } if thrown.is_empty() => {
@@ -13534,7 +13566,9 @@ where
                         0
                     };
                     let to = (at + thrown.len()).min(order.len());
-                    pos.exchange(&tally(&order[at..to]), &tally(thrown), zeros);
+                    tally(drawn_tally, &order[at..to]);
+                    tally(thrown_tally, thrown);
+                    pos.exchange(drawn_tally, thrown_tally, zeros);
                     at = to;
                     order.extend_from_slice(thrown);
                     if scoreless_turns_end(self.gc, Some(&pos.board), 0, zeros) {
@@ -13546,33 +13580,47 @@ where
             plays.push((seat, play));
             pos.next_turn();
         }
-        // the bag empty: the endgame's best line, from its solve to the end
-        self.sub.init_after_scoreless_turns(
-            &pos.board,
-            [&pos.racks[0], &pos.racks[1]],
-            u16::from(pos.passes),
-            u16::from(pos.zeros),
-        );
-        let solved = self.sub.solve_within(pos.mover, limits, &mut None)?;
-        if !solved.exact {
-            return Err("a line: a limit stopped the endgame's solve".into());
-        }
-        let mut line = Vec::new();
-        self.sub.collect_pv(pos.mover, &mut line, &mut None)?;
-        for (_, play) in line {
-            let seat = pos.mover;
-            if let movegen::Play::Place { score, .. } = &play {
-                gained[seat as usize] += score.raw();
-                pos.place(self.gc, &play);
+        // the bag empty: the endgame's best line, solved again from where a
+        // line read from the table stops short of the game's end (the table
+        // also holds values the passes searched less deep)
+        loop {
+            self.sub.init_after_scoreless_turns(
+                &pos.board,
+                [&pos.racks[0], &pos.racks[1]],
+                u16::from(pos.passes),
+                u16::from(pos.zeros),
+            );
+            let solved = self.sub.solve_within(pos.mover, limits, &mut None)?;
+            if !solved.exact {
+                return Err("a line: a limit stopped the endgame's solve".into());
             }
-            plays.push((seat, play));
-            if pos.racks[seat as usize].is_empty() {
-                let out = Some(seat as usize);
-                return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, out)));
+            line.clear();
+            self.sub.collect_pv(pos.mover, line, &mut None)?;
+            if line.is_empty() {
+                return Err("a line: the endgame's solve found no move".into());
             }
-            pos.next_turn();
+            for (_, play) in line.drain(..) {
+                let seat = pos.mover;
+                if let movegen::Play::Place { score, .. } = &play {
+                    gained[seat as usize] += score.raw();
+                    pos.place(self.gc, &play);
+                    plays.push((seat, play));
+                    if pos.racks[seat as usize].is_empty() {
+                        let out = Some(seat as usize);
+                        return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, out)));
+                    }
+                } else {
+                    plays.push((seat, play));
+                    let (passes, zeros) =
+                        (pos.passes.saturating_add(1), pos.zeros.saturating_add(1));
+                    if scoreless_turns_end(self.gc, Some(&pos.board), passes, zeros) {
+                        return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, None)));
+                    }
+                    pos.pass();
+                }
+                pos.next_turn();
+            }
         }
-        Ok((plays, counted_at_end(self.gc, gained, &pos.racks, None)))
     }
 
     // a pass's value to its mover: the game's end where the pass answers a
