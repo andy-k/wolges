@@ -179,43 +179,36 @@ impl Turn {
         last_each(racks.collect())
     }
 
-    // what time cost each player (kept if it is taken back)
-    fn time(&self) -> [i32; 2] {
-        let mut time = [0; 2];
-        for after in &self.after {
-            if let After::Time(player, points) = after {
-                time[*player] += points;
-            }
-        }
-        time
+    // what time cost a player (kept if it is taken back)
+    fn time(&self, of: usize) -> i32 {
+        (self.after.iter())
+            .map(|after| match after {
+                After::Time(player, points) if *player == of => *points,
+                _ => 0,
+            })
+            .sum()
     }
 
-    // what penalties after it cost each player (kept if it is taken back)
-    fn penalty(&self) -> [i32; 2] {
-        let mut lost = [0; 2];
-        for after in &self.after {
-            if let After::Penalty(player, points) = after {
-                lost[*player] += points;
-            }
-        }
-        lost
+    // what penalties after it cost a player (kept if it is taken back)
+    fn penalty(&self, of: usize) -> i32 {
+        (self.after.iter())
+            .map(|after| match after {
+                After::Penalty(player, points) if *player == of => *points,
+                _ => 0,
+            })
+            .sum()
     }
 }
 
-// what time cost each player over these moves
-fn time_of(turns: &[Turn]) -> [i32; 2] {
-    let mut time = [0; 2];
-    for turn in turns {
-        for (sum, lost) in time.iter_mut().zip(turn.time()) {
-            *sum += lost;
-        }
-    }
-    time
+// what time cost a player over these moves
+fn time_of(turns: &[Turn], of: usize) -> i32 {
+    turns.iter().map(|turn| turn.time(of)).sum()
 }
 
 // the final scores, the time these moves cost each player off them
 fn final_after_time(mut final_scores: Vec<i32>, turns: &[Turn]) -> error::Returns<Vec<i32>> {
-    for (score, lost) in final_scores.iter_mut().zip(time_of(turns)) {
+    for (player, score) in final_scores.iter_mut().enumerate() {
+        let lost = time_of(turns, player);
         *score = (equity::Points::new(lost).checked_scaled())
             .and_then(|lost| score.checked_sub(lost.raw()))
             .ok_or("score overflow")?;
@@ -227,13 +220,14 @@ fn final_after_time(mut final_scores: Vec<i32>, turns: &[Turn]) -> error::Return
 // player's nickname (names, by player), the points lost (+ for points given
 // back), and the total left, by scaled score
 fn time_rows(rows: &mut Vec<String>, turns: &[Turn], totals: &[i32], names: &[(String, String)]) {
-    for (player, spent) in time_of(turns).into_iter().enumerate() {
+    for (player, total) in totals.iter().enumerate() {
+        let spent = time_of(turns, player);
         if spent != 0 {
             rows.push(format!(
                 "time: {} {:+} (total {})",
                 names[player].0,
                 -spent,
-                equity::Equity::new(totals[player]).descaled()
+                equity::Equity::new(*total).descaled()
             ));
         }
     }
@@ -514,6 +508,7 @@ impl Game {
 // the computer, its racks dealt and hidden, picking its moves as its bot says
 // (the picker and settings the leave program takes for a player). The player
 // holds its bot, so a player moved moves its bot with it
+#[derive(Clone)]
 enum PlayerKind {
     Human,
     Given,
@@ -603,7 +598,7 @@ struct EndgameOf {
     turn: u8,
     scoreless: [u16; 2],
     exchanges: Vec<i16>,
-    given: [bool; 2],
+    given: Vec<bool>,
 }
 
 impl EndgameOf {
@@ -940,11 +935,11 @@ pub struct Session {
     sim_generator: Option<movegen::KurniaMoveGenerator>, // its field's
     sim_kept: Option<rollouts::KeptSim>, // an ended sim, for the next
     sim_made_for: [usize; 4],        // the sim's tables, by address
-    players: [PlayerKind; 2],
-    racks_given: [bool; 2], // by player, whether its current rack is given
-    names: [(String, String); 2], // a player's nickname and full name
-    default_names: [(String, String); 2], // a new game's names
-    rotations: usize,       // how far the next new moves the players on
+    players: Vec<PlayerKind>,        // as many as the rules say
+    racks_given: Vec<bool>,          // by player, whether its rack is given
+    names: Vec<(String, String)>,    // a player's nickname and full name
+    default_names: Vec<(String, String)>, // a new game's names
+    rotations: usize,                // players moved on at the next new
     challenge_rule: ChallengeRule,
     public_view: bool, // a sim's inference knows neither rack, as an annotator
     peg: PegSettings,  // how an endgame searches with tiles in the bag
@@ -1831,10 +1826,14 @@ impl Session {
             sim_generator: None,
             sim_kept: None,
             sim_made_for: [0; 4],
-            players: [const { PlayerKind::Human }; 2],
-            racks_given: [false; 2],
-            names: player_names(),
-            default_names: player_names(),
+            players: vec![PlayerKind::Human; usize::from(game_config.num_players())],
+            racks_given: vec![false; usize::from(game_config.num_players())],
+            names: (0..usize::from(game_config.num_players()))
+                .map(player_name)
+                .collect(),
+            default_names: (0..usize::from(game_config.num_players()))
+                .map(player_name)
+                .collect(),
             rotations: 0,
             challenge_rule: ChallengeRule::Bonus {
                 points: 5,
@@ -2270,7 +2269,7 @@ impl Session {
                 PlayerKind::Bot(bot) => PlayerKind::Bot(bot.clone()),
             };
         }
-        self.racks_given = other.racks_given;
+        self.racks_given.clone_from(&other.racks_given);
         self.names.clone_from(&other.names);
         self.public_view = other.public_view;
         self.peg.clone_from(&other.peg);
@@ -2673,6 +2672,9 @@ impl Session {
             None => String::new(),
         };
         if !state.bag.is_empty() {
+            if state.players.len() != 2 {
+                return Err("a pre-endgame is solved with two players".into());
+            }
             // what is known of the opponent's rack, before any top-up
             let other = 1 - state.turn as usize;
             let opponent_known = if self.racks_given[other] {
@@ -3647,7 +3649,7 @@ impl Session {
                     // bonus of none, so that the move stood a challenge
                     if let Some(points) = minus {
                         let challenger = made % players;
-                        turn.penalty()[challenger]
+                        turn.penalty(challenger)
                             .checked_add(points)
                             .ok_or("too many points")?;
                         turn.after.push(After::Penalty(challenger, points));
@@ -3764,7 +3766,7 @@ impl Session {
                     }
                     game.cut();
                     let turn = &mut game.turns[last];
-                    turn.time()[n - 1]
+                    turn.time(n - 1)
                         .checked_add(points)
                         .ok_or("too many points")?;
                     turn.after.push(After::Time(n - 1, points));
@@ -3786,7 +3788,7 @@ impl Session {
                     }
                     game.cut();
                     let turn = &mut game.turns[last];
-                    turn.penalty()[n - 1]
+                    turn.penalty(n - 1)
                         .checked_add(points)
                         .ok_or("too many points")?;
                     turn.after.push(After::Penalty(n - 1, points));
@@ -4411,7 +4413,18 @@ impl Session {
         self.spare_shown.clear();
         self.final_scores = None;
         self.loser = None;
-        self.racks_given = [false; 2];
+        // as many players as the rules say, a new one played by a person under
+        // its default names
+        let count = usize::from(game_config.num_players());
+        self.players.resize(count, PlayerKind::Human);
+        self.players.shrink_to_fit();
+        let named = self.default_names.len();
+        (self.default_names).extend((named..count).map(player_name));
+        self.default_names.truncate(count);
+        self.default_names.shrink_to_fit();
+        self.racks_given.clear();
+        self.racks_given.resize(count, false);
+        self.racks_given.shrink_to_fit();
         // the next game's players named as new names them
         self.names.clone_from(&self.default_names);
         if let Some((_, _, read)) = &self.kwg
@@ -4975,7 +4988,7 @@ impl Session {
             None => state.reset_and_draw_tiles_double_ended(&self.game_config, &mut rng),
         }
         let (players, first) = (self.players.len(), game.first_turn());
-        let mut given = [false; 2];
+        let mut given = vec![false; players];
         for (player, given) in given.iter_mut().enumerate() {
             *given = match game.turns.get((player + players - first) % players) {
                 Some(turn) => turn.given,
@@ -4989,7 +5002,7 @@ impl Session {
         let mut replay = Replay {
             state,
             given,
-            typed: Default::default(),
+            typed: vec![Vec::new(); players],
         };
         let racks = (game.start.iter()).filter_map(|done| match done {
             Start::Rack(player, tiles) => Some((*player, tiles.clone())),
@@ -5656,10 +5669,9 @@ impl Session {
     fn over_row(&self) -> error::Returns<()> {
         let mut out = self.out();
         if let (Some(final_scores), Some(game)) = (&self.final_scores, &self.game) {
-            let time = game
-                .at
-                .checked_sub(1)
-                .map_or([0; 2], |at| game.turns[at].time());
+            let time = |player: usize| {
+                (game.at.checked_sub(1)).map_or(0, |at| game.turns[at].time(player))
+            };
             let named = |player: usize| format!("player {} {}", player + 1, self.nickname(player));
             write!(out, "game over:")?;
             for (player, &score) in final_scores.iter().enumerate() {
@@ -5670,7 +5682,8 @@ impl Session {
             if let Some(player) = self.loser {
                 write!(out, ", {} lost on a challenge", named(player))?;
             }
-            for (player, &lost) in time.iter().enumerate() {
+            for player in 0..final_scores.len() {
+                let lost = time(player);
                 if lost != 0 {
                     write!(out, ", {} -{lost} for time", named(player))?;
                 }
@@ -6354,7 +6367,7 @@ impl Session {
     // whose the bag's tiles are is not known, and they stay in the bag
     fn endgame_state(&self) -> game_state::GameState {
         let mut state = self.state.clone();
-        let given = self.racks_given;
+        let given = &self.racks_given;
         let mut players = (0..given.len()).filter(|&player| given[player]);
         if let (Some(player), None) = (players.next(), players.next()) {
             top_up(&self.game_config, &mut state, player);
@@ -6366,7 +6379,7 @@ impl Session {
     // rack given, if only one is, takes as many of the bag's tiles as it has
     // room for
     fn endgame_bag_empty(&self) -> bool {
-        let given = self.racks_given;
+        let given = &self.racks_given;
         let mut players = (0..given.len()).filter(|&player| given[player]);
         let room = match (players.next(), players.next()) {
             (Some(player), None) => (self.game_config.rack_size() as usize)
@@ -6424,7 +6437,7 @@ impl Session {
             exchanges: (state.players.iter())
                 .map(|player| player.num_exchanges)
                 .collect(),
-            given: self.racks_given,
+            given: self.racks_given.clone(),
         }
     }
 
@@ -7005,8 +7018,14 @@ impl Session {
         }
         let player = gcg_move.player;
         let counted = match kind {
+            // whoever went out holds nothing; of two players, its line gives
+            // the other's rack, which more players each give on a line of
+            // their own
             GcgKind::Out => {
                 self.run_line(&format!("rack {} -", player + 1))?;
+                if self.players.len() != 2 {
+                    return Ok(());
+                }
                 1 - player
             }
             GcgKind::Shown => player,
@@ -7132,7 +7151,9 @@ impl Session {
             };
             let rack = rack_text(&self.game_config, turn.given, known, held_tiles);
             let before = board.players[mover].score.descaled().raw();
-            let mut other = board.players[1 - mover].score.descaled().raw();
+            let mut totals = (board.players.iter())
+                .map(|player| player.score.descaled().raw())
+                .collect::<Vec<_>>();
             // a misscore: the move as scored, then the board's score in a note
             // after its line (a note is about the line before it)
             let scored = score + turn.adjust();
@@ -7195,7 +7216,7 @@ impl Session {
                         let left_to = if *player == mover {
                             &mut total
                         } else {
-                            &mut other
+                            &mut totals[*player]
                         };
                         *left_to -= points;
                         let next = game
@@ -7257,8 +7278,8 @@ impl Session {
         // read in unless the file gives a rack of a game not over (#rackN,
         // #incomplete), so a game not over that gives no rack says so with an
         // empty one (#incomplete -)
-        let time = time_of(&game.turns[..game.at]);
-        for (player, &spent) in time.iter().enumerate() {
+        for player in 0..self.state.players.len() {
+            let spent = time_of(&game.turns[..game.at], player);
             if spent == 0 {
                 continue;
             }
@@ -7283,7 +7304,8 @@ impl Session {
         }
         let players = &self.state.players;
         let no_rack = players.iter().all(|player| player.rack.is_empty());
-        if self.final_scores.is_none() && time.iter().any(|&spent| spent != 0) && no_rack {
+        let spent = |player| time_of(&game.turns[..game.at], player) != 0;
+        if self.final_scores.is_none() && (0..players.len()).any(spent) && no_rack {
             text.push_str("#incomplete -\n");
         }
         Ok(text)
@@ -7911,6 +7933,9 @@ fn pre_endgame_progress(
     (bag_size, unknown): (usize, usize),
     (roots, peg): (endgame::PegBagRoots, &PegSettings),
 ) -> error::Returns<endgame::PegBagProgress> {
+    if state.players.len() != 2 {
+        return Err("a pre-endgame is solved with two players".into());
+    }
     let mover = state.turn as usize;
     let other = 1 - mover;
     let mut unseen = game_config.tiles_off_board(&state.board_tiles)?;
@@ -8320,7 +8345,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
     let mut moves = Vec::new();
     // each player as the move lines name them, and the line they first moved
     let mut players = Vec::<(String, usize)>::new();
-    let mut nicknames = [None, None];
+    let mut nicknames = vec![None, None];
     let mut note_open = false;
     for (line_number, line) in (1..).zip(text::lines(text)) {
         let fail = |what: &str| format!("line {line_number}: {what}: {line:?}");
@@ -8339,8 +8364,15 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
             }
             let words = pragma.split_whitespace().collect::<Vec<_>>();
             match words.as_slice() {
-                [player @ ("#player1" | "#player2"), nickname, full @ ..] => {
-                    let player = usize::from(*player == "#player2");
+                [pragma, nickname, full @ ..]
+                    if let Some(n) = (pragma.strip_prefix("#player"))
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .filter(|&n| n >= 1) =>
+                {
+                    let player = n - 1;
+                    if nicknames.len() <= player {
+                        nicknames.resize(n, None);
+                    }
                     nicknames[player] = Some(nickname.to_string());
                     moves.push(GcgMove {
                         line_number,
@@ -8508,16 +8540,25 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
     };
     for gcg_move in moves.iter_mut() {
         let player = gcg_move.player;
-        if matches!(gcg_move.kind, GcgKind::Rack | GcgKind::Player(..)) && player < 2 {
+        // (the other nickname's own player, of two)
+        if matches!(gcg_move.kind, GcgKind::Rack | GcgKind::Player(..))
+            && player < nicknames.len()
+            && (player < 2 || nicknames.len() > 2)
+        {
             gcg_move.player = moved(player)
-                .or_else(|| moved(1 - player).and_then(|player| 1usize.checked_sub(player)))
+                .or_else(|| {
+                    (nicknames.len() == 2)
+                        .then(|| moved(1 - player).and_then(|player| 1usize.checked_sub(player)))
+                        .flatten()
+                })
                 .unwrap_or(player);
         }
     }
     // a player no #playerN line names is named by its move lines, with no full
     // name, where that name is one a nickname can be (one word, not starting
     // with # or >)
-    for (at, (player, line_number)) in players.into_iter().enumerate().take(2) {
+    let named_players = nicknames.len();
+    for (at, (player, line_number)) in players.into_iter().enumerate().take(named_players) {
         let named = moves
             .iter()
             .any(|gcg_move| gcg_move.player == at && matches!(gcg_move.kind, GcgKind::Player(..)));
@@ -8603,8 +8644,8 @@ impl LineWords {
 
 // each player's nickname and full name until set otherwise: pN and player N
 // for player N
-fn player_names() -> [(String, String); 2] {
-    [1, 2].map(|n| (format!("p{n}"), format!("player {n}")))
+fn player_name(at: usize) -> (String, String) {
+    (format!("p{}", at + 1), format!("player {}", at + 1))
 }
 
 // an error message, prefixed with the number of the GCG line it is about
@@ -8654,8 +8695,8 @@ impl EndRack {
 // never takes, unlike a tile the shell drew
 struct Replay {
     state: game_state::GameState,
-    given: [bool; 2],
-    typed: [Vec<u8>; 2],
+    given: Vec<bool>,
+    typed: Vec<Vec<u8>>,
 }
 
 impl Replay {
@@ -8681,7 +8722,8 @@ impl Replay {
             .and_then(|bonus| state.players[mover].score.checked_add(bonus))
             .and_then(|score| score.checked_add(scaled(adjust)?))
             .ok_or("score overflow")?;
-        for (player, lost) in state.players.iter_mut().zip(turn.penalty()) {
+        for (at, player) in state.players.iter_mut().enumerate() {
+            let lost = turn.penalty(at);
             player.score = scaled(lost)
                 .and_then(|lost| player.score.checked_sub(lost))
                 .ok_or("score overflow")?;
@@ -8766,17 +8808,20 @@ impl Replay {
             players[player].rack.is_empty() && (!self.given[player] || set_none(player))
         });
         let alphabet = game_config.alphabet();
-        let doubles = game_config.going_out_doubles();
+        let doubles = game_state::going_out_doubles(game_config, players.len());
         for (at, player) in players.iter().enumerate() {
             if none == Some(at) {
-                let other = &players[1 - at].rack;
+                let others = (players.iter().enumerate())
+                    .filter(|&(other, _)| other != at)
+                    .flat_map(|(_, other)| other.rack.iter().copied())
+                    .collect::<Vec<_>>();
                 racks.push(EndRack {
                     player: at,
                     out: true,
-                    tiles: other.clone(),
-                    points: (alphabet.rack_score(other).raw())
+                    points: (alphabet.rack_score(&others).raw())
                         .checked_mul(if doubles { 2 } else { 1 })
                         .ok_or("score overflow")?,
+                    tiles: others,
                 });
             } else if (none.is_none() || !doubles) && !player.rack.is_empty() {
                 racks.push(EndRack {
@@ -9527,6 +9572,89 @@ pub(crate) mod tests {
         assert!(std::sync::Arc::ptr_eq(&session.klv, &none));
     }
 
+    // a game of any number of players the rules allow, 1, 2, 3, or 255: a new
+    // game shown with each player's line, each player passing in turn while
+    // the game goes on, saved as GCG and loaded back as the same game, every
+    // command that takes a player refusing one past the count, and the rules
+    // back at 2 keeping room for 2
+    #[test]
+    #[inline]
+    fn every_command_follows_the_rules_count_of_players() {
+        for count in [1usize, 2, 3, 255] {
+            let mut session = session();
+            run(&mut session, &format!("preset english --players {count}")).unwrap();
+            assert_eq!(session.players.len(), count);
+            run(&mut session, "new 7").unwrap();
+            run(&mut session, "show").unwrap();
+            for _ in 0..count {
+                if session.final_scores.is_some() {
+                    break;
+                }
+                run(&mut session, "play pass").unwrap();
+            }
+            run(&mut session, "list").unwrap();
+            run(&mut session, "list --sheet").unwrap();
+            let text = session.gcg_text().unwrap();
+            let mut loaded = self::session();
+            run(&mut loaded, &format!("preset english --players {count}")).unwrap();
+            loaded.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
+            assert_eq!(loaded.gcg_text().unwrap(), text, "{count}");
+            let past = count + 1;
+            for line in [
+                format!("rack {past} A"),
+                format!("player {past} human"),
+                format!("nick {past} x"),
+                format!("lost {past}"),
+                format!("time {past} 1"),
+                format!("penalty {past} 1"),
+            ] {
+                let e = run(&mut session, &line).unwrap_err();
+                assert_eq!(e.to_string(), format!("player 1 to {count}"), "{line}");
+            }
+            run(&mut session, "preset english --players 2").unwrap();
+            assert_eq!(session.players.len(), 2);
+            assert_eq!(session.players.capacity(), 2);
+            assert_eq!(session.default_names.capacity(), 2);
+        }
+    }
+
+    // the shell holds as many players as the rules say: a game of three,
+    // player 3 a bot, played a few moves, shown, and listed, then saved as GCG
+    // and loaded back as the same game
+    #[test]
+    #[inline]
+    fn a_game_of_three_players_plays_shows_and_comes_back_from_gcg() {
+        let mut first = session();
+        for line in [
+            "preset english --players 3",
+            "player 3 bot",
+            "new 7",
+            "show",
+            "gen 1",
+            "rack AETAETE",
+            "play 8G AT",
+            "rack EEIOUAA",
+            "play pass",
+        ] {
+            run(&mut first, line).unwrap();
+        }
+        assert_eq!(first.players.len(), 3);
+        // the bot answered player 2's pass, and player 1 is to move again
+        assert_eq!(first.game.as_ref().unwrap().turns.len(), 3);
+        assert_eq!(first.state.turn, 0);
+        run(&mut first, "list").unwrap();
+        run(&mut first, "board").unwrap();
+        assert_eq!(first.nickname(2), "p3");
+        let text = first.gcg_text().unwrap();
+        assert!(text.contains("\n#player3 p3 player 3\n"), "{text}");
+        let mut second = session();
+        run(&mut second, "preset english --players 3").unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
+        assert_eq!(second.gcg_text().unwrap(), text);
+        // player 4 is no player of a game of three
+        assert!(run(&mut first, "player 4 human").is_err());
+    }
+
     #[test]
     #[inline]
     fn a_bot_player_moves_when_its_turn_comes_and_a_replay_adds_no_move() {
@@ -9568,7 +9696,13 @@ pub(crate) mod tests {
         ] {
             run(&mut first, line).unwrap();
         }
-        let named = |session: &Session| session.names.clone().map(|(nickname, _)| nickname);
+        let named = |session: &Session| {
+            session
+                .names
+                .iter()
+                .map(|(nickname, _)| nickname.clone())
+                .collect::<Vec<_>>()
+        };
         // the player's bot, its settings and all, moves with the player
         let PlayerKind::Bot(bot) = &first.players[1] else {
             panic!("no bot");
@@ -9704,6 +9838,44 @@ pub(crate) mod tests {
         }
         assert_eq!(snapshot(&first), snapshot(&second));
         assert_eq!(first.final_scores, second.final_scores);
+    }
+
+    // going out under the rules' rule (game_state's going_out_doubles), with
+    // two players and with three, doubling on and off: whoever goes out gains
+    // every other rack, twice only with two players and doubling, the rest
+    // each losing its own once otherwise; each going out as GCG and back
+    #[test]
+    #[inline]
+    fn going_out_follows_the_rules_for_any_players_and_comes_back_from_gcg() {
+        let scale = |points: i32| points * equity::SCALE;
+        for (players, doubles, want) in [
+            (2, "", vec![8, 0]),
+            (2, " --no-going-out-doubles", vec![6, -2]),
+            (3, "", vec![7, -2, -1]),
+            (3, " --no-going-out-doubles", vec![7, -2, -1]),
+        ] {
+            let preset = format!("preset english --players {players}{doubles}");
+            let mut first = session();
+            run(&mut first, &preset).unwrap();
+            for n in 2..=players {
+                run(&mut first, &format!("player {n} given")).unwrap();
+            }
+            for line in ["new 7", "rack AT", "play 8G AT", "end", "rack 2 EE"] {
+                run(&mut first, line).unwrap();
+            }
+            if players == 3 {
+                run(&mut first, "rack 3 A").unwrap();
+            }
+            run(&mut first, "rack 1 -").unwrap();
+            let want = want.into_iter().map(scale).collect::<Vec<_>>();
+            assert_eq!(first.final_scores, Some(want), "{preset}");
+            let text = first.gcg_text().unwrap();
+            let mut second = session();
+            run(&mut second, &preset).unwrap();
+            second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
+            assert_eq!(second.final_scores, first.final_scores, "{preset}: {text}");
+            assert_eq!(second.gcg_text().unwrap(), text, "{preset}");
+        }
     }
 
     // a session under english rules where going out does not double: whoever
@@ -9859,8 +10031,8 @@ pub(crate) mod tests {
         state.players[0].rack = vec![17, 1];
         let mut replay = Replay {
             state,
-            given: [false; 2],
-            typed: Default::default(),
+            given: vec![false; 2],
+            typed: vec![Vec::new(); 2],
         };
         replay.type_racks(&[(1, vec![17])], 7).unwrap();
         assert_eq!(replay.state.players[0].rack, [1]);
@@ -12014,7 +12186,13 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn new_names_the_players_by_their_default_names_and_a_load_by_its_own() {
-        let names = |session: &Session| session.names.clone().map(|(nickname, _)| nickname);
+        let names = |session: &Session| {
+            session
+                .names
+                .iter()
+                .map(|(nickname, _)| nickname.clone())
+                .collect::<Vec<_>>()
+        };
         let mut session = session();
         // every player has a name: pN until set otherwise
         assert_eq!(names(&session), ["p1", "p2"]);
@@ -12036,6 +12214,7 @@ pub(crate) mod tests {
         run(&mut session, "new --same 7").unwrap();
         assert_eq!(names(&session), ["ZedExample", "bob"]);
         run(&mut session, "new --same").unwrap();
+        assert!(run(&mut session, "new same").is_err());
         assert_eq!(names(&session), ["ZedExample", "bob"]);
         run(&mut session, "new 7").unwrap();
         assert_eq!(names(&session), ["ZedExample", "oppo"]);
@@ -12565,7 +12744,7 @@ pub(crate) mod tests {
         state.players[0].rack = vec![1];
         state.players[1].rack = vec![5];
         session.state = state;
-        session.racks_given = [true, false];
+        session.racks_given = vec![true, false];
         let filled = session.endgame_state();
         assert_eq!(filled.bag.len(), 1);
         assert_eq!(session.pre_endgame_rack(&filled), (vec![1], 2, 1));
@@ -12582,10 +12761,10 @@ pub(crate) mod tests {
         assert_eq!(solved.win_pct, dealt[0].1);
         // a rack not given is all its player holds, and a full one has no tile
         // to deal: each is solved as it stands
-        session.racks_given = [false, false];
+        session.racks_given = vec![false, false];
         let held = session.endgame_state();
         assert_eq!(session.pre_endgame_rack(&held), (vec![1], 2, 0));
-        session.racks_given = [true, false];
+        session.racks_given = vec![true, false];
         session.state.players[0].rack = vec![1, 1];
         session.state.bag.set_from_iter([20]);
         let full = session.endgame_state();

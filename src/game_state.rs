@@ -323,10 +323,7 @@ impl GameState {
             for (i, player) in self.players.iter().enumerate() {
                 final_scores[i] = player.score.raw();
             }
-            // the game's rule for going out: two players, twice the other's
-            // rack to whoever goes out; else each loses its own and whoever
-            // goes out gains them all
-            if self.players.len() == 2 && game_config.going_out_doubles() {
+            if going_out_doubles(game_config, self.players.len()) {
                 final_scores[self.turn as usize] = (2 * equity::SCALE)
                     .checked_mul(
                         game_config
@@ -363,6 +360,14 @@ impl GameState {
             Ok(CheckGameEnded::NotEnded)
         }
     }
+}
+
+// the game's rule for going out: with two players and the rules' doubling,
+// twice the other's rack to whoever goes out; else each loses its own and
+// whoever goes out gains them all
+#[inline(always)]
+pub fn going_out_doubles(game_config: &game_config::GameConfig, players: usize) -> bool {
+    players == 2 && game_config.going_out_doubles()
 }
 
 #[derive(Clone)]

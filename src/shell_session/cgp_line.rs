@@ -229,9 +229,11 @@ impl Session {
         }
         let fen = display::BoardFenner::new(alphabet, game_config.board_layout(), &board);
         let points = scores.iter().map(i32::to_string).collect::<Vec<_>>();
+        let exchanges = vec!["0"; points.len()];
         self.run_line(&format!(
-            "position {fen} --scores {} --turn {turn} --zeros {zeros} --passes 0 --exchanges 0 0 --seed {seed}",
-            points.join(" ")
+            "position {fen} --scores {} --turn {turn} --zeros {zeros} --passes 0 --exchanges {} --seed {seed}",
+            points.join(" "),
+            exchanges.join(" ")
         ))?;
         for line in lines {
             self.run_file_line(&line)?;
