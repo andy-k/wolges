@@ -339,15 +339,47 @@ fn last_each(racks: Vec<(usize, Vec<u8>)>) -> Vec<(usize, Vec<u8>)> {
     last
 }
 
-// a game: the bag dealt from its seed, the racks set before its first move (in
-// the order set, each seat's last one counting), its moves, how many of them
-// the board shows, a rack given to the side to move who has not played yet,
-// the lines what-ifs cut away, whether it takes what the rules forbid
-// (nonstandard on), the position typed in whole it starts from, if any, and
-// the file gcg load read it from or gcg save last wrote it to, if any
+// a thing done at a game's start, before its first move: a rack set for a
+// seat, or a note on the game
+#[derive(PartialEq)]
+enum Start {
+    Rack(usize, Vec<u8>),
+    Note(String),
+}
+
+// copied whole, a copy into a held value of the same kind made in place
+impl Clone for Start {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Rack(a0, a1) => Self::Rack(*a0, a1.clone()),
+            Self::Note(a0) => Self::Note(a0.clone()),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        match (self, source) {
+            (Self::Rack(a0, a1), Self::Rack(b0, b1)) => {
+                *a0 = *b0;
+                a1.clone_from(b1);
+            }
+            (Self::Note(a0), Self::Note(b0)) => {
+                a0.clone_from(b0);
+            }
+            (this, source) => *this = source.clone(),
+        }
+    }
+}
+
+// a game: the bag dealt from its seed, the racks set and the notes made before
+// its first move (in the order done, each seat's last rack counting), its
+// moves, how many of them the board shows, a rack given to the side to move
+// who has not played yet, the lines what-ifs cut away, whether it takes what
+// the rules forbid (nonstandard on), the position typed in whole it starts
+// from, if any, and the file gcg load read it from or gcg save last wrote it
+// to, if any
 struct Game {
     seed: u64,
-    start: Vec<(usize, Vec<u8>)>,
+    start: Vec<Start>,
     turns: Vec<Turn>,
     at: usize,
     rack: Option<Vec<u8>>,
@@ -399,11 +431,11 @@ struct ShownMove {
     hidden: bool,
 }
 
-// a game a what-if cut away: the racks set before its first move, and its
-// moves
+// a game a what-if cut away: the racks set and the notes made before its first
+// move, and its moves
 #[derive(Clone)]
 struct Line {
-    start: Vec<(usize, Vec<u8>)>,
+    start: Vec<Start>,
     turns: Vec<Turn>,
 }
 
@@ -1147,7 +1179,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "bonus POINTS",
                 "give the last move's player POINTS more points",
             ),
-            ("note TEXT", "add a note to the last move"),
+            (
+                "note TEXT",
+                "add a note to the last move (before the first, to the game)",
+            ),
             (
                 "adjust POINTS",
                 "the last move scored POINTS more than the board makes it (fewer if below 0): a misscore",
@@ -3629,10 +3664,26 @@ impl Session {
                 {
                     return Err("that note would not read back from GCG as itself".into());
                 }
-                // a note changes no move: the moves ahead stay
+                // a note changes no move: the moves ahead stay. Before the
+                // first move it is on the game, written before the first
+                // move's line, where the first two notes of a game from no
+                // position must not read back as a position's
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
-                    let last = game.at.checked_sub(1).ok_or("no move to note")?;
+                    let Some(last) = game.at.checked_sub(1) else {
+                        game.start.push(Start::Note(text));
+                        let notes = (game.start.iter())
+                            .filter_map(|done| match done {
+                                Start::Note(note) => Some(note.as_str()),
+                                Start::Rack(..) => None,
+                            })
+                            .take(2)
+                            .collect::<Vec<_>>();
+                        if game.position.is_none() && position::command_of_notes(&notes).is_some() {
+                            return Err("that note would not read back from GCG as itself".into());
+                        }
+                        return Ok(());
+                    };
                     game.turns[last].after.push(After::Note(text));
                     Ok(())
                 })?;
@@ -3661,7 +3712,7 @@ impl Session {
                         if other.start == game.start {
                             ""
                         } else {
-                            ", other racks set before the first"
+                            ", other racks set or notes made before the first"
                         }
                     )?;
                 }
@@ -3851,8 +3902,8 @@ impl Session {
                 // the side to move and not yet played from; else the last
                 // thing done to the move after it was played; else the move
                 // itself, its turn gone and the rack it was given given again;
-                // else, at the start, the last rack set there. The moves after
-                // the one shown are kept as a line
+                // else, at the start, the last rack set or note made there.
+                // The moves after the one shown are kept as a line
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     game.cut();
@@ -4706,7 +4757,7 @@ impl Session {
             }
             match game.turns.last_mut() {
                 Some(turn) => turn.after.push(After::Rack(seat, tiles)),
-                None => game.start.push((seat, tiles)),
+                None => game.start.push(Start::Rack(seat, tiles)),
             }
             Ok(())
         })
@@ -4899,7 +4950,11 @@ impl Session {
             given,
             typed: Default::default(),
         };
-        replay.type_racks(&last_each(game.start.clone()))?;
+        let racks = (game.start.iter()).filter_map(|done| match done {
+            Start::Rack(seat, tiles) => Some((*seat, tiles.clone())),
+            Start::Note(_) => None,
+        });
+        replay.type_racks(&last_each(racks.collect()))?;
         Ok((replay, rng))
     }
 
@@ -5153,9 +5208,19 @@ impl Session {
         if !self.printing {
             return Ok(());
         }
-        if self.game.is_none() {
+        let Some(game) = &self.game else {
             writeln!(self.out(), "no game: new to start one")?;
             return Ok(());
+        };
+        // the notes on the game, before its first move
+        let notes = (game.start.iter())
+            .filter_map(|done| match done {
+                Start::Note(note) => Some(format!("note: {note}")),
+                Start::Rack(..) => None,
+            })
+            .collect::<Vec<_>>();
+        for note in notes {
+            writeln!(self.out(), "{note}")?;
         }
         if !sheet {
             return self.move_rows(&mut self.out());
@@ -6510,12 +6575,12 @@ impl Session {
     }
 
     // make a new game of a GCG file's moves, from a fresh seed (and from the
-    // position its notes before its first move give, if they are the pair gcg
-    // save writes for one): its lines are run and logged as the commands they
-    // mean (a word a play forms that the lexicon lacks stands until
-    // challenged), each taking the score the file gives (one the board makes
-    // otherwise is a misscore), every total following the scores; a seat is
-    // given if its rack shows an _ on any line or it has no line, and not
+    // position its first two notes before its first move give, if they are the
+    // pair gcg save writes for one): its lines are run and logged as the
+    // commands they mean (a word a play forms that the lexicon lacks stands
+    // until challenged), each taking the score the file gives (one the board
+    // makes otherwise is a misscore), every total following the scores; a seat
+    // is given if its rack shows an _ on any line or it has no line, and not
     // given otherwise; then the racks it gives as they stand. A file records
     // what happened. A line only a nonstandard game takes turns nonstandard on
     // (logged), then runs again. The game is standard after. It stops at the
@@ -6534,9 +6599,9 @@ impl Session {
                 writeln!(self.out(), "{said}")?;
             }
         }
-        // the notes before the first move: if they are the pair gcg save
-        // writes for a game started from a position, the game starts from it,
-        // and they are not kept as notes
+        // the notes before the first move: if the first two are the pair gcg
+        // save writes for a game started from a position, the game starts from
+        // it, and they are not kept as notes; the others are the game's
         let notes = (moves.iter().enumerate())
             .take_while(|(_, m)| {
                 matches!(
@@ -6550,8 +6615,8 @@ impl Session {
             })
             .collect::<Vec<_>>();
         let texts = notes.iter().map(|&(_, note)| note).collect::<Vec<_>>();
-        let start = position::command_of_notes(&texts);
-        let taken = if start.is_some() { &notes[..] } else { &[] };
+        let start = position::command_of_notes(texts.get(..2).unwrap_or_default());
+        let taken = if start.is_some() { &notes[..2] } else { &[] };
         let seed = GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64();
         let printing = self.printing;
         self.printing = false;
@@ -6683,11 +6748,6 @@ impl Session {
                     ),
                     GcgKind::Note(note) if note.is_empty() => continue,
                     GcgKind::Note(_) if taken.iter().any(|&(note_at, _)| note_at == at) => {
-                        continue;
-                    }
-                    GcgKind::Note(note) if made == 0 => {
-                        let said = format!("a note before the first move, not kept: {note}");
-                        writeln!(self.out(), "{}", on_line(line_number, &said))?;
                         continue;
                     }
                     GcgKind::Note(note) => {
@@ -6877,6 +6937,12 @@ impl Session {
         }
         if let Some(lexicon) = self.lexicon_name() {
             text.push_str(&format!("#lexicon {lexicon}\n"));
+        }
+        // the notes on the game, before its first move
+        for done in &game.start {
+            if let Start::Note(note) = done {
+                text.push_str(&format!("#note {note}\n"));
+            }
         }
         let (mut replay, mut rng) = self.dealt(game)?;
         let mut final_scores = None;
@@ -11409,8 +11475,8 @@ pub(crate) mod tests {
         let mut fourth = session();
         fourth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(fourth.gcg_text().unwrap(), text);
-        // from other programs: a note before the first move, printed and not
-        // kept; a note of three lines; an empty note; and a line after a
+        // from other programs: a note before the first move, kept as the
+        // game's; a note of three lines; an empty note; and a line after a
         // pragma, which belongs to no note
         let text = concat!(
             "#player1 p1 player 1\n",
@@ -11427,9 +11493,10 @@ pub(crate) mod tests {
         );
         let mut fifth = session();
         fifth.load_moves(&gcg_moves(text).unwrap()).unwrap();
-        let turns = &fifth.game.as_ref().unwrap().turns;
-        assert_eq!(turns.len(), 1);
-        assert!(turns[0].after == [After::Note("on AT, said over three lines".into())]);
+        let game = fifth.game.as_ref().unwrap();
+        assert!(game.start == [Start::Note("before any move".into())]);
+        assert_eq!(game.turns.len(), 1);
+        assert!(game.turns[0].after == [After::Note("on AT, said over three lines".into())]);
     }
 
     #[test]
