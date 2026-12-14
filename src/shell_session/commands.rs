@@ -659,8 +659,7 @@ pub(crate) enum Gcg {
         #[arg(long)]
         replace: bool,
     },
-    // gcg load's words are read by its handler as they are
-    Load(Rest),
+    Load(GcgLoad),
     Words {
         out: String,
         #[arg(long)]
@@ -668,6 +667,21 @@ pub(crate) enum Gcg {
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
     },
+}
+
+// where gcg load reads a game from, one of them: a file (a bare word always
+// naming one), a Woogles game by its id, a cross-tables annotated game by its
+// number, or a link
+#[derive(Clone, clap::Args)]
+#[group(required = true, multiple = false)]
+pub(crate) struct GcgLoad {
+    pub(crate) file: Option<String>,
+    #[arg(short = 'w', long, value_name = "ID")]
+    pub(crate) woogles: Option<String>,
+    #[arg(short = 'x', long, value_name = "N")]
+    pub(crate) xt: Option<String>,
+    #[arg(short = 'u', long, value_name = "URL")]
+    pub(crate) url: Option<String>,
 }
 
 #[derive(Clone, clap::Subcommand)]

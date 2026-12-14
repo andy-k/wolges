@@ -1609,20 +1609,20 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "start a new game from a GCG file's moves, logged as the commands it runs",
             ),
             (
-                "gcg load URL",
+                "gcg load --url URL",
                 "the same from the web: a Woogles game or annotated game link, a cross-tables annotated game link, or any other link to a GCG file",
             ),
             (
-                "gcg load woogles ID",
+                "gcg load --woogles ID",
                 "the same from the Woogles game (or annotated game) with this id",
             ),
             (
-                "gcg load xt N",
+                "gcg load --xt N",
                 "the same from the cross-tables annotated game with this number",
             ),
             (
-                "gcg load URL &",
-                "the same as a job (and so with woogles ID or xt N): the prompt free while the site answers, ps listing it and kill N stopping it, the game loaded once it comes; without &, Ctrl-C stops it, the game left as it was; a newer gcg load stops one that runs",
+                "gcg load --url URL &",
+                "the same as a job (and so with --woogles ID or --xt N): the prompt free while the site answers, ps listing it and kill N stopping it, the game loaded once it comes; without &, Ctrl-C stops it, the game left as it was; a newer gcg load stops one that runs",
             ),
             (
                 "gcg words OUT PATH...",
@@ -1693,8 +1693,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ("adj", "short for adjust"),
             (". FILE", "short for source FILE"),
             (
-                "list -s, gcg save -s",
-                "short for list --sheet and gcg save --shown",
+                "list -s, gcg save -s, gcg load -w, -x, -u",
+                "short for list --sheet, gcg save --shown, and gcg load --woogles, --xt, and --url",
             ),
             (
                 "+N",
@@ -2317,11 +2317,20 @@ impl Session {
     ) -> error::Returns<Option<usize>> {
         if self.printer.is_some()
             && let Command::Gcg {
-                what: commands::Gcg::Load(rest),
+                what: commands::Gcg::Load(load),
             } = command
-            && gcg_source(&rest.words).is_some_and(|source| !matches!(source, GcgSource::File(_)))
+            && gcg_source(load).is_some_and(|source| !matches!(source, GcgSource::File(_)))
         {
-            return self.start_gcg_load(line, command, &rest.words).map(Some);
+            // ps shows the source as typed: its flag, then its value
+            let at = match load {
+                commands::GcgLoad {
+                    woogles: Some(id), ..
+                } => format!("--woogles {id}"),
+                commands::GcgLoad { xt: Some(n), .. } => format!("--xt {n}"),
+                commands::GcgLoad { url: Some(url), .. } => format!("--url {url}"),
+                commands::GcgLoad { file, .. } => file.clone().unwrap_or_default(),
+            };
+            return self.start_gcg_load(line, command, &at).map(Some);
         }
         self.run(line, command, typed)
     }
@@ -2330,12 +2339,7 @@ impl Session {
     // answers, the game it gives loaded once it ends: the job of the gcg load
     // before it, stopped first if it runs, else a new one, which leaves the
     // current job as it was. Its number
-    fn start_gcg_load(
-        &mut self,
-        line: &str,
-        command: &Command,
-        named: &[String],
-    ) -> error::Returns<usize> {
+    fn start_gcg_load(&mut self, line: &str, command: &Command, at: &str) -> error::Returns<usize> {
         self.stop_gcg_loads()?;
         let kind = Work::GcgLoad.kind();
         let n = match self.jobs.iter().find(|job| job.kind == kind) {
@@ -2347,7 +2351,7 @@ impl Session {
                 n
             }
         };
-        self.job_slot(n)?.at = named.join(" ");
+        self.job_slot(n)?.at = at.to_string();
         self.spawn_job(n, line, command)?;
         Ok(n)
     }
@@ -4144,9 +4148,10 @@ impl Session {
                         self.mark_saved();
                         Ok(())
                     }
-                    commands::Gcg::Load(rest) => {
-                        let source = gcg_source(&rest.words)
-                            .ok_or("gcg load FILE|URL, gcg load woogles ID, or gcg load xt N")?;
+                    commands::Gcg::Load(load) => {
+                        let source = gcg_source(load).ok_or(
+                            "gcg load FILE, gcg load --url URL, gcg load --woogles ID, or gcg load --xt N",
+                        )?;
                         // a gcg load job's session only fetches the file: the
                         // shell loads it once the job ends (join_job)
                         if self.job_number.is_some() {
@@ -7871,17 +7876,20 @@ fn cross_tables_gcg_url(number: &str) -> String {
     format!("https://www.cross-tables.com/annotatedselfgcg.php?u={number}")
 }
 
-// the source gcg load's words name: woogles ID, xt N, a Woogles game or
-// annotated game link, a cross-tables annotated game link, any other http or
-// https link (fetched as the GCG text), or else a file
-fn gcg_source(words: &[String]) -> Option<GcgSource> {
-    match words {
-        [site, id] if site == "woogles" => Some(GcgSource::Woogles(id.clone())),
-        [site, number] if site == "xt" => (!number.is_empty()
-            && number.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| GcgSource::Web(cross_tables_gcg_url(number))),
-        [name] => Some(gcg_source_of(name)),
-        _ => None,
+// the source gcg load names: --woogles ID, --xt N, --url and a Woogles game or
+// annotated game link, a cross-tables annotated game link, or any other link
+// (fetched as the GCG text), or else a file; none for an N not all digits
+fn gcg_source(load: &commands::GcgLoad) -> Option<GcgSource> {
+    match load {
+        commands::GcgLoad {
+            woogles: Some(id), ..
+        } => Some(GcgSource::Woogles(id.clone())),
+        commands::GcgLoad {
+            xt: Some(number), ..
+        } => (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| GcgSource::Web(cross_tables_gcg_url(number))),
+        commands::GcgLoad { url: Some(url), .. } => Some(gcg_source_of(url)),
+        commands::GcgLoad { file, .. } => file.clone().map(GcgSource::File),
     }
 }
 
@@ -15201,7 +15209,7 @@ pub(crate) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(200));
             super::raise(pause);
         });
-        let e = run(&mut session, &format!("gcg load {silent}")).unwrap_err();
+        let e = run(&mut session, &format!("gcg load --url {silent}")).unwrap_err();
         raising.join().unwrap();
         session.pause().store(false, seq_cst);
         assert_eq!(
@@ -15210,7 +15218,7 @@ pub(crate) mod tests {
         );
         assert_eq!(moves_of(&session), 0);
         let answering = answering_site(a_gcg_of_one_move());
-        run(&mut session, &format!("gcg load {answering}")).unwrap();
+        run(&mut session, &format!("gcg load --url {answering}")).unwrap();
         assert_eq!(moves_of(&session), 1);
     }
 
@@ -15231,12 +15239,11 @@ pub(crate) mod tests {
         let (_site, silent) = silent_site();
         let (mut typed, _said) = printing();
         run(&mut typed, "new 7").unwrap();
-        let n = background(&mut typed, &format!("gcg load {silent}")).unwrap();
+        let n = background(&mut typed, &format!("gcg load --url {silent}")).unwrap();
         let rows = typed.job_rows().unwrap();
         assert!(
             (rows.iter()).any(|(m, row)| *m == n
-                && row.contains(" gcg load ")
-                && row.contains(&silent)
+                && row.contains(&format!(" gcg load --url {silent} "))
                 && row.contains("  running  ")),
             "{rows:?}"
         );
@@ -15244,10 +15251,10 @@ pub(crate) mod tests {
         typed.kill_job(n).unwrap();
         assert!(!typed.has_job(n));
         assert_eq!(moves_of(&typed), 0);
-        let n = background(&mut typed, &format!("gcg load {silent}")).unwrap();
+        let n = background(&mut typed, &format!("gcg load --url {silent}")).unwrap();
         let answering = answering_site(a_gcg_of_one_move());
         assert_eq!(
-            background(&mut typed, &format!("gcg load {answering}")),
+            background(&mut typed, &format!("gcg load --url {answering}")),
             Some(n)
         );
         assert_eq!(moves_of(&typed), 0);
@@ -15434,75 +15441,86 @@ pub(crate) mod tests {
             GcgSource::File(path) => ("file", std::path::Path::new(&path).display().to_string()),
         };
         let source = |line: &str| {
-            let words = line.split(' ').map(String::from).collect::<Vec<_>>();
-            gcg_source(&words).map(describe)
+            let words = format!("gcg load {line}");
+            let words = words.split(' ').map(String::from).collect::<Vec<_>>();
+            match super::commands::parse(&words).ok()? {
+                Command::Gcg {
+                    what: commands::Gcg::Load(load),
+                } => gcg_source(&load).map(describe),
+                _ => None,
+            }
         };
         let woogles = |id: &str| Some(("woogles", id.to_string()));
         let web = |url: &str| Some(("web", url.to_string()));
         let file = |path: &str| Some(("file", path.to_string()));
         let xt = "https://www.cross-tables.com/annotatedselfgcg.php?u=19009";
-        assert_eq!(source("woogles RSwBsyCj"), woogles("RSwBsyCj"));
+        assert_eq!(source("--woogles RSwBsyCj"), woogles("RSwBsyCj"));
         assert_eq!(
-            source("https://woogles.io/game/RSwBsyCj"),
+            source("--url https://woogles.io/game/RSwBsyCj"),
             woogles("RSwBsyCj")
         );
         assert_eq!(
-            source("https://woogles.io/game/RSwBsyCj?turn=3"),
+            source("-u https://woogles.io/game/RSwBsyCj?turn=3"),
             woogles("RSwBsyCj")
         );
         assert_eq!(
-            source("http://www.woogles.io/game/RSwBsyCj/"),
+            source("--url http://www.woogles.io/game/RSwBsyCj/"),
             woogles("RSwBsyCj")
         );
         assert_eq!(
-            source("https://woogles.io/anno/Mg9vSnGMGruBgKpYgduU56"),
+            source("--url https://woogles.io/anno/Mg9vSnGMGruBgKpYgduU56"),
             woogles("Mg9vSnGMGruBgKpYgduU56"),
         );
-        assert_eq!(source("xt 19009"), web(xt));
+        assert_eq!(source("--xt 19009"), web(xt));
         assert_eq!(
-            source("https://www.cross-tables.com/annotated.php?u=19009"),
+            source("--url https://www.cross-tables.com/annotated.php?u=19009"),
             web(xt)
         );
         assert_eq!(
-            source("HTTPS://cross-tables.com/annotated.php?x=1&u=19009#top"),
+            source("--url HTTPS://cross-tables.com/annotated.php?x=1&u=19009#top"),
             web(xt)
         );
         // an escaped ID or number is read unescaped, once; a malformed escape
         // is no link of that site's
-        assert_eq!(source("https://woogles.io/game/%41bc"), woogles("Abc"));
         assert_eq!(
-            source("https://www.cross-tables.com/annotated.php?u=%31%32"),
+            source("--url https://woogles.io/game/%41bc"),
+            woogles("Abc")
+        );
+        assert_eq!(
+            source("--url https://www.cross-tables.com/annotated.php?u=%31%32"),
             web(&cross_tables_gcg_url("12"))
         );
-        assert_eq!(source("https://woogles.io/game/%2541"), woogles("%41"));
+        assert_eq!(
+            source("--url https://woogles.io/game/%2541"),
+            woogles("%41")
+        );
         for url in [
             "https://woogles.io/game/%4",
             "https://woogles.io/game/%zz1",
             "https://www.cross-tables.com/annotated.php?u=%3",
         ] {
-            assert_eq!(source(url), web(url));
+            assert_eq!(source(&format!("--url {url}")), web(url));
         }
         // a port, or a user's name, in the link still names the site
         assert_eq!(
-            source("https://woogles.io:443/game/RSwBsyCj"),
+            source("--url https://woogles.io:443/game/RSwBsyCj"),
             woogles("RSwBsyCj")
         );
         assert_eq!(
-            source("https://ann@woogles.io/game/RSwBsyCj"),
+            source("--url https://ann@woogles.io/game/RSwBsyCj"),
             woogles("RSwBsyCj")
         );
         assert_eq!(
-            source("https://www.cross-tables.com:443/annotated.php?u=19009"),
+            source("--url https://www.cross-tables.com:443/annotated.php?u=19009"),
             web(xt)
         );
         assert_eq!(
-            source("http://cross-tables.com:80/annotated.php?u=19009"),
+            source("--url http://cross-tables.com:80/annotated.php?u=19009"),
             web(xt)
         );
-        assert_eq!(source("xt 19009x"), None);
+        assert_eq!(source("--xt 19009x"), None);
         assert_eq!(source("xt"), file("xt"));
         assert_eq!(source("woogles"), file("woogles"));
-        assert_eq!(source("woogles a b"), None);
         // links of those sites to no game, and other links, are read as GCG
         for url in [
             "https://woogles.io/game/",
@@ -15510,7 +15528,8 @@ pub(crate) mod tests {
             "https://www.cross-tables.com/annotated.php",
             "http://example.com/game.gcg",
         ] {
-            assert_eq!(source(url), web(url));
+            assert_eq!(source(&format!("--url {url}")), web(url));
+            assert_eq!(source(url), file(url));
         }
         for path in [
             "game.gcg",
