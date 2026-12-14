@@ -5,7 +5,9 @@ use rand::SeedableRng;
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
-use wolges::{display, error, game_config, game_state, klv, kwg, movegen, racks, return_error};
+use wolges::{
+    display, equity, error, game_config, game_state, klv, kwg, movegen, racks, return_error,
+};
 
 #[derive(clap::Args)]
 #[command(arg(wolges::twin!(lean, "no-lean")))]
@@ -54,6 +56,8 @@ pub(crate) struct ReplayArgs {
     moves: Option<std::path::PathBuf>,
 }
 
+// a trace's line: a position, the move the reference generation made there,
+// and its equity in points
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Position {
     game: u64,
@@ -64,7 +68,7 @@ struct Position {
     bag: usize,
     exchanges: i16,
     reference: String,
-    equity: i32,
+    equity: f64,
 }
 
 struct Engine {
@@ -291,14 +295,18 @@ fn replay_using<S: movegen::BoardStore>(
             search_time += started.elapsed();
             if pass == 0 {
                 let best = &generator.plays[0];
-                if best.equity.raw() != entry.position.equity {
+                // the trace's points, back in the generator's millipoints
+                let expected = equity::Equity::new(
+                    (entry.position.equity * f64::from(equity::SCALE)).round() as i32,
+                );
+                if best.equity != expected {
                     return_error!(format!(
                         "game {} ply {}: {} has equity {}, expected {} for {}",
                         entry.position.game,
                         entry.position.ply,
                         best.play.fmt(&entry.snapshot)?,
                         best.equity,
-                        wolges::equity::Equity::new(entry.position.equity),
+                        expected,
                         entry.position.reference,
                     ));
                 }
@@ -311,7 +319,7 @@ fn replay_using<S: movegen::BoardStore>(
                         .iter()
                         .map(|item| {
                             Ok((
-                                item.equity.raw(),
+                                item.equity.as_f64(),
                                 item.play.fmt(&entry.snapshot)?.to_string(),
                             ))
                         })
@@ -438,7 +446,7 @@ fn capture_using<S: movegen::BoardStore>(
         bag: 0,
         exchanges: 0,
         reference: String::new(),
-        equity: 0,
+        equity: 0.0,
     };
     for game in 0..args.games.get() {
         play_game(
@@ -465,7 +473,7 @@ fn capture_using<S: movegen::BoardStore>(
                 at.exchanges = state.current_player().num_exchanges;
                 at.reference.clear();
                 write!(at.reference, "{}", chosen.play.fmt(snapshot)?)?;
-                at.equity = chosen.equity.raw();
+                at.equity = chosen.equity.as_f64();
                 serde_json::to_writer(&mut out, at)?;
                 writeln!(out)?;
                 Ok(())
