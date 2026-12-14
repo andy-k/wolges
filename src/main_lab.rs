@@ -1134,6 +1134,10 @@ fn print_sim_recall(tally: &[RecallOne], a: &SimRecall) -> error::Returns<()> {
     let n = tally.len();
     let mut out = std::io::stdout();
     let line = |out: &mut std::io::Stdout, what: &str, k: usize| -> std::io::Result<()> {
+        // no position has no share to give
+        if n == 0 {
+            return writeln!(out, "{what}: {k} of {n}");
+        }
         let (lo, hi) = wilson_interval(k, n);
         writeln!(
             out,
