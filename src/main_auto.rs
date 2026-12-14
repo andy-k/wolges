@@ -109,6 +109,9 @@ fn main() -> error::Returns<()> {
     if cli.harvest.is_some() {
         game_config.supports(game_config::Op::Endgame)?;
     }
+    // the harvest, a log written as the games run, which run without end with
+    // no --games: so written in place a line at a time, not whole
+    // (whole_file), its lines there as they are found
     let harvest: Option<HarvestWriter> = match cli.harvest {
         Some(path) => Some(Arc::new(Mutex::new(BufWriter::new(File::create(path)?)))),
         None => None,

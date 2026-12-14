@@ -5,29 +5,53 @@
 // under its name, never part of one
 
 use super::error;
+use std::io::Write;
 use std::path::Path;
 
 // write path whole: what write writes to a new temporary file in path's
-// directory, named path's name with a suffix no other file has, flushed to the
-// disk, then moved to path in one step, and the directory flushed. Unless
-// replace, a path that exists is refused (an error of kind AlreadyExists),
-// before write runs and again by the move, and left untouched; with replace,
-// it is replaced. On any failure the temporary file is removed; a move the
-// system refuses is said as the system says it, after the path
+// directory (WholeFile), flushed to the disk, then moved to path in one step.
+// Unless replace, a path that exists is refused (an error of kind
+// AlreadyExists), before write runs and again by the move, and left untouched;
+// with replace, it is replaced. On any failure the temporary file is removed
 pub fn write_whole<T>(
     path: impl AsRef<Path>,
     replace: bool,
     write: impl FnOnce(&mut std::fs::File) -> error::Returns<T>,
 ) -> error::Returns<T> {
-    let target = path.as_ref();
-    if !replace && std::fs::symlink_metadata(target).is_ok() {
-        return Err(exists(target).into());
-    }
-    let name = target
-        .file_name()
-        .ok_or_else(|| format!("{} names no file", target.display()))?;
-    let (temp, file) = (0u64..)
-        .find_map(|n| {
+    let mut whole = WholeFile::create(path, replace)?;
+    let made = write(whole.file())?;
+    whole.done()?;
+    Ok(made)
+}
+
+// a file written whole as it is written: to a new temporary file in its
+// directory, named its name with a suffix no other file has, then by done
+// flushed to the disk and moved into place in one step, and the directory
+// flushed; a move the system refuses is said as the system says it, after the
+// path. Dropped before done, the temporary file is removed and the path left
+// as it was
+pub struct WholeFile {
+    temp: std::path::PathBuf,
+    target: std::path::PathBuf,
+    replace: bool,
+    file: Option<std::fs::File>, // none once done
+}
+
+impl WholeFile {
+    // a temporary file made for path; unless replace, a path that exists is
+    // refused (an error of kind AlreadyExists)
+    pub fn create(path: impl AsRef<Path>, replace: bool) -> std::io::Result<Self> {
+        let target = path.as_ref();
+        if !replace && std::fs::symlink_metadata(target).is_ok() {
+            return Err(exists(target));
+        }
+        let name = target.file_name().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} names no file", target.display()),
+            )
+        })?;
+        for n in 0u64.. {
             let mut temp = name.to_owned();
             temp.push(format!(".{}-{n}.tmp", std::process::id()));
             let temp = target.with_file_name(temp);
@@ -36,31 +60,115 @@ pub fn write_whole<T>(
                 .create_new(true)
                 .open(&temp)
             {
-                Ok(file) => Some(Ok((temp, file))),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(e) => Some(Err(said(target, e))),
+                Ok(file) => {
+                    return Ok(Self {
+                        temp,
+                        target: target.to_path_buf(),
+                        replace,
+                        file: Some(file),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(said(target, e)),
             }
-        })
-        .ok_or_else(|| format!("{} has no free temporary name", target.display()))??;
-    // the file closed at the end of this block, before the move
-    let written = {
-        let mut file = file;
-        write(&mut file).and_then(|made| {
-            file.sync_all()?;
-            Ok(made)
-        })
-    };
-    let written = written.and_then(|made| {
-        move_into_place(&temp, target, replace).map_err(|e| said(target, e))?;
-        sync_directory(target)?;
-        Ok(made)
-    });
-    if written.is_err() {
-        // the failure is what is said; the temporary file may be gone already,
-        // so a failure to remove it is not
-        let _ = std::fs::remove_file(&temp);
+        }
+        Err(std::io::Error::other(format!(
+            "{} has no free temporary name",
+            target.display()
+        )))
     }
-    written
+
+    // the temporary file, to write to
+    #[inline(always)]
+    pub fn file(&mut self) -> &mut std::fs::File {
+        self.file
+            .as_mut()
+            .expect("a whole file is written only till done")
+    }
+
+    // what was written flushed to the disk and moved into place, and the
+    // directory flushed; on a failure the temporary file is removed
+    pub fn done(mut self) -> std::io::Result<()> {
+        let done = (|| {
+            // the file closed before the move, let go as this line ends
+            (self.file.take().expect("done once")).sync_all()?;
+            let target = &self.target;
+            move_into_place(&self.temp, target, self.replace).map_err(|e| said(target, e))?;
+            sync_directory(target)
+        })();
+        if done.is_err() {
+            // the failure is what is said; the temporary file may be gone
+            // already, so a failure to remove it is not
+            let _ = std::fs::remove_file(&self.temp);
+        }
+        done
+    }
+}
+
+impl std::io::Write for WholeFile {
+    #[inline(always)]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.file().write(buf)
+    }
+
+    #[inline(always)]
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file().flush()
+    }
+}
+
+impl Drop for WholeFile {
+    // a file not done: its temporary file removed (a failure to remove it is
+    // not said, as a drop says nothing)
+    fn drop(&mut self) {
+        // the file closed (taken and let go) before it is removed
+        let open = self.file.take().is_some();
+        if open {
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
+}
+
+// where a program writes what it makes: standard output for "-", else a file
+// written whole (WholeFile), replacing any file there; done ends it
+pub enum Output {
+    Stdout(std::io::Stdout),
+    File(WholeFile),
+}
+
+impl Output {
+    pub fn create(path: &str) -> std::io::Result<Self> {
+        Ok(match path {
+            "-" => Self::Stdout(std::io::stdout()),
+            path => Self::File(WholeFile::create(path, true)?),
+        })
+    }
+
+    // standard output flushed, or the file moved into place (WholeFile::done)
+    pub fn done(self) -> std::io::Result<()> {
+        match self {
+            Self::Stdout(mut stdout) => stdout.flush(),
+            Self::File(whole) => whole.done(),
+        }
+    }
+}
+
+impl std::io::Write for Output {
+    #[inline(always)]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Stdout(stdout) => stdout.write(buf),
+            Self::File(whole) => whole.write(buf),
+        }
+    }
+
+    #[inline(always)]
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Stdout(stdout) => stdout.flush(),
+            Self::File(whole) => whole.flush(),
+        }
+    }
 }
 
 // the error of a path that exists, which a write that does not replace refuses

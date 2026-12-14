@@ -240,17 +240,15 @@ fn replay_using<S: movegen::BoardStore>(
     }
 
     let mut generator = Generator::<S>::try_new(&engine.game)?;
-    let mut moves = args
-        .moves
-        .as_ref()
-        .map(|path| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-        })
-        .transpose()?
-        .map(std::io::BufWriter::new);
+    // the moves listed, written whole once every position is generated, a file
+    // there already refused at once, before any is
+    let mut moves = match &args.moves {
+        Some(path) if std::fs::symlink_metadata(path).is_ok() => {
+            return_error!(format!("{} already exists", path.display()));
+        }
+        Some(_) => Some(Vec::new()),
+        None => None,
+    };
     let mut ties = 0;
     let mut elapsed = Vec::with_capacity(args.passes.get());
     for pass in 0..=args.passes.get() {
@@ -304,8 +302,8 @@ fn replay_using<S: movegen::BoardStore>(
             elapsed.push(search_time.as_nanos());
         }
     }
-    if let Some(moves) = &mut moves {
-        moves.flush()?;
+    if let (Some(path), Some(moves)) = (&args.moves, &moves) {
+        wolges::whole_file::write_whole(path, false, |file| Ok(file.write_all(moves)?))?;
     }
     writeln!(
         std::io::stdout().lock(),
