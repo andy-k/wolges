@@ -5032,16 +5032,31 @@ impl BotArgs {
 
 // a word as the shell's line splitting (the way a Unix shell splits words)
 // reads it back whole: a backslash before each whitespace, backslash, and
-// quote
-fn shell_word(word: &str) -> String {
+// quote, before a # that starts it (else a comment) or a ~ that starts it
+// (else a home directory), and before an & that ends it (else the line runs in
+// the background); '' for no word at all
+pub fn shell_word(word: &str) -> String {
     let mut quoted = String::with_capacity(word.len());
-    for c in word.chars() {
-        if c.is_whitespace() || matches!(c, '\\' | '\'' | '"') {
-            quoted.push('\\');
-        }
-        quoted.push(c);
-    }
+    write_shell_word(word, &mut quoted);
     quoted
+}
+
+// the same, written to out
+pub fn write_shell_word(word: &str, out: &mut String) {
+    if word.is_empty() {
+        out.push_str("''");
+        return;
+    }
+    for (at, c) in word.char_indices() {
+        if c.is_whitespace()
+            || matches!(c, '\\' | '\'' | '"')
+            || (at == 0 && matches!(c, '#' | '~'))
+            || (at + c.len_utf8() == word.len() && c == '&')
+        {
+            out.push('\\');
+        }
+        out.push(c);
+    }
 }
 
 // what a bot's picker reads that its settings only name: the tables read from

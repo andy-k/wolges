@@ -1837,15 +1837,15 @@ impl Session {
     ) -> error::Returns<Option<(String, Command)>> {
         let standard = typed.then(|| self.typed_standard(words)).flatten();
         let words = standard.as_deref().unwrap_or(words);
-        let joined = standard.as_ref().map(|words| words.join(" "));
+        let joined = standard.as_deref().map(line_of);
         let line = joined.as_deref().unwrap_or(line);
         let written = self.numbers_written_out(words)?;
         let words = written.as_deref().unwrap_or(words);
-        let joined = written.as_ref().map(|words| words.join(" "));
+        let joined = written.as_deref().map(line_of);
         let line = joined.as_deref().unwrap_or(line);
         let long = commands::long_form(words);
         let words = long.as_deref().unwrap_or(words);
-        let joined = long.as_ref().map(|words| words.join(" "));
+        let joined = long.as_deref().map(line_of);
         let line = joined.as_deref().unwrap_or(line);
         const NAMES_FILES: &[&str] = &[
             "cd", "cgp", "evict", "gcg", "infer", "klv", "kwg", "prune", "save",
@@ -6504,7 +6504,7 @@ impl Session {
     fn run_nick(&mut self, seat: usize, nickname: &str, full: &str) -> error::Returns<()> {
         let n = seat + 1;
         if full.is_empty() {
-            let line = format!("nick {n} --nick {}", quoted(nickname));
+            let line = format!("nick {n} --nick {}", move_picker::shell_word(nickname));
             let command = Command::Nick {
                 default: false,
                 n,
@@ -6513,7 +6513,11 @@ impl Session {
             };
             return self.run_one(&line, &command);
         }
-        let line = format!("nick {n} {} --nick {}", quoted(full), quoted(nickname));
+        let line = format!(
+            "nick {n} {} --nick {}",
+            move_picker::shell_word(full),
+            move_picker::shell_word(nickname)
+        );
         let command = Command::Nick {
             default: false,
             n,
@@ -8343,22 +8347,11 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
     Ok(moves)
 }
 
-// a word as a line holds it for the shell to split back into that word: as it
-// is if it has no space, quote, backslash, #, or & (which at a line's end puts
-// it in the background); else in double quotes if it has no double quote or
-// backslash (in double quotes, a double quote ends them and a backslash
-// escapes); else in single quotes, each single quote in it written as "'"
-// between them
-fn quoted(word: &str) -> String {
-    let special = |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\' | '#' | '&');
-    if !word.is_empty() && !word.contains(special) {
-        word.to_string()
-    } else if !word.contains(['"', '\\']) {
-        format!("\"{word}\"")
-    } else {
-        let parts = word.split('\'').map(|part| format!("'{part}'"));
-        parts.collect::<Vec<_>>().join("\"'\"")
-    }
+// words as a line holds them for the shell to split back into them, each
+// quoted as move_picker::shell_word quotes it, a space between them
+pub(crate) fn line_of(words: &[String]) -> String {
+    let quoted = words.iter().map(|word| move_picker::shell_word(word));
+    quoted.collect::<Vec<_>>().join(" ")
 }
 
 // each seat's nickname and full name until set otherwise: pN and player N for
@@ -8942,14 +8935,28 @@ pub(crate) mod tests {
             "it's \"q\"",
             "x&",
             "#c",
+            "a#b&c",
+            "C:\\some dir\\r1.gcg",
             "",
+            "~x",
+            "a~",
         ] {
-            let line = format!("nick 1 {}", quoted(word));
+            let line = format!("nick 1 {}", move_picker::shell_word(word));
             let words = shell_words::split(&line).unwrap();
             assert_eq!(words, ["nick", "1", word], "{line}");
+            let words = [word.to_string(), "x".to_string()];
+            assert_eq!(shell_words::split(&line_of(&words)).unwrap(), words);
         }
-        assert_eq!(quoted("ann"), "ann");
-        assert_eq!(quoted("Ann Lee"), "\"Ann Lee\"");
+        assert_eq!(move_picker::shell_word("ann"), "ann");
+        assert_eq!(move_picker::shell_word("Ann Lee"), "Ann\\ Lee");
+        assert_eq!(move_picker::shell_word("#c&"), "\\#c\\&");
+        assert_eq!(move_picker::shell_word(""), "''");
+        assert_eq!(move_picker::shell_word("~x"), "\\~x");
+        assert_eq!(move_picker::shell_word("a~"), "a~");
+        assert_eq!(
+            move_picker::shell_word("C:\\some dir\\r1.gcg"),
+            "C:\\\\some\\ dir\\\\r1.gcg"
+        );
     }
 
     // a line as source reads it from a file
@@ -11263,10 +11270,7 @@ pub(crate) mod tests {
         assert!(log_of(&second)[0].starts_with("new "));
         assert_eq!(
             log_of(&second)[1..3],
-            [
-                r#"nick 1 "player 1" --nick p1"#,
-                r#"nick 2 "player 2" --nick p2"#
-            ]
+            [r"nick 1 player\ 1 --nick p1", r"nick 2 player\ 2 --nick p2"]
         );
         assert_eq!(log_of(&second).len(), 3 + 2 * 5 + 2);
         assert_eq!(log_of(&second)[3..5], ["rack AETAETE", "play 8G AT"]);
