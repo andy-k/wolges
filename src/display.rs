@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{alphabet, board_layout, error, game_config, game_state, game_timers};
+use super::{alphabet, board_layout, error, game_config, game_state, game_timers, movegen};
 use std::io::Write;
 use std::str::FromStr;
 
@@ -159,14 +159,101 @@ pub fn str_to_column_usize_ignore_case(sb: &[u8]) -> Option<usize> {
     }
 }
 
+// the main word of a play on the board, to be marked there: its way, its lane
+// (its row across, its column down), and its first and last squares on that
+// lane, the tiles it was played through and next to counted in
+#[derive(Clone)]
+pub struct LastPlay {
+    pub down: bool,
+    pub lane: i8,
+    pub first: i8,
+    pub last: i8,
+}
+
+impl LastPlay {
+    // the main word of a play of tiles on the board it left, stretched over
+    // the tiles touching it on its lane; none for an exchange or a pass, or
+    // for a play the board does not hold
+    pub fn of(
+        board_layout: &board_layout::BoardLayout,
+        board_tiles: &[u8],
+        play: &movegen::Play,
+    ) -> Option<Self> {
+        let movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word,
+            ..
+        } = play
+        else {
+            return None;
+        };
+        let (down, lane, idx) = (*down, *lane, *idx);
+        let dim = board_layout.dim();
+        let (lanes, len) = if down {
+            (dim.cols, dim.rows)
+        } else {
+            (dim.rows, dim.cols)
+        };
+        let (len, end) = (i32::from(len), i32::from(idx) + word.len() as i32);
+        if word.is_empty() || !(0..lanes).contains(&lane) || idx < 0 || end > len {
+            return None;
+        }
+        let tile = |at: i32| {
+            let at = at as i8;
+            let (row, col) = if down { (at, lane) } else { (lane, at) };
+            board_tiles
+                .get(dim.at_on_board(row, col))
+                .copied()
+                .unwrap_or(0)
+        };
+        let (mut first, mut last) = (i32::from(idx), end - 1);
+        if (first..=last).any(|at| tile(at) == 0) {
+            return None;
+        }
+        while first > 0 && tile(first - 1) != 0 {
+            first -= 1;
+        }
+        while last + 1 < len && tile(last + 1) != 0 {
+            last += 1;
+        }
+        Some(Self {
+            down,
+            lane,
+            first: first as i8,
+            last: last as i8,
+        })
+    }
+
+    // whether the square at a row and a column takes a bracket before it and
+    // one after it: across, the word's first square the one before and its
+    // last the one after; down, as a bracket cannot sit in a column, each of
+    // the word's squares both, so that the column reads as its squares
+    // bracketed one by one, still a character between each two squares
+    #[inline(always)]
+    fn brackets(&self, row: i8, col: i8) -> (bool, bool) {
+        if self.down {
+            let inside = col == self.lane && (self.first..=self.last).contains(&row);
+            (inside, inside)
+        } else if row == self.lane {
+            (col == self.first, col == self.last)
+        } else {
+            (false, false)
+        }
+    }
+}
+
 // the board laid out with its tiles, an empty square showing what empty says
-// of its row and column if given, else its premium
+// of its row and column if given, else its premium, the last play's main word
+// in brackets if given
 struct BoardPrinter<'a> {
     alphabet: &'a alphabet::Alphabet,
     board_layout: &'a board_layout::BoardLayout,
     board_tiles: &'a [u8],
     flipped: bool,
     empty: Option<&'a dyn Fn(i8, i8) -> &'static str>,
+    last: Option<LastPlay>,
 }
 
 impl std::fmt::Display for BoardPrinter<'_> {
@@ -240,15 +327,29 @@ impl BoardPrinter<'_> {
         }
         writeln!(f, "+")?;
         for r in 0..nrows {
+            // the brackets of the last play take the place of the space
+            // between two squares, or of the edge at either end
+            let brackets = |c: i8| {
+                (self.last)
+                    .clone()
+                    .map_or((false, false), |last| last.brackets(r, c))
+            };
             if self.flipped {
-                write!(f, "{:>row_label_width$}|", ColumnStr(r as usize))?;
+                write!(f, "{:>row_label_width$}", ColumnStr(r as usize))?;
             } else {
-                write!(f, "{:row_label_width$}|", r + 1)?;
+                write!(f, "{:row_label_width$}", r + 1)?;
             }
             for c in 0..ncols {
-                if c > 0 {
-                    write!(f, " ")?
-                }
+                let before = if brackets(c).0 {
+                    '['
+                } else if c > 0 && brackets(c - 1).1 {
+                    ']'
+                } else if c > 0 {
+                    ' '
+                } else {
+                    '|'
+                };
+                write!(f, "{before}")?;
                 write!(
                     f,
                     "{:^w$}",
@@ -265,10 +366,11 @@ impl BoardPrinter<'_> {
                         })
                 )?;
             }
+            write!(f, "{}", if brackets(ncols - 1).1 { ']' } else { '|' })?;
             if self.flipped {
-                writeln!(f, "|{}", ColumnStr(r as usize))?;
+                writeln!(f, "{}", ColumnStr(r as usize))?;
             } else {
-                writeln!(f, "|{}", r + 1)?;
+                writeln!(f, "{}", r + 1)?;
             }
         }
         write!(f, "{:row_label_width$}+", "")?;
@@ -299,17 +401,18 @@ pub fn write_board(
     board_layout: &board_layout::BoardLayout,
     board_tiles: &[u8],
 ) -> std::io::Result<()> {
-    write_board_labeled(out, alphabet, board_layout, board_tiles, false)
+    write_board_labeled(out, alphabet, board_layout, board_tiles, false, None)
 }
 
 // the board as write_board writes it, or flipped: its rows lettered, and its
-// columns numbered
+// columns numbered; the last play's main word in brackets if given
 pub fn write_board_labeled(
     out: &mut dyn std::io::Write,
     alphabet: &alphabet::Alphabet,
     board_layout: &board_layout::BoardLayout,
     board_tiles: &[u8],
     flipped: bool,
+    last: Option<LastPlay>,
 ) -> std::io::Result<()> {
     write!(
         out,
@@ -320,6 +423,7 @@ pub fn write_board_labeled(
             board_tiles,
             flipped,
             empty: None,
+            last,
         }
     )
 }
@@ -343,6 +447,7 @@ pub fn write_board_marking(
             board_tiles,
             flipped,
             empty: Some(empty),
+            last: None,
         }
     )
 }
@@ -574,6 +679,7 @@ impl<'a> GameStatePrinter<'a> {
                 board_tiles: &self.game_state.board_tiles,
                 flipped: false,
                 empty: None,
+                last: None,
             },
             BoardFenner {
                 alphabet: self.game_config.alphabet(),
@@ -679,7 +785,15 @@ mod tests {
         let board = |flipped| {
             let mut out = Vec::new();
             let alphabet = game_config.alphabet();
-            write_board_labeled(&mut out, alphabet, board_layout, &board_tiles, flipped).unwrap();
+            write_board_labeled(
+                &mut out,
+                alphabet,
+                board_layout,
+                &board_tiles,
+                flipped,
+                None,
+            )
+            .unwrap();
             String::from_utf8(out).unwrap()
         };
         let standard = board(false);
@@ -733,6 +847,145 @@ mod tests {
         assert_eq!(fen, "A25E100/99s27/126T");
         let mut fen_parser = BoardFenParser::new(&alphabet, &board_layout);
         assert_eq!(fen_parser.parse(&fen).unwrap(), &board_tiles[..]);
+    }
+
+    // the board's lines, standard or flipped, the last play given marked
+    fn marked_lines(
+        board_layout: &board_layout::BoardLayout,
+        board_tiles: &[u8],
+        flipped: bool,
+        last: Option<LastPlay>,
+    ) -> Vec<String> {
+        let alphabet = alphabet::make_english_alphabet();
+        let mut out = Vec::new();
+        write_board_labeled(
+            &mut out,
+            &alphabet,
+            board_layout,
+            board_tiles,
+            flipped,
+            last,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        text.lines().map(String::from).collect()
+    }
+
+    // a play of the tiles given (0 for one played through) at a square
+    fn place(down: bool, lane: i8, idx: i8, word: &[u8]) -> movegen::Play {
+        movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word: word.into(),
+            score: equity::Equity::ZERO,
+        }
+    }
+
+    // the last play's main word in brackets in place of the spaces around it,
+    // or of the edges at the board's ends: across, the word stretched over the
+    // tiles it touches; down, each of its squares bracketed alone; nothing
+    // else on the board changes, and nothing widens
+    #[test]
+    #[inline]
+    fn the_last_play_is_in_brackets() {
+        let game_config = game_config::make_english_game_config();
+        let layout = game_config.board_layout();
+        let dim = layout.dim();
+        let mut tiles = vec![0u8; (dim.rows as usize) * (dim.cols as usize)];
+        let put = |tiles: &mut [u8], row: i8, col: i8, word: &str| {
+            for (i, letter) in word.bytes().enumerate() {
+                tiles[dim.at_on_board(row, col + i as i8)] = letter - b'A' + 1;
+            }
+        };
+        // ONION on 8D, its play NIO through the O of 8D and next to the N of
+        // 8H; RETAINS on 1I, to the last column; E on 15A, at the first
+        put(&mut tiles, 7, 3, "ONION");
+        put(&mut tiles, 0, 8, "RETAINS");
+        put(&mut tiles, 14, 0, "E");
+        let mark = |tiles: &[u8], play: &movegen::Play, flipped: bool| {
+            let last = LastPlay::of(layout, tiles, play);
+            assert!(last.is_some());
+            let lines = marked_lines(layout, tiles, flipped, last);
+            let bare = marked_lines(layout, tiles, flipped, None);
+            for (line, bare) in lines.iter().zip(&bare) {
+                assert_eq!(line.len(), bare.len(), "{line}");
+            }
+            lines
+        };
+        let bare = marked_lines(layout, &tiles, false, None);
+        let across = mark(&tiles, &place(false, 7, 4, &[14, 9, 15]), false);
+        assert_eq!(across[9], " 8|=    [O N I O N]      '     =|8");
+        let changed = (across.iter().zip(&bare)).filter(|(line, bare)| line != bare);
+        assert_eq!(changed.count(), 1);
+        // a play ending on the last column closes on the right edge, one
+        // starting on the first column opens on the left edge
+        let edge = mark(
+            &tiles,
+            &place(false, 0, 8, &[0, 5, 20, 1, 9, 14, 19]),
+            false,
+        );
+        assert_eq!(edge[2], " 1|=     '       =[R E T A I N S]1");
+        let one = mark(&tiles, &place(false, 14, 0, &[5]), false);
+        assert_eq!(one[16], "15[E]    '       =       '     =|15");
+        // down: the O of 8D and the tiles above and below it, played as the
+        // middle tile alone, each bracketed
+        put(&mut tiles, 6, 3, "T");
+        put(&mut tiles, 8, 3, "N");
+        let down = mark(&tiles, &place(true, 3, 6, &[20]), false);
+        let bare = marked_lines(layout, &tiles, false, None);
+        assert_eq!(down[8], " 7|    '[T]    '   '       '    |7");
+        assert_eq!(down[9], " 8|=    [O]N I O N       '     =|8");
+        assert_eq!(down[10], " 9|    '[N]    '   '       '    |9");
+        let changed = (down.iter().zip(&bare)).filter(|(line, bare)| line != bare);
+        assert_eq!(changed.count(), 3);
+        // flipped, the same marks, the rows lettered
+        let flipped = mark(&tiles, &place(false, 7, 4, &[14, 9, 15]), true);
+        assert_eq!(flipped[10], " H|=    [O N I O N]      '     =|H");
+        let down = mark(&tiles, &place(true, 14, 0, &[0]), false);
+        assert_eq!(down[2], " 1|=     '       = R E T A I N[S]1");
+        // nothing marked for an exchange, a play off the board, or one whose
+        // squares the board does not hold
+        let none = |play| LastPlay::of(layout, &tiles, &play).is_none();
+        assert!(none(movegen::Play::Exchange {
+            tiles: [][..].into()
+        }));
+        assert!(none(place(false, 7, 13, &[1, 1, 1])));
+        assert!(none(place(false, 3, 0, &[1])));
+        assert!(none(place(false, 15, 0, &[1])));
+    }
+
+    // past Z, a word on the last columns closes on the right edge, its column
+    // letters stacked above and below as before
+    #[test]
+    #[inline]
+    fn the_last_play_is_in_brackets_past_z() {
+        let (rows, cols) = (1, 28);
+        let board_layout = board_layout::make_test_board_layout(
+            vec![
+                board_layout::Premium {
+                    word_multiplier: 1,
+                    tile_multiplier: 1,
+                };
+                cols as usize
+            ]
+            .into_boxed_slice(),
+            matrix::Dim { rows, cols },
+            0,
+            0,
+        );
+        let mut board_tiles = vec![0u8; cols as usize];
+        board_tiles[25..].copy_from_slice(&[1, 2, 3]);
+        let last = LastPlay::of(&board_layout, &board_tiles, &place(false, 0, 26, &[2, 3]));
+        let found = last
+            .as_ref()
+            .map(|last| (last.down, last.lane, last.first, last.last));
+        assert_eq!(found, Some((false, 0, 25, 27)));
+        let bare = marked_lines(&board_layout, &board_tiles, false, None);
+        let lines = marked_lines(&board_layout, &board_tiles, false, last);
+        assert_eq!(lines[3], format!("1|*{}[A B C]1", " ".repeat(48)));
+        assert_eq!(lines[..3], bare[..3]);
+        assert_eq!(lines[4..], bare[4..]);
     }
 
     // past Z, a column's letters stack a letter a line, the last letter on the
@@ -833,6 +1086,7 @@ mod tests {
             board_tiles: &[0u8; 15 * 15],
             flipped: false,
             empty: None,
+            last: None,
         };
         let text = board_printer.to_string();
         assert!(text.contains(" A B C "));
