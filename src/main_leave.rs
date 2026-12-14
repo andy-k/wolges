@@ -223,7 +223,10 @@ struct Census {
     leave0: String,
     #[arg(value_name = "KLV2", help = "player 2's leaves (- for none)")]
     leave1: String,
-    #[arg(help = "boards per generation, such as 3x256,2048")]
+    #[arg(
+        value_name = "RECIPE",
+        help = "boards per generation, such as 3x256,2048"
+    )]
     boards: String,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
