@@ -1306,7 +1306,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
         } else {
             String::new()
         },
-        if lean { " on the lean arm" } else { "" },
+        if lean { " with the lean arm" } else { "" },
     )?;
     let t0 = std::time::Instant::now();
     let claimed_games = std::sync::atomic::AtomicU64::new(0);
