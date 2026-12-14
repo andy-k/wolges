@@ -4739,11 +4739,9 @@ impl Session {
     // set a rack: the side to move's, for their move, while the game goes on;
     // anyone else's (or anyone's once the game is over), as it is after the
     // moves shown (or before the first move, at the start). Set again, the
-    // rack is these tiles. A game lost on a challenge counts no rack.
+    // rack is these tiles. A game lost on a challenge keeps the rack but
+    // counts none (end_racks).
     fn type_rack(&mut self, seat: Option<usize>, tiles: Vec<u8>) -> error::Returns<()> {
-        if self.loser.is_some() {
-            return Err("the game was lost on a challenge: no rack counts".into());
-        }
         let to_move = self.state.turn as usize;
         let seat = seat.unwrap_or(to_move);
         let going = self.final_scores.is_none();
@@ -14064,7 +14062,6 @@ pub(crate) mod tests {
         assert_eq!(first.loser, Some(1));
         assert!(first.final_scores.is_some());
         assert!(run(&mut first, "play 9H EA").is_err(), "the game is over");
-        assert!(run(&mut first, "rack 2 EA").is_err(), "no rack counts");
         assert!(run(&mut first, "challenge").is_err(), "lost already");
         assert!(run(&mut first, "lost 1").is_err(), "lost already");
         // its GCG: a loss counts no rack, and GCG has no line for the loss, so
@@ -14086,6 +14083,10 @@ pub(crate) mod tests {
         let text = first.gcg_text().unwrap();
         assert!(text.ends_with(">p1: AETAETE 8G AT +4 4\n"), "{text}");
         loads_back(&text, &first);
+        // a rack typed after the loss is kept, and counts nothing
+        let scores = first.final_scores.clone();
+        run(&mut first, "rack 2 EA").unwrap();
+        assert_eq!(first.final_scores, scores);
         // TEEE does not stand: it is taken back, and its player, player 2,
         // loses
         let mut second = session();
