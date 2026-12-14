@@ -498,7 +498,23 @@ fn run_line(
                     return Err("timeout SECONDS COMMAND".into());
                 }
                 let line = command.join(" ");
-                if let Some(n) = session.run(&line, command, typed)? {
+                // a command that runs here, not as a job (any command with no
+                // terminal), is stopped once the time has passed, as Ctrl-C
+                // stops it
+                let stop = session.pause();
+                let (ended, timer) = std::sync::mpsc::channel::<()>();
+                let watch = std::thread::spawn(move || {
+                    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        timer.recv_timeout(after)
+                    {
+                        shell_session::raise(stop);
+                    }
+                });
+                let started = session.run(&line, command, typed);
+                drop(ended);
+                watch.join().map_err(|_| "timeout's clock failed")?;
+                stop.store(false, std::sync::atomic::Ordering::SeqCst);
+                if let Some(n) = started? {
                     if session.job_running(n) {
                         session.job_deadline(n, after)?;
                     }
