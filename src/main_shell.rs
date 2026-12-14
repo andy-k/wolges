@@ -313,12 +313,7 @@ fn run_line(
         Some(line) => (line, true),
         None => (line, false),
     };
-    let split = if cfg!(windows) {
-        split_keeping_backslashes(line)
-    } else {
-        shell_words::split(line)
-    };
-    let strings = match split {
+    let strings = match shell_words::split(line) {
         Ok(strings) => strings,
         Err(err) => {
             writeln!(session.out(), "Bad quoting: {err:?}")?;
@@ -635,72 +630,10 @@ fn ctrl_c(
     events.send(shell_session::Event::Interrupt).ok();
 }
 
-// shell_words::split, but with a backslash an ordinary character, as it is in
-// a Windows path (C:\a\b.txt): '...' and "..." group a word, with no escape in
-// either, and a # that begins a word begins a comment
-fn split_keeping_backslashes(line: &str) -> Result<Vec<String>, shell_words::ParseError> {
-    enum At {
-        Gap,
-        Word,
-        Quoted(char),
-        Comment,
-    }
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut at = At::Gap;
-    for c in line.chars() {
-        at = match at {
-            At::Gap => match c {
-                ' ' | '\t' | '\n' => At::Gap,
-                '#' => At::Comment,
-                '\'' | '"' => At::Quoted(c),
-                _ => {
-                    word.push(c);
-                    At::Word
-                }
-            },
-            At::Word => match c {
-                ' ' | '\t' | '\n' => {
-                    words.push(std::mem::take(&mut word));
-                    At::Gap
-                }
-                '\'' | '"' => At::Quoted(c),
-                _ => {
-                    word.push(c);
-                    At::Word
-                }
-            },
-            At::Quoted(q) => {
-                if c == q {
-                    At::Word
-                } else {
-                    word.push(c);
-                    At::Quoted(q)
-                }
-            }
-            At::Comment => {
-                if c == '\n' {
-                    At::Gap
-                } else {
-                    At::Comment
-                }
-            }
-        };
-    }
-    match at {
-        At::Quoted(_) => Err(shell_words::ParseError),
-        At::Word => {
-            words.push(word);
-            Ok(words)
-        }
-        At::Gap | At::Comment => Ok(words),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::shell_session::tests::session;
-    use super::{Shell, bang, ctrl_c, run_line, split_keeping_backslashes, write_help};
+    use super::{Shell, bang, ctrl_c, run_line, write_help};
 
     // a shell of no files, its lines typed at a terminal or not
     fn shell(terminal: bool) -> Shell {
@@ -916,56 +849,5 @@ mod tests {
             heard.try_recv(),
             Ok(super::shell_session::Event::Interrupt)
         ));
-    }
-
-    #[test]
-    #[inline]
-    fn a_windows_path_keeps_its_backslashes() {
-        // each of these, shell_words splits with a backslash dropped
-        for (line, words) in [
-            (r"source C:\a\b.txt", [r"source", r"C:\a\b.txt"]),
-            (r"source \\host\c\b.txt", [r"source", r"\\host\c\b.txt"]),
-            (r#"source "\\host\c\b.txt""#, [r"source", r"\\host\c\b.txt"]),
-            (r"source C:\b.txt # its words", [r"source", r"C:\b.txt"]),
-            (r"source C:\a\", [r"source", r"C:\a\"]),
-        ] {
-            assert_eq!(split_keeping_backslashes(line).unwrap(), words, "{line}");
-            assert_ne!(shell_words::split(line).unwrap(), words, "{line}");
-        }
-        // and these it splits the same
-        for (line, words) in [
-            (r#"source "C:\a b\c.txt""#, [r"source", r"C:\a b\c.txt"]),
-            (r"source 'C:\a b\c.txt'", [r"source", r"C:\a b\c.txt"]),
-        ] {
-            assert_eq!(split_keeping_backslashes(line).unwrap(), words, "{line}");
-            assert_eq!(shell_words::split(line).unwrap(), words, "{line}");
-        }
-        assert!(split_keeping_backslashes(r#"source "C:\x.txt"#).is_err());
-    }
-
-    #[test]
-    #[inline]
-    fn a_line_with_no_backslash_splits_as_shell_words_splits_it() {
-        for line in [
-            "",
-            "help",
-            "  source   a.txt  ",
-            "source 'a b.txt'",
-            r#"x "a'b" 'c"d' e"f g"h"#,
-            "a#b # c",
-            "'' \"\" x''y",
-            "a\tb\nc",
-            "# all of it",
-        ] {
-            assert_eq!(
-                split_keeping_backslashes(line).unwrap(),
-                shell_words::split(line).unwrap(),
-                "{line:?}"
-            );
-        }
-        for line in ["'a", "\"a", "x 'y z"] {
-            assert!(split_keeping_backslashes(line).is_err());
-            assert!(shell_words::split(line).is_err());
-        }
     }
 }
