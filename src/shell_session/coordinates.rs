@@ -113,7 +113,7 @@ impl Session {
         play: &movegen::Play,
         board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     ) -> error::Returns<String> {
-        let text = play.fmt(board_snapshot)?.to_string();
+        let text = written(play.fmt(board_snapshot)?.to_string());
         Ok(self.shown_text(text))
     }
 
@@ -122,6 +122,31 @@ impl Session {
     pub(super) fn shown_text(&self, text: String) -> String {
         shown_text(text, self.flipped(), self.game_config.board_layout().dim())
     }
+}
+
+// a move's text as the library writes it (8D RAT 6), its word written so that
+// it reads back as the same move: real tiles in capitals and blanks small, a
+// word of no real tile each blank with a ? before it (8D ?a?t)
+pub(super) fn written(text: String) -> String {
+    let mut words = text.split(' ');
+    let (Some(coord), Some(word)) = (words.next(), words.next()) else {
+        return text;
+    };
+    if !coord.bytes().any(|b| b.is_ascii_digit())
+        || word.chars().any(char::is_uppercase)
+        || !word.chars().any(char::is_lowercase)
+    {
+        return text;
+    }
+    let mut marked = String::with_capacity(2 * word.len());
+    for c in word.chars() {
+        if c.is_lowercase() {
+            marked.push('?');
+        }
+        marked.push(c);
+    }
+    let rest = words.map(|word| format!(" {word}")).collect::<String>();
+    format!("{coord} {marked}{rest}")
 }
 
 // the same, for one who holds no session: flipped or not, on a board of dim
