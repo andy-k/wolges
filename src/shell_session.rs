@@ -623,6 +623,7 @@ impl Readers {
 }
 
 type Vocabs = (movegen::Vocab<kwg::Node24>, movegen::Vocab<kwg::Node24>);
+type Graph = std::sync::Arc<kwg::Kwg<kwg::Node24>>;
 
 pub struct Session {
     game_config: std::sync::Arc<game_config::GameConfig>,
@@ -634,9 +635,10 @@ pub struct Session {
     spare_shown: Vec<ShownMove>, // the boards and racks for the next rebuild
     readers: Readers,          // the rules' alphabet's, made with the rules
     play_tiles: Vec<u8>,       // a play's tiles as read, for the next
-    kwg: Option<(String, std::sync::Arc<kwg::Kwg<kwg::Node24>>)>,
+    kwg: Option<(String, Graph, Graph)>, // path, graph played, graph read
     klv: std::sync::Arc<klv::Klv<kwg::Node24>>,
     kwgs_read: fash::MyHashMap<String, std::sync::Arc<kwg::Kwg<kwg::Node24>>>,
+    graphs_made: fash::MyHashMap<(String, bool), (Graph, Graph)>,
     run_letters_found: fash::MyHashMap<usize, kwg::RunBits>, // by kwg address
     klvs_read: fash::MyHashMap<String, std::sync::Arc<klv::Klv<kwg::Node24>>>,
     vocabs_built: std::cell::RefCell<fash::MyHashMap<(String, usize), Vocabs>>,
@@ -850,7 +852,10 @@ fn user_home(_user: &str) -> Option<std::path::PathBuf> {
 
 // each command as it is typed, and what it does, for help
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("lexicon FILE", "use the lexicon in FILE (a kwg)"),
+    (
+        "lexicon FILE",
+        "use the lexicon in FILE (a kwg or a kad, for any rules)",
+    ),
     (
         "leaves FILE [RACKS]",
         "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks)",
@@ -1361,6 +1366,7 @@ impl Session {
             kwg: None,
             klv: none.clone(),
             kwgs_read: Default::default(),
+            graphs_made: Default::default(),
             run_letters_found: Default::default(),
             klvs_read: [("-".to_string(), none)].into_iter().collect(),
             vocabs_built: Default::default(),
@@ -1683,7 +1689,7 @@ impl Session {
         self.end_sim();
         self.kept_endgame = None;
         self.kwg.clone_from(&other.kwg);
-        if let Some((_, kwg)) = &other.kwg {
+        if let Some((_, kwg, _)) = &other.kwg {
             (self.run_letters_found)
                 .entry(std::sync::Arc::as_ptr(kwg).addr())
                 .or_insert_with(|| kwg.run_bits_if(|_| true));
@@ -2540,7 +2546,7 @@ impl Session {
                 if !kwg.fits_alphabet(alphabet_len) {
                     return Err(format!("{path} has tiles past these rules' {alphabet_len}").into());
                 }
-                self.use_kwg(path, kwg);
+                self.use_kwg(path, kwg)?;
                 String::new()
             }
             "leaves" => {
@@ -3657,11 +3663,28 @@ impl Session {
         self.kibitz(false)
     }
 
-    fn use_kwg(&mut self, path: &str, kwg: std::sync::Arc<kwg::Kwg<kwg::Node24>>) {
+    // play with the graph read from path, of whichever kind: the rules are
+    // given the graph they need (movegen::graph_for_rules), found the first
+    // time for the graph and kept in graphs_made by its path and whether the
+    // rules need alphagrams, with the graph it was found for
+    fn use_kwg(&mut self, path: &str, read: Graph) -> error::Returns<()> {
+        let alphagrams = match self.game_config.game_rules() {
+            game_config::GameRules::Classic | game_config::GameRules::Woadwage => false,
+            game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => true,
+        };
+        let key = (path.to_string(), alphagrams);
+        let kwg = match self.graphs_made.get(&key) {
+            Some((of, kwg)) if std::sync::Arc::ptr_eq(of, &read) => kwg.clone(),
+            _ => {
+                let kwg = movegen::graph_for_rules(&self.game_config, &read)?;
+                self.graphs_made.insert(key, (read.clone(), kwg.clone()));
+                kwg
+            }
+        };
         (self.run_letters_found)
             .entry(std::sync::Arc::as_ptr(&kwg).addr())
             .or_insert_with(|| kwg.run_bits_if(|_| true));
-        self.kwg = Some((path.to_string(), kwg));
+        self.kwg = Some((path.to_string(), kwg, read));
         self.move_generator.reset_for_another_kwg();
         self.infer_generator.reset_for_another_kwg();
         self.end_sim();
@@ -3669,6 +3692,7 @@ impl Session {
         if let Some(sim_generator) = &mut self.sim_generator {
             sim_generator.reset_for_another_kwg();
         }
+        Ok(())
     }
 
     // play by these rules from here on: the game ends (its tiles were the old
@@ -3709,14 +3733,18 @@ impl Session {
         self.final_scores = None;
         self.loser = None;
         self.racks_given = [false; 2];
-        if let Some((_, kwg)) = &self.kwg
-            && !kwg.fits_alphabet(game_config.alphabet().len())
+        if let Some((_, _, read)) = &self.kwg
+            && !read.fits_alphabet(game_config.alphabet().len())
         {
             self.kwg = None;
             writeln!(
                 self.out(),
                 "the lexicon has tiles these rules do not: none now (lexicon FILE for another)"
             )?;
+        }
+        // the lexicon kept, as the graph these rules need
+        if let Some((path, _, read)) = self.kwg.clone() {
+            self.use_kwg(&path, read)?;
         }
         if game_config.check_klv(&self.klv).is_err() {
             self.klv = self.klvs_read["-"].clone();
@@ -3995,7 +4023,7 @@ impl Session {
     }
 
     fn vocabs(&self) -> error::Returns<Vocabs> {
-        let (path, kwg) = self.kwg.as_ref().ok_or("no lexicon: lexicon FILE first")?;
+        let (path, kwg, _) = self.kwg.as_ref().ok_or("no lexicon: lexicon FILE first")?;
         let key = (
             path.clone(),
             std::sync::Arc::as_ptr(&self.game_config).addr(),
@@ -4936,7 +4964,7 @@ impl Session {
     fn tables(&self) -> [usize; 3] {
         [
             std::sync::Arc::as_ptr(&self.game_config).addr(),
-            (self.kwg.as_ref()).map_or(0, |(_, kwg)| std::sync::Arc::as_ptr(kwg).addr()),
+            (self.kwg.as_ref()).map_or(0, |(_, kwg, _)| std::sync::Arc::as_ptr(kwg).addr()),
             std::sync::Arc::as_ptr(&self.klv).addr(),
         ]
     }
@@ -5328,7 +5356,7 @@ impl Session {
         let lexicon = self
             .kwg
             .as_ref()
-            .map(|(_, kwg)| std::sync::Arc::as_ptr(kwg));
+            .map(|(_, kwg, _)| std::sync::Arc::as_ptr(kwg));
         EndgameOf {
             tables: [
                 std::sync::Arc::as_ptr(&self.game_config).addr(),
@@ -6146,7 +6174,7 @@ impl Session {
 
     // the lexicon's name, from its file's name: CSW24 for CSW24.kwg
     fn lexicon_name(&self) -> Option<&str> {
-        let (path, _) = self.kwg.as_ref()?;
+        let (path, _, _) = self.kwg.as_ref()?;
         std::path::Path::new(path).file_stem()?.to_str()
     }
 
@@ -6218,13 +6246,13 @@ impl Session {
             }
         };
         match &self.kwg {
-            Some((path, kwg)) => {
+            Some((path, kwg, read)) => {
                 let its = session
                     .kwg
                     .as_ref()
-                    .map(|(_, its)| std::sync::Arc::as_ptr(its));
+                    .map(|(_, its, _)| std::sync::Arc::as_ptr(its));
                 if its != Some(std::sync::Arc::as_ptr(kwg)) {
-                    session.use_kwg(path, kwg.clone());
+                    session.use_kwg(path, read.clone())?;
                 }
             }
             None => session.kwg = None,
@@ -7511,8 +7539,38 @@ mod tests {
             printer,
         )
         .unwrap();
-        session.use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()));
         session
+            .use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
+            .unwrap();
+        session
+    }
+
+    // a lexicon serves any rules: rules that need another kind of graph play
+    // on one made of it, kept while it is read and let go with it
+    #[test]
+    fn a_lexicon_of_either_kind_serves_any_rules() {
+        let mut session = session();
+        let read = session.kwg().unwrap().clone();
+        assert!(read.has_gaddag());
+        run(&mut session, "rules english jumbled").unwrap();
+        let made = session.kwg().unwrap().clone();
+        assert!(!made.has_gaddag());
+        assert!(made.dawg_holds_alphagrams());
+        for line in ["new 7", "rack AETAETE", "gen 3"] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "rules english").unwrap();
+        assert!(std::sync::Arc::ptr_eq(session.kwg().unwrap(), &read));
+        run(&mut session, "rules english jumbled").unwrap();
+        assert!(std::sync::Arc::ptr_eq(session.kwg().unwrap(), &made));
+        let made_gone = std::sync::Arc::downgrade(&made);
+        drop(made);
+        session.kwgs_read.insert("tiny".into(), read);
+        let other = std::sync::Arc::new(tiny_lexicon());
+        session.kwgs_read.insert("other".into(), other.clone());
+        session.use_kwg("other", other).unwrap();
+        run(&mut session, "evict lexicon tiny").unwrap();
+        assert!(made_gone.upgrade().is_none());
     }
 
     // a line as typed
@@ -7780,7 +7838,9 @@ mod tests {
             ..english
         });
         let mut session = Session::new(true, None, std::sync::Arc::new(rules), None).unwrap();
-        session.use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()));
+        session
+            .use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
+            .unwrap();
         session
     }
 
@@ -9103,7 +9163,7 @@ mod tests {
         let wide =
             kwg::Kwg::<kwg::Node24>::from_bytes_alloc(&graph(build::BuildContent::Gaddawg, &words))
                 .unwrap();
-        session.use_kwg("wide", std::sync::Arc::new(wide));
+        session.use_kwg("wide", std::sync::Arc::new(wide)).unwrap();
         let leaves = graph(build::BuildContent::DawgOnly, &[[30u8][..].into()]);
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&((leaves.len() / 4) as u32).to_le_bytes());
@@ -9286,7 +9346,9 @@ mod tests {
             ..english
         });
         let mut session = Session::new(true, None, std::sync::Arc::new(rules), None).unwrap();
-        session.use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()));
+        session
+            .use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
+            .unwrap();
         session
     }
 
@@ -10126,7 +10188,9 @@ mod tests {
         change(&mut rules);
         let rules = game_config::GameConfig::Static(rules);
         let mut session = Session::new(true, None, std::sync::Arc::new(rules), None).unwrap();
-        session.use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()));
+        session
+            .use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
+            .unwrap();
         session
     }
 
@@ -11356,7 +11420,9 @@ mod tests {
         run(&mut session, "endgame").unwrap();
         let mut others =
             super::Session::new(true, None, session.game_config.clone(), None).unwrap();
-        others.use_kwg("tiny", session.kwg.as_ref().unwrap().1.clone());
+        others
+            .use_kwg("tiny", session.kwg.as_ref().unwrap().1.clone())
+            .unwrap();
         run(&mut others, "new 7").unwrap();
         small_endgame(&mut others, (0, 0));
         run(&mut others, &format!("endgame pause {best}")).unwrap();
@@ -11832,7 +11898,9 @@ mod tests {
             None,
         )
         .unwrap();
-        second.use_kwg("tiny", session.kwg().unwrap().clone());
+        second
+            .use_kwg("tiny", session.kwg().unwrap().clone())
+            .unwrap();
         for line in log_of(&session).clone() {
             replay(&mut second, &line).unwrap();
         }
@@ -11848,7 +11916,9 @@ mod tests {
             None,
         )
         .unwrap();
-        third.use_kwg("tiny", session.kwg().unwrap().clone());
+        third
+            .use_kwg("tiny", session.kwg().unwrap().clone())
+            .unwrap();
         third.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&third), snapshot(&session));
         assert_eq!(third.gcg_text().unwrap(), text);
@@ -12818,7 +12888,9 @@ mod tests {
     #[test]
     fn review_ranks_each_move_from_a_rack_known_and_totals_the_gaps() {
         let mut session = session();
-        session.use_kwg("onion", std::sync::Arc::new(onion_lexicon()));
+        session
+            .use_kwg("onion", std::sync::Arc::new(onion_lexicon()))
+            .unwrap();
         for line in ["player 1 given", "player 2 given", "new 7", "rack OOLNINE"] {
             run(&mut session, line).unwrap();
         }
