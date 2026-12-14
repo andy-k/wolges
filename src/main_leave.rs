@@ -2968,13 +2968,11 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
     let mut rack_bytes = Vec::new();
     let rack_reader = alphabet::AlphabetReader::new_for_racks(game_config.alphabet());
     let mut full_rack_map = fash::MyHashMap::<bites::Bites, Cumulate>::default();
-    // a playability file's losses, if its lines carry them (all lines alike):
-    // each word's own loss and move loss, summed, and each rack's, counted
-    // once for each file it appears in (every word of the rack there shows
-    // it), each file starting at its totals line; in millipoints, except move
-    // losses, in points
+    // a playability file's losses: each word's own loss and move loss, summed,
+    // and each rack's, counted once for each file it appears in (every word of
+    // the rack there shows it), each file starting at its totals line; in
+    // millipoints, except move losses, in points
     let playability = SORT_MODE != 'a';
-    let mut fields = None;
     // a rack summary's sums (the rack mode), exactly
     let mut rack_sums = fash::MyHashMap::<bites::Bites, RackSum>::default();
     let mut word_loss = fash::MyHashMap::<bites::Bites, i64>::default();
@@ -3003,13 +3001,8 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
         if record.len() < 3 {
             return Err("a summary line has fewer than 3 fields".into());
         }
-        let width = *fields.get_or_insert(record.len());
-        if playability && (record.len() != width || ![3, 6].contains(&width)) {
-            return Err(format!(
-                "a playability line has {} fields, the first {width}: 3, or 6 with its losses",
-                record.len()
-            )
-            .into());
+        if playability && record.len() != 6 {
+            return Err(format!("a playability line has {} fields, not 6", record.len()).into());
         }
         parse_rack(&rack_reader, &record[0], &mut rack_bytes)?;
         let count = u64::from_str(&record[2])?;
@@ -3038,7 +3031,7 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
                 })
                 .or_insert(thing);
         }
-        if playability && width == 6 {
+        if playability {
             if rack_bytes.is_empty() {
                 racks_in_file.clear();
             } else {
@@ -3054,7 +3047,6 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
         }
     }
     drop(csv_in);
-    let losses = playability && fields == Some(6);
     let points = |millipoints: i64| millipoints as f64 / f64::from(equity::SCALE);
 
     full_rack_map.remove([][..].into());
@@ -3120,38 +3112,30 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
     }
 
     let mut cur_rack_ser = String::new();
-    if losses {
-        csv_out.serialize((
-            "",
-            total_equity,
-            row_count,
-            points(word_loss.values().sum()),
-            points(rack_loss.values().sum()),
-            move_loss.values().sum::<f64>(),
-        ))?;
-    } else {
-        csv_out.serialize(("", total_equity, row_count))?;
-    }
+    csv_out.serialize((
+        "",
+        total_equity,
+        row_count,
+        points(word_loss.values().sum()),
+        points(rack_loss.values().sum()),
+        move_loss.values().sum::<f64>(),
+    ))?;
     for (k, fv) in kv.iter() {
         cur_rack_ser.clear();
         for &tile in k.iter() {
             cur_rack_ser.push_str(game_config.alphabet().of_rack(tile).unwrap());
         }
-        if losses {
-            key.clear();
-            key.extend_from_slice(k);
-            key.sort_unstable();
-            csv_out.serialize((
-                &cur_rack_ser,
-                fv.equity,
-                fv.count,
-                points(word_loss.get(k).copied().unwrap_or(0)),
-                points(rack_loss.get(&key[..]).copied().unwrap_or(0)),
-                move_loss.get(k).copied().unwrap_or(0.0),
-            ))?;
-        } else {
-            csv_out.serialize((&cur_rack_ser, fv.equity, fv.count))?;
-        }
+        key.clear();
+        key.extend_from_slice(k);
+        key.sort_unstable();
+        csv_out.serialize((
+            &cur_rack_ser,
+            fv.equity,
+            fv.count,
+            points(word_loss.get(k).copied().unwrap_or(0)),
+            points(rack_loss.get(&key[..]).copied().unwrap_or(0)),
+            move_loss.get(k).copied().unwrap_or(0.0),
+        ))?;
     }
 
     Ok(())
@@ -9165,9 +9149,8 @@ WCMP_P2_SCORE 402.000000
             resummarize(runs).unwrap(),
             ",4.0,5,7.0,9.0,9.0\nAT,3.0,4,5.0,9.0,6.5\nTA,1.0,1,2.0,9.0,2.5\n"
         );
-        // without losses, as before; a run with them and one without are
-        // refused together
-        assert_eq!(resummarize(",2,3\nAT,2,3\n").unwrap(), ",2.0,3\nAT,2.0,3\n");
+        // a line without its losses is refused, in a run alone or with others
+        assert!(resummarize(",2,3\nAT,2,3\n").is_err());
         assert!(resummarize(",2,3\nAT,2,3\n,1,1,1,2,1\nAT,1,1,1,2,1\n").is_err());
         assert!(resummarize(",1,1,1,1\nAT,1,1,1,1\n").is_err());
     }
