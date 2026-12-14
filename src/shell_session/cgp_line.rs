@@ -12,7 +12,9 @@ impl Session {
     pub(super) fn cgp_command(&mut self, args: &[String]) -> error::Returns<()> {
         match args {
             [load, rest @ ..] if load == "load" && !rest.is_empty() => {
-                self.cgp_load(&rest.join(" "))
+                self.cgp_load(&rest.join(" "))?;
+                self.mark_saved();
+                Ok(())
             }
             [save] if save == "save" => {
                 let text = self.cgp_text()?;
@@ -26,6 +28,7 @@ impl Session {
                     .create_new(true)
                     .open(path)?;
                 writeln!(file, "{text}")?;
+                self.mark_saved();
                 Ok(())
             }
             _ => Err(USAGE.into()),

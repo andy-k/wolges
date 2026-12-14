@@ -676,6 +676,7 @@ pub struct Session {
     sim_emptying: Option<simmer::EmptyingSearch>, // set by sim emptying
     sim_exact: bool,   // set by sim exact
     printing: bool,    // false while a file's game is read in
+    saved: Line,       // the game last saved or loaded, for exit
     log: Log,
     quiet: bool, // no progress printed while a sim or a solve runs
     memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
@@ -1338,7 +1339,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "help [WORD]",
         "this list, or only its rows naming WORD (case ignored), each wrapped to the terminal's width",
     ),
-    ("exit", "leave the shell"),
+    (
+        "exit",
+        "leave the shell; typed at a terminal while the game has moves changed since save, gcg save, cgp save FILE, gcg load, or cgp load, it asks to be typed again first",
+    ),
 ];
 
 impl Session {
@@ -1413,6 +1417,10 @@ impl Session {
             sim_exact: false,
             printing: true,
             log: Log::default(),
+            saved: Line {
+                start: Vec::new(),
+                turns: Vec::new(),
+            },
             quiet,
             memory,
             sim_memory: None,
@@ -3574,6 +3582,7 @@ impl Session {
                 for line in self.log.lines() {
                     writeln!(file, "{line}")?;
                 }
+                self.mark_saved();
                 return Ok(());
             }
             "gcg" => {
@@ -3595,11 +3604,14 @@ impl Session {
                             .create_new(true)
                             .open(path)?;
                         file.write_all(text.as_bytes())?;
+                        self.mark_saved();
                         Ok(())
                     }
                     [load, named @ ..] if load == "load" && let Some(source) = gcg_source(named) => {
                         let moves = gcg_moves(&gcg_decode(&gcg_bytes(&source)?)?)?;
-                        self.load_moves(&moves)
+                        self.load_moves(&moves)?;
+                        self.mark_saved();
+                        Ok(())
                     }
                     [words, out, paths @ ..] if words == "words" && !paths.is_empty() => {
                         self.gcg_words(out, paths)
@@ -3661,6 +3673,32 @@ impl Session {
         self.end_sim();
         self.kept_endgame = None;
         self.kibitz(false)
+    }
+
+    // the game as written to a file or loaded from one: what exit compares
+    // with
+    pub(super) fn mark_saved(&mut self) {
+        let Line { start, turns } = &mut self.saved;
+        match &self.game {
+            Some(game) => {
+                start.clone_from(&game.start);
+                turns.clone_from(&game.turns);
+            }
+            None => {
+                start.clear();
+                turns.clear();
+            }
+        }
+    }
+
+    // whether the game has moves neither written to a file nor loaded from one
+    // since they changed (save, gcg save, cgp save FILE, gcg load, cgp load);
+    // a game of no moves has nothing to lose
+    pub fn unsaved(&self) -> bool {
+        self.game.as_ref().is_some_and(|game| {
+            !game.turns.is_empty()
+                && (game.start != self.saved.start || game.turns != self.saved.turns)
+        })
     }
 
     // play with the graph read from path, of whichever kind: the rules are
@@ -7494,7 +7532,7 @@ fn completed(known: &[u8], needed: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // a session's log, as a list of its lines
@@ -7526,7 +7564,7 @@ mod tests {
         kwg::Kwg::<kwg::Node24>::from_bytes_alloc(&bytes).unwrap()
     }
 
-    pub(super) fn session() -> Session {
+    pub(crate) fn session() -> Session {
         session_printing_to(None)
     }
 
@@ -7574,7 +7612,7 @@ mod tests {
     }
 
     // a line as typed
-    pub(super) fn run(session: &mut Session, line: &str) -> error::Returns<()> {
+    pub(crate) fn run(session: &mut Session, line: &str) -> error::Returns<()> {
         let words = line
             .split_whitespace()
             .map(String::from)
@@ -12758,6 +12796,47 @@ mod tests {
         let mut again = session();
         again.load_moves(&gcg_moves(&whole).unwrap()).unwrap();
         assert_eq!(again.gcg_text().unwrap(), whole);
+    }
+
+    // a game's moves are unsaved from when they change till they are written
+    // to a file or loaded from one; where the board stands, and a game of no
+    // moves, do not count
+    #[test]
+    fn moves_are_unsaved_till_written_or_loaded() {
+        let mut played = session();
+        assert!(!played.unsaved());
+        run(&mut played, "new 7").unwrap();
+        assert!(!played.unsaved());
+        run(&mut played, "rack AETAETE").unwrap();
+        run(&mut played, "play 8G AET").unwrap();
+        assert!(played.unsaved());
+        played.mark_saved();
+        assert!(!played.unsaved());
+        run(&mut played, "goto 0").unwrap();
+        assert!(!played.unsaved());
+        run(&mut played, "goto end").unwrap();
+        run(&mut played, "play pass").unwrap();
+        assert!(played.unsaved());
+        // taken back, the game is the one saved again
+        run(&mut played, "undo").unwrap();
+        assert!(!played.unsaved());
+        run(&mut played, "play pass").unwrap();
+        // a file not written saves nothing
+        let nowhere = "no-such-directory/a.gcg";
+        assert!(run(&mut played, &format!("gcg save {nowhere}")).is_err());
+        assert!(run(&mut played, &format!("save {nowhere}")).is_err());
+        assert!(run(&mut played, &format!("cgp save {nowhere}")).is_err());
+        assert!(played.unsaved());
+        // a position loaded is saved, till a move is played
+        let line =
+            "15/15/15/15/15/15/15/7T7/7A7/15/15/15/15/15/15 AET/EE 12/3 0 -lex tiny -lm H8.(T)A 2";
+        run(&mut played, &format!("cgp load {line}")).unwrap();
+        assert!(!played.unsaved());
+        run(&mut played, "play 8H TAE").unwrap();
+        assert!(played.unsaved());
+        // a new game drops the moves, but they were never saved
+        run(&mut played, "new 7").unwrap();
+        assert!(!played.unsaved());
     }
 
     // which source each form of gcg load's words names, with no fetch

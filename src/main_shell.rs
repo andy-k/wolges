@@ -62,13 +62,16 @@ struct File {
 
 // what the shell keeps between lines: the files sourced (the first runs, the
 // others wait in line), the lines typed not yet run, what a line typed waits
-// for (wait, sleep), and whether the prompt shows
+// for (wait, sleep), whether the prompt shows, whether lines are typed at a
+// terminal, and whether the last command typed was an exit that asked first
 struct Shell {
     files: std::collections::VecDeque<File>,
     typed: std::collections::VecDeque<String>,
     waiting: Option<Waiting>,
     reading: bool,
     sourcing: &'static std::sync::atomic::AtomicBool,
+    terminal: bool,
+    asked: bool,
 }
 
 // the terminal's columns (high half) and rows (low half) as the last line was
@@ -141,6 +144,8 @@ fn main() -> error::Returns<()> {
         waiting: None,
         reading: false,
         sourcing,
+        terminal,
+        asked: false,
     };
     loop {
         session.stop_late_jobs()?;
@@ -291,6 +296,9 @@ fn run_line(
     line: &str,
     typed: bool,
 ) -> error::Returns<bool> {
+    // an exit that asked first leaves at the next command only if that is an
+    // exit too
+    let asked = std::mem::take(&mut shell.asked);
     // a line of ! goes to the user's shell whole, & and quotes and all, and is
     // never logged
     if let Some(command) = line.trim_start().strip_prefix('!') {
@@ -318,6 +326,7 @@ fn run_line(
         }
     };
     if strings.is_empty() {
+        shell.asked = asked;
         return Ok(true);
     }
     // a job a line of a file started is waited for, unless the line ends with
@@ -338,6 +347,15 @@ fn run_line(
                     word.as_deref(),
                     usize::try_from(size >> 32).unwrap_or(0),
                 )?;
+            }
+            // typed at a terminal, it asks before leaving moves not saved;
+            // from a file or a pipe it leaves as it is told
+            "exit" if typed && shell.terminal && !asked && session.unsaved() => {
+                writeln!(
+                    session.out(),
+                    "the game has changes not saved; exit again to leave"
+                )?;
+                shell.asked = true;
             }
             "exit" => return Ok(false),
             "size" => {
@@ -669,7 +687,47 @@ fn split_keeping_backslashes(line: &str) -> Result<Vec<String>, shell_words::Par
 
 #[cfg(test)]
 mod tests {
-    use super::{bang, ctrl_c, split_keeping_backslashes, write_help};
+    use super::shell_session::tests::session;
+    use super::{Shell, bang, ctrl_c, run_line, split_keeping_backslashes, write_help};
+
+    // a shell of no files, its lines typed at a terminal or not
+    fn shell(terminal: bool) -> Shell {
+        Shell {
+            files: Default::default(),
+            typed: Default::default(),
+            waiting: None,
+            reading: false,
+            sourcing: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
+            terminal,
+            asked: false,
+        }
+    }
+
+    // exit typed at a terminal while moves are unsaved asks first, and leaves
+    // when typed again next; any other command between asks again. Not at a
+    // terminal, from a file, or with nothing unsaved, it leaves at once
+    #[test]
+    fn exit_asks_first_at_a_terminal_while_moves_are_unsaved() {
+        let mut played = session();
+        let mut at_terminal = shell(true);
+        let mut run = |shell: &mut Shell, line: &str, typed: bool| {
+            run_line(shell, &mut played, line, typed).unwrap()
+        };
+        assert!(!run(&mut at_terminal, "exit", true));
+        for line in ["new 7", "rack AETAETE", "play 8G AET"] {
+            assert!(run(&mut at_terminal, line, true));
+        }
+        assert!(run(&mut at_terminal, "exit", true));
+        assert!(!run(&mut at_terminal, "exit", true));
+        assert!(run(&mut at_terminal, "exit", true));
+        assert!(run(&mut at_terminal, "", true));
+        assert!(!run(&mut at_terminal, "exit", true));
+        assert!(run(&mut at_terminal, "exit", true));
+        assert!(run(&mut at_terminal, "board", true));
+        assert!(run(&mut at_terminal, "exit", true));
+        assert!(!run(&mut at_terminal, "exit", false));
+        assert!(!run(&mut shell(false), "exit", true));
+    }
 
     // a line of ! runs through the user's shell, saying how it exited
     #[test]
