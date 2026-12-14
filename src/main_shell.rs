@@ -317,14 +317,12 @@ fn run_line(
     let ran = (|| -> error::Returns<bool> {
         match strings[0].as_str() {
             "help" => {
-                let width = (shell_session::COMMANDS.iter())
-                    .map(|(command, _)| command.len())
-                    .max()
-                    .unwrap_or(0);
-                let mut out = session.out();
-                for (command, what) in shell_session::COMMANDS {
-                    writeln!(out, "{command:<width$}  {what}")?;
-                }
+                let size = TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+                write_help(
+                    &mut session.out(),
+                    shell_session::COMMANDS,
+                    usize::try_from(size >> 32).unwrap_or(0),
+                )?;
             }
             "exit" => return Ok(false),
             "size" => {
@@ -474,6 +472,43 @@ fn run_line(
     }
 }
 
+// the rows of help, each the command, two spaces, and what it does: each
+// wrapped at its spaces to width columns, its later lines indented two, a word
+// longer than a line on a line of its own; unwrapped where the width is zero
+// (not a terminal)
+fn write_help(out: &mut impl Write, commands: &[(&str, &str)], width: usize) -> error::Returns<()> {
+    for (command, what) in commands {
+        let row = format!("{command}  {what}");
+        if width == 0 {
+            writeln!(out, "{row}")?;
+            continue;
+        }
+        // the columns the line holds so far, whether the row has no word yet,
+        // and the spaces before the next word
+        let (mut used, mut bare, mut spaces) = (0, true, 0);
+        for piece in row.split(' ') {
+            if piece.is_empty() {
+                spaces += 1;
+                continue;
+            }
+            let length = piece.chars().count();
+            if bare {
+                write!(out, "{piece}")?;
+                used += length;
+            } else if used + spaces + 1 + length <= width {
+                write!(out, "{:spaces$} {piece}", "")?;
+                used += spaces + 1 + length;
+            } else {
+                write!(out, "\n  {piece}")?;
+                used = 2 + length;
+            }
+            (bare, spaces) = (false, 0);
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
 // the job number a command gives, N of its usage
 fn job_number(strings: &[String], usage: &str) -> error::Returns<usize> {
     match strings {
@@ -601,7 +636,7 @@ fn split_keeping_backslashes(line: &str) -> Result<Vec<String>, shell_words::Par
 
 #[cfg(test)]
 mod tests {
-    use super::{bang, ctrl_c, split_keeping_backslashes};
+    use super::{bang, ctrl_c, split_keeping_backslashes, write_help};
 
     // a line of ! runs through the user's shell, saying how it exited
     #[test]
@@ -611,6 +646,60 @@ mod tests {
             assert!(bang("exit 0").unwrap().success());
             assert_eq!(bang("exit 3").unwrap().code(), Some(3));
         }
+    }
+
+    // help's lines for these rows, as write_help writes them
+    fn help(commands: &[(&str, &str)], width: usize) -> String {
+        let mut out = Vec::new();
+        write_help(&mut out, commands, width).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    const ROWS: &[(&str, &str)] = &[
+        ("new", "start a game"),
+        (
+            "position BOARD scores P P",
+            "set the position to the board and scores given",
+        ),
+        ("rack TILES", "give the side to move these tiles"),
+    ];
+
+    // each row the command, two spaces, and what it does, wrapped at its
+    // spaces to the width, its later lines indented two; unwrapped at width
+    // zero
+    #[test]
+    fn help_wraps_each_row_to_the_width() {
+        assert_eq!(
+            help(ROWS, 0),
+            "new  start a game\n\
+             position BOARD scores P P  set the position to the board and scores given\n\
+             rack TILES  give the side to move these tiles\n"
+        );
+        assert_eq!(
+            help(ROWS, 30),
+            "new  start a game\n\
+             position BOARD scores P P  set\n  \
+             the position to the board\n  \
+             and scores given\n\
+             rack TILES  give the side to\n  \
+             move these tiles\n"
+        );
+        // a line holds the width exactly; a word longer than a line goes on
+        // one of its own
+        assert_eq!(help(&[("ab", "cd ef")], 9), "ab  cd ef\n");
+        assert_eq!(help(&[("ab", "cd ef")], 8), "ab  cd\n  ef\n");
+        assert_eq!(
+            help(&[("ab", "abcdefghij k")], 6),
+            "ab\n  abcdefghij\n  k\n"
+        );
+        // every line within the width but those of one long word
+        let wrapped = help(ROWS, 12);
+        assert!(
+            wrapped
+                .lines()
+                .all(|line| line.len() <= 12 || !line.trim_start().contains(' ')),
+            "{wrapped}"
+        );
     }
 
     #[test]

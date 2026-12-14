@@ -1303,7 +1303,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "+N",
         "short for bonus N: +5 twice gives the last move's player 10 more points",
     ),
-    ("help", "this list"),
+    (
+        "help",
+        "this list, each row wrapped to the terminal's width",
+    ),
     ("exit", "leave the shell"),
 ];
 
