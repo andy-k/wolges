@@ -138,13 +138,25 @@ impl Session {
             self.threats = Some(held);
         }
         let dim = self.game_config.board_layout().dim();
+        // the words that start the question's own parts; any other first word
+        // starts the move, as play takes it (a word alone, or with its score;
+        // N, move N of the last list of moves shown)
+        let part = |word: &String| {
+            matches!(
+                word.as_str(),
+                "count" | "square" | "squares" | "grid" | "unseen" | "known" | "inferred" | "kept"
+            )
+        };
         let taken = match args {
             [pass, ..] if pass == "pass" => 1,
             [exch, _, ..] if exch == "exch" => 2,
             [coord, _, ..] if notation::parse_coord(coord, dim).is_some() => 2,
+            [word, score, ..] if !part(word) && score.parse::<i32>().is_ok() => 2,
+            [word, ..] if !part(word) => 1,
             _ => 0,
         };
         let (typed, mut rest) = args.split_at(taken);
+        let typed = &self.move_written_out(typed)?;
         let mut told = Told::new();
         let mut unseen_typed = false;
         let alphabet_len = self.game_config.alphabet().len() as usize;
@@ -276,6 +288,24 @@ impl Session {
         held.listing = listing;
         self.threats = Some(held);
         written
+    }
+
+    // a move typed as play takes it, written with its coordinate as play
+    // writes it: a word alone, or with its score, where it goes; N, move N of
+    // the last list of moves shown (one withdrawn, a pass)
+    fn move_written_out(&mut self, typed: &[String]) -> error::Returns<Vec<String>> {
+        if let [n] = typed
+            && let Ok(n) = n.parse::<usize>()
+        {
+            let (play, withdrawn, _) = self.listed_move(n)?;
+            let mut text = String::new();
+            match withdrawn {
+                true => text.push_str("pass"),
+                false => self.write_play_text(&play, &mut text)?,
+            }
+            return Ok(text.split_whitespace().map(String::from).collect());
+        }
+        self.placed_by_word(typed)
     }
 
     // a move typed as play takes it, checked as the side to move's (a seat
