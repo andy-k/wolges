@@ -21253,6 +21253,203 @@ pub(crate) mod tests {
         }
     }
 
+    // a generator kept through a few seeded games on the 21x21 board holds,
+    // after each ply's generation, the cross sets and cross scores of every
+    // square that looking each cross word up on that board gives, by each arm
+    // a game on that board plays: the lean arm, the lean arm with its run
+    // letters, and the tables
+    #[test]
+    #[inline]
+    fn a_kept_generator_holds_each_plys_cross_sets_on_the_super_board() {
+        use rand::prelude::*;
+        // a few games, each played to its end; the cap on plies only stops a
+        // game that would never end
+        const NUM_GAMES: u64 = 4;
+        const MAX_PLIES: usize = 400;
+        let gc = game_config::make_super_english_game_config();
+        let alphabet = gc.alphabet();
+        let alphabet_len = alphabet.len();
+        let board_layout = gc.board_layout();
+        let dim = board_layout.dim();
+        let transposed_dim = matrix::Dim {
+            rows: dim.cols,
+            cols: dim.rows,
+        };
+        // the words: every two-letter one with a vowel, and longer ones of
+        // letters drawn as from the bag, the same each run
+        let mut word_rng = crate::simmer::DefaultRng::seed_from_u64(21);
+        let letters = (1..alphabet_len)
+            .flat_map(|tile| std::iter::repeat_n(tile, usize::from(alphabet.freq(tile))))
+            .collect::<Vec<u8>>();
+        let mut words = Vec::<bites::Bites>::new();
+        for a in 1..alphabet_len {
+            for b in 1..alphabet_len {
+                if alphabet.is_vowel(a) || alphabet.is_vowel(b) {
+                    words.push([a, b][..].into());
+                }
+            }
+        }
+        for _ in 0..3000 {
+            let len = word_rng.random_range(3..=8);
+            let word = (0..len)
+                .map(|_| letters[word_rng.random_range(0..letters.len())])
+                .collect::<Vec<u8>>();
+            words.push(word[..].into());
+        }
+        words.sort_unstable();
+        words.dedup();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(
+                build::build(
+                    build::BuildContent::Gaddawg,
+                    build::BuildLayout::Wolges,
+                    build::BuildOrder::Sorted,
+                    &words,
+                )
+                .unwrap()
+                .to_vec(),
+                false,
+            )
+            .unwrap(),
+        );
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let mut ended = 0usize;
+        for lean in [None, Some(true), Some(false)] {
+            let tables = lean.map(|lean| {
+                std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, lean).unwrap())
+            });
+            if lean == Some(false) {
+                assert!(
+                    (tables.as_deref())
+                        .and_then(anagrams::ArmTables::anagrams)
+                        .is_some_and(|held| held.fit(&gc))
+                );
+            }
+            let vocab = crate::movegen::Vocab::bare(&kwg).with_tables(tables);
+            for game in 0..NUM_GAMES {
+                let mut game_state = crate::game_state::GameState::new(&gc);
+                let mut deal_rng = crate::simmer::DefaultRng::seed_from_u64(game);
+                game_state.reset_and_draw_tiles(&gc, &mut deal_rng);
+                let mut move_generator = KurniaMoveGenerator::new(&gc);
+                for ply in 0..MAX_PLIES {
+                    let board = &game_state.board_tiles;
+                    let board_snapshot = BoardSnapshot::new(board, &gc, &vocab, &klv);
+                    move_generator
+                        .gen_moves_unfiltered(&GenMovesParams {
+                            board_snapshot: &board_snapshot,
+                            rack: &game_state.current_player().rack,
+                            max_gen: 1,
+                            num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                            pass_policy: PassPolicy::OnlyWhenForced,
+                            dynamic_leaves: None,
+                        })
+                        .unwrap();
+                    let w = &move_generator.working_buffer;
+                    let empty = board.iter().all(|&tile| tile == 0);
+                    let tile_at = |r: i8, c: i8| {
+                        if (0..dim.rows).contains(&r) && (0..dim.cols).contains(&c) {
+                            board[dim.at_on_board(r, c)]
+                        } else {
+                            0
+                        }
+                    };
+                    // the tiles of the run from a square one way, nearest
+                    // first
+                    let run = |mut r: i8, mut c: i8, dr: i8, dc: i8| {
+                        let mut tiles = Vec::new();
+                        while tile_at(r + dr, c + dc) != 0 {
+                            r += dr;
+                            c += dc;
+                            tiles.push(tile_at(r, c));
+                        }
+                        tiles
+                    };
+                    // the letters that make a cross word of the runs before
+                    // (nearest first) and after an empty square, and every
+                    // letter but no bit 0 when there is no tile either side
+                    let cross = |before: &[u8], after: &[u8]| {
+                        if before.is_empty() && after.is_empty() {
+                            return !1;
+                        }
+                        let letters = |tiles: &mut dyn Iterator<Item = &u8>| {
+                            tiles.map(|&tile| tile & 0x7f).collect::<Vec<_>>()
+                        };
+                        hooks_by_hand(
+                            &kwg,
+                            false,
+                            alphabet_len,
+                            &letters(&mut before.iter().rev()),
+                            &letters(&mut after.iter()),
+                        )
+                    };
+                    // the face values of a run's tiles, a blank's 0
+                    let score = |tiles: &[u8]| {
+                        tiles
+                            .iter()
+                            .map(|&tile| alphabet.scaled_score(tile).raw())
+                            .sum::<i32>()
+                    };
+                    for r in 0..dim.rows {
+                        for c in 0..dim.cols {
+                            // an empty board's star takes every letter
+                            if empty && (r, c) == (board_layout.star_row(), board_layout.star_col())
+                            {
+                                continue;
+                            }
+                            let tile = tile_at(r, c);
+                            // a square of a tile holds its letter and no
+                            // score; an across play's cross word runs down, a
+                            // down play's across
+                            let want = if tile != 0 {
+                                [(1u64 << (tile & 0x7f), 0); 2]
+                            } else {
+                                let (above, below) = (run(r, c, -1, 0), run(r, c, 1, 0));
+                                let (left, right) = (run(r, c, 0, -1), run(r, c, 0, 1));
+                                [
+                                    (cross(&above, &below), score(&above) + score(&below)),
+                                    (cross(&left, &right), score(&left) + score(&right)),
+                                ]
+                            };
+                            let idx = dim.at_on_board(r, c);
+                            let transposed_idx = transposed_dim.at_on_board(c, r);
+                            let got = [
+                                (
+                                    w.allowed_for_across_plays[idx],
+                                    w.cross_score_for_across_plays[idx],
+                                ),
+                                (
+                                    w.allowed_for_down_plays[transposed_idx],
+                                    w.cross_score_for_down_plays[transposed_idx],
+                                ),
+                            ];
+                            assert_eq!(
+                                got,
+                                want,
+                                "arm {lean:?}, game {game}, ply {ply}, row {r} col {c} \
+                                 (across plays, down plays) on [{}]",
+                                display::BoardFenner::new(alphabet, board_layout, board)
+                            );
+                        }
+                    }
+                    let play = move_generator.plays[0].play.clone();
+                    game_state.play(&gc, &mut deal_rng, &play).unwrap();
+                    let mut final_scores = [0; 2];
+                    if game_state.scoreless_turns_ended(&gc)
+                        || !matches!(
+                            game_state.check_game_ended(&gc, &mut final_scores).unwrap(),
+                            crate::game_state::CheckGameEnded::NotEnded
+                        )
+                    {
+                        ended += 1;
+                        break;
+                    }
+                    game_state.next_turn().unwrap();
+                }
+            }
+        }
+        assert_eq!(ended, 3 * NUM_GAMES as usize);
+    }
+
     #[inline]
     fn jumbled_hex_placements(words: &[&[u8]], rack: &[u8]) -> Vec<String> {
         let gc = game_config::make_jumbled_hex_game_config();
