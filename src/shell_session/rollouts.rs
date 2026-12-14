@@ -161,9 +161,9 @@ impl Session {
     }
 
     // the sim of the position shown, started if there is none, as the move
-    // picker's sim starts one: its field, the opponent's rack drawn as bot sim
-    // draws it, and the position's own seed, so that a sim of it repeats;
-    // pruned by the budget
+    // picker's sim starts one: its field, the opponent's rack drawn as a
+    // simmer bot draws it, and the position's own seed, so that a sim of it
+    // repeats; pruned by the budget
     pub(super) fn sim_started(&mut self) -> error::Returns<&mut ShellSim> {
         let plies = Some(move_picker::DEFAULT_NUM_SIM_PLIES);
         self.sim_started_with((plies, self.position_seed()), move_picker::SIMMER_FIELD)
@@ -183,7 +183,7 @@ impl Session {
             if self.game.is_none() {
                 return Err("no game: new first".into());
             }
-            let (kept, packed) = self.sim_leaves()?;
+            let (kept, packed) = self.sim_leaves(false)?;
             let next = (usize::from(self.state.turn) + 1) % self.seats.len();
             let inferred = (packed.into_iter())
                 .find(|held| usize::from(held.seat) == next)

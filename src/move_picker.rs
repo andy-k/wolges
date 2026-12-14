@@ -603,6 +603,19 @@ pub struct LastMove<'a> {
     pub held: infer::Held<'a>,
 }
 
+// what a sim deals the opponents from: its own inference of their last move,
+// if given (carried is left holding what it carries to the watcher's next), or
+// leaves its caller inferred (kept listed, packed shared), with a look at the
+// sim each time it pauses as it runs
+pub enum Opponents<'h, 'l> {
+    Infer(Option<LastMove<'h>>, &'h mut infer::Carried),
+    Given(
+        &'h [(Vec<u8>, f64)],
+        &'h [simmer::KeptLeaves],
+        &'h mut Look<'l>,
+    ),
+}
+
 // a block of iterations, those after lo up to hi, rolled out for the plays
 // still in (indices into the move generator's plays), in the order the rows
 // give them
@@ -1644,6 +1657,12 @@ impl<
     #[inline(always)]
     pub fn retired_stream_ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.retired.iter().map(|c| c.stream_id)
+    }
+
+    // the candidates the decision began with, in play or out
+    #[inline(always)]
+    pub fn num_begun(&self) -> usize {
+        self.next_stream_id as usize
     }
 
     #[inline(always)]
@@ -4291,6 +4310,28 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
         rack: &[u8],
         (last, carried, mode): (Option<LastMove<'_>>, &mut infer::Carried, &PreemptyMode),
     ) -> error::Returns<()> {
+        self.pick_a_move_with_preempty(
+            filtered_movegen,
+            move_generator,
+            board_snapshot,
+            game_state,
+            rack,
+            (Opponents::Infer(last, carried), mode),
+        )
+    }
+
+    // as pick_a_move_after_with_preempty, a sim dealing the opponents as
+    // opponents says
+    #[cfg(not(target_family = "wasm"))]
+    pub fn pick_a_move_with_preempty(
+        &mut self,
+        filtered_movegen: &mut move_filter::GenMoves<'_>,
+        move_generator: &mut movegen::KurniaMoveGenerator,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        game_state: &game_state::GameState,
+        rack: &[u8],
+        (mut opponents, mode): (Opponents<'_, '_>, &PreemptyMode),
+    ) -> error::Returns<()> {
         let enabled = !matches!(mode, PreemptyMode::Off);
         let bag = game_state.bag.len();
         let game_config = board_snapshot.game_config;
@@ -4299,7 +4340,9 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
             && (!matches!(self, MovePicker::Simmer(_))
                 || matches!(mode, PreemptyMode::WithSimmerRoot))
         {
-            carried.clear();
+            if let Opponents::Infer(_, carried) = &mut opponents {
+                carried.clear();
+            }
             let dynamic = match self {
                 MovePicker::Dynamic(leaves) => Some(leaves.clone()),
                 MovePicker::Simmer(simmer) => simmer.dynamic_root.clone(),
@@ -4355,13 +4398,13 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
         if enabled && let MovePicker::Simmer(simmer) = self {
             simmer.simmer.set_preempty(Some(filtered_movegen));
         }
-        let picked = self.pick_a_move_after(
+        let picked = self.pick_a_move_for(
             filtered_movegen,
             move_generator,
             board_snapshot,
             game_state,
             rack,
-            (last, carried),
+            opponents,
         );
         if enabled && let MovePicker::Simmer(simmer) = self {
             simmer.simmer.set_preempty(None);
@@ -4388,7 +4431,33 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
         N: Sync,
         L: Sync,
     {
-        carried.clear();
+        self.pick_a_move_for(
+            filtered_movegen,
+            move_generator,
+            board_snapshot,
+            game_state,
+            rack,
+            Opponents::Infer(last, carried),
+        )
+    }
+
+    // as pick_a_move, a sim dealing the opponents as opponents says
+    pub fn pick_a_move_for(
+        &mut self,
+        filtered_movegen: &mut move_filter::GenMoves<'_>,
+        move_generator: &mut movegen::KurniaMoveGenerator,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        game_state: &game_state::GameState,
+        rack: &[u8],
+        mut opponents: Opponents<'_, '_>,
+    ) -> error::Returns<()>
+    where
+        N: Sync,
+        L: Sync,
+    {
+        if let Opponents::Infer(_, carried) = &mut opponents {
+            carried.clear();
+        }
         match self {
             MovePicker::Hasty => {
                 filtered_movegen.gen_moves(
@@ -4433,29 +4502,42 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     }),
                 )?;
                 simmer.candidate_scratch = scratch;
-                // the leaves inferred from the last move, packed and shared
-                // with the simmer, not copied
-                let inferred = match last {
-                    Some(last) if game_state.players.len() == 2 => {
-                        simmer.infer_kept(rack, last, Some(&mut *carried))?;
-                        Some(simmer::KeptLeaves {
-                            seat: 1 - game_state.turn,
-                            leaves: simmer.inferred.clone(),
-                            racks: simmer.exchanged.clone(),
-                        })
-                    }
-                    _ => None,
-                };
                 let budget =
                     (simmer.num_sim_iters).ok_or("a sim begun by its caller picks no move")?;
-                simmer.turn_clock = t0.zip(simmer.turn_time);
-                let result = simmer.begin_decision_of(
-                    move_generator,
-                    game_state,
-                    budget,
-                    &[],
-                    inferred.as_slice(),
-                );
+                let result = match opponents {
+                    Opponents::Infer(last, carried) => {
+                        // the leaves inferred from the last move, packed and
+                        // shared with the simmer, not copied
+                        let inferred = match last {
+                            Some(last) if game_state.players.len() == 2 => {
+                                simmer.infer_kept(rack, last, Some(carried))?;
+                                Some(simmer::KeptLeaves {
+                                    seat: 1 - game_state.turn,
+                                    leaves: simmer.inferred.clone(),
+                                    racks: simmer.exchanged.clone(),
+                                })
+                            }
+                            _ => None,
+                        };
+                        simmer.turn_clock = t0.zip(simmer.turn_time);
+                        simmer.begin_decision_of(
+                            move_generator,
+                            game_state,
+                            budget,
+                            &[],
+                            inferred.as_slice(),
+                        )
+                    }
+                    // begun with no iterations, then run as many as the budget
+                    // with the caller's look, as begin_decision_of runs them
+                    // unlooked
+                    Opponents::Given(kept, packed, look) => {
+                        simmer.turn_clock = t0.zip(simmer.turn_time);
+                        simmer
+                            .begin_decision_of(move_generator, game_state, 0, kept, packed)
+                            .and_then(|()| simmer.resume_looking(move_generator, budget, look))
+                    }
+                };
                 simmer.turn_clock = None;
                 result?;
                 if !simmer.quiet
@@ -4571,7 +4653,7 @@ pub fn checked_rounded_millipoints(value: f64) -> error::Returns<i32> {
     }
 }
 
-#[derive(Clone, clap::ValueEnum)]
+#[derive(Clone, PartialEq, clap::ValueEnum)]
 pub enum SeatPicker {
     Hasty,
     Dynamic,
@@ -4594,7 +4676,7 @@ pub fn picker_name(picker: SeatPicker) -> &'static str {
 // how a seat picks its moves once the bag is empty, when not as its own
 // picker: solve solves the position, a winning move first (best_move_to_win),
 // which its caller does
-#[derive(Clone, clap::ValueEnum)]
+#[derive(Clone, PartialEq, clap::ValueEnum)]
 pub enum EndPicker {
     Hasty,
     Deft,
@@ -4696,7 +4778,7 @@ pub fn seat_picker<
 
 // a bot: how one seat picks its moves, and its settings, each as the leave
 // program's compare task takes it for a seat (there with a p0- or p1- prefix)
-#[derive(clap::Parser)]
+#[derive(Clone, PartialEq, clap::Parser)]
 #[command(name = "bot")]
 pub struct BotArgs {
     #[arg(value_enum, default_value_t = SeatPicker::Hasty, help = "how the seat picks its moves")]
@@ -4954,6 +5036,83 @@ impl BotArgs {
     pub fn solves(&self) -> bool {
         matches!(self.endgame, Some(EndPicker::Solve))
     }
+
+    // the bot as words its parse takes again: its picker, then each setting
+    // not at its default, a file's name as a word the shell's line splitting
+    // reads back whole (shell_word)
+    pub fn words(&self) -> String {
+        let mut words = picker_name(self.picker.clone()).to_string();
+        let default = Self::hasty();
+        let mut add = |flag: &str, value: Option<String>| {
+            words.push_str(" --");
+            words.push_str(flag);
+            if let Some(value) = value {
+                words.push(' ');
+                words.push_str(&value);
+            }
+        };
+        if let Some(path) = &self.win_pct {
+            add("win-pct", Some(shell_word(path)));
+        }
+        if self.plies != default.plies {
+            add("plies", Some(self.plies.to_string()));
+        }
+        if self.iters != default.iters {
+            add("iters", Some(self.iters.to_string()));
+        }
+        if let Some(ms) = self.time_ms {
+            add("time-ms", Some(ms.to_string()));
+        }
+        if self.fuzz_by_bag {
+            add("fuzz-by-bag", None);
+        }
+        if self.rollout_pool {
+            add("rollout-pool", None);
+        }
+        if self.preempty {
+            add("preempty", None);
+        }
+        if self.preempty_final {
+            add("preempty-final", None);
+        }
+        if let Some(window) = self.window {
+            add("window", Some(window.to_string()));
+        }
+        if let Some(path) = &self.positional {
+            add("positional", Some(shell_word(path)));
+        }
+        if let Some(endgame) = &self.endgame {
+            add(
+                "endgame",
+                Some(
+                    match endgame {
+                        EndPicker::Hasty => "hasty",
+                        EndPicker::Deft => "deft",
+                        EndPicker::Solve => "solve",
+                    }
+                    .to_string(),
+                ),
+            );
+        }
+        if let Some(level) = self.tilt {
+            add("tilt", Some(level.to_string()));
+        }
+        words
+    }
+}
+
+// a word as the shell's line splitting (the way a Unix shell splits words)
+// reads it back whole: a backslash before each whitespace, backslash, and
+// quote
+fn shell_word(word: &str) -> String {
+    let mut quoted = String::with_capacity(word.len());
+    for c in word.chars() {
+        if c.is_whitespace() || matches!(c, '\\' | '\'' | '"') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted
 }
 
 // what a bot's picker reads that its settings only name: the tables read from
@@ -5064,6 +5223,37 @@ mod tests {
                 .is_none()
         );
         assert!(!bot(&["hasty", "--endgame", "deft"]).unwrap().solves());
+        // a bot's words parse back to it
+        for words in [
+            "hasty",
+            "deft --window 2.5",
+            "simmer --iters 500 --endgame solve",
+            concat!(
+                "simmer-dynamic-root --win-pct w.csv --plies 2 --iters 9 --time-ms 5",
+                " --fuzz-by-bag --rollout-pool --preempty --preempty-final",
+                " --positional v.txt --endgame hasty --tilt -5",
+            ),
+        ] {
+            let parsed = bot(&words.split(' ').collect::<Vec<_>>()).unwrap();
+            assert_eq!(parsed.words(), words);
+            assert_eq!(
+                bot(&parsed.words().split(' ').collect::<Vec<_>>())
+                    .unwrap()
+                    .words(),
+                parsed.words()
+            );
+        }
+        assert_eq!(
+            bot(&["simmer", "--iters", "1000"]).unwrap().words(),
+            "simmer"
+        );
+        // a file's name with a space, a backslash, or a quote in it is written
+        // with a backslash before each
+        let spaced = bot(&["hasty", "--positional", "seat values's \\ \"x\".txt"]).unwrap();
+        assert_eq!(
+            spaced.words(),
+            "hasty --positional seat\\ values\\'s\\ \\\\\\ \\\"x\\\".txt"
+        );
     }
 
     #[test]

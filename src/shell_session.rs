@@ -8,8 +8,9 @@ use crate::{endgame_watch, game_args, run_line};
 use rand::{Rng, SeedableRng};
 use std::io::Write;
 use wolges::{
-    alphabet, display, endgame, equity, error, fash, game_config, game_state, infer, klv, kwg,
-    move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer, text,
+    alphabet, census, display, endgame, equity, error, fash, game_config, game_state, infer, klv,
+    kwg, move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer,
+    text, win_pct,
 };
 
 mod cgp_line;
@@ -449,14 +450,37 @@ impl Game {
 
 // who plays a seat: a person whose racks are dealt; a person whose racks are
 // given, never dealt (only what is typed in, or what their moves show); or the
-// computer, its racks dealt and hidden, playing the generator's best move or
-// the best of a sim of so many iterations (once the bag is empty, by solving
-// the endgame)
+// computer, its racks dealt and hidden, picking its moves as its bot says (the
+// picker and settings the leave program takes for a seat). The seat holds its
+// bot, so a seat moved moves its bot with it
 #[derive(Clone, PartialEq)]
 enum Seat {
     Human,
     Given,
-    Bot(Option<u64>),
+    Bot(Box<move_picker::BotArgs>),
+}
+
+// a bot's win% table and positional term, read from the files its settings
+// name, as the leave program reads a seat's
+type BotFiles = (
+    Option<std::sync::Arc<win_pct::WinPctTable>>,
+    Option<move_picker::PositionalTerm>,
+);
+
+fn bot_files(bot: &move_picker::BotArgs) -> error::Returns<BotFiles> {
+    let win_pct_table = match &bot.win_pct {
+        Some(path) => Some(std::sync::Arc::new(win_pct::WinPctTable::from_csv(
+            std::fs::File::open(path)?,
+        )?)),
+        None => None,
+    };
+    let positional = match &bot.positional {
+        Some(path) => Some(move_picker::PositionalTerm::parse(
+            &std::fs::read_to_string(path)?,
+        )?),
+        None => None,
+    };
+    Ok((win_pct_table, positional))
 }
 
 // the rules a session plays by stay for its whole life; a lexicon and leaves
@@ -761,6 +785,7 @@ pub struct Session {
     endgame_solvers: fash::MyHashMap<String, ShellSolver>, // by lexicon path
     seats_endgame_solvers: fash::MyHashMap<String, AnySolver<false>>,
     infer_tables: Option<([usize; 2], infer::InferTables)>, // built when used
+    bot_leaves: Option<KeptBotLeaves>,                      // built when used
     game: Option<Game>,
     state: game_state::GameState,
     moves_shown: Vec<ShownMove>,
@@ -1053,8 +1078,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "a person plays seat N, its racks never dealt: only typed in, or shown by its moves",
             ),
             (
-                "player N bot [sim N]",
-                "the computer plays seat N, its rack hidden, moving when its turn comes (with sim N, by a sim of N iterations)",
+                "player N bot [PICKER] [SETTINGS]",
+                "the computer plays seat N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a seat, less its p0- or p1-: --iters N, --plies N, --time-ms MS, --win-pct TABLE, --fuzz-by-bag, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, a winning move first, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
             ),
             (
                 "nick N NAME [--nick NICK]",
@@ -1100,12 +1125,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "the side to move plays move N of the last list of its moves shown (gen, kibitz, reply, sim show, sim against), as typed; a sim's candidate taken back is then withdrawn, and one with a bonus given it",
             ),
             (
-                "bot",
-                "the side to move plays the best move by equity (logged as play)",
-            ),
-            (
-                "bot sim N",
-                "the side to move plays the best move of a sim of N iterations, or of a solved endgame once the bag is empty (logged as play)",
+                "bot [PICKER] [SETTINGS]",
+                "the side to move plays the move a bot picks, as player N bot takes PICKER and SETTINGS (hasty, the best move by equity, if not given; logged as play)",
             ),
             (
                 "challenge [WORD ...]",
@@ -1635,6 +1656,7 @@ impl Session {
             endgame_solvers: Default::default(),
             seats_endgame_solvers: Default::default(),
             infer_tables: None,
+            bot_leaves: None,
             game: None,
             state: game_state::GameState::new(game_config),
             moves_shown: Vec::new(),
@@ -1949,6 +1971,7 @@ impl Session {
             // what was made for the rules gone, known by their address, which
             // rules made later may come to have
             self.infer_tables = None;
+            self.bot_leaves = None;
             self.listed = None;
             self.sim_generator = None;
             self.sim_kept = None;
@@ -1971,6 +1994,7 @@ impl Session {
         if !std::sync::Arc::ptr_eq(&self.klv, &other.klv) {
             self.klv = std::sync::Arc::clone(&other.klv);
             self.infer_tables = None;
+            self.bot_leaves = None;
         }
         (self.vocabs_built.borrow_mut()).clone_from(&other.vocabs_built.borrow());
         self.game.clone_from(&other.game);
@@ -1978,7 +2002,7 @@ impl Session {
             *seat = match theirs {
                 Seat::Human => Seat::Human,
                 Seat::Given => Seat::Given,
-                Seat::Bot(n) => Seat::Bot(*n),
+                Seat::Bot(bot) => Seat::Bot(bot.clone()),
             };
         }
         self.racks_given = other.racks_given;
@@ -2748,13 +2772,14 @@ impl Session {
                 return Ok(());
             };
             let mover = self.state.turn as usize;
-            let Seat::Bot(sim_iterations) = self.seats[mover] else {
+            let Seat::Bot(bot) = &self.seats[mover] else {
                 return Ok(());
             };
             if self.final_scores.is_some() || game.at != game.turns.len() {
                 return Ok(());
             }
-            let play = self.computer_move(sim_iterations)?;
+            let bot = bot.clone();
+            let play = self.bot_move(&bot)?;
             self.run_as_played(&play, |session, _| {
                 writeln!(
                     session.out(),
@@ -2945,6 +2970,7 @@ impl Session {
                 if !std::sync::Arc::ptr_eq(&klv, &self.klv) {
                     self.klv = klv;
                     self.infer_tables = None;
+                    self.bot_leaves = None;
                 }
                 String::new()
             }
@@ -3721,7 +3747,7 @@ impl Session {
             }
             "player" => {
                 const USAGE: &str =
-                    "player N human, player N given, player N bot, or player N bot sim N";
+                    "player N human, player N given, or player N bot [PICKER] [SETTINGS]";
                 let [n, kind @ ..] = args else {
                     return Err(USAGE.into());
                 };
@@ -3732,10 +3758,10 @@ impl Session {
                 let seat = match kind {
                     [kind] if kind == "human" => Seat::Human,
                     [kind] if kind == "given" => Seat::Given,
-                    [kind] if kind == "bot" => Seat::Bot(None),
-                    [kind, sim, n] if kind == "bot" && sim == "sim" => {
-                        Seat::Bot(Some(n.parse::<u64>().map_err(|_| USAGE)?))
-                    }
+                    [first, ..] if first == "bot" => match self.parse_bot(kind)? {
+                        Some(bot) => Seat::Bot(Box::new(bot)),
+                        None => return Ok(()),
+                    },
                     _ => return Err(USAGE.into()),
                 };
                 let before = std::mem::replace(&mut self.seats[n - 1], seat);
@@ -3822,13 +3848,10 @@ impl Session {
                 String::new()
             }
             "bot" => {
-                const USAGE: &str = "bot, or bot sim N";
-                let sim_iterations = match args {
-                    [] => None,
-                    [sim, n] if sim == "sim" => Some(n.parse::<u64>().map_err(|_| USAGE)?),
-                    _ => return Err(USAGE.into()),
+                let Some(bot) = self.parse_bot(words)? else {
+                    return Ok(());
                 };
-                let play = self.computer_move(sim_iterations)?;
+                let play = self.bot_move(&bot)?;
                 // run and logged as the move it chose, so that a replay makes
                 // the same move however the sim went
                 return self.run_as_played(&play, |session, line| {
@@ -4207,6 +4230,7 @@ impl Session {
             // rules made later may come to have
             self.vocabs_built.get_mut().clear();
             self.infer_tables = None;
+            self.bot_leaves = None;
             self.listed = None;
         }
         self.game_config = game_config;
@@ -5104,11 +5128,10 @@ impl Session {
         let turn = self.state.turn as usize;
         for (i, player) in self.state.players.iter().enumerate() {
             write!(out, "player {} {} (", i + 1, self.nickname(i))?;
-            match self.seats[i] {
+            match &self.seats[i] {
                 Seat::Human => write!(out, "human")?,
                 Seat::Given => write!(out, "given")?,
-                Seat::Bot(None) => write!(out, "bot")?,
-                Seat::Bot(Some(n)) => write!(out, "bot sim {n}")?,
+                Seat::Bot(bot) => write!(out, "bot {}", bot.words())?,
             }
             write!(out, "): {}", player.score.descaled())?;
             if !player.rack.is_empty() {
@@ -5864,11 +5887,45 @@ impl Session {
         Ok(())
     }
 
-    // the move the computer would make for the side to move: the generator's
-    // best, or given a count, the sim's best after that many iterations
-    // (drawing the opponent's rack from what their last move says they kept),
-    // or once the bag is empty, the solved endgame's, a winning move first
-    fn computer_move(&mut self, sim_iterations: Option<u64>) -> error::Returns<movegen::Play> {
+    // the bot words name (the first word its name, as bot or player N bot
+    // takes it): its picker, hasty if none, and its settings, each checked as
+    // the leave program checks a seat's, its files read; none, its settings
+    // listed, when asked for --help
+    fn parse_bot(&self, words: &[String]) -> error::Returns<Option<move_picker::BotArgs>> {
+        use clap::Parser as _;
+        let bot = match move_picker::BotArgs::try_parse_from(words) {
+            Ok(bot) => bot,
+            Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
+                write!(self.out(), "{}", e.render())?;
+                return Ok(None);
+            }
+            // the shell says error: before it
+            Err(e) => {
+                let text = e.render().to_string();
+                let text = text.strip_prefix("error: ").unwrap_or(&text);
+                return Err(text.trim_end().into());
+            }
+        };
+        if bot.solves() {
+            self.game_config.supports(game_config::Op::Endgame)?;
+        }
+        bot.deft_window()?;
+        bot.preempty_mode()?;
+        bot.turn_time()?;
+        bot.check_simmer_settings()?;
+        bot_files(&bot)?;
+        Ok(Some(bot))
+    }
+
+    // the move a bot would make for the side to move, picked by the picker its
+    // settings make (BotArgs::move_picker, as the leave program makes a
+    // seat's): a sim draws the opponent's rack from what their last move says
+    // they kept (sim_leaves), seeded by the position shown (position_seed), on
+    // the session's sim memory and threads, and the tilt is drawn from that
+    // seed too. Once the bag is empty, a bot that solves plays the solved
+    // endgame's move, a winning move first, and one handing over to another
+    // picker picks as that one does
+    fn bot_move(&mut self, bot: &move_picker::BotArgs) -> error::Returns<movegen::Play> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -5876,93 +5933,121 @@ impl Session {
             return Err("the game is over".into());
         }
         // with the bag empty, both racks are known (a given seat's rack is all
-        // the unseen tiles, once they fit in it), so solve rather than sim;
-        // the solve reads no kept leaves, so none are inferred before it
-        if sim_iterations.is_some() {
-            let endgame_state = self.endgame_state();
-            if endgame_state.bag.is_empty() {
-                let mover = endgame_state.turn as usize;
-                let score = endgame_state.players[mover].score;
-                let lead = (endgame_state.players.iter().enumerate())
-                    .filter(|&(seat, _)| seat != mover)
-                    .map(|(_, player)| player.score)
-                    .max()
-                    .map_or(score, |most| score - most);
-                let limits = endgame::Limits {
-                    time: None,
-                    states: None,
-                    memory: self.memory.clone(),
-                    clock: None,
-                    stop: None,
-                };
-                let play = if endgame_state.players.len() == 2 {
-                    self.best_move_to_win::<true>(&endgame_state, lead, &limits)
-                } else {
-                    self.best_move_to_win::<false>(&endgame_state, lead, &limits)
-                }?;
-                return Ok(play.ok_or("the solve found no move")?);
-            }
+        // the unseen tiles, once they fit in it); a bot with an end picker
+        // (--endgame solve) solves, reading no kept leaves, so none are
+        // inferred for it, while a simmer without one sims, inferring them
+        // first (sim_leaves)
+        let endgame_state = self.endgame_state();
+        let bag_empty = endgame_state.bag.is_empty();
+        // the solve as the endgame command's: Ctrl-C (or kill for a job) stops
+        // it, its best move so far played, and the bot's time, if it has one,
+        // bounds it; stopped before it found one, the bot's picker picks
+        let mut solved = None;
+        if bag_empty && bot.solves() {
+            let limits = endgame::Limits {
+                time: bot.turn_time()?,
+                states: None,
+                memory: self.memory.clone(),
+                clock: None,
+                stop: Some(self.pause),
+            };
+            let lead = endgame::mover_lead(&endgame_state);
+            let play = if endgame_state.players.len() == 2 {
+                self.best_move_to_win::<true>(&endgame_state, lead, &limits)
+            } else {
+                self.best_move_to_win::<false>(&endgame_state, lead, &limits)
+            }?;
+            solved = play;
         }
-        let (kept, packed) = match sim_iterations {
-            Some(_) => self.sim_leaves()?,
-            None => (Vec::new(), Vec::new()),
+        if let Some(play) = solved {
+            return Ok(play);
+        }
+        let (win_pct_table, positional) = bot_files(bot)?;
+        let mut end = bot.end_picker::<kwg::Node24, kwg::Node24>()?;
+        let sims = bot.simmer() && !(bag_empty && end.is_some());
+        let (kept, packed) = if sims {
+            self.sim_leaves(bot.fuzz_by_bag)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let klv = std::sync::Arc::clone(&self.klv);
+        // the full racks' values a dynamic picker or a rollout pool reads
+        let dynamic = if bot.dynamic() || bot.rollout_pool {
+            Some(bot_leaves_for(
+                &mut self.bot_leaves,
+                &self.game_config,
+                &klv,
+                self.threads,
+            )?)
+        } else {
+            None
         };
         let held_vocab = self.vocab()?;
+        let mut picker = bot.move_picker(
+            &self.game_config,
+            &held_vocab,
+            &klv,
+            move_picker::BotTables {
+                dynamic_leaves: dynamic.as_deref().map(|(lat, add, full_v)| {
+                    klv::DynamicLeavesRef {
+                        lat,
+                        add,
+                        full_v: full_v.as_slice(),
+                        min_keep: 0,
+                        take_kept: false,
+                    }
+                }),
+                win_pct_table: win_pct_table.as_ref(),
+                positional,
+                sim_threads: self.threads,
+                quiet: true, // the shell prints its own lines
+                memory: self.sim_memory.clone(),
+            },
+        )?;
+        let driver = match &mut end {
+            Some(end) if bag_empty => end,
+            _ => &mut picker,
+        };
+        let mut rng = simmer::DefaultRng::seed_from_u64(self.position_seed());
+        let mut gen_moves = bot.gen_moves(&self.game_config, self.kwg()?);
+        gen_moves.tilt_by_rng(&mut rng);
+        let state = if sims {
+            self.filled_state()
+        } else {
+            self.state.clone()
+        };
+        if let move_picker::MovePicker::Simmer(simmer) = &mut *driver {
+            simmer.reseed(self.position_seed());
+            if bot.rollout_pool
+                && let Some((lat, add, full_v)) = dynamic.as_deref()
+            {
+                // the leaves its rollouts value, from the tiles unseen at its
+                // decision, as the leave program's compare does
+                let mut pool = self.game_config.tiles_off_board(&self.state.board_tiles)?;
+                (self.game_config).take_rack(&mut pool, &self.state.current_player().rack)?;
+                simmer.set_rollout_klv(std::sync::Arc::new(census::rollout_pool_klv(
+                    lat, add, full_v, &klv, &pool,
+                )?));
+            }
+        }
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
             &self.game_config,
             &held_vocab,
-            &self.klv,
+            &klv,
         );
         let rack = &self.state.current_player().rack;
-        let Some(iterations) = sim_iterations else {
-            move_picker::MovePicker::<kwg::Node24, kwg::Node24>::Hasty.pick_a_move(
-                &mut move_filter::GenMoves::Unfiltered,
-                &mut self.move_generator,
-                board_snapshot,
-                &self.state,
-                rack,
-            )?;
-            return Ok(self.move_generator.plays[0].play.clone());
-        };
-        let state = self.filled_state();
-        move_picker::gen_simmer_candidates(
-            &mut move_filter::GenMoves::Unfiltered,
-            &mut self.move_generator,
-            board_snapshot,
-            rack,
-            self.state.current_player().num_exchanges,
-            move_picker::SIMMER_FIELD,
-            &mut Vec::new(),
-        )?;
         let t0 = std::time::Instant::now();
-        let mut simmer = move_picker::Simmer::<_, _, false>::new(
-            &self.game_config,
-            &self.vocab()?,
-            &self.klv,
-            move_picker::SimmerParams {
-                num_sim_iters: iterations,
-                num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
-                sim_threads: self.threads,
-                win_pct_table: None,
-                quiet: true, // the shell prints its own lines
-                memory: self.sim_memory.clone(),
-                positional: None,
-                dynamic_root: None,
-                turn_time: None,
-                endgame_search: None,
-                emptying_search: None,
-                exact_emptying: false,
-            },
-        )?;
-        simmer.reseed(self.position_seed());
-        let num_candidates = self.move_generator.plays.len();
-        simmer.begin_decision_of(&self.move_generator, &state, 0, &kept, &packed)?;
-        let quiet = self.quiet;
-        let (mut done, mut in_play, mut rollouts, mut ticked) = (0, num_candidates, 0, 0);
-        simmer.resume_looking(&self.move_generator, iterations, &mut |now, left| {
-            rollouts += (now - done) as usize * in_play;
-            (done, in_play) = (now, left);
+        let (quiet, iterations) = (self.quiet, bot.iters);
+        // the candidates in play over each block run: those the sim began
+        // with, counted once it has run, over the first
+        let (mut done, mut in_play, mut rollouts, mut first, mut ticked) = (0, None, 0, 0, 0);
+        let mut look = |now: u64, left: usize| -> error::Returns<()> {
+            match in_play {
+                None => first = now - done,
+                Some(in_play) => rollouts += (now - done) as usize * in_play,
+            }
+            (done, in_play) = (now, Some(left));
             let secs = t0.elapsed().as_secs();
             if !quiet && secs > ticked {
                 ticked = secs;
@@ -5972,14 +6057,29 @@ impl Session {
                 )?;
             }
             Ok(())
-        })?;
-        writeln!(
-            self.out(),
-            "sim: {num_candidates} candidates, {done} iterations, {rollouts} rollouts, {} left in, {:.0} ms",
-            simmer.active_stream_ids().count(),
-            t0.elapsed().as_secs_f64() * 1000.0,
+        };
+        driver.pick_a_move_with_preempty(
+            &mut gen_moves,
+            &mut self.move_generator,
+            board_snapshot,
+            &state,
+            rack,
+            (
+                move_picker::Opponents::Given(&kept, &packed, &mut look),
+                &bot.preempty_mode()?,
+            ),
         )?;
-        Ok(self.move_generator.plays[simmer.best_so_far()].play.clone())
+        if let move_picker::MovePicker::Simmer(simmer) = &*driver {
+            let num_candidates = simmer.num_begun();
+            rollouts += first as usize * num_candidates;
+            writeln!(
+                self.out(),
+                "sim: {num_candidates} candidates, {done} iterations, {rollouts} rollouts, {} left in, {:.0} ms",
+                simmer.active_stream_ids().count(),
+                t0.elapsed().as_secs_f64() * 1000.0,
+            )?;
+        }
+        Ok(self.move_generator.plays[0].play.clone())
     }
 
     // the position shown with each other seat's rack topped up from the bag to
@@ -6080,8 +6180,14 @@ impl Session {
     // turn from what the one before carried; none before the first move; after
     // an exchange, the whole racks its mover may hold now
     fn kept_leaves(&mut self) -> error::Returns<Vec<(Vec<u8>, f64)>> {
+        self.kept_leaves_with(false)
+    }
+
+    // as kept_leaves, by the bag each move was made from if by_bag says so
+    // (infer_last_into)
+    fn kept_leaves_with(&mut self, by_bag: bool) -> error::Returns<Vec<(Vec<u8>, f64)>> {
         let mut leaves = infer::PackedLeaves::new();
-        let Some((_, carried)) = self.infer_last_into(&mut leaves)? else {
+        let Some((_, carried)) = self.infer_last_into(&mut leaves, by_bag)? else {
             return Ok(Vec::new());
         };
         // after an exchange, the whole racks its mover may hold now in place
@@ -6097,9 +6203,9 @@ impl Session {
     // as kept_leaves, packed for a sim, not listed: after an exchange, the
     // racks its mover may hold now are drawn in place from what the inference
     // carried, never listed
-    fn packed_kept(&mut self) -> error::Returns<Vec<simmer::KeptLeaves>> {
+    fn packed_kept(&mut self, by_bag: bool) -> error::Returns<Vec<simmer::KeptLeaves>> {
         let mut leaves = infer::PackedLeaves::new();
-        let Some((mover, carried)) = self.infer_last_into(&mut leaves)? else {
+        let Some((mover, carried)) = self.infer_last_into(&mut leaves, by_bag)? else {
             return Ok(Vec::new());
         };
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
@@ -6115,8 +6221,10 @@ impl Session {
     // that hold what is known, listed, or what is known alone when none does,
     // so that it is dealt on every iteration; and packed with them, for a
     // given mover short of a full rack while the bag holds tiles, what it is
-    // known to hold, so that the rest of its rack is dealt on every iteration
-    fn sim_leaves(&mut self) -> error::Returns<SimLeaves> {
+    // known to hold, so that the rest of its rack is dealt on every iteration;
+    // each inferred by the bag its move was made from if by_bag says so
+    // (infer_last_into)
+    fn sim_leaves(&mut self, by_bag: bool) -> error::Returns<SimLeaves> {
         let mover = self.state.turn as usize;
         let rack = &self.state.players[mover].rack;
         let short = rack.len() < self.game_config.rack_size() as usize;
@@ -6125,7 +6233,7 @@ impl Session {
         let next = (self.state.turn as usize + 1) % self.seats.len();
         let known = self.state.players[next].rack.clone();
         if !self.racks_given[next] || known.is_empty() {
-            let mut packed = self.packed_kept()?;
+            let mut packed = self.packed_kept(by_bag)?;
             packed.extend(mover_kept);
             return Ok((Vec::new(), packed));
         }
@@ -6135,7 +6243,7 @@ impl Session {
             .last()
             .is_some_and(|last| last.seat == next)
         {
-            for (leave, weight) in self.kept_leaves()? {
+            for (leave, weight) in self.kept_leaves_with(by_bag)? {
                 if weight > 0.0 && holds_known(&leave, &known) {
                     held.push((leave, weight));
                 }
@@ -6152,10 +6260,14 @@ impl Session {
     // what its last move carried, or none before the first move. A move taken
     // back is inferred as the play it placed, and carries nothing to the next;
     // the last move taken back, each leave holds its tiles as well, back on
-    // the rack
+    // the rack. By the bag, each move is inferred with the fuzz and the prior
+    // mix fitted for the bag it was made from (infer::fitted_fuzz, as the
+    // leave program's simmer seat infers with --fuzz-by-bag); else with the
+    // session's fuzz and no prior mix
     fn infer_last_into(
         &mut self,
         leaves: &mut infer::PackedLeaves,
+        by_bag: bool,
     ) -> error::Returns<Option<(usize, infer::Carried)>> {
         let Some(last) = self.moves_shown.last() else {
             return Ok(None);
@@ -6172,54 +6284,73 @@ impl Session {
         // move, and whether they are known (an exchange no one saw is not)
         let mut put_back = Vec::new();
         let mut known = true;
-        for (at, shown) in self.moves_shown.iter().enumerate() {
-            if shown.seat != mover {
-                if let movegen::Play::Exchange { tiles } = &shown.play
-                    && !self.public_view
-                {
-                    known &= !shown.hidden;
-                    put_back.extend_from_slice(tiles);
+        // the bag at the game's start: the tiles less every full rack
+        let start_bag = usize::try_from(infer::bag_size(&[], &self.game_config)).unwrap_or(0);
+        let walked = (|| -> error::Returns<()> {
+            for (at, shown) in self.moves_shown.iter().enumerate() {
+                if shown.seat != mover {
+                    if let movegen::Play::Exchange { tiles } = &shown.play
+                        && !self.public_view
+                    {
+                        known &= !shown.hidden;
+                        put_back.extend_from_slice(tiles);
+                    }
+                    continue;
                 }
-                continue;
+                let watcher: &[u8] = if self.public_view {
+                    &[]
+                } else if at == last_at {
+                    &self.state.current_player().rack
+                } else {
+                    &shown.racks[watcher_seat]
+                };
+                let held = if known {
+                    infer::Held::Kept(&carried, &put_back)
+                } else {
+                    infer::Held::Any
+                };
+                let play = withdrawn(at).map_or(&shown.play, |turn| &turn.play);
+                let (fuzz, mix) = if by_bag {
+                    let bag = infer::bag_size(&shown.board_before, &self.game_config);
+                    infer::fitted_fuzz(
+                        usize::try_from(bag).unwrap_or(0),
+                        start_bag,
+                        matches!(play, movegen::Play::Exchange { tiles } if !tiles.is_empty()),
+                    )
+                } else {
+                    (self.infer_fuzz, 0.0)
+                };
+                tables.set_prior_mix(mix);
+                infer::kept_leaves_carried_into(
+                    tables,
+                    &mut self.infer_generator,
+                    &movegen::BoardSnapshot::new(
+                        &shown.board_before,
+                        &self.game_config,
+                        walk,
+                        &self.klv,
+                    ),
+                    watcher,
+                    (play, held),
+                    infer::InferOptions {
+                        fuzz,
+                        threads: self.threads,
+                        weigh_passes: self.weigh_passes,
+                    },
+                    (&mut *leaves, Some(&mut next)),
+                )?;
+                if withdrawn(at).is_some() {
+                    next.clear();
+                }
+                std::mem::swap(&mut carried, &mut next);
+                put_back.clear();
+                known = true;
             }
-            let watcher: &[u8] = if self.public_view {
-                &[]
-            } else if at == last_at {
-                &self.state.current_player().rack
-            } else {
-                &shown.racks[watcher_seat]
-            };
-            let held = if known {
-                infer::Held::Kept(&carried, &put_back)
-            } else {
-                infer::Held::Any
-            };
-            let play = withdrawn(at).map_or(&shown.play, |turn| &turn.play);
-            infer::kept_leaves_carried_into(
-                tables,
-                &mut self.infer_generator,
-                &movegen::BoardSnapshot::new(
-                    &shown.board_before,
-                    &self.game_config,
-                    walk,
-                    &self.klv,
-                ),
-                watcher,
-                (play, held),
-                infer::InferOptions {
-                    fuzz: self.infer_fuzz,
-                    threads: self.threads,
-                    weigh_passes: self.weigh_passes,
-                },
-                (&mut *leaves, Some(&mut next)),
-            )?;
-            if withdrawn(at).is_some() {
-                next.clear();
-            }
-            std::mem::swap(&mut carried, &mut next);
-            put_back.clear();
-            known = true;
-        }
+            Ok(())
+        })();
+        // the tables' other users weigh with no prior mix
+        tables.set_prior_mix(0.0);
+        walked?;
         if let Some(turn) = withdrawn(last_at) {
             let scratch = &mut self.infer_scratch;
             wolges::inferred::placed_tiles(&turn.play, &mut scratch.placed);
@@ -7103,6 +7234,39 @@ impl Session {
         }
         Ok(())
     }
+}
+
+// the multiset lattice, its add table, and the full racks' values that a
+// dynamic bot and a rollout pool read, as the leave program's compare makes
+// them: made once for the rules and the leaves, and kept, as the inference
+// tables are
+type BotLeaves = (census::MultisetLattice, census::AddTable, Vec<i32>);
+type KeptBotLeaves = ([usize; 2], std::sync::Arc<BotLeaves>);
+
+fn bot_leaves_for(
+    kept: &mut Option<KeptBotLeaves>,
+    game_config: &std::sync::Arc<game_config::GameConfig>,
+    klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
+    threads: usize,
+) -> error::Returns<std::sync::Arc<BotLeaves>> {
+    let made_for = [
+        std::sync::Arc::as_ptr(game_config).addr(),
+        std::sync::Arc::as_ptr(klv).addr(),
+    ];
+    if let Some((was_for, made)) = kept
+        && *was_for == made_for
+    {
+        return Ok(std::sync::Arc::clone(made));
+    }
+    *kept = None;
+    let num_letters = game_config.alphabet().len() as usize;
+    census::check_letters(num_letters)?;
+    let lat = census::MultisetLattice::new(num_letters, game_config.rack_size() as usize)?;
+    let full_v = census::full_rack_values(&lat, klv)?;
+    let add = census::AddTable::new_with_threads(&lat, threads, false);
+    let made = std::sync::Arc::new((lat, add, full_v));
+    *kept = Some((made_for, std::sync::Arc::clone(&made)));
+    Ok(made)
 }
 
 fn infer_tables_for<'a>(
@@ -8498,6 +8662,16 @@ pub(crate) mod tests {
     fn log_of(session: &Session) -> Vec<String> {
         session.log.lines().map(str::to_string).collect()
     }
+
+    // a simmer bot of so many iterations that solves once the bag is empty
+    fn sim_bot(iters: u64) -> move_picker::BotArgs {
+        move_picker::BotArgs {
+            picker: move_picker::SeatPicker::Simmer,
+            iters,
+            endgame: Some(move_picker::EndPicker::Solve),
+            ..move_picker::BotArgs::hasty()
+        }
+    }
     use wolges::build;
 
     // every two- and three-letter word of A, E, and T
@@ -8964,29 +9138,38 @@ pub(crate) mod tests {
     #[inline]
     fn rotate_moves_every_seat_one_on_from_the_next_new() {
         let mut first = session();
-        for line in ["player 2 bot", "new 7", "nick 1 a", "nick 2 b", "rotate"] {
+        for line in [
+            "player 2 bot deft --tilt 2",
+            "new 7",
+            "nick 1 a",
+            "nick 2 b",
+            "rotate",
+        ] {
             run(&mut first, line).unwrap();
         }
         let named = |session: &Session| session.names.clone().map(|(nickname, _)| nickname);
+        // the seat's bot, its settings and all, moves with the seat
+        let bot = first.seats[1].clone();
+        assert!(matches!(&bot, Seat::Bot(args) if args.tilt.is_some()));
         // the game shown is not changed until the next new
-        assert!(first.seats == [Seat::Human, Seat::Bot(None)]);
+        assert!(first.seats == [Seat::Human, bot.clone()]);
         assert_eq!(named(&first), ["a", "b"]);
         // the seats' names move with them, kept by new same
         run(&mut first, "new same 7").unwrap();
-        assert!(first.seats == [Seat::Bot(None), Seat::Human]);
+        assert!(first.seats == [bot.clone(), Seat::Human]);
         assert_eq!(named(&first), ["b", "a"]);
         // as many rotates as seats bring every seat back
         for line in ["rotate", "rotate", "new same 7"] {
             run(&mut first, line).unwrap();
         }
-        assert!(first.seats == [Seat::Bot(None), Seat::Human]);
+        assert!(first.seats == [bot.clone(), Seat::Human]);
         assert_eq!(named(&first), ["b", "a"]);
         // new names each seat by its default names, which stay with the seat
         // number
         for line in ["nick --default 1 c", "rotate", "new 7"] {
             run(&mut first, line).unwrap();
         }
-        assert!(first.seats == [Seat::Human, Seat::Bot(None)]);
+        assert!(first.seats == [Seat::Human, bot]);
         assert_eq!(named(&first), ["c", "p2"]);
     }
 
@@ -9215,7 +9398,7 @@ pub(crate) mod tests {
         assert_eq!(filled.players[1].rack.len(), 7);
         assert_eq!(filled.bag.len() + 7, session.state.bag.len());
         run(&mut session, "sim 4").unwrap();
-        assert!(session.computer_move(Some(16)).is_ok());
+        assert!(session.bot_move(&sim_bot(16)).is_ok());
     }
 
     #[test]
@@ -9574,7 +9757,7 @@ pub(crate) mod tests {
         }
         run(&mut first, "bot").unwrap();
         run(&mut first, "rack TEATEAT").unwrap();
-        run(&mut first, "bot sim 30").unwrap();
+        run(&mut first, "bot simmer --iters 30 --endgame solve").unwrap();
         assert!(
             log_of(&first)[2].starts_with("play "),
             "{}",
@@ -9591,10 +9774,112 @@ pub(crate) mod tests {
             run(&mut second, &line).unwrap();
         }
         assert_eq!(snapshot(&first), snapshot(&second));
-        run(&mut first, "bot sim 0").unwrap();
+        run(&mut first, "bot simmer --iters 0").unwrap();
         assert!(log_of(&first).last().unwrap().starts_with("play "));
-        assert!(run(&mut first, "bot sim -1").is_err());
-        assert!(run(&mut first, "bot think").is_err());
+        for line in [
+            "bot deft",
+            "bot dynamic",
+            "bot simmer-dynamic-root --iters 8",
+            "bot hasty --tilt 2",
+            "bot deft --tilt 3 --window 2",
+            "bot hasty --preempty",
+        ] {
+            run(&mut first, line).unwrap();
+            assert!(
+                log_of(&first).last().unwrap().starts_with("play "),
+                "{line}"
+            );
+        }
+        let before = log_of(&first).len();
+        for bad in [
+            "bot sim 30",
+            "bot simmer --iters -1",
+            "bot think",
+            "bot hasty --window 2",
+            "bot deft --time-ms 9",
+            "bot hasty --fuzz-by-bag",
+            "bot hasty --tilt -6",
+            "bot hasty --win-pct no-such-table.csv",
+        ] {
+            assert!(run(&mut first, bad).is_err(), "{bad}");
+        }
+        assert_eq!(log_of(&first).len(), before);
+    }
+
+    #[test]
+    #[inline]
+    fn a_seat_keeps_its_bot_and_shows_it_by_its_settings() {
+        let mut session = session();
+        for bad in [
+            "player 2 bot sim 30",
+            "player 2 bot think",
+            "player 2 bot hasty --window 2",
+        ] {
+            assert!(run(&mut session, bad).is_err(), "{bad}");
+            assert!(session.seats[1] == Seat::Human, "{bad}");
+        }
+        for (line, shown) in [
+            ("player 2 bot", "bot hasty"),
+            ("player 2 bot deft", "bot deft"),
+            (
+                "player 2 bot simmer --iters 500 --endgame solve",
+                "bot simmer --iters 500 --endgame solve",
+            ),
+            (
+                "player 2 bot hasty --tilt 2 --endgame deft",
+                "bot hasty --endgame deft --tilt 2",
+            ),
+        ] {
+            run(&mut session, line).unwrap();
+            let Seat::Bot(bot) = &session.seats[1] else {
+                panic!("{line}");
+            };
+            assert_eq!(format!("bot {}", bot.words()), shown, "{line}");
+        }
+    }
+
+    #[test]
+    #[inline]
+    fn a_bots_words_split_as_a_line_back_into_the_bot() {
+        use clap::Parser as _;
+        // a file's name with a space, a backslash, and quotes in it
+        for path in ["seat values.txt", "a\\b 'c' \"d\".txt", "plain.txt"] {
+            let bot = move_picker::BotArgs {
+                picker: move_picker::SeatPicker::Deft,
+                positional: Some(path.to_string()),
+                win_pct: Some(format!("{path}.csv")),
+                ..move_picker::BotArgs::hasty()
+            };
+            let line = format!("player 2 bot {}", bot.words());
+            let words = shell_words::split(&line).unwrap();
+            assert_eq!(words.len(), 8, "{line}");
+            let parsed = move_picker::BotArgs::try_parse_from(&words[2..]).unwrap();
+            assert_eq!(parsed.words(), bot.words(), "{line}");
+        }
+    }
+
+    #[test]
+    #[inline]
+    fn a_bots_fuzz_by_bag_weighs_the_inferred_racks_by_the_bag() {
+        let mut session = session();
+        for line in &GAME[..3] {
+            run(&mut session, line).unwrap();
+        }
+        let plain = session.kept_leaves_with(false).unwrap();
+        let by_bag = session.kept_leaves_with(true).unwrap();
+        assert!(!plain.is_empty());
+        assert!(plain != by_bag);
+        // the session's inference is as it was, the tables' prior mix put back
+        assert_eq!(session.kept_leaves().unwrap(), plain);
+        let (_, packed) = session.sim_leaves(true).unwrap();
+        let leaves = &packed[0].leaves;
+        let weights = (0..leaves.len())
+            .map(|i| leaves.weight(i))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            weights,
+            by_bag.iter().map(|(_, weight)| *weight).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -10270,7 +10555,7 @@ pub(crate) mod tests {
         run(&mut session, "rack EEE").unwrap();
         run(&mut session, "play H8 TEEE").unwrap();
         run(&mut session, "challenge").unwrap();
-        let (kept, packed) = session.sim_leaves().unwrap();
+        let (kept, packed) = session.sim_leaves(false).unwrap();
         assert!(packed.is_empty());
         assert!(!kept.is_empty());
         assert!(kept.iter().all(|(leave, _)| holds_known(leave, &[5, 5, 5])));
@@ -10323,7 +10608,7 @@ pub(crate) mod tests {
         let filled = session.filled_state();
         assert_eq!(filled.players[0].rack.len(), 7);
         assert_eq!(filled.bag.len() + 5, session.state.bag.len());
-        let (kept, packed) = session.sim_leaves().unwrap();
+        let (kept, packed) = session.sim_leaves(false).unwrap();
         assert!(packed.iter().any(|kept| kept.seat == 0));
         let mut simmer = simmer::Simmer::new(
             &session.game_config,
@@ -10360,7 +10645,7 @@ pub(crate) mod tests {
         }
         assert!(dealt.iter().any(|rack| *rack != dealt[0]), "{dealt:?}");
         run(&mut session, "sim 8").unwrap();
-        assert!(session.computer_move(Some(16)).is_ok());
+        assert!(session.bot_move(&sim_bot(16)).is_ok());
         // a rack typed for a seat not given is all its player holds: the sim
         // keeps it as it is, and deals no tile to it
         let mut typed = self::session();
@@ -10368,14 +10653,14 @@ pub(crate) mod tests {
             run(&mut typed, line).unwrap();
         }
         assert_eq!(typed.filled_state().players[0].rack, [1, 20]);
-        let (_, packed) = typed.sim_leaves().unwrap();
+        let (_, packed) = typed.sim_leaves(false).unwrap();
         assert!(!packed.iter().any(|kept| kept.seat == 0));
         // nor to a given seat known to hold a full rack
         let mut full = self::session();
         for line in ["player 1 given", "new 7", "rack AETAETE"] {
             run(&mut full, line).unwrap();
         }
-        let (_, packed) = full.sim_leaves().unwrap();
+        let (_, packed) = full.sim_leaves(false).unwrap();
         assert!(!packed.iter().any(|kept| kept.seat == 0));
         assert_eq!(
             full.filled_state().players[0].rack,
@@ -12052,6 +12337,57 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
+    fn a_bots_solve_stopped_or_out_of_time_plays_a_legal_move() {
+        let seq_cst = std::sync::atomic::Ordering::SeqCst;
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        let state = small_endgame(&mut session, (0, 0));
+        // every move the side to move has, a pass among them
+        let vocab = session.vocab().unwrap();
+        let klv = std::sync::Arc::clone(&session.klv);
+        let snapshot =
+            movegen::BoardSnapshot::new(&state.board_tiles, &session.game_config, &vocab, &klv);
+        let mut generator = movegen::KurniaMoveGenerator::new(&session.game_config);
+        generator
+            .gen_moves_unfiltered(&movegen::GenMovesParams {
+                board_snapshot: &snapshot,
+                rack: &state.players[0].rack,
+                max_gen: usize::MAX,
+                num_exchanges_by_this_player: 0,
+                pass_policy: movegen::PassPolicy::AsACandidate,
+                dynamic_leaves: None,
+            })
+            .unwrap();
+        let legal = generator
+            .plays
+            .iter()
+            .map(|valued| valued.play.clone())
+            .collect::<Vec<_>>();
+        for (words, stopped) in [
+            (&["bot", "hasty", "--endgame", "solve"][..], true),
+            (
+                &["bot", "simmer", "--iters", "8", "--endgame", "solve"][..],
+                true,
+            ),
+            (
+                &["bot", "deft", "--endgame", "solve", "--time-ms", "1"][..],
+                false,
+            ),
+        ] {
+            let words = words
+                .iter()
+                .map(|word| word.to_string())
+                .collect::<Vec<_>>();
+            let bot = session.parse_bot(&words).unwrap().unwrap();
+            session.pause().store(stopped, seq_cst);
+            let play = session.bot_move(&bot).unwrap();
+            session.pause().store(false, seq_cst);
+            assert!(legal.contains(&play), "{words:?}");
+        }
+    }
+
+    #[test]
+    #[inline]
     fn review_solves_once_a_turn() {
         // a turn's review is one solve, of the position before the move, the
         // move played searched first: a solve not quiet says each pass as it
@@ -12984,7 +13320,7 @@ pub(crate) mod tests {
         assert!(text[0].starts_with("  1. player 1 AT "), "{text:?}");
         assert!(text[1].starts_with("  2. player 2 E "), "{text:?}");
         assert!(matches!(
-            session.computer_move(Some(16)).unwrap(),
+            session.bot_move(&sim_bot(16)).unwrap(),
             movegen::Play::Exchange { tiles } if tiles.is_empty()
         ));
         // with player 2's seat given and nothing known, the bag's one tile,
@@ -13047,7 +13383,17 @@ pub(crate) mod tests {
         }];
         session.state = state;
         assert!(matches!(
-            session.computer_move(Some(16)).unwrap(),
+            session.bot_move(&sim_bot(16)).unwrap(),
+            movegen::Play::Exchange { tiles } if tiles.is_empty()
+        ));
+        // a hasty bot that solves once the bag is empty plays the solve's move
+        // too
+        let solving = move_picker::BotArgs {
+            endgame: Some(move_picker::EndPicker::Solve),
+            ..move_picker::BotArgs::hasty()
+        };
+        assert!(matches!(
+            session.bot_move(&solving).unwrap(),
             movegen::Play::Exchange { tiles } if tiles.is_empty()
         ));
         // the solve reads no kept leaves, so none were inferred: the inference

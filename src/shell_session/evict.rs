@@ -76,6 +76,9 @@ impl Session {
         if (self.infer_tables.as_ref()).is_some_and(|(made_for, _)| made_for[1] == addr) {
             self.infer_tables = None;
         }
+        if (self.bot_leaves.as_ref()).is_some_and(|(made_for, _)| made_for[1] == addr) {
+            self.bot_leaves = None;
+        }
         Ok(())
     }
 }

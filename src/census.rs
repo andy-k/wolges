@@ -1835,6 +1835,77 @@ pub fn fill_lattice_klv_leaves<L: crate::kwg::Node>(
 }
 
 #[inline]
+pub fn full_rack_values<L: crate::kwg::Node>(
+    lat: &MultisetLattice,
+    klv: &crate::klv::Klv<L>,
+) -> crate::error::Returns<Vec<i32>> {
+    let mut full_v = lat.dense(0i32)?;
+    fill_lattice_klv_leaves(lat, &mut full_v, klv);
+    Ok(full_v)
+}
+
+#[inline]
+pub fn rollout_pool_klv<L: crate::kwg::Node>(
+    lat: &MultisetLattice,
+    add: &AddTable,
+    full_v: &[i32],
+    klv: &crate::klv::Klv<L>,
+    pool: &[u8],
+) -> crate::error::Returns<crate::klv::Klv<L>> {
+    let value = dynamic_leaves_of_pool(lat, add, full_v, pool)?;
+    let baseline = value[0];
+    Ok(klv.revalued(lat.num_letters(), |tally, leave| {
+        let Ok(ridx) = lat.rank(tally) else {
+            return leave;
+        };
+        match value.get(ridx as usize) {
+            Some(&v) if ridx != !0 && v.is_finite() && baseline.is_finite() => {
+                (v - baseline).round() as i32
+            }
+            _ => leave,
+        }
+    }))
+}
+
+// each multiset's value once the tiles still to draw come from the pool less
+// itself, one draw at a time from the full racks down; NaN where the pool
+// cannot hold it.
+#[inline]
+pub fn dynamic_leaves_of_pool(
+    lat: &MultisetLattice,
+    add: &AddTable,
+    full_v: &[i32],
+    pool: &[u8],
+) -> crate::error::Returns<Vec<f64>> {
+    let n = lat.num_letters();
+    let full_start = lat.full_rack_start();
+    let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
+    let mut value = lat.dense(f64::NAN)?;
+    let mut tally = vec![0u8; n];
+    for idx in (0..lat.len()).rev() {
+        lat.unrank_into(idx, &mut tally)?;
+        if tally.iter().zip(pool).any(|(&s, &p)| s > p) {
+            continue;
+        }
+        let size: usize = tally.iter().map(|&c| c as usize).sum();
+        let left = pool_size - size;
+        if idx >= full_start || left == 0 {
+            value[idx] = f64::from(full_v[idx]);
+            continue;
+        }
+        let mut sum = 0.0;
+        for t in 0..n {
+            let r = pool[t] - tally[t];
+            if r != 0 {
+                sum += f64::from(r) * value[add.add(idx, t)];
+            }
+        }
+        value[idx] = sum / left as f64;
+    }
+    Ok(value)
+}
+
+#[inline]
 fn n_choose_k(n: u64, k: u64) -> error::Returns<u64> {
     if k > n {
         return Ok(0);

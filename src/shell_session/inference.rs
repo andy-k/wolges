@@ -41,7 +41,7 @@ impl Session {
         &mut self,
     ) -> error::Returns<Option<((usize, usize), inferred::Inferred)>> {
         let mut leaves = infer::PackedLeaves::new();
-        let Some((mover, carried)) = self.infer_last_into(&mut leaves)? else {
+        let Some((mover, carried)) = self.infer_last_into(&mut leaves, false)? else {
             return Ok(None);
         };
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;

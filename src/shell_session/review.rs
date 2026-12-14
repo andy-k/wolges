@@ -242,7 +242,7 @@ impl Session {
     // the move played (taken back, if withdrawn) in a sim of the position
     // shown, of these many iterations, started as the sim command given a
     // count starts one (sim_started: the move picker's field, the opponent's
-    // rack drawn as bot sim draws it, the position's own seed), the move
+    // rack drawn as a simmer bot draws it, the position's own seed), the move
     // played added if it is not in that field, and pruned by none: its rank by
     // the equity the sim found (its mean over the rollouts, in points as the
     // static gap is, where the sim's objective adds the chance to win at a
