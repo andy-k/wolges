@@ -4627,7 +4627,16 @@ impl Session {
                     String::new()
                 };
                 let gap = best.equity.as_f64() - equity.as_f64();
-                let best_text = best.play.fmt(board_snapshot)?;
+                let best_text = format!(
+                    "{} {}",
+                    best.play.fmt(board_snapshot)?,
+                    kept_text(
+                        self.game_config.alphabet(),
+                        &self.klv,
+                        &self.state.current_player().rack,
+                        &best.play
+                    )
+                );
                 return Ok(Some(match best.equity.cmp(&equity) {
                     std::cmp::Ordering::Equal => format!("rank 1{of} by equity, the best"),
                     std::cmp::Ordering::Greater => {
@@ -11732,7 +11741,22 @@ mod tests {
             );
             assert_eq!(equity.unwrap(), valued.equity.raw());
         }
-        let best = every[0].play.fmt(board_snapshot).unwrap().to_string();
+        // the best written with its leave: the letters of AETAETE its word
+        // does not place, worth nothing with no leave values
+        let mut leave = "AETAETE".to_string();
+        if let movegen::Play::Place { word, .. } = &every[0].play {
+            for &tile in word.iter().filter(|&&tile| tile != 0) {
+                let letter = session.game_config.alphabet().of_rack(tile).unwrap();
+                leave.remove(leave.find(letter).unwrap());
+            }
+        }
+        if leave.is_empty() {
+            leave.push('-');
+        }
+        let best = format!(
+            "{} {leave} +0.000",
+            every[0].play.fmt(board_snapshot).unwrap()
+        );
         let mut standing = |play: &movegen::Play| session.standing(play).unwrap().unwrap();
         assert_eq!(standing(&every[0].play), "rank 1 by equity, the best");
         let movegen::Play::Place {
