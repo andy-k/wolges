@@ -309,7 +309,7 @@ fn run_line(
         }
         return Ok(true);
     }
-    let (line, in_background) = match line.trim_end().strip_suffix('&') {
+    let (line, in_background) = match in_background(line) {
         Some(line) => (line, true),
         None => (line, false),
     };
@@ -567,6 +567,29 @@ fn write_help(
     Ok(())
 }
 
+// a line that sh would run in the background, less its &: one ending with an &
+// that is neither quoted nor escaped, a space before it or not, so that the
+// line less it splits into the same words, the last of them shorter by the &
+// or the & a word of its own, and some command before it. An & quoted ('a&' or
+// "a&"), escaped (a\&), or in a comment is part of the line as sh reads it,
+// and runs nothing in the background; && at the end, or an & with nothing
+// before it, is no line sh runs at all (a syntax error), and none here either
+fn in_background(line: &str) -> Option<&str> {
+    let before = line.trim_end().strip_suffix('&')?;
+    let (Ok(words), Ok(shorter)) = (shell_words::split(line), shell_words::split(before)) else {
+        return None;
+    };
+    let (last, rest) = words.split_last()?;
+    let ended = if last == "&" {
+        rest == shorter
+    } else {
+        last.strip_suffix('&')
+            .is_some_and(|word| shorter.split_last() == Some((&word.to_string(), rest)))
+    };
+    // not && (before itself ending so), and some command before the &
+    (ended && !shorter.is_empty() && in_background(before).is_none()).then_some(before)
+}
+
 // the job number a command gives, N of its usage
 fn job_number(strings: &[String], usage: &str) -> error::Returns<usize> {
     match strings {
@@ -633,7 +656,7 @@ fn ctrl_c(
 #[cfg(test)]
 mod tests {
     use super::shell_session::tests::session;
-    use super::{Shell, bang, ctrl_c, run_line, write_help};
+    use super::{Shell, bang, ctrl_c, in_background, run_line, write_help};
 
     // a shell of no files, its lines typed at a terminal or not
     fn shell(terminal: bool) -> Shell {
@@ -849,5 +872,60 @@ mod tests {
             heard.try_recv(),
             Ok(super::shell_session::Event::Interrupt)
         ));
+    }
+
+    // a line runs in the background only when it ends with an & that sh would
+    // read so: neither quoted nor escaped, a space before it or not, not &&,
+    // and with a command before it
+    #[test]
+    #[inline]
+    fn only_an_unquoted_ampersand_at_the_end_runs_a_line_in_the_background() {
+        for (line, before) in [
+            (
+                "gcg load https://example.com/x &",
+                Some("gcg load https://example.com/x "),
+            ),
+            (
+                "gcg load https://example.com/x&",
+                Some("gcg load https://example.com/x"),
+            ),
+            ("sim 100 & ", Some("sim 100 ")),
+            (r"gcg save a\\&", Some(r"gcg save a\\")),
+            ("gcg save 'a'&", Some("gcg save 'a'")),
+            (r"gcg save a\&", None),
+            ("gcg save 'a&'", None),
+            ("gcg save \"a&\"", None),
+            ("gcg save a # b &", None),
+            ("board", None),
+            ("sim 100 &&", None),
+            ("sim 100&&", None),
+            ("&", None),
+            (" & ", None),
+        ] {
+            assert_eq!(in_background(line), before, "{line}");
+        }
+        // an & quoted or escaped is the file name's, and gcg save writes that
+        // file
+        let dir = format!(
+            "{}/target/shell-ampersand-{}",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut played = session();
+        let mut file_shell = shell(false);
+        for line in ["new 7", "rack AETAETE", "play 8G AET"] {
+            assert!(run_line(&mut file_shell, &mut played, line, false).unwrap());
+        }
+        for (line, file) in [
+            (format!(r"gcg save {dir}/a\&"), format!("{dir}/a&")),
+            (format!("gcg save '{dir}/b&'"), format!("{dir}/b&")),
+        ] {
+            assert!(run_line(&mut file_shell, &mut played, &line, false).unwrap());
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(text.contains(">p1: "), "{line}: {text}");
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::remove_dir(&dir).unwrap();
     }
 }
