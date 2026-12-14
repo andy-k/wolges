@@ -1438,7 +1438,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "endgame [MOVE [bonus POINTS | withdraw]]",
-                "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
+                "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played: with the bag empty in the same solve, MOVE searched first; with tiles in the bag, in a search of its own",
             ),
             (
                 "endgame model info-sets|random-draws",
@@ -2541,10 +2541,12 @@ impl Session {
             }
             return Ok(found);
         }
+        // one solve, the move played, if given, searched first at its root
+        let steering = (renew, &mut steer, played);
         let solved = if state.players.len() == 2 {
-            self.solve_and_line::<true>(&state, &limits, (renew, &mut steer), (t0, printer))
+            self.solve_and_line::<true>(&state, &limits, steering, (t0, printer))
         } else {
-            self.solve_and_line::<false>(&state, &limits, (renew, &mut steer), (t0, printer))
+            self.solve_and_line::<false>(&state, &limits, steering, (t0, printer))
         };
         let solved = solved.and_then(|(said, solved)| {
             found.push_str(&said);
@@ -2556,7 +2558,7 @@ impl Session {
             steer,
             first_moves,
         });
-        let (solved, line) = solved?;
+        let (solved, line, valued) = solved?;
         let gains = |value: Option<equity::Equity>| {
             value.map_or_else(|| "-".to_string(), |v| v.to_string())
         };
@@ -2569,12 +2571,15 @@ impl Session {
         for line in line {
             writeln!(found, "{line}")?;
         }
-        if let Some(held) = played {
-            let (value, how) = self.played_endgame(&state, held, &limits, printer)?;
+        if let Some(valued) = valued {
+            let how = match valued.exact {
+                true => "exactly".to_string(),
+                false => format!("as {} saw it, cut short", moves_deep(valued.depth)),
+            };
             writeln!(
                 found,
                 "the move played, {played_text}: the side to move gains {} on the spread from here, {how}",
-                gains(value),
+                gains(valued.value),
             )?;
         }
         Ok(found)
@@ -4464,12 +4469,15 @@ impl Session {
 
     // solve the endgame from state within the limits, on the solver renewed or
     // as the last solve left it (to go on with a solve of state it kept), and
-    // its best line; each pass said as it ends, with the time since t0
+    // its best line; each pass said as it ends, with the time since t0. Given
+    // a move played (withdrawn, if so), the same one solve searches it first
+    // at its root (solve_within_first) and values it too, each pass said as
+    // the solver's listener hears it
     fn solve_and_line<const TWO_SEATS: bool>(
         &mut self,
         state: &game_state::GameState,
         limits: &endgame::Limits,
-        (renew, steer): (bool, &mut Steer),
+        (renew, steer, played): (bool, &mut Steer, Option<&(movegen::Play, bool)>),
         (t0, printer): (std::time::Instant, Option<&Printer>),
     ) -> error::Returns<SteeredSolve>
     where
@@ -4501,7 +4509,8 @@ impl Session {
         let mut renew = renew;
         let mut said = String::new();
         let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, renew)?;
-        let solved = (|| -> error::Returns<Option<(endgame::Solved, Vec<String>)>> {
+        let quiet = self.quiet;
+        let solved = (|| -> error::Returns<Option<SolvedLine>> {
             if !changes.is_empty() && steer.roots.is_none() {
                 let plays = solver.root_plays(state.turn, &mut given)?;
                 steer.roots = Some(endgame::RootSteering::new(plays.unwrap_or_default()));
@@ -4529,15 +4538,31 @@ impl Session {
             let Some(roots) = roots else {
                 return Ok(None);
             };
-            let solved = solve_endgame_by_passes(
-                &mut solver,
-                state,
-                limits,
-                (self.quiet, printer),
-                flags,
-                ((t0, &name, &how_far), roots),
-            )?;
-            Ok(Some((solved, self.endgame_line(&mut solver, state)?)))
+            let (solved, valued) = match played {
+                Some((play, withdrawn)) => {
+                    let (solved, valued) = listened(&mut solver, quiet, printer, |solver| {
+                        solver.solve_within_first(state.turn, limits, roots, (play, *withdrawn))
+                    })?;
+                    say_how_far(&how_far, solved.depth)?;
+                    (solved, Some(valued))
+                }
+                None => {
+                    let solved = solve_endgame_by_passes(
+                        &mut solver,
+                        state,
+                        limits,
+                        (quiet, printer),
+                        flags,
+                        ((t0, &name, &how_far), roots),
+                    )?;
+                    (solved, None)
+                }
+            };
+            Ok(Some((
+                solved,
+                self.endgame_line(&mut solver, state)?,
+                valued,
+            )))
         })();
         self.keep_endgame_solver(solver)?;
         Ok((said, solved?))
@@ -4553,65 +4578,6 @@ impl Session {
         let snapshot =
             movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
         endgame::RootMoves::checked(&snapshot, state, plays.to_vec(), &mut self.play_scorer)
-    }
-
-    // what the side to move gains from state (its bag empty) by a move they
-    // played, as sim add takes one, and how far its solve saw: its points (a
-    // bonus with them; withdrawn, none, its turn lost as a play challenged
-    // off), less what the other gains from where it leaves the game, solved
-    // within the limits. Where the endgame's solve ends a line there, so does
-    // this: the mover's last tile placed gains twice the other's rack; a pass,
-    // or a play challenged off where the rules count it as one, answering a
-    // pass, or a scoreless turn the rules end the game on, gains the other's
-    // rack less the mover's. Of two players
-    fn played_endgame(
-        &mut self,
-        state: &game_state::GameState,
-        (play, withdrawn): &(movegen::Play, bool),
-        limits: &endgame::Limits,
-        printer: Option<&Printer>,
-    ) -> error::Returns<(Option<equity::Equity>, String)> {
-        if state.players.len() != 2 {
-            return Err("a move played is valued with two players".into());
-        }
-        let game_config = &self.game_config.clone();
-        let mover = state.turn as usize;
-        let mut after = state.clone();
-        if *withdrawn {
-            after.challenged_off(game_config);
-        } else {
-            after.play(game_config, &mut GameRng::seed_from_u64(0), play)?;
-        }
-        let points = (after.players[mover].score)
-            .checked_sub(state.players[mover].score)
-            .ok_or("score overflow")?;
-        let rack = |seat: usize| {
-            game_config
-                .alphabet()
-                .scaled_rack_score(&after.players[seat].rack)
-        };
-        let (mine, theirs) = (rack(mover), rack(1 - mover));
-        let placed = matches!(play, movegen::Play::Place { .. }) && !withdrawn;
-        let pass = !withdrawn || game_config.challenges_are_passes();
-        let end = if placed {
-            (after.players[mover].rack.is_empty()).then(|| theirs.checked_add(theirs))
-        } else {
-            ((pass && state.pass_turns > 0) || after.scoreless_turns_ended(game_config))
-                .then(|| theirs.checked_sub(mine))
-        };
-        if let Some(end) = end {
-            let gains = end.and_then(|end| points.checked_add(end));
-            return Ok((Some(gains.ok_or("score overflow")?), "exactly".to_string()));
-        }
-        after.next_turn()?;
-        let mut solver = self.take_endgame_solver::<true>(&after, false)?;
-        let solved = solve_endgame(&mut solver, &after, limits, self.quiet, printer);
-        self.keep_endgame_solver(solver)?;
-        let solved = solved?;
-        let gains = (solved.value)
-            .map(|reply| points.checked_sub(reply).ok_or("score overflow"))
-            .transpose()?;
-        Ok((gains, how_solved(&solved, 1)))
     }
 
     fn best_move_to_win<const TWO_SEATS: bool>(
@@ -7577,9 +7543,13 @@ impl Clone for PegSettings {
     }
 }
 
+// what a solve found, its best line, and the move played's value, if one was
+// searched first
+type SolvedLine = (endgame::Solved, Vec<String>, Option<endgame::FirstValued>);
+
 // what an endgame's steered solve said of the changes it made, and what it
-// found and its best line; none where every first move is paused or removed
-type SteeredSolve = (String, Option<(endgame::Solved, Vec<String>)>);
+// found; none where every first move is paused or removed
+type SteeredSolve = (String, Option<SolvedLine>);
 
 // whether two plays are the same move, whatever score each holds
 fn same_move(a: &movegen::Play, b: &movegen::Play) -> bool {
@@ -7719,21 +7689,6 @@ fn solve_endgame_by_passes<const TWO_SEATS: bool>(
                 return Ok(solved);
             }
         }
-    })
-}
-
-// solve the side to move's endgame, on a solver take_endgame_solver gave for
-// this state, within the limits: returns what it found, and the solver's best
-// line can be read
-fn solve_endgame<const TWO_SEATS: bool>(
-    solver: &mut AnySolver<TWO_SEATS>,
-    state: &game_state::GameState,
-    limits: &endgame::Limits,
-    quiet: bool,
-    printer: Option<&Printer>,
-) -> error::Returns<endgame::Solved> {
-    listened(solver, quiet, printer, |solver| {
-        solver.solve_within(state.turn, limits, &mut None)
     })
 }
 
@@ -8812,6 +8767,83 @@ fn completed(known: &[u8], needed: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    // solve the side to move's endgame, on a solver take_endgame_solver gave
+    // for this state, within the limits: returns what it found, and the
+    // solver's best line can be read
+    fn solve_endgame<const TWO_SEATS: bool>(
+        solver: &mut AnySolver<TWO_SEATS>,
+        state: &game_state::GameState,
+        limits: &endgame::Limits,
+        quiet: bool,
+        printer: Option<&Printer>,
+    ) -> error::Returns<endgame::Solved> {
+        listened(solver, quiet, printer, |solver| {
+            solver.solve_within(state.turn, limits, &mut None)
+        })
+    }
+
+    impl Session {
+        // the tests' own reckoning, a solve of its own after the move, of what
+        // the side to move gains from state (its bag empty) by a move they
+        // played, as sim add takes one, and how far its solve saw: its points
+        // (a bonus with them; withdrawn, none, its turn lost as a play
+        // challenged off), less what the other gains from where it leaves the
+        // game, solved within the limits. Where the endgame's solve ends a
+        // line there, so does this: the mover's last tile placed gains twice
+        // the other's rack; a pass, or a play challenged off where the rules
+        // count it as one, answering a pass, or a scoreless turn the rules end
+        // the game on, gains the other's rack less the mover's. Of two players
+        fn played_endgame(
+            &mut self,
+            state: &game_state::GameState,
+            (play, withdrawn): &(movegen::Play, bool),
+            limits: &endgame::Limits,
+            printer: Option<&Printer>,
+        ) -> error::Returns<(Option<equity::Equity>, String)> {
+            if state.players.len() != 2 {
+                return Err("a move played is valued with two players".into());
+            }
+            let game_config = &self.game_config.clone();
+            let mover = state.turn as usize;
+            let mut after = state.clone();
+            if *withdrawn {
+                after.challenged_off(game_config);
+            } else {
+                after.play(game_config, &mut GameRng::seed_from_u64(0), play)?;
+            }
+            let points = (after.players[mover].score)
+                .checked_sub(state.players[mover].score)
+                .ok_or("score overflow")?;
+            let rack = |seat: usize| {
+                game_config
+                    .alphabet()
+                    .scaled_rack_score(&after.players[seat].rack)
+            };
+            let (mine, theirs) = (rack(mover), rack(1 - mover));
+            let placed = matches!(play, movegen::Play::Place { .. }) && !withdrawn;
+            let pass = !withdrawn || game_config.challenges_are_passes();
+            let end = if placed {
+                (after.players[mover].rack.is_empty()).then(|| theirs.checked_add(theirs))
+            } else {
+                ((pass && state.pass_turns > 0) || after.scoreless_turns_ended(game_config))
+                    .then(|| theirs.checked_sub(mine))
+            };
+            if let Some(end) = end {
+                let gains = end.and_then(|end| points.checked_add(end));
+                return Ok((Some(gains.ok_or("score overflow")?), "exactly".to_string()));
+            }
+            after.next_turn()?;
+            let mut solver = self.take_endgame_solver::<true>(&after, false)?;
+            let solved = solve_endgame(&mut solver, &after, limits, self.quiet, printer);
+            self.keep_endgame_solver(solver)?;
+            let solved = solved?;
+            let gains = (solved.value)
+                .map(|reply| points.checked_sub(reply).ok_or("score overflow"))
+                .transpose()?;
+            Ok((gains, how_solved(&solved, 1)))
+        }
+    }
 
     // the preset command as clap builds it holds together: clap's own check,
     // each twin overriding a switch that is there
@@ -12763,6 +12795,28 @@ pub(crate) mod tests {
         }
         assert!(run(&mut session, "endgame 13A .AT. bonus x").is_err());
         assert!(run(&mut session, "endgame 13A .AT. more").is_err());
+        // the endgame command's one solve, the move played searched first,
+        // values it as a solve of its own after it does: the phony as played,
+        // and withdrawn
+        let state = small_endgame(&mut session, (0, 0));
+        let phony = movegen::Play::Place {
+            down: false,
+            lane: 12,
+            idx: 0,
+            word: [0, 1, 20, 0][..].into(),
+            score: equity::Points::new(9).scaled(),
+        };
+        for withdrawn in [false, true] {
+            let held = (phony.clone(), withdrawn);
+            let played = session.played_endgame(&state, &held, &limits, None);
+            let (value, how) = played.unwrap();
+            session.kept_endgame = None;
+            let t0 = std::time::Instant::now();
+            let found = session.endgame_step(Some(&held), t0, None).unwrap();
+            let gains = value.unwrap();
+            let said = format!(": the side to move gains {gains} on the spread from here, {how}\n");
+            assert!(found.contains(&said), "{found}");
+        }
     }
 
     // a session of a_pre_endgame_values_a_move_as_played's small pre-endgame,
