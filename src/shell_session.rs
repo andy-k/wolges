@@ -1090,6 +1090,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("z", "short for pause"),
     ("kz", "short for kibitz"),
+    ("<, >, g", "short for back, forward, and goto"),
     (
         "+N",
         "short for bonus N: +5 twice gives the last move's player 10 more points",
@@ -2213,6 +2214,9 @@ impl Session {
             "l" => Some("list"),
             "z" => Some("pause"),
             "kz" => Some("kibitz"),
+            "<" => Some("back"),
+            ">" => Some("forward"),
+            "g" => Some("goto"),
             _ => None,
         };
         if let Some(longer) = longer {
