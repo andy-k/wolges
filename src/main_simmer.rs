@@ -362,12 +362,7 @@ fn simulate(
     )?;
     let mut vec_of_words = set_of_words.into_iter().collect::<Vec<_>>();
     vec_of_words.sort_unstable();
-    let smaller_kwg_bytes = build::build_big(
-        build::BuildContent::Gaddawg,
-        build::BuildLayout::Wolges,
-        build::BuildOrder::Sorted,
-        &vec_of_words.into_boxed_slice(),
-    )?;
+    let smaller_kwg_bytes = build::build_for_game(game_config, &vec_of_words)?;
     writeln!(
         std::io::stdout(),
         "word_prune: {} bytes kwg",
