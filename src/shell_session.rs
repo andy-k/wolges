@@ -1069,7 +1069,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "challenges RULE",
-                "set the challenge rule: double (the challenger loses a turn), triple (whoever is wrong loses the game), bonus N [word | turn] (N points to the move's player per word or per challenge; the default is bonus 5 turn), minus N [word | turn] (N points from the challenger per word or per challenge, as a penalty), or single (no cost, shown as +0)",
+                "set the challenge rule: double (the challenger loses a turn), triple (whoever is wrong loses the game), bonus POINTS [word | turn] (POINTS to the move's player per word or per challenge; the default is bonus 5 turn), minus POINTS [word | turn] (POINTS from the challenger per word or per challenge, as a penalty), or single (no cost, shown as +0)",
             ),
             (
                 "nonstandard on|off",
@@ -1143,7 +1143,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "lost N",
                 "player N lost the game on a challenge of the last move",
             ),
-            ("bonus N", "give the last move's player N more points"),
+            (
+                "bonus POINTS",
+                "give the last move's player POINTS more points",
+            ),
             ("note TEXT", "add a note to the last move"),
             (
                 "adjust POINTS",
@@ -1320,8 +1323,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "show the candidates less the candidate MOVE, best first, on the iterations both ran",
             ),
             (
-                "sim new [plies N|end] [seed S] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]",
-                "start a sim of the position shown with no candidates: its rollouts play N plies after a candidate (end: to the game's end), drawing from seed S (a random one, said, if not given), as part K of N, the opponents passing if pass is given, the opponent holding what is told (else a whole rack drawn); then sim, sim add, and the rest act on it until sim stop",
+                "sim new [plies N|end] [seed SEED] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]",
+                "start a sim of the position shown with no candidates: its rollouts play N plies after a candidate (end: to the game's end), drawing from seed SEED (a random one, said, if not given), as part K of N, the opponents passing if pass is given, the opponent holding what is told (else a whole rack drawn); then sim, sim add, and the rest act on it until sim stop",
             ),
             (
                 "sim remove|pause|resume MOVE",
@@ -1621,7 +1624,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (". FILE", "short for source FILE"),
             (
                 "+N",
-                "short for bonus N: +5 twice gives the last move's player 10 more points",
+                "short for bonus POINTS: +5 twice gives the last move's player 10 more points",
             ),
         ],
     ),

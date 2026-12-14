@@ -32,7 +32,7 @@ type Opponent = (
     )>,
 );
 
-const NEW: &str = "sim new [plies N|end] [seed S] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]";
+const NEW: &str = "sim new [plies N|end] [seed SEED] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]";
 
 const USAGE: &str = "sim ITERS, sim new ..., sim add|pin MOVE [bonus POINTS | withdraw], sim unpin|drop|remove|pause|resume MOVE, sim show N, sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., sim stop, sim endgame PLIES [BAG] | off, sim emptying MOVES PLIES | off, or sim exact on|off";
 
@@ -260,8 +260,8 @@ impl Session {
 
     // sim new: a sim of the position shown with no candidates, its rollouts
     // playing plies N after a candidate (end: to the game's end; the move
-    // picker's count if not given), drawn from seed S (a random one, said, if
-    // not given), as part K of N (1 of 1 if not given), with the opponents
+    // picker's count if not given), drawn from seed SEED (a random one, said,
+    // if not given), as part K of N (1 of 1 if not given), with the opponents
     // passing in them if pass is given, and the opponent holding what is told
     // (with nothing told, a whole rack drawn from the tiles unseen); pruned by
     // none until sim prune

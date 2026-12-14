@@ -1083,8 +1083,8 @@ of games that varies with the threads' timing.
 
 Options, each written before the counts:
   --threads N   worker threads for every leave run (default: every core)
-  --seed S      fix each generation's seed: S for the first, one more for each
-                after it (default: each picks one and prints it)
+  --seed SEED   fix each generation's seed: SEED for the first, one more for
+                each after it (default: each picks one and prints it)
   --gilles      collect samples by board sampling instead of self-play autoplay
   --census      collect samples by census board sampling instead of self-play
                 autoplay; each generation's table then also values the full
@@ -1128,10 +1128,10 @@ Options:
   --recipe RECIPE   board counts for the census stage (default: 3x256,2048)
   --weight W        how much of the self-play table the mix takes, 0 being the
                     census alone and 1 self-play alone (default: 0.5)
-  --census-seed S   fix the census stage's seed so that stage is reproducible
-  --seed S          fix the self-play generations' seeds: S for the first, one
-                    more for each after it, so that with --census-seed and no
-                    rack forced every stage plays as it did
+  --census-seed SEED  fix the census stage's seed so that stage is reproducible
+  --seed SEED       fix the self-play generations' seeds: SEED for the first,
+                    one more for each after it, so that with --census-seed and
+                    no rack forced every stage plays as it did
   --threads N       worker threads for every leave run (default: every core)
   and the game options, as for genleaves.sh
 
