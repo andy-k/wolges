@@ -3258,7 +3258,8 @@ enum Task {
     #[command(about = "read klv/klv2 file")]
     Klv {
         #[arg(
-            long,
+            long = "klv-format",
+            value_name = "N",
             value_parser = ["16"],
             help = "16 for a klv16 (magpie-retro); a klv and a klv2 are told apart by their content"
         )]

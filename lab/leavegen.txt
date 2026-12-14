@@ -1100,7 +1100,7 @@ Options, each written before the counts:
   --no-forcing  turn off autoplay's full-rack forcing, reverting to plain
                 natural sampling (ignored under --gilles and --census)
   --full        also write the full-length leaves (what dynamic leaves read)
-  --klv N       the leave table written: 2 (klv2, the default), 1, or 16
+  --klv-format N  the leave table written: 2 (klv2, the default), 1, or 16
 
 RUNNING GENBLEND.SH
 

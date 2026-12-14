@@ -33,7 +33,7 @@ bash allows this syntax:
 options (each switch, a flag with no value, also takes its twin: --no-full for
 --full, --forcing for --no-forcing; the later of the two wins):
   --full        generate full-rack leaves
-  --klv N       the leave table buildlex writes: 2 (klv2, default), 1 (klv,
+  --klv-format N  the leave table buildlex writes: 2 (klv2, default), 1 (klv,
                 not recommended), or 16 (klv16)
   --logs        log complete games (not recommended if not needed)
   --no-forcing  disable full-rack forcing (on by default for autoplay). by
@@ -119,8 +119,8 @@ while [ "$#" -gt 0 ]; do
       full_mode=""
       shift
       ;;
-    --klv)
-      klv_format="${2:?--klv needs 1, 2, or 16}"
+    --klv-format)
+      klv_format="${2:?--klv-format needs 1, 2, or 16}"
       shift 2
       ;;
     --logs)
@@ -289,7 +289,7 @@ case "$klv_format" in
   2) klv_ext="klv2" ;;
   16) klv_ext="klv16" ;;
   *)
-    echo "--klv takes 1, 2, or 16, not $klv_format" >&2
+    echo "--klv-format takes 1, 2, or 16, not $klv_format" >&2
     exit 2
     ;;
 esac
@@ -477,12 +477,12 @@ for full_arg in "$@"; do
   fi
   last_leave="${leave_name}$[num_processed + 1]"
   time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} "$effective_generate_subcommand" ${leave_rows_flag:+"$leave_rows_flag"} "summary${num_processed}.csv" "${last_leave}.csv"
-  time cargo run --release --bin buildlex -- "${buildlex_tiles[@]}" klv --klv "$klv_format" "$last_leave".{csv,"$klv_ext"}
+  time cargo run --release --bin buildlex -- "${buildlex_tiles[@]}" klv --klv-format "$klv_format" "$last_leave".{csv,"$klv_ext"}
   zip -9v result.zip "summary${num_processed}.csv" "$last_leave".{csv,"$klv_ext"}
   # the last census generation's leaves without the full racks, unless --full
   if [ "$census_mode" ] && [ ! "$full_mode" ] && [ "$counts_left" -eq 0 ]; then
     time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} generate ${leave_rows_flag:+"$leave_rows_flag"} "summary${num_processed}.csv" "${last_leave}-nonfull.csv"
-    time cargo run --release --bin buildlex -- "${buildlex_tiles[@]}" klv --klv "$klv_format" "$last_leave"-nonfull.{csv,"$klv_ext"}
+    time cargo run --release --bin buildlex -- "${buildlex_tiles[@]}" klv --klv-format "$klv_format" "$last_leave"-nonfull.{csv,"$klv_ext"}
     zip -9v result.zip "$last_leave"-nonfull.{csv,"$klv_ext"}
   fi
   last_leave="${last_leave}.${klv_ext}"
