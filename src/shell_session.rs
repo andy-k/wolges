@@ -1080,6 +1080,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("kill N", "stop job N and let it go"),
     (
+        "size",
+        "say the terminal's columns and rows (as the line was typed)",
+    ),
+    (
         "fg N",
         "make job N the current one, which sim and endgame commands act on",
     ),
