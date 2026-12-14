@@ -1093,6 +1093,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("kz", "short for kibitz"),
     ("<, >, g", "short for back, forward, and goto"),
     ("adj", "short for adjust"),
+    (". FILE", "short for source FILE"),
     (
         "+N",
         "short for bonus N: +5 twice gives the last move's player 10 more points",

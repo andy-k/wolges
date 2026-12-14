@@ -308,9 +308,9 @@ fn run_line(
                 }
             }
             "exit" => return Ok(false),
-            "source" => {
+            "source" | "." => {
                 let [_, name] = &strings[..] else {
-                    return Err("source FILE".into());
+                    return Err("source FILE, or . FILE".into());
                 };
                 let text = std::fs::read_to_string(name)?;
                 let mut lines = (text::lines(&text).enumerate())
