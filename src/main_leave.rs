@@ -466,14 +466,14 @@ struct Compare {
         long = "p1-endgame",
         value_enum,
         value_name = "PICKER",
-        help = "player 1 picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --p1-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
+        help = "player 1 picks its moves as this picker would once the bag is empty (solve: the solved position's move, within --p1-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     p0_endgame: Option<EndPicker>,
     #[arg(
         long = "p2-endgame",
         value_enum,
         value_name = "PICKER",
-        help = "player 2 picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --p2-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
+        help = "player 2 picks its moves as this picker would once the bag is empty (solve: the solved position's move, within --p2-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     p1_endgame: Option<EndPicker>,
     #[arg(
@@ -6430,10 +6430,10 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     Ok(())
 }
 
-// the move a seat that solves plays once the bag is empty: the solve's, a
-// winning move first, as the shell's bot plays it, by the generic solver made
-// at the seat's first solve, its table renewed for each, within the seat's
-// time if it has one; none when the solve finds none (stopped before any)
+// the move a seat that solves plays once the bag is empty: the solve's, as the
+// shell's bot plays it, by the generic solver made at the seat's first solve,
+// its table renewed for each, within the seat's time if it has one; none when
+// the solve finds none (stopped before any)
 #[inline]
 fn solved_move<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool>(
     solver: &mut Option<endgame::EndgameSolver<'a, N, L, LEAN>>,
@@ -6461,7 +6461,7 @@ fn solved_move<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool>(
         clock: None,
         stop: None,
     };
-    solver.best_move_to_win(state.turn, endgame::mover_lead(state), &limits, &mut None)
+    solver.solved_move(state.turn, &limits, &mut None)
 }
 
 // the picker a seat moves with: the one it hands over to, once the bag is
@@ -8283,7 +8283,7 @@ fn compare_seats<
                 equity::Equity::new(window),
             ),
             Some(EndPicker::Solve) => {
-                format!("{line}; once the bag is empty, the solve's move, a winning move first")
+                format!("{line}; once the bag is empty, the solve's move")
             }
         }
     };
@@ -8546,9 +8546,8 @@ fn compare_seats<
                                 let filtered_movegen = &mut filtered_movegen[!is_p0_seat as usize];
                                 filtered_movegen.tilt_by_rng(&mut rng);
                                 // a seat that solves, once the bag is empty,
-                                // plays the solve's move, a winning move
-                                // first; else, or when the solve finds none,
-                                // its picker's
+                                // plays the solve's move; else, or when the
+                                // solve finds none, its picker's
                                 let solved = if bag_empty && bots[!is_p0_seat as usize].solves() {
                                     solved_move(
                                         &mut solvers[!is_p0_seat as usize],

@@ -1124,7 +1124,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "player N bot [PICKER] [SETTINGS]",
-                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --fuzz-by-bag, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, a winning move first, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
+                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --fuzz-by-bag, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
             ),
             (
                 "nick N NAME [--nick NICK]",
@@ -4605,19 +4605,17 @@ impl Session {
         endgame::RootMoves::checked(&snapshot, state, plays.to_vec(), &mut self.play_scorer)
     }
 
-    fn best_move_to_win<const TWO_SEATS: bool>(
+    fn solved_move<const TWO_SEATS: bool>(
         &mut self,
         state: &game_state::GameState,
-        lead: equity::Equity,
         limits: &endgame::Limits,
     ) -> error::Returns<Option<movegen::Play>>
     where
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
         let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, true)?;
-        let solve = |solver: &mut AnySolver<TWO_SEATS>| {
-            solver.best_move_to_win(state.turn, lead, limits, &mut None)
-        };
+        let solve =
+            |solver: &mut AnySolver<TWO_SEATS>| solver.solved_move(state.turn, limits, &mut None);
         let play = if self.quiet {
             solve(&mut solver)
         } else {
@@ -6068,8 +6066,8 @@ impl Session {
     // they kept (sim_leaves), seeded by the position shown (position_seed), on
     // the session's sim memory and threads, and the tilt is drawn from that
     // seed too. Once the bag is empty, a bot that solves plays the solved
-    // endgame's move, a winning move first, and one handing over to another
-    // picker picks as that one does
+    // endgame's move, and one handing over to another picker picks as that one
+    // does
     fn bot_move(&mut self, bot: &move_picker::BotArgs) -> error::Returns<movegen::Play> {
         if self.game.is_none() {
             return Err("no game: new first".into());
@@ -6096,11 +6094,10 @@ impl Session {
                 clock: None,
                 stop: Some(self.pause),
             };
-            let lead = endgame::mover_lead(&endgame_state);
             let play = if endgame_state.players.len() == 2 {
-                self.best_move_to_win::<true>(&endgame_state, lead, &limits)
+                self.solved_move::<true>(&endgame_state, &limits)
             } else {
-                self.best_move_to_win::<false>(&endgame_state, lead, &limits)
+                self.solved_move::<false>(&endgame_state, &limits)
             }?;
             solved = play;
         }

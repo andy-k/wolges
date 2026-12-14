@@ -4595,8 +4595,7 @@ pub fn picker_name(picker: SeatPicker) -> &'static str {
 }
 
 // how a seat picks its moves once the bag is empty, when not as its own
-// picker: solve solves the position, a winning move first (best_move_to_win),
-// which its caller does
+// picker: solve solves the position (solved_move), which its caller does
 #[derive(Clone, PartialEq, clap::ValueEnum)]
 pub enum EndPicker {
     Hasty,
@@ -4772,7 +4771,7 @@ pub struct BotArgs {
         long,
         value_enum,
         value_name = "PICKER",
-        help = "the player picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
+        help = "the player picks its moves as this picker would once the bag is empty (solve: the solved position's move, within --time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     pub endgame: Option<EndPicker>,
     // the lowest level move_filter::Tilt::tilt_by_rng draws a tilt for: below
