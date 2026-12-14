@@ -114,10 +114,10 @@ pub(super) fn command_of_notes(notes: &[&str]) -> Option<String> {
         .then(|| format!("position {board} {rest}"))
 }
 
-const USAGE: &str = "position BOARD scores POINTS POINTS turn N zeros ZEROS passes PASSES exchanges EXCHANGES EXCHANGES [seed SEED]";
+const USAGE: &str = "position FEN scores POINTS POINTS turn N zeros ZEROS passes PASSES exchanges EXCHANGES EXCHANGES [seed SEED]";
 
 impl Session {
-    // position BOARD scores POINTS POINTS turn N zeros ZEROS passes PASSES
+    // position FEN scores POINTS POINTS turn N zeros ZEROS passes PASSES
     // exchanges EXCHANGES EXCHANGES [seed SEED]: a new game from a position
     // typed in whole, its racks dealt from a bag shuffled from SEED (a random
     // one if not given); the line it is logged as, with its seed

@@ -494,7 +494,7 @@ fn run_batch<N: kwg::Node>(
         let mut fields = line.split('\t');
         let fen_str = fields
             .next()
-            .ok_or_else(|| error::new(format!("line {line_number}: missing board fen")))?;
+            .ok_or_else(|| error::new(format!("line {line_number}: missing fen")))?;
         for (seat, rack) in racks.iter_mut().enumerate() {
             let rack_str = fields.next().ok_or_else(|| {
                 error::new(format!(
@@ -635,7 +635,7 @@ struct Cli {
         value_name = "FILE",
         requires = "kwg",
         conflicts_with_all = ["fen", "rack"],
-        help = "solve each line of FILE (board fen, each player's rack, the player to move \
+        help = "solve each line of FILE (fen, each player's rack, the player to move \
                 (from 1), tab-separated, then the passes and the scoreless turns before it if \
                 not --passes and --zeros) and write to --out its line number (from 1), its \
                 value, the time it took, and the depth it reached when a limit cut it short"
@@ -724,7 +724,7 @@ struct Cli {
     no_peg_cuts: bool,
     #[arg(long, help = "path to a word graph built for the game")]
     kwg: Option<String>,
-    #[arg(long, help = "board in FEN notation (quote it -- it contains '/')")]
+    #[arg(long, help = "the board, as a fen (quote it -- it contains '/')")]
     fen: Option<String>,
     #[arg(long, help = "your tiles, e.g. ADENOOO (? for a blank)")]
     rack: Option<String>,
