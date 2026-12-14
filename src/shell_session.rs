@@ -1140,7 +1140,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "rotate",
-                "every player's kind (human, given, or bot) and names move one player on, the last player's to player 1, from the next new (the names kept by new same only: new names each player by its default names)",
+                "every player's kind (human, given, or bot), names, and default names move one player on, the last player's to player 1, from the next new",
             ),
         ],
     ),
@@ -3116,10 +3116,12 @@ impl Session {
                     [seed] => seed.parse::<u64>().map_err(|_| USAGE)?,
                     _ => return Err(USAGE.into()),
                 };
-                // the seats rotate moved on, put back if the game is not made
+                // the seats rotate moved on, their names and default names
+                // with them, put back if the game is not made
                 let rotations = std::mem::take(&mut self.rotations) % self.seats.len();
                 self.seats.rotate_right(rotations);
                 self.names.rotate_right(rotations);
+                self.default_names.rotate_right(rotations);
                 if let Err(e) = self.change(|game| {
                     *game = Some(Game {
                         seed,
@@ -3136,6 +3138,7 @@ impl Session {
                 }) {
                     self.seats.rotate_left(rotations);
                     self.names.rotate_left(rotations);
+                    self.default_names.rotate_left(rotations);
                     self.rotations = rotations;
                     self.rebuild()?;
                     return Err(e);
@@ -9378,13 +9381,13 @@ pub(crate) mod tests {
         }
         assert!(first.seats == [bot.clone(), Seat::Human]);
         assert_eq!(named(&first), ["b", "a"]);
-        // new names each seat by its default names, which stay with the seat
-        // number
+        // the default names move with the seats too, so that new names each
+        // seat by the default names moved on
         for line in ["nick --default 1 c", "rotate", "new 7"] {
             run(&mut first, line).unwrap();
         }
         assert!(first.seats == [Seat::Human, bot]);
-        assert_eq!(named(&first), ["c", "p2"]);
+        assert_eq!(named(&first), ["p1", "c"]);
     }
 
     #[test]
