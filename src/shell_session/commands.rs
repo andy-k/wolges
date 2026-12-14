@@ -181,7 +181,13 @@ pub(crate) enum Command {
         #[command(subcommand)]
         pays: Option<Pays>,
     },
-    Sim(Rest),
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    Sim {
+        #[arg(required = true)]
+        iterations: Option<u64>,
+        #[command(subcommand)]
+        what: Option<Sim>,
+    },
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Infer {
         #[arg(required = true)]
@@ -189,7 +195,8 @@ pub(crate) enum Command {
         #[command(subcommand)]
         what: Option<Infer>,
     },
-    Endgame(Rest),
+    #[command(args_conflicts_with_subcommands = true)]
+    Endgame(Endgame),
     Pause,
     Progress {
         on: OnOff,
@@ -311,6 +318,237 @@ pub(crate) enum ThreatsShow {
         count: Option<usize>,
         #[command(flatten)]
         shown: Shown,
+    },
+}
+
+// a move as a sim takes it, with a bonus or taken back
+#[derive(Clone, clap::Args)]
+pub(crate) struct Held {
+    #[arg(num_args = 1..=2, required = true, value_name = "MOVE")]
+    pub(crate) play: Vec<String>,
+    #[arg(long, value_name = "POINTS", conflicts_with = "withdraw")]
+    pub(crate) bonus: Option<i32>,
+    #[arg(long)]
+    pub(crate) withdraw: bool,
+}
+
+// how many plies a sim's rollouts play after a candidate, or to the game's end
+#[derive(Clone)]
+pub(crate) enum Plies {
+    Plies(usize),
+    End,
+}
+
+// --plies N, or end
+fn plies(word: &str) -> Result<Plies, std::num::ParseIntError> {
+    match word {
+        "end" => Ok(Plies::End),
+        n => n.parse().map(Plies::Plies),
+    }
+}
+
+// how sim new starts a sim
+#[derive(Clone, clap::Args)]
+pub(crate) struct SimNew {
+    #[arg(long, value_name = "N|end", value_parser = plies)]
+    pub(crate) plies: Option<Plies>,
+    #[arg(long, value_name = "SEED")]
+    pub(crate) seed: Option<u64>,
+    #[arg(long, num_args = 2, value_names = ["K", "N"])]
+    pub(crate) part: Option<Vec<u64>>,
+    #[arg(long)]
+    pub(crate) pass: bool,
+    #[command(flatten)]
+    pub(crate) told: Told,
+}
+
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum Sim {
+    New(SimNew),
+    Add(Held),
+    Pin(Held),
+    Unpin(Held),
+    Drop(Held),
+    Remove(Held),
+    Pause(Held),
+    Resume(Held),
+    Against(Held),
+    Show {
+        n: usize,
+    },
+    // its values, or off for none
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    Prune {
+        #[arg(required = true)]
+        every: Option<std::num::NonZeroU64>,
+        #[arg(required = true)]
+        z: Option<f64>,
+        #[arg(required = true)]
+        decided: Option<f64>,
+        #[command(subcommand)]
+        off: Option<Off>,
+    },
+    Z {
+        alpha: f64,
+    },
+    Set {
+        #[arg(
+            long,
+            value_name = "N|end",
+            value_parser = plies,
+            conflicts_with_all = ["known", "inferred", "kept"]
+        )]
+        plies: Option<Plies>,
+        #[command(flatten)]
+        told: Told,
+    },
+    Stop,
+    // its values, or off for none
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    Endgame {
+        #[arg(required = true)]
+        plies: Option<std::num::NonZeroU8>,
+        bag: Option<usize>,
+        #[command(subcommand)]
+        off: Option<Off>,
+    },
+    // its values, or off for none
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    Emptying {
+        #[arg(required = true)]
+        moves: Option<std::num::NonZeroUsize>,
+        #[arg(required = true)]
+        plies: Option<std::num::NonZeroU8>,
+        #[command(subcommand)]
+        off: Option<Off>,
+    },
+    Exact {
+        on: OnOff,
+    },
+}
+
+// a setting's values taken away
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum Off {
+    Off,
+}
+
+// an endgame command: a move to value too (with a bonus or withdrawn), the
+// settings it changes for itself and the endgames after it, the first moves it
+// steers, or one of its lists
+#[derive(Clone, clap::Args)]
+pub(crate) struct Endgame {
+    #[arg(num_args = 0..=2, value_name = "MOVE")]
+    pub(crate) play: Vec<String>,
+    #[arg(
+        long,
+        value_name = "POINTS",
+        conflicts_with = "withdraw",
+        requires = "play"
+    )]
+    pub(crate) bonus: Option<i32>,
+    #[arg(long, requires = "play")]
+    pub(crate) withdraw: bool,
+    #[command(flatten)]
+    pub(crate) settings: EndgameSettings,
+    #[command(flatten)]
+    pub(crate) steer: EndgameSteer,
+    #[command(subcommand)]
+    pub(crate) what: Option<EndgameList>,
+}
+
+impl Endgame {
+    // whether the line only sets or steers, valuing nothing
+    pub(crate) fn sets_only(&self) -> bool {
+        self.play.is_empty() && (self.settings.given() || self.steer.given())
+    }
+}
+
+// the settings of an endgame's search with tiles in the bag, each given kept
+// for the endgames after it, the others as they were: each of the two switches
+// with its --no- form, so that turning it off is a setting given
+#[derive(Clone, clap::Args)]
+pub(crate) struct EndgameSettings {
+    #[arg(long, value_enum)]
+    pub(crate) model: Option<Model>,
+    #[arg(long, num_args = 2, value_names = ["K", "N"])]
+    pub(crate) part: Option<Vec<usize>>,
+    #[arg(long, overrides_with = "no_estimates")]
+    estimates: bool,
+    #[arg(long, overrides_with = "estimates")]
+    no_estimates: bool,
+    #[arg(long, overrides_with = "no_cuts")]
+    cuts: bool,
+    #[arg(long, overrides_with = "cuts")]
+    no_cuts: bool,
+}
+
+impl EndgameSettings {
+    // whether any setting is given
+    pub(crate) fn given(&self) -> bool {
+        self.model.is_some()
+            || self.part.is_some()
+            || self.estimates().is_some()
+            || self.cuts().is_some()
+    }
+
+    // whether the early passes estimate, if given
+    pub(crate) fn estimates(&self) -> Option<bool> {
+        (self.estimates || self.no_estimates).then_some(self.estimates)
+    }
+
+    // whether a move that cannot win as often as the best stops being valued,
+    // if given
+    pub(crate) fn cuts(&self) -> Option<bool> {
+        (self.cuts || self.no_cuts).then_some(self.cuts)
+    }
+}
+
+// how a search with tiles in the bag sees the tiles not on the board
+#[derive(Clone, clap::ValueEnum)]
+pub(crate) enum Model {
+    InfoSets,
+    RandomDraws,
+}
+
+// the first moves an endgame command steers, for the solves of its position
+#[derive(Clone, clap::Args)]
+pub(crate) struct EndgameSteer {
+    #[arg(long, num_args = 1.., value_name = "MOVE")]
+    pub(crate) only: Option<Vec<String>>,
+    #[arg(long, num_args = 0.., value_name = "MOVE")]
+    pub(crate) first: Option<Vec<String>>,
+    #[arg(long, num_args = 1..=2, value_name = "MOVE")]
+    pub(crate) add: Option<Vec<String>>,
+    #[arg(long, num_args = 1..=2, value_name = "MOVE")]
+    pub(crate) remove: Option<Vec<String>>,
+    #[arg(long, num_args = 1..=2, value_name = "MOVE")]
+    pub(crate) pause: Option<Vec<String>>,
+    #[arg(long, num_args = 1..=2, value_name = "MOVE")]
+    pub(crate) resume: Option<Vec<String>>,
+}
+
+impl EndgameSteer {
+    // whether any is given
+    pub(crate) fn given(&self) -> bool {
+        self.only.is_some()
+            || self.first.is_some()
+            || self.add.is_some()
+            || self.remove.is_some()
+            || self.pause.is_some()
+            || self.resume.is_some()
+    }
+}
+
+// the lists an endgame command shows
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum EndgameList {
+    Moves {
+        n: Option<usize>,
+    },
+    Draws {
+        #[arg(num_args = 1..=2, required = true, value_name = "MOVE")]
+        play: Vec<String>,
     },
 }
 
@@ -608,6 +846,70 @@ pub(crate) fn parse(words: &[String]) -> Result<Command, Refused> {
     }
 }
 
+// the arguments that take moves (the move of a sim's verb, the one an endgame
+// values, the moves of its draws and of its flags that steer), each with
+// whether a bonus or a withdraw goes with its move
+const MOVES: &[(&str, bool)] = &[
+    ("play", true),
+    ("only", false),
+    ("first", false),
+    ("add", false),
+    ("remove", false),
+    ("pause", false),
+    ("resume", false),
+];
+
+// each run of words that clap reads as moves, its words' positions in words
+// (from where clap puts each value of the command words name, its innermost
+// subcommand's) as where it starts and ends, and whether its move takes a
+// bonus or a withdraw: none where clap reads words as no command
+pub(crate) fn move_runs(words: &[String]) -> Vec<(usize, usize, bool)> {
+    let mut commands = COMMANDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(matches) = commands.try_get_matches_from_mut(words) else {
+        return Vec::new();
+    };
+    // the innermost subcommand's matches, and where its name is in words
+    let (mut inner, mut named) = (&matches, None::<usize>);
+    while let Some((name, sub)) = inner.subcommand() {
+        let from = named.map_or(0, |at| at + 1);
+        let Some(at) = (words[from..].iter()).position(|word| word == name) else {
+            return Vec::new();
+        };
+        (inner, named) = (sub, Some(from + at));
+    }
+    // play takes move N of the list itself (Session::play_listed), with its
+    // bonus or withdraw as a line of its own after it
+    let Some(named) = named.filter(|&at| words[at] != "play") else {
+        return Vec::new();
+    };
+    // clap counts its positions from 1 after the subcommand's name, a word
+    // with a value joined by = counting twice (the flag, then its value): the
+    // word each position is
+    let mut word_at = vec![None];
+    for (at, word) in words.iter().enumerate().skip(named + 1) {
+        word_at.push(Some(at));
+        if word.starts_with("--") && word.contains('=') {
+            word_at.push(None);
+        }
+    }
+    let mut runs = Vec::new();
+    for &(id, held) in MOVES {
+        let Ok(Some(indices)) = inner.try_get_raw(id).map(|_| inner.indices_of(id)) else {
+            continue;
+        };
+        for at in indices.filter_map(|index| word_at.get(index).copied().flatten()) {
+            match runs.last_mut() {
+                Some((_, end, was)) if *end == at && *was == held => *end = at + 1,
+                _ => runs.push((at, at + 1, held)),
+            }
+        }
+    }
+    runs.sort_unstable();
+    runs
+}
+
 // the commands whose words are read by their own flags
 const OWN_FLAGS: &[&str] = &["preset", "bot", "player bot"];
 
@@ -669,6 +971,22 @@ mod tests {
     fn threats_and_reply_take_flags() {
         let typed = "reply 3 --kept A -1 --inferred 2 --known E";
         assert!(read(typed).is_ok());
+    }
+
+    // sim add's --bonus and sim prune's z take a number below 0, sim new and
+    // sim set take --plies N|end, and endgame its switches and their twins
+    #[test]
+    fn sim_and_endgame_take_flags() {
+        assert!(read("sim add 8D AT --bonus -2").is_ok());
+        assert!(read("sim set --plies end").is_ok());
+        assert!(read("sim prune 4 -1.5 0.01").is_ok());
+        for typed in [
+            "sim new --known ? --pass --part 1 2 --seed 7 --plies end",
+            "endgame 8D AT --no-cuts --part 1 2 --no-estimates --first",
+            "endgame --cuts --no-cuts",
+        ] {
+            assert!(read(typed).is_ok(), "{typed}");
+        }
     }
 
     // l -s, list written short, takes its switch
