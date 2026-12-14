@@ -20,9 +20,6 @@ impl Session {
         if self.final_scores.is_some() {
             return Err("the game is over".into());
         }
-        if args.is_empty() {
-            return Err(USAGE.into());
-        }
         let mut rest = args;
         while !rest.is_empty() {
             let taken = match rest {

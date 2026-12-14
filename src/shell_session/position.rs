@@ -346,7 +346,7 @@ mod tests {
                 .split_whitespace()
                 .map(String::from)
                 .collect::<Vec<_>>();
-            session.run(line, &words, false).unwrap();
+            super::super::tests::run_words(&mut session, line, &words, false).unwrap();
         }
         session
     }

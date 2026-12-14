@@ -9,9 +9,6 @@ impl Session {
     // an arrangement of one (jumbled), or each way it reads as a word or two
     // joined (woadwage, and jumbled woadwage with arrangements), a line a word
     pub(super) fn check(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
-        if args.is_empty() {
-            return Err("check WORD...".into());
-        }
         let graph = self.kwg()?;
         let alphabet = self.game_config.alphabet();
         let reader = alphabet::AlphabetReader::new_for_words(alphabet);
@@ -63,9 +60,6 @@ impl Session {
 
     // each leave's value in the leave values read (by leaves), a line a leave
     pub(super) fn value(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
-        if args.is_empty() {
-            return Err("value TILES...".into());
-        }
         let alphabet = self.game_config.alphabet();
         let reader = alphabet::AlphabetReader::new_for_racks(alphabet);
         let mut tiles = Vec::new();
@@ -101,11 +95,9 @@ mod tests {
             .unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 2);
-        assert!(session.check(&[], &mut Vec::new()).is_err());
         run(&mut session, "klv -").unwrap();
         let mut out = Vec::new();
         session.value(&["AE".to_string()], &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "AE: 0\n");
-        assert!(session.value(&[], &mut Vec::new()).is_err());
     }
 }

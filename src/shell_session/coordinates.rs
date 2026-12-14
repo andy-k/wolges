@@ -7,7 +7,7 @@
 // saves, and reads from a file stays standard, since any other tool would read
 // a file written flipped as the game mirrored across its diagonal
 
-use super::Session;
+use super::{Session, commands};
 use std::io::Write;
 use wolges::{display, error, kwg, matrix, movegen, notation};
 
@@ -51,18 +51,12 @@ impl Session {
     // typed, and say how they are now
     pub(super) fn coordinates_command(
         &mut self,
-        args: &[String],
+        which: Option<commands::Coordinates>,
         out: &mut impl Write,
     ) -> error::Returns<()> {
-        match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            [] => {}
-            ["standard"] => self
-                .flipped
-                .store(false, std::sync::atomic::Ordering::Relaxed),
-            ["flipped"] => self
-                .flipped
-                .store(true, std::sync::atomic::Ordering::Relaxed),
-            _ => return Err("coordinates [standard|flipped]".into()),
+        if let Some(which) = which {
+            let flipped = matches!(which, commands::Coordinates::Flipped);
+            (self.flipped).store(flipped, std::sync::atomic::Ordering::Relaxed);
         }
         if self.flipped() {
             writeln!(
@@ -166,7 +160,7 @@ impl std::fmt::Display for Square {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{printing, run, session};
+    use super::super::tests::{printing, run, run_words, session};
     use super::*;
 
     #[test]
@@ -181,11 +175,10 @@ mod tests {
         }
     }
 
-    // what a command says, run with the args given
-    fn said(session: &mut Session, args: &[&str]) -> error::Returns<String> {
-        let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    // what a command says, run with the setting given
+    fn said(session: &mut Session, which: Option<commands::Coordinates>) -> error::Returns<String> {
         let mut out = Vec::new();
-        session.coordinates_command(&args, &mut out)?;
+        session.coordinates_command(which, &mut out)?;
         Ok(String::from_utf8(out)?)
     }
 
@@ -193,28 +186,27 @@ mod tests {
     fn coordinates_say_how_they_are_shown_and_typed() {
         let mut session = session();
         assert!(
-            said(&mut session, &[])
+            said(&mut session, None)
                 .unwrap()
                 .starts_with("coordinates standard")
         );
         assert!(
-            said(&mut session, &["flipped"])
+            said(&mut session, Some(commands::Coordinates::Flipped))
                 .unwrap()
                 .starts_with("coordinates flipped")
         );
         assert!(session.flipped());
         assert!(
-            said(&mut session, &[])
+            said(&mut session, None)
                 .unwrap()
                 .starts_with("coordinates flipped")
         );
         assert!(
-            said(&mut session, &["standard"])
+            said(&mut session, Some(commands::Coordinates::Standard))
                 .unwrap()
                 .starts_with("coordinates standard")
         );
         assert!(!session.flipped());
-        assert!(said(&mut session, &["sideways"]).is_err());
         // a setting of the display, never logged
         run(&mut session, "coordinates flipped").unwrap();
         assert!(session.flipped());
@@ -259,7 +251,7 @@ mod tests {
                     .split_whitespace()
                     .map(String::from)
                     .collect::<Vec<_>>();
-                replayed.run(&line, &words, false).unwrap();
+                run_words(&mut replayed, &line, &words, false).unwrap();
             }
             assert_eq!(replayed.state.board_tiles, flipped.state.board_tiles);
             assert_eq!(replayed.gcg_text().unwrap(), flipped.gcg_text().unwrap());

@@ -1,9 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::Session;
+use super::{Session, commands};
 use wolges::error;
-
-const USAGE: &str = "evict kwg FILE, or evict klv FILE [RACKS]";
 
 impl Session {
     // evict kwg FILE: a word graph read before forgotten, with the shell's
@@ -14,12 +12,14 @@ impl Session {
     // [RACKS]: leaves read so before the same, with an ended sim's driver and
     // the inference tables weighed by them; none (-) stays, as the rules fall
     // back to it. Read again, either is as if never read
-    pub(super) fn evict_command(&mut self, args: &[String]) -> error::Returns<()> {
-        match args {
-            [kwg, path] if kwg == "kwg" => self.evict_lexicon(path),
-            [klv, path] if klv == "klv" => self.evict_leaves(path.clone()),
-            [klv, path, racks] if klv == "klv" => self.evict_leaves(format!("{path}\n{racks}")),
-            _ => Err(USAGE.into()),
+    pub(super) fn evict_command(&mut self, what: &commands::Evict) -> error::Returns<()> {
+        match what {
+            commands::Evict::Kwg { file } => self.evict_lexicon(file),
+            commands::Evict::Klv { file, racks: None } => self.evict_leaves(file.clone()),
+            commands::Evict::Klv {
+                file,
+                racks: Some(racks),
+            } => self.evict_leaves(format!("{file}\n{racks}")),
         }
     }
 
@@ -96,7 +96,6 @@ mod tests {
         let (tiny, _, in_use) = session.kwg.clone().unwrap();
         assert!(run(&mut session, "evict kwg nowhere").is_err());
         assert!(run(&mut session, "evict klv nowhere").is_err());
-        assert!(run(&mut session, "evict nothing").is_err());
         run(&mut session, "evict klv -").unwrap();
         assert!(session.klvs_read.contains_key("-"));
         let other = std::sync::Arc::new(super::super::tests::tiny_lexicon());

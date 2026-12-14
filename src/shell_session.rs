@@ -15,6 +15,8 @@ use wolges::{
 
 mod cgp_line;
 mod check;
+// the commands as clap reads them
+pub mod commands;
 mod coordinates;
 mod evict;
 mod hooks;
@@ -29,6 +31,8 @@ mod score;
 // the SIU engine's use of a session (shell --siu)
 pub mod siu;
 mod threats;
+
+use commands::Command;
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 
@@ -670,9 +674,9 @@ pub enum Event {
 
 // a job: its number, what it does, the position it is of (as ps says it, and
 // as an endgame command keeps it), how far it has got (its session says, as it
-// runs), whether a stop says nothing, the line it runs, its session's pause
-// flag, when it is to be stopped (timeout), whether it was stopped, and its
-// session, on its thread or held
+// runs), whether a stop says nothing, the line it runs and its command (none
+// before its first), its session's pause flag, when it is to be stopped
+// (timeout), whether it was stopped, and its session, on its thread or held
 struct JobSlot {
     number: usize,
     kind: &'static str,
@@ -680,7 +684,7 @@ struct JobSlot {
     of: EndgameOf,
     how_far: std::sync::Arc<std::sync::Mutex<String>>,
     hush: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    line: String,
+    ran: Option<(String, Command)>,
     stop: &'static std::sync::atomic::AtomicBool,
     deadline: Option<std::time::Instant>,
     stopped: bool,
@@ -1352,7 +1356,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "prune FILE",
                 "write that graph, the lexicon's words the board shown can still take whatever the racks, to FILE, a new .kbwg file for kwg to read",
             ),
-            ("prune FILE replace", "the same, written over any file FILE"),
+            (
+                "prune FILE --replace",
+                "the same, written over any file FILE",
+            ),
         ],
     ),
     (
@@ -1433,7 +1440,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "write the inference infer show shows to FILE, a new file, for infer import to read",
             ),
             (
-                "infer export FILE replace",
+                "infer export FILE --replace",
                 "the same, written over any file FILE",
             ),
             (
@@ -1801,20 +1808,21 @@ impl Session {
         })
     }
 
-    // run one command, its words split from line; after a typed one (not read
-    // from a file by source, whose plays are all logged), each bot whose turn
-    // it is moves, if the game is at its last move, but not after an undo, or
-    // a bot would play again what was just taken back. With a printer (at a
-    // terminal), a sim or an endgame runs as a job, on a thread of its own:
-    // the job's number, if the command started one or went on with one
-    pub fn run(
+    // a line's words, split from line, read as the command they are, with the
+    // line it is logged as: a coordinate typed flipped made standard (a file's
+    // are standard already), the moves named by their numbers in the last list
+    // shown written out, and a short command written as its long form (+N as
+    // bonus N); a file (or the directory of cd) named from ~ or ~user is found
+    // in that home directory, the line logged as typed (none of these commands
+    // takes another word starting with ~), preset naming a file only after
+    // --file, --tiles-file, or --board-file, or joined to one by =. None where
+    // the words ask for clap's help for a command, shown
+    pub fn read(
         &mut self,
         line: &str,
         words: &[String],
         typed: bool,
-    ) -> error::Returns<Option<usize>> {
-        // a coordinate typed flipped is read, and logged, as standard; a
-        // file's are standard already
+    ) -> error::Returns<Option<(String, Command)>> {
         let standard = typed.then(|| self.typed_standard(words)).flatten();
         let words = standard.as_deref().unwrap_or(words);
         let joined = standard.as_ref().map(|words| words.join(" "));
@@ -1823,11 +1831,76 @@ impl Session {
         let words = written.as_deref().unwrap_or(words);
         let joined = written.as_ref().map(|words| words.join(" "));
         let line = joined.as_deref().unwrap_or(line);
-        let started = self.run_job(line, words)?;
-        if started.is_none() {
-            self.run_one(line, words)?;
+        let long = commands::long_form(words);
+        let words = long.as_deref().unwrap_or(words);
+        let joined = long.as_ref().map(|words| words.join(" "));
+        let line = joined.as_deref().unwrap_or(line);
+        const NAMES_FILES: &[&str] = &[
+            "cd", "cgp", "evict", "gcg", "infer", "klv", "kwg", "prune", "save",
+        ];
+        const PRESET_FILE_FLAGS: &[&str] = &["--file", "--tiles-file", "--board-file"];
+        let home = |at: usize, word: &str| -> Option<String> {
+            let path = |word| home_path(word).map(|path| path.to_string_lossy().into_owned());
+            if at == 0 {
+                None
+            } else if NAMES_FILES.contains(&words[0].as_str()) {
+                path(word)
+            } else if words[0] != "preset" {
+                None
+            } else if PRESET_FILE_FLAGS.contains(&words[at - 1].as_str()) {
+                path(word)
+            } else {
+                let (flag, file) = word.split_once('=')?;
+                (PRESET_FILE_FLAGS.contains(&flag))
+                    .then(|| path(file))
+                    .flatten()
+                    .map(|file| format!("{flag}={file}"))
+            }
+        };
+        let from_home;
+        let words = if (words.iter().enumerate()).any(|(at, word)| home(at, word).is_some()) {
+            from_home = (words.iter().enumerate())
+                .map(|(at, word)| home(at, word).unwrap_or_else(|| word.clone()))
+                .collect::<Vec<_>>();
+            &from_home[..]
+        } else {
+            words
+        };
+        Ok(self
+            .parsed(words)?
+            .map(|command| (line.to_string(), command)))
+    }
+
+    // the command words name, as clap reads it: none where they ask for clap's
+    // help for a command, shown
+    fn parsed(&self, words: &[String]) -> error::Returns<Option<Command>> {
+        match commands::parse(words) {
+            Ok(command) => Ok(Some(command)),
+            Err(commands::Refused::Help(text)) => {
+                write!(self.out(), "{text}")?;
+                Ok(None)
+            }
+            Err(commands::Refused::Error(text)) => Err(text.into()),
         }
-        if typed && words[0] != "undo" {
+    }
+
+    // run one command, read from line; after a typed one (not read from a file
+    // by source, whose plays are all logged), each bot whose turn it is moves,
+    // if the game is at its last move, but not after an undo, or a bot would
+    // play again what was just taken back. With a printer (at a terminal), a
+    // sim or an endgame runs as a job, on a thread of its own: the job's
+    // number, if the command started one or went on with one
+    pub fn run(
+        &mut self,
+        line: &str,
+        command: &Command,
+        typed: bool,
+    ) -> error::Returns<Option<usize>> {
+        let started = self.run_job(line, command)?;
+        if started.is_none() {
+            self.run_one(line, command)?;
+        }
+        if typed && !matches!(command, Command::Undo) {
             self.bots_move()?;
         }
         Ok(started)
@@ -1873,17 +1946,28 @@ impl Session {
     // current job where it does that and is of the position shown; the other
     // sim commands, threats show, and pause act on the current job. None for
     // any other command, or with no printer: run here
-    fn run_job(&mut self, line: &str, words: &[String]) -> error::Returns<Option<usize>> {
+    fn run_job(&mut self, line: &str, command: &Command) -> error::Returns<Option<usize>> {
         if self.printer.is_none() {
             return Ok(None);
         }
-        let sub = words.get(1).map(String::as_str);
-        match (words[0].as_str(), sub) {
+        let (name, words) = match command {
+            Command::Endgame(rest) => ("endgame", &rest.words[..]),
+            Command::Threats(rest) => ("threats", &rest.words[..]),
+            Command::Sim(rest) => ("sim", &rest.words[..]),
+            Command::Pause => ("pause", &[][..]),
+            Command::Infer {
+                what: Some(commands::Infer::Show { .. } | commands::Infer::Import { .. }),
+                ..
+            } => return self.start_job(Work::Infer, line, command).map(Some),
+            _ => return Ok(None),
+        };
+        let sub = words.first().map(String::as_str);
+        match (name, sub) {
             // an empty bag's first moves valued, a search of its own
             ("endgame", Some("moves")) if self.endgame_state().bag.is_empty() => {
-                self.start_job(Work::Endgame, line, words).map(Some)
+                self.start_job(Work::Endgame, line, command).map(Some)
             }
-            ("pause" | "z", None) => {
+            ("pause", None) => {
                 let n = (self.current)
                     .filter(|&n| self.job_running(n))
                     .ok_or("nothing runs in the background")?;
@@ -1907,30 +1991,27 @@ impl Session {
                     Ok(n) => n,
                     Err(_) => self.new_job(&Work::Endgame)?,
                 };
-                self.act_on_job(n, line, words)?;
+                self.act_on_job(n, line, command)?;
                 Ok(Some(n))
             }
-            ("endgame", _) => self.start_job(Work::Endgame, line, words).map(Some),
+            ("endgame", _) => self.start_job(Work::Endgame, line, command).map(Some),
             ("threats", Some("show")) => {
                 let n = self.current_of(&Work::Threats)?;
-                self.act_on_job(n, line, words)?;
+                self.act_on_job(n, line, command)?;
                 Ok(Some(n))
             }
-            ("threats", _) => self.start_job(Work::Threats, line, words).map(Some),
-            ("infer", Some("show" | "import")) => {
-                self.start_job(Work::Infer, line, words).map(Some)
+            ("threats", _) => self.start_job(Work::Threats, line, command).map(Some),
+            ("sim", Some(n)) if words.len() == 1 && n.parse::<u64>().is_ok() => {
+                self.start_job(Work::Sim, line, command).map(Some)
             }
-            ("sim", Some(n)) if words.len() == 2 && n.parse::<u64>().is_ok() => {
-                self.start_job(Work::Sim, line, words).map(Some)
-            }
-            ("sim", Some("stop")) if words.len() == 2 => {
+            ("sim", Some("stop")) if words.len() == 1 => {
                 let n = self.current_of(&Work::Sim)?;
                 self.kill_job(n)?;
                 Ok(Some(n))
             }
             ("sim", Some("new")) => {
                 let n = self.new_job(&Work::Sim)?;
-                self.act_on_job(n, line, words)?;
+                self.act_on_job(n, line, command)?;
                 Ok(Some(n))
             }
             ("sim", Some("add" | "pin" | "unpin" | "drop" | "against" | "show"))
@@ -1940,7 +2021,7 @@ impl Session {
                     Err(_) if matches!(sub, Some("add" | "pin")) => self.new_job(&Work::Sim)?,
                     Err(err) => return Err(err),
                 };
-                self.act_on_job(n, line, words)?;
+                self.act_on_job(n, line, command)?;
                 Ok(Some(n))
             }
             _ => Ok(None),
@@ -1958,11 +2039,16 @@ impl Session {
         }
     }
 
-    // start a job doing work, as line (its words split) says: the current job
+    // start a job doing work, as line (read as command) says: the current job
     // goes on with it where it does that work and is of the position shown
     // (stopped first if it runs), else a new job of the position shown takes
     // it, made the current one. Its number
-    pub fn start_job(&mut self, work: Work, line: &str, words: &[String]) -> error::Returns<usize> {
+    pub fn start_job(
+        &mut self,
+        work: Work,
+        line: &str,
+        command: &Command,
+    ) -> error::Returns<usize> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -1976,7 +2062,7 @@ impl Session {
         if self.job_running(n) {
             self.stop_job(n)?;
         }
-        self.spawn_job(n, line, words)?;
+        self.spawn_job(n, line, command)?;
         Ok(n)
     }
 
@@ -2015,7 +2101,7 @@ impl Session {
             of: self.endgame_of(),
             how_far: session.how_far.clone(),
             hush: session.hush.clone(),
-            line: String::new(),
+            ran: None,
             stop: session.pause,
             deadline: None,
             stopped: false,
@@ -2140,21 +2226,21 @@ impl Session {
         Ok(slot.ok_or_else(|| format!("no job {n}"))?)
     }
 
-    // run line on job n's session, held, on a thread of its own, the lines it
-    // says going above the prompt; main_shell hears when it ends
-    fn spawn_job(&mut self, n: usize, line: &str, words: &[String]) -> error::Returns<()> {
+    // run line (read as command) on job n's session, held, on a thread of its
+    // own, the lines it says going above the prompt; main_shell hears when it
+    // ends
+    fn spawn_job(&mut self, n: usize, line: &str, command: &Command) -> error::Returns<()> {
         let events = self.events.clone();
         let slot = self.job_slot(n)?;
         let Some(JobRun::Held(mut session)) = slot.run.take() else {
             return Err(format!("job {n} runs already").into());
         };
         slot.stopped = false;
-        slot.line.clear();
-        slot.line.push_str(line);
+        slot.ran = Some((line.to_string(), command.clone()));
         session.live = true;
-        let (line, words) = (line.to_string(), words.to_vec());
+        let (line, command) = (line.to_string(), command.clone());
         let thread = std::thread::Builder::new().spawn(move || {
-            let failed = (session.run_one(&line, &words).err()).map(|err| err.to_string());
+            let failed = (session.run_one(&line, &command).err()).map(|err| err.to_string());
             // with main_shell gone, no one waits to hear it
             events.send(Event::Done).ok();
             (session, failed)
@@ -2200,25 +2286,30 @@ impl Session {
     pub fn run_in_background(
         &mut self,
         line: &str,
-        words: &[String],
+        command: &Command,
         typed: bool,
     ) -> error::Returns<Option<usize>> {
         if self.printer.is_some()
-            && let [gcg, load, named @ ..] = words
-            && gcg == "gcg"
+            && let Command::Gcg(rest) = command
+            && let [load, named @ ..] = &rest.words[..]
             && load == "load"
             && gcg_source(named).is_some_and(|source| !matches!(source, GcgSource::File(_)))
         {
-            return self.start_gcg_load(line, words).map(Some);
+            return self.start_gcg_load(line, command, named).map(Some);
         }
-        self.run(line, words, typed)
+        self.run(line, command, typed)
     }
 
     // a gcg load from the web started as a job, the prompt free while the site
     // answers, the game it gives loaded once it ends: the job of the gcg load
     // before it, stopped first if it runs, else a new one, which leaves the
     // current job as it was. Its number
-    fn start_gcg_load(&mut self, line: &str, words: &[String]) -> error::Returns<usize> {
+    fn start_gcg_load(
+        &mut self,
+        line: &str,
+        command: &Command,
+        named: &[String],
+    ) -> error::Returns<usize> {
         self.stop_gcg_loads()?;
         let kind = Work::GcgLoad.kind();
         let n = match self.jobs.iter().find(|job| job.kind == kind) {
@@ -2230,8 +2321,8 @@ impl Session {
                 n
             }
         };
-        self.job_slot(n)?.at = words[2..].join(" ");
-        self.spawn_job(n, line, words)?;
+        self.job_slot(n)?.at = named.join(" ");
+        self.spawn_job(n, line, command)?;
         Ok(n)
     }
 
@@ -2362,10 +2453,10 @@ impl Session {
         Ok(rows)
     }
 
-    // run line on job n's session, its thread stopped first (saying nothing)
-    // and set going again after: a sim for the iterations it had left, an
-    // endgame as it was
-    fn act_on_job(&mut self, n: usize, line: &str, words: &[String]) -> error::Returns<()> {
+    // run line (read as command) on job n's session, its thread stopped first
+    // (saying nothing) and set going again after: a sim for the iterations it
+    // had left, an endgame as it was
+    fn act_on_job(&mut self, n: usize, line: &str, command: &Command) -> error::Returns<()> {
         let running = self.job_running(n);
         if running {
             let hush = self.job_slot(n)?.hush.clone();
@@ -2380,19 +2471,21 @@ impl Session {
             return Err(format!("job {n} runs").into());
         };
         session.live = live;
-        let acted = session.run_one(line, words);
+        let acted = session.run_one(line, command);
         if running {
             let again = match slot.kind {
-                "sim" if session.sim_left > 0 => Some(format!("sim {}", session.sim_left)),
+                "sim" if session.sim_left > 0 => {
+                    let left = session.sim_left.to_string();
+                    let command = Command::Sim(commands::Rest {
+                        words: vec![left.clone()],
+                    });
+                    Some((format!("sim {left}"), command))
+                }
                 "sim" => None,
-                _ => Some(slot.line.clone()),
+                _ => slot.ran.clone(),
             };
-            if let Some(again) = again {
-                let words = again
-                    .split_whitespace()
-                    .map(String::from)
-                    .collect::<Vec<_>>();
-                self.spawn_job(n, &again, &words)?;
+            if let Some((line, command)) = again {
+                self.spawn_job(n, &line, &command)?;
             }
         }
         acted
@@ -2904,25 +2997,26 @@ impl Session {
         let mut words = std::mem::take(&mut self.played_words);
         line.clear();
         line.push_str("play ");
-        let ran = (self.write_play_text(play, &mut line))
-            .and_then(|()| said(self, &line))
-            .and_then(|()| {
-                let mut count = 0;
-                for word in line.split_whitespace() {
-                    match words.get_mut(count) {
-                        Some(kept) => {
-                            kept.clear();
-                            kept.push_str(word);
-                        }
-                        None => words.push(word.to_string()),
-                    }
-                    count += 1;
+        let ran = (self.write_play_text(play, &mut line)).and_then(|()| said(self, &line));
+        // the move's words, after play
+        let mut count = 0;
+        for word in line.split_whitespace().skip(1) {
+            match words.get_mut(count) {
+                Some(kept) => {
+                    kept.clear();
+                    kept.push_str(word);
                 }
-                words.truncate(count);
-                self.run_one(&line, &words)
-            });
+                None => words.push(word.to_string()),
+            }
+            count += 1;
+        }
+        words.truncate(count);
+        let command = Command::Play { play: words };
+        let ran = ran.and_then(|()| self.run_one(&line, &command));
         self.played_line = line;
-        self.played_words = words;
+        if let Command::Play { play } = command {
+            self.played_words = play;
+        }
         ran
     }
 
@@ -2932,77 +3026,10 @@ impl Session {
     // not (they are analysis, which any change to the game ends); a command
     // that fails changes nothing, except gcg load, which keeps the game it
     // made up to the line that failed
-    fn run_one(&mut self, line: &str, words: &[String]) -> error::Returns<()> {
-        // short commands run and are logged as their long forms: +N is bonus N
-        if let Some(points) = words[0].strip_prefix('+') {
-            let words = (["bonus", points].map(String::from).into_iter())
-                .chain(words[1..].iter().cloned())
-                .collect::<Vec<_>>();
-            return self.run_one(&words.join(" "), &words);
-        }
-        let longer = match words[0].as_str() {
-            "r" => Some("rack"),
-            "p" => Some("play"),
-            "k" => Some("gen"),
-            "b" => Some("board"),
-            "l" => Some("list"),
-            "z" => Some("pause"),
-            "kz" => Some("kibitz"),
-            "<" => Some("back"),
-            ">" => Some("forward"),
-            "g" => Some("goto"),
-            "adj" => Some("adjust"),
-            _ => None,
-        };
-        if let Some(longer) = longer {
-            let words = std::iter::once(longer.to_string())
-                .chain(words[1..].iter().cloned())
-                .collect::<Vec<_>>();
-            return self.run_one(&words.join(" "), &words);
-        }
-        // a file (or the directory of cd) named from ~ or ~user is found in
-        // that home directory, the line logged as typed (none of these
-        // commands takes another word starting with ~); preset names a file
-        // only after --file, --tiles-file, or --board-file, or joined to one
-        // by =
-        const NAMES_FILES: &[&str] = &[
-            "cd", "cgp", "evict", "gcg", "infer", "klv", "kwg", "prune", "save",
-        ];
-        const PRESET_FILE_FLAGS: &[&str] = &["--file", "--tiles-file", "--board-file"];
-        let home = |at: usize, word: &str| -> Option<String> {
-            let path = |word| home_path(word).map(|path| path.to_string_lossy().into_owned());
-            if at == 0 {
-                None
-            } else if NAMES_FILES.contains(&words[0].as_str()) {
-                path(word)
-            } else if words[0] != "preset" {
-                None
-            } else if PRESET_FILE_FLAGS.contains(&words[at - 1].as_str()) {
-                path(word)
-            } else {
-                let (flag, file) = word.split_once('=')?;
-                (PRESET_FILE_FLAGS.contains(&flag))
-                    .then(|| path(file))
-                    .flatten()
-                    .map(|file| format!("{flag}={file}"))
-            }
-        };
-        let from_home;
-        let words = if (words.iter().enumerate()).any(|(at, word)| home(at, word).is_some()) {
-            from_home = (words.iter().enumerate())
-                .map(|(at, word)| home(at, word).unwrap_or_else(|| word.clone()))
-                .collect::<Vec<_>>();
-            &from_home[..]
-        } else {
-            words
-        };
-        let args = &words[1..];
+    fn run_one(&mut self, line: &str, command: &Command) -> error::Returns<()> {
         // what is logged: an empty String logs the line as it was typed
-        let logged = match words[0].as_str() {
-            "kwg" => {
-                let [path] = args else {
-                    return Err("kwg FILE".into());
-                };
+        let logged = match command {
+            Command::Kwg { file: path } => {
                 let kwg = match self.kwgs_read.get(path) {
                     Some(kwg) => kwg.clone(),
                     None => {
@@ -3028,12 +3055,7 @@ impl Session {
                 self.use_kwg(path, kwg)?;
                 String::new()
             }
-            "klv" => {
-                let (path, racks) = match args {
-                    [path] => (path, None),
-                    [path, racks] => (path, Some(racks)),
-                    _ => return Err("klv FILE [RACKS], or - for none".into()),
-                };
+            Command::Klv { file: path, racks } => {
                 // a rack table is read with its leaves, so it can only ever
                 // serve the leaves it came in with
                 let read_as = match racks {
@@ -3074,11 +3096,11 @@ impl Session {
                 }
                 String::new()
             }
-            "preset" => {
-                if args.is_empty() {
+            Command::Preset(rest) => {
+                if rest.words.is_empty() {
                     return Err(PRESET_USAGE.into());
                 }
-                let (game_args, named) = match preset_args(args) {
+                let (game_args, named) = match preset_args(&rest.words) {
                     Ok(parsed) => parsed,
                     // preset --help lists the flags, changing nothing
                     Err(err) if err.kind() == clap::error::ErrorKind::DisplayHelp => {
@@ -3111,14 +3133,14 @@ impl Session {
                 self.use_rules(std::sync::Arc::new(game_config))?;
                 String::new()
             }
-            "position" => self.position_command(args)?,
-            "new" => {
+            Command::Position(rest) => self.position_command(&rest.words)?,
+            Command::New { words: args } => {
                 const USAGE: &str = "new [SEED], or new same [SEED]";
                 // with same, the players keep this game's names; else they
                 // take their default names
-                let (same, args) = match args {
+                let (same, args) = match &args[..] {
                     [same, rest @ ..] if same == "same" => (true, rest),
-                    _ => (false, args),
+                    args => (false, args),
                 };
                 let seed = match args {
                     [] => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
@@ -3160,30 +3182,23 @@ impl Session {
                 self.board()?;
                 format!("new {}{seed}", if same { "same " } else { "" })
             }
-            "nonstandard" => {
-                let on = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                    ["on"] => true,
-                    ["off"] => false,
-                    _ => return Err("nonstandard on|off".into()),
-                };
+            Command::Nonstandard { on } => {
+                let on = *on == commands::OnOff::On;
                 self.change(|game| {
                     game.as_mut().ok_or("no game: new first")?.nonstandard = on;
                     Ok(())
                 })?;
                 String::new()
             }
-            "rack" => {
-                const USAGE: &str = "rack TILES, or rack N TILES, - for none";
-                let (seat, tiles) = match args {
-                    [tiles] => (None, tiles),
-                    [n, tiles] => {
-                        let n = n.parse::<usize>().map_err(|_| USAGE)?;
+            Command::Rack { n, tiles } => {
+                let seat = match *n {
+                    None => None,
+                    Some(n) => {
                         if !(1..=self.seats.len()).contains(&n) {
                             return Err(format!("player 1 to {}", self.seats.len()).into());
                         }
-                        (Some(n - 1), tiles)
+                        Some(n - 1)
                     }
-                    _ => return Err(USAGE.into()),
                 };
                 let mut rack = Vec::new();
                 if tiles != "-" {
@@ -3192,9 +3207,9 @@ impl Session {
                 self.type_rack(seat, rack)?;
                 String::new()
             }
-            "play" => {
+            Command::Play { play: args } => {
                 // a number alone is a move of the last list of moves shown
-                if let [n] = args
+                if let [n] = &args[..]
                     && let Ok(n) = n.parse::<usize>()
                 {
                     return self.play_listed(n);
@@ -3248,12 +3263,9 @@ impl Session {
                 }
                 String::new()
             }
-            "end" => {
+            Command::End => {
                 // declare the game over here; the shell cannot see the end
                 // while a seat given holds tiles it was not told of
-                if !args.is_empty() {
-                    return Err("end".into());
-                }
                 if self.final_scores.is_some() {
                     return Err("the game is over".into());
                 }
@@ -3268,7 +3280,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "withdraw" | "bonus" | "challenge" => {
+            Command::Withdraw | Command::Bonus { .. } | Command::Challenge { .. } => {
                 // for a challenge, what the last move's words say: the board
                 // before it and the move as played; the words challenged, the
                 // ones given (each a word it made), else every word it made;
@@ -3276,7 +3288,7 @@ impl Session {
                 // nonstandard game takes) does not stand, whatever its words;
                 // an exchange makes no word, and one the rules allow stands at
                 // no cost to the challenger
-                let challenged = if words[0] == "challenge" {
+                let challenged = if let Command::Challenge { words: args } = command {
                     let game = self.game.as_ref().ok_or("no game: new first")?;
                     let turn = game.at.checked_sub(1).map(|at| &game.turns[at]);
                     let turn = turn.ok_or("no move to challenge")?;
@@ -3377,11 +3389,9 @@ impl Session {
                         Ok(points)
                     }
                 };
-                let bonus = match (words[0].as_str(), args, &challenged) {
-                    ("bonus", [points], _) => Some(points.parse::<i32>()?),
-                    ("bonus", _, _) => return Err("bonus POINTS".into()),
-                    ("withdraw", [_, ..], _) => return Err("withdraw takes nothing more".into()),
-                    (_, _, Some((true, _, false, ..))) => match self.challenge_rule {
+                let bonus = match (command, &challenged) {
+                    (Command::Bonus { points }, _) => Some(*points),
+                    (_, Some((true, _, false, ..))) => match self.challenge_rule {
                         ChallengeRule::Bonus { points, per_word } => Some(cost(points, per_word)?),
                         _ => None,
                     },
@@ -3409,7 +3419,7 @@ impl Session {
                         Ok(text)
                     })
                     .transpose()?;
-                let by_hand = words[0] == "withdraw";
+                let by_hand = matches!(command, Command::Withdraw);
                 let withdraw = by_hand || words_stand == Some(false);
                 // after the game's last move there is no turn to lose
                 let lose_turn = words_stand == Some(true)
@@ -3523,15 +3533,11 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "lost" => {
+            Command::Lost { n } => {
                 // what a challenge under triple does, by hand: player N lost
                 // the game on a challenge of the last move, with the scores as
                 // they are
-                const USAGE: &str = "lost N, for player N";
-                let [n] = args else {
-                    return Err(USAGE.into());
-                };
-                let n = n.parse::<usize>().map_err(|_| USAGE)?;
+                let n = *n;
                 if !(1..=self.seats.len()).contains(&n) {
                     return Err(format!("player 1 to {}", self.seats.len()).into());
                 }
@@ -3550,38 +3556,23 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "nick" => {
+            Command::Nick {
+                default,
+                n,
+                name,
+                nick,
+            } => {
                 const USAGE: &str =
                     "nick [--default] N NAME [--nick NICK], or nick [--default] N --nick NICK";
                 // with --default, the names a new game gives the seat; else
-                // this game's. The flags go anywhere after nick, each once,
-                // --nick taking the word after it, which is no flag
-                let (mut default, mut nick, mut rest) = (false, None, Vec::new());
-                let mut words = args.iter();
-                while let Some(word) = words.next() {
-                    match word.as_str() {
-                        "--default" if default => return Err(USAGE.into()),
-                        "--default" => default = true,
-                        "--nick" if nick.is_some() => return Err(USAGE.into()),
-                        "--nick" => {
-                            let value = words.next().filter(|value| !value.starts_with("--"));
-                            nick = Some(value.ok_or(USAGE)?);
-                        }
-                        _ => rest.push(word),
-                    }
-                }
-                // with no NAME, the nickname alone, and no full name
-                let (n, name) = match rest[..] {
-                    [n, name] => (n, Some(name)),
-                    [n] if nick.is_some() => (n, None),
-                    _ => return Err(USAGE.into()),
-                };
-                let n = n.parse::<usize>().map_err(|_| USAGE)?;
+                // this game's. With no NAME, the nickname alone, and no full
+                // name
+                let n = *n;
                 if !(1..=self.seats.len()).contains(&n) {
                     return Err(format!("player 1 to {}", self.seats.len()).into());
                 }
                 // the full name, its words a space apart as GCG keeps them
-                let full = name.map_or_else(String::new, |name| {
+                let full = name.as_ref().map_or_else(String::new, |name| {
                     name.split_whitespace().collect::<Vec<_>>().join(" ")
                 });
                 let nickname = match nick {
@@ -3601,7 +3592,7 @@ impl Session {
                             .into(),
                     );
                 }
-                let names = if default {
+                let names = if *default {
                     &mut self.default_names
                 } else {
                     &mut self.names
@@ -3611,27 +3602,19 @@ impl Session {
                 self.log.push(line);
                 return Ok(());
             }
-            "rotate" => {
-                if !args.is_empty() {
-                    return Err("rotate".into());
-                }
+            Command::Rotate => {
                 self.rotations += 1;
                 // logged; the players move at the next new, so the position
                 // shown, and what is found of it, stay
                 self.log.push(line);
                 return Ok(());
             }
-            "time" => {
+            Command::Time { n, points } => {
                 // at any point of the game, counted in its final scores
-                const USAGE: &str = "time N POINTS (below 0 to give them back)";
-                let [n, points] = args else {
-                    return Err(USAGE.into());
-                };
-                let n = n.parse::<usize>().map_err(|_| USAGE)?;
+                let (n, points) = (*n, *points);
                 if !(1..=self.seats.len()).contains(&n) {
                     return Err(format!("player 1 to {}", self.seats.len()).into());
                 }
-                let points = points.parse::<i32>().map_err(|_| USAGE)?;
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     let last = game.at.checked_sub(1).ok_or("no move before")?;
@@ -3649,16 +3632,11 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "penalty" => {
-                const USAGE: &str = "penalty N POINTS (below 0 to give points)";
-                let [n, points] = args else {
-                    return Err(USAGE.into());
-                };
-                let n = n.parse::<usize>().map_err(|_| USAGE)?;
+            Command::Penalty { n, points } => {
+                let (n, points) = (*n, *points);
                 if !(1..=self.seats.len()).contains(&n) {
                     return Err(format!("player 1 to {}", self.seats.len()).into());
                 }
-                let points = points.parse::<i32>().map_err(|_| USAGE)?;
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     let last = game.at.checked_sub(1).ok_or("no move before")?;
@@ -3676,12 +3654,8 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "adjust" => {
-                const USAGE: &str = "adjust POINTS (below 0 for fewer)";
-                let [points] = args else {
-                    return Err(USAGE.into());
-                };
-                let points = points.parse::<i32>().map_err(|_| USAGE)?;
+            Command::Adjust { points } => {
+                let points = *points;
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     let last = game.at.checked_sub(1).ok_or("no move before")?;
@@ -3706,11 +3680,8 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "note" => {
-                if args.is_empty() {
-                    return Err("note TEXT".into());
-                }
-                let text = args.join(" ");
+            Command::Note { text } => {
+                let text = text.join(" ");
                 let read = gcg_moves(&format!("#note {text}"));
                 if !matches!(read.as_deref(), Ok([GcgMove { kind: GcgKind::Note(back), .. }]) if *back == text)
                 {
@@ -3742,7 +3713,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "lines" => {
+            Command::Lines => {
                 let game = self.game.as_ref().ok_or("no game: new first")?;
                 let mut out = self.out();
                 if game.lines.is_empty() {
@@ -3770,11 +3741,8 @@ impl Session {
                 }
                 return Ok(());
             }
-            "line" => {
-                let [k] = args else {
-                    return Err("line K".into());
-                };
-                let k = k.parse::<usize>()?;
+            Command::Line { k } => {
+                let k = *k;
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     if game.lines.is_empty() {
@@ -3801,98 +3769,73 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "challenges" => {
-                const USAGE: &str = "challenges double, triple, bonus POINTS [word | turn], minus POINTS [word | turn], or single";
-                let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-                self.challenge_rule = match args.as_slice() {
-                    ["double"] => ChallengeRule::Double,
-                    ["triple"] => ChallengeRule::Triple,
-                    ["single"] => ChallengeRule::Bonus {
+            Command::Challenges { rule } => {
+                // a word's bonus or minus by default
+                let per_word = |per: &Option<commands::Per>| *per != Some(commands::Per::Turn);
+                self.challenge_rule = match rule {
+                    commands::ChallengeRule::Double => ChallengeRule::Double,
+                    commands::ChallengeRule::Triple => ChallengeRule::Triple,
+                    commands::ChallengeRule::Single => ChallengeRule::Bonus {
                         points: 0,
                         per_word: false,
                     },
-                    [kind @ ("bonus" | "minus"), points, per @ ..] => {
-                        let points = points.parse().map_err(|_| USAGE)?;
-                        let per_word = match per {
-                            ["turn"] => false,
-                            [] | ["word"] => true,
-                            _ => return Err(USAGE.into()),
-                        };
-                        if *kind == "bonus" {
-                            ChallengeRule::Bonus { points, per_word }
-                        } else {
-                            ChallengeRule::Minus { points, per_word }
-                        }
-                    }
-                    _ => return Err(USAGE.into()),
+                    commands::ChallengeRule::Bonus { points, per } => ChallengeRule::Bonus {
+                        points: *points,
+                        per_word: per_word(per),
+                    },
+                    commands::ChallengeRule::Minus { points, per } => ChallengeRule::Minus {
+                        points: *points,
+                        per_word: per_word(per),
+                    },
                 };
                 // logged; only a challenge reads the rule, so the sim and the
                 // endgame's solves stay
                 self.log.push(line);
                 return Ok(());
             }
-            "infer" if args.first().is_some_and(|word| word == "fuzz") => {
-                self.infer_fuzz_setting(args)?;
-                String::new()
-            }
-            "infer" if args.first().is_some_and(|word| word == "passes") => {
-                self.infer_passes_setting(args)?;
-                String::new()
-            }
-            "infer" if args.first().is_some_and(|word| word == "show") => {
-                let mut out = self.out();
-                return self.infer_show(args, &mut out);
-            }
-            "infer" if args.first().is_some_and(|word| word == "export") => {
-                let (path, replace) = match args {
-                    [_, path] => (path, false),
-                    [_, path, replace] if replace == "replace" => (path, true),
-                    _ => return Err("infer export FILE [replace]".into()),
-                };
-                return self.infer_export(path, replace);
-            }
-            "infer" if args.first().is_some_and(|word| word == "import") => {
-                let [_, path] = args else {
-                    return Err("infer import FILE".into());
-                };
-                let mut out = self.out();
-                return self.infer_import(path, &mut out);
-            }
-            "infer" => {
-                const USAGE: &str = "infer mover|public";
-                self.public_view = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                    ["mover"] => false,
-                    ["public"] => true,
-                    _ => return Err(USAGE.into()),
-                };
-                String::new()
-            }
-            "progress" => {
-                self.quiet = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                    ["on"] => false,
-                    ["off"] => true,
-                    _ => return Err("progress on|off".into()),
-                };
+            Command::Infer { view, what } => match what {
+                Some(commands::Infer::Fuzz { fuzz }) => {
+                    self.infer_fuzz_setting(*fuzz)?;
+                    String::new()
+                }
+                // whether a pass weighs the racks too, as a placement or an
+                // exchange does (off at first)
+                Some(commands::Infer::Passes { on }) => {
+                    self.weigh_passes = *on == commands::OnOff::On;
+                    String::new()
+                }
+                Some(commands::Infer::Show { n }) => {
+                    let mut out = self.out();
+                    return self.infer_show(*n, &mut out);
+                }
+                Some(commands::Infer::Export { file, replace }) => {
+                    return self.infer_export(file, *replace);
+                }
+                Some(commands::Infer::Import { file }) => {
+                    let mut out = self.out();
+                    return self.infer_import(file, &mut out);
+                }
+                None => {
+                    self.public_view = matches!(view, Some(commands::View::Public));
+                    String::new()
+                }
+            },
+            Command::Progress { on } => {
+                self.quiet = *on == commands::OnOff::Off;
                 return Ok(());
             }
-            "player" => {
-                const USAGE: &str =
-                    "player N human, player N given, or player N bot [PICKER] [SETTINGS]";
-                let [n, kind @ ..] = args else {
-                    return Err(USAGE.into());
-                };
-                let n = n.parse::<usize>().map_err(|_| USAGE)?;
+            Command::Player { n, kind } => {
+                let n = *n;
                 if !(1..=self.seats.len()).contains(&n) {
                     return Err(format!("player 1 to {}", self.seats.len()).into());
                 }
                 let seat = match kind {
-                    [kind] if kind == "human" => Seat::Human,
-                    [kind] if kind == "given" => Seat::Given,
-                    [first, ..] if first == "bot" => match self.parse_bot(kind)? {
+                    commands::SeatKind::Human => Seat::Human,
+                    commands::SeatKind::Given => Seat::Given,
+                    commands::SeatKind::Bot(rest) => match self.parse_bot(&rest.words)? {
                         Some(bot) => Seat::Bot(Box::new(bot)),
                         None => return Ok(()),
                     },
-                    _ => return Err(USAGE.into()),
                 };
                 let before = std::mem::replace(&mut self.seats[n - 1], seat);
                 if let Err(e) = self.rebuild() {
@@ -3902,13 +3845,8 @@ impl Session {
                 }
                 String::new()
             }
-            "back" | "forward" => {
-                let back = words[0] == "back";
-                let n = match args {
-                    [] => 1,
-                    [n] => n.parse::<usize>()?,
-                    _ => return Err(format!("{} [N]", words[0]).into()),
-                };
+            Command::Back { n } | Command::Forward { n } => {
+                let (back, n) = (matches!(command, Command::Back { .. }), *n);
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     game.at = if back {
@@ -3926,14 +3864,11 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "goto" => {
-                let [n] = args else {
-                    return Err("goto N|end".into());
-                };
+            Command::Goto { n } => {
                 // the end of move N, the start of move N + 1; end, the last
-                let n = match n.as_str() {
-                    "end" => None,
-                    n => Some(n.parse::<usize>().map_err(|_| "goto N|end")?),
+                let n = match *n {
+                    commands::Upto::End => None,
+                    commands::Upto::Move(n) => Some(n),
                 };
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
@@ -3948,10 +3883,7 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "undo" => {
-                if !args.is_empty() {
-                    return Err("undo takes nothing more".into());
-                }
+            Command::Undo => {
                 // undo the last thing done at the move shown: a rack given to
                 // the side to move and not yet played from; else the last
                 // thing done to the move after it was played; else the move
@@ -3977,8 +3909,8 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            "bot" => {
-                let Some(bot) = self.parse_bot(words)? else {
+            Command::Bot(rest) => {
+                let Some(bot) = self.parse_bot(&rest.words)? else {
                     return Ok(());
                 };
                 let play = self.bot_move(&bot.args, &bot.files)?;
@@ -3993,7 +3925,8 @@ impl Session {
                     Ok(())
                 });
             }
-            "endgame" => {
+            Command::Endgame(rest) => {
+                let args = &rest.words[..];
                 if self.game.is_none() {
                     return Err("no game: new first".into());
                 }
@@ -4072,62 +4005,55 @@ impl Session {
                 }
                 return Ok(());
             }
-            "show" => return self.show(),
-            "board" => return self.board(),
-            "list" => return self.list(args),
-            "pause" => {
-                if !args.is_empty() {
-                    return Err("pause takes nothing more".into());
-                }
-                return Err("nothing runs in the background".into());
-            }
-            "hooks" => return self.hooks(args, &mut std::io::stdout()),
-            "coordinates" => {
+            Command::Show => return self.show(),
+            Command::Board => return self.board(),
+            Command::List(rest) => return self.list(&rest.words),
+            Command::Pause => return Err("nothing runs in the background".into()),
+            Command::Hooks(rest) => return self.hooks(&rest.words, &mut std::io::stdout()),
+            Command::Coordinates { which } => {
                 let mut out = self.out();
-                return self.coordinates_command(args, &mut out);
+                return self.coordinates_command(which.clone(), &mut out);
             }
-            "check" => return self.check(args, &mut std::io::stdout()),
-            "value" => return self.value(args, &mut std::io::stdout()),
-            "score" => return self.score(args, &mut std::io::stdout()),
-            "prune" => return self.prune(args, &mut std::io::stdout()),
-            "memory" => return self.memory_command(args, &mut std::io::stdout()),
-            "evict" => return self.evict_command(args),
-            "threats" => {
+            Command::Check { words } => return self.check(words, &mut std::io::stdout()),
+            Command::Value { tiles } => return self.value(tiles, &mut std::io::stdout()),
+            Command::Score { moves } => return self.score(moves, &mut std::io::stdout()),
+            Command::Prune {
+                file,
+                replace,
+                pays,
+            } => {
+                let uses = pays.as_ref().map(|commands::Pays::Pays { uses }| *uses);
+                return self.prune((file.as_deref(), *replace), uses, &mut std::io::stdout());
+            }
+            Command::Memory { cap } => {
+                return self.memory_command(cap.as_ref(), &mut std::io::stdout());
+            }
+            Command::Evict { what } => return self.evict_command(what),
+            Command::Threats(rest) => {
                 let mut out = self.out();
-                return self.threats_command(args, &mut out);
+                return self.threats_command(&rest.words, &mut out);
             }
-            "gen" => {
-                let [n] = args else {
-                    return Err("gen N".into());
-                };
-                return self.best_moves(n.parse::<usize>()?);
-            }
-            "kibitz" => {
-                const USAGE: &str = "kibitz N|off";
-                self.kibitz = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                    ["off"] => None,
-                    [n] => Some(n.parse().map_err(|_| USAGE)?),
-                    _ => return Err(USAGE.into()),
+            Command::Gen { n } => return self.best_moves(*n),
+            Command::Kibitz { n } => {
+                self.kibitz = match *n {
+                    commands::Kibitz::Off => None,
+                    commands::Kibitz::Moves(n) => Some(n),
                 };
                 // a setting, logged, that leaves the game and its analysis as
                 // they are; it lists the moves now, if it can
                 self.log.push(line);
                 return self.kibitz(true);
             }
-            "reply" => return self.reply_command(args),
-            "pwd" => {
-                if !args.is_empty() {
-                    return Err("pwd takes nothing more".into());
-                }
+            Command::Reply(rest) => return self.reply_command(&rest.words),
+            Command::Pwd => {
                 let dir = std::env::current_dir()?;
                 writeln!(self.out(), "{}", dir.display())?;
                 return Ok(());
             }
-            "cd" => {
-                let dir = match args {
-                    [] => std::env::home_dir().ok_or("cd DIR (no home directory to go to)")?,
-                    [dir] => std::path::PathBuf::from(dir),
-                    _ => return Err("cd [DIR]".into()),
+            Command::Cd { dir } => {
+                let dir = match dir {
+                    None => std::env::home_dir().ok_or("cd DIR (no home directory to go to)")?,
+                    Some(dir) => std::path::PathBuf::from(dir),
                 };
                 std::env::set_current_dir(&dir)
                     .map_err(|err| format!("cd {}: {err}", dir.display()))?;
@@ -4136,29 +4062,27 @@ impl Session {
                 self.log.push(line);
                 return Ok(());
             }
-            "review" => {
+            Command::Review(rest) => {
                 let mut out = self.out();
-                return self.review(args, &mut out);
+                return self.review(&rest.words, &mut out);
             }
-            "log" => {
+            Command::Log => {
                 let mut out = self.out();
                 for line in self.log.lines() {
                     writeln!(out, "{line}")?;
                 }
                 return Ok(());
             }
-            "save" => {
+            Command::Save { file, replace } => {
                 // the commands' own file is written over, as is any file with
                 // replace; another file is written only if new
                 let own = self.log.file.clone();
-                let (path, replace) = match args {
-                    [] => (own.ok_or("save FILE: the commands have no file yet")?, true),
-                    [path] => (
+                let (path, replace) = match file {
+                    None => (own.ok_or("save FILE: the commands have no file yet")?, true),
+                    Some(path) => (
                         std::path::PathBuf::from(path),
-                        own.is_some() && file_named(path) == own,
+                        replace.is_some() || own.is_some() && file_named(path) == own,
                     ),
-                    [path, replace] if replace == "replace" => (path.into(), true),
-                    _ => return Err("save [FILE [replace]]".into()),
                 };
                 let path = path_to_write(path, replace);
                 wolges::whole_file::write_whole(&path, replace, |file| {
@@ -4171,8 +4095,8 @@ impl Session {
                 self.mark_saved();
                 return Ok(());
             }
-            "gcg" => {
-                return match args {
+            Command::Gcg(rest) => {
+                return match &rest.words[..] {
                     [save, words @ ..]
                         if save == "save" && let Some((path, shown, replace)) = gcg_save_words(words) =>
                     {
@@ -4236,8 +4160,9 @@ impl Session {
                             .into()),
                 };
             }
-            "cgp" => return self.cgp_command(args),
-            "sim" if args.first().is_some_and(|word| word == "endgame") => {
+            Command::Cgp { what } => return self.cgp_command(what),
+            Command::Sim(rest) if rest.words.first().is_some_and(|word| word == "endgame") => {
+                let args = &rest.words[..];
                 const USAGE: &str = "sim endgame PLIES [BAG] | off";
                 self.sim_endgame = match &args[1..] {
                     [off] if off == "off" => None,
@@ -4254,7 +4179,8 @@ impl Session {
                 self.sim_kept = None;
                 String::new()
             }
-            "sim" if args.first().is_some_and(|word| word == "emptying") => {
+            Command::Sim(rest) if rest.words.first().is_some_and(|word| word == "emptying") => {
+                let args = &rest.words[..];
                 const USAGE: &str = "sim emptying MOVES PLIES | off";
                 self.sim_emptying = match &args[1..] {
                     [off] if off == "off" => None,
@@ -4268,7 +4194,8 @@ impl Session {
                 self.sim_kept = None;
                 String::new()
             }
-            "sim" if args.first().is_some_and(|word| word == "exact") => {
+            Command::Sim(rest) if rest.words.first().is_some_and(|word| word == "exact") => {
+                let args = &rest.words[..];
                 self.sim_exact = match &args[1..] {
                     [on] if on == "on" => true,
                     [off] if off == "off" => false,
@@ -4278,8 +4205,19 @@ impl Session {
                 self.sim_kept = None;
                 String::new()
             }
-            "sim" => return self.sim_command(args),
-            _ => return Err("no such command, help for the commands".into()),
+            Command::Sim(rest) => return self.sim_command(&rest.words),
+            // the shell's own commands, which main_shell runs
+            Command::Help { .. }
+            | Command::Size
+            | Command::Source { .. }
+            | Command::Ps
+            | Command::Fg { .. }
+            | Command::Bg
+            | Command::Kill { .. }
+            | Command::Wait { .. }
+            | Command::Sleep { .. }
+            | Command::Timeout { .. }
+            | Command::Exit => return Err("no such command, help for the commands".into()),
         };
         self.log
             .push(if logged.is_empty() { line } else { &logged });
@@ -6044,12 +5982,13 @@ impl Session {
         Ok(())
     }
 
-    // the bot words name (the first word its name, as bot or player N bot
-    // takes it): its picker, hasty if none, and its settings, each checked as
-    // the leave program checks a seat's, its files read; none, its settings
+    // the bot words name (the words after bot, as bot or player N bot takes
+    // them): its picker, hasty if none, and its settings, each checked as the
+    // leave program checks a seat's, its files read; none, its settings
     // listed, when asked for --help
     fn parse_bot(&self, words: &[String]) -> error::Returns<Option<Bot>> {
         use clap::Parser as _;
+        let words = std::iter::once("bot").chain(words.iter().map(String::as_str));
         let bot = match move_picker::BotArgs::try_parse_from(words) {
             Ok(bot) => bot,
             Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
@@ -6572,22 +6511,35 @@ impl Session {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        self.run_one(line, &words)
+        match self.parsed(&words)? {
+            Some(command) => self.run_one(line, &command),
+            None => Ok(()),
+        }
     }
 
     // run, as run_line runs it, the nick command that names a seat so (by its
     // nickname alone where it has no full name), its words quoted in the line
     // logged as source splits them
     fn run_nick(&mut self, seat: usize, nickname: &str, full: &str) -> error::Returns<()> {
-        let n = (seat + 1).to_string();
+        let n = seat + 1;
         if full.is_empty() {
             let line = format!("nick {n} --nick {}", quoted(nickname));
-            let words = ["nick", &n, "--nick", nickname].map(String::from);
-            return self.run_one(&line, &words);
+            let command = Command::Nick {
+                default: false,
+                n,
+                name: None,
+                nick: Some(nickname.to_string()),
+            };
+            return self.run_one(&line, &command);
         }
         let line = format!("nick {n} {} --nick {}", quoted(full), quoted(nickname));
-        let words = ["nick", &n, full, "--nick", nickname].map(String::from);
-        self.run_one(&line, &words)
+        let command = Command::Nick {
+            default: false,
+            n,
+            name: Some(full.to_string()),
+            nick: Some(nickname.to_string()),
+        };
+        self.run_one(&line, &command)
     }
 
     // a GCG file's line, as run_line runs it; one only a nonstandard game
@@ -8985,20 +8937,34 @@ pub(crate) mod tests {
         assert!(made_gone.upgrade().is_none());
     }
 
+    // a line's words read as main_shell reads them, then run as it runs them,
+    // typed or from a file: the job it started or went on with
+    pub(crate) fn run_words(
+        session: &mut Session,
+        line: &str,
+        words: &[String],
+        typed: bool,
+    ) -> error::Returns<Option<usize>> {
+        match session.read(line, words, typed)? {
+            Some((line, command)) => session.run(&line, &command, typed),
+            None => Ok(None),
+        }
+    }
+
     // a line as typed
     pub(crate) fn run(session: &mut Session, line: &str) -> error::Returns<()> {
         let words = line
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        session.run(line, &words, true).map(|_| ())
+        run_words(session, line, &words, true).map(|_| ())
     }
 
     // a line as typed, its words split as the shell splits them (quotes
     // grouping a word)
     pub(crate) fn run_split(session: &mut Session, line: &str) -> error::Returns<()> {
         let words = shell_words::split(line)?;
-        session.run(line, &words, true).map(|_| ())
+        run_words(session, line, &words, true).map(|_| ())
     }
 
     // a word quoted is split back into that word
@@ -9029,7 +8995,7 @@ pub(crate) mod tests {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        session.run(line, &words, false).map(|_| ())
+        run_words(session, line, &words, false).map(|_| ())
     }
 
     // a rules line makes its rules each time it runs, and the session holds
@@ -9065,35 +9031,6 @@ pub(crate) mod tests {
             failed
         };
         assert_eq!(failed(&mut session, "preset"), PRESET_USAGE);
-        for (line, why) in [
-            (
-                "preset --file",
-                "a value is required for '--file <FILE>' but none was supplied",
-            ),
-            ("preset english mixed", "unexpected argument 'mixed' found"),
-            (
-                "preset english --jumbled",
-                "unexpected argument '--jumbled' found",
-            ),
-            (
-                "preset english --file a",
-                "the argument '[NAME]' cannot be used with '--file <FILE>'",
-            ),
-            (
-                "preset english --tiles english --tiles-file a",
-                "the argument '--tiles <NAME>' cannot be used with '--tiles-file <FILE>'",
-            ),
-            (
-                "preset english --rules jumbled --rules classic",
-                "the argument '--rules <classic|jumbled|woadwage|jumbled-woadwage>' cannot be used multiple times",
-            ),
-        ] {
-            assert_eq!(
-                failed(&mut session, line),
-                format!("{PRESET_USAGE} ({why})"),
-                "{line}"
-            );
-        }
         for (line, why) in [
             (
                 "preset --file english",
@@ -9270,7 +9207,6 @@ pub(crate) mod tests {
         ));
         let dims = [&jumbled, &english].map(|rules| rules.board_layout().dim());
         assert_eq!(dims.map(|dim| (dim.rows, dim.cols)), [(15, 15); 2]);
-        assert!(run(&mut session, "preset english mixed").is_err());
     }
 
     // the tables built for rules are let go when the rules change, those built
@@ -10029,13 +9965,9 @@ pub(crate) mod tests {
         }
         let before = log_of(&first).len();
         for bad in [
-            "bot sim 30",
-            "bot simmer --iters -1",
-            "bot think",
             "bot hasty --window 2",
             "bot deft --time-ms 9",
             "bot hasty --fuzz-by-bag",
-            "bot hasty --tilt -6",
             "bot hasty --winpct no-such-table.csv",
         ] {
             assert!(run(&mut first, bad).is_err(), "{bad}");
@@ -10047,14 +9979,9 @@ pub(crate) mod tests {
     #[inline]
     fn a_seat_keeps_its_bot_and_shows_it_by_its_settings() {
         let mut session = session();
-        for bad in [
-            "player 2 bot sim 30",
-            "player 2 bot think",
-            "player 2 bot hasty --window 2",
-        ] {
-            assert!(run(&mut session, bad).is_err(), "{bad}");
-            assert!(matches!(session.seats[1], Seat::Human), "{bad}");
-        }
+        let bad = "player 2 bot hasty --window 2";
+        assert!(run(&mut session, bad).is_err(), "{bad}");
+        assert!(matches!(session.seats[1], Seat::Human), "{bad}");
         for (line, shown) in [
             ("player 2 bot", "bot hasty"),
             ("player 2 bot deft", "bot deft"),
@@ -10154,7 +10081,6 @@ pub(crate) mod tests {
         run(&mut session, &format!("play exch {one}")).unwrap();
         let turn = session.game.as_ref().unwrap().turns.last().unwrap();
         assert!(matches!(&turn.play, movegen::Play::Exchange { tiles } if tiles[..] == rack[..1]));
-        assert!(run(&mut session, "nonstandard maybe").is_err());
     }
 
     #[test]
@@ -10371,7 +10297,6 @@ pub(crate) mod tests {
         // a sim with no candidate in runs nothing and shows nothing
         run(&mut session, "sim 16").unwrap();
         run(&mut session, "sim show 3").unwrap();
-        assert!(run(&mut session, "sim show").is_err());
         // one held out already is only unpinned
         run(&mut session, &format!("sim drop {}", texts[0])).unwrap();
         assert_eq!(running(&mut session), 0);
@@ -10388,7 +10313,6 @@ pub(crate) mod tests {
             run(&mut session, line).unwrap();
         }
         let before = snapshot(&session);
-        assert!(run(&mut session, "sim").is_err());
         run(&mut session, "sim 32").unwrap();
         let found = session
             .sim_found(32, 32, std::time::Instant::now())
@@ -11656,13 +11580,6 @@ pub(crate) mod tests {
         assert_eq!(fourth.state.players[1].score, before);
         let text = round_trip(&fourth);
         assert!(text.contains(" (challenge) +0 "), "{text}");
-        for bad in [
-            "challenges bonus",
-            "challenges bonus 5 words",
-            "challenges single 0",
-        ] {
-            assert!(run(&mut fourth, bad).is_err(), "{bad}");
-        }
     }
 
     #[test]
@@ -11725,9 +11642,6 @@ pub(crate) mod tests {
         run(&mut third, "challenge").unwrap();
         assert!(third.game.as_ref().unwrap().turns[1].withdrawn());
         assert_eq!(points(&third)[0], challenger);
-        for bad in ["challenges minus", "challenges minus 10 words"] {
-            assert!(run(&mut third, bad).is_err(), "{bad}");
-        }
     }
 
     #[test]
@@ -11807,20 +11721,8 @@ pub(crate) mod tests {
             "nick 3 cy",
             "nick 1 a:b",
             "nick 1 #c",
-            "nick 1",
-            "nick 1 Ann Example",
             r#"nick 1 "a b" --nick "c d""#,
-            "nick 1 ann --nick",
-            "nick 1 ann --nick a --nick b",
-            "nick 1 --nick a --nick",
-            "nick 1 --nick",
-            "nick 1 ann --nick --nick",
             "nick --default 3 cy",
-            "nick --default 1",
-            "nick --default --default 1 cy",
-            "nick 1 --default --default",
-            "nick 1 --nick --default",
-            "nickname 1 ann",
         ] {
             assert!(run_split(&mut first, bad).is_err(), "{bad}");
         }
@@ -11870,7 +11772,6 @@ pub(crate) mod tests {
         assert_eq!(names(&session), ["ZedExample", "bob"]);
         run(&mut session, "new same").unwrap();
         assert_eq!(names(&session), ["ZedExample", "bob"]);
-        assert!(run(&mut session, "new same 7 8").is_err());
         run(&mut session, "new 7").unwrap();
         assert_eq!(names(&session), ["ZedExample", "oppo"]);
         // a GCG file's game has the file's names, whatever the defaults (its
@@ -12016,9 +11917,7 @@ pub(crate) mod tests {
             Some(vec![before[0], before[1] - points(7)])
         );
         run(&mut first, "time 2 3").unwrap();
-        for bad in ["time 3 10", "time 1"] {
-            assert!(run(&mut first, bad).is_err(), "{bad}");
-        }
+        assert!(run(&mut first, "time 3 10").is_err());
         let after = first.final_scores.clone().unwrap();
         assert_eq!(after, [before[0], before[1] - points(10)]);
         // kept through back and forward
@@ -12654,15 +12553,9 @@ pub(crate) mod tests {
             .map(|valued| valued.play.clone())
             .collect::<Vec<_>>();
         for (words, stopped) in [
-            (&["bot", "hasty", "--endgame", "solve"][..], true),
-            (
-                &["bot", "simmer", "--iters", "8", "--endgame", "solve"][..],
-                true,
-            ),
-            (
-                &["bot", "deft", "--endgame", "solve", "--time-ms", "1"][..],
-                false,
-            ),
+            (&["hasty", "--endgame", "solve"][..], true),
+            (&["simmer", "--iters", "8", "--endgame", "solve"][..], true),
+            (&["deft", "--endgame", "solve", "--time-ms", "1"][..], false),
         ] {
             let words = words
                 .iter()
@@ -13060,7 +12953,7 @@ pub(crate) mod tests {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        session.run(line, &words, true).unwrap()
+        run_words(session, line, &words, true).unwrap()
     }
 
     // job n's session, once its thread has ended
@@ -13112,8 +13005,8 @@ pub(crate) mod tests {
         let n = typed.new_job(&Work::Endgame).unwrap();
         let stop = typed.job_slot(n).unwrap().stop;
         stop.store(true, seq_cst);
-        let words = ["endgame".to_string()];
-        typed.spawn_job(n, "endgame", &words).unwrap();
+        let command = Command::Endgame(commands::Rest { words: Vec::new() });
+        typed.spawn_job(n, "endgame", &command).unwrap();
         let job = job_after(&mut typed, n);
         stop.store(false, seq_cst);
         assert!(!answered_at_once(job, &state).0);
@@ -13264,7 +13157,10 @@ pub(crate) mod tests {
             .map(String::from)
             .collect::<Vec<_>>();
         session.live = true;
-        session.run_one(line, &words)
+        match session.parsed(&words)? {
+            Some(command) => session.run_one(line, &command),
+            None => Ok(()),
+        }
     }
 
     #[test]
@@ -13410,7 +13306,6 @@ pub(crate) mod tests {
         run(&mut session, "sim z 0.05").unwrap();
         run(&mut session, "sim 8").unwrap();
         assert_eq!(session.sim.as_ref().unwrap().sim.iterations(), 24);
-        assert!(run(&mut session, "sim prune 4 2").is_err());
         run(&mut session, GAME[2]).unwrap();
         assert!(session.sim.is_none());
     }
@@ -13923,15 +13818,13 @@ pub(crate) mod tests {
         );
     }
 
-    // a move's reply is refused before a game; on a board holding every tile
-    // but 20, the side to move's seven of A, E, and T among them, it is listed
-    // by draw odds, then by what the opponent's last move (a pass) kept, as a
-    // sim draws their rack; a count that is not one is refused
+    // on a board holding every tile but 20, the side to move's seven of A, E,
+    // and T among them, a move's reply is listed by draw odds, then by what
+    // the opponent's last move (a pass) kept, as a sim draws their rack
     #[test]
     #[inline]
     fn reply_lists_the_best_moves_each_with_its_reply() {
         let mut session = session();
-        assert!(run(&mut session, "reply").is_err());
         run(&mut session, "new 7").unwrap();
         let game_config = &session.game_config.clone();
         let alphabet = game_config.alphabet();
@@ -14771,7 +14664,6 @@ pub(crate) mod tests {
         }
         let (second, _) = session.listed_moves[1].clone();
         let text = session.play_text(&second).unwrap();
-        assert!(run(&mut session, "gen").is_err());
         for bad in ["p 0", "p 11"] {
             assert!(run(&mut session, bad).is_err(), "{bad}");
         }
@@ -15212,16 +15104,13 @@ pub(crate) mod tests {
         assert_eq!(home_path("a"), None);
     }
 
-    // pwd and cd take their words or say how they are typed, and a cd that
-    // fails goes nowhere and is not logged (no test here changes the
-    // directory, which every test running shares)
+    // pwd runs, and a cd that fails goes nowhere and is not logged (no test
+    // here changes the directory, which every test running shares)
     #[test]
     fn pwd_and_cd_take_their_words() {
         let mut session = session();
         let here = std::env::current_dir().unwrap();
         assert!(run(&mut session, "pwd").is_ok());
-        assert!(run(&mut session, "pwd x").is_err());
-        assert!(run(&mut session, "cd a b").is_err());
         assert!(run(&mut session, "cd no-such-directory-of-wolges").is_err());
         assert!(run(&mut session, "cd ~no-such-user-of-wolges").is_err());
         assert_eq!(std::env::current_dir().unwrap(), here);
@@ -15363,7 +15252,8 @@ pub(crate) mod tests {
                 .split_whitespace()
                 .map(String::from)
                 .collect::<Vec<_>>();
-            session.run_in_background(line, &words, true).unwrap()
+            let (line, command) = session.read(line, &words, true).unwrap().unwrap();
+            session.run_in_background(&line, &command, true).unwrap()
         };
         let (_site, silent) = silent_site();
         let (mut typed, _said) = printing();
@@ -15502,7 +15392,6 @@ pub(crate) mod tests {
         std::fs::write(&second, "other").unwrap();
         assert!(run(&mut played, &format!("save {second}")).is_err());
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "other");
-        assert!(run(&mut played, &format!("save {second} shown")).is_err());
         run(&mut played, &format!("save {second} replace")).unwrap();
         assert_eq!(std::fs::read_to_string(&second).unwrap(), logged(&played));
         // the file replaced is now the commands', and the first is not

@@ -4,7 +4,7 @@ use super::Session;
 use std::io::Write;
 use wolges::{error, movegen, prune};
 
-const USAGE: &str = "prune pays USES, or prune FILE [replace]";
+const USAGE: &str = "prune pays USES, or prune FILE [--replace]";
 
 impl Session {
     // prune pays USES: whether a graph of the lexicon pruned for the board
@@ -13,22 +13,21 @@ impl Session {
     // whatever the racks, written to FILE, a new file (with replace, written
     // over any file FILE) in kbwg's layout, which lexicon reads, within the
     // memory limit
-    pub(super) fn prune(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
+    pub(super) fn prune(
+        &mut self,
+        (path, replace): (Option<&str>, bool),
+        uses: Option<usize>,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
-        match args {
-            [pays, uses] if pays == "pays" => {
-                let uses = uses.parse::<usize>().map_err(|_| USAGE)?;
+        match (uses, path) {
+            (Some(uses), _) => {
                 let pays = prune::pays(&self.game_config, &self.state.board_tiles, uses);
                 writeln!(out, "{}", if pays { "pays" } else { "does not pay" })?;
             }
-            [path] | [path, _] => {
-                let replace = match args {
-                    [_] => false,
-                    [_, replace] if replace == "replace" => true,
-                    _ => return Err(USAGE.into()),
-                };
+            (None, Some(path)) => {
                 let held_walk = self.walk_vocab()?;
                 let board_snapshot = &movegen::BoardSnapshot::new(
                     &self.state.board_tiles,
@@ -48,7 +47,7 @@ impl Session {
                 let path = super::path_to_write(path.into(), replace);
                 wolges::whole_file::write_whole(&path, replace, |file| Ok(file.write_all(bytes)?))?;
             }
-            _ => return Err(USAGE.into()),
+            (None, None) => return Err(USAGE.into()),
         }
         Ok(())
     }
@@ -68,9 +67,7 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         let mut out = Vec::new();
-        session
-            .prune(&["pays".into(), "1".into()], &mut out)
-            .unwrap();
+        session.prune((None, false), Some(1), &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "does not pay\n");
         let dir = format!(
             "{}/target/shell-prune-{}",
@@ -80,17 +77,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = format!("{dir}/pruned.kbwg");
         session
-            .prune(std::slice::from_ref(&path), &mut Vec::new())
+            .prune((Some(&path), false), None, &mut Vec::new())
             .unwrap();
         // a second write is refused: the file is new or nothing
         assert!(
             session
-                .prune(std::slice::from_ref(&path), &mut Vec::new())
+                .prune((Some(&path), false), None, &mut Vec::new())
                 .is_err()
         );
         // with replace, written over
         session
-            .prune(&[path.clone(), "replace".into()], &mut Vec::new())
+            .prune((Some(&path), true), None, &mut Vec::new())
             .unwrap();
         let pruned = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(std::fs::read(&path).unwrap(), true).unwrap(),

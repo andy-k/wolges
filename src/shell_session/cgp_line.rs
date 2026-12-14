@@ -1,33 +1,30 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{ChallengeRule, GameRng, Seat, Session};
+use super::{ChallengeRule, GameRng, Seat, Session, commands};
 use rand::{Rng as _, SeedableRng as _};
 use std::io::Write;
 use wolges::{cgp, display, equity, error, movegen};
 
-const USAGE: &str = "cgp load CGP, cgp save, or cgp save FILE";
-
 impl Session {
     // cgp load CGP (the rest of the line), cgp save, and cgp save FILE
-    pub(super) fn cgp_command(&mut self, args: &[String]) -> error::Returns<()> {
-        match args {
-            [load, rest @ ..] if load == "load" && !rest.is_empty() => {
-                self.cgp_load(&rest.join(" "))?;
+    pub(super) fn cgp_command(&mut self, what: &commands::Cgp) -> error::Returns<()> {
+        match what {
+            commands::Cgp::Load { cgp } => {
+                self.cgp_load(&cgp.join(" "))?;
                 self.mark_saved();
                 Ok(())
             }
-            [save] if save == "save" => {
+            commands::Cgp::Save { file: None } => {
                 let text = self.cgp_text()?;
                 writeln!(self.out(), "{text}")?;
                 Ok(())
             }
-            [save, path] if save == "save" => {
+            commands::Cgp::Save { file: Some(path) } => {
                 let text = self.cgp_text()?;
                 wolges::whole_file::write_whole(path, false, |file| Ok(writeln!(file, "{text}")?))?;
                 self.mark_saved();
                 Ok(())
             }
-            _ => Err(USAGE.into()),
         }
     }
 
@@ -440,7 +437,7 @@ mod tests {
                 .split_whitespace()
                 .map(String::from)
                 .collect::<Vec<_>>();
-            session.run(line, &words, false).unwrap();
+            super::super::tests::run_words(&mut session, line, &words, false).unwrap();
         }
         session
     }
