@@ -1203,6 +1203,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "size",
         "say the terminal's columns and rows (as the line was typed)",
     ),
+    ("pwd", "say the shell's current directory"),
+    (
+        "cd [DIR]",
+        "make DIR the current directory, that file names are found from (the home directory if not given)",
+    ),
     (
         "fg N",
         "make job N the current one, which sim and endgame commands act on",
@@ -2394,11 +2399,11 @@ impl Session {
                 .collect::<Vec<_>>();
             return self.run_one(&words.join(" "), &words);
         }
-        // a file named from ~ or ~user is read from that home directory, the
-        // line logged as typed (none of these commands takes another word
-        // starting with ~)
+        // a file (or the directory of cd) named from ~ or ~user is found in
+        // that home directory, the line logged as typed (none of these
+        // commands takes another word starting with ~)
         const NAMES_FILES: &[&str] = &[
-            "evict", "gcg", "infer", "leaves", "lexicon", "prune", "rules", "save",
+            "cd", "evict", "gcg", "infer", "leaves", "lexicon", "prune", "rules", "save",
         ];
         let from_home;
         let words = if NAMES_FILES.contains(&words[0].as_str())
@@ -3384,6 +3389,27 @@ impl Session {
                 return self.kibitz(true);
             }
             "reply" => return self.reply_command(args),
+            "pwd" => {
+                if !args.is_empty() {
+                    return Err("pwd takes nothing more".into());
+                }
+                let dir = std::env::current_dir()?;
+                writeln!(self.out(), "{}", dir.display())?;
+                return Ok(());
+            }
+            "cd" => {
+                let dir = match args {
+                    [] => std::env::home_dir().ok_or("cd DIR (no home directory to go to)")?,
+                    [dir] => std::path::PathBuf::from(dir),
+                    _ => return Err("cd [DIR]".into()),
+                };
+                std::env::set_current_dir(&dir)
+                    .map_err(|err| format!("cd {}: {err}", dir.display()))?;
+                // logged, as the files named after it are found from where it
+                // goes, but it leaves the game and its analysis as they are
+                self.log.push(line);
+                return Ok(());
+            }
             "log" => {
                 let mut out = self.out();
                 for line in self.log.lines() {
@@ -12106,6 +12132,22 @@ mod tests {
         assert_eq!(home_path(&format!("~{sep}a")), Some(home.join("a")));
         assert_eq!(home_path("a~"), None);
         assert_eq!(home_path("a"), None);
+    }
+
+    // pwd and cd take their words or say how they are typed, and a cd that
+    // fails goes nowhere and is not logged (no test here changes the
+    // directory, which every test running shares)
+    #[test]
+    fn pwd_and_cd_take_their_words() {
+        let mut session = session();
+        let here = std::env::current_dir().unwrap();
+        assert!(run(&mut session, "pwd").is_ok());
+        assert!(run(&mut session, "pwd x").is_err());
+        assert!(run(&mut session, "cd a b").is_err());
+        assert!(run(&mut session, "cd no-such-directory-of-wolges").is_err());
+        assert!(run(&mut session, "cd ~no-such-user-of-wolges").is_err());
+        assert_eq!(std::env::current_dir().unwrap(), here);
+        assert!(log_of(&session).is_empty());
     }
 
     // ~user names that user's home: one's own login name, where the user
