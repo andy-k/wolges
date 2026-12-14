@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use wolges::{display, equity, error, game_config, game_state};
 
 // a position a game starts from, typed in whole: its board, each player's
-// score in points, the seat to move, the scoreless turns and the passes in a
+// score in points, the player to move, the scoreless turns and the passes in a
 // row so far, and each player's exchanges made
 pub(super) struct Position {
     board: Box<[u8]>,
@@ -31,14 +31,15 @@ impl Clone for Position {
 }
 
 impl Position {
-    // the seat to move first
+    // the player to move first
     pub(super) fn turn(&self) -> u8 {
         self.turn
     }
 
     // the position as GCG notes, each a line: the board as position types it,
-    // then the scores, the seat to move, the scoreless turns and the passes in
-    // a row, and the exchanges each player made, as position's flags give them
+    // then the scores, the player to move, the scoreless turns and the passes
+    // in a row, and the exchanges each player made, as position's flags give
+    // them
     pub(super) fn write_notes(
         &self,
         game_config: &game_config::GameConfig,
@@ -91,8 +92,8 @@ impl Position {
         state.pass_turns = self.pass_turns;
         state.bag.shuffle(rng);
         let rack_size = game_config.rack_size() as usize;
-        for (seat, player) in state.players.iter_mut().enumerate() {
-            state.bag.replenish(&mut player.rack, rack_size, seat);
+        for (at, player) in state.players.iter_mut().enumerate() {
+            state.bag.replenish(&mut player.rack, rack_size, at);
         }
         Ok(())
     }
@@ -134,9 +135,9 @@ impl Session {
             None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
             Some(seed) => seed,
         };
-        let seats = self.seats.len();
-        if !(1..=seats).contains(&n) {
-            return Err(format!("turn 1 to {seats}").into());
+        let players = self.players.len();
+        if !(1..=players).contains(&n) {
+            return Err(format!("turn 1 to {players}").into());
         }
         if exchanges0 < 0 || exchanges1 < 0 {
             return Err("exchanges are 0 or more".into());
@@ -199,7 +200,7 @@ mod tests {
         let state = &session.state;
         assert_eq!(state.turn, 1);
         assert_eq!((state.zero_turns, state.pass_turns), (1, 0));
-        let points = |seat: usize| state.players[seat].score.descaled().raw();
+        let points = |player: usize| state.players[player].score.descaled().raw();
         assert_eq!((points(0), points(1)), (120, 98));
         assert_eq!(state.players[0].num_exchanges, 1);
         assert_eq!(&state.board_tiles[7 * 15 + 6..][..3], [3, 1, 20]);
@@ -237,7 +238,7 @@ mod tests {
     }
 
     // a game started from a position, saved as GCG, loads back from its notes
-    // to the same board, scores, and seat to move, and saves the same again
+    // to the same board, scores, and player to move, and saves the same again
     #[test]
     fn a_gcg_of_a_position_loads_from_it() {
         let mut first = session();

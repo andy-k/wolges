@@ -423,15 +423,15 @@ impl CopyState for rand_xoshiro::Xoshiro256PlusPlus {
     }
 }
 
-// the other seats' lexicon in a rollout, where it is not the mover's, and the
-// move generator kept for it (Simmer::simulate_lean_knowing)
+// the other players' lexicon in a rollout, where it is not the mover's, and
+// the move generator kept for it (Simmer::simulate_lean_knowing)
 type Theirs<'v, 'g, N, G, const JUMPS: bool, const ANY_SIDE: bool> = Option<(
     &'v movegen::Vocab<N>,
     &'g mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
 )>;
 
 // the lexicons an endgame search in a rollout plays by: the mover's, and the
-// seat and lexicon of the other where it is its own
+// player and lexicon of the other where it is its own
 type Searched<'v, N> = (&'v movegen::Vocab<N>, Option<(u8, &'v movegen::Vocab<N>)>);
 
 // the generator a simmer draws with unless it is given another.
@@ -445,12 +445,12 @@ pub struct PlyPlayed {
     pub tiles: u8,
 }
 
-// the leaves a seat may have kept, packed with their weights and shared (as an
-// inference's are by every sim given them), so that a weighted draw is a
+// the leaves a player may have kept, packed with their weights and shared (as
+// an inference's are by every sim given them), so that a weighted draw is a
 // binary search
 #[derive(Clone)]
 pub struct KeptLeaves {
-    pub seat: u8,
+    pub player: u8,
     pub leaves: std::sync::Arc<infer::PackedLeaves>,
     pub racks: Option<std::sync::Arc<infer::ExchangeRacks>>, // if it exchanged
 }
@@ -458,7 +458,7 @@ pub struct KeptLeaves {
 impl KeptLeaves {
     // a leave of weight 0 is never dealt
     #[inline]
-    pub fn listed(seat: u8, kept_leaves: &[(Vec<u8>, f64)]) -> Self {
+    pub fn listed(player: u8, kept_leaves: &[(Vec<u8>, f64)]) -> Self {
         let mut leaves = infer::PackedLeaves::new();
         for (leave, weight) in kept_leaves {
             if *weight > 0.0 {
@@ -467,7 +467,7 @@ impl KeptLeaves {
             }
         }
         Self {
-            seat,
+            player,
             leaves: std::sync::Arc::new(leaves),
             racks: None,
         }
@@ -475,12 +475,12 @@ impl KeptLeaves {
 }
 
 // num_sim_plies: the plies each rollout plays past its candidate (then on
-// while the bag is empty). kept_leaves: the leaves the next seat may have
+// while the bag is empty). kept_leaves: the leaves the next player may have
 // kept, with weights, one dealt to it first each iteration. packed: the leaves
-// another seat may have kept, shared not copied, each in place of any given
-// before it for its seat; one for the mover's seat deals the mover's rack too,
-// that leave first. opponents_pass: every seat but the mover's passes on each
-// of its turns in a rollout
+// another player may have kept, shared not copied, each in place of any given
+// before it for its player; one for the mover deals the mover's rack too, that
+// leave first. opponents_pass: every player but the mover's passes on each of
+// its turns in a rollout
 pub struct SimChoices<'a> {
     pub num_sim_plies: usize,
     pub report_win_prob: bool,
@@ -713,10 +713,10 @@ where
         Ok(answer)
     }
 
-    // the value to the player at seat, to move, of the endgame of this board
-    // and these racks after so many passes and scoreless turns, searched plies
-    // deep within the memory: their points less the other's from here to the
-    // game's end, as the search finds them
+    // the value to the player numbered player, to move, of the endgame of this
+    // board and these racks after so many passes and scoreless turns, searched
+    // plies deep within the memory: their points less the other's from here to
+    // the game's end, as the search finds them
     fn value<const LEAN: bool, N: kwg::Node>(
         &mut self,
         (game_config, graphs, memory): (
@@ -724,7 +724,7 @@ where
             &movegen::Vocab<N>,
             Option<endgame::MemoryLimit>,
         ),
-        (board_tiles, racks, seat, [passes, zeros]): (&[u8], [&[u8]; 2], u8, [u16; 2]),
+        (board_tiles, racks, player, [passes, zeros]): (&[u8], [&[u8]; 2], u8, [u16; 2]),
         (plies, their): (std::num::NonZeroU8, Option<(u8, &movegen::Vocab<N>)>),
     ) -> error::Returns<equity::Equity>
     where
@@ -734,7 +734,7 @@ where
             solver.set_their_words(their);
             solver.init_after_scoreless_turns(board_tiles, racks, passes, zeros);
             solver.solve_within_to_depth(
-                seat,
+                player,
                 plies,
                 &endgame::Limits {
                     time: None,
@@ -839,7 +839,7 @@ pub struct Simmer<
     num_tiles_that_matter: usize,
     win_prob_weightage: f64,
     wants_win_prob: bool,
-    opponents_pass: bool,      // the other seats pass in rollouts
+    opponents_pass: bool,      // the other players pass in rollouts
     scoreless_end_start: bool, // scoreless turns end a game on the start board
     scoreless_end_tiled: bool, // zeros end one on a board with a tile
 
@@ -867,7 +867,7 @@ pub struct Simmer<
     start_board: movegen::BoardState, // the generator's state on that board
     rack_tally: Box<[u8]>,
 
-    kept: Vec<KeptLeaves>, // a seat's each, the mover's if it is dealt
+    kept: Vec<KeptLeaves>, // a player's each, the mover's if it is dealt
 
     lane_bests: Vec<(movegen::ValuedMove, bool, i8)>, // each lane's best reply
     lane_rows_taken: u128,                            // lanes of those replies
@@ -1159,8 +1159,8 @@ where
         &self.kept
     }
 
-    // lets go of the leaves kept for each seat, so that whoever shares them
-    // holds them alone; the next prepare keeps a seat's again
+    // lets go of the leaves kept for each player, so that whoever shares them
+    // holds them alone; the next prepare keeps a player's again
     #[inline(always)]
     pub fn release_kept(&mut self) {
         self.kept.clear();
@@ -1171,13 +1171,13 @@ where
         self.opponents_pass
     }
 
-    // in place of any kept for its seat before
+    // in place of any kept for its player before
     #[inline]
     fn keep(&mut self, kept: KeptLeaves) {
-        self.kept.retain(|other| other.seat != kept.seat);
+        self.kept.retain(|other| other.player != kept.player);
         if kept.leaves.total() > 0.0 {
             self.kept.push(kept);
-            self.kept.sort_by_key(|kept| kept.seat);
+            self.kept.sort_by_key(|kept| kept.player);
         }
     }
 
@@ -1209,8 +1209,8 @@ where
         self.exact_rows.clear();
         self.kept.clear();
         if !choices.kept_leaves.is_empty() {
-            let next_seat = (game_state.turn + 1) % players;
-            self.keep(KeptLeaves::listed(next_seat, choices.kept_leaves));
+            let next_player = (game_state.turn + 1) % players;
+            self.keep(KeptLeaves::listed(next_player, choices.kept_leaves));
         }
         self.initial_game_state.clone_from(game_state);
         self.game_state.clone_from(game_state);
@@ -1385,9 +1385,9 @@ where
         self.initial_game_state.clone_from(pristine);
     }
 
-    // at, in [0, 1), picks how many blanks the next seat draws, each count by
-    // its chance; none draws them plainly. Each seat but the mover's is dealt
-    // again, and the mover's too where a leave is kept for its seat
+    // at, in [0, 1), picks how many blanks the next player draws, each count
+    // by its chance; none draws them plainly. Each player but the mover's is
+    // dealt again, and the mover's too where a leave is kept for its player
     #[inline(always)]
     pub fn prepare_iteration(&mut self, at: Option<f64>) -> error::Returns<()> {
         let initial_turn = usize::from(self.initial_game_state.turn);
@@ -1395,8 +1395,8 @@ where
         if initial_turn >= players.len() || players.len() != self.final_scores.len() {
             crate::return_error!("invalid simulation players or turn".to_string());
         }
-        let mover_dealt = (self.kept.iter()).any(|kept| usize::from(kept.seat) == initial_turn);
-        let dealt = |seat: usize| seat != initial_turn || mover_dealt;
+        let mover_dealt = (self.kept.iter()).any(|kept| usize::from(kept.player) == initial_turn);
+        let dealt = |player: usize| player != initial_turn || mover_dealt;
         for (i, player) in players.iter().enumerate() {
             if dealt(i) {
                 self.final_scores[i] = i32::try_from(player.rack.len())?;
@@ -1412,13 +1412,13 @@ where
                 player.rack.clear();
             }
         }
-        // put each seat's kept leave back on its rack first, seat by seat,
-        // taking it out of the bag before the shuffle: taking particular
-        // copies out of a shuffled bag would change the odds of what the rest
-        // deals
+        // put each player's kept leave back on its rack first, player by
+        // player, taking it out of the bag before the shuffle: taking
+        // particular copies out of a shuffled bag would change the odds of
+        // what the rest deals
         for kept in &self.kept {
-            let seat = kept.seat as usize;
-            if !dealt(seat) || seat >= self.final_scores.len() {
+            let player = kept.player as usize;
+            if !dealt(player) || player >= self.final_scores.len() {
                 continue;
             }
             if let Some(racks) = &kept.racks {
@@ -1430,14 +1430,14 @@ where
                 let mut counts = [0u8; crate::census::MAX_LETTERS];
                 let counts = &mut counts[..racks.num_letters()];
                 racks.pick_into(at, counts);
-                let rack_len = self.final_scores[seat] as usize;
+                let rack_len = self.final_scores[player] as usize;
                 let game_state = &mut self.initial_game_state;
                 let tiles = (0u8..)
                     .zip(counts.iter())
                     .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize));
                 for tile in tiles.take(rack_len) {
                     if game_state.bag.remove_tile(tile).is_some() {
-                        game_state.players[seat].rack.push(tile);
+                        game_state.players[player].rack.push(tile);
                     }
                 }
                 continue;
@@ -1448,19 +1448,19 @@ where
                 continue;
             }
             let at = self.rng.random_range(0.0..total);
-            let rack_len = self.final_scores[seat] as usize;
+            let rack_len = self.final_scores[player] as usize;
             let game_state = &mut self.initial_game_state;
             for &tile in kept.leaves.pick(at).iter().take(rack_len) {
                 if game_state.bag.remove_tile(tile).is_some() {
-                    game_state.players[seat].rack.push(tile);
+                    game_state.players[player].rack.push(tile);
                 }
             }
         }
         if let Some(at) = at {
             self.draw_blanks_by_stratum(at);
         }
-        // a player at an odd seat draws from the bag's front, at an even seat
-        // from its back, so the whole bag is shuffled, not only one end
+        // a player at an odd index draws from the bag's front, at an even
+        // index from its back, so the whole bag is shuffled, not only one end
         self.initial_game_state.bag.shuffle(&mut self.rng);
         for (i, player) in self.initial_game_state.players.iter_mut().enumerate() {
             if dealt(i) {
@@ -1551,12 +1551,12 @@ where
     // it holds, one or more), in a game of two where the mover's rack is not
     // dealt: each rack the opponent can hold, as a count a letter, with its
     // chance as prepare_iteration deals it (a leave or a rack kept for the
-    // opponent's seat picked by its weight, as many of its tiles as the rack
-    // holds put back where the tiles unseen have them, the rest drawn from
-    // those left, every draw alike; the blanks' strata keep each rack's
-    // chance), in the order of the counts. The bag holds what the opponent
-    // does not, and the mover draws it all: how many, each read by listed_deal
-    // and dealt by deal_listed until the next call. None for any other play
+    // opponent picked by its weight, as many of its tiles as the rack holds
+    // put back where the tiles unseen have them, the rest drawn from those
+    // left, every draw alike; the blanks' strata keep each rack's chance), in
+    // the order of the counts. The bag holds what the opponent does not, and
+    // the mover draws it all: how many, each read by listed_deal and dealt by
+    // deal_listed until the next call. None for any other play
     pub fn emptying_deals(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -1567,11 +1567,11 @@ where
             return None;
         }
         let mover = usize::from(state.turn);
-        let seat = 1 - mover;
-        if (self.kept.iter()).any(|kept| usize::from(kept.seat) == mover) {
+        let player = 1 - mover;
+        if (self.kept.iter()).any(|kept| usize::from(kept.player) == mover) {
             return None;
         }
-        let rack_len = state.players[seat].rack.len();
+        let rack_len = state.players[player].rack.len();
         let letters = game_config.alphabet().len() as usize;
         let DealList {
             letters: list_letters,
@@ -1588,7 +1588,7 @@ where
         *list_letters = letters;
         pool.clear();
         pool.resize(letters, 0);
-        for &tile in (state.bag.as_slice().iter()).chain(&state.players[seat].rack) {
+        for &tile in (state.bag.as_slice().iter()).chain(&state.players[player].rack) {
             pool[usize::from(tile)] += 1;
         }
         found.clear();
@@ -1622,7 +1622,7 @@ where
                 found_chances.push(ways.of(chance, all.clone()));
             });
         };
-        match (self.kept.iter()).find(|kept| usize::from(kept.seat) == seat) {
+        match (self.kept.iter()).find(|kept| usize::from(kept.player) == player) {
             Some(KeptLeaves {
                 racks: Some(racks), ..
             }) if racks.total() > 0.0 => {
@@ -1679,12 +1679,12 @@ where
         let letters = self.deals.letters;
         let rack = &self.deals.racks[i * letters..(i + 1) * letters];
         let state = &mut self.initial_game_state;
-        let seat = 1 - usize::from(state.turn);
+        let dealt = 1 - usize::from(state.turn);
         self.lane_bests.clear();
         self.lane_rows_taken = 0;
         self.lane_cols_taken = 0;
         self.lanes_exhausted = false;
-        let (bag, player) = (&mut state.bag, &mut state.players[seat]);
+        let (bag, player) = (&mut state.bag, &mut state.players[dealt]);
         bag.return_tiles(&player.rack);
         player.rack.clear();
         for (tile, &count) in (0u8..).zip(rack) {
@@ -1693,24 +1693,24 @@ where
                 player.rack.push(tile);
             }
         }
-        self.final_scores[seat] = i32::try_from(player.rack.len())?;
+        self.final_scores[dealt] = i32::try_from(player.rack.len())?;
         Ok(self.deals.chances[i])
     }
 
-    // the next seat draws the rest of its rack holding k blanks, k the count
+    // the next player draws the rest of its rack holding k blanks, k the count
     // at falls on, the counts weighed by their chance of being drawn from the
     // bag's blanks; the bag keeps its other blanks, to be shuffled in after
     #[inline]
     fn draw_blanks_by_stratum(&mut self, at: f64) {
         let game_state = &mut self.initial_game_state;
         let num_players = game_state.players.len();
-        let seat = (game_state.turn as usize + 1) % num_players;
-        if seat == game_state.turn as usize || seat >= self.final_scores.len() {
+        let player = (game_state.turn as usize + 1) % num_players;
+        if player == game_state.turn as usize || player >= self.final_scores.len() {
             return;
         }
-        let rack = &mut game_state.players[seat].rack;
+        let rack = &mut game_state.players[player].rack;
         let bag_len = game_state.bag.len();
-        let draws = (self.final_scores[seat] as usize)
+        let draws = (self.final_scores[player] as usize)
             .saturating_sub(rack.len())
             .min(bag_len);
         let blanks = game_state
@@ -1751,7 +1751,7 @@ where
         rack.extend(std::iter::repeat_n(0, k));
         game_state.bag.shuffle(&mut self.rng);
         let rack_len = rack.len() + draws - k;
-        game_state.bag.replenish(rack, rack_len, seat);
+        game_state.bag.replenish(rack, rack_len, player);
         for _ in k..blanks {
             game_state.bag.return_tile(0);
         }
@@ -1782,13 +1782,13 @@ where
         self.simulate_impl::<true, _, _>(game_config, (graphs, None), klv, candidate_play, false)
     }
 
-    // as simulate_lean (challenged off, if so), every seat but the mover's
+    // as simulate_lean (challenged off, if so), every player but the mover's
     // finding its moves on theirs, a lexicon of the words it knows (a graph
     // without the words it is taken not to know, so that no move of it forms
     // one, as its main word or across), by its own move generator (one kept
     // for that lexicon alone, as a generator's cross checks are its graph's),
     // the mover on graphs. A rollout's endgame and emptying searches play the
-    // other seats by theirs too, and a census is not taken
+    // other players by theirs too, and a census is not taken
     #[inline(always)]
     pub fn simulate_lean_knowing<N: kwg::Node, L: kwg::Node>(
         &mut self,
@@ -1860,7 +1860,8 @@ where
         endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
     {
         let positional = self.positional.take();
-        // whether the other seats' generator is the simmer's, to be given back
+        // whether the other players' generator is the simmer's, to be given
+        // back
         let mut swapped = false;
         let graphs = (
             graphs,
@@ -1890,8 +1891,8 @@ where
         rolled
     }
 
-    // graphs: the mover's lexicon, and the other seats' where they know other
-    // words (simulate_lean_knowing)
+    // graphs: the mover's lexicon, and the other players' where they know
+    // other words (simulate_lean_knowing)
     #[inline(always)]
     fn roll_out<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
@@ -1912,8 +1913,8 @@ where
         // the generator starts from its state on the start board, kept the
         // first time it generated there, so it brings up only the lanes this
         // rollout changes rather than also undoing the last rollout's; not
-        // where the other seats have their own (a reply on the start board is
-        // theirs, so the state kept there is their generator's)
+        // where the other players have their own (a reply on the start board
+        // is theirs, so the state kept there is their generator's)
         if theirs.is_none() && self.start_board.is_of(&self.initial_game_state.board_tiles) {
             self.move_generator.restore_board_state(&self.start_board);
         }
@@ -1930,11 +1931,11 @@ where
         // once the bag is empty, keep playing past the horizon: with nothing
         // left to draw, the rollout plays out the endgame with the generator's
         // endgame moves until the game ends, where it does not search it
-        // (endgame_search). Once each seat the generator
-        // moves has had to pass in a row since tiles last moved, nothing can
-        // change; where passes can then never end the game under its rules,
-        // the rollout stops there whatever its horizon.
-        let seats_moving = if self.opponents_pass {
+        // (endgame_search). Once each player the generator moves has had to
+        // pass in a row since tiles last moved, nothing can change; where
+        // passes can then never end the game under its rules, the rollout
+        // stops there whatever its horizon.
+        let players_moving = if self.opponents_pass {
             1
         } else {
             game_config.num_players() as usize
@@ -1969,25 +1970,25 @@ where
         let census = held.as_deref().and_then(Option::as_ref);
         // the lanes this rollout's plays have touched since the start board
         let mut touched = (0u128, 0u128);
-        // the seat whose lexicon is theirs, in the two-seat searches, and the
-        // mover's lexicon
-        let other_seat = self.initial_game_state.turn ^ 1;
+        // the player whose lexicon is theirs, in the two-player searches, and
+        // the mover's lexicon
+        let other_player = self.initial_game_state.turn ^ 1;
         let mine = graphs;
         let emptying = (self.emptying_search.as_ref()).map(|search| (search.moves, search.plies));
         while (ply <= self.num_sim_plies
             || self.game_state.bag.is_empty()
             || (self.game_state.bag.len() <= game_config.rack_size() as usize
-                && forced_passes < seats_moving))
-            && (forced_passes < seats_moving || scoreless_ends)
+                && forced_passes < players_moving))
+            && (forced_passes < players_moving || scoreless_ends)
         {
             if let Some(plies) = self.endgame_plies
                 && ply > 0
                 && self.game_state.bag.is_empty()
             {
-                let their = theirs.as_ref().map(|(theirs, _)| (other_seat, *theirs));
+                let their = theirs.as_ref().map(|(theirs, _)| (other_player, *theirs));
                 return self.search_to_the_end::<LEAN, _>(game_config, (graphs, their), plies);
             }
-            // the lexicon of the seat on turn, and its generator
+            // the lexicon of the player on turn, and its generator
             let their_turn = self.game_state.turn != self.initial_game_state.turn;
             let graphs = match &mut theirs {
                 Some((theirs, their_generator)) => {
@@ -2013,7 +2014,7 @@ where
             } else if let Some(search) = emptying
                 && (1..=game_config.rack_size() as usize).contains(&self.game_state.bag.len())
             {
-                let their = theirs.as_ref().map(|(theirs, _)| (other_seat, *theirs));
+                let their = theirs.as_ref().map(|(theirs, _)| (other_player, *theirs));
                 let picked = self.pick_by_emptying_search::<LEAN, _, _, _>(
                     game_config,
                     (graphs, (mine, their)),
@@ -2196,9 +2197,9 @@ where
     // other, searched plies deep with the other's rack and then the player's
     // draw taken from the unseen tiles, sorted and shuffled by a copy of the
     // rollout's generator; any other, its equity. The first worth the most is
-    // picked; its equity is returned
-    // graphs: the lexicon of the player on turn; searched, the mover's and the
-    // other seats' where it is their own, which the search plays by
+    // picked; its equity is returned graphs: the lexicon of the player on
+    // turn; searched, the mover's and the other players' where it is their
+    // own, which the search plays by
     fn pick_by_emptying_search<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -2757,10 +2758,10 @@ pub(crate) mod tests {
             going_out_doubles: true,
         });
         let mut game_state = game_state::GameState::new(&game_config);
-        for (seat, tile, count) in [(0, 1, 255), (1, 2, 255)] {
+        for (player, tile, count) in [(0, 1, 255), (1, 2, 255)] {
             for _ in 0..count {
                 game_state.bag.remove_tile(tile).unwrap();
-                game_state.players[seat].rack.push(tile);
+                game_state.players[player].rack.push(tile);
             }
         }
         assert_eq!(game_state.bag.len(), 5);
@@ -2833,10 +2834,10 @@ pub(crate) mod tests {
             going_out_doubles: true,
         });
         let mut game_state = game_state::GameState::new(&game_config);
-        for (seat, tile, count) in [(0, 1, 255), (1, 2, 255)] {
+        for (player, tile, count) in [(0, 1, 255), (1, 2, 255)] {
             for _ in 0..count {
                 game_state.bag.remove_tile(tile).unwrap();
-                game_state.players[seat].rack.push(tile);
+                game_state.players[player].rack.push(tile);
             }
         }
         assert_eq!(game_state.bag.len(), 255);
@@ -3082,10 +3083,10 @@ pub(crate) mod tests {
         assert_ne!(opponent_draw(777), opponent_draw(778));
     }
 
-    // the next seat's racks over iterations 1..=n of one decision, each
+    // the next player's racks over iterations 1..=n of one decision, each
     // iteration seeded by its index; stratified tells how they are drawn
     #[inline]
-    fn next_seat_racks(n: u64, stratified: bool) -> (Vec<Vec<u8>>, Vec<u8>) {
+    fn next_player_racks(n: u64, stratified: bool) -> (Vec<Vec<u8>>, Vec<u8>) {
         let game_config = game_config::make_english_game_config();
         let mut game_state = game_state::GameState::new(&game_config);
         let mut deal_rng = DefaultRng::seed_from_u64(5);
@@ -3114,12 +3115,12 @@ pub(crate) mod tests {
         )
         .unwrap();
         let pristine = simmer.prepared_state().clone();
-        let seat = (game_state.turn as usize + 1) % game_state.players.len();
+        let player = (game_state.turn as usize + 1) % game_state.players.len();
         let unseen = game_state
             .bag
             .as_slice()
             .iter()
-            .chain(game_state.players[seat].rack.iter())
+            .chain(game_state.players[player].rack.iter())
             .copied()
             .collect::<Vec<_>>();
         let racks = (1..=n)
@@ -3150,7 +3151,7 @@ pub(crate) mod tests {
                     }
                 }
                 assert_eq!(all, canonical, "{sim_iter}");
-                state.players[seat].rack.clone()
+                state.players[player].rack.clone()
             })
             .collect();
         (racks, unseen)
@@ -3165,7 +3166,7 @@ pub(crate) mod tests {
     #[inline]
     fn stratified_racks_keep_every_tile_and_its_chance() {
         let n = 2048;
-        let (racks, unseen) = next_seat_racks(n, true);
+        let (racks, unseen) = next_player_racks(n, true);
         let draws = 7.0;
         assert!(racks.iter().all(|rack| rack.len() == 7));
         assert!(blanks_on(&unseen) > 0);
@@ -3190,7 +3191,7 @@ pub(crate) mod tests {
     #[inline]
     fn stratified_racks_meet_each_blank_count_by_its_chance() {
         let n = 512;
-        let (racks, unseen) = next_seat_racks(n, true);
+        let (racks, unseen) = next_player_racks(n, true);
         let (blanks, unseen) = (blanks_on(&unseen), unseen.len());
         let choose = |n: usize, k: usize| -> f64 {
             (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
@@ -3211,7 +3212,7 @@ pub(crate) mod tests {
     #[inline]
     fn stratified_racks_vary_less_by_their_blanks_than_plain_ones() {
         let spread = |stratified: bool| {
-            let (racks, _) = next_seat_racks(2048, stratified);
+            let (racks, _) = next_player_racks(2048, stratified);
             let means = racks
                 .chunks(64)
                 .map(|window| {
@@ -3475,7 +3476,7 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn a_rollout_past_its_horizon_with_a_small_bag_ends_once_each_seat_passes() {
+    fn a_rollout_past_its_horizon_with_a_small_bag_ends_once_each_player_passes() {
         let mut game_config = game_config::make_english_game_config();
         let game_config::GameConfig::Static(rules) = &mut game_config;
         rules.num_passes_to_end = 0;
@@ -3543,8 +3544,8 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_reply_past_its_horizon_with_a_small_bag_never_exchanges() {
-        // with no words each seat could only exchange or pass; full racks let
-        // the generator count the bag from the board
+        // with no words each player could only exchange or pass; full racks
+        // let the generator count the bag from the board
         let mut game_config = game_config::make_english_game_config();
         let game_config::GameConfig::Static(rules) = &mut game_config;
         rules.num_passes_to_end = 0;
@@ -3699,7 +3700,7 @@ pub(crate) mod tests {
         // plies past any horizon, as many as there can be: with no words every
         // ply passes. Under the english rules the sixth scoreless turn in a
         // row ends the game. Under rules where passes never end a game, the
-        // rollout stops once each seat the generator moves has had to pass,
+        // rollout stops once each player the generator moves has had to pass,
         // whatever its horizon: two plies after the candidate whichever way
         // the opponent passes. Each rack is valued as kept to the end with the
         // game not over: our A and B against the opponent's Q.
@@ -3839,10 +3840,10 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn the_opponent_redraws_from_the_whole_bag_whichever_seat_decides() {
-        // a player at an odd seat draws from the bag's front, at an even seat
-        // from its back, so shuffling only one end would give one seat's
-        // opponent back much of the rack it held
+    fn the_opponent_redraws_from_the_whole_bag_whichever_player_decides() {
+        // a player at an odd index draws from the bag's front, at an even
+        // index from its back, so shuffling only one end would give one
+        // player's opponent back much of the rack it held
         let game_config = game_config::make_english_game_config();
         for decider in 0..2u8 {
             let mut game_state = game_state::GameState::new(&game_config);
@@ -3913,7 +3914,7 @@ pub(crate) mod tests {
             let mean = f64::from(shared) / draws as f64;
             assert!(
                 (mean - expected).abs() < 0.2,
-                "seat {decider} decides: the opponent's draws share {mean} of the rack it held, {expected} expected"
+                "player {decider} decides: the opponent's draws share {mean} of the rack it held, {expected} expected"
             );
         }
     }
@@ -4091,7 +4092,7 @@ pub(crate) mod tests {
                 report_win_prob: false,
                 kept_leaves: &[],
                 packed: &[KeptLeaves {
-                    seat: opponent,
+                    player: opponent,
                     leaves: packed.clone(),
                     racks: None,
                 }],
@@ -4113,7 +4114,7 @@ pub(crate) mod tests {
                 "{seed}"
             );
         }
-        // leaves of no weight at all leave the seat dealt from the bag alone
+        // leaves of no weight at all leave the player dealt from the bag alone
         let mut weightless = infer::PackedLeaves::new();
         weightless.push(&rack[..2], 0.0).unwrap();
         t_prepare(
@@ -4125,7 +4126,7 @@ pub(crate) mod tests {
                 report_win_prob: false,
                 kept_leaves: &[],
                 packed: &[KeptLeaves {
-                    seat: opponent,
+                    player: opponent,
                     leaves: std::sync::Arc::new(weightless),
                     racks: None,
                 }],
@@ -4138,16 +4139,16 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn each_seat_keeps_the_leave_set_for_it_in_a_game_of_three() {
-        // in a game of three, prepare's leaves are the next seat's;
-        // packed gives the other one its own. Each is dealt its known
-        // tiles first, every iteration, the mover's rack untouched
+    fn each_player_keeps_the_leave_set_for_it_in_a_game_of_three() {
+        // in a game of three, prepare's leaves are the next player's; packed
+        // gives the other one its own. Each is dealt its known tiles first,
+        // every iteration, the mover's rack untouched
         let mut game_config = game_config::make_english_game_config();
         let game_config::GameConfig::Static(rules) = &mut game_config;
         rules.num_players = 3;
         let alphabet = game_config.alphabet();
         // the mover holds A to G; every other tile is unseen, the other two
-        // seats dealt seven of them each
+        // players dealt seven of them each
         let mut game_state = game_state::GameState::new(&game_config);
         game_state.players[0].rack.extend(1..=7);
         let mut tally = (0..alphabet.len())
@@ -4161,10 +4162,10 @@ pub(crate) mod tests {
                 .zip(tally.iter())
                 .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
         );
-        for seat in 1..3 {
+        for player in 1..3 {
             game_state
                 .bag
-                .replenish(&mut game_state.players[seat].rack, 7, seat);
+                .replenish(&mut game_state.players[player].rack, 7, player);
         }
         let holds = |rack: &[u8], tiles: &[u8]| {
             let mut left = rack.to_vec();
@@ -4175,8 +4176,8 @@ pub(crate) mod tests {
                     .is_some()
             })
         };
-        // the next seat may have kept three Zs, of which the game has one; the
-        // seat after it a Q and a J, one each
+        // the next player may have kept three Zs, of which the game has one;
+        // the player after it a Q and a J, one each
         let (next, after) = (vec![26u8, 26, 26], vec![17u8, 10]);
         let mut simmer = Simmer::new(
             &game_config,
@@ -4597,11 +4598,11 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_rollout_keeps_each_ply_it_played() {
-        // after a rollout that did not end the game, each seat's score is its
-        // score before, plus the candidate's for the mover, plus the plies
-        // kept for that seat, which take turns from the seat after the mover;
-        // with tiles left in the bag it played the plies it was prepared to
-        // play
+        // after a rollout that did not end the game, each player's score is
+        // its score before, plus the candidate's for the mover, plus the plies
+        // kept for that player, which take turns from the player after the
+        // mover; with tiles left in the bag it played the plies it was
+        // prepared to play
         let game_config = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(kwg_of(&[1, 5, 9, 14, 18, 19, 20]));
         let no_tables = std::sync::Arc::new(anagrams::ArmTables::None);
@@ -4681,12 +4682,13 @@ pub(crate) mod tests {
                         placed += 1;
                     }
                 }
-                for (seat, gained) in gained.iter().enumerate() {
+                for (player, gained) in gained.iter().enumerate() {
                     assert_eq!(
-                        (simmer.game_state.players[seat].score - game_state.players[seat].score)
+                        (simmer.game_state.players[player].score
+                            - game_state.players[player].score)
                             .raw(),
                         *gained,
-                        "seed {seed}, seat {seat}"
+                        "seed {seed}, player {player}"
                     );
                 }
                 checked += 1;
@@ -5287,11 +5289,11 @@ pub(crate) mod tests {
         assert!(room.of(&[0, 0, 1]).is_err());
     }
 
-    // an endgame searched in a rollout plays the other seat by its own
+    // an endgame searched in a rollout plays the other player by its own
     // lexicon: one of every word plays as the solver's own graph does, and one
     // of no word leaves it passing, so the mover gains at least as much
     #[test]
-    fn a_rollouts_endgame_search_plays_the_other_seat_by_its_lexicon() {
+    fn a_rollouts_endgame_search_plays_the_other_player_by_its_lexicon() {
         let game_config = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(kwg_of_every_tile(&game_config));
         let nothing = std::sync::Arc::new(kwg_of(&[]));
@@ -5326,12 +5328,12 @@ pub(crate) mod tests {
         }
     }
 
-    // a seat that knows no word holding an A never makes one in a rollout: the
-    // opponent's reply, the one ply rolled out after a pass, never puts an A
-    // on the board (a blank as an A neither), as every tile placed is in a
+    // a player that knows no word holding an A never makes one in a rollout:
+    // the opponent's reply, the one ply rolled out after a pass, never puts an
+    // A on the board (a blank as an A neither), as every tile placed is in a
     // word, while it does place tiles
     #[test]
-    fn a_seat_that_does_not_know_a_word_never_plays_it() {
+    fn a_player_that_does_not_know_a_word_never_plays_it() {
         let game_config = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(kwg_of_every_tile(&game_config));
         let theirs = std::sync::Arc::new(kwg_of(
@@ -5788,7 +5790,7 @@ pub(crate) mod tests {
                             "seed {seed}, bag {bag}, {most_in_bag:?}"
                         );
                         let initial = &searching.initial_game_state;
-                        let mut scores = [0, 1].map(|seat| initial.players[seat].score.raw());
+                        let mut scores = [0, 1].map(|player| initial.players[player].score.raw());
                         if let movegen::Play::Place { score, .. } = candidate {
                             scores[mover] += score.raw();
                         }

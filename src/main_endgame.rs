@@ -392,10 +392,10 @@ enum PegModelArg {
 
 // the solver's table reserved from the start, as --reserve-table-mb asks; none
 // at 0
-type AnySolver<'a, const TWO_SEATS: bool> =
-    endgame::EndgameSolver<'a, kwg::Node24, kwg::Node24, false, u128, true, true, TWO_SEATS>;
+type AnySolver<'a, const TWO_PLAYERS: bool> =
+    endgame::EndgameSolver<'a, kwg::Node24, kwg::Node24, false, u128, true, true, TWO_PLAYERS>;
 
-fn reserve_table<const TWO_SEATS: bool>(egs: &mut AnySolver<'_, TWO_SEATS>, solving: &Solving) {
+fn reserve_table<const TWO_PLAYERS: bool>(egs: &mut AnySolver<'_, TWO_PLAYERS>, solving: &Solving) {
     if solving.reserve_table_bytes != 0 {
         egs.reserve_table(solving.reserve_table_bytes);
     }
@@ -412,25 +412,25 @@ struct Line<'l> {
     line_number: usize,
 }
 
-fn solve_line<const TWO_SEATS: bool>(
+fn solve_line<const TWO_PLAYERS: bool>(
     line: Line<'_>,
     solving: &Solving,
 ) -> error::Returns<endgame::Solved> {
     let line_number = line.line_number;
-    let mut egs = AnySolver::<TWO_SEATS>::with_generator(
+    let mut egs = AnySolver::<TWO_PLAYERS>::with_generator(
         line.game_config,
         line.graphs,
         line.run_letters,
         movegen::KurniaMoveGenerator::new(line.game_config),
     )?;
-    egs.init_seats_after_scoreless_turns(
+    egs.init_players_after_scoreless_turns(
         line.board_tiles,
         line.racks.iter().map(|rack| &rack[..]),
         line.scoreless[0],
         line.scoreless[1],
     );
     reserve_table(&mut egs, solving);
-    let solve = |egs: &mut AnySolver<'_, TWO_SEATS>| {
+    let solve = |egs: &mut AnySolver<'_, TWO_PLAYERS>| {
         egs.solve_within_on_threads(line.player, &solving.limits, solving.threads, &mut None)
     };
     if solving.quiet {
@@ -448,12 +448,12 @@ fn solve_line<const TWO_SEATS: bool>(
     }
 }
 
-// a batch line's player to move, given from 1, as the seat it names
-fn player_to_move(field: &str, seats: usize) -> Result<u8, String> {
+// a batch line's player to move, given from 1, as the player it names
+fn player_to_move(field: &str, players: usize) -> Result<u8, String> {
     match field.parse::<u8>() {
-        Ok(player) if player >= 1 && usize::from(player) <= seats => Ok(player - 1),
+        Ok(player) if player >= 1 && usize::from(player) <= players => Ok(player - 1),
         Ok(_) => Err(format!(
-            "bad player {field:?}: the player to move is 1 to {seats}"
+            "bad player {field:?}: the player to move is 1 to {players}"
         )),
         Err(e) => Err(format!("bad player {field:?}: {e}")),
     }
@@ -475,8 +475,8 @@ fn run_batch<N: kwg::Node>(
     let racks_alphabet_reader = alphabet::AlphabetReader::new_for_racks(alphabet);
     let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
     let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-    let seats = usize::from(game_config.num_players());
-    let mut racks = vec![Vec::new(); seats];
+    let players = usize::from(game_config.num_players());
+    let mut racks = vec![Vec::new(); players];
     // each line's prune: its words, the builder of its graph, and the graph,
     // kept from line to line (the graph is refilled before it is read)
     let mut vec_of_words = Vec::<bites::Bites>::new();
@@ -490,11 +490,11 @@ fn run_batch<N: kwg::Node>(
         let fen_str = fields
             .next()
             .ok_or_else(|| error::new(format!("line {line_number}: missing fen")))?;
-        for (seat, rack) in racks.iter_mut().enumerate() {
+        for (player, rack) in racks.iter_mut().enumerate() {
             let rack_str = fields.next().ok_or_else(|| {
                 error::new(format!(
                     "line {line_number}: missing player {} rack",
-                    seat + 1
+                    player + 1
                 ))
             })?;
             racks_alphabet_reader
@@ -507,7 +507,7 @@ fn run_batch<N: kwg::Node>(
             .next()
             .ok_or_else(|| error::new(format!("line {line_number}: missing player to move")))?;
         let board_tiles = fen_parser.parse(fen_str)?.to_vec();
-        let player = player_to_move(player_str, seats)
+        let player = player_to_move(player_str, players)
             .map_err(|e| error::new(format!("line {line_number}: {e}")))?;
         if racks.iter().any(|rack| rack.is_empty()) {
             wolges::return_error!(format!(
@@ -553,7 +553,7 @@ fn run_batch<N: kwg::Node>(
             player,
             line_number,
         };
-        let solved = if seats == 2 {
+        let solved = if players == 2 {
             solve_line::<true>(line, solving)
         } else {
             solve_line::<false>(line, solving)

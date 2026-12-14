@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{ChallengeRule, GameRng, Seat, Session, commands};
+use super::{ChallengeRule, GameRng, PlayerKind, Session, commands};
 use rand::{Rng as _, SeedableRng as _};
 use std::io::Write;
 use wolges::{cgp, display, equity, error, movegen};
@@ -28,22 +28,23 @@ impl Session {
         }
     }
 
-    // a new game from a CGP line, from a fresh seed: each seat given, the side
-    // to move player 1, its lines run and logged as the commands they mean;
-    // its last move, where it has one that can be played, played into the
-    // position before it, so that what follows reads it as any move, and else
-    // left out (said so); the passes in a row and the exchanges made 0, a CGP
-    // line having neither. Its lexicon, if not the session's, and the rules'
-    // numbers it gives otherwise, are said; its challenge rule set, where the
-    // shell has one like it; the rest of its operations read and left
+    // a new game from a CGP line, from a fresh seed: each player given, the
+    // side to move player 1, its lines run and logged as the commands they
+    // mean; its last move, where it has one that can be played, played into
+    // the position before it, so that what follows reads it as any move, and
+    // else left out (said so); the passes in a row and the exchanges made 0, a
+    // CGP line having neither. Its lexicon, if not the session's, and the
+    // rules' numbers it gives otherwise, are said; its challenge rule set,
+    // where the shell has one like it; the rest of its operations read and
+    // left
     pub(super) fn cgp_load(&mut self, text: &str) -> error::Returns<()> {
         let game_config = &self.game_config.clone();
         let (alphabet, dim) = (game_config.alphabet(), game_config.board_layout().dim());
         let read = cgp::Cgp::read(text, alphabet, game_config.board_layout())?;
-        let seats = self.seats.len();
-        if read.racks.len() != seats {
+        let players = self.players.len();
+        if read.racks.len() != players {
             return Err(format!(
-                "the position has {} players, the shell {seats}",
+                "the position has {} players, the shell {players}",
                 read.racks.len()
             )
             .into());
@@ -124,9 +125,9 @@ impl Session {
         let printing = self.printing;
         self.printing = false;
         let loaded = (|| -> error::Returns<()> {
-            for seat in 0..seats {
-                if !matches!(self.seats[seat], Seat::Given) {
-                    self.run_line(&format!("player {} given", seat + 1))?;
+            for player in 0..players {
+                if !matches!(self.players[player], PlayerKind::Given) {
+                    self.run_line(&format!("player {} given", player + 1))?;
                 }
             }
             let logged = self.log.ends.len();
@@ -177,7 +178,7 @@ impl Session {
     ) -> error::Returns<()> {
         let game_config = &self.game_config.clone();
         let (alphabet, dim) = (game_config.alphabet(), game_config.board_layout().dim());
-        let seats = self.seats.len();
+        let players = self.players.len();
         let mut board = read.board.clone();
         let mut scores = read.scores.clone();
         let (mut turn, mut zeros) = (1, read.zero_turns);
@@ -185,7 +186,7 @@ impl Session {
         // a score given, to check the board's against
         let mut scored = None;
         if let Some((last, score)) = last {
-            turn = seats;
+            turn = players;
             let place_line = |place: &cgp::Place| -> error::Returns<String> {
                 let mut text = String::new();
                 place.write(alphabet, &mut text)?;
@@ -198,7 +199,7 @@ impl Session {
                         Some(score) => *score,
                         None => self.cgp_board_score(&board, place)?,
                     };
-                    let mover = &mut scores[seats - 1];
+                    let mover = &mut scores[players - 1];
                     *mover = mover.checked_sub(points).ok_or("score overflow")?;
                     zeros = 0;
                     scored = Some(points);
@@ -252,9 +253,9 @@ impl Session {
             }
         }
         if read.op("oru").is_none() {
-            for (seat, rack) in read.racks.iter().enumerate().skip(1) {
+            for (player, rack) in read.racks.iter().enumerate().skip(1) {
                 if !rack.is_empty() {
-                    self.run_line(&format!("rack {} {}", seat + 1, alphabet.fmt_rack(rack)))?;
+                    self.run_line(&format!("rack {} {}", player + 1, alphabet.fmt_rack(rack)))?;
                 }
             }
         }
@@ -279,7 +280,7 @@ impl Session {
     }
 
     // the position shown as a CGP line: the board, the racks from the side to
-    // move's on (the computer's as none, it being hidden; a seat given's as
+    // move's on (the computer's as none, it being hidden; a player given's as
     // what is known of it), the scores in that order, the scoreless turns in a
     // row, and as operations, the lexicon's name, the challenge rule where CGP
     // names one like it, and the last move shown, with its score
@@ -288,18 +289,18 @@ impl Session {
         let game_config = &self.game_config.clone();
         let (alphabet, dim) = (game_config.alphabet(), game_config.board_layout().dim());
         let state = &self.state;
-        let seats = state.players.len();
-        let order = (0..seats)
-            .map(|k| (usize::from(state.turn) + k) % seats)
+        let players = state.players.len();
+        let order = (0..players)
+            .map(|k| (usize::from(state.turn) + k) % players)
             .collect::<Vec<_>>();
         let racks = (order.iter())
-            .map(|&seat| match self.tiles_hidden(seat) {
+            .map(|&player| match self.tiles_hidden(player) {
                 true => Vec::new(),
-                false => state.players[seat].rack.clone(),
+                false => state.players[player].rack.clone(),
             })
             .collect();
         let scores = (order.iter())
-            .map(|&seat| state.players[seat].score.descaled().raw())
+            .map(|&player| state.players[player].score.descaled().raw())
             .collect();
         let mut ops = Vec::new();
         if let Some(lexicon) = self.lexicon_name() {
@@ -330,7 +331,7 @@ impl Session {
             let written = match &turn.play {
                 movegen::Play::Exchange { tiles } if tiles.is_empty() => (cgp::Move::Pass, None),
                 movegen::Play::Exchange { tiles }
-                    if turn.hidden || self.tiles_hidden(shown.seat) =>
+                    if turn.hidden || self.tiles_hidden(shown.player) =>
                 {
                     (cgp::Move::Hidden(tiles.len()), None)
                 }
@@ -387,7 +388,7 @@ mod tests {
         assert_eq!(state.turn, 0);
         assert_eq!(state.players[0].rack, [1, 5, 20]);
         assert_eq!(state.players[1].rack, [5, 5]);
-        let points = |seat: usize| state.players[seat].score.descaled().raw();
+        let points = |player: usize| state.players[player].score.descaled().raw();
         assert_eq!((points(0), points(1)), (12, 3));
         let game = session.game.as_ref().unwrap();
         assert_eq!((game.turns.len(), game.at), (1, 1));

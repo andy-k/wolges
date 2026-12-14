@@ -27,7 +27,7 @@ use leave_shared::{
     run_stamp, seed_or_random, use_writer, write_run_line, write_whole,
 };
 use wolges::move_picker::{
-    SeatParams, SeatPicker, checked_rounded_millipoints, picker_name, seat_picker,
+    PlayerParams, PlayerPicker, checked_rounded_millipoints, picker_name, player_picker,
 };
 
 #[derive(clap::Args)]
@@ -46,10 +46,10 @@ struct InferFit {
     #[arg(
         long,
         value_enum,
-        default_value_t = SeatPicker::Hasty,
+        default_value_t = PlayerPicker::Hasty,
         help = "how the mover picks its moves"
     )]
-    mover: SeatPicker,
+    mover: PlayerPicker,
     #[arg(
         long,
         required_if_eq_any([("mover", "simmer"), ("mover", "simmer-dynamic-root")]),
@@ -699,9 +699,9 @@ fn splits_in_two<N: kwg::Node>(
 // many words. A list's bot plays the best equity among the plays whose words
 // it all knows (exchanges, and the pass when nothing else is legal, as they
 // come) against the bot of the whole lexicon, both keeping one play, for a
-// number of seat-swapped pairs per list and size, each pair dealt the same for
-// every list, from a seed other than the list run's. Prints each list's words,
-// games, and wins, a tie counting half.
+// number of player-swapped pairs per list and size, each pair dealt the same
+// for every list, from a seed other than the list run's. Prints each list's
+// words, games, and wins, a tie counting half.
 fn study_lists<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
@@ -1290,7 +1290,7 @@ struct InferFitParams {
     seed: Option<u64>,
     threads: usize,
     num_sim_iters: Option<u64>,
-    mover: SeatPicker,
+    mover: PlayerPicker,
     lean: bool,
     quiet: bool,
 }
@@ -1335,7 +1335,10 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
         wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::None)?
     };
 
-    let dyn_ctx = if matches!(mover, SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot) {
+    let dyn_ctx = if matches!(
+        mover,
+        PlayerPicker::Dynamic | PlayerPicker::SimmerDynamicRoot
+    ) {
         Some((
             census::AddTable::new_with_threads(&lat, threads, false),
             census::full_rack_values(&lat, &klv)?,
@@ -1354,7 +1357,10 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
         std::io::stdout(),
         "infer-fit: the mover {}{}, the watcher hasty; {num_games} games{}",
         picker_name(mover.clone()),
-        if matches!(mover, SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot) {
+        if matches!(
+            mover,
+            PlayerPicker::Simmer | PlayerPicker::SimmerDynamicRoot
+        ) {
             format!(" ({} rollouts a move)", num_sim_iters.unwrap_or_default())
         } else {
             String::new()
@@ -1387,12 +1393,12 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                 // plays
                 let mut top_generator = BulkGenerator::new(game_config, lean);
                 let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
-                let mut driver = seat_picker(
+                let mut driver = player_picker(
                     mover,
                     game_config,
                     vocab,
                     klv,
-                    SeatParams {
+                    PlayerParams {
                         dynamic_leaves: dyn_ref,
                         simmer_params: move_picker::SimmerParams {
                             num_sim_iters: num_sim_iters.unwrap_or_default(),
@@ -1728,14 +1734,14 @@ struct OpennessMovesParams {
     quiet: bool,
 }
 
-// hasty plays both seats; at every move with tiles in the bag, its candidates
-// within window of the best (at most num_candidates of them), each with the
-// exact openness of the board it leaves for the opponent -- the pool the
-// opponent draws from being the tiles off that board less the mover's leave --
-// and the glance counts of that board. Then, over the positions, how far the
-// candidates' openness spreads, what the least open one costs and saves, and
-// how often each count, and the equity, order the candidates as the openness
-// does.
+// hasty plays both players; at every move with tiles in the bag, its
+// candidates within window of the best (at most num_candidates of them), each
+// with the exact openness of the board it leaves for the opponent -- the pool
+// the opponent draws from being the tiles off that board less the mover's
+// leave -- and the glance counts of that board. Then, over the positions, how
+// far the candidates' openness spreads, what the least open one costs and
+// saves, and how often each count, and the equity, order the candidates as the
+// openness does.
 #[inline]
 fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     game_config: game_config::GameConfig,

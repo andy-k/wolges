@@ -36,7 +36,8 @@ impl Session {
     // the inference of the last mover's last move, as the position shown's sim
     // and reply read it (none before the first move), made whole: its leaves'
     // weights summing to 1, and after an exchange the racks its mover may
-    // hold; with that mover's seat and the move's place among the moves shown
+    // hold; with that mover's number and the move's place among the moves
+    // shown
     pub(super) fn inferred(
         &mut self,
     ) -> error::Returns<Option<((usize, usize), inferred::Inferred)>> {
@@ -60,7 +61,7 @@ impl Session {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
-        let Some(((seat, at), made)) = self.inferred()? else {
+        let Some(((player, at), made)) = self.inferred()? else {
             return Err("no move yet to infer".into());
         };
         self.publish(&made)?;
@@ -69,7 +70,7 @@ impl Session {
         write!(
             out,
             "player {}'s move {}: {} leaves",
-            seat + 1,
+            player + 1,
             at + 1,
             leaves.len()
         )?;

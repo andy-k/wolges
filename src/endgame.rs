@@ -57,27 +57,28 @@ const BAG_KEYS: u64 = 5 << 32;
 const EXCHANGES_MADE: u64 = 6 << 32;
 const INFO_SETS: u64 = 7 << 32;
 const INFO_LEAD: u64 = 8 << 32;
-const ROOT_SEAT: u64 = 9 << 32;
-const SEAT_GAINS: u64 = 10 << 32;
-// past every seat's SEAT_GAINS
+const ROOT_PLAYER: u64 = 9 << 32;
+const PLAYER_GAINS: u64 = 10 << 32;
+// past every player's PLAYER_GAINS
 const KNOWN_TILES: u64 = 1 << 48;
 
 #[inline(always)]
-fn seat_to_move_key(seat: u8) -> u64 {
-    if seat == 0 {
+fn player_to_move_key(player: u8) -> u64 {
+    if player == 0 {
         0
     } else {
-        zobrist(SECOND_TO_MOVE | u64::from(seat - 1))
+        zobrist(SECOND_TO_MOVE | u64::from(player - 1))
     }
 }
 
 #[inline(always)]
-fn seat_gains_key(gains: &[i32], root: u8) -> u64 {
+fn player_gains_key(gains: &[i32], root: u8) -> u64 {
     let mut key = 0;
-    for (seat, &gain) in gains.iter().enumerate() {
+    for (player, &gain) in gains.iter().enumerate() {
         let lead = gain - gains[root as usize];
         if lead != 0 {
-            key ^= zobrist((SEAT_GAINS + ((seat as u64) << 32)) | u64::from(lead.cast_unsigned()));
+            key ^=
+                zobrist((PLAYER_GAINS + ((player as u64) << 32)) | u64::from(lead.cast_unsigned()));
         }
     }
     key
@@ -1938,35 +1939,35 @@ fn order_first(list: &mut [Candidate], ordered: &mut [u128]) {
 }
 
 #[inline(always)]
-fn seat_of<'s, const TWO_SEATS: bool, T>(two: &'s [T; 2], any: &'s [T], seat: u8) -> &'s T {
-    if TWO_SEATS {
-        &two[seat as usize]
+fn player_of<'s, const TWO_PLAYERS: bool, T>(two: &'s [T; 2], any: &'s [T], player: u8) -> &'s T {
+    if TWO_PLAYERS {
+        &two[player as usize]
     } else {
-        &any[seat as usize]
+        &any[player as usize]
     }
 }
 
 #[inline(always)]
-fn seat_of_mut<'s, const TWO_SEATS: bool, T>(
+fn player_of_mut<'s, const TWO_PLAYERS: bool, T>(
     two: &'s mut [T; 2],
     any: &'s mut [T],
-    seat: u8,
+    player: u8,
 ) -> &'s mut T {
-    if TWO_SEATS {
-        &mut two[seat as usize]
+    if TWO_PLAYERS {
+        &mut two[player as usize]
     } else {
-        &mut any[seat as usize]
+        &mut any[player as usize]
     }
 }
 
 #[inline(always)]
-fn seats_of<'s, const TWO_SEATS: bool, T>(two: &'s [T; 2], any: &'s [T]) -> &'s [T] {
-    if TWO_SEATS { two } else { any }
+fn players_of<'s, const TWO_PLAYERS: bool, T>(two: &'s [T; 2], any: &'s [T]) -> &'s [T] {
+    if TWO_PLAYERS { two } else { any }
 }
 
 #[inline(always)]
-fn out_bonus<const TWO_SEATS: bool>(two: &[i32; 2], any: &[i32], player_idx: u8) -> i32 {
-    if TWO_SEATS {
+fn out_bonus<const TWO_PLAYERS: bool>(two: &[i32; 2], any: &[i32], player_idx: u8) -> i32 {
+    if TWO_PLAYERS {
         2 * two[player_idx as usize ^ 1]
     } else {
         any.iter().sum::<i32>() - any[player_idx as usize]
@@ -2133,10 +2134,10 @@ where
     board_tiles: Vec<u8>,  // the position searched, made and unmade in place
     racks: [Vec<u8>; 2],   // its racks, each sorted
     rack_scores: [i32; 2], // what its racks' tiles score
-    seat_racks: Vec<Vec<u8>>,
-    seat_scores: Vec<i32>,
+    player_racks: Vec<Vec<u8>>,
+    player_scores: Vec<i32>,
     gains: Vec<i32>,
-    root_seat: u8,
+    root_player: u8,
     key: u64,                      // its board's and racks' keys
     lists: Vec<Vec<Candidate>>,    // moves generated at each ply from the root
     orders: Vec<Vec<u128>>,        // each ply's sort keys (order_key)
@@ -2216,10 +2217,10 @@ where
             board_tiles: Vec::new(),
             racks: [Vec::new(), Vec::new()],
             rack_scores: [0, 0],
-            seat_racks: Vec::new(),
-            seat_scores: Vec::new(),
+            player_racks: Vec::new(),
+            player_scores: Vec::new(),
             gains: Vec::new(),
-            root_seat: 0,
+            root_player: 0,
             key: 0,
             lists: Vec::new(),
             orders: Vec::new(),
@@ -3348,7 +3349,7 @@ struct Helper<
     klv: Box<klv::Klv<L>>,
     board_tiles: Vec<u8>,
     racks: [Vec<u8>; 2],
-    seat_racks: Vec<Vec<u8>>,
+    player_racks: Vec<Vec<u8>>,
     work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE, LEAN>,
     kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
     kept_sub: KeptSub<L, G, JUMPS, ANY_SIDE, LEAN>,
@@ -3420,7 +3421,7 @@ pub struct EndgameSolver<
     G: movegen::LaneBits = u128,
     const JUMPS: bool = true,
     const ANY_SIDE: bool = true,
-    const TWO_SEATS: bool = true,
+    const TWO_PLAYERS: bool = true,
 > where
     Arm<LEAN>: ArmPool,
 {
@@ -3430,7 +3431,7 @@ pub struct EndgameSolver<
     klv: Box<klv::Klv<L>>,
     board_tiles: Vec<u8>,
     racks: [Vec<u8>; 2],
-    seat_racks: Vec<Vec<u8>>,
+    player_racks: Vec<Vec<u8>>,
     scoreless: [u8; 2],            // passes and zeros before the position
     root_moves: Option<RootMoves>, // the solve's, lent to it (rooted)
     first: Option<RootFirst>,      // solve_within_first's, while it runs
@@ -3445,10 +3446,10 @@ pub struct EndgameSolver<
     their_words: Option<Box<TheirWords<N>>>,     // set_their_words's
 }
 
-// a seat whose moves form only words of its own lexicon (set_their_words),
+// a player whose moves form only words of its own lexicon (set_their_words),
 // with the scratch its moves' words are read into
 struct TheirWords<N: kwg::Node> {
-    seat: u8,
+    player: u8,
     words: movegen::Vocab<N>,
     rules: game_config::GameRules,
     checker: crate::move_filter::LimitedVocabChecker,
@@ -3457,7 +3458,7 @@ struct TheirWords<N: kwg::Node> {
 
 impl<N: kwg::Node> TheirWords<N> {
     // whether every word play forms on the board (its main word and each word
-    // across) is in the seat's lexicon, as the rules read a word
+    // across) is in the player's lexicon, as the rules read a word
     fn knows<L: kwg::Node>(
         &mut self,
         board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
@@ -3513,8 +3514,8 @@ impl<N: kwg::Node> TheirWords<N> {
     }
 }
 
-impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_SEATS: bool>
-    EndgameSolver<'a, N, L, LEAN, u128, true, true, TWO_SEATS>
+impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_PLAYERS: bool>
+    EndgameSolver<'a, N, L, LEAN, u128, true, true, TWO_PLAYERS>
 where
     Arm<LEAN>: ArmPool,
 {
@@ -3545,8 +3546,8 @@ impl<
     G: movegen::LaneBits,
     const JUMPS: bool,
     const ANY_SIDE: bool,
-    const TWO_SEATS: bool,
-> EndgameSolver<'a, N, L, LEAN, G, JUMPS, ANY_SIDE, TWO_SEATS>
+    const TWO_PLAYERS: bool,
+> EndgameSolver<'a, N, L, LEAN, G, JUMPS, ANY_SIDE, TWO_PLAYERS>
 where
     Arm<LEAN>: ArmPool,
 {
@@ -3594,7 +3595,7 @@ where
             klv: Box::new(klv::Klv::<L>::empty()?),
             board_tiles: Vec::new(),
             racks: [Vec::new(), Vec::new()],
-            seat_racks: Vec::new(),
+            player_racks: Vec::new(),
             scoreless: [0, 0],
             root_moves: None,
             first: None,
@@ -3647,7 +3648,7 @@ where
         self.board_tiles.clear();
         self.racks[0].clear();
         self.racks[1].clear();
-        self.seat_racks.clear();
+        self.player_racks.clear();
         self.scoreless = [0, 0];
         self.progress = None;
         self.work_buffer.renew();
@@ -3673,7 +3674,7 @@ where
             klv: self.klv,
             board_tiles: self.board_tiles,
             racks: self.racks,
-            seat_racks: self.seat_racks,
+            player_racks: self.player_racks,
             work_buffer: self.work_buffer,
             kept_mg: self.kept_mg,
             kept_sub: self.kept_sub,
@@ -3717,7 +3718,7 @@ where
             klv: helper.klv,
             board_tiles: helper.board_tiles,
             racks: helper.racks,
-            seat_racks: helper.seat_racks,
+            player_racks: helper.player_racks,
             scoreless: [0, 0],
             root_moves: None,
             first: None,
@@ -3748,7 +3749,7 @@ where
                 klv: self.klv,
                 board_tiles: self.board_tiles,
                 racks: self.racks,
-                seat_racks: self.seat_racks,
+                player_racks: self.player_racks,
                 work_buffer: self.work_buffer,
                 kept_mg: self.kept_mg,
                 kept_sub: self.kept_sub,
@@ -3848,22 +3849,22 @@ where
         }
     }
 
-    // the seat whose moves form only words of words (its own lexicon, as a
-    // graph without the words it does not know), or none: every seat plays the
-    // solver's graph. Its table's values hold only for the setting they were
-    // found with, so a table is kept for one setting
+    // the player whose moves form only words of words (its own lexicon, as a
+    // graph without the words it does not know), or none: every player plays
+    // the solver's graph. Its table's values hold only for the setting they
+    // were found with, so a table is kept for one setting
     pub fn set_their_words(&mut self, their: Option<(u8, &movegen::Vocab<N>)>) {
         let rules = self.game_config.game_rules().clone();
         match (their, &mut self.their_words) {
-            (Some((seat, words)), Some(kept)) => {
-                kept.seat = seat;
+            (Some((player, words)), Some(kept)) => {
+                kept.player = player;
                 kept.words.clone_from(words);
                 kept.rules = rules;
                 kept.set = true;
             }
-            (Some((seat, words)), None) => {
+            (Some((player, words)), None) => {
                 self.their_words = Some(Box::new(TheirWords {
-                    seat,
+                    player,
                     words: words.clone(),
                     rules,
                     checker: crate::move_filter::LimitedVocabChecker::new(),
@@ -3878,26 +3879,26 @@ where
     // set the position to solve, with no scoreless turns before it; the table
     // keeps what it knows, which holds for any position of the same game and
     // lexicon
-    pub fn init<const SEATS: usize>(&mut self, board_tiles: &[u8], racks: [&[u8]; SEATS]) {
-        const { assert!(!TWO_SEATS || SEATS == 2) };
+    pub fn init<const PLAYERS: usize>(&mut self, board_tiles: &[u8], racks: [&[u8]; PLAYERS]) {
+        const { assert!(!TWO_PLAYERS || PLAYERS == 2) };
         self.init_after_scoreless_turns(board_tiles, racks, 0, 0);
     }
 
     // as init, after this many passes and this many scoreless turns (the
     // zeros, which count the passes too) as the game counts them: a line of
     // the search ends when they reach the config's counts
-    pub fn init_after_scoreless_turns<const SEATS: usize>(
+    pub fn init_after_scoreless_turns<const PLAYERS: usize>(
         &mut self,
         board_tiles: &[u8],
-        racks: [&[u8]; SEATS],
+        racks: [&[u8]; PLAYERS],
         passes: u16,
         zeros: u16,
     ) {
-        const { assert!(!TWO_SEATS || SEATS == 2) };
-        self.init_seats_after_scoreless_turns(board_tiles, racks.into_iter(), passes, zeros);
+        const { assert!(!TWO_PLAYERS || PLAYERS == 2) };
+        self.init_players_after_scoreless_turns(board_tiles, racks.into_iter(), passes, zeros);
     }
 
-    pub fn init_seats_after_scoreless_turns<'r>(
+    pub fn init_players_after_scoreless_turns<'r>(
         &mut self,
         board_tiles: &[u8],
         racks: impl ExactSizeIterator<Item = &'r [u8]>,
@@ -3906,13 +3907,13 @@ where
     ) {
         self.board_tiles.clear();
         self.board_tiles.extend_from_slice(board_tiles);
-        if !TWO_SEATS {
-            self.seat_racks.resize_with(racks.len(), Vec::new);
+        if !TWO_PLAYERS {
+            self.player_racks.resize_with(racks.len(), Vec::new);
         }
-        let held = if TWO_SEATS {
+        let held = if TWO_PLAYERS {
             &mut self.racks[..]
         } else {
-            &mut self.seat_racks[..]
+            &mut self.player_racks[..]
         };
         for (rack, from) in held.iter_mut().zip(racks) {
             rack.clear();
@@ -3945,32 +3946,36 @@ where
                 work_buffer.key ^= square_key(square, tile);
             }
         }
-        let seats = seats_of::<TWO_SEATS, _>(&self.racks, &self.seat_racks).len();
-        if !TWO_SEATS {
-            work_buffer.seat_racks.resize_with(seats, Vec::new);
-            work_buffer.seat_scores.resize(seats, 0);
+        let players = players_of::<TWO_PLAYERS, _>(&self.racks, &self.player_racks).len();
+        if !TWO_PLAYERS {
+            work_buffer.player_racks.resize_with(players, Vec::new);
+            work_buffer.player_scores.resize(players, 0);
             work_buffer.gains.clear();
-            work_buffer.gains.resize(seats, 0);
-            work_buffer.key ^= zobrist(ROOT_SEAT | u64::from(work_buffer.root_seat));
+            work_buffer.gains.resize(players, 0);
+            work_buffer.key ^= zobrist(ROOT_PLAYER | u64::from(work_buffer.root_player));
         }
-        for player in 0..seats {
-            let seat = player as u8;
-            let rack = seat_of_mut::<TWO_SEATS, _>(
+        for player in 0..players {
+            let player = player as u8;
+            let rack = player_of_mut::<TWO_PLAYERS, _>(
                 &mut work_buffer.racks,
-                &mut work_buffer.seat_racks,
-                seat,
+                &mut work_buffer.player_racks,
+                player,
             );
-            rack.clone_from(seat_of::<TWO_SEATS, _>(&self.racks, &self.seat_racks, seat));
+            rack.clone_from(player_of::<TWO_PLAYERS, _>(
+                &self.racks,
+                &self.player_racks,
+                player,
+            ));
             rack.sort_unstable();
             for (i, &tile) in rack.iter().enumerate() {
                 let count = rack[..i].iter().rev().take_while(|&&t| t == tile).count();
-                work_buffer.key ^= rack_step(seat, tile, count);
+                work_buffer.key ^= rack_step(player, tile, count);
             }
             let score = alphabet.scaled_rack_score(rack).raw();
-            *seat_of_mut::<TWO_SEATS, _>(
+            *player_of_mut::<TWO_PLAYERS, _>(
                 &mut work_buffer.rack_scores,
-                &mut work_buffer.seat_scores,
-                seat,
+                &mut work_buffer.player_scores,
+                player,
             ) = score;
         }
         if let Some(lane_pool) = work_buffer.dealt_pool() {
@@ -3984,7 +3989,7 @@ where
     // mover's pass answers it, else the counts
     #[inline(always)]
     fn entering(&self) -> Scoreless {
-        if TWO_SEATS && self.scoreless[0] > 0 {
+        if TWO_PLAYERS && self.scoreless[0] > 0 {
             Scoreless::Answering
         } else {
             Scoreless::Counted {
@@ -3998,8 +4003,8 @@ where
     // scoreless turns before it
     #[inline(always)]
     fn node_key(&self, player_idx: u8, scoreless: Scoreless) -> u64 {
-        if !TWO_SEATS {
-            return self.work_buffer.key ^ seat_to_move_key(player_idx) ^ scoreless.key();
+        if !TWO_PLAYERS {
+            return self.work_buffer.key ^ player_to_move_key(player_idx) ^ scoreless.key();
         }
         let mut key = self.work_buffer.key;
         if player_idx != 0 {
@@ -4038,16 +4043,16 @@ where
     // line, on the position searched
     #[inline(always)]
     fn pass_ends_the_line(&self, scoreless: Scoreless) -> bool {
-        (!TWO_SEATS
+        (!TWO_PLAYERS
             && matches!(scoreless, Scoreless::Counted { passes, .. }
-                if usize::from(passes) + 1 >= self.seat_racks.len()))
+                if usize::from(passes) + 1 >= self.player_racks.len()))
             || scoreless.a_pass_ends(&self.game_config, &self.work_buffer.board_tiles)
     }
 
     #[inline(always)]
     fn after_pass(&self, scoreless: Scoreless) -> Scoreless {
         match scoreless {
-            _ if TWO_SEATS => Scoreless::Answering,
+            _ if TWO_PLAYERS => Scoreless::Answering,
             Scoreless::Counted { passes, zeros } => Scoreless::Counted {
                 passes: passes.saturating_add(1),
                 zeros: zeros.saturating_add(1),
@@ -4060,23 +4065,23 @@ where
     }
 
     #[inline(always)]
-    fn next_seat(&self, player_idx: u8) -> u8 {
-        if TWO_SEATS {
+    fn next_player(&self, player_idx: u8) -> u8 {
+        if TWO_PLAYERS {
             player_idx ^ 1
         } else {
-            ((player_idx as usize + 1) % self.seat_racks.len()) as u8
+            ((player_idx as usize + 1) % self.player_racks.len()) as u8
         }
     }
 
     #[inline(always)]
     fn side_changes(&self, player_idx: u8) -> bool {
-        let root = self.work_buffer.root_seat;
-        TWO_SEATS || (player_idx == root) != (self.next_seat(player_idx) == root)
+        let root = self.work_buffer.root_player;
+        TWO_PLAYERS || (player_idx == root) != (self.next_player(player_idx) == root)
     }
 
     #[inline(always)]
     fn credit(valuation: equity::Equity) -> equity::Equity {
-        if TWO_SEATS {
+        if TWO_PLAYERS {
             valuation
         } else {
             equity::Equity::ZERO
@@ -4116,19 +4121,19 @@ where
     }
 
     #[inline(always)]
-    fn seats_end_value(&self, player_idx: u8, out: Option<(u8, i32)>) -> equity::Equity {
+    fn players_end_value(&self, player_idx: u8, out: Option<(u8, i32)>) -> equity::Equity {
         let work_buffer = &self.work_buffer;
-        let root = work_buffer.root_seat as usize;
-        let scores = &work_buffer.seat_scores;
+        let root = work_buffer.root_player as usize;
+        let scores = &work_buffer.player_scores;
         let racks: i32 = scores.iter().sum();
-        let end = |seat: usize| match out {
-            Some((out, score)) if out as usize == seat => {
-                work_buffer.gains[seat] + score + racks - scores[seat]
+        let end = |player: usize| match out {
+            Some((out, score)) if out as usize == player => {
+                work_buffer.gains[player] + score + racks - scores[player]
             }
-            _ => work_buffer.gains[seat] - scores[seat],
+            _ => work_buffer.gains[player] - scores[player],
         };
         let most = (0..work_buffer.gains.len())
-            .filter(|&seat| seat != root)
+            .filter(|&player| player != root)
             .map(end)
             .max()
             .unwrap_or(0);
@@ -4142,23 +4147,23 @@ where
 
     #[inline(always)]
     fn out_value(&self, player_idx: u8, candidate: &Candidate) -> equity::Equity {
-        if TWO_SEATS {
+        if TWO_PLAYERS {
             return candidate.valuation;
         }
         let score = match &candidate.play {
             movegen::Play::Place { score, .. } => score.raw(),
             movegen::Play::Exchange { .. } => 0,
         };
-        self.seats_end_value(player_idx, Some((player_idx, score)))
+        self.players_end_value(player_idx, Some((player_idx, score)))
     }
 
     #[inline(always)]
     fn add_gain(&mut self, player_idx: u8, points: i32) {
         let work_buffer = &mut self.work_buffer;
-        let root = work_buffer.root_seat;
-        work_buffer.key ^= seat_gains_key(&work_buffer.gains, root);
+        let root = work_buffer.root_player;
+        work_buffer.key ^= player_gains_key(&work_buffer.gains, root);
         work_buffer.gains[player_idx as usize] += points;
-        work_buffer.key ^= seat_gains_key(&work_buffer.gains, root);
+        work_buffer.key ^= player_gains_key(&work_buffer.gains, root);
     }
 
     // play player_idx's move on the position searched
@@ -4172,7 +4177,7 @@ where
             score,
         } = play
         {
-            if !TWO_SEATS {
+            if !TWO_PLAYERS {
                 self.add_gain(player_idx, score.raw());
             }
             if self.work_buffer.dealt_pool().is_some() {
@@ -4185,9 +4190,9 @@ where
             let strider = self.game_config.board_layout().dim().lane(*down, *lane);
             let alphabet = self.game_config.alphabet();
             let work_buffer = &mut self.work_buffer;
-            let rack = seat_of_mut::<TWO_SEATS, _>(
+            let rack = player_of_mut::<TWO_PLAYERS, _>(
                 &mut work_buffer.racks,
-                &mut work_buffer.seat_racks,
+                &mut work_buffer.player_racks,
                 player_idx,
             );
             for (i, &tile) in (*idx..).zip(word.iter()) {
@@ -4200,9 +4205,9 @@ where
                     let count = rack[at..].iter().take_while(|&&t| t == held).count();
                     work_buffer.key ^= rack_step(player_idx, held, count - 1);
                     rack.remove(at);
-                    *seat_of_mut::<TWO_SEATS, _>(
+                    *player_of_mut::<TWO_PLAYERS, _>(
                         &mut work_buffer.rack_scores,
-                        &mut work_buffer.seat_scores,
+                        &mut work_buffer.player_scores,
                         player_idx,
                     ) -= alphabet.scaled_score(held).raw();
                 }
@@ -4221,15 +4226,15 @@ where
             score,
         } = play
         {
-            if !TWO_SEATS {
+            if !TWO_PLAYERS {
                 self.add_gain(player_idx, -score.raw());
             }
             let strider = self.game_config.board_layout().dim().lane(*down, *lane);
             let alphabet = self.game_config.alphabet();
             let work_buffer = &mut self.work_buffer;
-            let rack = seat_of_mut::<TWO_SEATS, _>(
+            let rack = player_of_mut::<TWO_PLAYERS, _>(
                 &mut work_buffer.racks,
-                &mut work_buffer.seat_racks,
+                &mut work_buffer.player_racks,
                 player_idx,
             );
             for (i, &tile) in (*idx..).zip(word.iter()) {
@@ -4242,9 +4247,9 @@ where
                     let count = rack[at..].iter().take_while(|&&t| t == held).count();
                     work_buffer.key ^= rack_step(player_idx, held, count);
                     rack.insert(at, held);
-                    *seat_of_mut::<TWO_SEATS, _>(
+                    *player_of_mut::<TWO_PLAYERS, _>(
                         &mut work_buffer.rack_scores,
-                        &mut work_buffer.seat_scores,
+                        &mut work_buffer.player_scores,
                         player_idx,
                     ) += alphabet.scaled_score(held).raw();
                 }
@@ -4277,8 +4282,8 @@ where
     // rack
     #[inline(always)]
     fn both_pass_value(&self, player_idx: u8) -> equity::Equity {
-        if !TWO_SEATS {
-            return self.seats_end_value(player_idx, None);
+        if !TWO_PLAYERS {
+            return self.players_end_value(player_idx, None);
         }
         let rack_scores = &self.work_buffer.rack_scores;
         equity::Equity::new(rack_scores[player_idx as usize ^ 1] - rack_scores[player_idx as usize])
@@ -4799,8 +4804,9 @@ where
             work.movegen_cut = true;
             return Ok(());
         }
-        let rack_len = seat_of::<TWO_SEATS, _>(&work.racks, &work.seat_racks, player_idx).len();
-        let bonus = out_bonus::<TWO_SEATS>(&work.rack_scores, &work.seat_scores, player_idx);
+        let rack_len =
+            player_of::<TWO_PLAYERS, _>(&work.racks, &work.player_racks, player_idx).len();
+        let bonus = out_bonus::<TWO_PLAYERS>(&work.rack_scores, &work.player_scores, player_idx);
         for play in &root.plays {
             if let movegen::Play::Place { word, .. } = play {
                 let placed = word.iter().filter(|&&tile| tile != 0).count();
@@ -4881,8 +4887,11 @@ where
         // rack, as outside one. The lean arm pools nothing, so its builds
         // carry no pool
         let mut pooled = walks && {
-            let rack =
-                seat_of::<TWO_SEATS, _>(&work_buffer.racks, &work_buffer.seat_racks, player_idx);
+            let rack = player_of::<TWO_PLAYERS, _>(
+                &work_buffer.racks,
+                &work_buffer.player_racks,
+                player_idx,
+            );
             Arm::<LEAN>::parts(&mut work_buffer.pool).is_some_and(|parts| {
                 let lane_pool = &mut parts.lanes;
                 !lane_pool.deal.pool.is_empty()
@@ -5022,7 +5031,11 @@ where
                     &self.graphs,
                     &self.klv,
                 ),
-                seat_of::<TWO_SEATS, _>(&work_buffer.racks, &work_buffer.seat_racks, player_idx),
+                player_of::<TWO_PLAYERS, _>(
+                    &work_buffer.racks,
+                    &work_buffer.player_racks,
+                    player_idx,
+                ),
                 rack_walk_rows,
                 rack_walk_cols,
                 limit.clone(),
@@ -5034,11 +5047,12 @@ where
                 work_buffer.dur_movegen += t1.elapsed();
             }
         }
-        let rack = seat_of::<TWO_SEATS, _>(&work_buffer.racks, &work_buffer.seat_racks, player_idx);
+        let rack =
+            player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx);
         let slots = keeps.then(|| RackSlots::of(rack));
-        let out_bonus = out_bonus::<TWO_SEATS>(
+        let out_bonus = out_bonus::<TWO_PLAYERS>(
             &work_buffer.rack_scores,
-            &work_buffer.seat_scores,
+            &work_buffer.player_scores,
             player_idx,
         );
         let (above, here) = work_buffer.lists.split_at_mut(ply);
@@ -5047,16 +5061,16 @@ where
         let siblings = &mut work_buffer.siblings[ply];
         list.clear();
         ordered.clear();
-        // a seat that knows only its own lexicon's words lists no other move:
-        // push answers whether it listed the move
+        // a player that knows only its own lexicon's words lists no other
+        // move: push answers whether it listed the move
         let board_snapshot = &movegen::BoardSnapshot::new(
             &work_buffer.board_tiles,
             &self.game_config,
             &self.graphs,
             &self.klv,
         );
-        let mut their_words =
-            (self.their_words.as_deref_mut()).filter(|their| their.set && their.seat == player_idx);
+        let mut their_words = (self.their_words.as_deref_mut())
+            .filter(|their| their.set && their.player == player_idx);
         let mut push = |play: &movegen::Play, uses: u32, placed: usize| {
             if let Some(their) = their_words.as_deref_mut()
                 && !their.knows(board_snapshot, play)
@@ -5268,10 +5282,10 @@ where
     // ending the game, so it counts as one tile
     #[inline(always)]
     fn longest_line(&self, player_idx: u8) -> usize {
-        if !TWO_SEATS {
-            let seats = self.seat_racks.len();
-            let tiles: usize = self.seat_racks.iter().map(Vec::len).sum();
-            return (seats * (tiles + 1)).min(COMPLETE as usize - 1);
+        if !TWO_PLAYERS {
+            let players = self.player_racks.len();
+            let tiles: usize = self.player_racks.iter().map(Vec::len).sum();
+            return (players * (tiles + 1)).min(COMPLETE as usize - 1);
         }
         let mine = self.racks[player_idx as usize].len().max(1);
         let theirs = self.racks[player_idx as usize ^ 1].len().max(1);
@@ -5498,7 +5512,7 @@ where
         alpha: equity::Equity,
         beta: equity::Equity,
     ) -> error::Returns<Searched> {
-        self.work_buffer.root_seat = player_idx;
+        self.work_buffer.root_player = player_idx;
         self.reset_position();
         if !self.work_buffer.resumable {
             self.work_buffer.verdicts.clear();
@@ -5837,7 +5851,7 @@ where
         depth: i8,
         first: &RootFirst,
     ) -> error::Returns<(equity::Equity, bool)> {
-        self.work_buffer.root_seat = player_idx;
+        self.work_buffer.root_player = player_idx;
         self.reset_position();
         self.generate_root(player_idx, false)?;
         if self.work_buffer.movegen_cut {
@@ -5887,7 +5901,7 @@ where
         self.work_buffer.at_root = false;
         let searched = self.negamax_eval(
             1,
-            self.next_seat(player_idx),
+            self.next_player(player_idx),
             child_depth,
             equity::Equity::NEG_INFINITY,
             equity::Equity::INFINITY,
@@ -5909,12 +5923,13 @@ where
             return Err("the move searched first places no tiles".into());
         };
         let work_buffer = &mut self.work_buffer;
-        let rack = seat_of::<TWO_SEATS, _>(&work_buffer.racks, &work_buffer.seat_racks, player_idx);
+        let rack =
+            player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx);
         let placed = word.iter().filter(|&&tile| tile != 0).count();
         let rack_len = rack.len();
-        let bonus = out_bonus::<TWO_SEATS>(
+        let bonus = out_bonus::<TWO_PLAYERS>(
             &work_buffer.rack_scores,
-            &work_buffer.seat_scores,
+            &work_buffer.player_scores,
             player_idx,
         );
         let (list, ordered) = (&mut work_buffer.lists[0], &mut work_buffer.orders[0]);
@@ -6064,7 +6079,7 @@ where
         first: &[movegen::Play],
     ) -> error::Returns<Vec<FirstMove>> {
         self.start_clock(limits);
-        self.work_buffer.root_seat = player_idx;
+        self.work_buffer.root_player = player_idx;
         self.reset_position();
         self.generate_root(player_idx, false)?;
         if self.work_buffer.movegen_cut {
@@ -6158,7 +6173,7 @@ where
         valuation: equity::Equity,
         limits: &Limits,
     ) -> error::Returns<(Option<equity::Equity>, bool)> {
-        self.work_buffer.root_seat = player_idx;
+        self.work_buffer.root_player = player_idx;
         self.reset_position();
         let after = match play {
             movegen::Play::Exchange { .. } => self.after_pass(self.entering()),
@@ -6180,7 +6195,7 @@ where
             self.work_buffer.cut_short = false;
             match self.negamax_eval(
                 1,
-                self.next_seat(player_idx),
+                self.next_player(player_idx),
                 depth,
                 equity::Equity::NEG_INFINITY,
                 equity::Equity::INFINITY,
@@ -6343,9 +6358,9 @@ where
         // reuse. Sort lazily: with a table move, all of them, that one first;
         // else the first only, and the rest once it has not cut off
         if root {
-            self.generate_root(player_idx, TWO_SEATS && depth >= 3)?;
+            self.generate_root(player_idx, TWO_PLAYERS && depth >= 3)?;
         } else {
-            self.generate(ply, player_idx, TWO_SEATS && depth >= 3)?;
+            self.generate(ply, player_idx, TWO_PLAYERS && depth >= 3)?;
         }
         if self.work_buffer.movegen_cut {
             let work_buffer = &mut self.work_buffer;
@@ -6363,7 +6378,7 @@ where
             None
         };
         let work_buffer = &mut self.work_buffer;
-        let refuting = if TWO_SEATS && !root && work_buffer.in_bag.is_none() && ply > 0 {
+        let refuting = if TWO_PLAYERS && !root && work_buffer.in_bag.is_none() && ply > 0 {
             work_buffer
                 .refutations
                 .get(ply)
@@ -6404,11 +6419,11 @@ where
             }
         }
         let table_first = prioritized;
-        if TWO_SEATS && depth == 1 && !work_buffer.lists[ply].is_empty() {
+        if TWO_PLAYERS && depth == 1 && !work_buffer.lists[ply].is_empty() {
             return Ok(Some(self.search_last_ply(node, root, key, table_first)));
         }
         let mut frame = Frame::new(node, root, key, table_first);
-        if TWO_SEATS && self.work_buffer.in_bag.is_none() && self.read_child_values(&mut frame) {
+        if TWO_PLAYERS && self.work_buffer.in_bag.is_none() && self.read_child_values(&mut frame) {
             self.finish(&frame);
             return Ok(Some(frame.best));
         }
@@ -6519,7 +6534,7 @@ where
         if matches!(frame.child, Child::Moves) {
             let (root, table_first, mut next) = (frame.root, frame.table_first, frame.next);
             // use the reply's alternatives when there is only one first play.
-            let split = TWO_SEATS
+            let split = TWO_PLAYERS
                 && self.work_buffer.threads > 1
                 && (root
                     || (ply == 1
@@ -6555,7 +6570,7 @@ where
                     work_buffer.frames[t].first_is_best = index == work_buffer.root_best;
                 }
                 if plays_out {
-                    let value = if TWO_SEATS {
+                    let value = if TWO_PLAYERS {
                         score
                     } else {
                         self.out_value(player_idx, &self.work_buffer.lists[ply][found])
@@ -6579,7 +6594,7 @@ where
                 // we set child_alpha = (score - beta)
                 // and child_beta = (score - alpha).
                 let play = &self.work_buffer.lists[ply][found].play;
-                let skip_outs = TWO_SEATS && ply > 0 && depth >= 2;
+                let skip_outs = TWO_PLAYERS && ply > 0 && depth >= 2;
                 let mut fills = zone::Squares::NONE;
                 // read by the next two plies when they generate
                 if depth >= 2 {
@@ -6593,9 +6608,9 @@ where
                     }
                     if let movegen::Play::Place { word, .. } = play {
                         self.work_buffer.spent[ply] = rack_places(
-                            seat_of::<TWO_SEATS, _>(
+                            player_of::<TWO_PLAYERS, _>(
                                 &self.work_buffer.racks,
-                                &self.work_buffer.seat_racks,
+                                &self.work_buffer.player_racks,
                                 player_idx,
                             ),
                             word,
@@ -6683,7 +6698,7 @@ where
                 };
                 return Ok(Advance::Enter(Enter {
                     ply: ply + 1,
-                    player_idx: self.next_seat(player_idx),
+                    player_idx: self.next_player(player_idx),
                     depth: depth - 1,
                     alpha: if scout && flips {
                         child_beta - LEAST_STEP
@@ -6732,7 +6747,7 @@ where
                     };
                     return Ok(Advance::Enter(Enter {
                         ply: ply + 1,
-                        player_idx: self.next_seat(player_idx),
+                        player_idx: self.next_player(player_idx),
                         depth: if forced { depth } else { depth - 1 },
                         alpha,
                         beta,
@@ -6983,7 +6998,7 @@ where
     fn finish(&mut self, frame: &Frame) {
         if frame.root {
             self.work_buffer.pass_best = frame.best_play;
-        } else if TWO_SEATS
+        } else if TWO_PLAYERS
             && self.work_buffer.in_bag.is_none()
             && frame.node.ply > 0
             && frame.best.value >= frame.node.beta
@@ -7032,8 +7047,8 @@ where
     // alpha and beta, the move's search again with the whole window, the move
     // left placed
     fn child_returned(&mut self, child: Searched) -> Option<Enter> {
-        if !TWO_SEATS {
-            return self.seats_child_returned(child);
+        if !TWO_PLAYERS {
+            return self.players_child_returned(child);
         }
         let frame = self.work_buffer.frames.last_mut().unwrap();
         if let Child::Move {
@@ -7095,9 +7110,9 @@ where
         None
     }
 
-    fn seats_child_returned(&mut self, child: Searched) -> Option<Enter> {
+    fn players_child_returned(&mut self, child: Searched) -> Option<Enter> {
         let mover = self.work_buffer.frames.last().unwrap().node.player_idx;
-        let (flips, next) = (self.side_changes(mover), self.next_seat(mover));
+        let (flips, next) = (self.side_changes(mover), self.next_player(mover));
         let after_reply = |credit: equity::Equity, reply: equity::Equity| {
             if flips {
                 credit.finite_sub(reply)
@@ -7155,7 +7170,7 @@ where
                 let (ply, depth) = (frame.node.ply, frame.node.depth);
                 let list = std::mem::take(&mut self.work_buffer.lists[ply]);
                 self.unplace(mover, &list[found].play);
-                if TWO_SEATS {
+                if TWO_PLAYERS {
                     self.harvest_outs(ply, depth, &list[found].play);
                 }
                 self.work_buffer.lists[ply] = list;
@@ -7263,7 +7278,7 @@ where
     // to solve, the mover, and the deepest finished pass
     #[inline]
     fn line_of(&mut self, player_idx: u8) -> (u64, u8, i8) {
-        self.work_buffer.root_seat = player_idx;
+        self.work_buffer.root_player = player_idx;
         self.reset_position();
         let key = self.root_key(player_idx, self.entering());
         (key, player_idx, self.work_buffer.finished)
@@ -7302,7 +7317,7 @@ where
     ) -> error::Returns<Option<(u16, equity::Equity)>> {
         out.clear();
         let mut start = None;
-        self.work_buffer.root_seat = player_idx;
+        self.work_buffer.root_player = player_idx;
         self.reset_position();
         let mut player_idx = player_idx;
         let mut scoreless = self.entering();
@@ -7412,7 +7427,7 @@ where
                 };
             }
             restricted = false;
-            player_idx = self.next_seat(player_idx);
+            player_idx = self.next_player(player_idx);
             depth -= cost;
         }
         Ok(start)
@@ -7435,14 +7450,17 @@ where
         self.collect_pv_rooted(player_idx, &mut line)?;
         let mut board_tiles = self.board_tiles.clone();
         let mut racks = self.racks.clone();
-        let mut seat_racks = self.seat_racks.clone();
-        let seats = seats_of::<TWO_SEATS, _>(&racks, &seat_racks).len();
+        let mut player_racks = self.player_racks.clone();
+        let players = players_of::<TWO_PLAYERS, _>(&racks, &player_racks).len();
         let mut leftover_of = None;
         let mut i = 0usize;
         for (equity, play) in &line {
-            let player_turn_idx = (player_idx as usize + i) % seats;
-            let rack =
-                seat_of_mut::<TWO_SEATS, _>(&mut racks, &mut seat_racks, player_turn_idx as u8);
+            let player_turn_idx = (player_idx as usize + i) % players;
+            let rack = player_of_mut::<TWO_PLAYERS, _>(
+                &mut racks,
+                &mut player_racks,
+                player_turn_idx as u8,
+            );
             leftover_of = Some((
                 player_turn_idx,
                 equity::Equity::new(
@@ -7492,11 +7510,11 @@ where
             }
             i += 1;
         }
-        for _ in 0..seats {
-            let player_turn_idx = (player_idx as usize + i) % seats;
-            let rack = seat_of::<TWO_SEATS, _>(&racks, &seat_racks, player_turn_idx as u8);
+        for _ in 0..players {
+            let player_turn_idx = (player_idx as usize + i) % players;
+            let rack = player_of::<TWO_PLAYERS, _>(&racks, &player_racks, player_turn_idx as u8);
             let leftover = leftover_of
-                .filter(|&(seat, _)| seat == player_turn_idx)
+                .filter(|&(player, _)| player == player_turn_idx)
                 .map(|(_, leftover)| leftover);
             write!(
                 std::io::stdout(),
@@ -10532,18 +10550,18 @@ pub struct PegBagRows {
 }
 
 // a move's line to the game's end for one order of the bag
-// (EndgameSolver::peg_line): each play with its seat, the mover's first, the
-// points each seat gains from now to the end (the plays' scores and the racks
-// counted at the end, as GameState::check_game_ended counts them), by seat,
-// and how the mover's lead then compares with 0 (greater: a win)
+// (EndgameSolver::peg_line): each play with its player, the mover's first, the
+// points each player gains from now to the end (the plays' scores and the
+// racks counted at the end, as GameState::check_game_ended counts them), by
+// player, and how the mover's lead then compares with 0 (greater: a win)
 pub struct PegLine {
     pub plays: Vec<(u8, movegen::Play)>,
     pub gained: [equity::Equity; 2],
     pub outcome: std::cmp::Ordering,
 }
 
-// a line for one order of the bag (line_for_order): each play with its seat,
-// and the points each seat gains to the game's end
+// a line for one order of the bag (line_for_order): each play with its player,
+// and the points each player gains to the game's end
 type OrderLine = (Vec<(u8, movegen::Play)>, [i32; 2]);
 
 // why a move has no rows: the answer has no value of it, or a limit stopped
@@ -10667,10 +10685,11 @@ fn peg_bag_ranks(valued: &[Option<PegBagValue>], a: usize, b: usize) -> std::cmp
         .then(a.cmp(&b))
 }
 
-// the points each seat gains to the game's end, those gained by plays given,
+// the points each player gains to the game's end, those gained by plays given,
 // with the racks counted at the end as GameState::check_game_ended counts
-// them: the seat that went out, if one did, gains twice the other's rack where
-// the rules say so, else each loses its own rack and that seat gains them all
+// them: the player that went out, if one did, gains twice the other's rack
+// where the rules say so, else each loses its own rack and that player gains
+// them all
 fn counted_at_end(
     gc: &game_config::GameConfig,
     mut gained: [i32; 2],
@@ -10681,12 +10700,12 @@ fn counted_at_end(
         .each_ref()
         .map(|rack| gc.alphabet().scaled_rack_score(rack).raw());
     match out {
-        Some(seat) if gc.going_out_doubles() => gained[seat] += 2 * held[seat ^ 1],
+        Some(player) if gc.going_out_doubles() => gained[player] += 2 * held[player ^ 1],
         _ => {
             gained[0] -= held[0];
             gained[1] -= held[1];
-            if let Some(seat) = out {
-                gained[seat] += held[0] + held[1];
+            if let Some(player) = out {
+                gained[player] += held[0] + held[1];
             }
         }
     }
@@ -13503,7 +13522,7 @@ where
 
     // a move and the line after it for one order of the bag's tiles
     // (EndgameSolver::peg_line, whose limits the endgame's solve takes): each
-    // play with its seat, and the points each seat gains to the game's end
+    // play with its player, and the points each player gains to the game's end
     fn line_for_order(
         &mut self,
         pos: &mut InBag,
@@ -13538,10 +13557,10 @@ where
                 Some(play) => play,
                 None => self.node_play(pos)?,
             };
-            let seat = pos.mover;
+            let player = pos.mover;
             match &play {
                 movegen::Play::Place { word, score, .. } => {
-                    gained[seat as usize] += score.raw();
+                    gained[player as usize] += score.raw();
                     let placed = word.iter().filter(|&&tile| tile != 0).count();
                     let to = (at + placed).min(order.len());
                     pos.place(self.gc, &play);
@@ -13551,7 +13570,7 @@ where
                 }
                 movegen::Play::Exchange { tiles: thrown } if thrown.is_empty() => {
                     let ends = pos.a_pass_ends(self.gc);
-                    plays.push((seat, play));
+                    plays.push((player, play));
                     if ends {
                         return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, None)));
                     }
@@ -13572,12 +13591,12 @@ where
                     at = to;
                     order.extend_from_slice(thrown);
                     if scoreless_turns_end(self.gc, Some(&pos.board), 0, zeros) {
-                        plays.push((seat, play));
+                        plays.push((player, play));
                         return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, None)));
                     }
                 }
             }
-            plays.push((seat, play));
+            plays.push((player, play));
             pos.next_turn();
         }
         // the bag empty: the endgame's best line, solved again from where a
@@ -13600,17 +13619,17 @@ where
                 return Err("a line: the endgame's solve found no move".into());
             }
             for (_, play) in line.drain(..) {
-                let seat = pos.mover;
+                let player = pos.mover;
                 if let movegen::Play::Place { score, .. } = &play {
-                    gained[seat as usize] += score.raw();
+                    gained[player as usize] += score.raw();
                     pos.place(self.gc, &play);
-                    plays.push((seat, play));
-                    if pos.racks[seat as usize].is_empty() {
-                        let out = Some(seat as usize);
+                    plays.push((player, play));
+                    if pos.racks[player as usize].is_empty() {
+                        let out = Some(player as usize);
                         return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, out)));
                     }
                 } else {
-                    plays.push((seat, play));
+                    plays.push((player, play));
                     let (passes, zeros) =
                         (pos.passes.saturating_add(1), pos.zeros.saturating_add(1));
                     if scoreless_turns_end(self.gc, Some(&pos.board), passes, zeros) {
@@ -19097,7 +19116,7 @@ mod tests {
         assert_eq!(super::peg_aggregate(&[]).unwrap(), (0.0, e(0)));
     }
 
-    fn seats_reference(
+    fn players_reference(
         fixed: &mut Reference<'_, kwg::Node24, kwg::Node24>,
         board: &[u8],
         racks: &[Vec<u8>],
@@ -19106,19 +19125,21 @@ mod tests {
         (passes, zeros): (u8, u8),
     ) -> i32 {
         let alphabet = fixed.gc.alphabet();
-        let seats = racks.len();
+        let players = racks.len();
         let end = |gains: &[i32], racks: &[Vec<u8>], out: Option<usize>| {
             let left = (racks.iter())
                 .map(|rack| alphabet.scaled_rack_score(rack).raw())
                 .collect::<Vec<_>>();
             let all = left.iter().sum::<i32>();
-            let ends = (0..seats)
-                .map(|seat| gains[seat] - left[seat] + if out == Some(seat) { all } else { 0 })
+            let ends = (0..players)
+                .map(|player| {
+                    gains[player] - left[player] + if out == Some(player) { all } else { 0 }
+                })
                 .collect::<Vec<_>>();
             ends[root]
-                - (0..seats)
-                    .filter(|&seat| seat != root)
-                    .map(|seat| ends[seat])
+                - (0..players)
+                    .filter(|&player| player != root)
+                    .map(|player| ends[player])
                     .max()
                     .unwrap()
         };
@@ -19136,7 +19157,7 @@ mod tests {
             .filter(|valued| matches!(valued.play, movegen::Play::Place { .. }))
             .map(|valued| valued.play.clone())
             .collect::<Vec<_>>();
-        let next = (mover + 1) % seats;
+        let next = (mover + 1) % players;
         let mut values = Vec::new();
         for play in &places {
             let movegen::Play::Place {
@@ -19156,18 +19177,18 @@ mod tests {
             values.push(if nr[mover].is_empty() {
                 end(gains, &nr, Some(mover))
             } else {
-                seats_reference(fixed, &nb, &nr, gains, (next, root), (0, 0))
+                players_reference(fixed, &nb, &nr, gains, (next, root), (0, 0))
             });
             gains[mover] -= score.raw();
         }
         let (passes, zeros) = (passes + 1, zeros + 1);
         values.push(
-            if usize::from(passes) >= seats
+            if usize::from(passes) >= players
                 || super::scoreless_turns_end(fixed.gc, Some(board), passes, zeros)
             {
                 end(gains, racks, None)
             } else {
-                seats_reference(fixed, board, racks, gains, (next, root), (passes, zeros))
+                players_reference(fixed, board, racks, gains, (next, root), (passes, zeros))
             },
         );
         if mover == root {
@@ -19179,7 +19200,7 @@ mod tests {
 
     #[test]
     #[inline]
-    fn three_and_four_seats_solve_as_a_plain_search_values_them() {
+    fn three_and_four_players_solve_as_a_plain_search_values_them() {
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
             std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap());
@@ -19229,7 +19250,7 @@ mod tests {
                     for root in 0..racks.len() {
                         let what = format!("{racks:?} root {root} after {scoreless} passes");
                         let mut gains = vec![0; racks.len()];
-                        let expected = seats_reference(
+                        let expected = players_reference(
                             &mut fixed,
                             &board,
                             &owned,
@@ -19237,7 +19258,7 @@ mod tests {
                             (root, root),
                             (scoreless, scoreless),
                         );
-                        egs.init_seats_after_scoreless_turns(
+                        egs.init_players_after_scoreless_turns(
                             &board,
                             racks.iter().copied(),
                             u16::from(scoreless),

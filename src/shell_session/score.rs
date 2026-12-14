@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{Seat, Session, completed, coordinates};
+use super::{PlayerKind, Session, completed, coordinates};
 use std::io::Write;
 use wolges::{equity, error, game_state, matrix, movegen, notation, play_scorer};
 
@@ -49,9 +49,9 @@ impl Session {
             _ => typed.to_vec(),
         };
         let typed = &written[..];
-        // what a seat given held, as play takes it: what it was known to hold,
-        // plus whatever the move needs that was not there
-        let given = matches!(self.seats[self.state.turn as usize], Seat::Given);
+        // what a player given held, as play takes it: what it was known to
+        // hold, plus whatever the move needs that was not there
+        let given = matches!(self.players[self.state.turn as usize], PlayerKind::Given);
         let needed = given.then(|| self.tiles_needed(typed)).transpose()?;
         let read = needed.as_ref().map_or(typed, |(_, read, _)| &read[..]);
         let dim = self.game_config.board_layout().dim();

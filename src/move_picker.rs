@@ -1115,11 +1115,11 @@ fn look_at(
 }
 
 // a sim its caller begins: the plies each rollout plays after its candidate
-// (none: every ply to the game's end), whether every seat but the mover's
+// (none: every ply to the game's end), whether every player but the mover's
 // passes in them, the leaves the opponent may hold (listed with their weights,
-// and packed, each in place of any listed for its seat), and which part of how
-// many the sim is (its iterations part + 1, part + 1 + parts, and so on of one
-// sim's)
+// and packed, each in place of any listed for its player), and which part of
+// how many the sim is (its iterations part + 1, part + 1 + parts, and so on of
+// one sim's)
 pub struct Opening<'o> {
     pub plies: Option<usize>,
     pub opponents_pass: bool,
@@ -3662,8 +3662,8 @@ impl<
     }
 
     // the simmer prepared on the position, the leaves the opponent may hold
-    // listed and packed, every seat but the mover's passing in the rollouts if
-    // so, and the late graph built where it pays
+    // listed and packed, every player but the mover's passing in the rollouts
+    // if so, and the late graph built where it pays
     #[inline]
     fn prepare_decision(
         &mut self,
@@ -3888,8 +3888,8 @@ impl<
         self.begin_decision_of(move_generator, game_state, iters, kept_leaves, &[])
     }
 
-    // as begin_decision, a seat's leaves also given packed, each in place of
-    // any listed for its seat
+    // as begin_decision, a player's leaves also given packed, each in place of
+    // any listed for its player
     #[inline]
     pub fn begin_decision_of(
         &mut self,
@@ -3949,7 +3949,7 @@ impl<
 
     // the caller's sim prepared again from its start as it was, but for the
     // plies a rollout plays, if given (none: every ply to the game's end), and
-    // the leaves a seat may hold, if given, in place of any it held; the
+    // the leaves a player may hold, if given, in place of any it held; the
     // results so far kept, the change counting from the next iteration on
     #[inline]
     pub fn reopen(
@@ -4454,7 +4454,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                             Some(last) => {
                                 simmer.infer_kept(rack, last, Some(carried))?;
                                 Some(simmer::KeptLeaves {
-                                    seat: before as u8,
+                                    player: before as u8,
                                     leaves: simmer.inferred.clone(),
                                     racks: simmer.exchanged.clone(),
                                 })
@@ -4596,7 +4596,7 @@ pub fn checked_rounded_millipoints(value: f64) -> error::Returns<i32> {
 }
 
 #[derive(Clone, clap::ValueEnum)]
-pub enum SeatPicker {
+pub enum PlayerPicker {
     Hasty,
     Dynamic,
     Simmer,
@@ -4605,17 +4605,17 @@ pub enum SeatPicker {
 }
 
 #[inline]
-pub fn picker_name(picker: SeatPicker) -> &'static str {
+pub fn picker_name(picker: PlayerPicker) -> &'static str {
     match picker {
-        SeatPicker::Hasty => "hasty",
-        SeatPicker::Dynamic => "dynamic",
-        SeatPicker::Simmer => "simmer",
-        SeatPicker::SimmerDynamicRoot => "simmer-dynamic-root",
-        SeatPicker::Deft => "deft",
+        PlayerPicker::Hasty => "hasty",
+        PlayerPicker::Dynamic => "dynamic",
+        PlayerPicker::Simmer => "simmer",
+        PlayerPicker::SimmerDynamicRoot => "simmer-dynamic-root",
+        PlayerPicker::Deft => "deft",
     }
 }
 
-// how a seat picks its moves once the bag is empty, when not as its own
+// how a player picks its moves once the bag is empty, when not as its own
 // picker: solve solves the position (solved_move), which its caller does
 #[derive(Clone, clap::ValueEnum)]
 pub enum EndPicker {
@@ -4624,7 +4624,7 @@ pub enum EndPicker {
     Solve,
 }
 
-// the picker a seat hands over to once the bag is empty, deft within window;
+// the picker a player hands over to once the bag is empty, deft within window;
 // none for a solve, which is its caller's
 #[inline]
 pub fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
@@ -4638,29 +4638,29 @@ pub fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
     }
 }
 
-pub struct SeatParams<'a> {
+pub struct PlayerParams<'a> {
     pub dynamic_leaves: Option<klv::DynamicLeavesRef<'a>>,
     pub simmer_params: SimmerParams<'a>,
     pub deft_window: i32,
 }
 
 #[inline]
-pub fn seat_picker<
+pub fn player_picker<
     'a,
     N: kwg::Node + Send + Sync + 'static,
     L: kwg::Node + Send + Sync + 'static,
 >(
-    picker: SeatPicker,
+    picker: PlayerPicker,
     game_config: &'a std::sync::Arc<game_config::GameConfig>,
     vocab: &'a movegen::Vocab<N>,
     klv: &'a std::sync::Arc<klv::Klv<L>>,
-    SeatParams {
+    PlayerParams {
         dynamic_leaves,
         simmer_params,
         deft_window,
-    }: SeatParams<'a>,
+    }: PlayerParams<'a>,
 ) -> MovePicker<'a, N, L> {
-    // the seat's positional term, which every picker takes
+    // the player's positional term, which every picker takes
     let SimmerParams {
         num_sim_iters,
         num_sim_plies,
@@ -4676,19 +4676,19 @@ pub fn seat_picker<
         exact_emptying,
     } = simmer_params;
     match (picker.clone(), positional) {
-        (SeatPicker::Hasty, None) => MovePicker::Hasty,
-        (SeatPicker::Hasty, Some(term)) => {
+        (PlayerPicker::Hasty, None) => MovePicker::Hasty,
+        (PlayerPicker::Hasty, Some(term)) => {
             MovePicker::Positional(Box::new(Positional::new(None, term)))
         }
-        (SeatPicker::Deft, positional) => MovePicker::Deft(Deft::new(deft_window, positional)),
-        (SeatPicker::Dynamic, None) => MovePicker::Dynamic(dynamic_leaves.unwrap()),
-        (SeatPicker::Dynamic, Some(term)) => MovePicker::Positional(Box::new(Positional::new(
+        (PlayerPicker::Deft, positional) => MovePicker::Deft(Deft::new(deft_window, positional)),
+        (PlayerPicker::Dynamic, None) => MovePicker::Dynamic(dynamic_leaves.unwrap()),
+        (PlayerPicker::Dynamic, Some(term)) => MovePicker::Positional(Box::new(Positional::new(
             Some(dynamic_leaves.unwrap()),
             term,
         ))),
         // reseeded before each of its turns, so its first generator is fixed
         // rather than drawn from the system
-        (SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot, positional) => {
+        (PlayerPicker::Simmer | PlayerPicker::SimmerDynamicRoot, positional) => {
             let simmer = Simmer::with_rng(
                 game_config,
                 vocab,
@@ -4702,7 +4702,7 @@ pub fn seat_picker<
                     memory,
                     positional,
                     dynamic_root: match picker {
-                        SeatPicker::SimmerDynamicRoot => Some(dynamic_leaves.unwrap()),
+                        PlayerPicker::SimmerDynamicRoot => Some(dynamic_leaves.unwrap()),
                         _ => None,
                     },
                     turn_time,
@@ -4717,8 +4717,9 @@ pub fn seat_picker<
     }
 }
 
-// a bot: how one seat picks its moves, and its settings, each as the leave
-// program's compare task takes it for a seat (there with a p1- or p2- prefix)
+// a bot: how one player picks its moves, and its settings, each as the leave
+// program's compare task takes it for a player (there with a p1- or p2-
+// prefix)
 #[derive(Clone, clap::Parser)]
 #[command(name = "bot")]
 #[command(arg(crate::twin!(fuzz_by_bag, "no-fuzz-by-bag")))]
@@ -4727,8 +4728,8 @@ pub fn seat_picker<
 #[command(arg(crate::twin!(preempty_final, "no-preempty-final")))]
 #[command(after_help = crate::flags::TWINS_HELP)]
 pub struct BotArgs {
-    #[arg(value_enum, default_value_t = SeatPicker::Hasty, help = "how the player picks its moves")]
-    pub picker: SeatPicker,
+    #[arg(value_enum, default_value_t = PlayerPicker::Hasty, help = "how the player picks its moves")]
+    pub picker: PlayerPicker,
     #[arg(
         long = "winpct",
         value_name = "TABLE",
@@ -4814,7 +4815,7 @@ impl BotArgs {
     // the hasty bot's settings, as leave takes them with no flag
     pub fn hasty() -> Self {
         Self {
-            picker: SeatPicker::Hasty,
+            picker: PlayerPicker::Hasty,
             win_pct: None,
             plies: DEFAULT_NUM_SIM_PLIES as u8,
             iters: DEFAULT_NUM_SIM_ITERS,
@@ -4832,16 +4833,16 @@ impl BotArgs {
 }
 
 impl BotArgs {
-    // whether the seat is deft at some point, and so takes a window
+    // whether the player is deft at some point, and so takes a window
     #[inline(always)]
     pub fn ever_deft(&self) -> bool {
-        matches!(self.picker, SeatPicker::Deft) || matches!(self.endgame, Some(EndPicker::Deft))
+        matches!(self.picker, PlayerPicker::Deft) || matches!(self.endgame, Some(EndPicker::Deft))
     }
 
-    // whether the seat is hasty throughout
+    // whether the player is hasty throughout
     #[inline(always)]
     pub fn hasty_throughout(&self) -> bool {
-        matches!(self.picker, SeatPicker::Hasty)
+        matches!(self.picker, PlayerPicker::Hasty)
             && matches!(self.endgame, None | Some(EndPicker::Hasty))
     }
 
@@ -4849,12 +4850,12 @@ impl BotArgs {
     pub fn simmer(&self) -> bool {
         matches!(
             self.picker,
-            SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot
+            PlayerPicker::Simmer | PlayerPicker::SimmerDynamicRoot
         )
     }
 
-    // a deft seat's window, in points to milli-points: 1 point unless given,
-    // and given for no seat that is never deft
+    // a deft player's window, in points to milli-points: 1 point unless given,
+    // and given for no player that is never deft
     pub fn deft_window(&self) -> error::Returns<i32> {
         if self.window.is_some() && !self.ever_deft() {
             return Err("a window is for a player that is deft at some point".into());
@@ -4882,7 +4883,7 @@ impl BotArgs {
         Ok(mode)
     }
 
-    // the time the seat's simmer, and its solve, may take for each move
+    // the time the player's simmer, and its solve, may take for each move
     pub fn turn_time(&self) -> error::Returns<Option<std::time::Duration>> {
         if self.time_ms.is_some() && !self.simmer() && !self.solves() {
             return Err("a decision time budget requires a simmer picker or a solve".into());
@@ -4903,18 +4904,18 @@ impl BotArgs {
         Ok(())
     }
 
-    // whether the seat values its leaves dynamically, at its root or
+    // whether the player values its leaves dynamically, at its root or
     // throughout, and so needs the full racks' values
     #[inline(always)]
     pub fn dynamic(&self) -> bool {
         matches!(
             self.picker,
-            SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot
+            PlayerPicker::Dynamic | PlayerPicker::SimmerDynamicRoot
         )
     }
 
-    // the picker the seat moves with, made by seat_picker of its settings and
-    // of the tables its caller read for them
+    // the picker the player moves with, made by player_picker of its settings
+    // and of the tables its caller read for them
     pub fn move_picker<
         'a,
         N: kwg::Node + Send + Sync + 'static,
@@ -4926,12 +4927,12 @@ impl BotArgs {
         klv: &'a std::sync::Arc<klv::Klv<L>>,
         tables: BotTables<'a>,
     ) -> error::Returns<MovePicker<'a, N, L>> {
-        Ok(seat_picker(
+        Ok(player_picker(
             self.picker.clone(),
             game_config,
             vocab,
             klv,
-            SeatParams {
+            PlayerParams {
                 dynamic_leaves: tables.dynamic_leaves,
                 simmer_params: SimmerParams {
                     num_sim_iters: self.iters,
@@ -4952,7 +4953,7 @@ impl BotArgs {
         ))
     }
 
-    // how the seat's own moves are generated: through a tilt at its level,
+    // how the player's own moves are generated: through a tilt at its level,
     // which tilt_by_rng draws again each turn, else unfiltered
     pub fn gen_moves<N: kwg::Node>(
         &self,
@@ -4972,7 +4973,7 @@ impl BotArgs {
         }
     }
 
-    // the picker the seat hands over to once the bag is empty, if any
+    // the picker the player hands over to once the bag is empty, if any
     pub fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
         &self,
     ) -> error::Returns<Option<MovePicker<'a, N, L>>> {
@@ -4983,7 +4984,7 @@ impl BotArgs {
             .and_then(|endgame| end_picker(endgame, window)))
     }
 
-    // whether the seat solves the position once the bag is empty
+    // whether the player solves the position once the bag is empty
     #[inline(always)]
     pub fn solves(&self) -> bool {
         matches!(self.endgame, Some(EndPicker::Solve))
@@ -5126,7 +5127,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_takes_a_picker_and_the_leave_programs_settings_for_a_seat() {
+    fn a_bot_takes_a_picker_and_the_leave_programs_settings_for_a_player() {
         use clap::Parser as _;
         let bot = |words: &[&str]| {
             BotArgs::try_parse_from(std::iter::once("bot").chain(words.iter().copied()))
@@ -5164,7 +5165,7 @@ mod tests {
         for name in ["hasty", "dynamic", "simmer", "simmer-dynamic-root", "deft"] {
             assert_eq!(picker_name(bot(&[name]).unwrap().picker), name);
         }
-        // what leave refuses for a seat, the bot refuses
+        // what leave refuses for a player, the bot refuses
         assert!(
             bot(&["hasty", "--window", "2"])
                 .unwrap()
@@ -5239,10 +5240,10 @@ mod tests {
         );
         // a file's name with a space, a backslash, or a quote in it is written
         // with a backslash before each
-        let spaced = bot(&["hasty", "--positional", "seat values's \\ \"x\".txt"]).unwrap();
+        let spaced = bot(&["hasty", "--positional", "player values's \\ \"x\".txt"]).unwrap();
         assert_eq!(
             spaced.words(),
-            "hasty --positional seat\\ values\\'s\\ \\\\\\ \\\"x\\\".txt"
+            "hasty --positional player\\ values\\'s\\ \\\\\\ \\\"x\\\".txt"
         );
     }
 
@@ -7023,7 +7024,7 @@ mod tests {
     #[inline]
     fn a_sim_infers_each_opponent_move_from_what_it_inferred_at_the_last() {
         // late in a game, 70 tiles down in the bag's order: two sims play it
-        // out, each seat starting its inference of the opponent's move from
+        // out, each player starting its inference of the opponent's move from
         // what its last one carried and the tiles it has put back since, as a
         // chain of inferences by hand does, and the carry changes what some
         // inference weighs
@@ -7077,8 +7078,8 @@ mod tests {
         let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
         let mut tables = infer::InferTables::new(&game_config, &klv).unwrap();
         let mut infer_generator = movegen::KurniaMoveGenerator::new(&game_config);
-        // each seat's carry (the pickers' and the hand's) and the tiles it has
-        // put back since
+        // each player's carry (the pickers' and the hand's) and the tiles it
+        // has put back since
         let mut carried = [(); 2].map(|_| infer::Carried::default());
         let mut by_hand = [(); 2].map(|_| infer::Carried::default());
         let mut put_back = [Vec::new(), Vec::new()];
@@ -7087,7 +7088,7 @@ mod tests {
         let (mut weighed, mut changed, mut exchanges) = (0, 0, 0);
         let mut final_scores = vec![0; 2];
         loop {
-            let seat = game_state.turn as usize;
+            let player = game_state.turn as usize;
             let vocab_view = crate::movegen::Vocab::bare(&kwg)
                 .with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let board_snapshot = movegen::BoardSnapshot::new(
@@ -7097,7 +7098,7 @@ mod tests {
                 &klv,
             );
             let rack = game_state.current_player().rack.clone();
-            pickers[seat]
+            pickers[player]
                 .pick_a_move_after(
                     &mut move_filter::GenMoves::Unfiltered,
                     &mut move_generator,
@@ -7108,7 +7109,7 @@ mod tests {
                         last.as_ref().map(|(board_before, play)| LastMove {
                             board_before,
                             play,
-                            held: infer::Held::Kept(&carried[seat], &put_back[seat]),
+                            held: infer::Held::Kept(&carried[player], &put_back[player]),
                         }),
                         &mut next,
                     ),
@@ -7144,11 +7145,11 @@ mod tests {
                 };
                 let mut hand_next = infer::Carried::default();
                 let want = infer_by_hand(
-                    infer::Held::Kept(&by_hand[seat], &put_back[seat]),
+                    infer::Held::Kept(&by_hand[player], &put_back[player]),
                     &mut hand_next,
                 );
                 let any = infer_by_hand(infer::Held::Any, &mut infer::Carried::default());
-                let MovePicker::Simmer(simmer) = &pickers[seat] else {
+                let MovePicker::Simmer(simmer) = &pickers[player] else {
                     unreachable!()
                 };
                 let got = match &simmer.exchanged {
@@ -7188,13 +7189,13 @@ mod tests {
                 assert_eq!(got, want);
                 weighed += usize::from(!want.is_empty());
                 changed += usize::from(want != any);
-                by_hand[seat] = hand_next;
+                by_hand[player] = hand_next;
             }
-            std::mem::swap(&mut carried[seat], &mut next);
+            std::mem::swap(&mut carried[player], &mut next);
             let play = move_generator.plays[0].play.clone();
-            put_back[seat].clear();
+            put_back[player].clear();
             if let movegen::Play::Exchange { tiles } = &play {
-                put_back[seat].extend_from_slice(tiles);
+                put_back[player].extend_from_slice(tiles);
             }
             let board_before = game_state.board_tiles.to_vec();
             game_state.play(&game_config, &mut rng, &play).unwrap();
@@ -9018,7 +9019,7 @@ mod tests {
         // candidate emptying the bag, valued over every deal, is worth the
         // mean of one rollout on each rack the opponent can hold, weighed by
         // its chance, each rack dealt here as a leave of the whole rack kept
-        // for the opponent's seat, apart from the deals the exact path makes
+        // for the opponent, apart from the deals the exact path makes
         let game_config = game_config::make_english_game_config();
         let alphabet = game_config.alphabet();
         let dim = game_config.board_layout().dim();
