@@ -751,13 +751,15 @@ fn leave_and_score(rack: &[u8], play: &movegen::Play) -> (Vec<u8>, equity::Equit
 
 // how a move stands among the moves from its rack, by equity (ranked): its
 // rank, of how many moves where the generator gave them all, the best's equity
-// less its own, how the best compares with it, and the best with its leave
+// less its own, how the best compares with it, the best with its leave, and
+// its own equity
 struct Ranked {
     rank: usize,
     of: Option<usize>,
     gap: f64,
     best_is: std::cmp::Ordering,
     best_text: String,
+    equity: f64,
 }
 
 // a file name from a home directory, as the path it names: ~ alone, or ~ and a
@@ -1123,8 +1125,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
     ),
     (
-        "review",
-        "grade each move of the game whose whole rack is known (dealt, typed in, or read from a GCG file), a line each: its rank by equity among that rack's moves, its gap to the best, and the best with its leave; then each player's gaps totaled",
+        "review [sim N]",
+        "grade each move of the game whose whole rack is known (dealt, typed in, or read from a GCG file), a line each: its rank by equity among that rack's moves, its gap to the best, and the best with its leave; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so",
     ),
     (
         "kibitz N|off",
@@ -4892,6 +4894,7 @@ impl Session {
                     gap: best.equity.as_f64() - equity.as_f64(),
                     best_is: best.equity.cmp(&equity),
                     best_text,
+                    equity: equity.as_f64(),
                 }));
             }
             asked = asked.saturating_mul(2);
@@ -12804,11 +12807,29 @@ mod tests {
             ],
             "{text}"
         );
+        // sim 0 runs no iteration, so no candidate rolls out: the moves sort
+        // with those that did not last, and none is graded by the sim
+        let args = ["sim", "0"].map(String::from);
+        let mut out = Vec::new();
+        session.review(&args, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("     sim 0: "), "{text}");
+        // sim N sims every graded move
+        let simmed = |session: &mut Session, args: &[&str]| {
+            let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+            let mut out = Vec::new();
+            session.review(&args, &mut out).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            (text.lines())
+                .filter(|line| line.starts_with("     sim 2: "))
+                .count()
+        };
+        assert_eq!(simmed(&mut session, &["sim", "2"]), 2);
         // what it takes
         for args in [&["sim"][..], &["sim", "x"], &["sim", "9", "gap"], &["what"]] {
             let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
             let refused = session.review(&args, &mut Vec::new()).unwrap_err();
-            assert_eq!(refused.to_string(), "review");
+            assert_eq!(refused.to_string(), "review [sim N]");
         }
     }
 }

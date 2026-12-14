@@ -163,7 +163,7 @@ impl Session {
     // picker's sim starts one: its field, the opponent's rack drawn as bot sim
     // draws it, and the position's own seed, so that a sim of it repeats;
     // pruned by the budget
-    fn sim_started(&mut self) -> error::Returns<&mut ShellSim> {
+    pub(super) fn sim_started(&mut self) -> error::Returns<&mut ShellSim> {
         if self.sim.is_none() {
             if self.final_scores.is_some() {
                 return Err("the game is over".into());
