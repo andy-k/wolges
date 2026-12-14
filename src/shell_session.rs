@@ -8245,10 +8245,11 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                     let Some(seat) = n.and_then(|n| n.checked_sub(1)) else {
                         continue;
                     };
+                    // a rack of one word; any other is skipped, as a pragma
+                    // this does not read is
                     match (tokens.next(), tokens.next()) {
                         (Some(rack), None) => (seat, rack, GcgKind::Rack),
-                        (None, _) => continue,
-                        _ => return Err(fail("not a rack this reads").into()),
+                        _ => continue,
                     }
                 }
                 None => match pragma.strip_prefix("#note") {
