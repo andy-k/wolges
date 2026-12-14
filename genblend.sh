@@ -52,8 +52,9 @@ options:
                     and play with it, faster on a classic game.
   --leave-bin PATH  run this leave binary (a profile-guided build, say) in
                     place of cargo run --release --bin leave.
-  the game, as leave takes it (see leave --help): --preset NAME|FILE (default
-  english), --tiles NAME|FILE, --board NAME|FILE, --rack-size N, --jumbled,
+  the game, as leave takes it (see leave --help): --preset NAME (default
+  english) or --preset-file FILE, --tiles NAME|FILE, --board NAME|FILE,
+  --rack-size N, --jumbled,
   --woadwage (jumbled woadwage with --jumbled), --players N,
   --bingo-bonus TILES:POINTS,..., --zeros-to-end N, --passes-to-end N,
   --exchange-limit N, --exchanges N|unlimited. buildlex reads the leaves with
@@ -77,7 +78,8 @@ census_blend=""
 census_seed=""
 seed=""
 threads=""
-preset="english"
+preset=""
+preset_file=""
 tiles=""
 jumbled=""
 game_options=()
@@ -139,7 +141,11 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --preset)
-      preset="${2:?--preset needs a name or a file}"
+      preset="${2:?--preset needs a name}"
+      shift 2
+      ;;
+    --preset-file)
+      preset_file="${2:?--preset-file needs a file}"
       shift 2
       ;;
     --tiles)
@@ -170,7 +176,17 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
-leave_options=(--preset "$preset" "${game_options[@]}")
+# the preset by name (english if neither is given) or the preset file; leave
+# refuses both
+leave_options=()
+if [ "$preset" ] || [ ! "$preset_file" ]; then
+  preset="${preset:-english}"
+  leave_options+=(--preset "$preset")
+fi
+if [ "$preset_file" ]; then
+  leave_options+=(--preset-file "$preset_file")
+fi
+leave_options+=("${game_options[@]}")
 
 # the leave binary given, else cargo's release build of it
 run_leave() {
@@ -211,14 +227,14 @@ fi
 # names its own)
 buildlex_tiles="$tiles"
 if [ ! "$buildlex_tiles" ]; then
-  if [ -f "$preset" ]; then
-    buildlex_tiles="$(sed -n 's/^tiles //p' "$preset" | head -1)"
+  if [ "$preset_file" ]; then
+    buildlex_tiles="$(sed -n 's/^tiles //p' "$preset_file" | head -1)"
     if [ ! "$buildlex_tiles" ]; then
-      echo "$preset names no tiles: give --tiles" >&2
+      echo "$preset_file names no tiles: give --tiles" >&2
       exit 1
     fi
-    if [ -f "$(dirname "$preset")/$buildlex_tiles" ]; then
-      buildlex_tiles="$(dirname "$preset")/$buildlex_tiles"
+    if [ -f "$(dirname "$preset_file")/$buildlex_tiles" ]; then
+      buildlex_tiles="$(dirname "$preset_file")/$buildlex_tiles"
     fi
   else
     buildlex_tiles="${preset#jumbled-}"
@@ -241,12 +257,12 @@ for x in *.kwg *.kbwg *.kad; do
   elif [ ! "$kwg" ]; then
     kwg="$x"
   else
-    echo "there must be exactly 1 kwg, kbwg or kad here (found multiple)" >&2
+    echo "there must be exactly 1 kwg, kbwg, or kad here (found multiple)" >&2
     exit 1
   fi
 done
 if [ ! "$kwg" ]; then
-  echo "there must be exactly 1 kwg, kbwg or kad here (found none)" >&2
+  echo "there must be exactly 1 kwg, kbwg, or kad here (found none)" >&2
   exit 1
 fi
 if [ "$kwg" != "${kwg%.kad}" ] && [ ! "$jumbled" ]; then

@@ -2,18 +2,26 @@
 
 use wolges::{error, game_config};
 
-// the game a binary plays: a preset, and what replaces each of its parts.
+// the game a binary plays: a bundled preset or a preset file, and what
+// replaces each of its parts.
 // flatten it last: its help heading carries over to the arguments after it.
 #[derive(clap::Args)]
 #[command(next_help_heading = "Game")]
 pub struct GameArgs {
     #[arg(
         long,
-        value_name = "NAME|FILE",
+        value_name = "NAME",
         default_value = "english",
-        help = "a bundled preset or a preset file"
+        help = "a bundled preset, by its name"
     )]
     preset: String,
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "preset",
+        help = "a preset file, instead of a bundled preset"
+    )]
+    preset_file: Option<String>,
     #[arg(
         long,
         value_name = "NAME|FILE",
@@ -71,7 +79,10 @@ impl GameArgs {
     #[inline]
     pub fn make_game_config(&self) -> error::Returns<game_config::GameConfig> {
         game_config::Options {
-            preset: &self.preset,
+            preset: match &self.preset_file {
+                Some(file) => game_config::Source::File(file),
+                None => game_config::Source::Name(&self.preset),
+            },
             tiles: self.tiles.as_deref(),
             board: self.board.as_deref(),
             rack_size: self.rack_size,

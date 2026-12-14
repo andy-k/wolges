@@ -18475,7 +18475,7 @@ mod tests {
         ];
         for players in [3, 4] {
             let gc = game_config::Options {
-                preset: "english",
+                preset: game_config::Source::Name("english"),
                 tiles: None,
                 board: None,
                 rack_size: None,
@@ -18556,7 +18556,7 @@ mod tests {
     #[inline]
     fn an_endgame_for_three_players_is_supported() {
         let gc = game_config::Options {
-            preset: "english",
+            preset: game_config::Source::Name("english"),
             tiles: None,
             board: None,
             rack_size: None,
@@ -20826,7 +20826,7 @@ mod tests {
         // start no endgame, run long. Our B has three placements and every
         // other tile, ours and unseen, none; the search must stop at its time
         let gc = game_config::Options {
-            preset: "english",
+            preset: game_config::Source::Name("english"),
             tiles: None,
             board: None,
             rack_size: None,

@@ -804,8 +804,15 @@ fn next_to(file: &str, path: &str) -> String {
     }
 }
 
+// the game a set of options starts from: a bundled preset by its name, or a
+// preset file; a name is never read as a file, nor a file as a name.
+pub enum Source<'a> {
+    Name(&'a str),
+    File(&'a str),
+}
+
 pub struct Options<'a> {
-    pub preset: &'a str,
+    pub preset: Source<'a>,
     pub tiles: Option<&'a str>,
     pub board: Option<&'a str>,
     pub rack_size: Option<u8>,
@@ -825,19 +832,22 @@ impl Options<'_> {
         &self,
         read_file: &impl Fn(&str) -> error::Returns<String>,
     ) -> error::Returns<GameConfig> {
-        let GameConfig::Static(preset) = match make_game_config_by_name(self.preset) {
-            Some(game_config) => game_config,
-            None => {
-                let text = read_file(self.preset).map_err(|e| {
-                    error::new(format!(
-                        "{:?} is not a bundled preset or a readable file: {e}",
-                        self.preset
-                    ))
-                })?;
-                GameConfig::new_static_from_text(&text, &|path| {
-                    read_file(&next_to(self.preset, path))
-                })
-                .map_err(|e| error::new(format!("{}: {e}", self.preset)))?
+        let GameConfig::Static(preset) = match self.preset {
+            Source::Name(name) => make_game_config_by_name(name).ok_or_else(|| {
+                error::new(format!(
+                    "{name:?} is not a bundled preset ({})",
+                    GAME_CONFIGS
+                        .iter()
+                        .map(|&(name, _)| name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?,
+            Source::File(file) => {
+                let text = read_file(file)
+                    .map_err(|e| error::new(format!("{file:?} is not a readable file: {e}")))?;
+                GameConfig::new_static_from_text(&text, &|path| read_file(&next_to(file, path)))
+                    .map_err(|e| error::new(format!("{file}: {e}")))?
             }
         };
         let rack_size = self.rack_size.unwrap_or(preset.rack_size);
@@ -1435,7 +1445,7 @@ mod tests {
         let text = preset_text_of("english", "standard", &read);
         assert!(text.contains("\nrules woadwage\n"));
         let options = |jumbled, woadwage| Options {
-            preset: "english",
+            preset: Source::Name("english"),
             tiles: None,
             board: None,
             rack_size: None,
@@ -1586,7 +1596,7 @@ mod tests {
     #[inline]
     fn an_option_overrides_its_part_of_the_preset() {
         let options = Options {
-            preset: "english",
+            preset: Source::Name("english"),
             tiles: None,
             board: None,
             rack_size: None,
@@ -1602,7 +1612,7 @@ mod tests {
         let gc = options.make_game_config(&no_files).unwrap();
         assert!(same_game_config(&gc, &make_english_game_config()));
         let jumbled = Options {
-            preset: "super-english",
+            preset: Source::Name("super-english"),
             tiles: None,
             board: None,
             rack_size: None,
@@ -1621,7 +1631,7 @@ mod tests {
             &make_jumbled_super_english_game_config()
         ));
         let every_field = Options {
-            preset: "hong-kong-english",
+            preset: Source::Name("hong-kong-english"),
             tiles: Some("english"),
             board: Some("super"),
             rack_size: Some(8),
@@ -1647,7 +1657,7 @@ mod tests {
         assert_eq!(gc.exchange_tile_limit(), 3);
         assert_eq!(gc.exchanges_allowed_per_player(), 5);
         let smaller_rack = Options {
-            preset: "hong-kong-english",
+            preset: Source::Name("hong-kong-english"),
             tiles: None,
             board: None,
             rack_size: Some(7),
@@ -1662,7 +1672,7 @@ mod tests {
         };
         assert!(smaller_rack.make_game_config(&no_files).is_err());
         let unknown = Options {
-            preset: "chess",
+            preset: Source::Name("chess"),
             tiles: None,
             board: None,
             rack_size: None,
@@ -1692,7 +1702,7 @@ mod tests {
             }
         };
         let from_file = || Options {
-            preset: "spanish-ish.txt",
+            preset: Source::File("spanish-ish.txt"),
             tiles: None,
             board: None,
             rack_size: None,
@@ -1710,6 +1720,31 @@ mod tests {
         assert_eq!(gc.exchanges_allowed_per_player(), i16::MAX);
         assert!(gc.challenges_are_passes());
         assert_eq!(gc.alphabet().num_tiles(), 100);
+        // a name is never read as a file, and a file never taken as a name
+        let unread = Options {
+            preset: Source::Name("spanish-ish.txt"),
+            ..from_file()
+        }
+        .make_game_config(&files)
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            unread.starts_with("\"spanish-ish.txt\" is not a bundled preset (catalan, "),
+            "{unread}"
+        );
+        let unread = Options {
+            preset: Source::File("english"),
+            ..from_file()
+        }
+        .make_game_config(&files)
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            unread.starts_with("\"english\" is not a readable file"),
+            "{unread}"
+        );
     }
 
     #[test]
@@ -1734,7 +1769,7 @@ mod tests {
             }
         };
         let in_a_folder = Options {
-            preset: "games/small.txt",
+            preset: Source::File("games/small.txt"),
             tiles: None,
             board: None,
             rack_size: None,
@@ -1751,7 +1786,7 @@ mod tests {
         assert_eq!(gc.alphabet().num_tiles(), 100);
         assert_eq!(gc.board_layout().dim().rows, 3);
         let board_named_here = Options {
-            preset: "games/small.txt",
+            preset: Source::File("games/small.txt"),
             tiles: None,
             board: Some("board.txt"),
             rack_size: None,
@@ -1774,7 +1809,7 @@ mod tests {
             "{unread}"
         );
         let broken = Options {
-            preset: "games/broken.txt",
+            preset: Source::File("games/broken.txt"),
             tiles: None,
             board: None,
             rack_size: None,

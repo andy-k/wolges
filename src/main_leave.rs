@@ -8835,7 +8835,7 @@ WCMP_P1_SCORE 402.000000
     #[inline]
     fn english_racks_of_four() -> game_config::GameConfig {
         game_config::Options {
-            preset: "english",
+            preset: game_config::Source::Name("english"),
             tiles: None,
             board: None,
             rack_size: Some(4),
