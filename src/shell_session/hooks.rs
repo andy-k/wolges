@@ -38,7 +38,11 @@ impl Session {
                 write!(out, "  {way} ")?;
                 let mut any = false;
                 for tile in letters {
-                    write!(out, "{}", alphabet.of_rack(tile).unwrap_or("?"))?;
+                    write!(
+                        out,
+                        "{}",
+                        alphabet.of_rack(tile).ok_or("a tile has no name")?
+                    )?;
                     any = true;
                 }
                 if !any {
