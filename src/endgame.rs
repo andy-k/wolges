@@ -5475,7 +5475,7 @@ impl<
         let Some(mut first) = self.first.take() else {
             return Ok(());
         };
-        let stopped = self.take_paused_depth();
+        let stopped = self.take_depth();
         let found = self.first_value(player_idx, depth, &first);
         self.restore_paused_depth(stopped);
         let found = found.map(|(value, complete)| {
@@ -6939,7 +6939,7 @@ impl<
     // the line of player_idx to move kept, read afresh where the one kept is
     // not of this position, mover and pass
     fn keep_line_rooted(&mut self, player_idx: u8) -> error::Returns<()> {
-        let stopped = self.take_paused_depth();
+        let stopped = self.take_depth();
         let search = stopped.is_none();
         let of = self.line_of(player_idx);
         let start = self.work_buffer.answer;
@@ -7266,7 +7266,7 @@ impl<
         self.work_buffer.spare_table = Some(table);
         self.work_buffer.line = kept.line;
         self.work_buffer.cadence = kept.cadence;
-        self.restore_paused_depth(kept.stopped);
+        self.restore_paused_depth(kept.stopped.map(|stopped| *stopped));
         Ok(())
     }
 
@@ -7282,7 +7282,7 @@ impl<
         table.renew();
         std::mem::swap(&mut self.work_buffer.table, &mut *table);
         KeptTable {
-            stopped: self.take_paused_depth(),
+            stopped: self.take_depth().map(Box::new),
             table,
             made_with: self.made_with(),
             line: self.work_buffer.line.take(),
@@ -7292,10 +7292,6 @@ impl<
 
     // a stopped pass taken out of the work buffer with the lists its frames
     // read, for a table taken or a line collected; none without one
-    fn take_paused_depth(&mut self) -> Option<Box<Stopped>> {
-        self.take_depth().map(Box::new)
-    }
-
     fn take_depth(&mut self) -> Option<Stopped> {
         let work_buffer = &mut self.work_buffer;
         let pass = work_buffer.stopped.take()?;
@@ -7317,9 +7313,9 @@ impl<
     }
 
     // a stopped pass set aside put back, to be resumed
-    fn restore_paused_depth(&mut self, stopped: Option<Box<Stopped>>) {
+    fn restore_paused_depth(&mut self, stopped: Option<Stopped>) {
         if let Some(stopped) = stopped {
-            self.restore_depth(*stopped);
+            self.restore_depth(stopped);
         }
     }
 
