@@ -101,6 +101,7 @@ impl Session {
             &held_walk,
             &self.klv,
         );
+        let state = &*self.exchange_checked(state, &play);
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let (invalid, ends) = &mut self.score_words;
         let scored = (self.play_scorer).score_play(board_snapshot, state, play, (invalid, ends));
