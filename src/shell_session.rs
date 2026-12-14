@@ -1507,7 +1507,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "endgame ... --estimates, --no-estimates",
-                "with tiles in the bag, value every move fast in the early passes and exactly in the passes after (--estimates), or exactly in every pass (--no-estimates, as at first)",
+                "with tiles in the bag, value every move fast in the early passes and exactly in the passes after (--estimates, as at first), or exactly in every pass (--no-estimates), which values no move until it has followed that move to the game's end",
             ),
             (
                 "endgame ... --cuts, --no-cuts",
@@ -1813,7 +1813,7 @@ impl Session {
             peg: PegSettings {
                 model: endgame::PegModel::InfoSets,
                 cuts: true,
-                estimates: false,
+                estimates: true,
                 part: (0, 1),
             },
             sim_endgame: None,
@@ -13156,12 +13156,13 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_pre_endgame_estimates_as_set() {
-        // estimates on: searched to its end, to the answer with them off
+        // estimates off: searched to its end, to the answer with them on
         let mut whole = small_pre_endgame();
+        assert!(whole.peg.estimates);
         run(&mut whole, "endgame").unwrap();
         let mut session = small_pre_endgame();
-        run(&mut session, "endgame --estimates").unwrap();
-        assert!(session.peg.estimates);
+        run(&mut session, "endgame --no-estimates").unwrap();
+        assert!(!session.peg.estimates);
         run(&mut session, "endgame").unwrap();
         let (done, best) = kept_best(&session);
         assert!(done && best == kept_best(&whole).1);
