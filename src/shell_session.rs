@@ -6729,18 +6729,20 @@ impl Session {
                     _ => None,
                 };
                 if let Some(board) = board {
-                    if let Some(correct) = gcg_move.correct
-                        && correct != board
+                    // a correct score the board does not make is said, the
+                    // board's kept
+                    let correct = gcg_move.correct.filter(|&correct| correct == board);
+                    if let Some(noted) = gcg_move.correct
+                        && noted != board
                     {
-                        return Err(on_line(
-                            line_number,
-                            format_args!("the board scores it {board}, the file's note {correct}"),
-                        )
-                        .into());
+                        let said = format!(
+                            "the file's note says the correct score is {noted}, the board makes {board}: the board's kept"
+                        );
+                        writeln!(self.out(), "{}", on_line(line_number, &said))?;
                     }
                     if gcg_move.score != board {
                         let adjust = gcg_move.score - board;
-                        if gcg_move.correct.is_none() {
+                        if correct.is_none() {
                             let said = format!(
                                 "scored {} where the board makes {board}: a misscore",
                                 gcg_move.score
@@ -11327,9 +11329,12 @@ pub(crate) mod tests {
         let mut third = session();
         third.load_moves(&gcg_moves(&plain).unwrap()).unwrap();
         assert_eq!(third.gcg_text().unwrap(), text);
-        // a note the board does not agree with stops the load
+        // a note the board does not agree with is said, and the game loads
+        // with the board's score, the same game
         let wrong = text.replace("is 4\n", "is 3\n");
-        assert!(session().load_moves(&gcg_moves(&wrong).unwrap()).is_err());
+        let mut wrongly = session();
+        wrongly.load_moves(&gcg_moves(&wrong).unwrap()).unwrap();
+        assert_eq!(wrongly.gcg_text().unwrap(), text);
         // with a challenge's bonus after it, the note still follows the move's
         // line
         run(&mut second, "bonus 10").unwrap();
