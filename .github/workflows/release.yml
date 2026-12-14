@@ -62,7 +62,7 @@ jobs:
         if [ "$RUNNER_OS" = Windows ]; then reg=$(cygpath -w "$reg"); std=$(cygpath -w "$std"); fi
         hash=$(rustc -vV | sed -n 's/^commit-hash: //p')
         export RUSTFLAGS="-C target-cpu=${{ matrix.cpu }} ${{ matrix.crt }} --remap-path-prefix=$reg=/cargo --remap-path-prefix=$std=/rustc/$hash --remap-path-prefix=$GITHUB_WORKSPACE=/wolges"
-        cargo build --release --verbose --bin buildlex --bin read --bin leave
+        cargo build --release --verbose --features shell --bin buildlex --bin read --bin leave --bin shell
     - name: No path of this machine in what ships
       shell: bash
       run: |
@@ -70,7 +70,7 @@ jobs:
         home=$HOME
         if [ "$RUNNER_OS" = Windows ]; then exe=.exe; home=$(cygpath -w "$HOME"); fi
         bad=0
-        for b in buildlex read leave; do
+        for b in buildlex read leave shell; do
           n=$(grep -a -c -F -e "$home" -e "$GITHUB_WORKSPACE" "target/release/$b$exe" || true)
           echo "$b: $n"
           [ "$n" = 0 ] || bad=1
@@ -84,7 +84,7 @@ jobs:
         sysroot=$(cygpath -u "$(rustc --print sysroot)")
         host=$(rustc -vV | sed -n 's/^host: //p')
         bad=0
-        for b in buildlex read leave; do
+        for b in buildlex read leave shell; do
           dlls=$("$sysroot/lib/rustlib/$host/bin/llvm-objdump.exe" -p "target/release/$b.exe" | grep 'DLL Name:')
           printf '%s:\n%s\n' "$b" "$dlls"
           n=$(grep -c -i -e vcruntime -e msvcp <<<"$dlls" || true)
@@ -108,7 +108,7 @@ jobs:
         "$bin/leave$exe" --threads 1 compare words.kwg - - 1 --seed 1 --quiet | grep '^2 games'
         "$bin/leave$exe" compare words.kwg - - 1 --seed 1 --quiet | grep '^2 games'
         stem='${{ needs.stem.outputs.stem }}'
-        for b in buildlex read leave; do
+        for b in buildlex read leave shell; do
           "$bin/$b$exe" --version | tr -d '\r' | grep -x -F "wolges ${stem#wolges-} ${{ matrix.target }}"
         done
         # a hundred thousand random words, the same list on every runner (an
@@ -149,7 +149,7 @@ jobs:
         if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
         name="${{ needs.stem.outputs.stem }}-${{ matrix.target }}"
         mkdir "$name"
-        for b in buildlex read leave; do cp -npv "target/release/$b$exe" "$name/"; done
+        for b in buildlex read leave shell; do cp -npv "target/release/$b$exe" "$name/"; done
         cp -npv LICENSE.txt README.md "$name/"
         if [ "$RUNNER_OS" = Windows ]; then 7z a -mx=9 "$name.zip" "$name"; else tar -cf - "$name" | gzip -9 >"$name.tar.gz"; fi
         echo "PACKED=$name" >>"$GITHUB_ENV"
