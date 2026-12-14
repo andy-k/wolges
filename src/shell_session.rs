@@ -1353,6 +1353,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "the same, the tiles unseen these, as one who sees no rack counts them",
             ),
             (
+                "threats ... --seed S",
+                "the same, the racks drawn when a step's time runs out drawn from seed S (else from the position's seed)",
+            ),
+            (
                 "threats ... --known TILES",
                 "the same, the opponent known to hold TILES",
             ),

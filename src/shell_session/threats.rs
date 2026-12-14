@@ -37,7 +37,7 @@ struct Listing {
     grid: bool,
 }
 
-const USAGE: &str = "threats [MOVE] --count N [--square SQUARE] [--squares] [--grid] [--unseen TILES] [--known TILES] [--kept LEAVE WEIGHT ...], or threats show [--count N] [--square SQUARE] [--squares] [--grid]";
+const USAGE: &str = "threats [MOVE] --count N [--square SQUARE] [--squares] [--grid] [--unseen TILES] [--seed S] [--known TILES] [--kept LEAVE WEIGHT ...], or threats show [--count N] [--square SQUARE] [--squares] [--grid]";
 
 impl HeldThreats {
     // whether the question walks the graph at this address
@@ -197,6 +197,9 @@ impl Session {
         let vocab = self.walk_vocab()?;
         let no_leaves = self.klvs_read[&super::no_leaves()].clone();
         let mut room = (self.threats_room.take()).unwrap_or_else(|| Room::new(None));
+        // the racks drawn when a step's time runs out are drawn from the seed
+        // given, else from the position's seed
+        let seed = asked.seed.unwrap_or_else(|| self.position_seed());
         let made = Question::new(
             &rules,
             &mut room,
@@ -209,7 +212,7 @@ impl Session {
                     inferred: (inferred.as_ref()).map(|(n, made)| (*n as u32, made)),
                 },
                 count: Some(count),
-                seed: self.position_seed(),
+                seed,
             },
         );
         self.threats_room = Some(room);
