@@ -23,8 +23,7 @@ mod run_line;
 use leave_shared::{
     BulkGenerator, CompareMoveGenerator, GameRng, Streams, boxed_stdout_or_stderr, census_mix64,
     claim_output_path, compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv,
-    read_kwg, run_stamp, seed_or_random, use_writer, write_run_line, write_whole,
-    write_whole_claimed,
+    read_kwg, run_stamp, seed_or_random, use_writer, write_run_line, write_whole, write_whole_by,
 };
 use run_line::read_input;
 use wolges::move_picker::{BotArgs, BotTables, EndPicker, SeatPicker, picker_name};
@@ -273,7 +272,9 @@ struct Census {
 struct Racks {
     #[arg(help = "the leaves")]
     klv: String,
-    #[arg(help = "the .krt to write, about 313 MB for an English bag of 100 and racks of 7")]
+    #[arg(
+        help = "the .krt to write (- for stdout), about 313 MB for an English bag of 100 and racks of 7"
+    )]
     out: String,
 }
 
@@ -1121,9 +1122,12 @@ fn run(
         Task::Racks(a) => {
             game_config.supports(game_config::Op::Tables)?;
             let klv = read_klv(&game_config, &a.klv)?;
-            let mut out = std::io::BufWriter::new(make_writer(&a.out)?);
-            racks::RackTable::write_krt(&klv, &game_config, &mut out)?;
-            out.into_inner().map_err(|e| e.into_error())?.done()?;
+            write_whole_by(&a.out, |out| {
+                let mut out = std::io::BufWriter::new(out);
+                racks::RackTable::write_krt(&klv, &game_config, &mut out)?;
+                out.flush()?;
+                Ok(())
+            })?;
             Ok(())
         }
         Task::HarvestBoards(a) => {
@@ -4484,9 +4488,8 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         let (bin, num_leaves) = census_table_klv2(&lat, &full_layout, &values, rack_size)?;
         let (summary, num_rows) =
             census_summary_bytes(&lat, alphabet, (&sums, &counts, sums_from), threads)?;
-        let table_name =
-            write_whole_claimed(&format!("census-gen-{run_epoch}-{:02}.klv2", g + 1), &bin)?;
-        let summary_name = write_whole_claimed(
+        let table_name = write_whole(&format!("census-gen-{run_epoch}-{:02}.klv2", g + 1), &bin)?;
+        let summary_name = write_whole(
             &if g + 1 < gens {
                 format!("census-gen-{run_epoch}-{:02}.csv", g + 1)
             } else {
@@ -4516,7 +4519,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         // the last generation's table again, up to max_keep tiles: as csv, and
         // as klv2
         let (leaves_csv, num_rows) = census_leaves_csv(&lat, alphabet, &value, max_keep, threads)?;
-        let csv_name = write_whole_claimed(&format!("census-leaves-{run_epoch}.csv"), &leaves_csv)?;
+        let csv_name = write_whole(&format!("census-leaves-{run_epoch}.csv"), &leaves_csv)?;
         writeln!(
             boxed_stdout_or_stderr(),
             "census: wrote {num_rows} leaves to {csv_name} in {}s",
@@ -4528,7 +4531,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
             let layout = census_klv2_layout(&lat, &|idx| held[idx], max_keep)?;
             census_table_klv2(&lat, &layout, &values, max_keep)?
         };
-        let klv_name = write_whole_claimed(&format!("census-leaves-{run_epoch}.klv2"), &bin)?;
+        let klv_name = write_whole(&format!("census-leaves-{run_epoch}.klv2"), &bin)?;
         writeln!(
             boxed_stdout_or_stderr(),
             "census: wrote klv2 to {klv_name} ({num_leaves} leaves)"
