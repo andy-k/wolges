@@ -17,6 +17,7 @@ mod run_line;
 
 type HarvestWriter = Arc<Mutex<BufWriter<File>>>;
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
+type AutoSeed = wolges::streams::Seed<GameRng>;
 
 #[derive(clap::Parser)]
 #[command(version = wolges::VERSION)]
@@ -47,6 +48,8 @@ struct Cli {
     harvest: Option<String>,
     #[arg(long, value_name = "N", help = "stop after N games [default: never]")]
     games: Option<u64>,
+    #[arg(long, help = AutoSeed::help("the games' seed; prints the one it picks if omitted"))]
+    seed: Option<AutoSeed>,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
@@ -146,14 +149,16 @@ fn main() -> error::Returns<()> {
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
     )?;
+    let seed = AutoSeed::or_random(cli.seed.as_ref())?;
+    writeln!(std::io::stdout(), "seed: {seed}")?;
     do_it(
         &kwg,
         &klv,
         &game_config,
         harvest,
-        cli.games,
-        cli.lean,
-        endgame_watch::memory_limit(cli.max_memory)?,
+        (cli.games, &seed),
+        (cli.lean, endgame_watch::memory_limit(cli.max_memory)?),
+        &mut std::io::stdout(),
     )
 }
 
@@ -178,9 +183,9 @@ fn do_it(
     klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
     game_config: &std::sync::Arc<game_config::GameConfig>,
     harvest: Option<HarvestWriter>,
-    games: Option<u64>,
-    lean: bool,
-    memory: Option<wolges::endgame::MemoryLimit>,
+    (games, seed): (Option<u64>, &AutoSeed),
+    (lean, memory): (bool, Option<wolges::endgame::MemoryLimit>),
+    out: &mut impl Write,
 ) -> error::Returns<()> {
     let mut fen_parser =
         display::BoardFenParser::new(game_config.alphabet(), game_config.board_layout());
@@ -242,9 +247,8 @@ fn do_it(
     };
 
     let mut game_state = game_state::GameState::new(game_config);
-    //let mut rng = GameRng::try_from_rng(&mut rand::rngs::SysRng)?;
-    // "the seed is an array of 32 bytes".len() == 32.
-    let mut rng = GameRng::from_seed(*b"Wolges Copyright (C) Andy Kurnia");
+    // every game drawn from the one generator of the seed, game after game
+    let mut rng = seed.rng();
     let mut timers = game_timers::GameTimers::new(game_config.num_players());
     if false {
         // https://discord.com/channels/741321677828522035/1157118170398724176/1193946371129094154
@@ -281,11 +285,7 @@ fn do_it(
             //println!("{:?}", word);
             //println!("{}", alphabet.fmt_rack(&word))
         })?;
-        writeln!(
-            std::io::stdout(),
-            "word_prune: {} words",
-            set_of_words.len()
-        )?;
+        writeln!(&mut *out, "word_prune: {} words", set_of_words.len())?;
         let mut vec_of_words = set_of_words.into_iter().collect::<Vec<_>>();
         vec_of_words.sort_unstable();
         //println!("{:?}", vec_of_words);
@@ -296,7 +296,7 @@ fn do_it(
             &vec_of_words.into_boxed_slice(),
         )?;
         writeln!(
-            std::io::stdout(),
+            &mut *out,
             "word_prune: {} bytes kwg",
             smaller_kwg_bytes.len()
         )?;
@@ -355,10 +355,10 @@ fn do_it(
             return Err("movegen cannot work with smaller kwg".into());
         }
         let plays = plays2;
-        writeln!(std::io::stdout(), "{} moves found...", plays.len())?;
+        writeln!(&mut *out, "{} moves found...", plays.len())?;
         for play in plays.iter() {
             writeln!(
-                std::io::stdout(),
+                &mut *out,
                 "{:>8} {}",
                 play.equity,
                 play.play.fmt(board_snapshot)?
@@ -405,15 +405,13 @@ fn do_it(
                         &game_state.board_tiles,
                     )
                 );
-                writeln!(std::io::stdout(), "{fen_str}")?;
+                writeln!(&mut *out, "{fen_str}")?;
                 let parsed_fen = fen_parser.parse(&fen_str)?;
                 if parsed_fen != &game_state.board_tiles[..] {
                     writeln!(
-                        std::io::stdout(),
+                        &mut *out,
                         "{} parses into {:?} (expecting {:?})",
-                        fen_str,
-                        parsed_fen,
-                        game_state.board_tiles
+                        fen_str, parsed_fen, game_state.board_tiles
                     )?;
                 }
             }
@@ -426,7 +424,7 @@ fn do_it(
             if let move_filter::GenMoves::Tilt { tilt, bot_level } = filtered_movegen {
                 tilt.tilt_by_rng(&mut rng, *bot_level);
                 writeln!(
-                    std::io::stdout(),
+                    &mut *out,
                     "Effective tilt: tilt factor = {}/{}, leave scale = {}/{}",
                     tilt.tilt_factor,
                     move_filter::TILT_DENOM,
@@ -467,11 +465,7 @@ fn do_it(
                     move_generator.gen_remaining_words(board_snapshot, |word: &[u8]| {
                         set_of_words.insert(word.into());
                     })?;
-                    writeln!(
-                        std::io::stdout(),
-                        "word_prune: {} words",
-                        set_of_words.len()
-                    )?;
+                    writeln!(&mut *out, "word_prune: {} words", set_of_words.len())?;
                     let mut vec_of_words = set_of_words.into_iter().collect::<Vec<_>>();
                     vec_of_words.sort_unstable();
                     let smaller_kwg_bytes = build::build_big(
@@ -481,7 +475,7 @@ fn do_it(
                         &vec_of_words.into_boxed_slice(),
                     )?;
                     writeln!(
-                        std::io::stdout(),
+                        &mut *out,
                         "word_prune: {} bytes kwg",
                         smaller_kwg_bytes.len()
                     )?;
@@ -531,10 +525,10 @@ fn do_it(
                 } else {
                     &move_generator.plays
                 };
-                writeln!(std::io::stdout(), "{} moves found...", plays.len())?;
+                writeln!(&mut *out, "{} moves found...", plays.len())?;
                 for play in plays.iter() {
                     writeln!(
-                        std::io::stdout(),
+                        &mut *out,
                         "{:>8} {}",
                         play.equity,
                         play.play.fmt(board_snapshot)?
@@ -569,7 +563,7 @@ fn do_it(
                     movegen::EquityPredicate::AcceptAll,
                 )?;
                 let plays = &mut move_generator.plays;
-                writeln!(std::io::stdout(), "{} moves found...", plays.len())?;
+                writeln!(&mut *out, "{} moves found...", plays.len())?;
                 let mut issues = 0;
                 let mut ps = play_scorer::PlayScorer::new();
                 for play in plays.iter() {
@@ -577,7 +571,7 @@ fn do_it(
                         Err(err) => {
                             issues += 1;
                             writeln!(
-                                std::io::stdout(),
+                                &mut *out,
                                 "{} is not valid, {}!",
                                 play.play.fmt(board_snapshot)?,
                                 err
@@ -587,7 +581,7 @@ fn do_it(
                             if let Some(canonical_play) = adjusted_play {
                                 issues += 1;
                                 writeln!(
-                                    std::io::stdout(),
+                                    &mut *out,
                                     "{} is valid, but reformats into {}!",
                                     play.play.fmt(board_snapshot)?,
                                     canonical_play.fmt(board_snapshot)?
@@ -601,7 +595,7 @@ fn do_it(
                             if movegen_score != recounted_score {
                                 issues += 1;
                                 writeln!(
-                                    std::io::stdout(),
+                                    &mut *out,
                                     "{} should score {} instead of {}!",
                                     play.play.fmt(board_snapshot)?,
                                     recounted_score,
@@ -618,7 +612,7 @@ fn do_it(
                                 if play.equity.raw() != recounted_equity {
                                     issues += 1;
                                     writeln!(
-                                        std::io::stdout(),
+                                        &mut *out,
                                         "{} should have equity {} instead of {}!",
                                         play.play.fmt(board_snapshot)?,
                                         equity::Equity::new(recounted_equity),
@@ -629,7 +623,7 @@ fn do_it(
                             if !ps.words_are_valid(board_snapshot, &play.play) {
                                 issues += 1;
                                 writeln!(
-                                    std::io::stdout(),
+                                    &mut *out,
                                     "{} forms invalid words!",
                                     play.play.fmt(board_snapshot)?
                                 )?;
@@ -665,7 +659,7 @@ fn do_it(
             std::mem::swap(&mut carried[player], &mut next_carried);
             let plays = &mut move_generator.plays;
             let play = &plays[0].play; // assume at least there's always Pass
-            writeln!(std::io::stdout(), "Playing: {}", play.fmt(board_snapshot)?)?;
+            writeln!(&mut *out, "Playing: {}", play.fmt(board_snapshot)?)?;
 
             put_back[player].clear();
             if let movegen::Play::Exchange { tiles } = play {
@@ -681,12 +675,12 @@ fn do_it(
 
             match game_state.check_game_ended(game_config, &mut final_scores)? {
                 game_state::CheckGameEnded::PlayedOut => {
-                    writeln!(std::io::stdout(), "Player {} went out", game_state.turn + 1)?;
+                    writeln!(&mut *out, "Player {} went out", game_state.turn + 1)?;
                     break;
                 }
                 game_state::CheckGameEnded::ZeroScores => {
                     writeln!(
-                        std::io::stdout(),
+                        &mut *out,
                         "Player {} ended game by making yet another zero score",
                         game_state.turn + 1
                     )?;
@@ -730,17 +724,12 @@ fn do_it(
         for (d, &f) in display_scores.iter_mut().zip(final_scores.iter()) {
             *d = equity::Equity::new(f).descaled().raw();
         }
-        writeln!(std::io::stdout(), "Final scores: {display_scores:?}")?;
+        writeln!(&mut *out, "Final scores: {display_scores:?}")?;
         let mut has_time_adjustment = false;
         for (i, &clock_ms) in timers.clocks_ms.iter().enumerate() {
             let adjustment = game_config.time_adjustment(clock_ms);
             if adjustment != 0 {
-                writeln!(
-                    std::io::stdout(),
-                    "Player {} adjustment {}",
-                    i + 1,
-                    adjustment
-                )?;
+                writeln!(&mut *out, "Player {} adjustment {}", i + 1, adjustment)?;
                 final_scores[i] = i32::try_from(adjustment * i64::from(equity::SCALE))
                     .ok()
                     .and_then(|scaled| final_scores[i].checked_add(scaled))
@@ -752,7 +741,7 @@ fn do_it(
             for (d, &f) in display_scores.iter_mut().zip(final_scores.iter()) {
                 *d = equity::Equity::new(f).descaled().raw();
             }
-            writeln!(std::io::stdout(), "Really final scores: {display_scores:?}")?;
+            writeln!(&mut *out, "Really final scores: {display_scores:?}")?;
         }
 
         let spr = i32::try_from(game_state::lead_over_best_opponent(
@@ -781,7 +770,7 @@ fn do_it(
             )?;
         }
         writeln!(
-            std::io::stdout(),
+            &mut *out,
             "Stats: {display_scores:?} n={} ({}-{}-{}){players} {}={:.3} (sd={:.3}) p1w={:.3} (sd={:.3}) after {:?}",
             games_played,
             loss_draw_win[2],
@@ -803,4 +792,60 @@ fn do_it(
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    // one seed plays the same games twice: the positions harvested once the
+    // bag is empty the same, line for line
+    #[test]
+    fn one_seed_plays_the_same_games_twice() {
+        use super::*;
+        let game_config = std::sync::Arc::new(game_config::make_english_game_config());
+        let mut words = [
+            "AA", "AB", "AD", "AE", "AG", "AH", "AI", "AL", "AM", "AN", "AR", "AS", "AT", "AW",
+            "AX", "AY", "BA", "BE", "BI", "BO", "BY", "DA", "DE", "DO", "ED", "EF", "EH", "EL",
+            "EM", "EN", "ER", "ES", "EX", "FA", "FE", "GO", "HA", "HE", "HI", "HM", "HO", "ID",
+            "IF", "IN", "IS", "IT", "JO", "KA", "KI", "LA", "LI", "LO", "MA", "ME", "MI", "MO",
+            "MU", "MY", "NA", "NE", "NO", "NU", "OD", "OE", "OF", "OH", "OI", "OM", "ON", "OP",
+            "OR", "OS", "OW", "OX", "OY", "PA", "PE", "PI", "QI", "RE", "SH", "SI", "SO", "TA",
+            "TI", "TO", "UH", "UM", "UN", "UP", "US", "UT", "WE", "WO", "XI", "XU", "YA", "YE",
+            "YO", "ZA",
+        ]
+        .iter()
+        .map(|word| word.bytes().map(|c| c - b'A' + 1).collect::<Vec<u8>>()[..].into())
+        .collect::<Vec<bites::Bites>>();
+        words.sort_unstable();
+        let bytes = build::build(
+            build::BuildContent::Gaddawg,
+            build::BuildLayout::Wolges,
+            build::BuildOrder::Sorted,
+            &words,
+        )
+        .unwrap();
+        let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(bytes.to_vec(), false).unwrap());
+        let kwg = movegen::graph_for_rules(&game_config, &kwg).unwrap();
+        let klv = std::sync::Arc::new(klv::Klv::<kwg::Node24>::empty().unwrap());
+        let seed = "7".parse::<AutoSeed>().unwrap();
+        let played = || {
+            let mut out = Vec::new();
+            let games = (Some(3), &seed);
+            do_it(
+                &kwg,
+                &klv,
+                &game_config,
+                None,
+                games,
+                (false, None),
+                &mut out,
+            )
+            .unwrap();
+            // the moves and the bags, apart from the clocks and the times
+            let text = String::from_utf8(out).unwrap();
+            (text.lines())
+                .filter(|line| line.starts_with("Playing") || line.starts_with("Pool"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let first = played();
+        assert!(first.contains("Playing"));
+        assert_eq!(played(), first);
+    }
+}
