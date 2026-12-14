@@ -533,7 +533,7 @@ fn bot_files(bot: &move_picker::BotArgs) -> error::Returns<BotFiles> {
 // can be kept between commands and evict gives back what nothing uses
 
 // a flag one thread raises and others read, each holding a share of it
-type Flag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+pub type Flag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 // an endgame solver the shell keeps for a lexicon, made at its first use
 type ShellSolver = endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>;
@@ -1923,7 +1923,7 @@ impl Session {
 
     // the flag that stops what runs here: a solve stops at it as at a limit
     // (endgame::Limits::stop), its work kept to go on with
-    pub fn pause(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    pub fn pause(&self) -> Flag {
         self.pause.clone()
     }
 
