@@ -778,6 +778,7 @@ pub struct Session {
     racks_given: [bool; 2],       // by seat, whether its current rack is given
     names: [(String, String); 2], // a seat's nickname and full name
     default_names: [(String, String); 2], // the names a new game gives a seat
+    rotations: usize,             // how far the next new moves the seats on
     challenge_rule: ChallengeRule,
     public_view: bool, // a sim's inference knows neither rack, as an annotator
     peg: PegSettings,  // how an endgame searches with tiles in the bag
@@ -1021,6 +1022,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (
                 "nick --default N NAME [--nick NICK]",
                 "name player N so in each new game from now on (pN and player N at first)",
+            ),
+            (
+                "rotate",
+                "every seat's player (human, given, or bot) and names move one seat on, the last seat's to seat 1, from the next new (the names kept by new same only: new names each seat by its default names)",
             ),
         ],
     ),
@@ -1593,6 +1598,7 @@ impl Session {
             racks_given: [false; 2],
             names: seat_names(),
             default_names: seat_names(),
+            rotations: 0,
             challenge_rule: ChallengeRule::Bonus {
                 points: 5,
                 per_word: false,
@@ -2834,7 +2840,11 @@ impl Session {
                     [seed] => seed.parse::<u64>().map_err(|_| USAGE)?,
                     _ => return Err(USAGE.into()),
                 };
-                self.change(|game| {
+                // the seats rotate moved on, put back if the game is not made
+                let rotations = std::mem::take(&mut self.rotations) % self.seats.len();
+                self.seats.rotate_right(rotations);
+                self.names.rotate_right(rotations);
+                if let Err(e) = self.change(|game| {
                     *game = Some(Game {
                         seed,
                         start: Vec::new(),
@@ -2846,7 +2856,13 @@ impl Session {
                         position: None,
                     });
                     Ok(())
-                })?;
+                }) {
+                    self.seats.rotate_left(rotations);
+                    self.names.rotate_left(rotations);
+                    self.rotations = rotations;
+                    self.rebuild()?;
+                    return Err(e);
+                }
                 if !same {
                     self.names.clone_from(&self.default_names);
                 }
@@ -3301,6 +3317,13 @@ impl Session {
                     &mut self.names
                 };
                 names[n - 1] = (nickname, full);
+                String::new()
+            }
+            "rotate" => {
+                if !args.is_empty() {
+                    return Err("rotate".into());
+                }
+                self.rotations += 1;
                 String::new()
             }
             "time" => {
@@ -8415,6 +8438,36 @@ pub(crate) mod tests {
         // its rack shows as an _ for each tile
         assert_eq!(first.rack_text(1, &[1, 2, 0]), "___");
         assert_eq!(first.rack_text(0, &[1, 2, 0]), "AB?");
+    }
+
+    #[test]
+    #[inline]
+    fn rotate_moves_every_seat_one_on_from_the_next_new() {
+        let mut first = session();
+        for line in ["player 2 bot", "new 7", "nick 1 a", "nick 2 b", "rotate"] {
+            run(&mut first, line).unwrap();
+        }
+        let named = |session: &Session| session.names.clone().map(|(nickname, _)| nickname);
+        // the game shown is not changed until the next new
+        assert!(first.seats == [Seat::Human, Seat::Bot(None)]);
+        assert_eq!(named(&first), ["a", "b"]);
+        // the seats' names move with them, kept by new same
+        run(&mut first, "new same 7").unwrap();
+        assert!(first.seats == [Seat::Bot(None), Seat::Human]);
+        assert_eq!(named(&first), ["b", "a"]);
+        // as many rotates as seats bring every seat back
+        for line in ["rotate", "rotate", "new same 7"] {
+            run(&mut first, line).unwrap();
+        }
+        assert!(first.seats == [Seat::Bot(None), Seat::Human]);
+        assert_eq!(named(&first), ["b", "a"]);
+        // new names each seat by its default names, which stay with the seat
+        // number
+        for line in ["nick --default 1 c", "rotate", "new 7"] {
+            run(&mut first, line).unwrap();
+        }
+        assert!(first.seats == [Seat::Human, Seat::Bot(None)]);
+        assert_eq!(named(&first), ["c", "p2"]);
     }
 
     #[test]
