@@ -76,7 +76,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{run, session};
+    use super::super::tests::{run, small_bag_session};
 
     // a lexicon read, played and weighed threats with, then left, is
     // forgotten, and with the shell's shares of what was built of it gone, so
@@ -85,7 +85,7 @@ mod tests {
     // stays; one never read is not known
     #[test]
     fn evict_forgets_a_lexicon_or_leaves_and_gives_back_their_memory() {
-        let mut session = session();
+        let mut session = small_bag_session();
         let (tiny, _, in_use) = session.kwg.clone().unwrap();
         assert!(run(&mut session, "evict kwg nowhere").is_err());
         assert!(run(&mut session, "evict klv nowhere").is_err());
