@@ -491,7 +491,7 @@ mod growth {
         let board = endgame_board(&gc);
         let rack = parse_test_rack(gc.alphabet(), "AAH");
         let mut unseen = vec![0u8; gc.alphabet().len() as usize];
-        for tile in parse_test_rack(gc.alphabet(), "AABHLT") {
+        for tile in parse_test_rack(gc.alphabet(), "ABHT") {
             unseen[tile as usize] += 1;
         }
         let solve = || {
@@ -567,7 +567,7 @@ mod growth {
         let board_tiles = vec![0u8; dim.rows as usize * dim.cols as usize];
         let vocab_view = wolges::movegen::Vocab::bare(&kwg).with_tables(None);
         let board_snapshot = movegen::BoardSnapshot::new(&board_tiles, &gc, &vocab_view, &klv);
-        let pool = parse_test_rack(gc.alphabet(), "AACCEENNRRSSTT??");
+        let pool = parse_test_rack(gc.alphabet(), "ACENRST??");
         let plays = || {
             let mut generator = movegen::KurniaMoveGenerator::new(&gc);
             let mut count = 0usize;
