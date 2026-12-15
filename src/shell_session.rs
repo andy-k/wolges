@@ -981,6 +981,7 @@ pub struct Session {
     listed: Option<Listed>, // the last list of moves shown
     listed_moves: Vec<(movegen::Play, bool)>, // as sim add holds each
     siu_rows: Vec<siu::SimRow>, // a SIU sim's rows, kept for the next
+    preset_parts: PresetParts, // the rules' tiles and board, as named
     words_session: Option<Box<Session>>, // gcg words' own, kept for the next
     flipped: std::sync::Arc<std::sync::atomic::AtomicBool>, // jobs share it
     threads: usize, // what a sim, an inference, and a pre-endgame run on
@@ -1171,6 +1172,14 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (
                 "preset FLAGS",
                 "change only the parts of the rules played by that the flags give, as preset NAME takes them, keeping the rest, ending the game",
+            ),
+            (
+                "preset show",
+                "show the rules played by as a preset file reads them (preset --file reads the text back as the same rules): the tiles and the board by the names or the files that set them, then every rules key",
+            ),
+            (
+                "preset save FILE [--replace]",
+                "write the text preset show shows to FILE, whole, over a file already there only with --replace",
             ),
             (
                 "new [SEED]",
@@ -1912,6 +1921,10 @@ impl Session {
             listed: None,
             listed_moves: Vec::new(),
             siu_rows: Vec::new(),
+            preset_parts: (
+                game_config::PartSource::Name("english".into()),
+                game_config::PartSource::Name("standard".into()),
+            ),
             words_session: None,
             flipped: Default::default(),
             threads: parallelism::available(),
@@ -3290,6 +3303,31 @@ impl Session {
                 String::new()
             }
             Command::Setup(commands::SetupCommand::Preset(commands::Preset {
+                written: Some(written),
+                ..
+            })) => {
+                let (tiles, board) = &self.preset_parts;
+                let sources = (tiles.source(), board.source());
+                match written {
+                    commands::PresetText::Show => {
+                        let mut text = String::new();
+                        game_config::write_preset_text(sources, &self.game_config, &mut text)?;
+                        write!(self.out(), "{text}")?;
+                    }
+                    commands::PresetText::Save { file, replace } => {
+                        let path = path_to_write(file.clone(), *replace);
+                        wolges::whole_file::write_whole(&path, *replace, |out| {
+                            let mut text = String::new();
+                            game_config::write_preset_text(sources, &self.game_config, &mut text)?;
+                            out.write_all(text.as_bytes())?;
+                            Ok(())
+                        })?;
+                    }
+                }
+                String::new()
+            }
+            Command::Setup(commands::SetupCommand::Preset(commands::Preset {
+                written: None,
                 game: game_args,
             })) => {
                 // the rules made afresh each time the line runs: every part
@@ -3297,8 +3335,10 @@ impl Session {
                 // the line runs, never again after), then its flags; with
                 // flags alone, the rules played by, only the flags' parts
                 // changed
+                let parts = preset_parts_on(game_args, &self.preset_parts)?;
                 let game_config = game_args.make_game_config_on(Some(&self.game_config))?;
                 self.use_rules(std::sync::Arc::new(game_config))?;
+                self.preset_parts = parts;
                 String::new()
             }
             Command::Setup(commands::SetupCommand::Position(typed)) => {
@@ -4422,6 +4462,13 @@ impl Session {
         if let Some(sim_generator) = &mut self.sim_generator {
             sim_generator.reset_for_another_kwg();
         }
+        Ok(())
+    }
+
+    // the tiles and the board the rules played by are made of, as the options
+    // the session's rules were made by name them (preset show writes them)
+    pub(crate) fn name_parts(&mut self, game: &crate::game_args::GameArgs) -> error::Returns<()> {
+        self.preset_parts = preset_parts_on(game, &self.preset_parts)?;
         Ok(())
     }
 
@@ -8238,6 +8285,45 @@ fn unescaped(part: &str, plus: bool) -> Option<String> {
         .ok()?;
     Some(text.into_owned())
 }
+// the tiles and the board the rules played by are made of, as preset show
+// writes them
+type PresetParts = (game_config::PartSource, game_config::PartSource);
+
+// the tiles and the board of the game preset's options make, as
+// make_game_config_on makes it: those of the preset named (a bundled one's by
+// their names, a file's as it names them, read from disk), else those given,
+// each replaced by its option
+fn preset_parts_on(
+    game: &crate::game_args::GameArgs,
+    given: &PresetParts,
+) -> error::Returns<PresetParts> {
+    let named = |name: &str| game_config::PartSource::Name(name.to_owned());
+    let (mut tiles, mut board) = match (&game.preset_file, &game.preset) {
+        (Some(file), _) => {
+            let text = std::fs::read_to_string(file)
+                .map_err(|e| error::new(format!("{file:?} is not a readable file: {e}")))?;
+            game_config::preset_file_parts(file, &text)?
+        }
+        (None, Some(name)) => {
+            let (tiles, board) = game_config::bundled_parts(name);
+            (named(tiles), named(board))
+        }
+        (None, None) => given.clone(),
+    };
+    let part = |name: &Option<String>, file: &Option<std::path::PathBuf>| match (file, name) {
+        (Some(file), _) => Some(game_config::PartSource::File(file.clone())),
+        (None, Some(name)) => Some(named(name)),
+        (None, None) => None,
+    };
+    if let Some(given) = part(&game.tiles, &game.tiles_file) {
+        tiles = given;
+    }
+    if let Some(given) = part(&game.board, &game.board_file) {
+        board = given;
+    }
+    Ok((tiles, board))
+}
+
 // the file a path names, its whole path with links followed, to tell whether
 // two paths name the same file; none while there is no such file
 fn file_named(path: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -16009,6 +16095,63 @@ pub(crate) mod tests {
         assert_eq!(moves_of(&typed), 0);
         typed.join_job(n, true).unwrap();
         assert_eq!(moves_of(&typed), 1);
+    }
+
+    // preset show writes the rules played by as a preset file reads them, and
+    // preset save writes that text whole: read back, it makes the same rules
+    // (written again, the same text), for a bundled preset, one jumbled by its
+    // flag, and one whose tiles are a file; save writes over a file only with
+    // --replace
+    #[test]
+    fn preset_show_reads_back_as_the_rules_played_by() {
+        let dir = format!(
+            "{}/target/shell-preset-show-{}",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let tiles = format!("{dir}/tiles.txt");
+        std::fs::write(&tiles, include_str!("alphabets/english.txt")).unwrap();
+        let (mut session, said) = printing();
+        let read_file = |path: &std::path::Path| Ok(std::fs::read_to_string(path)?);
+        for (at, (line, tiles_line)) in [
+            ("preset english", "tiles english".to_string()),
+            (
+                "preset english --rules jumbled",
+                "tiles english".to_string(),
+            ),
+            (
+                &format!("preset super-english --tiles-file {tiles}")[..],
+                format!("tiles-file {tiles}"),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let saved = format!("{dir}/saved-{at}.txt");
+            run(&mut session, line).unwrap();
+            said.lock().unwrap().clear();
+            run_here(&mut session, "preset show").unwrap();
+            let shown = said.lock().unwrap().concat();
+            assert!(
+                shown.starts_with(&format!("{tiles_line}\n")),
+                "{line}: {shown}"
+            );
+            let read = game_config::GameConfig::new_static_from_text(&shown, &read_file).unwrap();
+            let (tiles, board) = &session.preset_parts;
+            let mut again = String::new();
+            game_config::write_preset_text((tiles.source(), board.source()), &read, &mut again)
+                .unwrap();
+            assert_eq!(again, shown, "{line}");
+            run(&mut session, &format!("preset save {saved}")).unwrap();
+            assert_eq!(std::fs::read_to_string(&saved).unwrap(), shown, "{line}");
+            assert!(run(&mut session, &format!("preset save {saved}")).is_err());
+            run(&mut session, &format!("preset save {saved} --replace")).unwrap();
+            run(&mut session, &format!("preset --file {saved}")).unwrap();
+            said.lock().unwrap().clear();
+            run_here(&mut session, "preset show").unwrap();
+            assert_eq!(said.lock().unwrap().concat(), shown, "{line}");
+        }
     }
 
     // a game remembers the file gcg load read or gcg save last wrote, and gcg
