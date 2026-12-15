@@ -422,7 +422,13 @@ mod tests {
             offered("timeout 5 endgame --model "),
             Some((
                 26,
-                words(&["determinized", "info-sets", "random-draws"]),
+                words(&[
+                    "adversarial",
+                    "cooperative",
+                    "determinized",
+                    "info-sets",
+                    "random-draws"
+                ]),
                 false
             ))
         );
@@ -465,7 +471,13 @@ mod tests {
             offered("endgame --model "),
             Some((
                 16,
-                words(&["determinized", "info-sets", "random-draws"]),
+                words(&[
+                    "adversarial",
+                    "cooperative",
+                    "determinized",
+                    "info-sets",
+                    "random-draws"
+                ]),
                 false
             ))
         );

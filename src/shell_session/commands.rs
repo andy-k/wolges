@@ -731,6 +731,8 @@ pub(crate) enum Model {
     InfoSets,
     Determinized,
     RandomDraws,
+    Adversarial,
+    Cooperative,
 }
 
 // the first moves an endgame command steers, for the solves of its position

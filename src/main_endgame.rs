@@ -389,6 +389,8 @@ enum PegModelArg {
     InfoSets,
     Determinized,
     RandomDraws,
+    Adversarial,
+    Cooperative,
 }
 
 // the solver's table reserved from the start, as --reserve-table-mb asks; none
@@ -700,7 +702,10 @@ struct Cli {
         help = "with tiles in the bag, what each player knows: info-sets, each player \
                 sees only its own rack; determinized, after the first move both racks and the \
                 bag's order are known; random-draws, after the first move both racks are known, \
-                each draw at random (a faster approximation)"
+                each draw at random (a faster approximation); adversarial, the opponent knows the \
+                bag's order and both racks and on each order replies worst for the player to \
+                move, whose later turns are blind; cooperative, the same, the opponent replying \
+                best for the player to move (a pass or a play opening the board among them)"
     )]
     peg_model: PegModelArg,
     #[arg(
@@ -810,6 +815,8 @@ fn main() -> error::Returns<()> {
             PegModelArg::InfoSets => endgame::PegModel::InfoSets,
             PegModelArg::Determinized => endgame::PegModel::Determinized,
             PegModelArg::RandomDraws => endgame::PegModel::RandomDraws,
+            PegModelArg::Adversarial => endgame::PegModel::Adversarial,
+            PegModelArg::Cooperative => endgame::PegModel::Cooperative,
         },
     };
     match (cli.batch, cli.kwg, cli.fen, cli.rack) {
@@ -1976,6 +1983,14 @@ fn solve_position<N: kwg::Node>(
                     endgame::PegModel::RandomDraws => {
                         "random-draws (after the first move both racks are known, each draw at \
                          random, a faster approximation)"
+                    }
+                    endgame::PegModel::Adversarial => {
+                        "adversarial (the opponent knows the bag's order and both racks and \
+                         replies worst for the player to move, whose later turns are blind)"
+                    }
+                    endgame::PegModel::Cooperative => {
+                        "cooperative (the opponent knows the bag's order and both racks and \
+                         replies best for the player to move, whose later turns are blind)"
                     }
                 },
                 match result.best_move.as_ref() {

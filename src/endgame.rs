@@ -8085,6 +8085,9 @@ where
         order: &[u8],
         limits: &Limits,
     ) -> error::Returns<PegLine> {
+        if progress.position.model.reply().is_some() {
+            return self.reply_line(progress, play, order, limits);
+        }
         let mut given = Some(order);
         let mut found = None;
         let stopped = self.peg_lines(
@@ -8117,14 +8120,15 @@ where
 
     // a move's results over its class's grouped orders (in
     // PegBagProgress::class_orders's order) of the splits holding the orders
-    // at, a page: each order's outcome and the mover's lead at the game's end,
-    // each line as the position's model makes it. Walked as a tree of groups,
-    // each draw branching over the sets of tiles it may take (tiles drawn
-    // together one group), under Determinized each move over the orders still
-    // to come, parted by the move chosen for each; each group walked once, its
-    // result written into every order it stands for. Written on from where
-    // results stand for this move (afresh for another), so a walk a limit
-    // stopped goes on where it stopped. Whether every order at has its result
+    // at, a page (a reply model's: all): each order's outcome and the mover's
+    // lead at the game's end, each line as the position's model makes it.
+    // Walked as a tree of groups, each draw branching over the sets of tiles
+    // it may take (tiles drawn together one group), under Determinized each
+    // move over the orders still to come, parted by the move chosen for each;
+    // each group walked once, its result written into every order it stands
+    // for. Written on from where results stand for this move (afresh for
+    // another), so a walk a limit stopped goes on where it stopped. Whether
+    // every order at has its result
     pub fn peg_orders(
         &mut self,
         progress: &mut PegBagProgress<LEAN>,
@@ -8135,6 +8139,7 @@ where
     ) -> error::Returns<bool> {
         let class = progress.draw_class(play);
         let total = progress.class_count(class);
+        let root = (class, progress.challenged_off);
         if results.play.as_ref() != Some(play) || results.outcomes.len() != total {
             match &mut results.play {
                 Some(held) => held.clone_from(play),
@@ -8144,6 +8149,10 @@ where
             results.outcomes.resize(total, UNWALKED);
             results.leads.clear();
             results.leads.resize(total, 0);
+            for model in [&mut results.adversarial, &mut results.cooperative] {
+                model.outcomes.clear();
+                model.leads.clear();
+            }
         }
         let stopped = self.with_line_search(
             progress,
@@ -8152,16 +8161,112 @@ where
             |search, position, splits, room, _| {
                 let mut walk_room = std::mem::replace(&mut search.arena.walk, WalkRoom::new());
                 let asked = (position, splits, play);
-                let pos = &mut room.pos;
-                let given = (&mut *results, limits);
-                let found =
-                    search.group_orders(&mut walk_room, pos, asked, (class, at.clone()), given);
+                let found = match position.model.reply() {
+                    Some(model) => {
+                        let r = &mut walk_room.replies;
+                        search.reply_orders(r, asked, (root, model), results)
+                    }
+                    None => {
+                        let pos = &mut room.pos;
+                        let given = (&mut *results, limits);
+                        search.group_orders(&mut walk_room, pos, asked, (class, at.clone()), given)
+                    }
+                };
                 search.arena.walk = walk_room;
                 found
             },
         )?;
         let asked = results.outcomes.get(at.start.min(total)..at.end.min(total));
         Ok(!stopped && !asked.is_some_and(|asked| asked.contains(&UNWALKED)))
+    }
+
+    // a reply model's line for one order (peg_line): its walk over every
+    // order, the line kept of the order's grouped order (the first group's
+    // tiles in any order, and the order of the split its tiles make)
+    fn reply_line(
+        &mut self,
+        progress: &mut PegBagProgress<LEAN>,
+        play: &movegen::Play,
+        order: &[u8],
+        limits: &Limits,
+    ) -> error::Returns<PegLine> {
+        let class = progress.draw_class(play);
+        let root = (class, progress.challenged_off);
+        // the order's place: its split's grouped orders after those of the
+        // splits before, its first group's, then its rest's
+        let LineRoom {
+            bag,
+            first,
+            rest,
+            group,
+            left,
+            ..
+        } = &mut progress.line_room;
+        bag.clear();
+        bag.resize(progress.position.unseen_tally.len(), 0);
+        for &tile in order {
+            *bag.get_mut(tile as usize)
+                .ok_or("a line: a tile not in the game")? += 1;
+        }
+        let mut place = 0;
+        let mut found = false;
+        for (_, split_bag, _) in &progress.splits {
+            if split_bag == bag {
+                found = true;
+                break;
+            }
+            place += class_count_of(split_bag, class, group);
+        }
+        if !found || order.len() < class {
+            return Err("a line: no such order of the bag".into());
+        }
+        first.clear();
+        first.resize(bag.len(), 0);
+        for &tile in &order[..class] {
+            first[tile as usize] += 1;
+        }
+        rest.clear();
+        rest.extend(bag.iter().zip(first.iter()).map(|(&b, &f)| b - f));
+        place += first_group_place(bag, first, group);
+        place += order_rank(&order[class..], rest, left);
+        let walked = self.with_line_search(
+            progress,
+            play,
+            limits,
+            |search, position, splits, _, bag_limits| {
+                let model = position.model.reply().unwrap_or(ADVERSARIAL);
+                let scoreless = scoreless_counts(position.scoreless);
+                let at = |limits: &BagLimits, opp_rack: &[u8], bag: &[u8], pos: &mut InBag| {
+                    position.after_split(limits, scoreless, opp_rack, bag, pos)
+                };
+                let mut room = std::mem::replace(&mut search.arena.walk, WalkRoom::new());
+                let r = &mut room.replies;
+                let traced = Some((place, model, limits));
+                let lead = position.score_diff.raw();
+                let mut asks = [None; REPLY_MODELS];
+                asks[model] = Some(true);
+                let walked =
+                    match search.reply_walk(r, splits, &at, play, (lead, asks, root), traced) {
+                        Ok(gained) => {
+                            let mut plays = Vec::new();
+                            plays.reserve_exact(r.lines[1].len() + 1);
+                            plays.push((position.mover, play.clone()));
+                            plays.extend_from_slice(&r.lines[1]);
+                            Ok(Some((plays, gained, r.res[place][model].1)))
+                        }
+                        Err(_) if bag_limits.stopped.get() => Ok(None),
+                        Err(e) => Err(e),
+                    };
+                search.arena.walk = room;
+                walked
+            },
+        )?;
+        let (plays, gained, end) = walked.ok_or("a line: a limit stopped it")?;
+        Ok(PegLine {
+            plays,
+            gained: gained.map(equity::Equity::new),
+            outcome: end.cmp(&0),
+        })
     }
 
     // each order next gives (false once there is none), followed as peg_line
@@ -8254,11 +8359,12 @@ where
             &BagLimits,
         ) -> error::Returns<T>,
     ) -> error::Returns<T> {
-        // the determinized model draws the mover's unknown tiles with its
-        // first group
-        let draws_unknown = progress.position.model == PegModel::Determinized;
+        // the determinized and reply models draw the mover's unknown tiles
+        // with its first group; a reply model walks a play challenged off too
+        let model = &progress.position.model;
+        let draws_unknown = *model == PegModel::Determinized || model.reply().is_some();
         let unknown = progress.mover_unknown != 0 && !draws_unknown;
-        if unknown || progress.challenged_off {
+        if unknown || (progress.challenged_off && model.reply().is_none()) {
             return Err("a line: only for a mover whose whole rack is known".into());
         }
         PegBagProgress::played_root(&self.game_config, &progress.position, play.clone(), false)?;
@@ -8368,8 +8474,9 @@ where
         let at = |limits: &BagLimits, opp_rack: &[u8], bag: &[u8], pos: &mut InBag| {
             position.after_split(limits, scoreless, opp_rack, bag, pos)
         };
-        // a wasm build has no threads
-        let threads = if cfg!(target_family = "wasm") {
+        // a wasm build has no threads, nor a reply model (each move walked
+        // whole)
+        let threads = if cfg!(target_family = "wasm") || position.model.reply().is_some() {
             1
         } else {
             threads.max(1)
@@ -8405,6 +8512,8 @@ where
             } else {
                 (&mut arena.root, &mut lent.scratch)
             };
+            let shares = &mut state.shares;
+            let replies = position.model.reply().is_some();
             let filled = (|| -> error::Returns<()> {
                 let (moves, order, valued, answered, reached, (ranked, places)) = &mut lists;
                 at(limits, opp_rack, bag, pos)?;
@@ -8432,7 +8541,11 @@ where
                 refill(limits, answered, n)?;
                 refill(limits, reached, n)?;
                 refill(limits, ranked, n)?;
-                refill(limits, places, n)
+                refill(limits, places, n)?;
+                // each move's shares only under a reply model
+                refill(limits, shares, if replies { n } else { 0 })?;
+                shares.resize(if replies { n } else { 0 }, None);
+                Ok(())
             })();
             arena.give_lists(0, lent);
             if let Err(e) = filled {
@@ -8448,6 +8561,7 @@ where
                 state.reached.clear();
                 state.ranked.clear();
                 state.places.clear();
+                state.shares.clear();
                 // out of memory only when no other limit has passed, as passed
                 // notes it
                 if limits.stopped.get() {
@@ -8472,7 +8586,9 @@ where
             (state.answered, state.reached) = (answered, reached);
             (state.ranked, state.places) = ranks;
             state.pass_exact = true;
-            state.depth = if limits.estimates { 1 } else { COMPLETE };
+            // a reply model walks each line to the game's end
+            let deepens = limits.estimates && position.model.reply().is_none();
+            state.depth = if deepens { 1 } else { COMPLETE };
         }
         // what each move took in each split, which orders the threads' tasks:
         // kept only while the search runs on threads (a step may be given more
@@ -8599,16 +8715,20 @@ where
                         }
                         None => &mut [],
                     };
+                    let mut shares = None;
                     match value_root_move(
                         &mut search,
                         splits,
                         &at,
                         play,
                         (score_diff, beat, above),
-                        order,
+                        (order, &mut shares),
                         (found, kept),
                     ) {
                         Ok(value) => {
+                            if let Some(kept) = state.shares.get_mut(i) {
+                                *kept = shares;
+                            }
                             if let Some(kept) = state.kept_splits.get_mut(i) {
                                 drop(std::mem::take(kept));
                             }
@@ -8702,6 +8822,10 @@ where
                         expected_margin: Some(value.expected_margin),
                         exact: value.exact,
                         cut: false,
+                        adversarial_win_pct: state.shares_of(best, ADVERSARIAL),
+                        cooperative_win_pct: state.shares_of(best, COOPERATIVE),
+                        adversarial_won_halves: state.halves_of(best, ADVERSARIAL),
+                        cooperative_won_halves: state.halves_of(best, COOPERATIVE),
                     },
                 })?;
             }
@@ -9214,12 +9338,28 @@ pub struct PegBagPosition {
 // two blind players may want mixed strategies. Determinized: after the first
 // move both racks and the bag's order are known, a move's value the mean over
 // the orders. RandomDraws: after the first move both racks are known, each
-// draw at random (a faster approximation)
+// draw at random (a faster approximation). Adversarial and Cooperative: as
+// BagSearch::reply_node walks them
 #[derive(Clone, PartialEq)]
 pub enum PegModel {
     InfoSets,
     Determinized,
     RandomDraws,
+    Adversarial,
+    Cooperative,
+}
+
+impl PegModel {
+    // under a reply model, its place among the reply models' results; none for
+    // the other models
+    #[inline(always)]
+    fn reply(&self) -> Option<usize> {
+        match self {
+            Self::Adversarial => Some(ADVERSARIAL),
+            Self::Cooperative => Some(COOPERATIVE),
+            _ => None,
+        }
+    }
 }
 
 impl PegBagPosition {
@@ -9751,6 +9891,10 @@ where
                     expected_margin: (!value.cut).then_some(value.expected_margin),
                     exact: value.exact && !value.cut,
                     cut: value.cut,
+                    adversarial_win_pct: state.shares_of(i, ADVERSARIAL),
+                    cooperative_win_pct: state.shares_of(i, COOPERATIVE),
+                    adversarial_won_halves: state.halves_of(i, ADVERSARIAL),
+                    cooperative_won_halves: state.halves_of(i, COOPERATIVE),
                 }
             })
             .collect()
@@ -9783,6 +9927,12 @@ where
         let (_, deals) = self.splits();
         let bag = self.position.bag_size as u64;
         (1..=bag).fold(deals, u64::saturating_mul)
+    }
+
+    // whether the search's model is a reply model (Adversarial, Cooperative),
+    // whose moves carry the orders won under both
+    pub fn walks_both_replies(&self) -> bool {
+        self.position.model.reply().is_some()
     }
 
     // how many tiles a move takes from the bag, the root mover's unknown tiles
@@ -9858,12 +10008,13 @@ where
         }
     }
 
-    // the told-apart orders a move's results win (its class's), a tie counted
-    // half, each with its split's deals
-    pub fn orders_won(&mut self, class: usize, results: &PegOrderResults) -> f64 {
+    // the told-apart orders a move's outcomes win (its class's, as
+    // PegOrderResults::outcomes or a reply model's PegReplyResults::outcomes
+    // hold them), a tie counted half, each with its split's deals
+    pub fn orders_won(&mut self, class: usize, outcomes: &[u8]) -> f64 {
         let mut won = 0.0;
         self.class_orders(class, 0, |at, _, _, told, deals| {
-            let Some(&outcome) = results.outcomes.get(at) else {
+            let Some(&outcome) = outcomes.get(at) else {
                 return false;
             };
             let weight = (told as f64) * (deals as f64);
@@ -10160,7 +10311,8 @@ struct AboveBest<'b> {
 }
 
 // a move's value with tiles in the bag over the splits, and its chance to win,
-// each from the mover's lead before it
+// each from the mover's lead before it; under a reply model, its share of the
+// orders won under each reply model in shares
 fn value_root_move<
     const LEAN: bool,
     N: kwg::Node,
@@ -10174,12 +10326,16 @@ fn value_root_move<
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
     (score_diff, beat, above): (f64, Option<u64>, Option<AboveBest<'_>>),
-    order: &[usize],
+    (order, shares): (&[usize], &mut ReplyShares),
     (found, kept): (&mut Vec<(f64, f64)>, &mut [Option<RootSplitValue>]),
 ) -> error::Returns<PegBagValue>
 where
     Arm<LEAN>: ArmPool,
 {
+    if let Some(model) = search.model.reply() {
+        let found = (found, shares);
+        return value_root_reply(search, splits, at, play, score_diff, model, found);
+    }
     let depth = search.limits.depth.get();
     let above = above.filter(|_| kept.is_empty());
     if let (Some(above), PegModel::InfoSets, COMPLETE) = (&above, search.model.clone(), depth)
@@ -10268,6 +10424,83 @@ where
         marg += split.2 as f64 * value;
     }
     peg_bag_value(win, marg, total, search.exact)
+}
+
+// a move's value under a reply model (BagSearch::reply_node) over the splits,
+// and its chance to win, from the mover's lead before it: the mean over the
+// orders by their weights, each split's in found; with its share of the orders
+// won under each reply model, both walked at once (the other's outcomes
+// alone), in shares
+fn value_root_reply<
+    const LEAN: bool,
+    N: kwg::Node,
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+>(
+    search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+    splits: &[(Vec<u8>, Vec<u8>, u64)],
+    at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
+    play: &movegen::Play,
+    score_diff: f64,
+    model: usize,
+    (found, shares): (&mut Vec<(f64, f64)>, &mut ReplyShares),
+) -> error::Returns<PegBagValue>
+where
+    Arm<LEAN>: ArmPool,
+{
+    let bag_len = splits.first().map_or(0, |(_, bag, _)| bag_len_of(bag));
+    let class = draw_size(play, search.mover_unknown, bag_len);
+    let root = (class, search.challenged_off);
+    let mut room = std::mem::replace(&mut search.arena.walk, WalkRoom::new());
+    let r = &mut room.replies;
+    let lead = score_diff as i32;
+    let mut asks = [Some(false); REPLY_MODELS];
+    asks[model] = Some(true);
+    let walked = search.reply_walk(r, splits, at, play, (lead, asks, root), None);
+    let summed = walked.and_then(|_| {
+        let ReplyRoom {
+            items, res, group, ..
+        } = r;
+        found.clear();
+        search.limits.room(found, splits.len())?;
+        let (mut wins, mut marg, mut total) = ([0.0; REPLY_MODELS], 0.0, 0.0);
+        let mut halves = [0u64; REPLY_MODELS];
+        let mut next = 0;
+        for (_, bag, _) in splits {
+            let count = class_count_of(bag, class, group);
+            let (mut w, mut m, mut t) = ([0.0; REPLY_MODELS], 0.0, 0.0);
+            let results = res[next..next + count].iter();
+            for (item, res) in items[next..next + count].iter().zip(results) {
+                for ((w, h), &(outcome, _)) in w.iter_mut().zip(&mut halves).zip(res) {
+                    *w += item.weight * f64::from(outcome_worth(outcome)) / 2.0;
+                    *h += item.weight as u64 * u64::from(outcome_worth(outcome));
+                }
+                m += item.weight * f64::from(res[model].1);
+                t += item.weight;
+            }
+            found.push((m / f64::max(t, 1.0), w[model] / f64::max(t, 1.0)));
+            for (wins, w) in wins.iter_mut().zip(w) {
+                *wins += w;
+            }
+            (marg, total) = (marg + m, total + t);
+            next += count;
+        }
+        Ok((wins, halves, marg, total))
+    });
+    search.arena.walk = room;
+    let (wins, halves, marg, total) = summed?;
+    let total = f64::max(total, 1.0);
+    *shares = Some(std::array::from_fn(|m| (wins[m] / total, halves[m])));
+    let marg = marg / total;
+    Ok(PegBagValue {
+        win: wins[model] / total,
+        marg,
+        expected_margin: checked_expected_margin(marg)?,
+        exact: search.exact,
+        cut: false,
+    })
 }
 
 // a move's value with tiles in the bag in one split, and its chance to win
@@ -10616,6 +10849,7 @@ struct PegBagState<P> {
     answered_searched: Option<BagValued>,
     done: bool,
     ranked: Vec<usize>,
+    shares: Vec<ReplyShares>, // each move's, under a reply model
     places: Vec<usize>,
     standing: Vec<u8>, // each move's (STAND_*), empty until one is steered
     stale: Vec<bool>,  // each answer value kept from an older pass
@@ -10637,6 +10871,29 @@ const MARK_REACHED: u8 = 4;
 const MARK_TAKEN: u8 = 8;
 
 impl<P> PegBagState<P> {
+    // under a reply model, the share of the orders the move at i wins under a
+    // reply model (value_root_reply), from the last time it was valued; else
+    // none
+    #[inline(always)]
+    fn shares_of(&self, i: usize, model: usize) -> Option<f64> {
+        self.shares
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|wins| wins[model].0)
+    }
+
+    // the orders the move at i wins under a reply model, counted in halves, as
+    // shares_of
+    #[inline(always)]
+    fn halves_of(&self, i: usize, model: usize) -> Option<u64> {
+        self.shares
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|wins| wins[model].1)
+    }
+
     // as Default makes it, for another search, its lists emptied in place
     fn renew(&mut self) {
         let Self {
@@ -10657,6 +10914,7 @@ impl<P> PegBagState<P> {
             done,
             ranked,
             places,
+            shares,
             standing,
             stale,
             split_order,
@@ -10677,6 +10935,7 @@ impl<P> PegBagState<P> {
         answered.clear();
         ranked.clear();
         places.clear();
+        shares.clear();
         standing.clear();
         stale.clear();
         split_order.clear();
@@ -10880,12 +11139,16 @@ pub struct PegLine {
 // a move's results over its class's grouped orders (EndgameSolver::
 // peg_orders), in the order PegBagProgress::class_orders lists them: each an
 // outcome, b'W', b'T', or b'L' (the mover's lead at the game's end above, at,
-// or below 0), b'?' where not walked yet, and that lead; of the move given
-// last
+// or below 0), b'?' where not walked yet, and that lead, under the position's
+// model; under a reply model (Adversarial, Cooperative), the two reply models'
+// own, walked at once (the asked one's the same as outcomes and leads), else
+// none; of the move given last
 pub struct PegOrderResults {
     pub play: Option<movegen::Play>,
     pub outcomes: Vec<u8>,
     pub leads: Vec<i32>,
+    pub adversarial: PegReplyResults,
+    pub cooperative: PegReplyResults,
 }
 
 impl PegOrderResults {
@@ -10894,7 +11157,27 @@ impl PegOrderResults {
         play: None,
         outcomes: Vec::new(),
         leads: Vec::new(),
+        adversarial: PegReplyResults::empty(),
+        cooperative: PegReplyResults::empty(),
     };
+}
+
+// a move's results over its class's grouped orders under one reply model
+// (PegOrderResults::adversarial, cooperative), as PegOrderResults::outcomes
+// and leads: each order's outcome and the mover's lead at the game's end
+pub struct PegReplyResults {
+    pub outcomes: Vec<u8>,
+    pub leads: Vec<i32>,
+}
+
+impl PegReplyResults {
+    // no results
+    pub const fn empty() -> Self {
+        Self {
+            outcomes: Vec::new(),
+            leads: Vec::new(),
+        }
+    }
 }
 
 // an order a move's walk has not reached yet (PegOrderResults::outcomes)
@@ -10947,6 +11230,7 @@ struct WalkRoom {
     order: Vec<u8>,
     tail: Vec<u8>,
     counts: Vec<u8>,
+    replies: ReplyRoom,
 }
 
 impl WalkRoom {
@@ -10975,6 +11259,7 @@ impl WalkRoom {
             order: Vec::new(),
             tail: Vec::new(),
             counts: Vec::new(),
+            replies: ReplyRoom::new(),
         }
     }
 }
@@ -11121,6 +11406,241 @@ fn each_order(r: &mut WalkRoom, class: usize, base: usize, mut f: impl FnMut(usi
     }
 }
 
+// an order a reply model's walk follows (BagSearch::reply_node), in its
+// class's grouped orders' order (PegBagProgress::class_orders): its split's
+// position, the order known, and the told-apart orders it stands for times its
+// split's deals
+struct ReplyItem {
+    pos: InBag,
+    weight: f64,
+}
+
+// the reply models' room (BagSearch::reply_node), in the walk's room and grown
+// only: the orders walked (the first count of items), the stacks the nodes
+// work on (the orders of each node as places among the items, each order's
+// result under each model, the tallies each order drew, the turns to unmake,
+// the opponent's racks told apart with their moves as places among the replies
+// told apart, places (at the opponent's turn each order's rack as a place
+// among the racks, after it the kinds of draws told apart, each as the place
+// of its first order), each order's reply so far under each model, each move's
+// wins under each model, and the orders a reply is walked on), each depth's
+// moves and the line kept of the order traced, an endgame's position and line,
+// and reply_items's scratch
+struct ReplyRoom {
+    items: Vec<ReplyItem>,
+    count: usize,
+    at: Vec<usize>,
+    res: Vec<[(u8, i32); REPLY_MODELS]>,
+    tallies: Vec<u8>,
+    turns: Vec<InBagTurn>,
+    racks: Vec<u8>,
+    spans: Vec<(usize, usize, usize)>,
+    replies: Vec<movegen::Play>,
+    reply_places: fash::MyHashMap<u64, usize>, // a node's replies by hash
+    rack_places: fash::MyHashMap<u64, usize>,  // a node's racks' spans by hash
+    rack_moves: Vec<usize>,
+    heads: Vec<usize>,            // each reply's racks' start in holders
+    holders: Vec<(usize, usize)>, // each reply's racks, as (span, place)
+    places: Vec<usize>,
+    chosen: Vec<[ReplyChosen; REPLY_MODELS]>,
+    scores: Vec<[f64; REPLY_MODELS]>,
+    sub: Vec<(usize, usize)>,
+    lists: Vec<PlyLists>,
+    lines: Vec<Vec<(u8, movegen::Play)>>,
+    end: InBag,
+    line: Vec<(equity::Equity, movegen::Play)>,
+    group: Vec<u8>,
+    left: Vec<u8>,
+    tail: Vec<u8>,
+    order: Vec<u8>,
+}
+
+impl ReplyRoom {
+    // the room empty, holding nothing
+    fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            count: 0,
+            at: Vec::new(),
+            res: Vec::new(),
+            tallies: Vec::new(),
+            turns: Vec::new(),
+            racks: Vec::new(),
+            spans: Vec::new(),
+            replies: Vec::new(),
+            reply_places: fash::MyHashMap::default(),
+            rack_places: fash::MyHashMap::default(),
+            rack_moves: Vec::new(),
+            heads: Vec::new(),
+            holders: Vec::new(),
+            places: Vec::new(),
+            chosen: Vec::new(),
+            scores: Vec::new(),
+            sub: Vec::new(),
+            lists: Vec::new(),
+            lines: Vec::new(),
+            end: InBag::default(),
+            line: Vec::new(),
+            group: Vec::new(),
+            left: Vec::new(),
+            tail: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+}
+
+// the reply models, each walked by BagSearch::reply_node: adversarial, where
+// the opponent replies worst for the first mover, and cooperative, where it
+// replies best for it; their results are kept in this order
+const ADVERSARIAL: usize = 0;
+const COOPERATIVE: usize = 1;
+const REPLY_MODELS: usize = 2;
+
+// what a reply walk asks of each model (BagSearch::reply_node), in the models'
+// order: none (the model is not walked), Some(false) (each order's outcome
+// only, its margin left as found), or Some(true) (each order's outcome and
+// margin)
+type ReplyAsks = [Option<bool>; REPLY_MODELS];
+
+// a move's share of the told-apart orders it wins under each reply model
+// (value_root_reply), in the models' order, with those orders counted exactly
+// in halves (a win two, a tie one); none where not valued under a reply model
+type ReplyShares = Option<[(f64, u64); REPLY_MODELS]>;
+
+// an order's reply so far under a model at the opponent's turn
+// (BagSearch::reply_node): its place in its rack's moves (none yet:
+// usize::MAX), its outcome and lead, the first reply (a place among the
+// replies told apart) that gave that outcome, and in the second pass, the
+// reply giving that outcome with the spread best for the opponent so far (its
+// place in its rack's moves, none yet: usize::MAX, and its lead)
+type ReplyChosen = (usize, u8, i32, usize, (usize, i32));
+
+// whether a result is better for the opponent under a model than another:
+// lower for the first mover under adversarial, higher under cooperative
+#[inline(always)]
+fn reply_prefers<T: PartialOrd>(model: usize, now: T, before: T) -> bool {
+    if model == ADVERSARIAL {
+        now < before
+    } else {
+        now > before
+    }
+}
+
+// the outcome that settles an order at once under a model, no reply able to do
+// better for the opponent there: a loss for the first mover under adversarial,
+// a win under cooperative
+#[inline(always)]
+fn reply_settles(model: usize) -> u8 {
+    if model == ADVERSARIAL { b'L' } else { b'W' }
+}
+
+// the reply models' walk (BagSearch::reply_node): the first mover and its lead
+// before the move, the order whose line is kept with the model it is kept
+// under, if any, and the limits its line's endgames are solved in
+struct ReplyWalk<'b> {
+    first: usize,
+    lead: i32,
+    traced: Option<(usize, usize)>,
+    given: &'b Limits,
+}
+
+impl ReplyWalk<'_> {
+    // whether the line of the order at item i is kept under this model
+    #[inline(always)]
+    fn traces(&self, i: usize, model: usize) -> bool {
+        self.traced == Some((i, model))
+    }
+
+    // whether the line of the order at item i is kept under a model asked
+    #[inline(always)]
+    fn traces_order(&self, i: usize, asks: ReplyAsks) -> bool {
+        self.traced
+            .is_some_and(|(traced, model)| traced == i && asks[model].is_some())
+    }
+}
+
+// a reply walk's line kept at depth d (BagSearch::reply_node): the mover's
+// play there, then the line kept below it
+fn keep_reply_line(
+    lines: &mut [Vec<(u8, movegen::Play)>],
+    d: usize,
+    mover: u8,
+    play: &movegen::Play,
+) {
+    let (kept, after) = lines.split_at_mut(d + 1);
+    kept[d].clear();
+    kept[d].push((mover, play.clone()));
+    kept[d].extend_from_slice(&after[0]);
+}
+
+// an outcome's worth to the first mover: a win 2, a tie 1, a loss 0
+#[inline(always)]
+fn outcome_worth(outcome: u8) -> u8 {
+    match outcome {
+        b'W' => 2,
+        b'T' => 1,
+        _ => 0,
+    }
+}
+
+// the orders a reply model walks for a move of this class (its first group's
+// size), over every split, in PegBagProgress::class_orders's order, written
+// over the room's first items: each split's position (at), the order known,
+// and its weight
+fn reply_items(
+    r: &mut ReplyRoom,
+    limits: &BagLimits,
+    splits: &[(Vec<u8>, Vec<u8>, u64)],
+    at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
+    class: usize,
+) -> error::Returns<()> {
+    let ReplyRoom {
+        items,
+        count,
+        group,
+        left,
+        tail,
+        order,
+        ..
+    } = r;
+    *count = 0;
+    for (opp_rack, bag, deals) in splits {
+        // every tile told apart: each tile's alike ones in every order
+        let apart = (bag.iter()).fold(1u64, |told, &n| {
+            (1..=u64::from(n)).fold(told, u64::saturating_mul)
+        });
+        let mut more = first_group(bag, class.min(bag_len_of(bag)), group);
+        while more {
+            let told = (orders_of(group) as u64).saturating_mul(apart);
+            let weight = told as f64 * *deals as f64;
+            left.clear();
+            left.extend(bag.iter().zip(group.iter()).map(|(&b, &g)| b - g));
+            first_order(left, tail);
+            loop {
+                first_order(group, order);
+                order.extend_from_slice(tail);
+                if *count == items.len() {
+                    limits.room(items, 1)?;
+                    items.push(ReplyItem {
+                        pos: InBag::default(),
+                        weight: 0.0,
+                    });
+                }
+                let item = &mut items[*count];
+                at(limits, opp_rack, bag, &mut item.pos)?;
+                item.pos.know_order(limits, order)?;
+                item.weight = weight;
+                *count += 1;
+                if !next_order(tail) {
+                    break;
+                }
+            }
+            more = next_group(bag, group);
+        }
+    }
+    Ok(())
+}
+
 // the place of an order among the orders of the tiles of bag (a count per
 // tile) in first_order and next_order's order, counts its scratch
 fn order_rank(order: &[u8], bag: &[u8], counts: &mut Vec<u8>) -> usize {
@@ -11165,13 +11685,20 @@ pub struct PegBagDraw {
 // a move of a search with tiles in the bag and its value: its share of the
 // deals won (a tie counted half), its mean margin, and whether every endgame
 // valuing it was searched to its end; its rows are
-// EndgameSolver::peg_bag_rows's
+// EndgameSolver::peg_bag_rows's. Under a reply model (Adversarial,
+// Cooperative), its share of the told-apart bag orders won under each reply
+// model, both walked at once (the one asked's the same as win_pct), and those
+// orders counted exactly in halves (a win two, a tie one); else none
 pub struct PegBagMove {
     pub play: movegen::Play,
     pub win_pct: f64,
     pub expected_margin: Option<equity::Equity>,
     pub exact: bool,
     pub cut: bool,
+    pub adversarial_win_pct: Option<f64>,
+    pub cooperative_win_pct: Option<f64>,
+    pub adversarial_won_halves: Option<u64>,
+    pub cooperative_won_halves: Option<u64>,
 }
 
 // the leader and coverage of a completed pass before the next pass starts.
@@ -11813,6 +12340,18 @@ struct InBagTurn {
     passes: u8,
     zeros: u8,
     answering: bool,
+}
+
+impl InBagTurn {
+    // the turn again, read from this one kept (a reply model's stack)
+    #[inline(always)]
+    fn again(&self) -> Self {
+        Self {
+            passes: self.passes,
+            zeros: self.zeros,
+            answering: self.answering,
+        }
+    }
 }
 
 // what the player to move knows with tiles in the bag, as the search over each
@@ -14321,6 +14860,53 @@ where
         }
     }
 
+    // the reply models' orders walked at once, both models together
+    // (EndgameSolver::peg_orders), each move of the first mover's chosen over
+    // all it cannot tell apart, written into results (the model asked's as its
+    // outcomes and leads, and each model's own) unless each has its result
+    // already; whether a limit stopped it
+    fn reply_orders(
+        &mut self,
+        r: &mut ReplyRoom,
+        (position, splits, play): Asked<'_>,
+        (root, model): ((usize, bool), usize),
+        results: &mut PegOrderResults,
+    ) -> error::Returns<bool> {
+        if !results.outcomes.contains(&UNWALKED) {
+            return Ok(false);
+        }
+        let scoreless = scoreless_counts(position.scoreless);
+        let at = |limits: &BagLimits, opp_rack: &[u8], bag: &[u8], pos: &mut InBag| {
+            position.after_split(limits, scoreless, opp_rack, bag, pos)
+        };
+        let lead = position.score_diff.raw();
+        let asks = [Some(true); REPLY_MODELS];
+        match self.reply_walk(r, splits, &at, play, (lead, asks, root), None) {
+            Ok(_) => {}
+            Err(_) if self.limits.stopped.get() => return Ok(true),
+            Err(e) => return Err(e),
+        }
+        let walked = &r.res[..r.count];
+        for (place, res) in walked.iter().enumerate() {
+            (results.outcomes[place], results.leads[place]) = res[model];
+        }
+        let models = [
+            (&mut results.adversarial, ADVERSARIAL),
+            (&mut results.cooperative, COOPERATIVE),
+        ];
+        for (results, model) in models {
+            results.outcomes.clear();
+            results.leads.clear();
+            self.limits.room(&mut results.outcomes, walked.len())?;
+            self.limits.room(&mut results.leads, walked.len())?;
+            results
+                .outcomes
+                .extend(walked.iter().map(|res| res[model].0));
+            results.leads.extend(walked.iter().map(|res| res[model].1));
+        }
+        Ok(false)
+    }
+
     // a move's orders walked as a tree of groups (EndgameSolver::peg_orders),
     // in each split holding an order of at not walked yet, from pos (the
     // split's position, made there), into results; the endgames solved within
@@ -14796,6 +15382,64 @@ where
         found
     }
 
+    // the reply models asked walked at once over every grouped order of the
+    // move's class (root: its first group's size, and whether its pass is its
+    // play challenged off), the split's mover moving first with this lead, in
+    // their room: each order's result under each model asked written there;
+    // with an order's place and a model, its line under that model kept, its
+    // endgames solved within the limits given, and what each player gains
+    fn reply_walk(
+        &mut self,
+        r: &mut ReplyRoom,
+        splits: &[(Vec<u8>, Vec<u8>, u64)],
+        at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
+        play: &movegen::Play,
+        (lead, asks, root): (i32, ReplyAsks, (usize, bool)),
+        traced: Option<(usize, usize, &Limits)>,
+    ) -> error::Returns<[i32; 2]> {
+        reply_items(r, self.limits, splits, at, root.0)?;
+        r.at.clear();
+        r.res.clear();
+        r.tallies.clear();
+        r.turns.clear();
+        r.racks.clear();
+        r.spans.clear();
+        r.replies.clear();
+        r.rack_moves.clear();
+        r.heads.clear();
+        r.holders.clear();
+        r.places.clear();
+        r.chosen.clear();
+        r.scores.clear();
+        r.sub.clear();
+        if r.lines.len() < 2 {
+            r.lines.resize_with(2, Vec::new);
+        }
+        r.lines[1].clear();
+        let count = r.count;
+        if count == 0 {
+            return Ok([0, 0]);
+        }
+        self.limits.room(&mut r.at, count)?;
+        self.limits.room(&mut r.res, count)?;
+        r.at.extend(0..count);
+        r.res.resize(count, [(0, 0); REPLY_MODELS]);
+        let walk = ReplyWalk {
+            first: r.items[0].pos.mover as usize,
+            lead,
+            traced: traced.map(|(place, model, _)| (place, model)),
+            given: traced.map_or(&Limits::NONE, |(_, _, given)| given),
+        };
+        self.reply_move(
+            r,
+            (0, [0, 0]),
+            (0, count, 0),
+            play,
+            (&walk, asks),
+            Some(root),
+        )
+    }
+
     // a move's walk at the game's end, or at the bag's emptying (then the
     // endgame's best line followed to the end): the first mover's lead there
     // written into every order the groups walked stand for (orders, under
@@ -14850,6 +15494,828 @@ where
             }),
         }
         Ok(())
+    }
+
+    // the reply models asked walked on at once at depth d from the orders at
+    // (a range of the room's, all at one board, mover, and bag's size): at the
+    // opponent's turn with tiles in the bag as reply_theirs, at the first
+    // mover's as reply_ours, with the bag empty the endgame solved. Each move
+    // walked once for every model still needing it, only those models asked
+    // below it. Each order's result under each model asked written from out
+    // on, the traced order's line kept at d: its gains
+    fn reply_node(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, gained): (usize, [i32; 2]),
+        (a, b, out): (usize, usize, usize),
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+    ) -> error::Returns<[i32; 2]> {
+        self.stop_at_a_limit()?;
+        if r.items[r.at[a]].pos.bag_len() == 0 {
+            return self.reply_end(r, (d, gained), (a, b, out), (walk, asks), false);
+        }
+        let mover = r.items[r.at[a]].pos.mover;
+        if r.lists.len() <= d {
+            r.lists.resize_with(d + 1, PlyLists::default);
+        }
+        if r.lines.len() <= d + 1 {
+            r.lines.resize_with(d + 2, Vec::new);
+        }
+        let mut lists = std::mem::take(&mut r.lists[d]);
+        let marks = (r.res.len(), r.at.len(), r.sub.len(), r.scores.len());
+        let marks2 = (
+            r.racks.len(),
+            r.spans.len(),
+            r.replies.len(),
+            r.rack_moves.len(),
+        );
+        let marks3 = (r.places.len(), r.chosen.len());
+        let marks4 = (r.heads.len(), r.holders.len());
+        let found = if mover as usize == walk.first {
+            in_bag_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+                self.gc,
+                self.graphs,
+                self.klv,
+                self.mg,
+                &r.items[r.at[a]].pos,
+                (&mut lists, self.limits),
+            )
+            .and_then(|()| {
+                let at = (a, b, out);
+                self.reply_ours(r, (d, gained), at, (walk, asks), &lists.moves)
+            })
+        } else {
+            self.reply_theirs(r, (d, gained), (a, b, out), (walk, asks), &mut lists)
+        };
+        r.lists[d] = lists;
+        r.res.truncate(marks.0);
+        r.at.truncate(marks.1);
+        r.sub.truncate(marks.2);
+        r.scores.truncate(marks.3);
+        r.racks.truncate(marks2.0);
+        r.spans.truncate(marks2.1);
+        r.replies.truncate(marks2.2);
+        r.rack_moves.truncate(marks2.3);
+        r.places.truncate(marks3.0);
+        r.chosen.truncate(marks3.1);
+        r.heads.truncate(marks4.0);
+        r.holders.truncate(marks4.1);
+        found
+    }
+
+    // the reply models' walk at the first mover's turn at depth d
+    // (BagSearch::reply_node), blind over the orders at (the ones it cannot
+    // tell apart), its moves these, each model choosing from the same walks:
+    // the move winning the most of them by their weights, a draw half, found
+    // from outcomes alone, then among the moves tied on that the one with the
+    // larger mean margin, found in a second pass, then the first in
+    // in_bag_moves's order; each order's result under each model asked written
+    // from out on
+    fn reply_ours(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, gained): (usize, [i32; 2]),
+        (a, b, out): (usize, usize, usize),
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+        moves: &[movegen::Play],
+    ) -> error::Returns<[i32; 2]> {
+        if moves.is_empty() {
+            return Err("a reply model: no move".into());
+        }
+        let n = b - a;
+        let mover = r.items[r.at[a]].pos.mover;
+        let traced = (r.at[a..b].iter()).any(|&i| walk.traces_order(i, asks));
+        // the best's results under each model, then a move's
+        let (best, tried) = (r.res.len(), r.res.len() + n);
+        self.limits.room(&mut r.res, 2 * n)?;
+        r.res.resize(best + 2 * n, [(0, 0); REPLY_MODELS]);
+        let scored = r.scores.len();
+        self.limits.room(&mut r.scores, moves.len())?;
+        r.scores.resize(scored + moves.len(), [0.0; REPLY_MODELS]);
+        // the move just walked's results under a model summed over the orders
+        // by their weights, each result's worth as given
+        let sum = |r: &ReplyRoom, model: usize, worth: fn((u8, i32)) -> f64| {
+            let mut sum = 0.0;
+            for j in 0..n {
+                sum += r.items[r.at[a + j]].weight * worth(r.res[tried + j][model]);
+            }
+            sum
+        };
+        let mut gains = [0, 0];
+        // the move just walked taken as the best under a model so far: its
+        // results kept, and the traced order's line with them
+        let mut keep = |r: &mut ReplyRoom, model: usize, play: &movegen::Play, got: [i32; 2]| {
+            for j in 0..n {
+                r.res[best + j][model] = r.res[tried + j][model];
+            }
+            if traced && walk.traced.is_some_and(|(_, traced)| traced == model) {
+                gains = got;
+                keep_reply_line(&mut r.lines, d, mover, play);
+            }
+        };
+        // the first pass: each move's wins under each model asked, from its
+        // outcomes alone
+        let outcomes = asks.map(|ask| ask.map(|_| false));
+        let mut most = [None; REPLY_MODELS];
+        for (i, play) in moves.iter().enumerate() {
+            let got =
+                self.reply_move(r, (d, gained), (a, b, tried), play, (walk, outcomes), None)?;
+            for model in 0..REPLY_MODELS {
+                if asks[model].is_none() {
+                    continue;
+                }
+                let won = sum(r, model, |(outcome, _)| f64::from(outcome_worth(outcome)));
+                r.scores[scored + i][model] = won;
+                if most[model].is_none_or(|most| won > most) {
+                    most[model] = Some(won);
+                    keep(r, model, play, got);
+                }
+            }
+        }
+        // the second pass, under each model whose margins are asked or whose
+        // moves tie on wins: the mean margin of each move winning the most
+        let mut second = [false; REPLY_MODELS];
+        for model in 0..REPLY_MODELS {
+            if let (Some(spreads), Some(most)) = (asks[model], most[model]) {
+                let ties = (r.scores[scored..scored + moves.len()].iter())
+                    .filter(|won| won[model] == most)
+                    .count();
+                second[model] = spreads || ties > 1;
+            }
+        }
+        if second.contains(&true) {
+            let mut widest = [None; REPLY_MODELS];
+            for (i, play) in moves.iter().enumerate() {
+                let mut spreads = [None; REPLY_MODELS];
+                for model in 0..REPLY_MODELS {
+                    if second[model] && most[model] == Some(r.scores[scored + i][model]) {
+                        spreads[model] = Some(true);
+                    }
+                }
+                if spreads.iter().all(Option::is_none) {
+                    continue;
+                }
+                let got =
+                    self.reply_move(r, (d, gained), (a, b, tried), play, (walk, spreads), None)?;
+                for model in 0..REPLY_MODELS {
+                    if spreads[model].is_none() {
+                        continue;
+                    }
+                    let margin = sum(r, model, |(_, lead)| f64::from(lead));
+                    if widest[model].is_none_or(|widest| margin > widest) {
+                        widest[model] = Some(margin);
+                        keep(r, model, play, got);
+                    }
+                }
+            }
+        }
+        for j in 0..n {
+            for model in 0..REPLY_MODELS {
+                if asks[model].is_some() {
+                    r.res[out + j][model] = r.res[best + j][model];
+                }
+            }
+        }
+        Ok(gains)
+    }
+
+    // the orders of at (n of them, from a) whose opponent's rack has the reply
+    // u (a place among the replies told apart), each order's rack a span among
+    // places from places_at, the racks having u among holders from heads at
+    // (heads_at, holders_at): pushed on the room's orders, and on sub as each
+    // one's place among them (j) and the reply's place in its rack's moves
+    // (k); how many
+    fn reply_sub(
+        &self,
+        r: &mut ReplyRoom,
+        (a, n): (usize, usize),
+        (places_at, heads_at, holders_at): (usize, usize, usize),
+        u: usize,
+    ) -> error::Returns<usize> {
+        let at_from = r.at.len();
+        self.limits.room(&mut r.sub, n)?;
+        self.limits.room(&mut r.at, n)?;
+        let ReplyRoom {
+            at,
+            sub,
+            places,
+            heads,
+            holders,
+            ..
+        } = &mut *r;
+        let (start, end) = (heads[heads_at + u], heads[heads_at + u + 1]);
+        let held = &holders[holders_at + start..holders_at + end];
+        for j in 0..n {
+            let s = places[places_at + j];
+            if let Ok(h) = held.binary_search_by_key(&s, |&(s, _)| s) {
+                sub.push((j, held[h].1));
+                let i = at[a + j];
+                at.push(i);
+            }
+        }
+        Ok(at.len() - at_from)
+    }
+
+    // a reply told apart (the u-th from replies_at) walked on the orders
+    // reply_sub pushed (m of them, from at_from), the models walked asked of
+    // it, its results on the room's results stack (from the place given back,
+    // with what each player gains on the traced order); the reply taken out of
+    // its list while it is walked and put back after
+    fn reply_one(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, gained): (usize, [i32; 2]),
+        (at_from, m): (usize, usize),
+        reply: usize,
+        (walk, walked): (&ReplyWalk<'_>, ReplyAsks),
+    ) -> error::Returns<(usize, [i32; 2])> {
+        let got_at = r.res.len();
+        self.limits.room(&mut r.res, m)?;
+        r.res.resize(got_at + m, [(0, 0); REPLY_MODELS]);
+        let none = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let play = std::mem::replace(&mut r.replies[reply], none);
+        let at = (at_from, at_from + m, got_at);
+        let got = self.reply_move(r, (d, gained), at, &play, (walk, walked), None);
+        r.replies[reply] = play;
+        Ok((got_at, got?))
+    }
+
+    // the reply models' walk at the opponent's turn at depth d
+    // (BagSearch::reply_node), each order's racks and order known to it, its
+    // moves listed in lists: on each order the reply worst for the first
+    // mover's spread under adversarial, best under cooperative (the best
+    // spread for a player is also its best outcome), the first in its rack's
+    // moves among replies alike; a first pass finds each order's outcome, an
+    // order's replies stopping at the first that settles it, and where margins
+    // are asked, a second finds the spreads of the replies left that give that
+    // outcome; each order's result under each model asked written from out on
+    fn reply_theirs(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, gained): (usize, [i32; 2]),
+        (a, b, out): (usize, usize, usize),
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+        lists: &mut PlyLists,
+    ) -> error::Returns<[i32; 2]> {
+        let n = b - a;
+        let mover = r.items[r.at[a]].pos.mover;
+        use std::hash::BuildHasher;
+        let (spans_at, replies_at) = (r.spans.len(), r.replies.len());
+        let (places_at, chosen_at) = (r.places.len(), r.chosen.len());
+        let moves_at = r.rack_moves.len();
+        let hasher = fash::MyHasherDefault::default();
+        // the opponent's moves for each rack it may hold, each distinct move
+        // once among the replies, a rack's moves as places there
+        self.limits.room(&mut r.places, n)?;
+        r.reply_places.clear();
+        r.rack_places.clear();
+        for j in 0..n {
+            let i = r.at[a + j];
+            let ReplyRoom {
+                items,
+                racks,
+                spans,
+                replies,
+                reply_places,
+                rack_places,
+                rack_moves,
+                places,
+                ..
+            } = &mut *r;
+            let rack = &items[i].pos.racks[mover as usize];
+            let rack_hash = hasher.hash_one(&rack[..]);
+            let same = |s: usize| {
+                let (from, _, _) = spans[s];
+                racks[from..from + rack.len()] == rack[..]
+            };
+            let held = match rack_places.get(&rack_hash) {
+                Some(&s) if same(s) => Some(s),
+                // another rack has its hash
+                Some(_) => (spans_at..spans.len()).find(|&s| same(s)),
+                None => None,
+            };
+            let s = match held {
+                Some(s) => s,
+                None => {
+                    in_bag_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+                        self.gc,
+                        self.graphs,
+                        self.klv,
+                        self.mg,
+                        &items[i].pos,
+                        (&mut *lists, self.limits),
+                    )?;
+                    let from = racks.len();
+                    self.limits.room(racks, rack.len())?;
+                    racks.extend_from_slice(rack);
+                    let moves_from = rack_moves.len();
+                    self.limits.room(rack_moves, lists.moves.len())?;
+                    reply_places.try_reserve(lists.moves.len())?;
+                    for play in &lists.moves {
+                        let hash = hasher.hash_one(play);
+                        let known = match reply_places.get(&hash) {
+                            Some(&u) if replies[replies_at + u] == *play => Some(u),
+                            // another reply has its hash
+                            Some(_) => replies[replies_at..].iter().position(|known| known == play),
+                            None => None,
+                        };
+                        let u = match known {
+                            Some(u) => u,
+                            None => {
+                                self.limits.room(replies, 1)?;
+                                replies.push(play.clone());
+                                let u = replies.len() - replies_at - 1;
+                                reply_places.entry(hash).or_insert(u);
+                                u
+                            }
+                        };
+                        rack_moves.push(u);
+                    }
+                    self.limits.room(spans, 1)?;
+                    spans.push((from, moves_from, rack_moves.len()));
+                    rack_places.try_reserve(1)?;
+                    rack_places.entry(rack_hash).or_insert(spans.len() - 1);
+                    spans.len() - 1
+                }
+            };
+            places.push(s);
+        }
+        self.limits.room(&mut r.chosen, n)?;
+        let none = (usize::MAX, 0, 0, 0, (usize::MAX, 0));
+        r.chosen.resize(chosen_at + n, [none; REPLY_MODELS]);
+        let replies = r.replies.len() - replies_at;
+        // each reply's racks, as holders from heads: counted, each count made
+        // its start, each rack placed at its reply's start (moving it on to
+        // the next reply's), then each start moved back to its own
+        let (heads_at, holders_at) = (r.heads.len(), r.holders.len());
+        let held = r.rack_moves.len() - moves_at;
+        self.limits.room(&mut r.heads, replies + 1)?;
+        self.limits.room(&mut r.holders, held)?;
+        let ReplyRoom {
+            spans,
+            rack_moves,
+            heads,
+            holders,
+            ..
+        } = &mut *r;
+        heads.resize(heads_at + replies + 1, 0);
+        for &u in &rack_moves[moves_at..] {
+            heads[heads_at + u + 1] += 1;
+        }
+        for u in 0..replies {
+            heads[heads_at + u + 1] += heads[heads_at + u];
+        }
+        holders.resize(holders_at + held, (0, 0));
+        for (s, &(_, from, to)) in spans.iter().enumerate().skip(spans_at) {
+            for (k, &u) in rack_moves[from..to].iter().enumerate() {
+                let start = &mut heads[heads_at + u];
+                holders[holders_at + *start] = (s, k);
+                *start += 1;
+            }
+        }
+        for u in (0..replies).rev() {
+            heads[heads_at + u + 1] = heads[heads_at + u];
+        }
+        heads[heads_at] = 0;
+        let at = (places_at, heads_at, holders_at);
+        let mut gains = [0, 0];
+        // the first pass: each order's outcome under each model asked, a reply
+        // walked under a model while an order having it is not settled there
+        // yet by a reply earlier in its rack's moves
+        for u in 0..replies {
+            let (sub_from, at_from) = (r.sub.len(), r.at.len());
+            let m = self.reply_sub(r, (a, n), at, u)?;
+            let mut walked = [None; REPLY_MODELS];
+            for model in 0..REPLY_MODELS {
+                let open = (r.sub[sub_from..sub_from + m].iter()).any(|&(j, k)| {
+                    let (at_k, outcome, _, _, _) = r.chosen[chosen_at + j][model];
+                    !(at_k != usize::MAX && outcome == reply_settles(model) && at_k < k)
+                });
+                if asks[model].is_some() && open {
+                    walked[model] = Some(false);
+                }
+            }
+            if walked.iter().any(Option::is_some) {
+                let (got_at, got) =
+                    self.reply_one(r, (d, gained), (at_from, m), replies_at + u, (walk, walked))?;
+                for q in 0..m {
+                    let (j, k) = r.sub[sub_from + q];
+                    for model in 0..REPLY_MODELS {
+                        if walked[model].is_none() {
+                            continue;
+                        }
+                        let (outcome, lead) = r.res[got_at + q][model];
+                        let (at_k, was, _, first_u, _) = r.chosen[chosen_at + j][model];
+                        let fresh = at_k == usize::MAX
+                            || reply_prefers(model, outcome_worth(outcome), outcome_worth(was));
+                        if fresh || (outcome == was && k < at_k) {
+                            let first_u = if fresh { u } else { first_u };
+                            let none = (usize::MAX, 0);
+                            r.chosen[chosen_at + j][model] = (k, outcome, lead, first_u, none);
+                            if walk.traces(r.at[a + j], model) {
+                                gains = got;
+                                let ReplyRoom { lines, replies, .. } = &mut *r;
+                                keep_reply_line(lines, d, mover, &replies[replies_at + u]);
+                            }
+                        }
+                    }
+                }
+                r.res.truncate(got_at);
+            }
+            r.at.truncate(at_from);
+            r.sub.truncate(sub_from);
+        }
+        // the second pass, under each model whose margins are asked: on each
+        // order not drawn, the spread of each reply giving its outcome, from
+        // the first that gave it and the one chosen in its rack's moves on
+        let spreads = asks.map(|ask| ask == Some(true));
+        if spreads.contains(&true) {
+            // whether an order's reply u, its k-th, is walked for its spread
+            let spread_of = |r: &ReplyRoom, model: usize, (j, k): (usize, usize), u: usize| {
+                let (at_k, outcome, _, first_u, _) = r.chosen[chosen_at + j][model];
+                spreads[model] && outcome != b'T' && u >= first_u && k >= at_k
+            };
+            for u in 0..replies {
+                let (sub_from, at_from) = (r.sub.len(), r.at.len());
+                let m = self.reply_sub(r, (a, n), at, u)?;
+                let sub = &r.sub[sub_from..sub_from + m];
+                let walked: ReplyAsks = std::array::from_fn(|model| {
+                    (sub.iter().any(|&jk| spread_of(r, model, jk, u))).then_some(true)
+                });
+                if walked.iter().any(Option::is_some) {
+                    let (got_at, got) = self.reply_one(
+                        r,
+                        (d, gained),
+                        (at_from, m),
+                        replies_at + u,
+                        (walk, walked),
+                    )?;
+                    for q in 0..m {
+                        let (j, k) = r.sub[sub_from + q];
+                        for model in 0..REPLY_MODELS {
+                            if walked[model].is_none() || !spread_of(r, model, (j, k), u) {
+                                continue;
+                            }
+                            let (outcome, lead) = r.res[got_at + q][model];
+                            let (_, settled, _, _, (at_k, widest)) = r.chosen[chosen_at + j][model];
+                            let better = outcome == settled
+                                && (at_k == usize::MAX
+                                    || reply_prefers(model, lead, widest)
+                                    || (lead == widest && k < at_k));
+                            if better {
+                                r.chosen[chosen_at + j][model].4 = (k, lead);
+                                if walk.traces(r.at[a + j], model) {
+                                    gains = got;
+                                    let ReplyRoom { lines, replies, .. } = &mut *r;
+                                    keep_reply_line(lines, d, mover, &replies[replies_at + u]);
+                                }
+                            }
+                        }
+                    }
+                    r.res.truncate(got_at);
+                }
+                r.at.truncate(at_from);
+                r.sub.truncate(sub_from);
+            }
+            for j in 0..n {
+                for model in 0..REPLY_MODELS {
+                    let (at_k, lead) = r.chosen[chosen_at + j][model].4;
+                    if spreads[model] && at_k != usize::MAX {
+                        let chosen = &mut r.chosen[chosen_at + j][model];
+                        (chosen.0, chosen.2) = (at_k, lead);
+                    }
+                }
+            }
+        }
+        for j in 0..n {
+            for model in 0..REPLY_MODELS {
+                if asks[model].is_none() {
+                    continue;
+                }
+                let (k, outcome, lead, _, _) = r.chosen[chosen_at + j][model];
+                if k == usize::MAX {
+                    return Err("a reply model: an order with no reply".into());
+                }
+                r.res[out + j][model] = (outcome, lead);
+            }
+        }
+        Ok(gains)
+    }
+
+    // a move made at depth d on the orders at in a reply model's walk
+    // (BagSearch::reply_node), each order's draw its next tiles; the root's
+    // (its draw's size, and whether its pass is its play challenged off)
+    // drawing its first group; the results written from out on
+    fn reply_move(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, mut gained): (usize, [i32; 2]),
+        (a, b, out): (usize, usize, usize),
+        play: &movegen::Play,
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+        root: Option<(usize, bool)>,
+    ) -> error::Returns<[i32; 2]> {
+        let n = b - a;
+        let first = &r.items[r.at[a]].pos;
+        let (tiles, player, bag_len) = (first.bag.len(), first.mover as usize, first.bag_len());
+        let (tallies_at, turns_at) = (r.tallies.len(), r.turns.len());
+        self.limits.room(&mut r.tallies, (n + 1) * tiles)?;
+        self.limits.room(&mut r.turns, n)?;
+        // each order's next k tiles drawn as a tally on the stack
+        let draw = |r: &mut ReplyRoom, i: usize, k: usize| {
+            let ReplyRoom { items, tallies, .. } = r;
+            let at = tallies.len();
+            tallies.resize(at + tiles, 0);
+            let pos = &mut items[i].pos;
+            for &tile in &pos.order_left()[..k] {
+                tallies[at + tile as usize] += 1;
+            }
+            pos.draw(&tallies[at..at + tiles]);
+        };
+        let found = match play {
+            movegen::Play::Place { word, score, .. } => {
+                let placed = word.iter().filter(|&&tile| tile != 0).count();
+                let k = root.map_or(placed.min(bag_len), |(k, _)| k);
+                gained[player] += score.raw();
+                for j in 0..n {
+                    let i = r.at[a + j];
+                    let turn = r.items[i].pos.place(self.gc, play);
+                    r.turns.push(turn);
+                    draw(r, i, k);
+                    r.items[i].pos.next_turn();
+                }
+                let found = self.reply_after(r, (d, gained), (a, b, out), tallies_at, (walk, asks));
+                for j in 0..n {
+                    let i = r.at[a + j];
+                    let ReplyRoom {
+                        items,
+                        tallies,
+                        turns,
+                        ..
+                    } = &mut *r;
+                    let pos = &mut items[i].pos;
+                    let at = tallies_at + j * tiles;
+                    pos.next_turn();
+                    pos.undraw(&tallies[at..at + tiles]);
+                    pos.unplace(self.gc, play, turns[turns_at + j].again());
+                }
+                found
+            }
+            movegen::Play::Exchange { tiles: thrown } if thrown.is_empty() => {
+                // the root's pass draws the mover's unknown tiles first
+                let k = root.map_or(0, |(k, _)| k);
+                let off = root.is_some_and(|(_, off)| off);
+                for j in 0..n {
+                    let i = r.at[a + j];
+                    draw(r, i, k);
+                }
+                let pos = &r.items[r.at[a]].pos;
+                let ends = if off {
+                    pos.a_challenge_ends(self.gc)
+                } else {
+                    pos.a_pass_ends(self.gc)
+                };
+                let found = if ends {
+                    self.reply_end(r, (d + 1, gained), (a, b, out), (walk, asks), true)
+                } else {
+                    for j in 0..n {
+                        let pos = &mut r.items[r.at[a + j]].pos;
+                        let turn = if off {
+                            pos.challenged_off(self.gc)
+                        } else {
+                            pos.pass()
+                        };
+                        pos.next_turn();
+                        r.turns.push(turn);
+                    }
+                    let found =
+                        self.reply_after(r, (d, gained), (a, b, out), tallies_at, (walk, asks));
+                    for j in 0..n {
+                        let turn = r.turns[turns_at + j].again();
+                        let pos = &mut r.items[r.at[a + j]].pos;
+                        pos.next_turn();
+                        pos.set_turn(turn);
+                    }
+                    found
+                };
+                for j in 0..n {
+                    let ReplyRoom {
+                        items, tallies, at, ..
+                    } = &mut *r;
+                    let from = tallies_at + j * tiles;
+                    items[at[a + j]].pos.undraw(&tallies[from..from + tiles]);
+                }
+                found
+            }
+            movegen::Play::Exchange { tiles: thrown } => {
+                let zeros = if self.gc.exchanges_are_zeros() {
+                    r.items[r.at[a]].pos.zeros.saturating_add(1)
+                } else {
+                    0
+                };
+                let k = root.map_or(thrown.len(), |(k, _)| k);
+                let ends =
+                    scoreless_turns_end(self.gc, Some(&r.items[r.at[a]].pos.board), 0, zeros);
+                // the orders' draws first, the tiles thrown back after them
+                for j in 0..n {
+                    let i = r.at[a + j];
+                    let ReplyRoom { items, tallies, .. } = &mut *r;
+                    let i_at = tallies.len();
+                    tallies.resize(i_at + tiles, 0);
+                    for &tile in &items[i].pos.order_left()[..k] {
+                        tallies[i_at + tile as usize] += 1;
+                    }
+                }
+                let put = r.tallies.len();
+                r.tallies.resize(put + tiles, 0);
+                for &tile in thrown.iter() {
+                    r.tallies[put + tile as usize] += 1;
+                }
+                for j in 0..n {
+                    let ReplyRoom {
+                        items,
+                        tallies,
+                        turns,
+                        at,
+                        ..
+                    } = &mut *r;
+                    let from = tallies_at + j * tiles;
+                    let pos = &mut items[at[a + j]].pos;
+                    turns.push(pos.exchange(
+                        &tallies[from..from + tiles],
+                        &tallies[put..put + tiles],
+                        zeros,
+                    ));
+                }
+                let found = if ends {
+                    self.reply_end(r, (d + 1, gained), (a, b, out), (walk, asks), true)
+                } else {
+                    for j in 0..n {
+                        r.items[r.at[a + j]].pos.next_turn();
+                    }
+                    let found =
+                        self.reply_after(r, (d, gained), (a, b, out), tallies_at, (walk, asks));
+                    for j in 0..n {
+                        r.items[r.at[a + j]].pos.next_turn();
+                    }
+                    found
+                };
+                for j in 0..n {
+                    let ReplyRoom {
+                        items,
+                        tallies,
+                        turns,
+                        at,
+                        ..
+                    } = &mut *r;
+                    let from = tallies_at + j * tiles;
+                    let pos = &mut items[at[a + j]].pos;
+                    pos.unexchange(
+                        &tallies[from..from + tiles],
+                        &tallies[put..put + tiles],
+                        turns[turns_at + j].again(),
+                    );
+                }
+                found
+            }
+        };
+        r.tallies.truncate(tallies_at);
+        r.turns.truncate(turns_at);
+        found
+    }
+
+    // a reply model's walk on after a move at depth d and its draws (each
+    // order's a tally on the stack from drawn on, BagSearch::reply_move):
+    // after the first mover's, the orders parted by the tiles it drew, which
+    // it sees; after the opponent's, all together, its draws unseen
+    fn reply_after(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, gained): (usize, [i32; 2]),
+        (a, b, out): (usize, usize, usize),
+        drawn: usize,
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+    ) -> error::Returns<[i32; 2]> {
+        // the turn has passed on: the mover was the first mover where the one
+        // to move now is not
+        if r.items[r.at[a]].pos.mover as usize == walk.first {
+            return self.reply_node(r, (d + 1, gained), (a, b, out), (walk, asks));
+        }
+        let n = b - a;
+        let tiles = r.items[r.at[a]].pos.bag.len();
+        let (sub_at, kinds_at) = (r.sub.len(), r.places.len());
+        let found = (|| {
+            // each order's kind of draw: the first order drawing alike
+            self.limits.room(&mut r.sub, n)?;
+            for j in 0..n {
+                let mine = drawn + j * tiles;
+                let kind = (kinds_at..r.places.len()).find(|&kind| {
+                    let theirs = drawn + r.places[kind] * tiles;
+                    r.tallies[theirs..theirs + tiles] == r.tallies[mine..mine + tiles]
+                });
+                let kind = match kind {
+                    Some(kind) => kind - kinds_at,
+                    None => {
+                        self.limits.room(&mut r.places, 1)?;
+                        r.places.push(j);
+                        r.places.len() - kinds_at - 1
+                    }
+                };
+                r.sub.push((kind, 0));
+            }
+            let mut gains = [0, 0];
+            for kind in 0..r.places.len() - kinds_at {
+                let part_at = r.at.len();
+                self.limits.room(&mut r.at, n)?;
+                for j in 0..n {
+                    if r.sub[sub_at + j].0 == kind {
+                        let i = r.at[a + j];
+                        r.at.push(i);
+                    }
+                }
+                let m = r.at.len() - part_at;
+                let got_at = r.res.len();
+                self.limits.room(&mut r.res, m)?;
+                r.res.resize(got_at + m, [(0, 0); REPLY_MODELS]);
+                let at = (part_at, part_at + m, got_at);
+                let got = self.reply_node(r, (d + 1, gained), at, (walk, asks))?;
+                let mut q = 0;
+                for j in 0..n {
+                    if r.sub[sub_at + j].0 == kind {
+                        r.res[out + j] = r.res[got_at + q];
+                        q += 1;
+                    }
+                }
+                if (r.at[part_at..].iter()).any(|&i| walk.traces_order(i, asks)) {
+                    gains = got;
+                }
+                r.res.truncate(got_at);
+                r.at.truncate(part_at);
+            }
+            Ok(gains)
+        })();
+        r.sub.truncate(sub_at);
+        r.places.truncate(kinds_at);
+        found
+    }
+
+    // a reply model's walk at depth d at the game's end (counted: scoreless
+    // turns ended it) or at the bag's emptying, its endgame solved: each
+    // order's outcome and the first mover's lead written from out on, and for
+    // the order traced, the endgame's best line kept at d and what each player
+    // gains
+    fn reply_end(
+        &mut self,
+        r: &mut ReplyRoom,
+        (d, gained): (usize, [i32; 2]),
+        (a, b, out): (usize, usize, usize),
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+        counted: bool,
+    ) -> error::Returns<[i32; 2]> {
+        let (first, other) = (walk.first, walk.first ^ 1);
+        if r.lines.len() <= d {
+            r.lines.resize_with(d + 1, Vec::new);
+        }
+        let mut gains = [0, 0];
+        for j in 0..b - a {
+            let i = r.at[a + j];
+            let lead = if counted {
+                let end = counted_at_end(self.gc, gained, &r.items[i].pos.racks, None);
+                if walk.traces_order(i, asks) {
+                    gains = end;
+                }
+                i64::from(walk.lead) + i64::from(end[first]) - i64::from(end[other])
+            } else {
+                if walk.traces_order(i, asks) {
+                    let ReplyRoom {
+                        items,
+                        end,
+                        lines,
+                        line,
+                        ..
+                    } = &mut *r;
+                    end.clone_from(&items[i].pos);
+                    lines[d].clear();
+                    gains = self.line_to_end(end, &mut lines[d], gained, (line, walk.given))?;
+                }
+                let pos = &r.items[i].pos;
+                let value = self.endgame(pos)? as i64;
+                let value = if pos.mover as usize == first {
+                    value
+                } else {
+                    -value
+                };
+                i64::from(walk.lead) + i64::from(gained[first]) - i64::from(gained[other]) + value
+            };
+            for model in 0..REPLY_MODELS {
+                if asks[model].is_some() {
+                    r.res[out + j][model] = (outcome_of(lead), lead_within(lead));
+                }
+            }
+        }
+        Ok(gains)
     }
 
     // a move and the line after it for one order of the bag's tiles
@@ -22416,6 +23882,8 @@ mod tests {
             super::PegModel::InfoSets,
             super::PegModel::Determinized,
             super::PegModel::RandomDraws,
+            super::PegModel::Adversarial,
+            super::PegModel::Cooperative,
         ];
         for model in models {
             let mut position =
@@ -22463,8 +23931,9 @@ mod tests {
                 .unwrap();
                 assert!(done);
                 assert_eq!(results.outcomes.len(), progress.class_count(class));
-                if model == super::PegModel::Determinized {
-                    let won = progress.orders_won(class, &results) / progress.bag_orders() as f64;
+                if model != super::PegModel::InfoSets && model != super::PegModel::RandomDraws {
+                    let won = progress.orders_won(class, &results.outcomes)
+                        / progress.bag_orders() as f64;
                     assert!(
                         (won - valued.win_pct).abs() < 1e-9,
                         "{won} {}",
@@ -22473,6 +23942,129 @@ mod tests {
                 }
             }
         }
+    }
+
+    // the reply models hold the other models between them: a move wins no more
+    // of the bag's orders under Adversarial than under Determinized (nor, but
+    // for the two below, InfoSets), and no fewer under Cooperative, with two
+    // tiles in the bag and with three; a reply model's line for an order ends
+    // as its results say
+    #[test]
+    fn a_moves_reply_models_hold_its_other_values_between_them() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0; gc.alphabet().len() as usize];
+        for tile in [5, 8, 19, 20, 1] {
+            unseen_tally[tile] += 1;
+        }
+        let models = [
+            super::PegModel::InfoSets,
+            super::PegModel::Determinized,
+            super::PegModel::Adversarial,
+            super::PegModel::Cooperative,
+        ];
+        let mut broken = Vec::new();
+        for bag_size in [2, 3] {
+            let mut wins = Vec::new();
+            for model in &models {
+                let mut position = bag_position(
+                    &board,
+                    &[5, 1, 20],
+                    &unseen_tally,
+                    bag_size,
+                    equity::Equity::ZERO,
+                );
+                position.model = model.clone();
+                let choices = super::PegBagChoices {
+                    part: (0, 1),
+                    estimates: false,
+                    cuts: false,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                };
+                let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+                let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]))
+                    .unwrap()
+                    .unwrap();
+                assert!(result.exact);
+                if model.reply().is_some() {
+                    for valued in &result.moves {
+                        let class = progress.draw_class(&valued.play);
+                        let mut results = super::PegOrderResults::NONE;
+                        let done = (egs.peg_orders(
+                            &mut progress,
+                            &valued.play,
+                            0..usize::MAX,
+                            &super::Limits::NONE,
+                            &mut results,
+                        ))
+                        .unwrap();
+                        assert!(done);
+                        let won = progress.orders_won(class, &results.outcomes);
+                        let won = won / progress.bag_orders() as f64;
+                        assert!((won - valued.win_pct).abs() < 1e-9);
+                        // the first order's line ends as its result says
+                        let mut order = Vec::new();
+                        progress.class_orders(class, 0, |_, first, rest, _, _| {
+                            order.extend_from_slice(first);
+                            order.extend_from_slice(rest);
+                            false
+                        });
+                        let line = (egs.peg_line(
+                            &mut progress,
+                            &valued.play,
+                            &order,
+                            &super::Limits::NONE,
+                        ))
+                        .unwrap();
+                        let outcome = match results.outcomes[0] {
+                            b'W' => std::cmp::Ordering::Greater,
+                            b'T' => std::cmp::Ordering::Equal,
+                            _ => std::cmp::Ordering::Less,
+                        };
+                        assert_eq!(line.outcome, outcome);
+                    }
+                }
+                let moves = (result.moves.iter())
+                    .map(|valued| (valued.play.clone(), valued.win_pct))
+                    .collect::<Vec<_>>();
+                wins.push(moves);
+            }
+            let [info, determinized, worst, best] = &wins[..] else {
+                unreachable!("four models");
+            };
+            let of = |model: &[(movegen::Play, f64)], play: &movegen::Play| {
+                model.iter().find(|(its, _)| its == play).unwrap().1
+            };
+            for (k, (play, low)) in worst.iter().enumerate() {
+                let (i, d, u) = (of(info, play), of(determinized, play), of(best, play));
+                for (name, below, above) in [
+                    ("worst best", *low, u),
+                    ("worst info", *low, i),
+                    ("worst det", *low, d),
+                    ("det best", d, u),
+                    ("info best", i, u),
+                ] {
+                    if below > above + 1e-9 {
+                        broken.push(format!("{bag_size} {k} {name} {below} {above}"));
+                    }
+                }
+            }
+        }
+        // worst above info_sets: the first mover's later choices differ (by
+        // the orders each wins under the reply model, by its own values under
+        // info_sets), so the reply model may win more, as two moves do with
+        // two tiles in the bag
+        let above = ["2 7 worst info 0.45 0.425", "2 13 worst info 0.3 0.2475"];
+        assert_eq!(broken, above);
     }
 
     // determinized draws the mover's unknown tiles with its first group: a
@@ -22521,7 +24113,7 @@ mod tests {
             ))
             .unwrap();
             assert!(done);
-            let won = progress.orders_won(class, &results) / progress.bag_orders() as f64;
+            let won = progress.orders_won(class, &results.outcomes) / progress.bag_orders() as f64;
             assert!(
                 (won - valued.win_pct).abs() < 1e-9,
                 "{won} {}",
@@ -22569,6 +24161,261 @@ mod tests {
         assert!(super::first_group(&bag, 3, &mut group));
         let listed = (group.clone(), super::orders_left(&bag, &group));
         assert_eq!(listed, (vec![0, 1, 1, 1, 0, 0, 0, 0], 24));
+    }
+
+    // a move's reply walk (BagSearch::reply_walk) with each model asked as
+    // given, from the position's progress: each order's results under both
+    // models
+    fn reply_walked(
+        egs: &mut EndgameSolver<'_, kwg::Node24, kwg::Node24>,
+        progress: &mut super::PegBagProgress,
+        play: &movegen::Play,
+        asks: super::ReplyAsks,
+    ) -> Vec<[(u8, i32); super::REPLY_MODELS]> {
+        let root = (progress.draw_class(play), progress.challenged_off);
+        let limits = &super::Limits::NONE;
+        (egs.with_line_search(progress, play, limits, |search, position, splits, _, _| {
+            let scoreless = super::scoreless_counts(position.scoreless);
+            let at = |limits: &super::BagLimits, opp_rack: &[u8], bag: &[u8], pos: &mut _| {
+                position.after_split(limits, scoreless, opp_rack, bag, pos)
+            };
+            let mut room = super::WalkRoom::new();
+            let r = &mut room.replies;
+            let lead = position.score_diff.raw();
+            search.reply_walk(r, splits, &at, play, (lead, asks, root), None)?;
+            Ok(r.res[..r.count].to_vec())
+        }))
+        .unwrap()
+    }
+
+    // the shared walk's results on each order equal each model's walked alone,
+    // for every move given: outcomes and margins where margins are asked; and
+    // with outcomes, the outcomes where only outcomes are asked, of both
+    // models at once and of each alone
+    fn shared_walk_equals_each_model_alone(
+        egs: &mut EndgameSolver<'_, kwg::Node24, kwg::Node24>,
+        progress: &mut super::PegBagProgress,
+        plays: &[movegen::Play],
+        outcomes: bool,
+    ) {
+        for (i, play) in plays.iter().enumerate() {
+            let shared = reply_walked(egs, progress, play, [Some(true); 2]);
+            assert!(!shared.is_empty());
+            for model in [super::ADVERSARIAL, super::COOPERATIVE] {
+                let mut alone = [None; 2];
+                alone[model] = Some(true);
+                let alone = reply_walked(egs, progress, play, alone);
+                for (j, results) in shared.iter().enumerate() {
+                    assert_eq!(results[model], alone[j][model], "{i} {model} {j}");
+                }
+            }
+            if !outcomes {
+                continue;
+            }
+            let firsts = reply_walked(egs, progress, play, [Some(false); 2]);
+            for model in [super::ADVERSARIAL, super::COOPERATIVE] {
+                let mut first = [None; 2];
+                first[model] = Some(false);
+                let first = reply_walked(egs, progress, play, first);
+                for (j, results) in shared.iter().enumerate() {
+                    assert_eq!(results[model].0, first[j][model].0, "{i} {model} {j}");
+                    assert_eq!(results[model].0, firsts[j][model].0, "{i} {model} {j}");
+                }
+            }
+        }
+    }
+
+    // with so many tiles in the bag, the reply models walked at once give each
+    // move the results each gives walked alone (with outcomes, where only
+    // outcomes are asked too); and peg_orders under either model gives both,
+    // the solve's shares of orders won under each matching them
+    fn reply_models_walked_at_once(bag_size: usize, outcomes: bool) {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0; gc.alphabet().len() as usize];
+        for tile in [5, 8, 19, 20, 1] {
+            unseen_tally[tile] += 1;
+        }
+        {
+            let mut asked = Vec::new();
+            for model in [super::PegModel::Adversarial, super::PegModel::Cooperative] {
+                let mut position = bag_position(
+                    &board,
+                    &[5, 1, 20],
+                    &unseen_tally,
+                    bag_size,
+                    equity::Equity::ZERO,
+                );
+                position.model = model;
+                let choices = super::PegBagChoices {
+                    part: (0, 1),
+                    estimates: false,
+                    cuts: false,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                };
+                let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+                let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]))
+                    .unwrap()
+                    .unwrap();
+                if asked.is_empty() {
+                    let plays = (result.moves.iter())
+                        .map(|valued| valued.play.clone())
+                        .collect::<Vec<_>>();
+                    shared_walk_equals_each_model_alone(&mut egs, &mut progress, &plays, outcomes);
+                }
+                let mut found = Vec::new();
+                for valued in &result.moves {
+                    let class = progress.draw_class(&valued.play);
+                    let mut results = super::PegOrderResults::NONE;
+                    let done = (egs.peg_orders(
+                        &mut progress,
+                        &valued.play,
+                        0..usize::MAX,
+                        &super::Limits::NONE,
+                        &mut results,
+                    ))
+                    .unwrap();
+                    assert!(done);
+                    let bag_orders = progress.bag_orders() as f64;
+                    let mut won = |outcomes: &[u8]| progress.orders_won(class, outcomes);
+                    let wins = [&results.adversarial, &results.cooperative]
+                        .map(|model| won(&model.outcomes));
+                    let given = [valued.adversarial_win_pct, valued.cooperative_win_pct];
+                    for (won, given) in wins.iter().zip(given) {
+                        let share = won / bag_orders;
+                        assert!((share - given.unwrap()).abs() < 1e-9, "{share} {given:?}");
+                    }
+                    // the orders won counted exactly, in halves
+                    let halves = [valued.adversarial_won_halves, valued.cooperative_won_halves];
+                    for (won, halves) in wins.iter().zip(halves) {
+                        assert_eq!(halves.map(|halves| halves as f64 / 2.0), Some(*won));
+                    }
+                    let both = [results.adversarial, results.cooperative]
+                        .map(|model| (model.outcomes, model.leads));
+                    found.push((valued.play.clone(), both));
+                }
+                asked.push(found);
+            }
+            // asking either model gives the same results under both
+            let [adversarial, cooperative] = &asked[..] else {
+                unreachable!("two models");
+            };
+            assert_eq!(adversarial.len(), cooperative.len());
+            for (play, both) in adversarial {
+                let other = cooperative.iter().find(|(its, _)| its == play);
+                assert!(other.is_some_and(|(_, other)| other == both));
+            }
+        }
+    }
+
+    #[test]
+    fn the_reply_models_walked_at_once_match_each_alone_with_two_in_the_bag() {
+        reply_models_walked_at_once(2, true);
+    }
+
+    #[test]
+    fn the_reply_models_walked_at_once_match_each_alone_with_three_in_the_bag() {
+        reply_models_walked_at_once(3, false);
+    }
+
+    // the owner's example: seven tiles in the bag, all told apart (here C, D,
+    // E, F, G, I, and J, which no word here holds, standing for A to G), the
+    // opponent's rack known; a move playing three tiles draws [ABC], a reply
+    // playing three [DEF], so its grouped orders include [ABC][DEF]G; the
+    // reply models walked at once on that move give what each gives walked
+    // alone
+    #[test]
+    fn the_reply_models_walked_at_once_match_alone_on_groups_of_three() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let opponent = [20, 8, 20]; // THT, with a board's A making THAT
+        let mut unseen_tally = vec![0; gc.alphabet().len() as usize];
+        let bag = [3, 4, 5, 6, 7, 9, 10]; // C to G, I, J
+        for tile in bag.into_iter().chain(opponent) {
+            unseen_tally[tile as usize] += 1;
+        }
+        let mut position =
+            bag_position(&board, &[2, 1, 20], &unseen_tally, 7, equity::Equity::ZERO);
+        position.model = super::PegModel::Adversarial;
+        position.opponent_known = opponent.to_vec();
+        let choices = super::PegBagChoices {
+            part: (0, 1),
+            estimates: false,
+            cuts: false,
+            mover_unknown: 0,
+            roots: super::PegBagRoots::Every,
+        };
+        let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+        // no solve has run: the endgames' table in one shard
+        progress.state.searched = super::BagValued::new(1);
+        // BAT across under the board's A (making AT down), playing three
+        // tiles: its class's first grouped order is [CDE], then F, G, I, and J
+        // one at a time
+        let mut play = movegen::Play::Place {
+            down: false,
+            lane: 8,
+            idx: 4,
+            word: [2, 1, 20][..].into(),
+            score: equity::Equity::ZERO,
+        };
+        let klv = crate::klv::Klv::<kwg::Node24>::empty().unwrap();
+        let bare = crate::movegen::Vocab::bare(&kwg).with_tables(None);
+        let snapshot = movegen::BoardSnapshot::new(&board, &gc, &bare, &klv);
+        let scored = crate::play_scorer::PlayScorer::new().compute_score(&snapshot, &play);
+        if let movegen::Play::Place { score, .. } = &mut play {
+            *score = equity::Equity::new(scored);
+        }
+        let class = progress.draw_class(&play);
+        assert_eq!(class, 3);
+        let mut listed = Vec::new();
+        progress.class_orders(class, 0, |_, first, rest, _, _| {
+            listed.push((first.to_vec(), rest.to_vec()));
+            false
+        });
+        assert_eq!(listed, [(bag[..3].to_vec(), bag[3..].to_vec())]);
+        // both plays are the game's: BAT from the mover's rack, then THAT down
+        // through BAT's A (with HAT across) from the opponent's
+        let mut state = crate::game_state::GameState::new(&gc);
+        state.board_tiles.copy_from_slice(&board);
+        state.players[0].rack.extend_from_slice(&[2, 1, 20]);
+        let mut scorer = crate::play_scorer::PlayScorer::new();
+        assert!(scorer.validate_play(&snapshot, &state, &play).is_ok());
+        put_word(&mut board, 8, 4, &[2, 1, 20]);
+        let snapshot = movegen::BoardSnapshot::new(&board, &gc, &bare, &klv);
+        state.board_tiles.copy_from_slice(&board);
+        state.players[0].rack.clear();
+        state.players[1].rack.extend_from_slice(&opponent);
+        state.turn = 1;
+        let mut reply = movegen::Play::Place {
+            down: true,
+            lane: 5,
+            idx: 6,
+            word: [20, 8, 0, 20][..].into(),
+            score: equity::Equity::ZERO,
+        };
+        let scored = scorer.compute_score(&snapshot, &reply);
+        if let movegen::Play::Place { score, .. } = &mut reply {
+            *score = equity::Equity::new(scored);
+        }
+        assert!(scorer.validate_play(&snapshot, &state, &reply).is_ok());
+        shared_walk_equals_each_model_alone(&mut egs, &mut progress, &[play], false);
     }
 
     #[test]
@@ -25213,7 +27060,9 @@ mod tests {
                         assert_eq!((earlier.win_pct, earlier.expected_margin), (0.25, e(-1250)));
                     }
                     // not among the models this test asks
-                    super::PegModel::Determinized => {}
+                    super::PegModel::Determinized
+                    | super::PegModel::Adversarial
+                    | super::PegModel::Cooperative => {}
                 }
             }
         }
