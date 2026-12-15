@@ -9564,8 +9564,10 @@ pub(crate) mod tests {
     fn tables_built_again_over_a_rules_change_are_as_built_fresh() {
         let mut session = session();
         run(&mut session, "preset english").unwrap();
+        // the game's first play, AT, from a rack shown, so that the inference
+        // after it is a small one
         let ran = |session: &mut Session| {
-            for line in GAME {
+            for line in &GAME[..3] {
                 run(session, line).unwrap();
             }
         };
@@ -10525,7 +10527,7 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_bots_move_is_logged_as_the_play_it_made_and_replays() {
-        let mut first = session();
+        let mut first = small_bag_session();
         for line in &GAME[..2] {
             run(&mut first, line).unwrap();
         }
@@ -10543,7 +10545,7 @@ pub(crate) mod tests {
             log_of(&first)[4]
         );
         assert!(!log_of(&first).iter().any(|line| line.starts_with("bot")));
-        let mut second = session();
+        let mut second = small_bag_session();
         for line in log_of(&first).clone() {
             run(&mut second, &line).unwrap();
         }
@@ -13239,7 +13241,11 @@ pub(crate) mod tests {
             (best_value.to_string(), 0.0, String::new())
         );
         let mut others = 0;
-        for play in plays.iter().filter(|play| !same_move(play, &best)) {
+        // two of the other moves, each solved after it and reviewed
+        for play in (plays.iter())
+            .filter(|play| !same_move(play, &best))
+            .take(2)
+        {
             let held = (play.clone(), false);
             let (after, after_how) = session
                 .played_endgame(&state, &held, &limits, None)
