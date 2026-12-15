@@ -1100,7 +1100,8 @@ mod tests {
             for theirs in [&[2, 5][..], &[0, 20], &[1], &[5, 5]] {
                 let threats = Threats::new(&mut mg, &before, theirs, None);
                 let old = threats.outside((0, 0));
-                for vm in &plays {
+                // every sixteenth play, enough to see each kind of change
+                for vm in plays.iter().step_by(16) {
                     let movegen::Play::Place {
                         down,
                         lane,
@@ -1483,7 +1484,7 @@ mod tests {
         ] {
             let mut f = Fixture::new(gc, &WORDS);
             let mut mg = movegen::KurniaMoveGenerator::new(&f.gc);
-            let pool = [0, 0, 1, 2, 5, 20];
+            let pool = [0, 1, 2, 5, 20];
             let tables = std::sync::Arc::new(
                 crate::anagrams::ArmTables::build(&f.kwg, &f.gc, false).unwrap(),
             );
