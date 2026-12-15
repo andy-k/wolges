@@ -3701,7 +3701,32 @@ mod tests {
         };
         let mut tables = InferTables::new(&game_config, &klv).unwrap();
         let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-        for on_board in [0, 79, 91] {
+        // the empty board under rules whose bag holds only the tiles the tiny
+        // lexicon spells and the blanks, so that the racks a pass could have
+        // kept are about a hundred, not the millions a whole bag deals
+        let small_bag = {
+            let mut text = String::new();
+            for line in include_str!("alphabets/english.txt").lines() {
+                let kept = (line.split_whitespace().next())
+                    .is_some_and(|label| ["?", "A", "E", "T"].contains(&label));
+                // each field as it is, but the count (the third) of a tile not
+                // kept, 0
+                for (i, field) in line.split_whitespace().enumerate() {
+                    if i > 0 {
+                        text.push(' ');
+                    }
+                    text.push_str(if i == 2 && !kept { "0" } else { field });
+                }
+                text.push('\n');
+            }
+            let mut rules = game_config::make_english_game_config();
+            let game_config::GameConfig::Static(rules_of) = &mut rules;
+            rules_of.alphabet = crate::alphabet::Alphabet::new_static_from_text(&text).unwrap();
+            rules
+        };
+        for (game_config, on_board) in [(&small_bag, 0), (&game_config, 79), (&game_config, 91)] {
+            let mut tables = InferTables::new(game_config, &klv).unwrap();
+            let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
             let alphabet = game_config.alphabet();
             let mut board_tiles = vec![0u8; 15 * 15];
             let mut square = 0;
@@ -3716,7 +3741,7 @@ mod tests {
             let watcher_rack = [if on_board > 0 { 26 } else { 5 }];
             let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
             let board_snapshot =
-                movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab_view, &klv);
+                movegen::BoardSnapshot::new(&board_tiles, game_config, &vocab_view, &klv);
             let mut leaves = PackedLeaves::new();
             for weigh_passes in [false, true] {
                 kept_leaves_packed_into(
