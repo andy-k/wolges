@@ -387,6 +387,7 @@ struct Solving {
 #[derive(Clone, clap::ValueEnum)]
 enum PegModelArg {
     InfoSets,
+    Determinized,
     RandomDraws,
 }
 
@@ -696,10 +697,10 @@ struct Cli {
         long,
         value_enum,
         default_value = "info-sets",
-        help = "with tiles in the bag, what each player knows after the first move: \
-                info-sets, each player to move chooses blind over every split of the tiles they \
-                cannot see until the bag empties; random-draws, a fast approximation, both \
-                racks then known, each draw averaged over every set of tiles it may bring"
+        help = "with tiles in the bag, what each player knows: info-sets, each player \
+                sees only its own rack; determinized, after the first move both racks and the \
+                bag's order are known; random-draws, after the first move both racks are known, \
+                each draw at random (a faster approximation)"
     )]
     peg_model: PegModelArg,
     #[arg(
@@ -807,6 +808,7 @@ fn main() -> error::Returns<()> {
         peg_cuts: !cli.no_peg_cuts,
         peg_model: match cli.peg_model {
             PegModelArg::InfoSets => endgame::PegModel::InfoSets,
+            PegModelArg::Determinized => endgame::PegModel::Determinized,
             PegModelArg::RandomDraws => endgame::PegModel::RandomDraws,
         },
     };
@@ -1964,10 +1966,16 @@ fn solve_position<N: kwg::Node>(
                 std::io::stdout(),
                 "peg: model = {}; best move = {}",
                 match solving.peg_model {
-                    endgame::PegModel::InfoSets => "each move chosen blind until the bag empties",
+                    endgame::PegModel::InfoSets => {
+                        "info-sets (each player sees only its own rack)"
+                    }
+                    endgame::PegModel::Determinized => {
+                        "determinized (after the first move both racks and the bag's order are \
+                         known)"
+                    }
                     endgame::PegModel::RandomDraws => {
-                        "random draws, a fast approximation (the first move blind, both racks then \
-                         known, each draw averaged over every set of tiles it may bring)"
+                        "random-draws (after the first move both racks are known, each draw at \
+                         random, a faster approximation)"
                     }
                 },
                 match result.best_move.as_ref() {

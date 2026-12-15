@@ -420,7 +420,11 @@ mod tests {
         );
         assert_eq!(
             offered("timeout 5 endgame --model "),
-            Some((26, words(&["info-sets", "random-draws"]), false))
+            Some((
+                26,
+                words(&["determinized", "info-sets", "random-draws"]),
+                false
+            ))
         );
         assert_eq!(
             offered("help en"),
@@ -459,7 +463,11 @@ mod tests {
         }
         assert_eq!(
             offered("endgame --model "),
-            Some((16, words(&["info-sets", "random-draws"]), false))
+            Some((
+                16,
+                words(&["determinized", "info-sets", "random-draws"]),
+                false
+            ))
         );
         assert_eq!(
             offered("endgame --model i"),

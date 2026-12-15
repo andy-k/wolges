@@ -124,9 +124,13 @@ Placements, passes, and exchanges are valued where legal. Each move is ranked
 by the share of games it wins (a draw counts as half a win), then by expected
 game margin.
 
-With --peg-model info-sets, each player chooses from the tiles they can see
-until the bag empties. With --peg-model random-draws, the players know both
-racks after the first move. They average unseen draws as they arise.
+With --peg-model info-sets, each player sees only its own rack: it chooses
+from the tiles it can see until the bag empties. With --peg-model
+determinized, after the first move both racks and the bag's order are known:
+each order is a game of full information, and a move's value is the mean over
+the orders. With --peg-model random-draws, after the first move both racks
+are known, each draw at random (a faster approximation): unseen draws are
+averaged as they arise.
 
 SOLVING A REAL POSITION FROM THE COMMAND LINE
 
