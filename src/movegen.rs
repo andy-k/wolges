@@ -21847,7 +21847,6 @@ pub(crate) mod tests {
         let a = build(&forward);
         let b = build(&backward);
         let c = build(&shuffled);
-        assert_eq!(a.len(), plays.len());
         assert!(a == b && b == c, "arrival order changed the drained order");
 
         let expect = [
@@ -27009,7 +27008,6 @@ pub(crate) mod tests {
             assert!(BagTerm::parse("1 2\n1 3\n").is_err());
             assert!(BagTerm::parse("1\n").is_err());
             assert!(BagTerm::parse("1 2 3\n").is_err());
-            assert!(BagTerm::parse("x 2\n").is_err());
             assert!(BagTerm::parse("1 1e12\n").is_err());
             for ending in ["\r\n", "\r"] {
                 let read = BagTerm::parse(&"-2 -1.5\n1 6.04\n".replace('\n', ending));

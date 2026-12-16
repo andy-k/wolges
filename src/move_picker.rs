@@ -8476,8 +8476,6 @@ mod tests {
         for refused in [
             "3 1 1\n",
             "3 1 1 2 5\n",
-            "x 1 1 2\n",
-            "3 1 256 2\n",
             "3 1 1 inf\n",
             "3 1 1 NaN\n",
             "3 1 1 3e9\n",

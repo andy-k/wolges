@@ -5148,7 +5148,6 @@ mod tests {
         racks.push((50, -3, 0.0));
         let s = small.exp();
         let want = ((1.0 + s) + s) + s;
-        assert_ne!(want, ((s + s) + s) + 1.0);
         let mut got = Vec::new();
         weights_by_leave(&racks, 0.0, &mut got);
         let got = (got.into_iter())

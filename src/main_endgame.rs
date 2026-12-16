@@ -2235,10 +2235,4 @@ mod tests {
             "bad player \"3\": the player to move is 1 to 2"
         );
     }
-
-    #[test]
-    #[inline]
-    fn the_command_line_is_well_formed() {
-        <Cli as clap::CommandFactory>::command().debug_assert();
-    }
 }

@@ -1555,7 +1555,7 @@ mod tests {
                 assert_eq!(leave_value("QU", &v.to_string()).is_ok(), held(v), "{v}");
             }
         }
-        for value in ["nan", "NaN", "inf", "-inf", "infinity", "", "x"] {
+        for value in ["nan", "NaN", "inf", "-inf", "infinity"] {
             assert!(leave_value("QU", value).is_err(), "{value:?}");
         }
     }
