@@ -6,6 +6,8 @@ mod game_args;
 mod rlhelper;
 mod run_line;
 mod shell_session;
+#[cfg(test)]
+mod shell_toys;
 mod siu_engine;
 
 use rustyline::ExternalPrinter as _;

@@ -43,6 +43,8 @@ pub mod kibitzer;
 pub mod klv;
 pub mod kwg;
 pub mod lexport;
+#[cfg(test)]
+mod library_toys;
 pub mod matrix;
 pub mod move_filter;
 pub mod move_picker;
