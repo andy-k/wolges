@@ -155,7 +155,6 @@ struct MultiJump {
     right_idx: i8,
 }
 
-#[derive(Clone)]
 struct LaneScaffold {
     valid: bool,
     board_strip: Vec<u8>,
@@ -169,6 +168,49 @@ struct LaneScaffold {
     multi_jumps: Vec<MultiJump>,
     square_keys: Vec<u64>,
     ranked: Vec<bool>, // per word multiplier, whether its order is filled
+}
+
+// copied field by field, a copy into a held value made in place
+impl Clone for LaneScaffold {
+    fn clone(&self) -> Self {
+        Self {
+            valid: self.valid,
+            board_strip: self.board_strip.clone(),
+            remaining_word_multipliers_strip: self.remaining_word_multipliers_strip.clone(),
+            remaining_tile_multipliers_strip: self.remaining_tile_multipliers_strip.clone(),
+            perpendicular_word_multipliers_strip: self.perpendicular_word_multipliers_strip.clone(),
+            aggregated_word_multipliers: self.aggregated_word_multipliers.clone(),
+            precomputed_square_multiplier: self.precomputed_square_multiplier.clone(),
+            indexes_to_descending_square_multiplier: self
+                .indexes_to_descending_square_multiplier
+                .clone(),
+            square_ranks: self.square_ranks.clone(),
+            multi_jumps: self.multi_jumps.clone(),
+            square_keys: self.square_keys.clone(),
+            ranked: self.ranked.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.valid = source.valid;
+        self.board_strip.clone_from(&source.board_strip);
+        self.remaining_word_multipliers_strip
+            .clone_from(&source.remaining_word_multipliers_strip);
+        self.remaining_tile_multipliers_strip
+            .clone_from(&source.remaining_tile_multipliers_strip);
+        self.perpendicular_word_multipliers_strip
+            .clone_from(&source.perpendicular_word_multipliers_strip);
+        self.aggregated_word_multipliers
+            .clone_from(&source.aggregated_word_multipliers);
+        self.precomputed_square_multiplier
+            .clone_from(&source.precomputed_square_multiplier);
+        self.indexes_to_descending_square_multiplier
+            .clone_from(&source.indexes_to_descending_square_multiplier);
+        self.square_ranks.clone_from(&source.square_ranks);
+        self.multi_jumps.clone_from(&source.multi_jumps);
+        self.square_keys.clone_from(&source.square_keys);
+        self.ranked.clone_from(&source.ranked);
+    }
 }
 
 impl LaneScaffold {
@@ -399,11 +441,27 @@ fn fill_multi_jumps<const D: usize>(
 
 const SHADOW_SCORES_INLINE: usize = 8;
 
-#[derive(Clone)]
 struct ShadowScores {
     inline: [i32; SHADOW_SCORES_INLINE],
     len: u8,
     spill: Vec<i32>,
+}
+
+// copied field by field, a copy into a held value made in place
+impl Clone for ShadowScores {
+    fn clone(&self) -> Self {
+        Self {
+            inline: self.inline,
+            len: self.len,
+            spill: self.spill.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.inline = source.inline;
+        self.len = source.len;
+        self.spill.clone_from(&source.spill);
+    }
 }
 
 impl ShadowScores {
@@ -564,10 +622,25 @@ fn next_rcs_owner() -> u64 {
 // lowest on; a size outside the values adds none, and so does any play when
 // the bag is already empty. An exchange leaves the bag as it was and gets
 // none. The values are the caller's: there are none by default.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct BagTerm {
     lowest: i16,
     values: Box<[i32]>,
+}
+
+// copied field by field, a copy into a held value made in place
+impl Clone for BagTerm {
+    fn clone(&self) -> Self {
+        Self {
+            lowest: self.lowest,
+            values: self.values.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.lowest = source.lowest;
+        self.values.clone_from(&source.values);
+    }
 }
 
 impl BagTerm {
@@ -645,8 +718,18 @@ impl<T: Clone> BoardBuf<T> for Box<[T]> {
     }
 }
 
-#[derive(Clone)]
 pub struct Squares<T, const N: usize>([T; N]);
+
+// copied square by square, a copy into a held value made in place
+impl<T: Clone, const N: usize> Clone for Squares<T, N> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clone_from_slice(&source.0);
+    }
+}
 
 impl<T, const N: usize> std::ops::Deref for Squares<T, N> {
     type Target = [T];
@@ -5100,11 +5183,27 @@ fn taken_places(start: u8, taken: u8) -> u32 {
     (((1u64 << taken) - 1) << start) as u32
 }
 
-#[derive(Clone)]
 struct SpanMemo {
     turn: u32,
     slots: Vec<SpanMemoSlot>,
     visits: Vec<(u32, u32)>,
+}
+
+// copied field by field, a copy into a held value made in place
+impl Clone for SpanMemo {
+    fn clone(&self) -> Self {
+        Self {
+            turn: self.turn,
+            slots: self.slots.clone(),
+            visits: self.visits.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.turn = source.turn;
+        self.slots.clone_from(&source.slots);
+        self.visits.clone_from(&source.visits);
+    }
 }
 
 #[derive(Clone)]
@@ -6328,7 +6427,6 @@ fn gen_classic_place_moves<
 // finds its multisets (found, each with its size) and puts them in its lists
 // at its end. jumbled only: each span's multiset is one word's, so no jumbled
 // woadwage game walks it
-#[derive(Clone)]
 struct JumbledMultisets {
     multisets: Vec<u8>,
     by_size: Vec<usize>,
@@ -6349,6 +6447,53 @@ struct JumbledMultisets {
     budget: u64,      // blank choices a part walk has left
     designation: u32, // the current multiset's next blank choice
     stopped: Option<(u64, u32)>, // where a part walk stopped
+}
+
+// copied field by field, a copy into a held value made in place
+impl Clone for JumbledMultisets {
+    fn clone(&self) -> Self {
+        Self {
+            multisets: self.multisets.clone(),
+            by_size: self.by_size.clone(),
+            size_ends: self.size_ends.clone(),
+            found: self.found.clone(),
+            found_from: self.found_from,
+            kept: self.kept.clone(),
+            current: self.current.clone(),
+            walk: self.walk,
+            splits: self.splits.clone(),
+            window: self.window.clone(),
+            through: self.through,
+            seen: self.seen,
+            held: self.held,
+            floor: self.floor,
+            part: self.part,
+            budget: self.budget,
+            designation: self.designation,
+            stopped: self.stopped,
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.multisets.clone_from(&source.multisets);
+        self.by_size.clone_from(&source.by_size);
+        self.size_ends.clone_from(&source.size_ends);
+        self.found.clone_from(&source.found);
+        self.found_from = source.found_from;
+        self.kept.clone_from(&source.kept);
+        self.current.clone_from(&source.current);
+        self.walk = source.walk;
+        self.splits.clone_from(&source.splits);
+        self.window.clone_from(&source.window);
+        self.through = source.through;
+        self.seen = source.seen;
+        self.held = source.held;
+        self.floor = source.floor;
+        self.part = source.part;
+        self.budget = source.budget;
+        self.designation = source.designation;
+        self.stopped = source.stopped;
+    }
 }
 
 pub struct PoolLists(JumbledMultisets);
@@ -6540,7 +6685,7 @@ impl JumbledWalk for OncePerScore {
     const WALK: u8 = JUMBLED_ONCE_PER_SCORE;
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct JumbledSplits {
     squares: Vec<i8>,
     square_classes: Vec<u8>,
@@ -6572,6 +6717,77 @@ struct JumbledSplits {
     blank_value: i32,
     starts: Vec<usize>,
     out_of_memory: bool,
+}
+
+// copied field by field, a copy into a held value made in place
+impl Clone for JumbledSplits {
+    fn clone(&self) -> Self {
+        Self {
+            squares: self.squares.clone(),
+            square_classes: self.square_classes.clone(),
+            class_weights: self.class_weights.clone(),
+            class_penalties: self.class_penalties.clone(),
+            class_sizes: self.class_sizes.clone(),
+            vowels_matter: self.vowels_matter,
+            letters: self.letters.clone(),
+            letter_counts: self.letter_counts.clone(),
+            values: self.values.clone(),
+            real_class: self.real_class.clone(),
+            blank_class: self.blank_class.clone(),
+            stride: self.stride,
+            members: self.members.clone(),
+            member_data: self.member_data.clone(),
+            order: self.order.clone(),
+            group: self.group.clone(),
+            blanks: self.blanks.clone(),
+            value_left: self.value_left.clone(),
+            class_left: self.class_left.clone(),
+            matrix: self.matrix.clone(),
+            placed: self.placed.clone(),
+            blanks_used: self.blanks_used.clone(),
+            reals_used: self.reals_used.clone(),
+            sorted_weights: self.sorted_weights.clone(),
+            narrowed: self.narrowed.clone(),
+            letter_values: self.letter_values.clone(),
+            by_value: self.by_value.clone(),
+            blank_value: self.blank_value,
+            starts: self.starts.clone(),
+            out_of_memory: self.out_of_memory,
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.squares.clone_from(&source.squares);
+        self.square_classes.clone_from(&source.square_classes);
+        self.class_weights.clone_from(&source.class_weights);
+        self.class_penalties.clone_from(&source.class_penalties);
+        self.class_sizes.clone_from(&source.class_sizes);
+        self.vowels_matter = source.vowels_matter;
+        self.letters.clone_from(&source.letters);
+        self.letter_counts.clone_from(&source.letter_counts);
+        self.values.clone_from(&source.values);
+        self.real_class.clone_from(&source.real_class);
+        self.blank_class.clone_from(&source.blank_class);
+        self.stride = source.stride;
+        self.members.clone_from(&source.members);
+        self.member_data.clone_from(&source.member_data);
+        self.order.clone_from(&source.order);
+        self.group.clone_from(&source.group);
+        self.blanks.clone_from(&source.blanks);
+        self.value_left.clone_from(&source.value_left);
+        self.class_left.clone_from(&source.class_left);
+        self.matrix.clone_from(&source.matrix);
+        self.placed.clone_from(&source.placed);
+        self.blanks_used.clone_from(&source.blanks_used);
+        self.reals_used.clone_from(&source.reals_used);
+        self.sorted_weights.clone_from(&source.sorted_weights);
+        self.narrowed.clone_from(&source.narrowed);
+        self.letter_values.clone_from(&source.letter_values);
+        self.by_value.clone_from(&source.by_value);
+        self.blank_value = source.blank_value;
+        self.starts.clone_from(&source.starts);
+        self.out_of_memory = source.out_of_memory;
+    }
 }
 
 // the distinct orders of tiles in these counts: n! over each count's !

@@ -8645,7 +8645,10 @@ where
                                 }
                                 last_board.copy_from_slice(&game_state.board_tiles);
                                 last_bag = game_state.bag.len();
-                                last_play = Some(play.clone());
+                                match &mut last_play {
+                                    Some(last_play) => last_play.clone_from(play),
+                                    None => last_play = Some(play.clone()),
+                                }
                                 if player_swapped {
                                     if !pair_diverged
                                         && (num_turns as usize >= first_game_moves.len()

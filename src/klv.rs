@@ -36,7 +36,7 @@ impl DynamicLeavesRef<'_> {
 
 // the values apply_dynamic_leaves gave a rack's leaves and what they were
 // found from, kept for a later call on the same to take
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct DynamicKept {
     tables: [usize; 5], // DynamicLeavesRef::identity
     pool: Vec<u8>,
@@ -44,6 +44,29 @@ pub struct DynamicKept {
     rack: Vec<(u8, u8)>, // each tile and its count
     before: Vec<i32>,
     after: Vec<i32>,
+}
+
+// copied field by field, a copy into a held value made in place
+impl Clone for DynamicKept {
+    fn clone(&self) -> Self {
+        Self {
+            tables: self.tables,
+            pool: self.pool.clone(),
+            bag_size: self.bag_size,
+            rack: self.rack.clone(),
+            before: self.before.clone(),
+            after: self.after.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.tables = source.tables;
+        self.pool.clone_from(&source.pool);
+        self.bag_size = source.bag_size;
+        self.rack.clone_from(&source.rack);
+        self.before.clone_from(&source.before);
+        self.after.clone_from(&source.after);
+    }
 }
 
 #[derive(Clone)]
