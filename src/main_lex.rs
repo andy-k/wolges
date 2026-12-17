@@ -334,11 +334,18 @@ fn test_find_embedded_words<'a, N: kwg::Node>(
 struct Cli {
     #[arg(
         long,
-        value_name = "NAME|FILE",
+        value_name = "NAME",
         default_value = "english",
-        help = "bundled tiles or an alphabet file"
+        help = "bundled tiles, by their name"
     )]
     tiles: String,
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "tiles",
+        help = "a tiles file, as src/alphabets/*.txt, instead of bundled tiles"
+    )]
+    tiles_file: Option<String>,
     #[arg(long, help = "the word graphs are kbwg")]
     kbwg: bool,
     #[arg(long, default_value = "lexbin/CSW24.kwg", help = "the word graph")]
@@ -353,8 +360,11 @@ struct Cli {
 
 fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
-    let alphabet =
-        alphabet::make_alphabet_from(&cli.tiles, &|path| Ok(std::fs::read_to_string(path)?))?;
+    let alphabet = alphabet::make_alphabet_named_or_from_file(
+        &cli.tiles,
+        cli.tiles_file.as_deref(),
+        &|path| Ok(std::fs::read_to_string(path)?),
+    )?;
     find_words(&alphabet, &cli.kwg, &cli.kwg2, cli.kbwg)
 }
 

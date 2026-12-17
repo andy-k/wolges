@@ -3552,18 +3552,25 @@ example for i7-8700B (192 kB, 6 cores, 8-way set assoc): 64 8 64."
     version = wolges::VERSION,
     arg_required_else_help = true,
     after_help = "the tiles are english unless --tiles gives other bundled tiles, such as
-french, super-english or hex, or a file in the form of src/alphabets/*.txt,
-as in --tiles french kwg words.kwg words.txt.
+french, super-english, or hex, as in --tiles french kwg words.kwg words.txt, or
+--tiles-file a file in the form of src/alphabets/*.txt.
 input/output files can be \"-\" (not advisable for binary files)"
 )]
 struct Cli {
     #[arg(
         long,
-        value_name = "NAME|FILE",
+        value_name = "NAME",
         default_value = "english",
-        help = "bundled tiles or an alphabet file"
+        help = "bundled tiles, by their name"
     )]
     tiles: String,
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "tiles",
+        help = "a tiles file, as src/alphabets/*.txt, instead of bundled tiles"
+    )]
+    tiles_file: Option<String>,
     #[command(subcommand)]
     task: Task,
 }
@@ -3572,7 +3579,9 @@ fn main() -> error::Returns<()> {
     let cli: Cli = clap::Parser::parse();
     let t0 = std::time::Instant::now();
     do_task(cli.task, || {
-        alphabet::make_alphabet_from(&cli.tiles, &|path| Ok(std::fs::read_to_string(path)?))
+        alphabet::make_alphabet_named_or_from_file(&cli.tiles, cli.tiles_file.as_deref(), &|path| {
+            Ok(std::fs::read_to_string(path)?)
+        })
     })?;
     writeln!(boxed_stdout_or_stderr(), "time taken: {:?}", t0.elapsed())?;
     Ok(())
