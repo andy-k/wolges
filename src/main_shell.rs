@@ -505,57 +505,66 @@ fn run_line(
     }
 }
 
-// the rows of help, each the command, two spaces, and what it does, those
-// naming word only (in either, case ignored) when it is given, a blank line
-// between rows: each wrapped at its spaces to width columns, its later lines
-// indented two, a word longer than a line on a line of its own; unwrapped
-// where the width is zero (not a terminal)
+// the rows of help, each section's heading and a colon, then its rows, each
+// the command, two spaces, and what it does, those naming word only (in
+// either, case ignored) when it is given, a heading only over a row shown, a
+// blank line before each heading and row but the first and a heading's first:
+// each row wrapped at its spaces to width columns, its later lines indented
+// two, a word longer than a line on a line of its own; unwrapped where the
+// width is zero (not a terminal)
 fn write_help(
     out: &mut impl Write,
-    commands: &[(&str, &str)],
+    sections: &[(&str, &[(&str, &str)])],
     word: Option<&str>,
     width: usize,
 ) -> error::Returns<()> {
     let lower = word.map(str::to_lowercase);
     let mut found = false;
-    for (command, what) in commands {
-        if let Some(lower) = &lower
-            && !command.to_lowercase().contains(lower)
-            && !what.to_lowercase().contains(lower)
-        {
-            continue;
-        }
-        if found {
-            writeln!(out)?;
-        }
-        found = true;
-        let row = format!("{command}  {what}");
-        if width == 0 {
-            writeln!(out, "{row}")?;
-            continue;
-        }
-        // the columns the line holds so far, whether the row has no word yet,
-        // and the spaces before the next word
-        let (mut used, mut bare, mut spaces) = (0, true, 0);
-        for piece in row.split(' ') {
-            if piece.is_empty() {
-                spaces += 1;
+    for (heading, commands) in sections {
+        let mut headed = false;
+        for (command, what) in *commands {
+            if let Some(lower) = &lower
+                && !command.to_lowercase().contains(lower)
+                && !what.to_lowercase().contains(lower)
+            {
                 continue;
             }
-            let length = piece.chars().count();
-            if bare {
-                write!(out, "{piece}")?;
-                used += length;
-            } else if used + spaces + 1 + length <= width {
-                write!(out, "{:spaces$} {piece}", "")?;
-                used += spaces + 1 + length;
-            } else {
-                write!(out, "\n  {piece}")?;
-                used = 2 + length;
+            if found {
+                writeln!(out)?;
             }
-            (bare, spaces) = (false, 0);
+            if !headed {
+                writeln!(out, "{heading}:")?;
+                headed = true;
+            }
+            found = true;
+            let row = format!("{command}  {what}");
+            if width == 0 {
+                writeln!(out, "{row}")?;
+                continue;
+            }
+            // the columns the line holds so far, whether the row has no word
+            // yet, and the spaces before the next word
+            let (mut used, mut bare, mut spaces) = (0, true, 0);
+            for piece in row.split(' ') {
+                if piece.is_empty() {
+                    spaces += 1;
+                    continue;
+                }
+                let length = piece.chars().count();
+                if bare {
+                    write!(out, "{piece}")?;
+                    used += length;
+                } else if used + spaces + 1 + length <= width {
+                    write!(out, "{:spaces$} {piece}", "")?;
+                    used += spaces + 1 + length;
+                } else {
+                    write!(out, "\n  {piece}")?;
+                    used = 2 + length;
+                }
+                (bare, spaces) = (false, 0);
+            }
+            writeln!(out)?;
         }
-        writeln!(out)?;
     }
     if let (Some(word), false) = (word, found) {
         writeln!(out, "no command names {word}")?;
@@ -742,56 +751,67 @@ mod tests {
         }
     }
 
-    // help's lines for these rows, as write_help writes them
-    fn help(commands: &[(&str, &str)], word: Option<&str>, width: usize) -> String {
+    // help's lines for these sections, as write_help writes them
+    fn help(sections: &[(&str, &[(&str, &str)])], word: Option<&str>, width: usize) -> String {
         let mut out = Vec::new();
-        write_help(&mut out, commands, word, width).unwrap();
+        write_help(&mut out, sections, word, width).unwrap();
         String::from_utf8(out).unwrap()
     }
 
-    const ROWS: &[(&str, &str)] = &[
-        ("new", "start a game"),
+    const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         (
-            "position BOARD scores P P",
-            "set the position to the board and scores given",
+            "Starting",
+            &[
+                ("new", "start a game"),
+                (
+                    "position BOARD scores P P",
+                    "set the position to the board and scores given",
+                ),
+            ],
         ),
-        ("rack TILES", "give the side to move these tiles"),
+        (
+            "Racks",
+            &[("rack TILES", "give the side to move these tiles")],
+        ),
     ];
 
-    // each row the command, two spaces, and what it does, wrapped at its
-    // spaces to the width, its later lines indented two, a blank line between
-    // rows; unwrapped at width zero
+    // each section its heading, then its rows, a blank line before each
+    // heading but the first and before each row but a heading's first; each
+    // row the command, two spaces, and what it does, wrapped at its spaces to
+    // the width, its later lines indented two; unwrapped at width zero
     #[test]
     fn help_wraps_each_row_to_the_width() {
         assert_eq!(
-            help(ROWS, None, 0),
-            "new  start a game\n\
+            help(SECTIONS, None, 0),
+            "Starting:\n\
+             new  start a game\n\
              \n\
              position BOARD scores P P  set the position to the board and scores given\n\
              \n\
+             Racks:\n\
              rack TILES  give the side to move these tiles\n"
         );
         assert_eq!(
-            help(ROWS, None, 30),
-            "new  start a game\n\
+            help(SECTIONS, None, 30),
+            "Starting:\n\
+             new  start a game\n\
              \n\
              position BOARD scores P P  set\n  \
              the position to the board\n  \
              and scores given\n\
              \n\
+             Racks:\n\
              rack TILES  give the side to\n  \
              move these tiles\n"
         );
         // a line holds the width exactly; a word longer than a line goes on
         // one of its own
-        assert_eq!(help(&[("ab", "cd ef")], None, 9), "ab  cd ef\n");
-        assert_eq!(help(&[("ab", "cd ef")], None, 8), "ab  cd\n  ef\n");
-        assert_eq!(
-            help(&[("ab", "abcdefghij k")], None, 6),
-            "ab\n  abcdefghij\n  k\n"
-        );
+        let one = |command, what, width| help(&[("H", &[(command, what)])], None, width);
+        assert_eq!(one("ab", "cd ef", 9), "H:\nab  cd ef\n");
+        assert_eq!(one("ab", "cd ef", 8), "H:\nab  cd\n  ef\n");
+        assert_eq!(one("ab", "abcdefghij k", 6), "H:\nab\n  abcdefghij\n  k\n");
         // every line within the width but those of one long word
-        let wrapped = help(ROWS, None, 12);
+        let wrapped = help(SECTIONS, None, 12);
         assert!(
             wrapped
                 .lines()
@@ -801,26 +821,40 @@ mod tests {
     }
 
     // help with a word: only the rows naming it in their command or what they
-    // do, case ignored; none found, it says so
+    // do, case ignored, each under its heading, a heading shown only over a
+    // row found (its own words not searched); none found, it says so
     #[test]
     fn help_word_lists_only_the_rows_naming_it() {
         assert_eq!(
-            help(ROWS, Some("TILES"), 0),
-            "rack TILES  give the side to move these tiles\n"
+            help(SECTIONS, Some("TILES"), 0),
+            "Racks:\n\
+             rack TILES  give the side to move these tiles\n"
         );
         assert_eq!(
-            help(ROWS, Some("the"), 0),
-            "position BOARD scores P P  set the position to the board and scores given\n\
+            help(SECTIONS, Some("the"), 0),
+            "Starting:\n\
+             position BOARD scores P P  set the position to the board and scores given\n\
              \n\
+             Racks:\n\
              rack TILES  give the side to move these tiles\n",
             "both position and rack say the"
         );
-        assert_eq!(help(ROWS, Some("scores p"), 0), help(&ROWS[1..2], None, 0));
-        assert_eq!(help(ROWS, Some("Zebra"), 40), "no command names Zebra\n");
+        assert_eq!(
+            help(SECTIONS, Some("scores p"), 0),
+            help(&[("Starting", &SECTIONS[0].1[1..])], None, 0)
+        );
+        assert_eq!(
+            help(SECTIONS, Some("Zebra"), 40),
+            "no command names Zebra\n"
+        );
+        assert_eq!(
+            help(SECTIONS, Some("Racks"), 40),
+            "no command names Racks\n"
+        );
         // every command of the shell's own help finds its own row
-        let commands = super::shell_session::COMMANDS;
-        for (command, _) in commands {
-            let found = help(commands, Some(command), 0);
+        let sections = super::shell_session::COMMANDS;
+        for (command, _) in sections.iter().flat_map(|(_, rows)| rows.iter()) {
+            let found = help(sections, Some(command), 0);
             assert!(
                 found
                     .lines()
@@ -828,6 +862,37 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    // every row of the shell's own help is under exactly one heading: no
+    // section empty, no heading twice, no command in two sections or twice in
+    // one, and help without a word shows each row once
+    #[test]
+    fn help_puts_each_command_under_one_heading() {
+        let sections = super::shell_session::COMMANDS;
+        let mut headings = std::collections::HashSet::new();
+        let mut commands = std::collections::HashMap::new();
+        for (heading, rows) in sections {
+            assert!(!rows.is_empty(), "{heading}");
+            assert!(headings.insert(*heading), "{heading}");
+            for (command, _) in *rows {
+                assert_eq!(commands.insert(*command, *heading), None, "{command}");
+            }
+        }
+        let all = help(sections, None, 0);
+        for (command, heading) in commands {
+            assert_eq!(
+                all.lines()
+                    .filter(|line| line.starts_with(&format!("{command}  ")))
+                    .count(),
+                1,
+                "{command} under {heading}"
+            );
+        }
+        assert_eq!(
+            all.lines().filter(|line| line.ends_with(':')).count(),
+            sections.len()
+        );
     }
 
     #[test]
