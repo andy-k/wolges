@@ -232,8 +232,8 @@ fn do_it(
     let mut games_played = 0u64;
     let mut seats = String::new();
     let spread_label = match game_config.num_players() {
-        2 => "p0-p1".to_string(),
-        n => format!("p0-max(p1..p{})", n - 1),
+        2 => "p1-p2".to_string(),
+        n => format!("p1-max(p2..p{n})"),
     };
 
     let mut game_state = game_state::GameState::new(game_config);
@@ -703,7 +703,7 @@ fn do_it(
                     ),
                     alphabet.fmt_rack(&game_state.players[0].rack),
                     alphabet.fmt_rack(&game_state.players[1].rack),
-                    game_state.turn,
+                    game_state.turn + 1,
                 )?;
             }
         }
@@ -755,12 +755,17 @@ fn do_it(
         for (i, s) in score_stats.iter().enumerate() {
             std::fmt::Write::write_fmt(
                 &mut seats,
-                format_args!(" p{i}={:.3} (sd={:.3})", s.mean(), s.standard_deviation()),
+                format_args!(
+                    " p{}={:.3} (sd={:.3})",
+                    i + 1,
+                    s.mean(),
+                    s.standard_deviation()
+                ),
             )?;
         }
         writeln!(
             std::io::stdout(),
-            "Stats: {display_scores:?} n={} ({}-{}-{}){seats} {}={:.3} (sd={:.3}) p0w={:.3} (sd={:.3}) after {:?}",
+            "Stats: {display_scores:?} n={} ({}-{}-{}){seats} {}={:.3} (sd={:.3}) p1w={:.3} (sd={:.3}) after {:?}",
             games_played,
             loss_draw_win[2],
             loss_draw_win[0],

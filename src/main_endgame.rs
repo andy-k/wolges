@@ -415,14 +415,14 @@ struct Line<'l> {
     racks: &'l [Vec<u8>],
     scoreless: [u16; 2],
     player: u8,
-    line_index: usize,
+    line_number: usize,
 }
 
 fn solve_line<const TWO_SEATS: bool>(
     line: Line<'_>,
     solving: &Solving,
 ) -> error::Returns<endgame::Solved> {
-    let line_index = line.line_index;
+    let line_number = line.line_number;
     let mut egs = AnySolver::<TWO_SEATS>::with_generator(
         line.game_config,
         line.graphs,
@@ -445,12 +445,23 @@ fn solve_line<const TWO_SEATS: bool>(
         let watch = endgame_watch::ticking(move |progress, elapsed| {
             writeln!(
                 boxed_stdout_or_stderr(),
-                "{line_index}: {}",
+                "{line_number}: {}",
                 progress.after(elapsed)
             )?;
             Ok(())
         });
         egs.listening(watch, solve)
+    }
+}
+
+// a batch line's player to move, given from 1, as the seat it names
+fn player_to_move(field: &str, seats: usize) -> Result<u8, String> {
+    match field.parse::<u8>() {
+        Ok(player) if player >= 1 && usize::from(player) <= seats => Ok(player - 1),
+        Ok(_) => Err(format!(
+            "bad player {field:?}: the player to move is 1 to {seats}"
+        )),
+        Err(e) => Err(format!("bad player {field:?}: {e}")),
     }
 }
 
@@ -479,41 +490,34 @@ fn run_batch<N: kwg::Node>(
     let mut smaller_graph = build::GameGraph::default();
     let file_contents = std::fs::read_to_string(path)?;
     let graphs = &wolges::movegen::Vocab::bare(&kwg);
-    for (line_index, line) in text::lines(&file_contents).enumerate() {
+    for (line_number, line) in (1..).zip(text::lines(&file_contents)) {
         let t0 = std::time::Instant::now();
         let mut fields = line.split('\t');
         let fen_str = fields
             .next()
-            .ok_or_else(|| error::new(format!("line {line_index}: missing board fen")))?;
+            .ok_or_else(|| error::new(format!("line {line_number}: missing board fen")))?;
         for (seat, rack) in racks.iter_mut().enumerate() {
             let rack_str = fields.next().ok_or_else(|| {
                 error::new(format!(
-                    "line {line_index}: missing player {} rack",
+                    "line {line_number}: missing player {} rack",
                     seat + 1
                 ))
             })?;
             racks_alphabet_reader
                 .set_word(rack_str, rack)
                 .map_err(|e| {
-                    error::new(format!("line {line_index}: bad rack {rack_str:?}: {e}"))
+                    error::new(format!("line {line_number}: bad rack {rack_str:?}: {e}"))
                 })?;
         }
         let player_str = fields
             .next()
-            .ok_or_else(|| error::new(format!("line {line_index}: missing player to move")))?;
+            .ok_or_else(|| error::new(format!("line {line_number}: missing player to move")))?;
         let board_tiles = fen_parser.parse(fen_str)?.to_vec();
-        let player = player_str.parse::<u8>().map_err(|e| {
-            error::new(format!("line {line_index}: bad player {player_str:?}: {e}"))
-        })?;
-        if usize::from(player) >= seats {
-            wolges::return_error!(format!(
-                "line {line_index}: bad player {player_str:?}: the player to move is 0 to {}",
-                seats - 1
-            ));
-        }
+        let player = player_to_move(player_str, seats)
+            .map_err(|e| error::new(format!("line {line_number}: {e}")))?;
         if racks.iter().any(|rack| rack.is_empty()) {
             wolges::return_error!(format!(
-                "line {line_index}: a rack is empty, so the game is over"
+                "line {line_number}: a rack is empty, so the game is over"
             ));
         }
         // the scoreless turns before the position: the line's own, else the
@@ -522,7 +526,7 @@ fn run_batch<N: kwg::Node>(
         for (count, what) in scoreless.iter_mut().zip(["passes", "zeros"]) {
             if let Some(field) = fields.next() {
                 *count = field.parse::<u16>().map_err(|e| {
-                    error::new(format!("line {line_index}: bad {what} {field:?}: {e}"))
+                    error::new(format!("line {line_number}: bad {what} {field:?}: {e}"))
                 })?;
             }
         }
@@ -530,7 +534,7 @@ fn run_batch<N: kwg::Node>(
         for rack in &racks {
             game_config
                 .take_rack(&mut off_board, rack)
-                .map_err(|e| error::new(format!("line {line_index}: {e}")))?;
+                .map_err(|e| error::new(format!("line {line_number}: {e}")))?;
         }
 
         vec_of_words.clear();
@@ -553,7 +557,7 @@ fn run_batch<N: kwg::Node>(
             racks: &racks,
             scoreless,
             player,
-            line_index,
+            line_number,
         };
         let solved = if seats == 2 {
             solve_line::<true>(line, solving)
@@ -564,7 +568,7 @@ fn run_batch<N: kwg::Node>(
         if solved.exact {
             writeln!(
                 out,
-                "{line_index}\t{}\t{elapsed:?}",
+                "{line_number}\t{}\t{elapsed:?}",
                 solved
                     .value
                     .map_or_else(|| "-".to_string(), |v| v.to_string())
@@ -572,7 +576,7 @@ fn run_batch<N: kwg::Node>(
         } else if let Some(partway) = solved.partway {
             writeln!(
                 out,
-                "{line_index}\t{}\t{elapsed:?}\tcut short after depth {}; a move in depth \
+                "{line_number}\t{}\t{elapsed:?}\tcut short after depth {}; a move in depth \
                  {partway} beat its best",
                 solved
                     .value
@@ -582,7 +586,7 @@ fn run_batch<N: kwg::Node>(
         } else {
             writeln!(
                 out,
-                "{line_index}\t{}\t{elapsed:?}\tcut short after depth {}",
+                "{line_number}\t{}\t{elapsed:?}\tcut short after depth {}",
                 solved
                     .value
                     .map_or_else(|| "-".to_string(), |v| v.to_string()),
@@ -625,10 +629,10 @@ struct Cli {
         value_name = "FILE",
         requires = "kwg_file",
         conflicts_with_all = ["fen", "rack"],
-        help = "solve each line of FILE (board fen, each player's rack, player to move, tab-separated, \
-                then the passes and the scoreless turns before it if not --passes and --zeros) \
-                and write to --out its index, its value, the time it took, and the depth it \
-                reached when a limit cut it short"
+        help = "solve each line of FILE (board fen, each player's rack, the player to move \
+                (from 1), tab-separated, then the passes and the scoreless turns before it if \
+                not --passes and --zeros) and write to --out its line number (from 1), its \
+                value, the time it took, and the depth it reached when a limit cut it short"
     )]
     batch: Option<String>,
     #[arg(
@@ -2149,6 +2153,20 @@ mod tests {
             assert_eq!(read.board_tiles, want.board_tiles, "{ending:?}");
             assert_eq!(read.rack, want.rack);
         }
+    }
+
+    #[test]
+    #[inline]
+    fn a_batch_line_names_its_player_to_move_from_1() {
+        assert_eq!(player_to_move("1", 2), Ok(0));
+        assert_eq!(player_to_move("2", 2), Ok(1));
+        for bad in ["0", "3", "-1", "x"] {
+            assert!(player_to_move(bad, 2).is_err(), "{bad}");
+        }
+        assert_eq!(
+            player_to_move("3", 2).unwrap_err(),
+            "bad player \"3\": the player to move is 1 to 2"
+        );
     }
 
     #[test]

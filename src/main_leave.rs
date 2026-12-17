@@ -124,19 +124,19 @@ struct SelfPlay {
     #[arg(
         long = "krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --krt0 or --krt1 names its own"
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --p1-krt or --p2-krt names its own"
     )]
     racks: Option<String>,
     #[arg(
-        long = "krt0",
+        long = "p1-krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 0's (player 1's)"
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: player 1's"
     )]
     racks0: Option<String>,
     #[arg(
-        long = "krt1",
+        long = "p2-krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 1's (player 2's)"
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: player 2's"
     )]
     racks1: Option<String>,
     #[arg(long, help = "print no progress")]
@@ -178,19 +178,19 @@ struct Gilles {
     #[arg(
         long = "krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --krt0 or --krt1 names its own"
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --p1-krt or --p2-krt names its own"
     )]
     racks: Option<String>,
     #[arg(
-        long = "krt0",
+        long = "p1-krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 0's (player 1's)"
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: player 1's"
     )]
     racks0: Option<String>,
     #[arg(
-        long = "krt1",
+        long = "p2-krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: seat 1's (player 2's)"
+        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: player 2's"
     )]
     racks1: Option<String>,
     #[arg(long, help = "print no progress")]
@@ -249,9 +249,9 @@ struct Racks {
 struct Compare {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(help = "player 1's leaves (- for none)")]
+    #[arg(value_name = "KLV1", help = "player 1's leaves (- for none)")]
     klv0: String,
-    #[arg(help = "player 2's leaves (- for none)")]
+    #[arg(value_name = "KLV2", help = "player 2's leaves (- for none)")]
     klv1: String,
     #[arg(help = "the game pairs to play")]
     pairs: u64,
@@ -266,169 +266,177 @@ struct Compare {
     )]
     racks: Option<String>,
     #[arg(
-        long = "krt0",
+        long = "p1-krt",
         value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: seat 0's (player 1's)"
+        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: player 1's"
     )]
     racks0: Option<String>,
     #[arg(
-        long = "krt1",
+        long = "p2-krt",
         value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: seat 1's (player 2's)"
+        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: player 2's"
     )]
     racks1: Option<String>,
     #[arg(
-        long,
+        long = "p1-picker",
+        value_name = "PICKER",
         value_enum,
         default_value_t = SeatPicker::Hasty,
-        help = "how seat p0 picks its moves"
+        help = "how player 1 picks its moves"
     )]
     p0_picker: SeatPicker,
     #[arg(
-        long,
+        long = "p2-picker",
+        value_name = "PICKER",
         value_enum,
         default_value_t = SeatPicker::Hasty,
-        help = "how seat p1 picks its moves"
+        help = "how player 2 picks its moves"
     )]
     p1_picker: SeatPicker,
     #[arg(
-        long = "p0-winpct",
+        long = "p1-winpct",
         value_name = "TABLE",
-        help = "seat p0 reads unfinished games' win chances from this win% table"
+        help = "player 1 reads unfinished games' win chances from this win% table"
     )]
     p0_win_pct: Option<String>,
     #[arg(
-        long = "p1-winpct",
+        long = "p2-winpct",
         value_name = "TABLE",
-        help = "seat p1 reads unfinished games' win chances from this win% table"
+        help = "player 2 reads unfinished games' win chances from this win% table"
     )]
     p1_win_pct: Option<String>,
     #[arg(
-        long,
+        long = "p1-plies",
+        value_name = "PLIES",
         default_value_t = move_picker::DEFAULT_NUM_SIM_PLIES as u8,
-        help = "the moves seat p0's simmer plays out after each candidate"
+        help = "the moves player 1's simmer plays out after each candidate"
     )]
     p0_plies: u8,
     #[arg(
-        long,
+        long = "p2-plies",
+        value_name = "PLIES",
         default_value_t = move_picker::DEFAULT_NUM_SIM_PLIES as u8,
-        help = "the moves seat p1's simmer plays out after each candidate"
+        help = "the moves player 2's simmer plays out after each candidate"
     )]
     p1_plies: u8,
     #[arg(
-        long,
+        long = "p1-iters",
+        value_name = "ITERS",
         default_value_t = move_picker::DEFAULT_NUM_SIM_ITERS,
-        help = "the rollouts seat p0's simmer makes for each move it picks"
+        help = "the rollouts player 1's simmer makes for each move it picks"
     )]
     p0_iters: u64,
     #[arg(
-        long,
+        long = "p2-iters",
+        value_name = "ITERS",
         default_value_t = move_picker::DEFAULT_NUM_SIM_ITERS,
-        help = "the rollouts seat p1's simmer makes for each move it picks"
+        help = "the rollouts player 2's simmer makes for each move it picks"
     )]
     p1_iters: u64,
     #[arg(
-        long,
-        help = "the time seat p0's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
+        long = "p1-time-ms",
+        value_name = "MS",
+        help = "the time player 1's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
     )]
     p0_time_ms: Option<std::num::NonZeroU64>,
     #[arg(
-        long,
-        help = "the time seat p1's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
+        long = "p2-time-ms",
+        value_name = "MS",
+        help = "the time player 2's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
     )]
     p1_time_ms: Option<std::num::NonZeroU64>,
     #[arg(
-        long,
-        help = "seat p0's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
+        long = "p1-fuzz-by-bag",
+        help = "player 1's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
     )]
     p0_fuzz_by_bag: bool,
     #[arg(
-        long,
-        help = "seat p1's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
+        long = "p2-fuzz-by-bag",
+        help = "player 2's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
     )]
     p1_fuzz_by_bag: bool,
     #[arg(
-        long,
-        help = "seat p0's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
+        long = "p1-rollout-pool",
+        help = "player 1's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
     )]
     p0_rollout_pool: bool,
     #[arg(
-        long,
-        help = "seat p1's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
+        long = "p2-rollout-pool",
+        help = "player 2's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
     )]
     p1_rollout_pool: bool,
     #[arg(
-        long,
-        help = "seat p0 values each move that empties the bag over every draw, less the opponent's best out play then"
+        long = "p1-preempty",
+        help = "player 1 values each move that empties the bag over every draw, less the opponent's best out play then"
     )]
     p0_preempty: bool,
     #[arg(
-        long,
-        help = "seat p1 values each move that empties the bag over every draw, less the opponent's best out play then"
+        long = "p2-preempty",
+        help = "player 2 values each move that empties the bag over every draw, less the opponent's best out play then"
     )]
     p1_preempty: bool,
     #[arg(
-        long,
-        help = "use the pre-empty pick for seat p0's final simmer pick too"
+        long = "p1-preempty-final",
+        help = "use the pre-empty pick for player 1's final simmer pick too"
     )]
     p0_preempty_final: bool,
     #[arg(
-        long,
-        help = "use the pre-empty pick for seat p1's final simmer pick too"
+        long = "p2-preempty-final",
+        help = "use the pre-empty pick for player 2's final simmer pick too"
     )]
     p1_preempty_final: bool,
     #[arg(
-        long,
+        long = "p1-window",
         value_name = "POINTS",
-        help = "seat p0, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
+        help = "player 1, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
     )]
     p0_window: Option<f64>,
     #[arg(
-        long,
+        long = "p2-window",
         value_name = "POINTS",
-        help = "seat p1, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
+        help = "player 2, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
     )]
     p1_window: Option<f64>,
     #[arg(
-        long,
+        long = "p1-positional",
         value_name = "FILE",
-        help = "seat p0 adds to each of its moves' equity the positional term of this values file"
+        help = "player 1 adds to each of its moves' equity the positional term of this values file"
     )]
     p0_positional: Option<String>,
     #[arg(
-        long,
+        long = "p2-positional",
         value_name = "FILE",
-        help = "seat p1 adds to each of its moves' equity the positional term of this values file"
+        help = "player 2 adds to each of its moves' equity the positional term of this values file"
     )]
     p1_positional: Option<String>,
     #[arg(
-        long,
+        long = "p1-endgame",
         value_enum,
         value_name = "PICKER",
-        help = "seat p0 picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --p0-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
+        help = "player 1 picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --p1-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     p0_endgame: Option<EndPicker>,
     #[arg(
-        long,
+        long = "p2-endgame",
         value_enum,
         value_name = "PICKER",
-        help = "seat p1 picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --p1-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
+        help = "player 2 picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --p2-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     p1_endgame: Option<EndPicker>,
     #[arg(
-        long,
+        long = "p1-tilt",
         value_name = "LEVEL",
         allow_negative_numbers = true,
         value_parser = clap::value_parser!(i8).range(-5..),
-        help = "seat p0's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
+        help = "player 1's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
     )]
     p0_tilt: Option<i8>,
     #[arg(
-        long,
+        long = "p2-tilt",
         value_name = "LEVEL",
         allow_negative_numbers = true,
         value_parser = clap::value_parser!(i8).range(-5..),
-        help = "seat p1's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
+        help = "player 2's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
     )]
     p1_tilt: Option<i8>,
     #[arg(long, default_value = "1", help = "rollout threads a seat")]
@@ -438,7 +446,7 @@ struct Compare {
 }
 
 impl Compare {
-    // each seat's bot, made of its p0- or p1- settings: the one place they are
+    // each seat's bot, made of its p1- or p2- settings: the one place they are
     // taken
     fn bots(&self) -> [BotArgs; 2] {
         [
@@ -5631,7 +5639,7 @@ impl GameStats {
         )?;
         writeln!(
             std::io::stdout(),
-            "  p0 (klv0): {:.1} ({:.2}%)  p1 (klv1): {:.1} ({:.2}%)",
+            "  p1 (klv1): {:.1} ({:.2}%)  p2 (klv2): {:.1} ({:.2}%)",
             p0_total,
             p0_total / total as f64 * 100.0,
             p1_total,
@@ -5649,7 +5657,7 @@ impl GameStats {
         )?;
         writeln!(
             std::io::stdout(),
-            "  score: p0={:.2} (sd={:.2})  p1={:.2} (sd={:.2})",
+            "  score: p1={:.2} (sd={:.2})  p2={:.2} (sd={:.2})",
             self.p0_score.mean(),
             self.p0_score.standard_deviation(),
             self.p1_score.mean(),
@@ -5678,9 +5686,9 @@ fn print_compare_lead(p0_total: f64, p1_total: f64, total: u64) -> std::io::Resu
         let z = (corrected_pct - 0.5) * 2.0 * (total as f64).sqrt();
         let confidence = stats::NormalDistribution::cumulative_normal_density(z) * 100.0;
         let leading = if p0_total > p1_total {
-            "p0 (klv0)"
-        } else {
             "p1 (klv1)"
+        } else {
+            "p2 (klv2)"
         };
         writeln!(
             std::io::stdout(),
@@ -5717,17 +5725,17 @@ fn print_compare_porcelain(
     };
     writeln!(
         std::io::stdout(),
-        "WCMP_P0_PCT {:.4}",
+        "WCMP_P1_PCT {:.4}",
         p0_total / total as f64 * 100.0
     )?;
     writeln!(
         std::io::stdout(),
-        "WCMP_P1_PCT {:.4}",
+        "WCMP_P2_PCT {:.4}",
         p1_total / total as f64 * 100.0
     )?;
     writeln!(
         std::io::stdout(),
-        "WCMP_P0_WINS_PCT {:.4}",
+        "WCMP_P1_WINS_PCT {:.4}",
         p0_wins as f64 / total as f64 * 100.0
     )?;
     writeln!(
@@ -5739,15 +5747,15 @@ fn print_compare_porcelain(
     writeln!(
         std::io::stdout(),
         "WCMP_LEADER {}",
-        if p0_total >= p1_total { 0 } else { 1 }
+        if p0_total >= p1_total { 1 } else { 2 }
     )?;
     writeln!(std::io::stdout(), "WCMP_GAMES {total}")?;
     writeln!(std::io::stdout(), "WCMP_PAIRS {}", total / 2)?;
-    writeln!(std::io::stdout(), "WCMP_P0_WINS {p0_wins}")?;
-    writeln!(std::io::stdout(), "WCMP_P0_LOSSES {p0_losses}")?;
-    writeln!(std::io::stdout(), "WCMP_P0_DRAWS {p0_draws}")?;
-    writeln!(std::io::stdout(), "WCMP_P0_SCORE {p0_score:.6}")?;
-    writeln!(std::io::stdout(), "WCMP_P1_SCORE {p1_score:.6}")?;
+    writeln!(std::io::stdout(), "WCMP_P1_WINS {p0_wins}")?;
+    writeln!(std::io::stdout(), "WCMP_P1_LOSSES {p0_losses}")?;
+    writeln!(std::io::stdout(), "WCMP_P1_DRAWS {p0_draws}")?;
+    writeln!(std::io::stdout(), "WCMP_P1_SCORE {p0_score:.6}")?;
+    writeln!(std::io::stdout(), "WCMP_P2_SCORE {p1_score:.6}")?;
     Ok(())
 }
 
@@ -5773,7 +5781,7 @@ struct CompareTotals {
 }
 
 impl CompareTotals {
-    // every block in the reader: each starts at its WCMP_P0_PCT line, and
+    // every block in the reader: each starts at its WCMP_P1_PCT line, and
     // anything that is not a block's line is passed over
     #[inline]
     fn read(reader: impl std::io::BufRead) -> error::Returns<Self> {
@@ -5791,7 +5799,7 @@ impl CompareTotals {
             let Some((name, value)) = line.trim_end().split_once(' ') else {
                 continue;
             };
-            if name == "WCMP_P0_PCT" {
+            if name == "WCMP_P1_PCT" {
                 if let Some(b) = block.take() {
                     totals.add(b)?;
                 }
@@ -5810,11 +5818,11 @@ impl CompareTotals {
             };
             match name {
                 "WCMP_GAMES" => b.games = Some(value.parse()?),
-                "WCMP_P0_WINS" => b.p0_wins = Some(value.parse()?),
-                "WCMP_P0_LOSSES" => b.p0_losses = Some(value.parse()?),
-                "WCMP_P0_DRAWS" => b.p0_draws = Some(value.parse()?),
-                "WCMP_P0_SCORE" => b.p0_score = Some(value.parse()?),
-                "WCMP_P1_SCORE" => b.p1_score = Some(value.parse()?),
+                "WCMP_P1_WINS" => b.p0_wins = Some(value.parse()?),
+                "WCMP_P1_LOSSES" => b.p0_losses = Some(value.parse()?),
+                "WCMP_P1_DRAWS" => b.p0_draws = Some(value.parse()?),
+                "WCMP_P1_SCORE" => b.p0_score = Some(value.parse()?),
+                "WCMP_P2_SCORE" => b.p1_score = Some(value.parse()?),
                 _ => {}
             }
         }
@@ -5822,7 +5830,7 @@ impl CompareTotals {
             totals.add(b)?;
         }
         if totals.reports == 0 {
-            wolges::return_error!("no compare report's block (WCMP_P0_PCT) found".to_string());
+            wolges::return_error!("no compare report's block (WCMP_P1_PCT) found".to_string());
         }
         Ok(totals)
     }
@@ -5881,7 +5889,7 @@ impl CompareTotals {
         )?;
         writeln!(
             std::io::stdout(),
-            "  p0 (klv0): {:.1} ({:.2}%)  p1 (klv1): {:.1} ({:.2}%)",
+            "  p1 (klv1): {:.1} ({:.2}%)  p2 (klv2): {:.1} ({:.2}%)",
             p0_total,
             p0_total / total as f64 * 100.0,
             p1_total,
@@ -5899,7 +5907,7 @@ impl CompareTotals {
         )?;
         writeln!(
             std::io::stdout(),
-            "  score: p0={p0_score:.2}  p1={p1_score:.2}"
+            "  score: p1={p0_score:.2}  p2={p1_score:.2}"
         )?;
         print_compare_lead(p0_total, p1_total, total)?;
         print_compare_porcelain(
@@ -8187,7 +8195,7 @@ fn compare_seats<
     };
     writeln!(
         boxed_stdout_or_stderr(),
-        "compare: {}p0 {}; p1 {}",
+        "compare: {}p1 {}; p2 {}",
         if LEAN { "the lean arm; " } else { "" },
         seat_line(
             p0_picker.clone(),
@@ -8216,7 +8224,8 @@ fn compare_seats<
     {
         writeln!(
             boxed_stdout_or_stderr(),
-            "compare: p{seat} values each move that empties the bag over every draw",
+            "compare: p{} values each move that empties the bag over every draw",
+            seat + 1,
         )?;
     }
 
@@ -8224,7 +8233,8 @@ fn compare_seats<
         if let Some(time) = time {
             writeln!(
                 boxed_stdout_or_stderr(),
-                "compare: p{seat} {} decision budget {} ms",
+                "compare: p{} {} decision budget {} ms",
+                seat + 1,
                 if bots[seat].simmer() {
                     "simmer"
                 } else {
@@ -8239,7 +8249,8 @@ fn compare_seats<
         if let Some(level) = bot.tilt {
             writeln!(
                 boxed_stdout_or_stderr(),
-                "compare: p{seat} generates its moves through a tilt at level {level}",
+                "compare: p{} generates its moves through a tilt at level {level}",
+                seat + 1,
             )?;
         }
     }
@@ -8575,7 +8586,8 @@ fn compare_seats<
             if timed > 0 {
                 writeln!(
                     std::io::stdout(),
-                    "p{seat}'s simmer played its best root move with no rollout on {without_rollouts} of its {timed} timed decisions"
+                    "p{}'s simmer played its best root move with no rollout on {without_rollouts} of its {timed} timed decisions",
+                    seat + 1,
                 )?;
             }
         }
@@ -8596,23 +8608,23 @@ mod tests {
         let two = "\
 4000 games (2000 pairs):
   wins: 1993 (49.83%)  losses: 1988 (49.70%)  draws: 19 (0.47%)
-WCMP_P0_PCT 50.0625
+WCMP_P1_PCT 50.0625
 WCMP_GAMES 4000
 WCMP_PAIRS 2000
-WCMP_P0_WINS 1993
-WCMP_P0_LOSSES 1988
-WCMP_P0_DRAWS 19
-WCMP_P0_SCORE 461.557750
-WCMP_P1_SCORE 460.890250
+WCMP_P1_WINS 1993
+WCMP_P1_LOSSES 1988
+WCMP_P1_DRAWS 19
+WCMP_P1_SCORE 461.557750
+WCMP_P2_SCORE 460.890250
 20 games (10 pairs):
-WCMP_P0_PCT 47.5000
-WCMP_P0_WINS_PCT 45.0000
+WCMP_P1_PCT 47.5000
+WCMP_P1_WINS_PCT 45.0000
 WCMP_GAMES 20
-WCMP_P0_WINS 9
-WCMP_P0_LOSSES 10
-WCMP_P0_DRAWS 1
-WCMP_P0_SCORE 400.000000
-WCMP_P1_SCORE 402.000000
+WCMP_P1_WINS 9
+WCMP_P1_LOSSES 10
+WCMP_P1_DRAWS 1
+WCMP_P1_SCORE 400.000000
+WCMP_P2_SCORE 402.000000
 ";
         let totals = CompareTotals::read(two.as_bytes()).unwrap();
         assert_eq!(
@@ -8628,10 +8640,10 @@ WCMP_P1_SCORE 402.000000
         assert!((totals.p1_score_sum - (460.89025 * 4000.0 + 402.0 * 20.0)).abs() < 1e-6);
         // a block from before the counts were written, one whose counts are
         // not its games, and no block at all are each refused
-        assert!(CompareTotals::read("WCMP_P0_PCT 50.0000\nWCMP_GAMES 2\n".as_bytes()).is_err());
+        assert!(CompareTotals::read("WCMP_P1_PCT 50.0000\nWCMP_GAMES 2\n".as_bytes()).is_err());
         assert!(
             CompareTotals::read(
-                "WCMP_P0_PCT 50.0000\nWCMP_GAMES 4\nWCMP_P0_WINS 1\nWCMP_P0_LOSSES 1\nWCMP_P0_DRAWS 1\nWCMP_P0_SCORE 1\nWCMP_P1_SCORE 1\n"
+                "WCMP_P1_PCT 50.0000\nWCMP_GAMES 4\nWCMP_P1_WINS 1\nWCMP_P1_LOSSES 1\nWCMP_P1_DRAWS 1\nWCMP_P1_SCORE 1\nWCMP_P2_SCORE 1\n"
                     .as_bytes()
             )
             .is_err()
@@ -9434,29 +9446,29 @@ WCMP_P1_SCORE 402.000000
             "-",
             "-",
             "1",
-            "--p0-picker",
-            "simmer",
-            "--p0-iters",
-            "7",
-            "--p0-plies",
-            "3",
-            "--p0-time-ms",
-            "9",
-            "--p0-winpct",
-            "w.csv",
-            "--p0-fuzz-by-bag",
-            "--p0-rollout-pool",
-            "--p0-preempty-final",
-            "--p0-endgame",
-            "deft",
-            "--p0-window",
-            "2",
             "--p1-picker",
+            "simmer",
+            "--p1-iters",
+            "7",
+            "--p1-plies",
+            "3",
+            "--p1-time-ms",
+            "9",
+            "--p1-winpct",
+            "w.csv",
+            "--p1-fuzz-by-bag",
+            "--p1-rollout-pool",
+            "--p1-preempty-final",
+            "--p1-endgame",
             "deft",
-            "--p1-positional",
+            "--p1-window",
+            "2",
+            "--p2-picker",
+            "deft",
+            "--p2-positional",
             "v.txt",
-            "--p1-preempty",
-            "--p0-tilt",
+            "--p2-preempty",
+            "--p1-tilt",
             "3",
         ])
         .unwrap();
@@ -9499,9 +9511,9 @@ WCMP_P1_SCORE 402.000000
             "-",
             "-",
             "1",
-            "--p1-picker",
+            "--p2-picker",
             "deft",
-            "--p1-endgame",
+            "--p2-endgame",
             "solve",
         ])
         .unwrap();
