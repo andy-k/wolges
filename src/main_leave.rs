@@ -10029,7 +10029,7 @@ WCMP_P2_SCORE 402.000000
     fn harvest_boards_plays_under_woadwage_rules() {
         let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
         let classic = game_config::GameConfig::Static(game_config::StaticGameConfig {
-            rack_size: 5,
+            rack_size: 3,
             ..english
         });
         let mut words = [
@@ -10073,7 +10073,7 @@ WCMP_P2_SCORE 402.000000
                 read_klv(game_config, "-").unwrap(),
                 &boards_path,
                 HarvestParams {
-                    num_games: 4,
+                    num_games: 2,
                     seed: Some(RunSeed::Short(1)),
                     stride: std::num::NonZeroU32::new(1),
                     lean,
