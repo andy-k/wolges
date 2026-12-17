@@ -1013,7 +1013,8 @@ impl ArmTables {
     }
 
     // the same tables, built in place of these, in their memory and the
-    // scratch's (kept by the caller from one build to the next)
+    // scratch's (kept by the caller from one build to the next); none (the
+    // lean arm) if building them would hold more than max_bytes at once
     #[inline]
     pub fn rebuild<N: kwg::Node>(
         &mut self,
@@ -1021,6 +1022,7 @@ impl ArmTables {
         game_config: &game_config::GameConfig,
         lean: bool,
         scratch: &mut ArmScratch,
+        max_bytes: usize,
     ) -> error::Returns<()> {
         if let Self::Anagrams(old) = std::mem::replace(self, Self::None) {
             let outs = &mut scratch.outs;
@@ -1033,12 +1035,15 @@ impl ArmTables {
             outs.filter = old.filter;
             outs.blank_filter = old.blank_filter;
         }
-        let mut ledger = Ledger::up_to(usize::MAX);
+        let mut ledger = Ledger::up_to(max_bytes);
         ledger.scratch = std::mem::take(scratch);
         ledger.scratch.keep = true;
         let built = Self::build_in(kwg, game_config, lean, &mut ledger);
         *scratch = ledger.scratch;
-        *self = built?;
+        let built = built?;
+        if !ledger.budget.refused {
+            *self = built;
+        }
         Ok(())
     }
 
@@ -1615,7 +1620,7 @@ mod tests {
         let bytes = tables.bytes();
         let mut scratch = ArmScratch::default();
         for _ in 0..3 {
-            tables.rebuild(&graph, &game, false, &mut scratch).unwrap();
+            (tables.rebuild(&graph, &game, false, &mut scratch, usize::MAX)).unwrap();
             assert_eq!(tables.bytes(), bytes);
         }
     }
