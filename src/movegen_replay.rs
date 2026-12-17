@@ -14,7 +14,7 @@ struct EngineArgs {
     #[arg(long, help = "generate on the lean arm")]
     lean: bool,
     #[arg(
-        long,
+        long = "krt",
         value_name = "FILE",
         help = "read the rack table built for these leaves"
     )]

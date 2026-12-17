@@ -54,7 +54,7 @@ struct Cli {
     )]
     klv: String,
     #[arg(
-        long,
+        long = "krt",
         value_name = "FILE",
         help = "the rack table the leaves make (leave racks), read for each full rack in place of walking the leaves"
     )]
