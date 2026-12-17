@@ -2633,14 +2633,57 @@ impl Session {
         Ok(())
     }
 
+    // with the bag empty, every first move of the side to move from state
+    // valued, as kept's steering says, into kept's first moves
+    fn value_first_moves<const TWO_SEATS: bool>(
+        &mut self,
+        state: &game_state::GameState,
+        renew: bool,
+        limits: &endgame::Limits,
+        kept: &mut KeptEndgame,
+    ) -> error::Returns<()>
+    where
+        AnySolver<TWO_SEATS>: KeptSolvers,
+    {
+        let mut given = match &kept.steer.only {
+            Some(only) => Some(self.root_moves(state, only)?),
+            None => None,
+        };
+        let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, renew)?;
+        let steer = &mut kept.steer;
+        // the changes asked for, made first
+        let changes = std::mem::take(&mut steer.changes);
+        let steered = (|| -> error::Returns<()> {
+            if !changes.is_empty() && steer.roots.is_none() {
+                let plays = solver.root_plays(state.turn, &mut given)?;
+                steer.roots = Some(endgame::RootSteering::new(plays.unwrap_or_default()));
+            }
+            if let Some(roots) = &mut steer.roots {
+                for (play, change) in changes {
+                    roots.change(&play, change)?;
+                }
+            }
+            Ok(())
+        })();
+        let valued = steered.and_then(|()| {
+            let roots = match &mut steer.roots {
+                Some(roots) => roots.roots(&mut given),
+                None => Some(&mut given),
+            };
+            match roots {
+                Some(roots) => solver.value_first_moves(state.turn, limits, roots, &steer.first),
+                None => Ok(Vec::new()),
+            }
+        });
+        self.keep_endgame_solver(solver)?;
+        kept.first_moves.replace(valued?, steer.roots.as_ref())
+    }
+
     // with the bag empty, every first move of the side to move valued, as
     // steered (endgame only, first, and the rest), the best first, count of
     // them said: what each gains on the spread, and whether it is exact
     fn first_moves(&mut self, count: usize) -> error::Returns<()> {
         let state = self.endgame_state();
-        if state.players.len() != 2 {
-            return Err("first moves are valued with two players".into());
-        }
         let of = self.endgame_of();
         let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
         let renew = kept.is_none();
@@ -2657,35 +2700,10 @@ impl Session {
             clock: None,
             stop: Some(self.pause),
         };
-        let valued = (|| -> error::Returns<()> {
-            let mut given = match &kept.steer.only {
-                Some(only) => Some(self.root_moves(&state, only)?),
-                None => None,
-            };
-            let mut solver = self.take_endgame_solver::<true>(&state, renew)?;
-            let steer = &mut kept.steer;
-            // the changes asked for, made first
-            let changes = std::mem::take(&mut steer.changes);
-            if !changes.is_empty() && steer.roots.is_none() {
-                let plays = solver.root_plays(state.turn, &mut given)?;
-                steer.roots = Some(endgame::RootSteering::new(plays.unwrap_or_default()));
-            }
-            if let Some(roots) = &mut steer.roots {
-                for (play, change) in changes {
-                    roots.change(&play, change)?;
-                }
-            }
-            let roots = match &mut steer.roots {
-                Some(roots) => roots.roots(&mut given),
-                None => Some(&mut given),
-            };
-            let valued = match roots {
-                Some(roots) => solver.value_first_moves(state.turn, &limits, roots, &steer.first),
-                None => Ok(Vec::new()),
-            };
-            self.keep_endgame_solver(solver)?;
-            kept.first_moves.replace(valued?, steer.roots.as_ref())
-        })();
+        let valued = match state.players.len() {
+            2 => self.value_first_moves::<true>(&state, renew, &limits, &mut kept),
+            _ => self.value_first_moves::<false>(&state, renew, &limits, &mut kept),
+        };
         let walk = self.walk_vocab()?;
         let snapshot =
             movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
