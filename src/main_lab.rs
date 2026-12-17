@@ -91,6 +91,7 @@ struct OpennessMoves {
 
 #[derive(clap::Args)]
 #[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct SimRecall {
     #[arg(help = "the word graph (- for stdin)")]
@@ -112,6 +113,9 @@ struct SimRecall {
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
+    #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
+    quiet: bool,
 }
 
 #[derive(clap::Args)]
@@ -1064,6 +1068,8 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
     let mut scratch = Vec::new();
     let mut ranked = Vec::new(); // each position's plays, best first
     let graphs = vocab;
+    let t0 = std::time::Instant::now();
+    let mut reported_secs = 0;
     while (tally.len() as u64) < a.positions {
         let board_snapshot =
             movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, klv);
@@ -1109,6 +1115,16 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                     .any(|valued_move| valued_move.play == reference),
                 chosen: chosen == reference,
             });
+            let secs = t0.elapsed().as_secs();
+            if !a.quiet && secs > reported_secs {
+                reported_secs = secs;
+                writeln!(
+                    boxed_stdout_or_stderr(),
+                    "After {secs} seconds, have decided {} of {} positions",
+                    tally.len(),
+                    a.positions
+                )?;
+            }
         }
         game_state.play(game_config, &mut rng, &static_best)?;
         match game_state.check_game_ended(game_config, &mut final_scores)? {
@@ -2863,6 +2879,7 @@ mod tests {
             reference_iters: 64,
             reference_field: field,
             lean: false,
+            quiet: true,
         };
         let (game_config, kwg, klv) = (
             std::sync::Arc::new(game_config),
