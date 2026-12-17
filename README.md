@@ -48,7 +48,9 @@ From src, with CSW24.kwg there (see Initial Setup).
 The strongest leaves measured, the census and self-play mixed:
 
 ```
-mkdir t && cd t && cp -ip ../CSW24.kwg . && ../../genblend.sh --preset english
+mkdir t && cd t && cp -ip ../CSW24.kwg . &&
+  ../../genblend.sh --preset english \
+  --recipe 3x256,2048 --generations 10000000,10000000 --weight 0.5
 ```
 
 Good leaves in minutes, the census alone:
