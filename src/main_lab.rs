@@ -46,7 +46,7 @@ struct InferFit {
     #[arg(
         long,
         value_enum,
-        default_value_t = SeatPicker::Simmer,
+        default_value_t = SeatPicker::Hasty,
         help = "how the mover picks its moves"
     )]
     mover: SeatPicker,
