@@ -9460,6 +9460,45 @@ where
         Some(state.places[at])
     }
 
+    // the depth of the pass under way, which the answer's will be once it has
+    // valued every move (i8::MAX for a pass to the end); none before the
+    // search began or once it is done
+    #[inline(always)]
+    pub fn depth_under_way(&self) -> Option<i8> {
+        let state = &self.state;
+        (!state.done && !state.moves.is_empty()).then_some(state.depth)
+    }
+
+    // the orders the bag's tiles may be drawn in, over every deal of the part:
+    // each deal's bag drawn in each order of its tiles, every tile told apart,
+    // so that a move's share of wins times these is the orders it wins, a tie
+    // counted half (a whole or half count)
+    pub fn bag_orders(&self) -> u64 {
+        let (_, deals) = self.splits();
+        let bag = self.position.bag_size as u64;
+        (1..=bag).fold(deals, u64::saturating_mul)
+    }
+
+    // the moves the last solve's answer has not valued yet, in the order the
+    // search values them: those it has yet to reach in the pass under way, or
+    // after a pass, those added since; none it no longer values (removed)
+    pub fn answer_unvalued(&self) -> impl Iterator<Item = &movegen::Play> {
+        let state = &self.state;
+        let valued = state.answer_values();
+        let listed = (state.order.iter()).filter(|&&i| valued[i].is_none() && state.live(i));
+        let order = &state.order;
+        // a move outside the order (paused before the pass began) comes after
+        let rest = (0..state.moves.len()).filter(move |&i| {
+            valued[i].is_none()
+                && state
+                    .standing
+                    .get(i)
+                    .is_some_and(|&s| s & STAND_PAUSED != 0)
+                && !order.contains(&i)
+        });
+        (listed.copied().chain(rest)).map(|i| &state.moves[i])
+    }
+
     pub fn change(&mut self, play: &movegen::Play, change: PegBagChange) -> PegBagStanding {
         let moves = &self.state.moves;
         if !moves.is_empty() && !moves.contains(play) {
