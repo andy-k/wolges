@@ -67,6 +67,7 @@ pub mod threats;
 pub mod whole_file;
 pub mod win_pct;
 pub mod woadwage;
+pub mod word_anagrams;
 pub mod zone;
 
 // the commit this was built from and the target, as build.rs stamps them
