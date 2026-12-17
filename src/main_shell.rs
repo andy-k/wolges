@@ -497,7 +497,9 @@ fn run_line(
                 if command.is_empty() {
                     return Err("timeout SECONDS COMMAND".into());
                 }
-                let line = command.join(" ");
+                // its words quoted as typed, so that the line logged splits
+                // back into them
+                let line = shell_words::join(command);
                 // a command that runs here, not as a job (any command with no
                 // terminal), is stopped once the time has passed, as Ctrl-C
                 // stops it
