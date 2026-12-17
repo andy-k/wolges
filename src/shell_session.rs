@@ -2386,8 +2386,8 @@ impl Session {
 
     // a new game from a GCG file's bytes, as gcg load starts it
     fn load_gcg_bytes(&mut self, bytes: &[u8]) -> error::Returns<()> {
-        let moves = gcg_moves(&gcg_decode(bytes)?)?;
-        self.load_moves(&moves)?;
+        let mut moves = gcg_moves(&gcg_decode(bytes)?)?;
+        self.load_moves(&mut moves)?;
         self.mark_saved();
         Ok(())
     }
@@ -6568,8 +6568,8 @@ impl Session {
     // what happened. A line only a nonstandard game takes turns nonstandard on
     // (logged), then runs again. The game is standard after. It stops at the
     // first line that fails, keeping the game made so far
-    fn load_moves(&mut self, moves: &[GcgMove]) -> error::Returns<()> {
-        for gcg_move in moves {
+    fn load_moves(&mut self, moves: &mut [GcgMove]) -> error::Returns<()> {
+        for gcg_move in moves.iter() {
             if let GcgKind::Lexicon(lexicon) = &gcg_move.kind
                 && self.lexicon_name() != Some(lexicon.as_str())
             {
@@ -6599,13 +6599,14 @@ impl Session {
             .collect::<Vec<_>>();
         let texts = notes.iter().map(|&(_, note)| note).collect::<Vec<_>>();
         let start = position::command_of_notes(texts.get(..2).unwrap_or_default());
-        let taken = if start.is_some() { &notes[..2] } else { &[] };
+        // the moves the two notes are, where the game starts from them
+        let taken = start.is_some().then(|| [notes[0].0, notes[1].0]);
         let seed = GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64();
         let printing = self.printing;
         self.printing = false;
         let loaded = (|| -> error::Returns<()> {
-            match (&start, taken.first()) {
-                (Some(command), Some(&(at, _))) => {
+            match (&start, taken) {
+                (Some(command), Some([at, _])) => {
                     (self.run_line(&format!("{command} --seed {seed}")))
                         .map_err(|e| on_line(moves[at].line_number, &e))?;
                 }
@@ -6617,17 +6618,10 @@ impl Session {
                 self.game.as_ref().map_or(0, Game::first_turn),
                 self.seats.len(),
             );
-            let moves = (moves.iter())
-                .map(|m| GcgMove {
-                    seat: if m.seat < seats {
-                        (m.seat + first) % seats
-                    } else {
-                        m.seat
-                    },
-                    ..m.clone()
-                })
-                .collect::<Vec<_>>();
-            let moves = &moves[..];
+            for m in moves.iter_mut().filter(|m| m.seat < seats) {
+                m.seat = (m.seat + first) % seats;
+            }
+            let moves = &*moves;
             // the players' nicknames and full names, as the file gives them,
             // and the nickname pN alone, with no full name, for seat N where
             // it gives none (not the default names the new game took)
@@ -6730,7 +6724,7 @@ impl Session {
                         format!("penalty {} {lost}", gcg_move.seat + 1),
                     ),
                     GcgKind::Note(note) if note.is_empty() => continue,
-                    GcgKind::Note(_) if taken.iter().any(|&(note_at, _)| note_at == at) => {
+                    GcgKind::Note(_) if taken.is_some_and(|taken| taken.contains(&at)) => {
                         continue;
                     }
                     GcgKind::Note(note) => {
@@ -7267,8 +7261,8 @@ impl Session {
         session.game = None;
         session.log.clear();
         let loaded = (|| -> error::Returns<()> {
-            let moves = gcg_moves(&gcg_decode(&gcg?)?)?;
-            session.load_moves(&moves)
+            let mut moves = gcg_moves(&gcg_decode(&gcg?)?)?;
+            session.load_moves(&mut moves)
         })();
         let written = session.write_words(name, out);
         self.words_session = Some(session);
@@ -7866,7 +7860,6 @@ fn solve_pre_endgame(
 // player lost as a penalty (below 0 for points given); the lexicon the game
 // was played with; a player's nickname and full name (#player1, #player2); or
 // a note on the line before it
-#[derive(Clone)]
 enum GcgKind {
     Play(String),
     Withdraw,
@@ -7890,7 +7883,6 @@ const GCG_CORRECT: &str = "#note the correct score is ";
 // move; for #rackN, where #playerN's nickname moves, else player N), the rack,
 // what it does, and the score it gives (its total is not read: totals follow
 // the scores)
-#[derive(Clone)]
 struct GcgMove {
     line_number: usize,
     seat: usize,
@@ -9546,13 +9538,13 @@ pub(crate) mod tests {
         );
         assert!(!doubled_text.contains("(EE) -2"), "{doubled_text}");
         let mut again = session_going_out_once();
-        again.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        again.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(again.final_scores, once.final_scores);
         assert_eq!(again.gcg_text().unwrap(), text);
         // read where going out doubles, the rules' count stands (4 where the
         // line counts 2), and the totals follow it
         let mut doubling = session();
-        doubling.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        doubling.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(doubling.final_scores, doubled.final_scores);
     }
 
@@ -9904,7 +9896,7 @@ pub(crate) mod tests {
         }
         let text = typed.gcg_text().unwrap();
         let mut loaded = session();
-        loaded.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        loaded.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         let sorted = |rack: &[u8]| {
             let mut rack = rack.to_vec();
             rack.sort_unstable();
@@ -10231,7 +10223,7 @@ pub(crate) mod tests {
         assert!(text.contains(&format!(" -{one} +0 ")), "{text}");
         assert!(text.contains(" -- -0 "), "{text}");
         let mut second = self::session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&second), snapshot(&session));
         assert_eq!(second.gcg_text().unwrap(), text);
     }
@@ -10278,7 +10270,7 @@ pub(crate) mod tests {
         assert!(text.contains(" (penalty) -30 "), "{text}");
         assert!(text.contains(" (penalty) +5 "), "{text}");
         let mut other = self::session();
-        other.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        other.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&other), snapshot(&session));
         assert_eq!(other.gcg_text().unwrap(), text);
         assert!(run(&mut session, "penalty 3 1").is_err());
@@ -10312,7 +10304,7 @@ pub(crate) mod tests {
         assert!(text.contains(" - +2 "), "{text}");
         assert!(text.contains(&format!("{GCG_CORRECT}0\n")), "{text}");
         let mut other = self::session();
-        other.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        other.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&other), snapshot(&session));
         assert_eq!(other.gcg_text().unwrap(), text);
     }
@@ -10987,7 +10979,7 @@ pub(crate) mod tests {
         run(&mut session, "rack AETAETE").unwrap();
         run(&mut session, "sim 1").unwrap();
         assert!(session.sim.is_some());
-        session.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        session.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert!(session.sim.is_none());
         assert!(run(&mut session, "sim show 3").is_err());
     }
@@ -11027,7 +11019,7 @@ pub(crate) mod tests {
         assert!(text.contains(&format!("\n#rack1 {rack}\n")), "{text}");
         assert!(!text.contains("#rack2"), "{text}");
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert!(matches!(second.seats[1], Seat::Given));
         assert_eq!(snapshot(&second), snapshot(&first));
         assert!(log_of(&second).iter().any(|i| i == "play exch 3"));
@@ -11037,7 +11029,7 @@ pub(crate) mod tests {
         let text = first.gcg_text().unwrap();
         assert!(text.contains("\n#rack2 T______\n"), "{text}");
         let mut third = session();
-        third.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        third.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&third), snapshot(&first));
         assert_eq!(third.state.players[1].rack, [20]);
     }
@@ -11061,7 +11053,7 @@ pub(crate) mod tests {
         let text = first.gcg_text().unwrap();
         assert!(!text.contains('_'), "{text}");
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert!(matches!(second.seats[1], Seat::Given));
         assert_eq!(second.final_scores, first.final_scores);
         assert_eq!(snapshot(&second), snapshot(&first));
@@ -11083,7 +11075,7 @@ pub(crate) mod tests {
         assert!(text.contains(">p2: AETAETE 9H EA +"), "{text}");
         assert!(!text.contains('_'), "{text}");
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert!(matches!(second.seats[1], Seat::Human));
         assert_eq!(second.final_scores, first.final_scores);
         assert_eq!(snapshot(&second), snapshot(&first));
@@ -11108,7 +11100,7 @@ pub(crate) mod tests {
             );
         }
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(second.final_scores, first.final_scores);
         assert_eq!(snapshot(&second), snapshot(&first));
     }
@@ -11204,7 +11196,7 @@ pub(crate) mod tests {
         let text = first.gcg_text().unwrap();
         assert_eq!((ends(&text, ">p1:"), ends(&text, ">p2:")), (1, 0), "{text}");
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(second.final_scores, first.final_scores);
         // once shown, it has its line, read back as the rack shown
         let alphabet = &first.game_config.alphabet().clone();
@@ -11217,13 +11209,13 @@ pub(crate) mod tests {
         let line = format!(">p2: {shown} ({shown}) -{cost} ");
         assert!(text.contains(&line), "{text}");
         let mut third = session();
-        third.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        third.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(third.final_scores, first.final_scores);
         assert!(log_of(&third).contains(&format!("rack 2 {shown}")));
         // a cost the file gets wrong gives way to the rules' count
         let wrong = text.replace(&line, &format!(">p2: {shown} ({shown}) -{} ", cost + 1));
         let mut fourth = session();
-        fourth.load_moves(&gcg_moves(&wrong).unwrap()).unwrap();
+        fourth.load_moves(&mut gcg_moves(&wrong).unwrap()).unwrap();
         assert_eq!(fourth.final_scores, first.final_scores);
     }
 
@@ -11253,7 +11245,7 @@ pub(crate) mod tests {
         assert!(text.ends_with(&counted), "{text}");
         let loads_back = |text: &str, first: &Session| {
             let mut second = session();
-            second.load_moves(&gcg_moves(text).unwrap()).unwrap();
+            second.load_moves(&mut gcg_moves(text).unwrap()).unwrap();
             assert_eq!(second.final_scores, first.final_scores);
             assert_eq!(snapshot(&second), snapshot(first));
             assert_eq!(second.gcg_text().unwrap(), text);
@@ -11295,7 +11287,7 @@ pub(crate) mod tests {
         let text = first.gcg_text().unwrap();
         assert!(!text.contains('('), "{text}");
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert!(second.final_scores.is_none());
         assert_eq!(second.gcg_text().unwrap(), text);
         // player 1 has no tiles and nothing is known of player 2's: nothing to
@@ -11327,13 +11319,13 @@ pub(crate) mod tests {
         // file's name
         assert_eq!(text.matches("\n#rack").count(), 2, "{text}");
         assert!(text.contains("\n#lexicon tiny\n"), "{text}");
-        let moves = gcg_moves(&text).unwrap();
+        let mut moves = gcg_moves(&text).unwrap();
         // the moves, the racks, the lexicon, and the players
         assert_eq!(moves.len(), 5 + 2 + 1 + 2);
         let lexicon = |m: &GcgMove| matches!(&m.kind, GcgKind::Lexicon(name) if name == "tiny");
         assert!(moves.iter().any(lexicon));
         let mut second = session();
-        second.load_moves(&moves).unwrap();
+        second.load_moves(&mut moves).unwrap();
         assert_eq!(snapshot(&second), snapshot(&first));
         assert_eq!(second.gcg_text().unwrap(), text);
         let scores = |s: &Session| s.state.players.iter().map(|p| p.score).collect::<Vec<_>>();
@@ -11350,7 +11342,7 @@ pub(crate) mod tests {
         // make is a misscore), and every total after it follows
         let wrong = text.replace("8G AT +4 4", "8G AT +5 4");
         let mut third = session();
-        third.load_moves(&gcg_moves(&wrong).unwrap()).unwrap();
+        third.load_moves(&mut gcg_moves(&wrong).unwrap()).unwrap();
         let point = equity::Points::new(1).scaled().raw();
         let score = |s: &Session| s.state.players[0].score.raw();
         assert_eq!(score(&third) - score(&first), point);
@@ -11359,7 +11351,9 @@ pub(crate) mod tests {
         // even at the start of the word
         let through = text.replace(" H8 ..A +", " H8 (TE)A +");
         let mut fourth = session();
-        fourth.load_moves(&gcg_moves(&through).unwrap()).unwrap();
+        fourth
+            .load_moves(&mut gcg_moves(&through).unwrap())
+            .unwrap();
         assert_eq!(fourth.state.board_tiles, first.state.board_tiles);
         assert_eq!(scores(&fourth), scores(&first));
         // a time line can give points back
@@ -11380,7 +11374,7 @@ pub(crate) mod tests {
         let empty = text.replace(">p2: TEATEAT 9H", ">p2:  9H");
         assert_ne!(empty, text);
         let mut second = session();
-        second.load_moves(&gcg_moves(&empty).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&empty).unwrap()).unwrap();
         assert!(matches!(second.seats[1], Seat::Given));
         assert_eq!(second.state.board_tiles, first.state.board_tiles);
         assert_eq!(scores(&second), scores(&first));
@@ -11392,7 +11386,9 @@ pub(crate) mod tests {
             .join("\n");
         incomplete.push_str("\n#incomplete AAEETTT\n");
         let mut third = session();
-        third.load_moves(&gcg_moves(&incomplete).unwrap()).unwrap();
+        third
+            .load_moves(&mut gcg_moves(&incomplete).unwrap())
+            .unwrap();
         assert_eq!(log_of(&third).last().unwrap(), "rack AAEETTT");
         // #rack1 is #player1's, here the second player to move
         let swapped = "#player1 bob\n#player2 ann\n>ann: AETAETE 8G AT +4 4\n#rack1 EEE\n";
@@ -11414,7 +11410,7 @@ pub(crate) mod tests {
         for ending in ["\r\n", "\r"] {
             let mut second = session();
             second
-                .load_moves(&gcg_moves(&text.replace('\n', ending)).unwrap())
+                .load_moves(&mut gcg_moves(&text.replace('\n', ending)).unwrap())
                 .unwrap();
             assert_eq!(second.gcg_text().unwrap(), text, "{ending:?}");
             assert_eq!(snapshot(&second), snapshot(&first), "{ending:?}");
@@ -11478,19 +11474,19 @@ pub(crate) mod tests {
         let lines = ">p1: AETAETE 8G AT +5 5\n#note the correct score is 4\n";
         assert!(text.contains(lines), "{text}");
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(second.gcg_text().unwrap(), text);
         assert!(log_of(&second).iter().any(|i| i == "adjust 1"));
         // without the note, as other programs write it, the same game loads
         let plain = text.replace("#note the correct score is 4\n", "");
         let mut third = session();
-        third.load_moves(&gcg_moves(&plain).unwrap()).unwrap();
+        third.load_moves(&mut gcg_moves(&plain).unwrap()).unwrap();
         assert_eq!(third.gcg_text().unwrap(), text);
         // a note the board does not agree with is said, and the game loads
         // with the board's score, the same game
         let wrong = text.replace("is 4\n", "is 3\n");
         let mut wrongly = session();
-        wrongly.load_moves(&gcg_moves(&wrong).unwrap()).unwrap();
+        wrongly.load_moves(&mut gcg_moves(&wrong).unwrap()).unwrap();
         assert_eq!(wrongly.gcg_text().unwrap(), text);
         // with a challenge's bonus after it, the note still follows the move's
         // line
@@ -11499,7 +11495,7 @@ pub(crate) mod tests {
         assert!(text.contains(&format!("{lines}>p1: ")), "{text}");
         assert!(text.contains(" (challenge) +10 15\n"), "{text}");
         let mut fourth = session();
-        fourth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        fourth.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(fourth.gcg_text().unwrap(), text);
         // undo takes it back
         run(&mut first, "undo").unwrap();
@@ -11539,7 +11535,7 @@ pub(crate) mod tests {
         );
         assert!(text.contains(lines), "{text}");
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(second.gcg_text().unwrap(), text);
         // undo takes the last note back
         run(&mut first, "undo").unwrap();
@@ -11554,7 +11550,7 @@ pub(crate) mod tests {
         let lines = ">p1: AETEE (challenge) +5 9\n>p1: AETAETE -- -4 5\n";
         assert!(text.contains(lines), "{text}");
         let mut fourth = session();
-        fourth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        fourth.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(fourth.gcg_text().unwrap(), text);
         // from other programs: a note before the first move, kept as the
         // game's; a note of three lines; an empty note; and a line after a
@@ -11573,7 +11569,7 @@ pub(crate) mod tests {
             "nor this\n",
         );
         let mut fifth = session();
-        fifth.load_moves(&gcg_moves(text).unwrap()).unwrap();
+        fifth.load_moves(&mut gcg_moves(text).unwrap()).unwrap();
         let game = fifth.game.as_ref().unwrap();
         assert!(game.start == [Start::Note("before any move".into())]);
         assert_eq!(game.turns.len(), 1);
@@ -11595,7 +11591,7 @@ pub(crate) mod tests {
         let round_trip = |session: &Session| {
             let text = session.gcg_text().unwrap();
             let mut again = self::session();
-            again.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+            again.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
             assert_eq!(again.gcg_text().unwrap(), text);
             text
         };
@@ -11649,7 +11645,7 @@ pub(crate) mod tests {
         let round_trip = |session: &Session| {
             let text = session.gcg_text().unwrap();
             let mut again = self::session();
-            again.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+            again.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
             assert_eq!(again.gcg_text().unwrap(), text);
             text
         };
@@ -11736,7 +11732,7 @@ pub(crate) mod tests {
             let text = first.gcg_text().unwrap();
             let mut second = session();
             second.printing = false;
-            second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+            second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
             let mut out = Vec::new();
             second.write_words("g.gcg", &mut out).unwrap();
             String::from_utf8(out).unwrap()
@@ -11785,7 +11781,7 @@ pub(crate) mod tests {
         assert!(text.contains("\n>ann: AETAETE 8G AT +4 4\n"), "{text}");
         assert!(text.contains("\n>bob: TEATEAT 9H EA +"), "{text}");
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(second.gcg_text().unwrap(), text);
         // a move's line tells its player by the nickname alone, so two players
         // cannot share one
@@ -11835,24 +11831,30 @@ pub(crate) mod tests {
         run(&mut other, "nick 2 bob").unwrap();
         let text = other.gcg_text().unwrap();
         assert!(text.contains("\n#player1 p1 player 1\n"), "{text}");
-        session.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        session.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(names(&session), ["p1", "bob"]);
         let unnamed = text.replace("#player2 bob bob\n", "");
-        session.load_moves(&gcg_moves(&unnamed).unwrap()).unwrap();
+        session
+            .load_moves(&mut gcg_moves(&unnamed).unwrap())
+            .unwrap();
         assert_eq!(names(&session), ["p1", "bob"]);
         // a move line's name alone gives no full name
         assert_eq!(session.gcg_name(1).1, "");
         let one_line = ">cesar: AETAETE 8G AT +4 4\n";
-        session.load_moves(&gcg_moves(one_line).unwrap()).unwrap();
+        session
+            .load_moves(&mut gcg_moves(one_line).unwrap())
+            .unwrap();
         assert_eq!(names(&session), ["cesar", "p2"]);
         let saved = session.gcg_text().unwrap();
         assert!(saved.contains("\n#player1 cesar\n"), "{saved}");
         assert!(saved.contains("\n#player2 p2\n"), "{saved}");
         let full = text.replace("#player2 bob bob\n", "#player2 bob O'Neil \"Bo\" Lee\n");
-        session.load_moves(&gcg_moves(&full).unwrap()).unwrap();
+        session.load_moves(&mut gcg_moves(&full).unwrap()).unwrap();
         assert_eq!(session.gcg_name(1).1, "O'Neil \"Bo\" Lee");
         let one_line = "#player1 cy\n>cy: AETAETE 8G AT +4 4\n";
-        session.load_moves(&gcg_moves(one_line).unwrap()).unwrap();
+        session
+            .load_moves(&mut gcg_moves(one_line).unwrap())
+            .unwrap();
         assert_eq!(names(&session), ["cy", "p2"]);
         // a nickname alone has no full name, and saves back as it came; the
         // player the file never names is p2 alone, saved so
@@ -11893,7 +11895,7 @@ pub(crate) mod tests {
         // the score lines under the board of a game loaded from text
         let score_lines = |text: &str| {
             let (mut session, said) = printing();
-            session.load_moves(&gcg_moves(text).unwrap()).unwrap();
+            session.load_moves(&mut gcg_moves(text).unwrap()).unwrap();
             said.lock().unwrap().clear();
             session.live = true;
             session.board_rows().unwrap();
@@ -11987,7 +11989,7 @@ pub(crate) mod tests {
             "{text}"
         );
         let mut second = session();
-        second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(second.final_scores, Some(after));
         assert_eq!(second.gcg_text().unwrap(), text);
         // an end that counted no rack has no line, so the time line ends the
@@ -12007,7 +12009,7 @@ pub(crate) mod tests {
         let text = third.gcg_text().unwrap();
         assert!(text.contains(" (time) -10 "), "{text}");
         let mut fourth = session();
-        fourth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        fourth.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(fourth.final_scores, third.final_scores);
         assert_eq!(fourth.gcg_text().unwrap(), text);
         // a game not over keeps its time in GCG too, and reads back not over
@@ -12019,7 +12021,7 @@ pub(crate) mod tests {
         let text = fifth.gcg_text().unwrap();
         assert!(text.contains(" (time) -5 "), "{text}");
         let mut sixth = session();
-        sixth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        sixth.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert!(sixth.final_scores.is_none());
         assert_eq!(sixth.gcg_text().unwrap(), text);
         // and with no rack known to give, it says it is not over
@@ -12036,7 +12038,7 @@ pub(crate) mod tests {
         let text = seventh.gcg_text().unwrap();
         assert!(text.ends_with(" (time) -3 -3\n#incomplete -\n"), "{text}");
         let mut eighth = session();
-        eighth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        eighth.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert!(eighth.final_scores.is_none());
         assert_eq!(eighth.gcg_text().unwrap(), text);
     }
@@ -14009,7 +14011,7 @@ pub(crate) mod tests {
         third
             .use_kwg("tiny", session.kwg().unwrap().clone())
             .unwrap();
-        third.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        third.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&third), snapshot(&session));
         assert_eq!(third.gcg_text().unwrap(), text);
         // a file may give one move more than one challenge line (a server bug
@@ -14022,7 +14024,7 @@ pub(crate) mod tests {
         let text = fourth.gcg_text().unwrap();
         assert_eq!(text.matches(" (challenge) +5 ").count(), 4, "{text}");
         let mut fifth = self::session();
-        fifth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        fifth.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&fifth), snapshot(&fourth));
         assert_eq!(fifth.gcg_text().unwrap(), text);
     }
@@ -14065,7 +14067,7 @@ pub(crate) mod tests {
         // it comes back not over, with the same board and scores
         let loads_back = |text: &str, first: &Session| {
             let mut second = session();
-            second.load_moves(&gcg_moves(text).unwrap()).unwrap();
+            second.load_moves(&mut gcg_moves(text).unwrap()).unwrap();
             assert_eq!(second.loser, None);
             assert!(second.final_scores.is_none());
             let (board, players, ..) = snapshot(&second);
@@ -15113,7 +15115,7 @@ pub(crate) mod tests {
         assert!(text.contains(">p1: AETAETEATE 8G AT +4 4\n"), "{text}");
         assert!(text.contains(">p2: EA 9H EA +"), "{text}");
         let mut third = session();
-        third.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        third.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&third), snapshot(&first));
     }
 
@@ -15316,7 +15318,7 @@ pub(crate) mod tests {
             whole.matches("\n>").count()
         );
         let mut again = session();
-        again.load_moves(&gcg_moves(&whole).unwrap()).unwrap();
+        again.load_moves(&mut gcg_moves(&whole).unwrap()).unwrap();
         assert_eq!(again.gcg_text().unwrap(), whole);
     }
 
