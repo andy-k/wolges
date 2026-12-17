@@ -717,6 +717,8 @@ fn do_it(
                     game_state.pass_turns,
                     game_state.zero_turns,
                 )?;
+                // whole lines on the disk, as a run plays until it is stopped
+                writer.flush()?;
             }
         }
         timers.set_turn(-1)?;
