@@ -268,37 +268,73 @@ impl std::fmt::Display for BoardPrinter<'_> {
 
 impl BoardPrinter<'_> {
     // the column labels, each written a character a line (a column's letters,
-    // or flipped, its number's digits), so each cell stays a character wide,
-    // the last character on the last line: next to the board above it, and
-    // farthest from it below
+    // or flipped, its number's digits), so each cell stays a character wide:
+    // above the board, the last character on the last line, next to the board;
+    // below it, the first character on the first line, next to the board, the
+    // label reading downward from it
     #[inline(always)]
     fn write_column_labels(
         &self,
         f: &mut impl std::fmt::Write,
         row_label_width: usize,
         w: usize,
+        below: bool,
     ) -> std::fmt::Result {
         let ncols = usize::try_from(self.board_layout.dim().cols).map_err(|_| std::fmt::Error)?;
-        let labels = (0..ncols)
-            .map(|index| {
-                if self.flipped {
-                    (index + 1).to_string()
-                } else {
-                    ColumnStr(index).to_string()
-                }
-            })
-            .collect::<Vec<_>>();
-        let lines = labels.iter().map(String::len).max().unwrap_or(1);
+        let lines = (0..ncols)
+            .map(|index| self.column_label(index).1)
+            .max()
+            .unwrap_or(1);
         for line in 0..lines {
             write!(f, "{:row_label_width$}", "")?;
-            for label in &labels {
-                let at = (line + label.len()).checked_sub(lines);
-                let character = at.and_then(|at| label.get(at..=at)).unwrap_or("");
-                write!(f, " {character:^w$}")?;
+            for index in 0..ncols {
+                let (label, len) = self.column_label(index);
+                let at = if below {
+                    Some(line)
+                } else {
+                    (line + len).checked_sub(lines)
+                };
+                match at.filter(|&at| at < len) {
+                    Some(at) => write!(f, " {:^w$}", char::from(label[at]))?,
+                    None => write!(f, " {:^w$}", "")?,
+                }
             }
             writeln!(f)?;
         }
         Ok(())
+    }
+
+    // a column's label (its letters, or flipped, its number's digits), its
+    // characters first in a buffer of its own, and how many there are; 20
+    // characters hold any, the most digits a usize has
+    #[inline(always)]
+    fn column_label(&self, index: usize) -> ([u8; 20], usize) {
+        let mut label = [0u8; 20];
+        let mut at = label.len();
+        if self.flipped {
+            let mut n = index + 1;
+            loop {
+                at -= 1;
+                label[at] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+        } else {
+            // as ColumnStr writes it: A to Z, then AA, AB, and on
+            let mut n = index;
+            loop {
+                at -= 1;
+                label[at] = b'A' + (n % 26) as u8;
+                if n < 26 {
+                    break;
+                }
+                n = n / 26 - 1;
+            }
+        }
+        label.copy_within(at.., 0);
+        (label, label.len() - at)
     }
 
     #[inline(always)]
@@ -317,7 +353,7 @@ impl BoardPrinter<'_> {
         };
         let max_tile_width = self.alphabet.widest_label_len();
         let w = max_col_label_width.max(max_tile_width);
-        self.write_column_labels(f, row_label_width, w)?;
+        self.write_column_labels(f, row_label_width, w, false)?;
         write!(f, "{:row_label_width$}+", "")?;
         for _ in 0..ncols {
             write!(f, "{:-<w$}", "")?;
@@ -381,7 +417,7 @@ impl BoardPrinter<'_> {
             write!(f, "-")?;
         }
         writeln!(f, "+")?;
-        self.write_column_labels(f, row_label_width, w)?;
+        self.write_column_labels(f, row_label_width, w, true)?;
         Ok(())
     }
 }
@@ -772,7 +808,9 @@ mod tests {
     }
 
     // a board flipped: its rows lettered on both sides, its columns numbered a
-    // digit a line, the tens above the units, above and below it
+    // digit a line, above it the units next to the board, below it each
+    // number's first digit next to the board (the units of 1 to 9, the tens of
+    // 10 to 15), then the units of 10 to 15
     #[test]
     #[inline]
     fn a_flipped_board_letters_its_rows_and_numbers_its_columns() {
@@ -814,7 +852,9 @@ mod tests {
         assert!(lines[10].starts_with(" H|") && lines[10].ends_with("|H"));
         assert_eq!(lines[10].as_bytes()[3 + 3 * 2], b'A');
         assert!(lines[3].starts_with(" A|") && lines[17].starts_with(" O|"));
-        assert_eq!(lines[19..], [tens, units]);
+        let firsts_below = "   1 2 3 4 5 6 7 8 9 1 1 1 1 1 1";
+        let seconds_below = "                     0 1 2 3 4 5";
+        assert_eq!(lines[19..], [firsts_below, seconds_below]);
         assert_eq!(lines.len(), 21);
     }
 
@@ -988,8 +1028,9 @@ mod tests {
         assert_eq!(lines[4..], bare[4..]);
     }
 
-    // past Z, a column's letters stack a letter a line, the last letter on the
-    // last line, so each cell stays a character wide
+    // past Z, a column's letters stack a letter a line, so each cell stays a
+    // character wide: above the board, the last letter on the last line; below
+    // it, the first letter on the first line, each next to the board
     #[test]
     #[inline]
     fn a_board_wider_than_z_stacks_its_column_letters() {
@@ -1017,6 +1058,71 @@ mod tests {
         assert_eq!(lines[0], format!("{}A A", " ".repeat(54)));
         assert_eq!(lines[1], format!("  {letters} A B"));
         assert_eq!(lines[2].len(), lines[1].len() + 1);
+        assert_eq!(lines[4].len(), lines[1].len() + 1);
+        assert_eq!(lines[5], format!("  {letters} A A"));
+        assert_eq!(lines[6], format!("{}A B", " ".repeat(54)));
+        assert_eq!(lines.len(), 7);
+    }
+
+    // the column labels below a board read downward from it, the first
+    // character on the line next to the board: for 15 columns flipped, the
+    // tens of 10 to 15 on the first line and their units under them
+    #[test]
+    #[inline]
+    fn the_labels_below_a_flipped_board_read_downward() {
+        let game_config = game_config::make_english_game_config();
+        let board_layout = game_config.board_layout();
+        let dim = board_layout.dim();
+        let board_tiles = vec![0u8; (dim.rows as usize) * (dim.cols as usize)];
+        let mut out = Vec::new();
+        let alphabet = game_config.alphabet();
+        write_board_labeled(&mut out, alphabet, board_layout, &board_tiles, true, None).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 21);
+        assert!(lines[18].starts_with("  +-") && lines[18].ends_with("-+"));
+        assert_eq!(lines[19], "   1 2 3 4 5 6 7 8 9 1 1 1 1 1 1");
+        assert_eq!(lines[20], "                     0 1 2 3 4 5");
+        // above it, the units still next to the board
+        assert_eq!(lines[0], "                     1 1 1 1 1 1");
+        assert_eq!(lines[1], "   1 2 3 4 5 6 7 8 9 0 1 2 3 4 5");
+    }
+
+    // past Z, the letters below the board read downward from it: AA's and AB's
+    // first A on the line next to the board, their second letters under them,
+    // on 28 columns
+    #[test]
+    #[inline]
+    fn the_labels_below_a_board_past_z_read_downward() {
+        let alphabet = alphabet::make_english_alphabet();
+        let (rows, cols) = (2, 28);
+        let area = (rows as usize) * (cols as usize);
+        let board_layout = board_layout::make_test_board_layout(
+            vec![
+                board_layout::Premium {
+                    word_multiplier: 1,
+                    tile_multiplier: 1,
+                };
+                area
+            ]
+            .into_boxed_slice(),
+            matrix::Dim { rows, cols },
+            0,
+            0,
+        );
+        let mut board_tiles = vec![0u8; area];
+        board_tiles[board_layout.dim().at_on_board(1, 27)] = 2;
+        let mut out = Vec::new();
+        write_board(&mut out, &alphabet, &board_layout, &board_tiles).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 8);
+        assert!(lines[4].ends_with(" B|2") && lines[5].ends_with("-+"));
+        let letters = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z";
+        assert_eq!(lines[6], format!("  {letters} A A"));
+        assert_eq!(lines[7], format!("{}A B", " ".repeat(54)));
+        assert_eq!(lines[0], format!("{}A A", " ".repeat(54)));
+        assert_eq!(lines[1], format!("  {letters} A B"));
     }
 
     #[test]
