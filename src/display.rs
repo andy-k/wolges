@@ -176,19 +176,44 @@ impl std::fmt::Display for BoardPrinter<'_> {
 }
 
 impl BoardPrinter<'_> {
+    // the column labels, each written a character a line (a column's letters),
+    // so each cell stays a character wide, the last character on the last
+    // line: next to the board above it, and farthest from it below
+    #[inline(always)]
+    fn write_column_labels(
+        &self,
+        f: &mut impl std::fmt::Write,
+        row_label_width: usize,
+        w: usize,
+    ) -> std::fmt::Result {
+        let ncols = usize::try_from(self.board_layout.dim().cols).map_err(|_| std::fmt::Error)?;
+        let labels = (0..ncols)
+            .map(|index| ColumnStr(index).to_string())
+            .collect::<Vec<_>>();
+        let lines = labels.iter().map(String::len).max().unwrap_or(1);
+        for line in 0..lines {
+            write!(f, "{:row_label_width$}", "")?;
+            for label in &labels {
+                let at = (line + label.len()).checked_sub(lines);
+                let character = at.and_then(|at| label.get(at..=at)).unwrap_or("");
+                write!(f, " {character:^w$}")?;
+            }
+            writeln!(f)?;
+        }
+        Ok(())
+    }
+
     #[inline(always)]
     fn write_unpadded(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
         let ncols: i8 = self.board_layout.dim().cols;
-        let max_col_label_width = 1 + usize::from(ncols > 26);
+        // a column's label is written a character a line (its letters), so a
+        // cell is as wide as a tile
+        let max_col_label_width = 1;
         let nrows: i8 = self.board_layout.dim().rows;
         let max_row_num_width = 1 + usize::from(nrows >= 10) + usize::from(nrows >= 100);
         let max_tile_width = self.alphabet.widest_label_len();
         let w = max_col_label_width.max(max_tile_width);
-        write!(f, "{:max_row_num_width$}", "")?;
-        for (index, _) in (0..ncols).enumerate() {
-            write!(f, " {:^w$}", ColumnStr(index))?;
-        }
-        writeln!(f)?;
+        self.write_column_labels(f, max_row_num_width, w)?;
         write!(f, "{:max_row_num_width$}+", "")?;
         for _ in 0..ncols {
             write!(f, "{:-<w$}", "")?;
@@ -226,11 +251,7 @@ impl BoardPrinter<'_> {
             write!(f, "-")?;
         }
         writeln!(f, "+")?;
-        write!(f, "{:max_row_num_width$}", "")?;
-        for (index, _) in (0..ncols).enumerate() {
-            write!(f, " {:^w$}", ColumnStr(index))?;
-        }
-        writeln!(f)?;
+        self.write_column_labels(f, max_row_num_width, w)?;
         Ok(())
     }
 }
@@ -606,6 +627,37 @@ mod tests {
         assert_eq!(fen, "A25E100/99s27/126T");
         let mut fen_parser = BoardFenParser::new(&alphabet, &board_layout);
         assert_eq!(fen_parser.parse(&fen).unwrap(), &board_tiles[..]);
+    }
+
+    // past Z, a column's letters stack a letter a line, the last letter on the
+    // last line, so each cell stays a character wide
+    #[test]
+    #[inline]
+    fn a_board_wider_than_z_stacks_its_column_letters() {
+        let alphabet = alphabet::make_english_alphabet();
+        let (rows, cols) = (1, 28);
+        let board_layout = board_layout::make_test_board_layout(
+            vec![
+                board_layout::Premium {
+                    word_multiplier: 1,
+                    tile_multiplier: 1,
+                };
+                cols as usize
+            ]
+            .into_boxed_slice(),
+            matrix::Dim { rows, cols },
+            0,
+            0,
+        );
+        let board_tiles = vec![0u8; cols as usize];
+        let mut out = Vec::new();
+        write_board(&mut out, &alphabet, &board_layout, &board_tiles).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        let letters = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z";
+        assert_eq!(lines[0], format!("{}A A", " ".repeat(54)));
+        assert_eq!(lines[1], format!("  {letters} A B"));
+        assert_eq!(lines[2].len(), lines[1].len() + 1);
     }
 
     #[test]
