@@ -1322,7 +1322,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "score MOVE ...",
-                "check and score each MOVE (as play takes it) without playing it: its equity, the move as written to be played, and the words it makes that the lexicon lacks, or why it is no move",
+                "check and score each MOVE (as play takes it, N for move N of the last list of moves shown) without playing it: its equity, the move as written to be played, and the words it makes that the lexicon lacks, or why it is no move",
             ),
             (
                 "check WORD...",
@@ -1530,7 +1530,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "N for MOVE",
-                "in sim add, drop, pin, unpin, against, remove, pause, and resume, and in endgame and its flags that steer, move N of the last list of moves shown, as play N takes it",
+                "in sim add, drop, pin, unpin, against, remove, pause, and resume, in endgame and its flags that steer, in score, and in threats, move N of the last list of moves shown, as play N takes it; a --bonus or --withdraw typed with it in place of the list's own",
             ),
         ],
     ),
@@ -5818,9 +5818,16 @@ impl Session {
         if runs.is_empty() {
             return Ok(None);
         }
+        // a bonus or withdraw typed on the line is the move's in place of the
+        // list's own
+        let typed_own = (words.iter()).any(|word| {
+            let flag = word.split('=').next().unwrap_or(word);
+            ["--bonus", "--withdraw", "--no-withdraw"].contains(&flag)
+        });
         let mut written = Vec::new();
         let mut done = 0;
         for (start, end, held) in runs {
+            let held = held && !typed_own;
             written.extend_from_slice(&words[done..start]);
             for word in &words[start..end] {
                 let Ok(n) = word.trim_end_matches(',').parse::<usize>() else {

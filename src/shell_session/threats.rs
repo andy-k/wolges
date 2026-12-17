@@ -239,7 +239,7 @@ impl Session {
     // a move typed as play takes it, written with its coordinate as play
     // writes it: a word alone, or with its score, where it goes; N, move N of
     // the last list of moves shown (one withdrawn, a pass)
-    fn move_written_out(&mut self, typed: &[String]) -> error::Returns<Vec<String>> {
+    pub(super) fn move_written_out(&mut self, typed: &[String]) -> error::Returns<Vec<String>> {
         if let [n] = typed
             && let Ok(n) = n.parse::<usize>()
         {
