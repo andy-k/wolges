@@ -25969,7 +25969,7 @@ pub(crate) mod tests {
         let tiles = (0..127)
             .map(|row| (row, ((i32::from(row) * 45 + 7) % 127) as i8))
             .collect::<Vec<_>>();
-        a_reused_generator_agrees_on_an_uneven_board(127, 127, 70, 90, &tiles, 4);
+        a_reused_generator_agrees_on_an_uneven_board(127, 127, 70, 90, &tiles, 16);
     }
 
     #[test]
