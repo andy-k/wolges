@@ -6508,11 +6508,12 @@ impl Session {
         !(self.pause.load(seq_cst) && self.hush.load(seq_cst))
     }
 
-    // a move as the sim takes one: as play reads it, its words standing
-    // whether or not the lexicon holds them (as a phony no one challenged
-    // would); after a placement, "bonus N" adds N points to its score (a
-    // challenge's, or a misscoring's), or "withdraw" takes it back off the
-    // board as challenged off, scoring nothing. The wasm's sims take the same
+    // a move as the sim takes one: as play reads it (a word alone, or with its
+    // score, where it goes), its words standing whether or not the lexicon
+    // holds them (as a phony no one challenged would); after a placement,
+    // "bonus N" adds N points to its score (a challenge's, or a misscoring's),
+    // or "withdraw" takes it back off the board as challenged off, scoring
+    // nothing. The wasm's sims take the same
     pub(super) fn read_sim_play(
         &mut self,
         args: &[String],
@@ -6525,7 +6526,8 @@ impl Session {
             [rest @ .., w] if w == "withdraw" => (rest, None, true),
             _ => (args, None, false),
         };
-        let mut play = self.read_play(args)?;
+        let placed = self.placed_by_word(args)?;
+        let mut play = self.read_play(&placed)?;
         match (&mut play, bonus, withdrawn) {
             (_, None, false) => {}
             (movegen::Play::Place { score, .. }, Some(points), false) => {
