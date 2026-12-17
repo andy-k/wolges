@@ -1485,7 +1485,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "N for MOVE",
-                "in sim add, drop, pin, and against, and in endgame, move N of the last list of moves shown, as play N takes it",
+                "in sim add, drop, pin, unpin, against, remove, pause, and resume, and in endgame, move N of the last list of moves shown, as play N takes it",
             ),
         ],
     ),
@@ -5901,7 +5901,10 @@ impl Session {
     // and the rest): none for a command that names none
     fn numbers_written_out(&mut self, words: &[String]) -> error::Returns<Option<Vec<String>>> {
         let at = match (words[0].as_str(), words.get(1).map(String::as_str)) {
-            ("sim", Some("add" | "drop" | "pin" | "unpin" | "against")) => 2,
+            (
+                "sim",
+                Some("add" | "drop" | "pin" | "unpin" | "against" | "remove" | "pause" | "resume"),
+            ) => 2,
             (
                 "endgame",
                 Some("add" | "remove" | "pause" | "resume" | "draws" | "only" | "first"),
