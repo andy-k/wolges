@@ -205,6 +205,15 @@ pub enum GenMoves<'a> {
 }
 
 impl GenMoves<'_> {
+    // a tilt drawn again from rng at its level, as each turn of a tilted seat
+    // draws one; nothing is drawn when unfiltered
+    #[inline(always)]
+    pub fn tilt_by_rng<R: Rng + ?Sized>(&mut self, rng: &mut R) {
+        if let Self::Tilt { tilt, bot_level } = self {
+            tilt.tilt_by_rng(rng, *bot_level);
+        }
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn owned(&self) -> GenMoves<'static> {
         match self {

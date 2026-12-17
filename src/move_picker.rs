@@ -4758,6 +4758,17 @@ pub struct BotArgs {
         help = "the seat picks its moves as this picker would once the bag is empty [default: as its own]"
     )]
     pub endgame: Option<EndPicker>,
+    // the lowest level move_filter::Tilt::tilt_by_rng draws a tilt for: below
+    // it, the range it draws from, TILT_DENOM / 2 less 102 a level up to
+    // TILT_DENOM, is empty
+    #[arg(
+        long,
+        value_name = "LEVEL",
+        allow_negative_numbers = true,
+        value_parser = clap::value_parser!(i8).range(-5..),
+        help = "the seat's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
+    )]
+    pub tilt: Option<i8>,
 }
 
 impl BotArgs {
@@ -4776,6 +4787,7 @@ impl BotArgs {
             window: None,
             positional: None,
             endgame: None,
+            tilt: None,
         }
     }
 }
@@ -4900,6 +4912,26 @@ impl BotArgs {
         ))
     }
 
+    // how the seat's own moves are generated: through a tilt at its level,
+    // which tilt_by_rng draws again each turn, else unfiltered
+    pub fn gen_moves<N: kwg::Node>(
+        &self,
+        game_config: &game_config::GameConfig,
+        kwg: &kwg::Kwg<N>,
+    ) -> move_filter::GenMoves<'static> {
+        match self.tilt {
+            None => move_filter::GenMoves::Unfiltered,
+            Some(bot_level) => move_filter::GenMoves::Tilt {
+                tilt: move_filter::Tilt::new(
+                    game_config,
+                    kwg,
+                    move_filter::Tilt::length_importances(),
+                ),
+                bot_level,
+            },
+        }
+    }
+
     // the picker the seat hands over to once the bag is empty, if any
     pub fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
         &self,
@@ -5002,6 +5034,59 @@ mod tests {
                 .check_simmer_settings()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_tilted_bot_draws_its_tilt_again_each_turn_and_an_untilted_one_draws_nothing() {
+        use clap::Parser as _;
+        use rand::Rng as _;
+        let bot = |words: &[&str]| {
+            BotArgs::try_parse_from(std::iter::once("bot").chain(words.iter().copied()))
+        };
+        let game_config = game_config::make_english_game_config();
+        let mut words = ["AE", "AT", "EAT", "TEA", "RATE", "TEAR", "STARE"]
+            .iter()
+            .map(|word| word.bytes().map(|c| c - b'A' + 1).collect::<Vec<u8>>()[..].into())
+            .collect::<Vec<bites::Bites>>();
+        words.sort_unstable();
+        let kwg = kwg::kbwg_from_bytes_alloc(
+            build::build(
+                build::BuildContent::Gaddawg,
+                build::BuildLayout::Wolges,
+                build::BuildOrder::Sorted,
+                &words,
+            )
+            .unwrap()
+            .to_vec(),
+            false,
+        )
+        .unwrap();
+        let (mut rng, mut twin) = (
+            simmer::DefaultRng::seed_from_u64(7),
+            simmer::DefaultRng::seed_from_u64(7),
+        );
+        let mut untilted = BotArgs::hasty().gen_moves(&game_config, &kwg);
+        assert!(matches!(untilted, move_filter::GenMoves::Unfiltered));
+        untilted.tilt_by_rng(&mut rng);
+        assert_eq!(rng.next_u64(), twin.next_u64());
+        for level in [-5i8, 2] {
+            let mut tilted = bot(&["hasty", "--tilt", &level.to_string()])
+                .unwrap()
+                .gen_moves(&game_config, &kwg);
+            let mut drawn = Vec::new();
+            for _ in 0..8 {
+                tilted.tilt_by_rng(&mut rng);
+                let move_filter::GenMoves::Tilt { tilt, bot_level } = &tilted else {
+                    panic!("not tilted");
+                };
+                assert_eq!(*bot_level, level);
+                // tilt_by_rng's range for the level
+                let lo = move_filter::TILT_DENOM / 2 - i32::from(level) * 102;
+                assert!((lo..move_filter::TILT_DENOM).contains(&tilt.tilt_factor));
+                drawn.push(tilt.tilt_factor);
+            }
+            assert!(drawn.iter().any(|&factor| factor != drawn[0]), "{level}");
+        }
     }
 
     impl<N: kwg::Node, L: kwg::Node> OutInTwo<'_, N, L> {
