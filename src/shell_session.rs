@@ -670,11 +670,13 @@ impl Drop for Out {
 }
 
 // the commands that built a session, in one String, each ending where ends
-// says, so that a command logged only grows them
+// says, so that a command logged only grows them, and the file save last wrote
+// them to, if any
 #[derive(Default)]
 struct Log {
     text: String,
     ends: Vec<usize>,
+    file: Option<std::path::PathBuf>,
 }
 
 impl Log {
@@ -1447,7 +1449,12 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ("log", "list the commands that built this session"),
             (
                 "save FILE",
-                "write those commands to FILE, a new file, for source to run",
+                "write those commands to FILE, a new file or their own, for source to run, FILE then being their file",
+            ),
+            ("save FILE replace", "the same, written over any file FILE"),
+            (
+                "save",
+                "write those commands again to their file, the one save last wrote",
             ),
             (
                 "source FILE",
@@ -3847,15 +3854,26 @@ impl Session {
                 return Ok(());
             }
             "save" => {
-                let [path] = args else {
-                    return Err("save FILE".into());
+                // the commands' own file is written over, as is any file with
+                // replace; another file is written only if new
+                let own = self.log.file.clone();
+                let (path, replace) = match args {
+                    [] => (own.ok_or("save FILE: the commands have no file yet")?, true),
+                    [path] => (
+                        std::path::PathBuf::from(path),
+                        own.is_some() && file_named(path) == own,
+                    ),
+                    [path, replace] if replace == "replace" => (path.into(), true),
+                    _ => return Err("save [FILE [replace]]".into()),
                 };
-                wolges::whole_file::write_whole(path, false, |file| {
+                let path = path_to_write(path, replace);
+                wolges::whole_file::write_whole(&path, replace, |file| {
                     for line in self.log.lines() {
                         writeln!(file, "{line}")?;
                     }
                     Ok(())
                 })?;
+                self.log.file = Some(std::fs::canonicalize(&path)?);
                 self.mark_saved();
                 return Ok(());
             }
@@ -14233,6 +14251,54 @@ pub(crate) mod tests {
         run(&mut loaded, "rules english").unwrap();
         run(&mut loaded, "new 7").unwrap();
         no_file(&mut loaded);
+        std::fs::remove_file(&first).unwrap();
+        std::fs::remove_file(&second).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    // save remembers the file it last wrote, and save alone writes it again;
+    // another file that is there is written over only with replace, and
+    // becomes the file
+    #[test]
+    fn save_writes_again_to_the_commands_file() {
+        let dir = format!(
+            "{}/target/shell-save-{}",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (format!("{dir}/first.txt"), format!("{dir}/second.txt"));
+        let logged = |session: &Session| {
+            session
+                .log
+                .lines()
+                .map(|line| format!("{line}\n"))
+                .collect::<String>()
+        };
+        let mut played = session();
+        run(&mut played, "new 7").unwrap();
+        let e = run(&mut played, "save").unwrap_err();
+        assert_eq!(e.to_string(), "save FILE: the commands have no file yet");
+        run(&mut played, &format!("save {first}")).unwrap();
+        run(&mut played, "rack AETAETE").unwrap();
+        run(&mut played, "save").unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), logged(&played));
+        // its own file named again is written over
+        run(&mut played, "play 8G AET").unwrap();
+        run(&mut played, &format!("save {first}")).unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), logged(&played));
+        // another file there is refused, and with replace written over
+        std::fs::write(&second, "other").unwrap();
+        assert!(run(&mut played, &format!("save {second}")).is_err());
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "other");
+        assert!(run(&mut played, &format!("save {second} shown")).is_err());
+        run(&mut played, &format!("save {second} replace")).unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), logged(&played));
+        // the file replaced is now the commands', and the first is not
+        run(&mut played, "play pass").unwrap();
+        run(&mut played, "save").unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), logged(&played));
+        assert!(run(&mut played, &format!("save {first}")).is_err());
         std::fs::remove_file(&first).unwrap();
         std::fs::remove_file(&second).unwrap();
         std::fs::remove_dir(&dir).unwrap();
