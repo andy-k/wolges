@@ -729,7 +729,8 @@ struct Cli {
     #[arg(long, help = "your tiles, e.g. ADENOOO (? for a blank)")]
     rack: Option<String>,
     #[arg(
-        long,
+        long = "spread",
+        value_name = "POINTS",
         allow_negative_numbers = true,
         default_value_t = 0,
         help = "how many points you are AHEAD of the opponent right now (negative if you are \
