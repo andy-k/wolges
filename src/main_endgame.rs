@@ -377,6 +377,7 @@ struct Solving {
     threads: usize,
     quiet: bool,
     scoreless: [u16; 2],
+    exchanges: [i16; 2],
     peg_model: endgame::PegModel,
     peg_estimates: bool,
     peg_cuts: bool,
@@ -694,6 +695,15 @@ struct Cli {
     zeros: u16,
     #[arg(
         long,
+        value_name = "YOURS,THEIRS",
+        default_value = "0,0",
+        value_parser = exchanges_made,
+        help = "with tiles in the bag, the exchanges you and the opponent made before the \
+                position"
+    )]
+    exchanges_made: [i16; 2],
+    #[arg(
+        long,
         value_enum,
         default_value = "info-sets",
         help = "with tiles in the bag, what each player knows after the first move: \
@@ -744,6 +754,20 @@ struct Cli {
     game: game_args::GameArgs,
 }
 
+// the exchanges each player made before the position, YOURS,THEIRS, each 0 or
+// more
+fn exchanges_made(text: &str) -> Result<[i16; 2], String> {
+    let made = (text.split_once(',')).and_then(|(yours, theirs)| {
+        Some([yours.parse::<i16>().ok()?, theirs.parse::<i16>().ok()?])
+    });
+    match made {
+        Some(made) if made.iter().all(|&n| n >= 0) => Ok(made),
+        _ => Err(format!(
+            "{text:?}: YOURS,THEIRS, each a whole number, 0 or more"
+        )),
+    }
+}
+
 const WIN_PLACES: usize = 4;
 
 fn bound_pct(pct: f64) -> String {
@@ -788,6 +812,7 @@ fn main() -> error::Returns<()> {
         threads: (cli.threads).map_or_else(parallelism::available, std::num::NonZeroUsize::get),
         quiet: cli.quiet,
         scoreless: [cli.passes, cli.zeros],
+        exchanges: cli.exchanges_made,
         peg_estimates: cli.peg_estimates,
         peg_cuts: !cli.no_peg_cuts,
         peg_model: match cli.peg_model {
@@ -1868,7 +1893,7 @@ fn solve_position<N: kwg::Node>(
                     bag_size,
                     score_diff: scaled_score_diff,
                     scoreless: solving.scoreless,
-                    exchanges: [0, 0],
+                    exchanges: solving.exchanges,
                     model: solving.peg_model.clone(),
                     opponent_known: Vec::new(),
                 },
@@ -2093,6 +2118,17 @@ fn solve_position<N: kwg::Node>(
 
 #[cfg(test)]
 mod tests {
+    // the exchanges made are read as yours then theirs, one value with a comma
+    // between; any other form, or a count below 0, refused
+    #[test]
+    fn the_exchanges_made_read_yours_then_theirs() {
+        assert_eq!(super::exchanges_made("1,2"), Ok([1, 2]));
+        assert_eq!(super::exchanges_made("0,0"), Ok([0, 0]));
+        for bad in ["1", "1,2,3", "-1,2", "1,x", ""] {
+            assert!(super::exchanges_made(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn a_positive_bound_never_shows_as_zero() {
         assert_eq!(super::bound_pct(12.5), "12.5000");
@@ -2125,6 +2161,7 @@ mod tests {
             threads: 1,
             quiet: true,
             scoreless: [0, 0],
+            exchanges: [0, 0],
             peg_model: endgame::PegModel::RandomDraws,
             peg_estimates: false,
             peg_cuts: true,
