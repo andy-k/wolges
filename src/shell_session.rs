@@ -976,8 +976,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks)",
             ),
             (
-                "rules NAME|FILE [jumbled]",
-                "play by a bundled preset's rules or a preset file's (tiles, board, rack size, ...), ending the game; with jumbled, its tiles and board under the jumbled rules, a word's letters played in any order",
+                "rules NAME [jumbled]",
+                "play by a bundled preset's rules (tiles, board, rack size, ...), ending the game; with jumbled, its tiles and board under the jumbled rules, a word's letters played in any order",
             ),
             (
                 "new [SEED]",
@@ -2707,7 +2707,7 @@ impl Session {
         // that home directory, the line logged as typed (none of these
         // commands takes another word starting with ~)
         const NAMES_FILES: &[&str] = &[
-            "cd", "cgp", "evict", "gcg", "infer", "leaves", "lexicon", "prune", "rules", "save",
+            "cd", "cgp", "evict", "gcg", "infer", "leaves", "lexicon", "prune", "save",
         ];
         let from_home;
         let words = if NAMES_FILES.contains(&words[0].as_str())
@@ -2804,12 +2804,11 @@ impl Session {
                 let (name, jumbled) = match args {
                     [name] => (name, false),
                     [name, jumbled] if jumbled == "jumbled" => (name, true),
-                    _ => return Err("rules NAME|FILE [jumbled]".into()),
+                    _ => return Err("rules NAME [jumbled]".into()),
                 };
-                // made from what the line gives each time it runs, a file read
-                // as it is now
+                // made from what the line gives each time it runs
                 let game_config = game_config::Options {
-                    preset: name,
+                    preset: game_config::Source::Name(name),
                     tiles: None,
                     board: None,
                     rack_size: None,

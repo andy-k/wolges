@@ -139,7 +139,7 @@ solves an empty bag as an endgame and chooses a move with tiles in the bag
 as a pre-endgame. --score-diff is the number of points the mover leads by,
 and is added to the future margin to evaluate the outcome.
 
-Use --preset, --tiles, --board, --rack-size, --jumbled, --players,
---bingo-bonus, --zeros-to-end, --passes-to-end, --exchange-limit, and
---exchanges to specify the game (see lab/leavegen.txt). Use --kbwg for a
+Use --preset or --preset-file, --tiles, --board, --rack-size, --jumbled,
+--players, --bingo-bonus, --zeros-to-end, --passes-to-end, --exchange-limit,
+and --exchanges to specify the game (see lab/leavegen.txt). Use --kbwg for a
 word graph with wider node indices. This command takes two seats.
