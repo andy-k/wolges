@@ -974,8 +974,12 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "the computer plays seat N, its rack hidden, moving when its turn comes (with sim N, by a sim of N iterations)",
     ),
     (
-        "nickname N NICKNAME [FULL NAME]",
-        "player N's nickname and full name in GCG (pN and player N if not given)",
+        "nick N NAME [--nick NICK]",
+        "name player N in this game and its GCG: NAME the full name (in quotes if it has spaces), NICK the nickname (NAME without its spaces if not given)",
+    ),
+    (
+        "nick N --nick NICK",
+        "name player N by the nickname NICK alone, with no full name, as a GCG may",
     ),
     (
         "bot",
@@ -3042,25 +3046,54 @@ impl Session {
                 self.show()?;
                 String::new()
             }
-            "nickname" => {
-                const USAGE: &str = "nickname N NICKNAME [FULL NAME]";
-                let [n, nickname, full @ ..] = args else {
-                    return Err(USAGE.into());
+            "nick" => {
+                const USAGE: &str = "nick N NAME [--nick NICK], or nick N --nick NICK";
+                // the flag goes anywhere after nick, once, and takes the word
+                // after it, which is no flag
+                let (mut nick, mut rest) = (None, Vec::new());
+                let mut words = args.iter();
+                while let Some(word) = words.next() {
+                    match word.as_str() {
+                        "--nick" if nick.is_some() => return Err(USAGE.into()),
+                        "--nick" => {
+                            let value = words.next().filter(|value| !value.starts_with("--"));
+                            nick = Some(value.ok_or(USAGE)?);
+                        }
+                        _ => rest.push(word),
+                    }
+                }
+                // with no NAME, the nickname alone, and no full name
+                let (n, name) = match rest[..] {
+                    [n, name] => (n, Some(name)),
+                    [n] if nick.is_some() => (n, None),
+                    _ => return Err(USAGE.into()),
                 };
                 let n = n.parse::<usize>().map_err(|_| USAGE)?;
                 if !(1..=self.seats.len()).contains(&n) {
                     return Err(format!("player 1 to {}", self.seats.len()).into());
                 }
-                // a move's line starts with the nickname, so it must fit there
-                if nickname.contains(':') || nickname.starts_with(['#', '>']) {
-                    return Err("a nickname cannot hold a colon or start with # or >".into());
-                }
-                let full = if full.is_empty() {
-                    format!("player {n}")
-                } else {
-                    full.join(" ")
+                // the full name, its words a space apart as GCG keeps them
+                let full = name.map_or_else(String::new, |name| {
+                    name.split_whitespace().collect::<Vec<_>>().join(" ")
+                });
+                let nickname = match nick {
+                    Some(nick) => nick.clone(),
+                    None => full.split_whitespace().collect(),
                 };
-                self.names[n - 1] = Some((nickname.clone(), full));
+                if (name.is_some() && full.is_empty()) || nickname.is_empty() {
+                    return Err(USAGE.into());
+                }
+                // a move's line starts with the nickname, so it must fit there
+                if nickname.contains(char::is_whitespace)
+                    || nickname.contains(':')
+                    || nickname.starts_with(['#', '>'])
+                {
+                    return Err(
+                        "a nickname is one word, with no colon, not starting with # or > (--nick NICK gives one)"
+                            .into(),
+                    );
+                }
+                self.names[n - 1] = Some((nickname, full));
                 String::new()
             }
             "time" => {
@@ -5648,6 +5681,21 @@ impl Session {
         self.run_one(line, &words)
     }
 
+    // run, as run_line runs it, the nick command that names a seat so (by its
+    // nickname alone where it has no full name), its words quoted in the line
+    // logged as source splits them
+    fn run_nick(&mut self, seat: usize, nickname: &str, full: &str) -> error::Returns<()> {
+        let n = (seat + 1).to_string();
+        if full.is_empty() {
+            let line = format!("nick {n} --nick {}", quoted(nickname));
+            let words = ["nick", &n, "--nick", nickname].map(String::from);
+            return self.run_one(&line, &words);
+        }
+        let line = format!("nick {n} {} --nick {}", quoted(full), quoted(nickname));
+        let words = ["nick", &n, full, "--nick", nickname].map(String::from);
+        self.run_one(&line, &words)
+    }
+
     // a GCG file's line, as run_line runs it; one only a nonstandard game
     // takes turns nonstandard on first, then runs again
     fn run_file_line(&mut self, line: &str) -> error::Returns<()> {
@@ -5688,10 +5736,10 @@ impl Session {
         let loaded = (|| -> error::Returns<()> {
             self.run_line(&format!("new {seed}"))?;
             // the players' nicknames and full names, as the file gives them
+            // (a nickname alone has no full name)
             for gcg_move in moves {
                 if let GcgKind::Player(nickname, full) = &gcg_move.kind {
-                    let line = format!("nickname {} {nickname} {full}", gcg_move.seat + 1);
-                    self.run_line(line.trim_end())?;
+                    self.run_nick(gcg_move.seat, nickname, full)?;
                 }
             }
             let mut lines = vec![false; self.seats.len()];
@@ -5959,7 +6007,12 @@ impl Session {
                     format!("two players are {nickname}: give one another nickname").into(),
                 );
             }
-            text.push_str(&format!("#player{} {nickname} {full}\n", seat + 1));
+            // a player named by a nickname alone has no full name
+            let named = match full.is_empty() {
+                true => nickname.clone(),
+                false => format!("{nickname} {full}"),
+            };
+            text.push_str(&format!("#player{} {named}\n", seat + 1));
             nicknames.push(nickname);
         }
         if let Some(lexicon) = self.lexicon_name() {
@@ -7235,6 +7288,24 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
     Ok(moves)
 }
 
+// a word as a line holds it for the shell to split back into that word: as it
+// is if it has no space, quote, backslash, #, or & (which at a line's end puts
+// it in the background); else in double quotes if it has no double quote or
+// backslash (in double quotes, a double quote ends them and a backslash
+// escapes); else in single quotes, each single quote in it written as "'"
+// between them
+fn quoted(word: &str) -> String {
+    let special = |c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '\\' | '#' | '&');
+    if !word.is_empty() && !word.contains(special) {
+        word.to_string()
+    } else if !word.contains(['"', '\\']) {
+        format!("\"{word}\"")
+    } else {
+        let parts = word.split('\'').map(|part| format!("'{part}'"));
+        parts.collect::<Vec<_>>().join("\"'\"")
+    }
+}
+
 // an error message, prefixed with the number of the GCG line it is about
 fn on_line(line_number: usize, what: impl std::fmt::Display) -> String {
     format!("line {line_number}: {what}")
@@ -7639,6 +7710,35 @@ pub(crate) mod tests {
             .map(String::from)
             .collect::<Vec<_>>();
         session.run(line, &words, true).map(|_| ())
+    }
+
+    // a line as typed, its words split as the shell splits them (quotes
+    // grouping a word)
+    pub(crate) fn run_split(session: &mut Session, line: &str) -> error::Returns<()> {
+        let words = shell_words::split(line)?;
+        session.run(line, &words, true).map(|_| ())
+    }
+
+    // a word quoted is split back into that word
+    #[test]
+    fn a_word_quoted_splits_back_whole() {
+        for word in [
+            "ann",
+            "Ann Lee",
+            "O'Neil",
+            "say \"hi\"",
+            "a\\b",
+            "it's \"q\"",
+            "x&",
+            "#c",
+            "",
+        ] {
+            let line = format!("nick 1 {}", quoted(word));
+            let words = shell_words::split(&line).unwrap();
+            assert_eq!(words, ["nick", "1", word], "{line}");
+        }
+        assert_eq!(quoted("ann"), "ann");
+        assert_eq!(quoted("Ann Lee"), "\"Ann Lee\"");
     }
 
     // a line as source reads it from a file
@@ -9623,7 +9723,10 @@ pub(crate) mod tests {
         assert!(log_of(&second)[0].starts_with("new "));
         assert_eq!(
             log_of(&second)[1..3],
-            ["nickname 1 p1 player 1", "nickname 2 p2 player 2"]
+            [
+                r#"nick 1 "player 1" --nick p1"#,
+                r#"nick 2 "player 2" --nick p2"#
+            ]
         );
         assert_eq!(log_of(&second).len(), 3 + 2 * 5 + 2);
         assert_eq!(log_of(&second)[3..5], ["rack AETAETE", "play 8G AT"]);
@@ -10046,22 +10149,30 @@ pub(crate) mod tests {
     #[inline]
     fn players_nicknamed_go_out_as_gcg_and_come_back() {
         let mut first = session();
-        run(&mut first, "nickname 1 ann Ann Example").unwrap();
-        run(&mut first, "nickname 2 bob").unwrap();
-        for bad in [
-            "nickname 3 cy",
-            "nickname 1 a:b",
-            "nickname 1 #c",
-            "nickname 1",
-        ] {
-            assert!(run(&mut first, bad).is_err(), "{bad}");
-        }
         for line in GAME {
             run(&mut first, line).unwrap();
         }
+        run_split(&mut first, r#"nick 1 "Ann Example" --nick ann"#).unwrap();
+        run(&mut first, "nick 2 bob").unwrap();
+        for bad in [
+            "nick 3 cy",
+            "nick 1 a:b",
+            "nick 1 #c",
+            "nick 1",
+            "nick 1 Ann Example",
+            r#"nick 1 "a b" --nick "c d""#,
+            "nick 1 ann --nick",
+            "nick 1 ann --nick a --nick b",
+            "nick 1 --nick a --nick",
+            "nick 1 --nick",
+            "nick 1 ann --nick --nick",
+            "nickname 1 ann",
+        ] {
+            assert!(run_split(&mut first, bad).is_err(), "{bad}");
+        }
         let text = first.gcg_text().unwrap();
         assert!(
-            text.contains("\n#player1 ann Ann Example\n#player2 bob player 2\n"),
+            text.contains("\n#player1 ann Ann Example\n#player2 bob bob\n"),
             "{text}"
         );
         assert!(text.contains("\n>ann: AETAETE 8G AT +4 4\n"), "{text}");
@@ -10071,8 +10182,12 @@ pub(crate) mod tests {
         assert_eq!(second.gcg_text().unwrap(), text);
         // a move's line tells its player by the nickname alone, so two players
         // cannot share one
-        run(&mut second, "nickname 2 ann").unwrap();
+        run(&mut second, "nick 2 ann").unwrap();
         assert!(second.gcg_text().is_err());
+        // a nickname alone gives no full name
+        run(&mut second, "nick 2 --nick cy").unwrap();
+        let text = second.gcg_text().unwrap();
+        assert!(text.contains("\n#player2 cy\n"), "{text}");
     }
 
     #[test]
@@ -12899,14 +13014,14 @@ pub(crate) mod tests {
     fn gcg_save_writes_the_whole_game_unless_shown() {
         let mut played = session();
         for line in [
-            "nickname 1 ann Ann Lee",
             "new 7",
+            r#"nick 1 "Ann Lee" --nick ann"#,
             "rack AETAETE",
             "play 8G AET",
             "play pass",
             "goto end",
         ] {
-            run(&mut played, line).unwrap();
+            run_split(&mut played, line).unwrap();
         }
         let whole = played.gcg_text().unwrap();
         assert!(whole.contains("#player1 ann Ann Lee\n"), "{whole}");
