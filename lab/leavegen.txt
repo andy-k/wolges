@@ -1100,7 +1100,7 @@ Options, each written before the counts:
   --no-forcing  turn off autoplay's full-rack forcing, reverting to plain
                 natural sampling (ignored under --gilles and --census)
   --full        also write the full-length leaves (what dynamic leaves read)
-  --klv-format N  the klv written: 2 (klv2, the default), 1, or 16
+  --klv-format N  the klv written: 2 (klv2), 1, or 16 (default: 2)
 
 RUNNING GENBLEND.SH
 
@@ -1123,16 +1123,16 @@ nothing downstream reads it.
 
 Options:
   --generations N[:S],...
-                    the self-play generations, as above (default
+                    the self-play generations, as above (default:
                     10000000,10000000)
-  --recipe RECIPE   board counts for the census stage (default 3x256,2048)
+  --recipe RECIPE   board counts for the census stage (default: 3x256,2048)
   --weight W        how much of the self-play table the mix takes, 0 being the
-                    census alone and 1 self-play alone (default 0.5)
+                    census alone and 1 self-play alone (default: 0.5)
   --census-seed S   fix the census stage's seed so that stage is reproducible
   --seed S          fix the self-play generations' seeds: S for the first, one
                     more for each after it, so that with --census-seed and no
                     rack forced every stage plays as it did
-  --threads N       worker threads for every leave run (default every core)
+  --threads N       worker threads for every leave run (default: every core)
   and the game options, as for genleaves.sh
 
 

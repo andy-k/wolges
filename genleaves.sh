@@ -33,8 +33,8 @@ bash allows this syntax:
 options (each switch, a flag with no value, also takes its twin: --no-full for
 --full, --forcing for --no-forcing; the later of the two wins):
   --full        generate full-rack leaves
-  --klv-format N  the klv buildlex writes: 2 (klv2, default), 1 (klv, not
-                recommended), or 16 (klv16)
+  --klv-format N  the klv buildlex writes: 2 (klv2), 1 (klv, not recommended),
+                or 16 (klv16) (default: 2)
   --logs        log complete games (not recommended if not needed)
   --no-forcing  disable full-rack forcing (on by default for autoplay). by
                 default the autoplay path forces each undersampled full rack to
@@ -72,7 +72,7 @@ options (each switch, a flag with no value, also takes its twin: --no-full for
                 which plays with no leaves
   --leave-bin PATH  run this leave binary (a profile-guided build, say) in
                 place of cargo run --release --bin leave
-  the game, as leave takes it (see leave --help): --preset NAME (default
+  the game, as leave takes it (see leave --help): --preset NAME (default:
   english) or --preset-file FILE, --tiles NAME or --tiles-file FILE,
   --board NAME or --board-file FILE, and each rules key of a preset file:
   --rules classic|jumbled|woadwage|jumbled-woadwage, --rack-size N,
