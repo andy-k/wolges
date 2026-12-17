@@ -6,25 +6,20 @@
 use std::alloc::GlobalAlloc;
 use wolges::{endgame, error};
 
-// count every block of at least a page that the program holds, as it is
-// allocated and freed, for --max-memory
+// count every block that the program holds, as it is allocated and freed, for
+// --max-memory
 struct Counting;
 
 static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-// the bytes of a page
-const COUNTED: usize = 4096;
-
 // add a block's bytes to the count when it is allocated, or take them off when
-// it is freed, if it is big enough to count
+// it is freed
 #[inline(always)]
 fn count(size: usize, taken: bool) {
-    if size >= COUNTED {
-        if taken {
-            HELD.fetch_add(size, std::sync::atomic::Ordering::Relaxed);
-        } else {
-            HELD.fetch_sub(size, std::sync::atomic::Ordering::Relaxed);
-        }
+    if taken {
+        HELD.fetch_add(size, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        HELD.fetch_sub(size, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
