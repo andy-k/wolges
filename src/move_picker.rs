@@ -4711,6 +4711,7 @@ pub struct BotArgs {
     #[arg(
         long = "winpct",
         value_name = "TABLE",
+        value_hint = clap::ValueHint::FilePath,
         help = "the player reads unfinished games' win chances from this win% table"
     )]
     pub win_pct: Option<String>,
@@ -4764,6 +4765,7 @@ pub struct BotArgs {
     #[arg(
         long,
         value_name = "FILE",
+        value_hint = clap::ValueHint::FilePath,
         help = "the player adds to each of its moves' equity the positional term of this values file"
     )]
     pub positional: Option<String>,
