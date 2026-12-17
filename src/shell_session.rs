@@ -1092,6 +1092,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("z", "short for pause"),
     ("kz", "short for kibitz"),
     ("<, >, g", "short for back, forward, and goto"),
+    ("adj", "short for adjust"),
     (
         "+N",
         "short for bonus N: +5 twice gives the last move's player 10 more points",
@@ -2218,6 +2219,7 @@ impl Session {
             "<" => Some("back"),
             ">" => Some("forward"),
             "g" => Some("goto"),
+            "adj" => Some("adjust"),
             _ => None,
         };
         if let Some(longer) = longer {
@@ -11819,5 +11821,17 @@ mod tests {
         run(&mut session, "goto end").unwrap();
         assert_eq!(session.game.as_ref().unwrap().at, 2);
         assert!(run(&mut session, "goto last").is_err());
+    }
+
+    // adj is adjust
+    #[test]
+    fn adj_is_adjust() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AET", "play pass"] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "goto 1").unwrap();
+        run(&mut session, "adj 2").unwrap();
+        assert_eq!(session.game.as_ref().unwrap().turns[0].adjust(), 2);
     }
 }
