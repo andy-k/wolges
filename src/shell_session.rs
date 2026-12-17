@@ -999,6 +999,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "say how the rules take each word: yes or no, or under woadwage rules each way it reads as two words joined (A+B)",
     ),
     (
+        "value TILES...",
+        "say each leave's value in the leave values read",
+    ),
+    (
         "hooks",
         "list each empty square beside a tile with the letters a tile placed there may be to make a word across and down (none if no letter does)",
     ),
@@ -3237,6 +3241,7 @@ impl Session {
             }
             "hooks" => return self.hooks(args, &mut std::io::stdout()),
             "check" => return self.check(args, &mut std::io::stdout()),
+            "value" => return self.value(args, &mut std::io::stdout()),
             "score" => return self.score(args, &mut std::io::stdout()),
             "prune" => return self.prune(args, &mut std::io::stdout()),
             "memory" => return self.memory_command(args, &mut std::io::stdout()),
