@@ -235,14 +235,16 @@ fn time_rows(rows: &mut Vec<String>, turns: &[Turn], totals: &[i32], names: &[(S
 }
 
 // a move as the moves list gives it: whether it is ahead of the one shown, its
-// number, its player's nickname, their rack as show prints it, its coordinate
-// (or Exch., or Pass), its tiles, its score, and its player's total after it;
-// what is said of it after the total (every other word it formed, taken back,
-// a challenge's bonus, a misscore); the words it formed that the lexicon
-// lacks; and its rows under it (notes, penalties, and the end of the game)
+// number, its player's seat and nickname, their rack as show prints it, its
+// coordinate (or Exch., or Pass), its tiles, its score, and its player's total
+// after it; what is said of it after the total (every other word it formed,
+// taken back, a challenge's bonus, a misscore); the words it formed that the
+// lexicon lacks; and its rows under it (notes, penalties, and the end of the
+// game)
 struct ListedMove {
     ahead: bool,
     number: usize,
+    seat: usize,
     player: String,
     rack: String,
     coordinate: String,
@@ -1118,6 +1120,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (
                 "list",
                 "list the moves, a row each, its columns lined up (number, player's nickname, rack, coordinate, tiles, score, total), then every other word it formed; under each the words it formed that the lexicon lacks (whether they stood or were taken back), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
+            ),
+            (
+                "list sheet",
+                "list the moves as a scoresheet: a column a player and a row a turn, each move's rack, coordinate, tiles, score, and total in its player's column, the rows that are not a move under its turn; where the terminal is too narrow for the columns, as list lists them",
             ),
             (
                 "show",
@@ -3732,7 +3738,7 @@ impl Session {
             }
             "show" => return self.show(),
             "board" => return self.board(),
-            "list" => return self.list(),
+            "list" => return self.list(args),
             "pause" => {
                 if !args.is_empty() {
                     return Err("pause takes nothing more".into());
@@ -4827,8 +4833,14 @@ impl Session {
         self.over_row()
     }
 
-    // the moves, a row each
-    fn list(&mut self) -> error::Returns<()> {
+    // the moves, a row each (move_rows), or with sheet, as a scoresheet
+    // (move_sheet)
+    fn list(&mut self, args: &[String]) -> error::Returns<()> {
+        let sheet = match args {
+            [] => false,
+            [sheet] if sheet == "sheet" => true,
+            _ => return Err("list, or list sheet".into()),
+        };
         if !self.printing {
             return Ok(());
         }
@@ -4836,7 +4848,12 @@ impl Session {
             writeln!(self.out(), "no game: new to start one")?;
             return Ok(());
         }
-        self.move_rows(&mut self.out())
+        if !sheet {
+            return self.move_rows(&mut self.out());
+        }
+        // the terminal's columns as the line was typed, 0 when not known
+        let size = crate::TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+        self.move_sheet(&mut self.out(), usize::try_from(size >> 32).unwrap_or(0))
     }
 
     // the main word of the last play of tiles before the position shown, to be
@@ -4917,6 +4934,114 @@ impl Session {
     fn move_rows(&mut self, out: &mut impl Write) -> error::Returns<()> {
         let (moves, last) = self.listed_moves()?;
         write_move_rows(out, &moves, &last)
+    }
+
+    // the moves list as a scoresheet (list sheet): a column a player, headed
+    // by them, and a row a turn, each player's move of it in their column
+    // (marked ~ ahead of the one shown): its rack, coordinate, tiles, score,
+    // and total, each padded to its widest entry in that player's column, the
+    // columns apart by a bar; under the turn, across the columns, each of its
+    // moves' rows that are not a move (what is said of it, the words it formed
+    // that the lexicon lacks, its notes, its penalties, and the end of the
+    // game); last, the rows after the last move. Where the turns' rows are
+    // wider than the terminal's columns (0, not a terminal, has no limit), the
+    // moves list as list gives it
+    fn move_sheet(&mut self, out: &mut impl Write, columns: usize) -> error::Returns<()> {
+        let (moves, last) = self.listed_moves()?;
+        let seats = self.seats.len();
+        // the turns, each its moves by seat: a move starts a turn where its
+        // seat or a seat after it has moved in the last one
+        let mut turns = Vec::<Vec<Option<usize>>>::new();
+        for (at, listed) in moves.iter().enumerate() {
+            match turns.last_mut() {
+                Some(turn) if turn[listed.seat..].iter().all(Option::is_none) => {
+                    turn[listed.seat] = Some(at);
+                }
+                _ => {
+                    let mut turn = vec![None; seats];
+                    turn[listed.seat] = Some(at);
+                    turns.push(turn);
+                }
+            }
+        }
+        let sheet_cells = |listed: &ListedMove| {
+            let [_, _, rack, coordinate, tiles, score, total] = listed.cells();
+            [rack, coordinate, tiles, score, total]
+        };
+        let widths = (0..seats)
+            .map(|seat| {
+                let played = moves.iter().filter(|listed| listed.seat == seat);
+                column_widths(played.map(sheet_cells))
+            })
+            .collect::<Vec<_>>();
+        // each over the rack, past the mark: the player's nickname, as the
+        // score lines under the board give it
+        let heads = (0..seats)
+            .map(|seat| format!(" {}", self.nickname(seat)))
+            .collect::<Vec<_>>();
+        // a cell: its mark, then its five columns a space apart
+        let cell_widths = (widths.iter().zip(&heads))
+            .map(|(widths, head)| (1 + widths.iter().sum::<usize>() + 4).max(printed_width(head)))
+            .collect::<Vec<_>>();
+        let wn = printed_width(&turns.len().to_string());
+        // the number, its dot and space, the cells, and a bar between
+        let wide = wn + 2 + cell_widths.iter().sum::<usize>() + 3 * (seats - 1);
+        if columns != 0 && wide > columns {
+            return write_move_rows(out, &moves, &last);
+        }
+        let indent = " ".repeat(wn + 2);
+        // a row of cells, each padded to its width, a bar between, up to its
+        // last cell not empty, with no space at its end
+        let row = |out: &mut dyn Write, first: &str, cells: &[String]| {
+            let mut line = first.to_string();
+            let filled = cells.iter().rposition(|cell| !cell.is_empty());
+            let cells = &cells[..filled.map_or(0, |at| at + 1)];
+            for (seat, (cell, &width)) in cells.iter().zip(&cell_widths).enumerate() {
+                if seat > 0 {
+                    line.push_str(" | ");
+                }
+                line.push_str(&format!("{cell:<width$}"));
+            }
+            writeln!(out, "{}", line.trim_end())
+        };
+        if !turns.is_empty() {
+            row(out, &indent, &heads)?;
+        }
+        for (number, turn) in turns.iter().enumerate() {
+            let cells = (turn.iter().zip(&widths))
+                .map(|(at, widths)| {
+                    let Some(at) = at else {
+                        return String::new();
+                    };
+                    let listed = &moves[*at];
+                    let [rack, coordinate, tiles, score, total] = sheet_cells(listed);
+                    let [wr, wc, wt, ws, wo] = *widths;
+                    let mark = if listed.ahead { '~' } else { ' ' };
+                    format!(
+                        "{mark}{rack:<wr$} {coordinate:<wc$} {tiles:<wt$} {score:>ws$} {total:>wo$}"
+                    )
+                })
+                .collect::<Vec<_>>();
+            row(out, &format!("{:>wn$}. ", number + 1), &cells)?;
+            for listed in turn.iter().flatten().map(|&at| &moves[at]) {
+                let mut said = listed.said.clone();
+                if !listed.phonies.is_empty() {
+                    said.push(format!("not in the lexicon: {}", listed.phonies));
+                }
+                if !said.is_empty() {
+                    let said = said.join("; ");
+                    // the player named as its column is headed
+                    writeln!(out, "{indent}{}: {said}", self.nickname(listed.seat))?;
+                }
+                for row in &listed.under {
+                    writeln!(out, "{indent}{row}")?;
+                }
+            }
+        }
+        for row in &last {
+            writeln!(out, "{indent}{row}")?;
+        }
+        Ok(())
     }
 
     // the moves of the game as the moves list gives them, then the rows after
@@ -5014,6 +5139,7 @@ impl Session {
             moves.push(ListedMove {
                 ahead: i >= game.at,
                 number: i + 1,
+                seat: mover,
                 player: self.nickname(mover).to_string(),
                 rack,
                 coordinate: coordinate.to_string(),
@@ -12983,6 +13109,120 @@ pub(crate) mod tests {
             ["AB".into(), "10".into()],
         ]);
         assert_eq!(widths, [3, 2]);
+    }
+
+    // the move list of a session as list sheet prints it, at a terminal of
+    // these columns
+    fn sheet(session: &mut Session, columns: usize) -> String {
+        let mut out = Vec::new();
+        session.move_sheet(&mut out, columns).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    #[inline]
+    fn list_sheet_gives_a_column_a_player_and_a_row_a_turn() {
+        // three moves and a pass: two turns, under each the rows that are not
+        // a move (the words its moves formed, a penalty, a note)
+        let mut session = session();
+        for line in GAME
+            .iter()
+            .chain(&["play pass", "penalty 1 5", "note well"])
+        {
+            run(&mut session, line).unwrap();
+        }
+        let text = sheet(&mut session, 0);
+        let lines = text.lines().collect::<Vec<_>>();
+        // each player's name over their racks, past the mark
+        assert!(lines[0].starts_with("    p1 "), "{text}");
+        assert!(lines[0].ends_with(" |  p2"), "{text}");
+        assert!(lines[1].starts_with("1.  "), "{text}");
+        assert!(lines[1].contains(" 8G AT "), "{text}");
+        assert!(lines[1].contains(" | "), "{text}");
+        // player 2's coordinates padded to the widest, Pass
+        assert!(lines[1].contains(" 9H   EA "), "{text}");
+        assert_eq!(lines[2], "   p2: also TE", "{text}");
+        assert!(lines[3].starts_with("2.  "), "{text}");
+        assert!(lines[3].contains(" H8 (TE)A "), "{text}");
+        assert!(lines[3].contains(" Pass "), "{text}");
+        assert!(lines[4].starts_with("   penalty: p1 -5 (total "), "{text}");
+        assert_eq!(lines[5], "   note: well", "{text}");
+        assert_eq!(lines.len(), 6, "{text}");
+        // the bars line up
+        let bar = |line: &str| line.find(" | ").unwrap();
+        assert_eq!(bar(lines[0]), bar(lines[1]), "{text}");
+        assert_eq!(bar(lines[1]), bar(lines[3]), "{text}");
+        // as wide as the terminal it fits; narrower, it is the moves list
+        let wide = lines.iter().map(|line| printed_width(line)).max().unwrap();
+        assert_eq!(sheet(&mut session, wide), text);
+        assert_eq!(sheet(&mut session, wide - 1), listed(&mut session));
+        // list takes sheet and nothing else
+        run(&mut session, "list sheet").unwrap();
+        run(&mut session, "l sheet").unwrap();
+        assert!(run(&mut session, "list what").is_err());
+        // each player is headed by this game's nickname, not by a default one
+        // set since
+        run_split(&mut session, r#"nick 1 "Ann Example" --nick ann"#).unwrap();
+        run(&mut session, "nick --default 2 oppo").unwrap();
+        let text = sheet(&mut session, 0);
+        let head = text.lines().next().unwrap();
+        assert!(head.starts_with("    ann "), "{text}");
+        assert!(head.ends_with(" |  p2"), "{text}");
+    }
+
+    #[test]
+    #[inline]
+    fn list_sheet_gives_a_phony_taken_back_and_the_end_under_its_turn() {
+        let mut session = session();
+        for line in [
+            "new 7",
+            "rack AETAETE",
+            "play 8G ATE",
+            "rack EEEE",
+            "play J7 EEEE",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        run(&mut session, "challenge").unwrap();
+        let text = sheet(&mut session, 0);
+        let said = "p2: also ATEE; taken back; not in the lexicon: EEEE, ATEE";
+        assert_eq!(
+            text.lines().nth(2),
+            Some(&format!("   {said}")[..]),
+            "{text}"
+        );
+        // a named player's rows under the turn are named as their column is
+        run(&mut session, "nick 2 bob").unwrap();
+        let text = sheet(&mut session, 0);
+        let said = said.replacen("p2", "bob", 1);
+        assert_eq!(
+            text.lines().nth(2),
+            Some(&format!("   {said}")[..]),
+            "{text}"
+        );
+        // a turn player 2 has not played yet ends at player 1's move (TEA for
+        // 3, 7 in all)
+        let mut session = self::session();
+        for line in GAME {
+            run(&mut session, line).unwrap();
+        }
+        let text = sheet(&mut session, 0);
+        let turn = text.lines().find(|line| line.starts_with("2. "));
+        assert!(turn.unwrap().ends_with(" 3 7"), "{text}");
+        // six passes end the game, each rack left counting, then 10 points of
+        // time off player 1: the end rows close the sheet, under the last turn
+        let mut session = small_endgame_loaded();
+        for _ in 0..6 {
+            run(&mut session, "play pass").unwrap();
+        }
+        run(&mut session, "time 1 10").unwrap();
+        let text = sheet(&mut session, 0);
+        let lines = text.lines().collect::<Vec<_>>();
+        assert!(lines[3].starts_with("3.  "), "{text}");
+        assert!(lines[4].starts_with("   end: p1 ("), "{text}");
+        assert!(lines[5].starts_with("   end: p2 ("), "{text}");
+        let time = format!("   time: p1 -10 (total {})", final_of(&session, 0));
+        assert_eq!(lines[6..], [time], "{text}");
     }
 
     // the move list of a session, as list prints it
