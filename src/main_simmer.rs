@@ -142,10 +142,7 @@ struct Cli {
         help = "how deep --emptying-moves searches what follows each move that empties the bag"
     )]
     emptying_plies: Option<std::num::NonZeroU8>,
-    #[arg(
-        long,
-        help = "the simulation's seed; prints the one it picks if omitted"
-    )]
+    #[arg(long, help = "the simulation's seed, printed; random if omitted")]
     seed: Option<u64>,
     #[command(flatten)]
     game: game_args::GameArgs,
