@@ -17190,7 +17190,7 @@ struct RcsWalk {
 
 // how many entries of a walk's list RcsGeometry's record and right copy when
 // the walk holds no more (the rest dropped or never read)
-const RCS_COPIED: usize = 8;
+const RCS_COPIED: usize = crate::racks::MAX_RACK_SIZE as usize;
 
 // whether a kept lane's input is the lane's: as arrays of the board's side
 // when it is fixed, every element compared and folded without a branch
