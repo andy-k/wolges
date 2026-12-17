@@ -123,8 +123,8 @@ impl Session {
     // a sim of the position shown, with no candidates, its rollouts playing
     // plies after a candidate, drawn from seed as part of parts, with the
     // opponents passing in them if so, and the opponent holding what is given;
-    // the side to move, if its seat is given, known to hold its rack (the rest
-    // drawn on each iteration); on every core
+    // the side to move, if its player is given, known to hold its rack (the
+    // rest drawn on each iteration); on every core
     fn begin_sim(
         &mut self,
         opponent: sim::OpponentTiles<'_>,
@@ -217,9 +217,9 @@ impl Session {
                 return Err("no game: new first".into());
             }
             let (kept, packed) = self.sim_leaves(false)?;
-            let next = (usize::from(self.state.turn) + 1) % self.seats.len();
+            let next = (usize::from(self.state.turn) + 1) % self.players.len();
             let inferred = (packed.into_iter())
-                .find(|held| usize::from(held.seat) == next)
+                .find(|held| usize::from(held.player) == next)
                 .map(|held| (held.leaves, held.racks));
             let opponent = sim::OpponentTiles {
                 known: &[],

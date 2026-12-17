@@ -4,9 +4,9 @@ use super::{bites, build, endgame, error, game_config, kwg, move_picker, movegen
 
 // whether a graph of the lexicon pruned for a board pays for this many
 // searches on it (none counting as one), as a sim decides it for itself: by
-// the bag the tiles off the board leave once every seat holds a full rack, and
-// whether a blank is off the board, the searches taken as the decisions that
-// share the graph, each of no limit on its iterations
+// the bag the tiles off the board leave once every player holds a full rack,
+// and whether a blank is off the board, the searches taken as the decisions
+// that share the graph, each of no limit on its iterations
 pub fn pays(game_config: &game_config::GameConfig, board_tiles: &[u8], uses: usize) -> bool {
     let alphabet = game_config.alphabet();
     let on_board = board_tiles.iter().filter(|&&tile| tile != 0).count();
@@ -95,8 +95,8 @@ mod tests {
     use super::*;
     use crate::klv;
 
-    // on boards of every bag, the bag the board leaves once each seat holds a
-    // full rack, and whether a blank is still off it, decide as a sim's own
+    // on boards of every bag, the bag the board leaves once each player holds
+    // a full rack, and whether a blank is still off it, decide as a sim's own
     // decision does, the uses its threads, none counting as one
     #[test]
     fn a_prune_pays_as_a_sim_decides_for_the_bag_the_board_leaves() {

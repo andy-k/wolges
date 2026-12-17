@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{Seat, Session, commands, completed, coordinates};
+use super::{PlayerKind, Session, commands, completed, coordinates};
 use std::fmt::Write as _;
 use std::io::Write;
 use wolges::{
@@ -78,10 +78,10 @@ impl Session {
     // threats [MOVE] --count N [...]: what the opponent may play next, its N
     // best plays by score, over every rack they may hold, weighed by its
     // chance: after MOVE, the next player's, the mover's draw unseen; else the
-    // side to move's. The tiles unseen are those the other player cannot see
-    // (as infer mover or public says), or --unseen TILES; --known TILES and
-    // --kept LEAVE WEIGHT ... say what is known of the opponent's rack, else a
-    // seat given's tiles, and after MOVE the inference of the opponent's last
+    // side to move's. The tiles unseen are those the other cannot see (as
+    // infer mover or public says), or --unseen TILES; --known TILES and --kept
+    // LEAVE WEIGHT ... say what is known of the opponent's rack, else a player
+    // given's tiles, and after MOVE the inference of the opponent's last
     // moves. Weighed to the end, as a job (ps saying how far it has got, a
     // stop or kill stopping it). threats show [...]: the last question again:
     // its N best plays (as asked if not given), only those placing a tile on
@@ -146,11 +146,11 @@ impl Session {
         board.extend_from_slice(&self.state.board_tiles);
         of.clear();
         let mover = self.state.turn as usize;
-        let seats = self.seats.len();
+        let players = self.players.len();
         // the player whose plays are weighed; and in the scratch's tiles, the
         // rack of the one who watches them, as the shell holds it
         let opponent = if typed.is_empty() {
-            let watcher = (mover + seats - 1) % seats;
+            let watcher = (mover + players - 1) % players;
             let rack = &mut self.infer_scratch.tiles;
             rack.clear();
             rack.extend_from_slice(&self.state.players[watcher].rack);
@@ -164,11 +164,11 @@ impl Session {
                 &play,
                 &mut board,
             );
-            write!(of, "player {}'s threats after", (mover + 1) % seats + 1)?;
+            write!(of, "player {}'s threats after", (mover + 1) % players + 1)?;
             for word in typed {
                 write!(of, " {word}")?;
             }
-            (mover + 1) % seats
+            (mover + 1) % players
         };
         if !unseen_typed {
             let (tally, rack) = (&mut self.infer_scratch.unseen, &self.infer_scratch.tiles);
@@ -182,7 +182,7 @@ impl Session {
             None if self.racks_given[opponent] => self.state.players[opponent].rack.clone(),
             None => Vec::new(),
         };
-        let last_mover = self.moves_shown.last().map(|shown| shown.seat);
+        let last_mover = self.moves_shown.last().map(|shown| shown.player);
         let inferred = match told.inferred {
             Some(n) => Some((n, self.inference_of_job(n)?)),
             None => None,
@@ -257,13 +257,13 @@ impl Session {
         self.placed_by_word(typed)
     }
 
-    // a move typed as play takes it, checked as the side to move's (a seat
+    // a move typed as play takes it, checked as the side to move's (a player
     // given holding what it needs), not played; and in the scratch's tiles,
     // that rack as the move leaves it
     fn threats_move(&mut self, typed: &[String]) -> error::Returns<movegen::Play> {
         let mut scratch = self.score_state.take();
-        let state = match self.seats[self.state.turn as usize] {
-            Seat::Given => {
+        let state = match self.players[self.state.turn as usize] {
+            PlayerKind::Given => {
                 let (tiles, _, hidden) = self.tiles_needed(typed)?;
                 let state =
                     scratch.get_or_insert_with(|| game_state::GameState::new(&self.game_config));

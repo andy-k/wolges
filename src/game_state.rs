@@ -26,10 +26,10 @@ pub fn use_tiles<II: IntoIterator<Item = u8>>(
 }
 
 #[inline(always)]
-pub fn lead_over_best_opponent(seat: usize, scores: impl Iterator<Item = i64>) -> i64 {
+pub fn lead_over_best_opponent(player: usize, scores: impl Iterator<Item = i64>) -> i64 {
     let (mut mine, mut best) = (0, None);
     for (i, score) in scores.enumerate() {
-        if i == seat {
+        if i == player {
             mine = score;
         } else {
             best = best.max(Some(score));
@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn the_lead_is_over_the_best_opponent() {
-        let lead = |seat, scores: &[i64]| lead_over_best_opponent(seat, scores.iter().copied());
+        let lead = |player, scores: &[i64]| lead_over_best_opponent(player, scores.iter().copied());
         assert_eq!(lead(0, &[400, 350]), 50);
         assert_eq!(lead(1, &[400, 350]), -50);
         assert_eq!(lead(0, &[400, 350, 380]), 20);

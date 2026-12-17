@@ -14401,7 +14401,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     }
 }
 
-// a shared top-one walk prunes bounds below both seats' best equities.
+// a shared top-one walk prunes bounds below both players' best equities.
 #[derive(Default)]
 pub struct PairedHasty {
     alternate: klv::MultiLeaves,
@@ -14436,7 +14436,7 @@ impl PairedHasty {
             let index = tiles.fold(leaves.pass_leave_idx(), |index, tile| {
                 index - leaves.place_value(tile & !((tile as i8 >> 7) as u8))
             });
-            // the lean arm's offered leave includes both seats' penalty.
+            // the lean arm's offered leave includes both players' penalty.
             let adjustment = bounded_leave - leaves.leave_value(index).raw();
             [
                 self.values[0][index as usize] + adjustment,
@@ -21090,8 +21090,8 @@ pub(crate) mod tests {
                     let rack = parse_test_rack(gc.alphabet(), rack);
                     let snapshots = [&first, &second]
                         .map(|klv| BoardSnapshot::new(&board_tiles, &gc, &vocab, klv));
-                    let params = |seat: usize, max_gen| GenMovesParams {
-                        board_snapshot: &snapshots[seat],
+                    let params = |player: usize, max_gen| GenMovesParams {
+                        board_snapshot: &snapshots[player],
                         rack: &rack,
                         max_gen,
                         num_exchanges_by_this_player: 0,
@@ -21106,11 +21106,11 @@ pub(crate) mod tests {
                             lean,
                         )
                         .unwrap();
-                    for (seat, best) in best.iter().enumerate() {
+                    for (player, best) in best.iter().enumerate() {
                         move_generator
-                            .gen_moves_unfiltered(&params(seat, usize::MAX))
+                            .gen_moves_unfiltered(&params(player, usize::MAX))
                             .unwrap();
-                        let why = format!("{fen}, rack {rack:?}, lean {lean}, seat {seat}");
+                        let why = format!("{fen}, rack {rack:?}, lean {lean}, player {player}");
                         tied_at_the_top(&move_generator.plays, &why);
                         assert!(*best == move_generator.plays[0].play, "{why}");
                     }
@@ -22540,7 +22540,7 @@ pub(crate) mod tests {
         let kwg = std::sync::Arc::new(test_kwg(&gc));
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
         let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
-        let seat = fen_parser
+        let player = fen_parser
             .parse("15/15/15/15/15/15/15/6SEAT5/15/15/15/15/15/15/15")
             .unwrap()
             .to_vec();
@@ -22550,13 +22550,13 @@ pub(crate) mod tests {
             .to_vec();
         let rack = parse_test_rack(gc.alphabet(), "AEST");
         let vocab_view2 = crate::movegen::Vocab::bare(&kwg).with_tables(None);
-        let seat_snapshot = BoardSnapshot::new(&seat, &gc, &vocab_view2, &klv);
+        let player_snapshot = BoardSnapshot::new(&player, &gc, &vocab_view2, &klv);
         let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
         let empty_snapshot = BoardSnapshot::new(&empty, &gc, &vocab_view, &klv);
         let plays = |move_generator: &mut KurniaMoveGenerator| {
             move_generator
                 .gen_moves_unfiltered(&GenMovesParams {
-                    board_snapshot: &seat_snapshot,
+                    board_snapshot: &player_snapshot,
                     rack: &rack,
                     max_gen: usize::MAX,
                     num_exchanges_by_this_player: 0,
@@ -22567,7 +22567,13 @@ pub(crate) mod tests {
             move_generator
                 .plays
                 .iter()
-                .map(|p| format!("{} {}", p.equity.raw(), p.play.fmt(&seat_snapshot).unwrap()))
+                .map(|p| {
+                    format!(
+                        "{} {}",
+                        p.equity.raw(),
+                        p.play.fmt(&player_snapshot).unwrap()
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         let fresh = plays(&mut KurniaMoveGenerator::new(&gc));

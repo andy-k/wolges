@@ -87,7 +87,7 @@ impl Session {
     // goto's change, and each player's total said at the end
     fn review_walk(&mut self, options: &ReviewOptions, out: &mut impl Write) -> error::Returns<()> {
         let count = self.game.as_ref().map_or(0, |game| game.turns.len());
-        let mut totals = (0..self.seats.len())
+        let mut totals = (0..self.players.len())
             .map(|_| ReviewTotal::empty())
             .collect::<Vec<_>>();
         for at in 0..count {
@@ -112,8 +112,8 @@ impl Session {
                 }
             }
         }
-        for (seat, total) in totals.iter().enumerate() {
-            let (nickname, _) = self.gcg_name(seat);
+        for (player, total) in totals.iter().enumerate() {
+            let (nickname, _) = self.gcg_name(player);
             let moves = if total.graded == 1 { "move" } else { "moves" };
             write!(
                 out,
@@ -133,7 +133,7 @@ impl Session {
     }
 
     // whether the rack the move at the position shown was played from is known
-    // whole: a rack the side to move's seat makes known (rack_known), or one
+    // whole: a rack the side to move's player makes known (rack_known), or one
     // the game recorded for the move (typed, or read from a GCG file) that is
     // full, or short of full only once the bag is empty
     fn review_rack_known(&self, turn: &Turn) -> bool {

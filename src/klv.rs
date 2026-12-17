@@ -119,14 +119,14 @@ impl<'a, L: kwg::Node> LeavePair<'a, L> {
     }
 
     #[inline(always)]
-    pub fn table(&self, seat: usize) -> &'a Klv<L> {
-        self.tables[seat]
+    pub fn table(&self, player: usize) -> &'a Klv<L> {
+        self.tables[player]
     }
 
     #[inline(always)]
-    pub fn ordered(self, seat: usize) -> Self {
+    pub fn ordered(self, player: usize) -> Self {
         Self {
-            tables: [self.tables[seat], self.tables[1 - seat]],
+            tables: [self.tables[player], self.tables[1 - player]],
             ..self
         }
     }

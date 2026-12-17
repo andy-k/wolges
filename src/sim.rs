@@ -66,13 +66,13 @@ pub enum SimChange {
     Unpin,  // pruned again as its results say
 }
 
-// a sim's position and rollouts: the board, the rack of the seat to move (all
-// it holds, or what is known of it: short of a full rack while the tiles
-// unseen allow, the rest of it drawn on each iteration), each seat's score,
-// the seat to move, and the scoreless turns and the passes in a row so far;
+// a sim's position and rollouts: the board, the rack of the player to move
+// (all it holds, or what is known of it: short of a full rack while the tiles
+// unseen allow, the rest of it drawn on each iteration), each player's score,
+// the player to move, and the scoreless turns and the passes in a row so far;
 // the plies each rollout plays after its candidate (none: every ply to the
 // game's end; past them, while the bag is empty, it plays on to the game's
-// end), whether every seat but the mover's passes in them, the seed their
+// end), whether every player but the mover's passes in them, the seed their
 // draws come from, and which part of how many the sim is (its iterations part
 // + 1, part + 1 + parts, and so on of one sim's)
 pub struct SimParams<'a> {
@@ -340,7 +340,7 @@ fn objectives(
 }
 
 // a sim a caller steps, stops, resumes, and changes, run by the move picker's
-// sim: the position, each seat but the mover's holding a full rack while the
+// sim: the position, each player but the mover's holding a full rack while the
 // tiles unseen allow, drawn in turn from them in tile order (a rollout draws
 // it again from the tiles unseen); the plays its candidates are of, with their
 // static equities; the plies a rollout plays, whether a step ran out of
@@ -504,7 +504,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
                 OpponentLeaves::Inferred(leaves, racks) => (
                     Vec::new(),
                     Some(simmer::KeptLeaves {
-                        seat: next as u8,
+                        player: next as u8,
                         leaves,
                         racks,
                     }),
@@ -709,7 +709,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
             let kept = held.map(|held| match held {
                 OpponentLeaves::Listed(listed) => simmer::KeptLeaves::listed(next as u8, &listed),
                 OpponentLeaves::Inferred(leaves, racks) => simmer::KeptLeaves {
-                    seat: next as u8,
+                    player: next as u8,
                     leaves,
                     racks,
                 },

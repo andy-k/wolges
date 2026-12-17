@@ -74,13 +74,13 @@ impl Session {
     }
 
     // what the opponent of the side to move may hold, as reply weighs it: the
-    // tiles known to be on their rack (as told, else as a seat given holds
+    // tiles known to be on their rack (as told, else as a player given holds
     // them), and the leaves they may have kept (as told, else the inference of
     // their last moves): the leaves holding the known tiles, else the known
     // tiles alone; with nothing told and no tiles known, the inference's
     // leaves as they are
     pub(super) fn reply_leaves(&mut self, told: Told) -> error::Returns<Vec<(Vec<u8>, f64)>> {
-        let next = (self.state.turn as usize + 1) % self.seats.len();
+        let next = (self.state.turn as usize + 1) % self.players.len();
         let known = match told.known {
             Some(known) => known,
             None if self.racks_given[next] => self.state.players[next].rack.clone(),
@@ -164,7 +164,7 @@ mod tests {
         session
     }
 
-    // the opponent known to hold an E, as told or as a seat given holds it:
+    // the opponent known to hold an E, as told or as a player given holds it:
     // each leave weighed holds it, if any of the inference's does, else the E
     // alone
     #[test]

@@ -26,7 +26,7 @@ use leave_shared::{
     read_kwg, run_stamp, seed_or_random, use_writer, write_run_line, write_whole, write_whole_by,
 };
 use run_line::read_input;
-use wolges::move_picker::{BotArgs, BotTables, EndPicker, SeatPicker, picker_name};
+use wolges::move_picker::{BotArgs, BotTables, EndPicker, PlayerPicker, picker_name};
 
 static BASE62: &[u8; 62] = b"\
 0123456789\
@@ -55,8 +55,8 @@ fn read_klv_pair(
 }
 
 // as read_klv_pair, and with a rack table (a .krt the racks command wrote) for
-// each seat that names one, racks0 seat 0's and racks1 seat 1's. Seats that
-// read the same leaves with the same table (or none) share them, as
+// each player that names one, racks0 player 0's and racks1 player 1's. Players
+// that read the same leaves with the same table (or none) share them, as
 // read_klv_pair shares leaves
 #[inline]
 fn read_klv_pair_with_racks(
@@ -326,18 +326,18 @@ struct Compare {
         long = "p1-picker",
         value_name = "PICKER",
         value_enum,
-        default_value_t = SeatPicker::Hasty,
+        default_value_t = PlayerPicker::Hasty,
         help = "how player 1 picks its moves"
     )]
-    p0_picker: SeatPicker,
+    p0_picker: PlayerPicker,
     #[arg(
         long = "p2-picker",
         value_name = "PICKER",
         value_enum,
-        default_value_t = SeatPicker::Hasty,
+        default_value_t = PlayerPicker::Hasty,
         help = "how player 2 picks its moves"
     )]
-    p1_picker: SeatPicker,
+    p1_picker: PlayerPicker,
     #[arg(
         long = "p1-winpct",
         value_name = "TABLE",
@@ -500,8 +500,8 @@ struct Compare {
 }
 
 impl Compare {
-    // each seat's bot, made of its p1- or p2- settings: the one place they are
-    // taken
+    // each player's bot, made of its p1- or p2- settings: the one place they
+    // are taken
     fn bots(&self) -> [BotArgs; 2] {
         [
             BotArgs {
@@ -863,7 +863,7 @@ enum Task {
 }
 
 impl Task {
-    // the tasks that play two seats against each other
+    // the tasks that play two players against each other
     #[inline]
     fn needs_two_players(&self) -> bool {
         matches!(
@@ -1108,16 +1108,16 @@ fn run(
             };
             match (a.lean, hasty_only) {
                 (false, false) => {
-                    compare_seats::<_, _, false, false>(game_config, kwg, klv0, klv1, params)
+                    compare_players::<_, _, false, false>(game_config, kwg, klv0, klv1, params)
                 }
                 (false, true) => {
-                    compare_seats::<_, _, false, true>(game_config, kwg, klv0, klv1, params)
+                    compare_players::<_, _, false, true>(game_config, kwg, klv0, klv1, params)
                 }
                 (true, false) => {
-                    compare_seats::<_, _, true, false>(game_config, kwg, klv0, klv1, params)
+                    compare_players::<_, _, true, false>(game_config, kwg, klv0, klv1, params)
                 }
                 (true, true) => {
-                    compare_seats::<_, _, true, true>(game_config, kwg, klv0, klv1, params)
+                    compare_players::<_, _, true, true>(game_config, kwg, klv0, klv1, params)
                 }
             }
         }
@@ -3411,7 +3411,7 @@ struct CensusGen<'a, N: kwg::Node> {
     add_table: &'a census::AddTable,
     klv0: &'a klv::Klv<kwg::Node24>,
     klv1: &'a klv::Klv<kwg::Node24>,
-    leave: &'a [i32],     // each multiset's, seat 1's
+    leave: &'a [i32],     // each multiset's, player 1's
     leave_max: &'a [i32], // each one's best among its subsets
     null_leave: bool,
     scatter: bool,
@@ -4384,7 +4384,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
     let mut klvs = (arc_klv0, arc_klv1);
     for (g, &gen_boards) in board_counts.iter().enumerate() {
         let gen_seed = seed.wrapping_add(g as u64);
-        // each multiset's leave from seat 1's leaves, from one walk of them
+        // each multiset's leave from player 1's leaves, from one walk of them
         let mut leave = lat.dense(0i32)?;
         census::fill_lattice_klv_leaves(&lat, &mut leave, &klvs.0);
         let leave_max = if scatter {
@@ -5782,7 +5782,7 @@ impl GameStats {
     }
 }
 
-// which seat leads, and the confidence that it does
+// which player leads, and the confidence that it does
 #[inline]
 fn print_compare_lead(p0_total: f64, p1_total: f64, total: u64) -> std::io::Result<()> {
     let corrected_pct = (p0_total.max(p1_total) - 0.5) / total as f64;
@@ -6027,7 +6027,7 @@ impl CompareTotals {
 struct GamePairStats {
     all: GameStats,
     divergent: GameStats,
-    timed: [(u64, u64); 2], // each seat's Simmer::timed_decisions
+    timed: [(u64, u64); 2], // each player's Simmer::timed_decisions
 }
 
 impl GamePairStats {
@@ -6447,10 +6447,10 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     Ok(())
 }
 
-// the move a seat that solves plays once the bag is empty: the solve's, as the
-// shell's bot plays it, by the generic solver made at the seat's first solve,
-// its table renewed for each, within the seat's time if it has one; none when
-// the solve finds none (stopped before any)
+// the move a player that solves plays once the bag is empty: the solve's, as
+// the shell's bot plays it, by the generic solver made at the player's first
+// solve, its table renewed for each, within the player's time if it has one;
+// none when the solve finds none (stopped before any)
 #[inline]
 fn solved_move<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool>(
     solver: &mut Option<endgame::EndgameSolver<'a, N, L, LEAN>>,
@@ -6468,7 +6468,7 @@ where
         }
         None => solver.insert(endgame::EndgameSolver::new(game_config, vocab)?),
     };
-    solver.init_seats_after_scoreless_turns(
+    solver.init_players_after_scoreless_turns(
         &state.board_tiles,
         state.players.iter().map(|player| &player.rack[..]),
         state.pass_turns,
@@ -6484,10 +6484,10 @@ where
     solver.solved_move(state.turn, &limits, &mut None)
 }
 
-// the picker a seat moves with: the one it hands over to, once the bag is
+// the picker a player moves with: the one it hands over to, once the bag is
 // empty and it has one, else its own
 #[inline(always)]
-fn seat_driver<'d, 'a, N: kwg::Node, L: kwg::Node>(
+fn player_driver<'d, 'a, N: kwg::Node, L: kwg::Node>(
     own: &'d mut move_picker::MovePicker<'a, N, L>,
     end: &'d mut Option<move_picker::MovePicker<'a, N, L>>,
     bag_empty: bool,
@@ -8042,8 +8042,8 @@ struct CompareParams {
     seed: Option<u64>,
     threads: usize,
     sim_threads: usize,
-    bots: [BotArgs; 2],                                             // by seat
-    positional: [Option<(String, move_picker::PositionalTerm)>; 2], // by seat
+    bots: [BotArgs; 2],                                             // p1, p2
+    positional: [Option<(String, move_picker::PositionalTerm)>; 2], // p1, p2
     quiet: bool,
 }
 
@@ -8080,13 +8080,13 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
     fn board<'a>(
         &'a self,
         state: &'a game_state::GameState,
-        seat: usize,
+        player: usize,
     ) -> movegen::BoardSnapshot<'a, N, L> {
         movegen::BoardSnapshot::new(
             &state.board_tiles,
             self.game_config,
             self.vocab,
-            self.leaves.table(seat),
+            self.leaves.table(player),
         )
     }
 
@@ -8143,17 +8143,17 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
     ) -> error::Returns<([CompareResult; 2], bool)> {
         let mut turns = 0;
         loop {
-            let seat = state.turn as usize;
-            let board = self.board(state, seat);
+            let player = state.turn as usize;
+            let board = self.board(state, player);
             let params = compare_hasty_params(&board, state.current_player());
-            // while both seats pick the same play, the board, racks, and RNG
+            // while both players pick the same play, the board, racks, and RNG
             // stay in step. The leave tables also agree once the bag empties.
             let result = if self.same_leaves || state.bag.is_empty() {
                 let play = generator.best(&params)?;
                 self.step(state, rng, play, &mut turns, 0)?
             } else {
                 let [first, second] =
-                    generator.best_for_two(&params, self.leaves.clone().ordered(seat), paired)?;
+                    generator.best_for_two(&params, self.leaves.clone().ordered(player), paired)?;
                 if first != second {
                     mirrored.clone_from(state);
                     let mut mirrored_rng = rng.copy_state();
@@ -8178,7 +8178,7 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
 }
 
 #[inline]
-fn compare_seats<
+fn compare_players<
     N: kwg::Node + Sync + Send + 'static,
     L: kwg::Node + Sync + Send + 'static,
     const LEAN: bool,
@@ -8203,15 +8203,15 @@ where
 {
     let [p0, p1] = &bots;
     let turn_times = [p0.turn_time()?, p1.turn_time()?];
-    // each seat's simmer uses infer::fitted_fuzz
+    // each player's simmer uses infer::fitted_fuzz
     let fuzz_by_bag = [p0.fuzz_by_bag, p1.fuzz_by_bag];
     // rollout leaves valued from the decision's pool
     let rollout_pool = [p0.rollout_pool, p1.rollout_pool];
-    // by compare seat
+    // one for each of compare's two players
     let preempty = [p0.preempty_mode()?, p1.preempty_mode()?];
     let (p0_window, p1_window) = (p0.deft_window()?, p1.deft_window()?);
     let (p0_picker, p1_picker) = (p0.picker.clone(), p1.picker.clone());
-    // the seats' win% tables by their names, which the leave program's flags
+    // the players' win% tables by their names, which the leave program's flags
     // give as text
     let text = |path: &Option<std::path::PathBuf>| {
         (path.as_deref()).map(|path| path.to_string_lossy().into_owned())
@@ -8245,21 +8245,23 @@ where
     let winpct_p0 = winpct_p0.as_ref();
     let winpct_p1 = winpct_p1.as_ref();
     let dyn_ctx: Option<(census::MultisetLattice, census::AddTable, [Vec<i32>; 2])> =
-        if [p0_picker.clone(), p1_picker.clone()]
-            .iter()
-            .any(|picker| matches!(picker, SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot))
-            || rollout_pool.contains(&true)
+        if [p0_picker.clone(), p1_picker.clone()].iter().any(|picker| {
+            matches!(
+                picker,
+                PlayerPicker::Dynamic | PlayerPicker::SimmerDynamicRoot
+            )
+        }) || rollout_pool.contains(&true)
         {
             let num_letters = game_config.alphabet().len() as usize;
             let rack_size = game_config.rack_size() as usize;
             census::check_letters(num_letters)?;
             let lat = census::MultisetLattice::new(num_letters, rack_size)?;
-            let full_v_of = |picker: SeatPicker, pool: bool, klv: &klv::Klv<L>| match picker {
-                SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot => {
+            let full_v_of = |picker: PlayerPicker, pool: bool, klv: &klv::Klv<L>| match picker {
+                PlayerPicker::Dynamic | PlayerPicker::SimmerDynamicRoot => {
                     census::full_rack_values(&lat, klv)
                 }
-                SeatPicker::Simmer if pool => census::full_rack_values(&lat, klv),
-                SeatPicker::Hasty | SeatPicker::Simmer | SeatPicker::Deft => Ok(Vec::new()),
+                PlayerPicker::Simmer if pool => census::full_rack_values(&lat, klv),
+                PlayerPicker::Hasty | PlayerPicker::Simmer | PlayerPicker::Deft => Ok(Vec::new()),
             };
             let full_v = [
                 full_v_of(p0_picker.clone(), rollout_pool[0], &arc_klv0)?,
@@ -8272,33 +8274,33 @@ where
         };
     let dyn_ctx_ref = dyn_ctx.as_ref();
     let dyn_refs = dyn_ctx_ref.map(|(lat, add, full_v)| {
-        [0, 1].map(|seat| klv::DynamicLeavesRef {
+        [0, 1].map(|player| klv::DynamicLeavesRef {
             lat,
             add,
-            full_v: full_v[seat].as_slice(),
+            full_v: full_v[player].as_slice(),
             min_keep: 0,
             take_kept: false,
         })
     });
-    let seat_line = |picker: SeatPicker,
-                     plies: usize,
-                     iters: u64,
-                     win_pct: Option<&str>,
-                     window: i32,
-                     endgame: Option<EndPicker>,
-                     positional: Option<&str>| {
+    let player_line = |picker: PlayerPicker,
+                       plies: usize,
+                       iters: u64,
+                       win_pct: Option<&str>,
+                       window: i32,
+                       endgame: Option<EndPicker>,
+                       positional: Option<&str>| {
         let line = match picker {
-            SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot => format!(
+            PlayerPicker::Simmer | PlayerPicker::SimmerDynamicRoot => format!(
                 "{} ({iters} rollouts a move, {plies} plies each, win%={})",
                 picker_name(picker),
                 win_pct.unwrap_or("sigmoid"),
             ),
-            SeatPicker::Deft => format!(
+            PlayerPicker::Deft => format!(
                 "{} (of its moves within {} of its best equity, the one leaving the fewest bingo lanes; with the bag empty, the first that goes out and wins, else out in two; with two to a rack's worth in the bag, one leaving exactly one there)",
                 picker_name(picker),
                 equity::Equity::new(window),
             ),
-            SeatPicker::Hasty | SeatPicker::Dynamic => picker_name(picker).to_string(),
+            PlayerPicker::Hasty | PlayerPicker::Dynamic => picker_name(picker).to_string(),
         };
         let line = match positional {
             Some(path) => {
@@ -8322,7 +8324,7 @@ where
         boxed_stdout_or_stderr(),
         "compare: {}p1 {}; p2 {}",
         if LEAN { "the lean arm; " } else { "" },
-        seat_line(
+        player_line(
             p0_picker.clone(),
             p0_plies,
             p0_iters,
@@ -8331,7 +8333,7 @@ where
             p0_endgame.clone(),
             positional[0].as_ref().map(|(path, _)| path.as_str()),
         ),
-        seat_line(
+        player_line(
             p1_picker.clone(),
             p1_plies,
             p1_iters,
@@ -8342,7 +8344,7 @@ where
         ),
     )?;
 
-    for (seat, _) in preempty
+    for (player, _) in preempty
         .iter()
         .enumerate()
         .filter(|(_, mode)| !matches!(mode, move_picker::PreemptyMode::Off))
@@ -8350,17 +8352,17 @@ where
         writeln!(
             boxed_stdout_or_stderr(),
             "compare: p{} values each move that empties the bag over every draw",
-            seat + 1,
+            player + 1,
         )?;
     }
 
-    for (seat, time) in turn_times.into_iter().enumerate() {
+    for (player, time) in turn_times.into_iter().enumerate() {
         if let Some(time) = time {
             writeln!(
                 boxed_stdout_or_stderr(),
                 "compare: p{} {} decision budget {} ms",
-                seat + 1,
-                if bots[seat].simmer() {
+                player + 1,
+                if bots[player].simmer() {
                     "simmer"
                 } else {
                     "solve"
@@ -8370,12 +8372,12 @@ where
         }
     }
 
-    for (seat, bot) in bots.iter().enumerate() {
+    for (player, bot) in bots.iter().enumerate() {
         if let Some(level) = bot.tilt {
             writeln!(
                 boxed_stdout_or_stderr(),
                 "compare: p{} generates its moves through a tilt at level {level}",
-                seat + 1,
+                player + 1,
             )?;
         }
     }
@@ -8446,7 +8448,7 @@ where
                         memory: None,
                     },
                 )?;
-                // each seat's solver, made at its first solve
+                // each player's solver, made at its first solve
                 let mut solvers: [Option<endgame::EndgameSolver<N, L, LEAN>>; 2] = [None, None];
                 let mut end_p0 = bots[0].end_picker()?;
                 let mut end_p1 = bots[1].end_picker()?;
@@ -8456,15 +8458,15 @@ where
                 let mut stats = GamePairStats::new();
                 let mut first_game_moves: Vec<movegen::Play> = Vec::new();
                 // the board before the last move, for a sim to infer from
-                // (hasty seats alone read neither it nor the move)
+                // (hasty players alone read neither it nor the move)
                 let mut last_board = vec![0u8; game_state.board_tiles.len()];
                 let mut last_bag = 0usize;
                 let start_bag = (game_config.alphabet().num_tiles() as usize).saturating_sub(
                     game_config.num_players() as usize * game_config.rack_size() as usize,
                 );
-                // each seat's inference of its opponent, carried to its next,
-                // and the tiles it has put back since, with the next carry's
-                // buffer: emptied at the start of each game
+                // each player's inference of its opponent, carried to its
+                // next, and the tiles it has put back since, with the next
+                // carry's buffer: emptied at the start of each game
                 let mut carried = vec![Carried::default(); game_config.num_players() as usize];
                 let mut put_back = vec![Vec::new(); game_config.num_players() as usize];
                 let mut next_carried = Carried::default();
@@ -8499,23 +8501,23 @@ where
                                 game_state.clone_from(&saved_game_state);
                                 rng = saved_rng.copy_state();
                             }
-                            let seat_swapped = game_in_pair != 0;
+                            let player_swapped = game_in_pair != 0;
                             let mut num_turns = 0u32;
                             let mut last_play: Option<movegen::Play> = None;
                             carried.iter_mut().for_each(Carried::clear);
                             put_back.iter_mut().for_each(Vec::clear);
-                            if !seat_swapped {
+                            if !player_swapped {
                                 first_game_moves.clear();
                             }
 
                             let end_reason = loop {
-                                let is_p0_seat = (game_state.turn == 0) != seat_swapped;
-                                let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, graphs, if is_p0_seat { &arc_klv0 } else { &arc_klv1 });
+                                let is_p0_player = (game_state.turn == 0) != player_swapped;
+                                let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, graphs, if is_p0_player { &arc_klv0 } else { &arc_klv1 });
                                 let bag_empty = game_state.bag.is_empty();
-                                let driver = if is_p0_seat {
-                                    seat_driver(&mut driver_p0, &mut end_p0, bag_empty)
+                                let driver = if is_p0_player {
+                                    player_driver(&mut driver_p0, &mut end_p0, bag_empty)
                                 } else {
-                                    seat_driver(&mut driver_p1, &mut end_p1, bag_empty)
+                                    player_driver(&mut driver_p1, &mut end_p1, bag_empty)
                                 };
 
                                 if let move_picker::MovePicker::Simmer(simmer_driver) = &mut *driver
@@ -8532,15 +8534,15 @@ where
                                                 .wrapping_add(u64::from(num_turns)),
                                         )),
                                     ));
-                                    if fuzz_by_bag[!is_p0_seat as usize] {
+                                    if fuzz_by_bag[!is_p0_player as usize] {
                                         simmer_driver.set_infer_fuzz(wolges::infer::fitted_fuzz(
                                             last_bag,
                                             start_bag,
                                             matches!(&last_play, Some(movegen::Play::Exchange { tiles }) if !tiles.is_empty()),
                                         ));
                                     }
-                                    let klv_seat = !is_p0_seat as usize;
-                                    if rollout_pool[klv_seat]
+                                    let klv_player = !is_p0_player as usize;
+                                    if rollout_pool[klv_player]
                                         && let Some((lat, add, full_v)) = dyn_ctx_ref
                                     {
                                         let mut pool =
@@ -8549,21 +8551,21 @@ where
                                             &mut pool,
                                             &game_state.current_player().rack,
                                         )?;
-                                        let klv = if is_p0_seat { &arc_klv0 } else { &arc_klv1 };
+                                        let klv = if is_p0_player { &arc_klv0 } else { &arc_klv1 };
                                         simmer_driver.set_rollout_klv(std::sync::Arc::new(
                                             census::rollout_pool_klv(
                                                 lat,
                                                 add,
-                                                &full_v[klv_seat],
+                                                &full_v[klv_player],
                                                 klv,
                                                 &pool,
                                             )?,
                                         ));
                                     }
                                 }
-                                let seat = game_state.turn as usize;
+                                let player = game_state.turn as usize;
                                 #[cfg(not(target_family = "wasm"))]
-                                let mode = &preempty[!is_p0_seat as usize];
+                                let mode = &preempty[!is_p0_player as usize];
                                 #[cfg(not(target_family = "wasm"))]
                                 let preempty_turn = !matches!(mode, move_picker::PreemptyMode::Off)
                                     && wolges::preempty::applies(
@@ -8572,25 +8574,26 @@ where
                                     );
                                 #[cfg(target_family = "wasm")]
                                 let preempty_turn = false;
-                                // a tilted seat's tilt, drawn again each turn
-                                // from the game's generator, as autoplay's is
-                                let filtered_movegen = &mut filtered_movegen[!is_p0_seat as usize];
+                                // a tilted player's tilt, drawn again each
+                                // turn from the game's generator, as
+                                // autoplay's is
+                                let filtered_movegen = &mut filtered_movegen[!is_p0_player as usize];
                                 filtered_movegen.tilt_by_rng(&mut rng);
-                                // a seat that solves, once the bag is empty,
+                                // a player that solves, once the bag is empty,
                                 // plays the solve's move; else, or when the
                                 // solve finds none, its picker's
-                                let solved = if bag_empty && bots[!is_p0_seat as usize].solves() {
+                                let solved = if bag_empty && bots[!is_p0_player as usize].solves() {
                                     solved_move(
-                                        &mut solvers[!is_p0_seat as usize],
+                                        &mut solvers[!is_p0_player as usize],
                                         (&game_config, vocab),
                                         &game_state,
-                                        turn_times[!is_p0_seat as usize],
+                                        turn_times[!is_p0_player as usize],
                                     )?
                                 } else {
                                     None
                                 };
                                 let play = if let Some(play) = &solved {
-                                    carried[seat].clear();
+                                    carried[player].clear();
                                     play
                                 } else if matches!(driver, move_picker::MovePicker::Hasty)
                                     && matches!(filtered_movegen, move_filter::GenMoves::Unfiltered)
@@ -8606,7 +8609,7 @@ where
                                         last_play.as_ref().map(|play| move_picker::LastMove {
                                             board_before: &last_board,
                                             play,
-                                            held: Held::Kept(&carried[seat], &put_back[seat]),
+                                            held: Held::Kept(&carried[player], &put_back[player]),
                                         });
                                     #[cfg(not(target_family = "wasm"))]
                                     driver.pick_a_move_after_with_preempty(
@@ -8626,17 +8629,17 @@ where
                                         &game_state.current_player().rack,
                                         (last, &mut next_carried),
                                     )?;
-                                    std::mem::swap(&mut carried[seat], &mut next_carried);
+                                    std::mem::swap(&mut carried[player], &mut next_carried);
                                     &generator.general.plays[0].play
                                 };
-                                put_back[seat].clear();
+                                put_back[player].clear();
                                 if let movegen::Play::Exchange { tiles } = play {
-                                    put_back[seat].extend_from_slice(tiles);
+                                    put_back[player].extend_from_slice(tiles);
                                 }
                                 last_board.copy_from_slice(&game_state.board_tiles);
                                 last_bag = game_state.bag.len();
                                 last_play = Some(play.clone());
-                                if seat_swapped {
+                                if player_swapped {
                                     if !pair_diverged
                                         && (num_turns as usize >= first_game_moves.len()
                                             || first_game_moves[num_turns as usize] != *play)
@@ -8658,7 +8661,7 @@ where
                                 game_state.next_turn()?;
                             };
 
-                            let (p0_score, p1_score) = if seat_swapped {
+                            let (p0_score, p1_score) = if player_swapped {
                                 (final_scores[1], final_scores[0])
                             } else {
                                 (final_scores[0], final_scores[1])
@@ -8706,12 +8709,12 @@ where
         }
 
         writeln!(std::io::stdout())?;
-        for (seat, &(timed, without_rollouts)) in combined.timed.iter().enumerate() {
+        for (player, &(timed, without_rollouts)) in combined.timed.iter().enumerate() {
             if timed > 0 {
                 writeln!(
                     std::io::stdout(),
                     "p{}'s simmer played its best root move with no rollout on {without_rollouts} of its {timed} timed decisions",
-                    seat + 1,
+                    player + 1,
                 )?;
             }
         }
@@ -9533,34 +9536,34 @@ WCMP_P2_SCORE 402.000000
 
     #[test]
     #[inline]
-    fn a_seat_hands_over_to_its_end_picker_once_the_bag_is_empty() {
+    fn a_player_hands_over_to_its_end_picker_once_the_bag_is_empty() {
         type Picker<'a> = move_picker::MovePicker<'a, kwg::Node24, kwg::Node24>;
         let mut own: Picker = move_picker::MovePicker::Hasty;
         let mut end = move_picker::end_picker(EndPicker::Deft, 7);
         assert!(matches!(
-            seat_driver(&mut own, &mut end, false),
+            player_driver(&mut own, &mut end, false),
             move_picker::MovePicker::Hasty
         ));
         assert!(matches!(
-            seat_driver(&mut own, &mut end, true),
+            player_driver(&mut own, &mut end, true),
             move_picker::MovePicker::Deft(deft) if deft.window() == 7
         ));
         let mut end = move_picker::end_picker(EndPicker::Hasty, 7);
         let mut own: Picker = move_picker::MovePicker::Deft(move_picker::Deft::new(3, None));
         assert!(matches!(
-            seat_driver(&mut own, &mut end, true),
+            player_driver(&mut own, &mut end, true),
             move_picker::MovePicker::Hasty
         ));
         let mut none: Option<Picker> = None;
         assert!(matches!(
-            seat_driver(&mut own, &mut none, true),
+            player_driver(&mut own, &mut none, true),
             move_picker::MovePicker::Deft(deft) if deft.window() == 3
         ));
     }
 
     #[test]
     #[inline]
-    fn compare_makes_each_seats_bot_of_its_own_settings() {
+    fn compare_makes_each_players_bot_of_its_own_settings() {
         use clap::Parser as _;
         let cli = Cli::try_parse_from([
             "leave",
@@ -9628,7 +9631,7 @@ WCMP_P2_SCORE 402.000000
 
     #[test]
     #[inline]
-    fn a_seats_bot_solves_once_the_bag_is_empty_when_its_endgame_is_solve() {
+    fn a_players_bot_solves_once_the_bag_is_empty_when_its_endgame_is_solve() {
         use clap::Parser as _;
         let cli = Cli::try_parse_from([
             "leave",
@@ -9648,7 +9651,7 @@ WCMP_P2_SCORE 402.000000
         };
         let [p0, p1] = a.bots();
         assert!(!p0.solves() && p1.solves());
-        // the deft seat that solves hands over to no picker for it
+        // the deft player that solves hands over to no picker for it
         assert!(
             p1.end_picker::<kwg::Node24, kwg::Node24>()
                 .unwrap()
@@ -9658,17 +9661,17 @@ WCMP_P2_SCORE 402.000000
 
     #[test]
     #[inline]
-    fn a_seat_takes_a_window_when_ever_deft_and_is_hasty_only_when_never_otherwise() {
+    fn a_player_takes_a_window_when_ever_deft_and_is_hasty_only_when_never_otherwise() {
         let (hasty, deft) = (Some(EndPicker::Hasty), Some(EndPicker::Deft));
         for (picker, endgame, ever, throughout) in [
-            (SeatPicker::Hasty, None, false, true),
-            (SeatPicker::Hasty, hasty.clone(), false, true),
-            (SeatPicker::Hasty, deft.clone(), true, false),
-            (SeatPicker::Deft, None, true, false),
-            (SeatPicker::Deft, hasty.clone(), true, false),
-            (SeatPicker::Simmer, None, false, false),
-            (SeatPicker::Simmer, deft, true, false),
-            (SeatPicker::Dynamic, hasty, false, false),
+            (PlayerPicker::Hasty, None, false, true),
+            (PlayerPicker::Hasty, hasty.clone(), false, true),
+            (PlayerPicker::Hasty, deft.clone(), true, false),
+            (PlayerPicker::Deft, None, true, false),
+            (PlayerPicker::Deft, hasty.clone(), true, false),
+            (PlayerPicker::Simmer, None, false, false),
+            (PlayerPicker::Simmer, deft, true, false),
+            (PlayerPicker::Dynamic, hasty, false, false),
         ] {
             let name = picker_name(picker.clone());
             let bot = BotArgs {

@@ -36,8 +36,8 @@ use commands::Command;
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 
-// the leaves a sim deals the seat after the mover: listed, and packed (with a
-// given mover's own, sim_leaves)
+// the leaves a sim deals the player after the mover: listed, and packed (with
+// a given mover's own, sim_leaves)
 type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
 
 // the end of a refusal that a nonstandard game would not make
@@ -54,10 +54,10 @@ const RULED_OUT: &[&str] = &[
 ];
 
 // a move of the game, with: the rack its mover was given before it, if any
-// (for a seat given, what it was known to hold plus what the move needed);
-// whether the mover's seat was given, so that they drew nothing anyone saw;
-// whether its exchange was of tiles no one saw (exch N); and what was done to
-// it afterward, in order
+// (for a player given, what it was known to hold plus what the move needed);
+// whether the mover was given, so that they drew nothing anyone saw; whether
+// its exchange was of tiles no one saw (exch N); and what was done to it
+// afterward, in order
 #[derive(Clone, PartialEq)]
 struct Turn {
     rack: Option<Vec<u8>>,
@@ -147,7 +147,7 @@ impl Turn {
     // the player who lost the game on a challenge of it
     fn loser(&self) -> Option<usize> {
         self.after.iter().find_map(|after| match after {
-            After::Lose(seat) => Some(*seat),
+            After::Lose(player) => Some(*player),
             _ => None,
         })
     }
@@ -167,13 +167,13 @@ impl Turn {
         self.since_withdrawn().contains(&After::End)
     }
 
-    // the racks set after it, each seat's last
+    // the racks set after it, each player's last
     fn shown(&self) -> Vec<(usize, Vec<u8>)> {
         let racks = self
             .since_withdrawn()
             .iter()
             .filter_map(|after| match after {
-                After::Rack(seat, tiles) => Some((*seat, tiles.clone())),
+                After::Rack(player, tiles) => Some((*player, tiles.clone())),
                 _ => None,
             });
         last_each(racks.collect())
@@ -183,8 +183,8 @@ impl Turn {
     fn time(&self) -> [i32; 2] {
         let mut time = [0; 2];
         for after in &self.after {
-            if let After::Time(seat, points) = after {
-                time[*seat] += points;
+            if let After::Time(player, points) = after {
+                time[*player] += points;
             }
         }
         time
@@ -194,8 +194,8 @@ impl Turn {
     fn penalty(&self) -> [i32; 2] {
         let mut lost = [0; 2];
         for after in &self.after {
-            if let After::Penalty(seat, points) = after {
-                lost[*seat] += points;
+            if let After::Penalty(player, points) = after {
+                lost[*player] += points;
             }
         }
         lost
@@ -224,23 +224,23 @@ fn final_after_time(mut final_scores: Vec<i32>, turns: &[Turn]) -> error::Return
 }
 
 // a row for each player these moves cost time, as the moves list gives it: the
-// player's nickname (names, by seat), the points lost (+ for points given
+// player's nickname (names, by player), the points lost (+ for points given
 // back), and the total left, by scaled score
 fn time_rows(rows: &mut Vec<String>, turns: &[Turn], totals: &[i32], names: &[(String, String)]) {
-    for (seat, spent) in time_of(turns).into_iter().enumerate() {
+    for (player, spent) in time_of(turns).into_iter().enumerate() {
         if spent != 0 {
             rows.push(format!(
                 "time: {} {:+} (total {})",
-                names[seat].0,
+                names[player].0,
                 -spent,
-                equity::Equity::new(totals[seat]).descaled()
+                equity::Equity::new(totals[player]).descaled()
             ));
         }
     }
 }
 
 // a move as the moves list gives it: whether it is ahead of the one shown, its
-// number, its player's seat and nickname, their rack as show prints it, its
+// number, its player's number and nickname, their rack as show prints it, its
 // coordinate (or Exch., or Pass), its tiles, its score, and its player's total
 // after it; what is said of it after the total (every other word it formed,
 // taken back, a challenge's bonus, a misscore); the words it formed that the
@@ -249,7 +249,7 @@ fn time_rows(rows: &mut Vec<String>, turns: &[Turn], totals: &[i32], names: &[(S
 struct ListedMove {
     ahead: bool,
     number: usize,
-    seat: usize,
+    mover: usize,
     player: String,
     rack: String,
     coordinate: String,
@@ -356,20 +356,20 @@ fn column_widths<const N: usize>(rows: impl IntoIterator<Item = [usize; N]>) -> 
     widths
 }
 
-// of racks set, in the order set, each seat's last
+// of racks set, in the order set, each player's last
 fn last_each(racks: Vec<(usize, Vec<u8>)>) -> Vec<(usize, Vec<u8>)> {
     let mut last = Vec::<(usize, Vec<u8>)>::new();
-    for (seat, tiles) in racks {
-        match last.iter_mut().find(|(s, _)| *s == seat) {
+    for (player, tiles) in racks {
+        match last.iter_mut().find(|(s, _)| *s == player) {
             Some((_, held)) => *held = tiles,
-            None => last.push((seat, tiles)),
+            None => last.push((player, tiles)),
         }
     }
     last
 }
 
 // a thing done at a game's start, before its first move: a rack set for a
-// seat, or a note on the game
+// player, or a note on the game
 #[derive(PartialEq)]
 enum Start {
     Rack(usize, Vec<u8>),
@@ -400,7 +400,7 @@ impl Clone for Start {
 }
 
 // a game: the bag dealt from its seed, the racks set and the notes made before
-// its first move (in the order done, each seat's last rack counting), its
+// its first move (in the order done, each player's last rack counting), its
 // moves, how many of them the board shows, a rack given to the side to move
 // who has not played yet, the lines what-ifs cut away, whether it takes what
 // the rules forbid (nonstandard on), the position typed in whole it starts
@@ -449,13 +449,13 @@ impl Clone for Game {
     }
 }
 
-// a move the board shows: the board before it, the move, the seat that made
-// it, each seat's rack as it stood then, and whether it was an exchange of
+// a move the board shows: the board before it, the move, the player that made
+// it, each player's rack as it stood then, and whether it was an exchange of
 // tiles no one saw
 struct ShownMove {
     board_before: Vec<u8>,
     play: movegen::Play,
-    seat: usize,
+    player: usize,
     racks: Vec<Vec<u8>>,
     hidden: bool,
 }
@@ -469,7 +469,7 @@ struct Line {
 }
 
 impl Game {
-    // the seat that moves first: the position's, or player 1
+    // the player that moves first: the position's, or player 1
     fn first_turn(&self) -> usize {
         self.position
             .as_ref()
@@ -509,13 +509,12 @@ impl Game {
     }
 }
 
-// who plays a seat: a person whose racks are dealt; a person whose racks are
-// given, never dealt (only what is typed in, or what their moves show); or the
-// computer, its racks dealt and hidden, picking its moves as its bot says (the
-// picker and settings the leave program takes for a seat). The seat holds its
-// bot, so a seat moved moves its bot with it
-#[derive(Clone)]
-enum Seat {
+// who plays as a player: a person whose racks are dealt; a person whose racks
+// are given, never dealt (only what is typed in, or what their moves show); or
+// the computer, its racks dealt and hidden, picking its moves as its bot says
+// (the picker and settings the leave program takes for a player). The player
+// holds its bot, so a player moved moves its bot with it
+enum PlayerKind {
     Human,
     Given,
     Bot(std::sync::Arc<Bot>), // shared: a move it makes holds it cheaply
@@ -529,7 +528,7 @@ struct Bot {
 }
 
 // a bot's win% table and positional term, read from the files its settings
-// name, as the leave program reads a seat's
+// name, as the leave program reads a player's
 type BotFiles = (
     Option<std::sync::Arc<win_pct::WinPctTable>>,
     Option<move_picker::PositionalTerm>,
@@ -561,8 +560,8 @@ pub type Flag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 // an endgame solver the shell keeps for a lexicon, made at its first use
 type ShellSolver = endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>;
-type AnySolver<const TWO_SEATS: bool> =
-    endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24, false, u128, true, true, TWO_SEATS>;
+type AnySolver<const TWO_PLAYERS: bool> =
+    endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24, false, u128, true, true, TWO_PLAYERS>;
 
 type KeptBy<T> = fash::MyHashMap<std::path::PathBuf, T>;
 
@@ -917,18 +916,18 @@ pub struct Session {
     klvs_read: fash::MyHashMap<KlvRead, std::sync::Arc<klv::Klv<kwg::Node24>>>,
     vocabs_built: std::cell::RefCell<fash::MyHashMap<(std::path::PathBuf, usize), Vocabs>>,
     endgame_solvers: KeptBy<ShellSolver>, // by lexicon path
-    seats_endgame_solvers: KeptBy<AnySolver<false>>,
+    players_endgame_solvers: KeptBy<AnySolver<false>>,
     infer_tables: Option<(usize, infer::InferTables)>, // built when used
     bot_leaves: Option<KeptBotLeaves>,                 // built when used
     game: Option<Game>,
     state: game_state::GameState,
     moves_shown: Vec<ShownMove>,
     final_scores: Option<Vec<i32>>,
-    loser: Option<usize>, // the seat that lost the game on a challenge
+    loser: Option<usize>, // the player that lost the game on a challenge
     move_generator: movegen::KurniaMoveGenerator,
     infer_generator: movegen::KurniaMoveGenerator,
     hooks: Vec<wolges::hooks::Hook>, // the last hooks listed, for the next
-    score_state: Option<game_state::GameState>, // score's, for a seat given
+    score_state: Option<game_state::GameState>, // score's, for a player given
     score_words: (Vec<u8>, Vec<usize>), // score's missing words, each's end
     pruning: (Vec<wolges::bites::Bites>, wolges::build::Builder), // prune's
     threats: Option<threats::HeldThreats>, // the last threats question asked
@@ -941,11 +940,11 @@ pub struct Session {
     sim_generator: Option<movegen::KurniaMoveGenerator>, // its field's
     sim_kept: Option<rollouts::KeptSim>, // an ended sim, for the next
     sim_made_for: [usize; 4],        // the sim's tables, by address
-    seats: [Seat; 2],
-    racks_given: [bool; 2],       // by seat, whether its current rack is given
-    names: [(String, String); 2], // a seat's nickname and full name
-    default_names: [(String, String); 2], // the names a new game gives a seat
-    rotations: usize,             // how far the next new moves the seats on
+    players: [PlayerKind; 2],
+    racks_given: [bool; 2], // by player, whether its current rack is given
+    names: [(String, String); 2], // a player's nickname and full name
+    default_names: [(String, String); 2], // a new game's names
+    rotations: usize,       // how far the next new moves the players on
     challenge_rule: ChallengeRule,
     public_view: bool, // a sim's inference knows neither rack, as an annotator
     peg: PegSettings,  // how an endgame searches with tiles in the bag
@@ -1808,7 +1807,7 @@ impl Session {
             klvs_read: [(no_leaves(), none)].into_iter().collect(),
             vocabs_built: Default::default(),
             endgame_solvers: Default::default(),
-            seats_endgame_solvers: Default::default(),
+            players_endgame_solvers: Default::default(),
             infer_tables: None,
             bot_leaves: None,
             game: None,
@@ -1832,10 +1831,10 @@ impl Session {
             sim_generator: None,
             sim_kept: None,
             sim_made_for: [0; 4],
-            seats: [const { Seat::Human }; 2],
+            players: [const { PlayerKind::Human }; 2],
             racks_given: [false; 2],
-            names: seat_names(),
-            default_names: seat_names(),
+            names: player_names(),
+            default_names: player_names(),
             rotations: 0,
             challenge_rule: ChallengeRule::Bonus {
                 points: 5,
@@ -2230,8 +2229,8 @@ impl Session {
     }
 
     // this session made one of other's position, to analyze it apart: its
-    // rules, lexicon, leaves, game and the state shown, seats, the players'
-    // names, and settings
+    // rules, lexicon, leaves, game and the state shown, the players' kinds,
+    // the players' names, and settings
     fn take_position_of(&mut self, other: &Self) -> error::Returns<()> {
         if !std::sync::Arc::ptr_eq(&self.game_config, &other.game_config) {
             self.game_config = std::sync::Arc::clone(&other.game_config);
@@ -2246,7 +2245,7 @@ impl Session {
             self.sim_generator = None;
             self.sim_kept = None;
             self.endgame_solvers.clear();
-            self.seats_endgame_solvers.clear();
+            self.players_endgame_solvers.clear();
         }
         self.end_sim();
         self.kept_endgame = None;
@@ -2264,11 +2263,11 @@ impl Session {
         self.use_klv(std::sync::Arc::clone(&other.klv));
         (self.vocabs_built.borrow_mut()).clone_from(&other.vocabs_built.borrow());
         self.game.clone_from(&other.game);
-        for (seat, theirs) in self.seats.iter_mut().zip(&other.seats) {
-            *seat = match theirs {
-                Seat::Human => Seat::Human,
-                Seat::Given => Seat::Given,
-                Seat::Bot(bot) => Seat::Bot(bot.clone()),
+        for (player, theirs) in self.players.iter_mut().zip(&other.players) {
+            *player = match theirs {
+                PlayerKind::Human => PlayerKind::Human,
+                PlayerKind::Given => PlayerKind::Given,
+                PlayerKind::Bot(bot) => PlayerKind::Bot(bot.clone()),
             };
         }
         self.racks_given = other.racks_given;
@@ -2875,7 +2874,7 @@ impl Session {
 
     // with the bag empty, every first move of the side to move from state
     // valued, as kept's steering says, into kept's first moves
-    fn value_first_moves<const TWO_SEATS: bool>(
+    fn value_first_moves<const TWO_PLAYERS: bool>(
         &mut self,
         state: &game_state::GameState,
         renew: bool,
@@ -2883,13 +2882,13 @@ impl Session {
         kept: &mut KeptEndgame,
     ) -> error::Returns<()>
     where
-        AnySolver<TWO_SEATS>: KeptSolvers,
+        AnySolver<TWO_PLAYERS>: KeptSolvers,
     {
         let mut given = match &kept.steer.only {
             Some(only) => Some(self.root_moves(state, only)?),
             None => None,
         };
-        let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, renew)?;
+        let mut solver = self.take_endgame_solver::<TWO_PLAYERS>(state, renew)?;
         let steer = &mut kept.steer;
         // the changes asked for, made first
         let changes = std::mem::take(&mut steer.changes);
@@ -3134,7 +3133,7 @@ impl Session {
                 return Ok(());
             };
             let mover = self.state.turn as usize;
-            let Seat::Bot(bot) = &self.seats[mover] else {
+            let PlayerKind::Bot(bot) = &self.players[mover] else {
                 return Ok(());
             };
             if self.final_scores.is_some() || game.at != game.turns.len() {
@@ -3282,10 +3281,10 @@ impl Session {
                     None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
                     Some(seed) => seed,
                 };
-                // the seats rotate moved on, their names and default names
+                // the players rotate moved on, their names and default names
                 // with them, put back if the game is not made
-                let rotations = std::mem::take(&mut self.rotations) % self.seats.len();
-                self.seats.rotate_right(rotations);
+                let rotations = std::mem::take(&mut self.rotations) % self.players.len();
+                self.players.rotate_right(rotations);
                 self.names.rotate_right(rotations);
                 self.default_names.rotate_right(rotations);
                 if let Err(e) = self.change(|game| {
@@ -3302,7 +3301,7 @@ impl Session {
                     });
                     Ok(())
                 }) {
-                    self.seats.rotate_left(rotations);
+                    self.players.rotate_left(rotations);
                     self.names.rotate_left(rotations);
                     self.default_names.rotate_left(rotations);
                     self.rotations = rotations;
@@ -3326,11 +3325,11 @@ impl Session {
                 String::new()
             }
             Command::Move(commands::MoveCommand::Rack { n, tiles }) => {
-                let seat = match *n {
+                let player = match *n {
                     None => None,
                     Some(n) => {
-                        if !(1..=self.seats.len()).contains(&n) {
-                            return Err(format!("player 1 to {}", self.seats.len()).into());
+                        if !(1..=self.players.len()).contains(&n) {
+                            return Err(format!("player 1 to {}", self.players.len()).into());
                         }
                         Some(n - 1)
                     }
@@ -3339,7 +3338,7 @@ impl Session {
                 if tiles != "-" {
                     self.readers.typed_tiles(tiles, &mut rack)?;
                 }
-                self.type_rack(seat, rack)?;
+                self.type_rack(player, rack)?;
                 String::new()
             }
             Command::Move(commands::MoveCommand::Play { play: args }) => {
@@ -3356,11 +3355,11 @@ impl Session {
                 let placed = self.placed_by_word(args)?;
                 let args = &placed[..];
                 if self.game.is_some()
-                    && matches!(self.seats[self.state.turn as usize], Seat::Given)
+                    && matches!(self.players[self.state.turn as usize], PlayerKind::Given)
                 {
-                    // what a player whose seat is given held: what they were
-                    // known to hold, plus whatever the move needs that was not
-                    // there; for exch N, tiles no one saw
+                    // what a player given held: what they were known to hold,
+                    // plus whatever the move needs that was not there; for
+                    // exch N, tiles no one saw
                     let (tiles, args, hidden) = self.tiles_needed(args)?;
                     let held = match hidden {
                         true => tiles,
@@ -3400,7 +3399,7 @@ impl Session {
             }
             Command::Move(commands::MoveCommand::End) => {
                 // declare the game over here; the shell cannot see the end
-                // while a seat given holds tiles it was not told of
+                // while a player given holds tiles it was not told of
                 if self.final_scores.is_some() {
                     return Err("the game is over".into());
                 }
@@ -3444,9 +3443,9 @@ impl Session {
                     // a penalty to the challenger after it, of any points
                     // (none under minus 0), is what a challenge that stood
                     // under minus leaves (a file says no more)
-                    let challenger = (game.first_turn() + game.at) % self.seats.len();
+                    let challenger = (game.first_turn() + game.at) % self.players.len();
                     let penalized = (turn.after.iter()).any(
-                        |after| matches!(after, After::Penalty(seat, _) if *seat == challenger),
+                        |after| matches!(after, After::Penalty(player, _) if *player == challenger),
                     );
                     if turn.bonus().is_some() || penalized {
                         return Err("the last move stood a challenge already".into());
@@ -3569,10 +3568,10 @@ impl Session {
                     && self.final_scores.is_none();
                 // the turns taken, counted from player 1's first
                 let made = (self.game.as_ref()).map_or(0, |game| game.first_turn() + game.at);
-                let seats = self.seats.len();
+                let players = self.players.len();
                 let loser = match (words_stand, self.challenge_rule.clone()) {
-                    (Some(true), ChallengeRule::Triple) if !free => Some(made % seats),
-                    (Some(false), ChallengeRule::Triple) => Some((made + 1) % seats),
+                    (Some(true), ChallengeRule::Triple) if !free => Some(made % players),
+                    (Some(false), ChallengeRule::Triple) => Some((made + 1) % players),
                     _ => None,
                 };
                 if let Some(stands) = words_stand {
@@ -3599,7 +3598,8 @@ impl Session {
                         }
                     )?;
                 }
-                let challenger_given = matches!(self.seats[self.state.turn as usize], Seat::Given);
+                let challenger_given =
+                    matches!(self.players[self.state.turn as usize], PlayerKind::Given);
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     let last = game.at.checked_sub(1).ok_or("no move before")?;
@@ -3639,14 +3639,14 @@ impl Session {
                         sum.ok_or("too many points")?;
                         turn.after.push(After::Bonus(points));
                     }
-                    if let Some(seat) = loser {
-                        turn.after.push(After::Lose(seat));
+                    if let Some(player) = loser {
+                        turn.after.push(After::Lose(player));
                     }
                     // the challenger's loss, a penalty as one given by hand,
                     // kept even at none (under minus 0), as single keeps its
                     // bonus of none, so that the move stood a challenge
                     if let Some(points) = minus {
-                        let challenger = made % seats;
+                        let challenger = made % players;
                         turn.penalty()[challenger]
                             .checked_add(points)
                             .ok_or("too many points")?;
@@ -3679,8 +3679,8 @@ impl Session {
                 // the game on a challenge of the last move, with the scores as
                 // they are
                 let n = *n;
-                if !(1..=self.seats.len()).contains(&n) {
-                    return Err(format!("player 1 to {}", self.seats.len()).into());
+                if !(1..=self.players.len()).contains(&n) {
+                    return Err(format!("player 1 to {}", self.players.len()).into());
                 }
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
@@ -3705,12 +3705,12 @@ impl Session {
             }) => {
                 const USAGE: &str =
                     "nick [--default] N NAME [--nick NICK], or nick [--default] N --nick NICK";
-                // with --default, the names a new game gives the seat; else
+                // with --default, the names a new game gives the player; else
                 // this game's. With no NAME, the nickname alone, and no full
                 // name
                 let n = *n;
-                if !(1..=self.seats.len()).contains(&n) {
-                    return Err(format!("player 1 to {}", self.seats.len()).into());
+                if !(1..=self.players.len()).contains(&n) {
+                    return Err(format!("player 1 to {}", self.players.len()).into());
                 }
                 // the full name, its words a space apart as GCG keeps them
                 let full = name.as_ref().map_or_else(String::new, |name| {
@@ -3753,8 +3753,8 @@ impl Session {
             Command::Move(commands::MoveCommand::Time { n, points }) => {
                 // at any point of the game, counted in its final scores
                 let (n, points) = (*n, *points);
-                if !(1..=self.seats.len()).contains(&n) {
-                    return Err(format!("player 1 to {}", self.seats.len()).into());
+                if !(1..=self.players.len()).contains(&n) {
+                    return Err(format!("player 1 to {}", self.players.len()).into());
                 }
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
@@ -3775,8 +3775,8 @@ impl Session {
             }
             Command::Move(commands::MoveCommand::Penalty { n, points }) => {
                 let (n, points) = (*n, *points);
-                if !(1..=self.seats.len()).contains(&n) {
-                    return Err(format!("player 1 to {}", self.seats.len()).into());
+                if !(1..=self.players.len()).contains(&n) {
+                    return Err(format!("player 1 to {}", self.players.len()).into());
                 }
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
@@ -3967,19 +3967,19 @@ impl Session {
             }
             Command::Setup(commands::SetupCommand::Player { n, kind }) => {
                 let n = *n;
-                if !(1..=self.seats.len()).contains(&n) {
-                    return Err(format!("player 1 to {}", self.seats.len()).into());
+                if !(1..=self.players.len()).contains(&n) {
+                    return Err(format!("player 1 to {}", self.players.len()).into());
                 }
-                let seat = match kind {
-                    commands::SeatKind::Human => Seat::Human,
-                    commands::SeatKind::Given => Seat::Given,
-                    commands::SeatKind::Bot(bot) => {
-                        Seat::Bot(std::sync::Arc::new(self.checked_bot(&bot.args)?))
+                let player = match kind {
+                    commands::PlayerKindArg::Human => PlayerKind::Human,
+                    commands::PlayerKindArg::Given => PlayerKind::Given,
+                    commands::PlayerKindArg::Bot(bot) => {
+                        PlayerKind::Bot(std::sync::Arc::new(self.checked_bot(&bot.args)?))
                     }
                 };
-                let before = std::mem::replace(&mut self.seats[n - 1], seat);
+                let before = std::mem::replace(&mut self.players[n - 1], player);
                 if let Err(e) = self.rebuild() {
-                    self.seats[n - 1] = before;
+                    self.players[n - 1] = before;
                     self.rebuild()?;
                     return Err(e);
                 }
@@ -4384,7 +4384,7 @@ impl Session {
     ) -> error::Returns<()> {
         if !std::sync::Arc::ptr_eq(&game_config, &self.game_config) {
             self.endgame_solvers.clear();
-            self.seats_endgame_solvers.clear();
+            self.players_endgame_solvers.clear();
             // what was made for the rules gone, known by their address, which
             // rules made later may come to have
             self.vocabs_built.get_mut().clear();
@@ -4454,19 +4454,19 @@ impl Session {
     // to solve the side to move's endgame from this state, once the bag is
     // empty and both racks are known, renewed or not (take_solver);
     // keep_endgame_solver gives it back
-    fn take_endgame_solver<const TWO_SEATS: bool>(
+    fn take_endgame_solver<const TWO_PLAYERS: bool>(
         &mut self,
         state: &game_state::GameState,
         renew: bool,
-    ) -> error::Returns<AnySolver<TWO_SEATS>>
+    ) -> error::Returns<AnySolver<TWO_PLAYERS>>
     where
-        AnySolver<TWO_SEATS>: KeptSolvers,
+        AnySolver<TWO_PLAYERS>: KeptSolvers,
     {
         if !state.bag.is_empty() {
             return Err("the bag is not empty, and an endgame needs it to be".into());
         }
-        let mut solver = self.take_solver::<TWO_SEATS>(renew)?;
-        solver.init_seats_after_scoreless_turns(
+        let mut solver = self.take_solver::<TWO_PLAYERS>(renew)?;
+        solver.init_players_after_scoreless_turns(
             &state.board_tiles,
             state.players.iter().map(|player| &player.rack[..]),
             state.pass_turns,
@@ -4480,18 +4480,18 @@ impl Session {
     // same position to go on with; a table holding nothing as many bytes as
     // memory reserve asks, a reserve typed since the last solve sizing a kept
     // table too, smaller or bigger, and a kept table else the size it grew to
-    fn take_solver<const TWO_SEATS: bool>(
+    fn take_solver<const TWO_PLAYERS: bool>(
         &mut self,
         renew: bool,
-    ) -> error::Returns<AnySolver<TWO_SEATS>>
+    ) -> error::Returns<AnySolver<TWO_PLAYERS>>
     where
-        AnySolver<TWO_SEATS>: KeptSolvers,
+        AnySolver<TWO_PLAYERS>: KeptSolvers,
     {
         let vocab = &self.vocab()?;
         let path = &self.kwg.as_ref().ok_or("no kwg: kwg FILE first")?.0;
-        let kept = AnySolver::<TWO_SEATS>::kept(
+        let kept = AnySolver::<TWO_PLAYERS>::kept(
             &mut self.endgame_solvers,
-            &mut self.seats_endgame_solvers,
+            &mut self.players_endgame_solvers,
         );
         let reserve = self.table_reserve;
         let typed = renew && std::mem::take(&mut self.reserve_typed);
@@ -4519,16 +4519,19 @@ impl Session {
     }
 
     // a solver take_endgame_solver took out, kept for the lexicon's next
-    fn keep_endgame_solver<const TWO_SEATS: bool>(
+    fn keep_endgame_solver<const TWO_PLAYERS: bool>(
         &mut self,
-        solver: AnySolver<TWO_SEATS>,
+        solver: AnySolver<TWO_PLAYERS>,
     ) -> error::Returns<()>
     where
-        AnySolver<TWO_SEATS>: KeptSolvers,
+        AnySolver<TWO_PLAYERS>: KeptSolvers,
     {
         let path = &self.kwg.as_ref().ok_or("no kwg: kwg FILE first")?.0;
-        AnySolver::<TWO_SEATS>::kept(&mut self.endgame_solvers, &mut self.seats_endgame_solvers)
-            .insert(path.clone(), solver);
+        AnySolver::<TWO_PLAYERS>::kept(
+            &mut self.endgame_solvers,
+            &mut self.players_endgame_solvers,
+        )
+        .insert(path.clone(), solver);
         Ok(())
     }
 
@@ -4538,7 +4541,7 @@ impl Session {
     // a move played (withdrawn, if so), the same one solve searches it first
     // at its root (solve_within_first) and values it too, each pass said as
     // the solver's listener hears it
-    fn solve_and_line<const TWO_SEATS: bool>(
+    fn solve_and_line<const TWO_PLAYERS: bool>(
         &mut self,
         state: &game_state::GameState,
         limits: &endgame::Limits,
@@ -4546,7 +4549,7 @@ impl Session {
         (t0, printer): (std::time::Instant, Option<&Printer>),
     ) -> error::Returns<SteeredSolve>
     where
-        AnySolver<TWO_SEATS>: KeptSolvers,
+        AnySolver<TWO_PLAYERS>: KeptSolvers,
     {
         use std::fmt::Write as _;
         let (game_config, walk, klv) = (
@@ -4573,7 +4576,7 @@ impl Session {
         // where a change asked for leaves another set of them)
         let mut renew = renew;
         let mut said = String::new();
-        let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, renew)?;
+        let mut solver = self.take_endgame_solver::<TWO_PLAYERS>(state, renew)?;
         let quiet = self.quiet;
         let solved = (|| -> error::Returns<Option<SolvedLine>> {
             if !changes.is_empty() && steer.roots.is_none() {
@@ -4589,7 +4592,7 @@ impl Session {
             }
             if renew {
                 solver.renew_for_another_solve(None);
-                solver.init_seats_after_scoreless_turns(
+                solver.init_players_after_scoreless_turns(
                     &state.board_tiles,
                     state.players.iter().map(|player| &player.rack[..]),
                     state.pass_turns,
@@ -4645,17 +4648,17 @@ impl Session {
         endgame::RootMoves::checked(&snapshot, state, plays.to_vec(), &mut self.play_scorer)
     }
 
-    fn solved_move<const TWO_SEATS: bool>(
+    fn solved_move<const TWO_PLAYERS: bool>(
         &mut self,
         state: &game_state::GameState,
         limits: &endgame::Limits,
     ) -> error::Returns<Option<movegen::Play>>
     where
-        AnySolver<TWO_SEATS>: KeptSolvers,
+        AnySolver<TWO_PLAYERS>: KeptSolvers,
     {
-        let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, true)?;
+        let mut solver = self.take_endgame_solver::<TWO_PLAYERS>(state, true)?;
         let solve =
-            |solver: &mut AnySolver<TWO_SEATS>| solver.solved_move(state.turn, limits, &mut None);
+            |solver: &mut AnySolver<TWO_PLAYERS>| solver.solved_move(state.turn, limits, &mut None);
         let play = if self.quiet {
             solve(&mut solver)
         } else {
@@ -4764,7 +4767,7 @@ impl Session {
     // (Game::next_rack); the moves ahead are cut away and kept as a line;
     // hidden is true for an exchange of tiles no one saw
     fn push_turn(&mut self, play: movegen::Play, hidden: bool) -> error::Returns<()> {
-        let given = matches!(self.seats[self.state.turn as usize], Seat::Given);
+        let given = matches!(self.players[self.state.turn as usize], PlayerKind::Given);
         self.change(|game| {
             let game = game.as_mut().ok_or("no game: new first")?;
             let rack = game.rack.take().or_else(|| game.next_rack().cloned());
@@ -4786,20 +4789,20 @@ impl Session {
     // moves shown (or before the first move, at the start). Set again, the
     // rack is these tiles. A game lost on a challenge keeps the rack but
     // counts none (end_racks).
-    fn type_rack(&mut self, seat: Option<usize>, tiles: Vec<u8>) -> error::Returns<()> {
+    fn type_rack(&mut self, player: Option<usize>, tiles: Vec<u8>) -> error::Returns<()> {
         let to_move = self.state.turn as usize;
-        let seat = seat.unwrap_or(to_move);
+        let player = player.unwrap_or(to_move);
         let going = self.final_scores.is_none();
         self.change(|game| {
             let game = game.as_mut().ok_or("no game: new first")?;
             game.cut();
-            if seat == to_move && going {
+            if player == to_move && going {
                 game.rack = Some(tiles);
                 return Ok(());
             }
             match game.turns.last_mut() {
-                Some(turn) => turn.after.push(After::Rack(seat, tiles)),
-                None => game.start.push(Start::Rack(seat, tiles)),
+                Some(turn) => turn.after.push(After::Rack(player, tiles)),
+                None => game.start.push(Start::Rack(player, tiles)),
             }
             Ok(())
         })
@@ -4809,7 +4812,7 @@ impl Session {
     // the board the word goes, whether or not the words it forms are in the
     // lexicon. The one place, or the one with that score, is read as if typed
     // with its coordinate; when more than one place fits, or none has the
-    // score, each place is listed with its score. A seat given may place any
+    // score, each place is listed with its score. A player given may place any
     // tiles; the mover's own may place only its rack's.
     fn placed_by_word(&mut self, args: &[String]) -> error::Returns<Vec<String>> {
         let dim = self.game_config.board_layout().dim();
@@ -4828,7 +4831,7 @@ impl Session {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
-        let given = matches!(self.seats[self.state.turn as usize], Seat::Given);
+        let given = matches!(self.players[self.state.turn as usize], PlayerKind::Given);
         let walk = &self.walk_vocab()?;
         let typed = self.readers.typed_word(word);
         let mut places = Vec::new();
@@ -4958,11 +4961,11 @@ impl Session {
         Ok((tiles, args, hidden))
     }
 
-    // the game as dealt from its seed, except that a seat given (as its first
-    // move says, or before that move, as the seat is) is dealt nothing and its
-    // tiles stay in the bag; then the racks set before the first move. The
-    // seats take turns, player 1 first, or from a position typed in whole, as
-    // it says.
+    // the game as dealt from its seed, except that a player given (as its
+    // first move says, or before that move, as the player is) is dealt nothing
+    // and its tiles stay in the bag; then the racks set before the first move.
+    // The players take turns, player 1 first, or from a position typed in
+    // whole, as it says.
     fn dealt(&self, game: &Game) -> error::Returns<(Replay, GameRng)> {
         let mut rng = GameRng::seed_from_u64(game.seed);
         let mut state = (self.spare_state.take())
@@ -4971,15 +4974,15 @@ impl Session {
             Some(position) => position.deal(&self.game_config, &mut state, &mut rng)?,
             None => state.reset_and_draw_tiles_double_ended(&self.game_config, &mut rng),
         }
-        let (seats, first) = (self.seats.len(), game.first_turn());
+        let (players, first) = (self.players.len(), game.first_turn());
         let mut given = [false; 2];
-        for (seat, given) in given.iter_mut().enumerate() {
-            *given = match game.turns.get((seat + seats - first) % seats) {
+        for (player, given) in given.iter_mut().enumerate() {
+            *given = match game.turns.get((player + players - first) % players) {
                 Some(turn) => turn.given,
-                None => matches!(self.seats[seat], Seat::Given),
+                None => matches!(self.players[player], PlayerKind::Given),
             };
             if *given {
-                let rack = std::mem::take(&mut state.players[seat].rack);
+                let rack = std::mem::take(&mut state.players[player].rack);
                 state.bag.return_tiles(&rack);
             }
         }
@@ -4989,7 +4992,7 @@ impl Session {
             typed: Default::default(),
         };
         let racks = (game.start.iter()).filter_map(|done| match done {
-            Start::Rack(seat, tiles) => Some((*seat, tiles.clone())),
+            Start::Rack(player, tiles) => Some((*player, tiles.clone())),
             Start::Note(_) => None,
         });
         let full = self.game_config.rack_size() as usize;
@@ -5016,9 +5019,10 @@ impl Session {
 
     // rebuild the state after the moves shown from the game's seed, with the
     // rack given to the side to move, else the one the game records for the
-    // move played next from there (Game::next_rack); else, by their seat: a
-    // seat dealt draws a full rack; a seat given holds only what is known of
-    // its rack (a rack dealt before keeps only what was typed of it)
+    // move played next from there (Game::next_rack); else, by how each is
+    // played: a player dealt draws a full rack; a player given holds only what
+    // is known of its rack (a rack dealt before keeps only what was typed of
+    // it)
     fn rebuild(&mut self) -> error::Returns<()> {
         let Some(game) = &self.game else {
             return Ok(());
@@ -5039,7 +5043,7 @@ impl Session {
                     .board_before
                     .copy_from_slice(&replay.state.board_tiles);
                 shown.play.clone_from(&play);
-                shown.seat = replay.state.turn as usize;
+                shown.player = replay.state.turn as usize;
                 for (rack, player) in shown.racks.iter_mut().zip(players.iter()) {
                     rack.clone_from(&player.rack);
                 }
@@ -5048,7 +5052,7 @@ impl Session {
                 moves_shown.push(ShownMove {
                     board_before: replay.state.board_tiles.to_vec(),
                     play: play.into_owned(),
-                    seat: replay.state.turn as usize,
+                    player: replay.state.turn as usize,
                     racks: players.iter().map(|player| player.rack.clone()).collect(),
                     hidden: turn.hidden,
                 });
@@ -5063,7 +5067,7 @@ impl Session {
         moves_shown.truncate(game.at);
         if final_scores.is_none() {
             let to_move = replay.state.turn as usize;
-            let given = matches!(self.seats[to_move], Seat::Given);
+            let given = matches!(self.players[to_move], PlayerKind::Given);
             if given && !replay.given[to_move] {
                 replay.forget_drawn(to_move);
             }
@@ -5223,7 +5227,7 @@ impl Session {
         let full = self.game_config.rack_size() as usize;
         let mover = state.turn as usize;
         (state.players.iter().enumerate())
-            .filter(|&(seat, _)| seat != mover)
+            .filter(|&(player, _)| player != mover)
             .fold(state.bag.len(), |bag, (_, player)| {
                 bag.saturating_sub(full.saturating_sub(player.rack.len()))
             })
@@ -5320,7 +5324,7 @@ impl Session {
         display::LastPlay::of(layout, &self.state.board_tiles, &play)
     }
 
-    // the board, then a row a player (its seat, score, and rack), and the
+    // the board, then a row a player (its number, score, and rack), and the
     // tiles the side to move has not seen
     fn board_rows(&self) -> error::Returns<()> {
         let mut out = self.out();
@@ -5337,10 +5341,10 @@ impl Session {
         let turn = self.state.turn as usize;
         for (i, player) in self.state.players.iter().enumerate() {
             write!(out, "player {} {} (", i + 1, self.nickname(i))?;
-            match &self.seats[i] {
-                Seat::Human => write!(out, "human")?,
-                Seat::Given => write!(out, "given")?,
-                Seat::Bot(bot) => write!(out, "bot {}", bot.args.words())?,
+            match &self.players[i] {
+                PlayerKind::Human => write!(out, "human")?,
+                PlayerKind::Given => write!(out, "given")?,
+                PlayerKind::Bot(bot) => write!(out, "bot {}", bot.args.words())?,
             }
             write!(out, "): {}", player.score.descaled())?;
             if !player.rack.is_empty() {
@@ -5356,7 +5360,7 @@ impl Session {
                 },
             )?;
         }
-        if !matches!(self.seats[turn], Seat::Bot(_)) {
+        if !matches!(self.players[turn], PlayerKind::Bot(_)) {
             let mut unseen = self.spare_unseen.take();
             unseen.clear();
             unseen.extend_from_slice(self.state.bag.as_slice());
@@ -5401,18 +5405,18 @@ impl Session {
     // moves list as list gives it
     fn move_sheet(&mut self, out: &mut impl Write, columns: usize) -> error::Returns<()> {
         let (moves, last) = self.listed_moves()?;
-        let seats = self.seats.len();
-        // the turns, each its moves by seat: a move starts a turn where its
-        // seat or a seat after it has moved in the last one
+        let players = self.players.len();
+        // the turns, each its moves by player: a move starts a turn where its
+        // player or a player after it has moved in the last one
         let mut turns = Vec::<Vec<Option<usize>>>::new();
         for (at, listed) in moves.iter().enumerate() {
             match turns.last_mut() {
-                Some(turn) if turn[listed.seat..].iter().all(Option::is_none) => {
-                    turn[listed.seat] = Some(at);
+                Some(turn) if turn[listed.mover..].iter().all(Option::is_none) => {
+                    turn[listed.mover] = Some(at);
                 }
                 _ => {
-                    let mut turn = vec![None; seats];
-                    turn[listed.seat] = Some(at);
+                    let mut turn = vec![None; players];
+                    turn[listed.mover] = Some(at);
                     turns.push(turn);
                 }
             }
@@ -5421,16 +5425,16 @@ impl Session {
             let [_, _, rack, coordinate, tiles, score, total] = listed.widths();
             [rack, coordinate, tiles, score, total]
         };
-        let widths = (0..seats)
-            .map(|seat| {
-                let played = moves.iter().filter(|listed| listed.seat == seat);
+        let widths = (0..players)
+            .map(|player| {
+                let played = moves.iter().filter(|listed| listed.mover == player);
                 column_widths(played.map(sheet_cells))
             })
             .collect::<Vec<_>>();
         // each over the rack, past the mark: the player's nickname, as the
         // score lines under the board give it
-        let heads = (0..seats)
-            .map(|seat| format!(" {}", self.nickname(seat)))
+        let heads = (0..players)
+            .map(|player| format!(" {}", self.nickname(player)))
             .collect::<Vec<_>>();
         // a cell: its mark, then its five columns a space apart
         let cell_widths = (widths.iter().zip(&heads))
@@ -5438,7 +5442,7 @@ impl Session {
             .collect::<Vec<_>>();
         let wn = printed_width(&turns.len().to_string());
         // the number, its dot and space, the cells, and a bar between
-        let wide = wn + 2 + cell_widths.iter().sum::<usize>() + 3 * (seats - 1);
+        let wide = wn + 2 + cell_widths.iter().sum::<usize>() + 3 * (players - 1);
         if columns != 0 && wide > columns {
             return write_move_rows(out, &moves, &last);
         }
@@ -5449,8 +5453,8 @@ impl Session {
             let mut line = first.to_string();
             let filled = cells.iter().rposition(|cell| !cell.is_empty());
             let cells = &cells[..filled.map_or(0, |at| at + 1)];
-            for (seat, (cell, &width)) in cells.iter().zip(&cell_widths).enumerate() {
-                if seat > 0 {
+            for (player, (cell, &width)) in cells.iter().zip(&cell_widths).enumerate() {
+                if player > 0 {
                     line.push_str(" | ");
                 }
                 line.push_str(&format!("{cell:<width$}"));
@@ -5491,7 +5495,7 @@ impl Session {
                 if !said.is_empty() {
                     let said = said.join("; ");
                     // the player named as its column is headed
-                    writeln!(out, "{indent}{}: {said}", self.nickname(listed.seat))?;
+                    writeln!(out, "{indent}{}: {said}", self.nickname(listed.mover))?;
                 }
                 for row in &listed.under {
                     writeln!(out, "{indent}{row}")?;
@@ -5574,17 +5578,17 @@ impl Session {
             for (k, after) in turn.after.iter().enumerate() {
                 match after {
                     After::Note(note) => under.push(format!("note: {note}")),
-                    After::Penalty(seat, points) => {
+                    After::Penalty(player, points) => {
                         let later = (turn.after[k + 1..].iter())
                             .filter_map(|after| match after {
-                                After::Penalty(s, p) if s == seat => Some(*p),
+                                After::Penalty(s, p) if s == player => Some(*p),
                                 _ => None,
                             })
                             .sum::<i32>();
-                        let total = replay.state.players[*seat].score.descaled().raw();
+                        let total = replay.state.players[*player].score.descaled().raw();
                         under.push(format!(
                             "penalty: {} {:+} (total {})",
-                            self.nickname(*seat),
+                            self.nickname(*player),
                             -points,
                             total + later
                         ));
@@ -5599,7 +5603,7 @@ impl Session {
             moves.push(ListedMove {
                 ahead: i >= game.at,
                 number: i + 1,
-                seat: mover,
+                mover,
                 player: self.nickname(mover).to_string(),
                 rack,
                 coordinate: coordinate.to_string(),
@@ -5637,9 +5641,9 @@ impl Session {
         for rack in replay.end_racks(&self.game_config, last)? {
             rows.push(format!(
                 "end: {} {} (total {})",
-                self.nickname(rack.seat),
+                self.nickname(rack.player),
                 rack.text(alphabet),
-                equity::Equity::new(final_scores[rack.seat]).descaled()
+                equity::Equity::new(final_scores[rack.player]).descaled()
             ));
         }
         let after = final_after_time(final_scores, turns)?;
@@ -5656,19 +5660,19 @@ impl Session {
                 .at
                 .checked_sub(1)
                 .map_or([0; 2], |at| game.turns[at].time());
-            let named = |seat: usize| format!("player {} {}", seat + 1, self.nickname(seat));
+            let named = |player: usize| format!("player {} {}", player + 1, self.nickname(player));
             write!(out, "game over:")?;
-            for (seat, &score) in final_scores.iter().enumerate() {
-                let comma = if seat == 0 { "" } else { "," };
+            for (player, &score) in final_scores.iter().enumerate() {
+                let comma = if player == 0 { "" } else { "," };
                 let score = equity::Equity::new(score).descaled();
-                write!(out, "{comma} {} final score {score}", named(seat))?;
+                write!(out, "{comma} {} final score {score}", named(player))?;
             }
-            if let Some(seat) = self.loser {
-                write!(out, ", {} lost on a challenge", named(seat))?;
+            if let Some(player) = self.loser {
+                write!(out, ", {} lost on a challenge", named(player))?;
             }
-            for (seat, &lost) in time.iter().enumerate() {
+            for (player, &lost) in time.iter().enumerate() {
                 if lost != 0 {
-                    write!(out, ", {} -{lost} for time", named(seat))?;
+                    write!(out, ", {} -{lost} for time", named(player))?;
                 }
             }
             writeln!(out)?;
@@ -5676,34 +5680,34 @@ impl Session {
         Ok(())
     }
 
-    // whether a seat's tiles are hidden from the person at the keyboard: the
+    // whether a player's tiles are hidden from the person at the keyboard: the
     // computer's are, its rack and the tiles it exchanges alike
-    fn tiles_hidden(&self, seat: usize) -> bool {
-        matches!(self.seats[seat], Seat::Bot(_))
+    fn tiles_hidden(&self, player: usize) -> bool {
+        matches!(self.players[player], PlayerKind::Bot(_))
     }
 
-    // a seat's rack as show prints it: a person's as its tiles (? for a
+    // a player's rack as show prints it: a person's as its tiles (? for a
     // blank), the computer's as an _ for each tile
-    fn rack_text(&self, seat: usize, rack: &[u8]) -> String {
-        self.rack_shown(seat, rack).to_string()
+    fn rack_text(&self, player: usize, rack: &[u8]) -> String {
+        self.rack_shown(player, rack).to_string()
     }
 
     // rack_text, written where it goes
-    fn rack_shown<'a>(&'a self, seat: usize, rack: &'a [u8]) -> RackShown<'a> {
+    fn rack_shown<'a>(&'a self, player: usize, rack: &'a [u8]) -> RackShown<'a> {
         RackShown {
-            hidden: self.tiles_hidden(seat),
+            hidden: self.tiles_hidden(player),
             alphabet: self.game_config.alphabet(),
             rack,
         }
     }
 
     // how a turn's exchange is listed when its tiles are not to be shown: by
-    // their count, for the computer's seat or for tiles no one saw; a pass, or
-    // a person's exchange, is listed as the play prints it
-    fn exchange_shown(&self, seat: usize, turn: &Turn) -> Option<String> {
+    // their count, for the computer's player or for tiles no one saw; a pass,
+    // or a person's exchange, is listed as the play prints it
+    fn exchange_shown(&self, player: usize, turn: &Turn) -> Option<String> {
         match &turn.play {
             movegen::Play::Exchange { tiles }
-                if !tiles.is_empty() && (turn.hidden || self.tiles_hidden(seat)) =>
+                if !tiles.is_empty() && (turn.hidden || self.tiles_hidden(player)) =>
             {
                 Some(format!("Exch. {}", "_".repeat(tiles.len())))
             }
@@ -5778,18 +5782,18 @@ impl Session {
     }
 
     // whether the side to move's whole rack is known at the keyboard: dealt by
-    // the shell, or typed in for a seat given, full, or short of full only
+    // the shell, or typed in for a player given, full, or short of full only
     // once the bag is empty; never the computer's, which is hidden
     fn rack_known(&self) -> bool {
         let mover = self.state.turn as usize;
         let held = self.state.players[mover].rack.len();
-        match self.seats[mover] {
-            Seat::Human => true,
-            Seat::Given => {
+        match self.players[mover] {
+            PlayerKind::Human => true,
+            PlayerKind::Given => {
                 held >= self.game_config.rack_size() as usize
                     || (held > 0 && self.state.bag.is_empty())
             }
-            Seat::Bot(_) => false,
+            PlayerKind::Bot(_) => false,
         }
     }
 
@@ -6146,7 +6150,7 @@ impl Session {
     }
 
     // the bot given (as bot or player N bot takes it), its settings checked as
-    // the leave program checks a seat's, and its files read
+    // the leave program checks a player's, and its files read
     fn checked_bot(&self, bot: &move_picker::BotArgs) -> error::Returns<Bot> {
         let bot = bot.clone();
         if bot.solves() {
@@ -6162,12 +6166,12 @@ impl Session {
 
     // the move a bot would make for the side to move, picked by the picker its
     // settings make (BotArgs::move_picker, as the leave program makes a
-    // seat's): a sim draws the opponent's rack from what their last move says
-    // they kept (sim_leaves), seeded by the position shown (position_seed), on
-    // the session's sim memory and threads, and the tilt is drawn from that
-    // seed too. Once the bag is empty, a bot that solves plays the solved
-    // endgame's move, and one handing over to another picker picks as that one
-    // does
+    // player's): a sim draws the opponent's rack from what their last move
+    // says they kept (sim_leaves), seeded by the position shown
+    // (position_seed), on the session's sim memory and threads, and the tilt
+    // is drawn from that seed too. Once the bag is empty, a bot that solves
+    // plays the solved endgame's move, and one handing over to another picker
+    // picks as that one does
     fn bot_move(
         &mut self,
         bot: &move_picker::BotArgs,
@@ -6179,8 +6183,8 @@ impl Session {
         if self.final_scores.is_some() {
             return Err("the game is over".into());
         }
-        // with the bag empty, both racks are known (a given seat's rack is all
-        // the unseen tiles, once they fit in it); a bot with an end picker
+        // with the bag empty, both racks are known (a given player's rack is
+        // all the unseen tiles, once they fit in it); a bot with an end picker
         // (--endgame solve) solves, reading no kept leaves, so none are
         // inferred for it, while a simmer without one sims, inferring them
         // first (sim_leaves)
@@ -6328,17 +6332,17 @@ impl Session {
         Ok(self.move_generator.plays[0].play.clone())
     }
 
-    // the position shown with each other seat's rack topped up from the bag to
-    // full (never past full; a rack given holds only what is known), and the
-    // side to move's too where its seat is given: a sim draws the opponent's
-    // rack again each iteration, as many tiles as it finds there, and the
-    // tiles a given mover is not known to hold (sim_leaves)
+    // the position shown with each other player's rack topped up from the bag
+    // to full (never past full; a rack given holds only what is known), and
+    // the side to move's too where its player is given: a sim draws the
+    // opponent's rack again each iteration, as many tiles as it finds there,
+    // and the tiles a given mover is not known to hold (sim_leaves)
     fn filled_state(&self) -> game_state::GameState {
         let mut state = self.state.clone();
         let to_move = state.turn as usize;
-        for seat in 0..self.seats.len() {
-            if seat != to_move || self.racks_given[seat] {
-                top_up(&self.game_config, &mut state, seat);
+        for player in 0..self.players.len() {
+            if player != to_move || self.racks_given[player] {
+                top_up(&self.game_config, &mut state, player);
             }
         }
         state
@@ -6351,9 +6355,9 @@ impl Session {
     fn endgame_state(&self) -> game_state::GameState {
         let mut state = self.state.clone();
         let given = self.racks_given;
-        let mut seats = (0..given.len()).filter(|&seat| given[seat]);
-        if let (Some(seat), None) = (seats.next(), seats.next()) {
-            top_up(&self.game_config, &mut state, seat);
+        let mut players = (0..given.len()).filter(|&player| given[player]);
+        if let (Some(player), None) = (players.next(), players.next()) {
+            top_up(&self.game_config, &mut state, player);
         }
         state
     }
@@ -6363,10 +6367,10 @@ impl Session {
     // room for
     fn endgame_bag_empty(&self) -> bool {
         let given = self.racks_given;
-        let mut seats = (0..given.len()).filter(|&seat| given[seat]);
-        let room = match (seats.next(), seats.next()) {
-            (Some(seat), None) => (self.game_config.rack_size() as usize)
-                .saturating_sub(self.state.players[seat].rack.len()),
+        let mut players = (0..given.len()).filter(|&player| given[player]);
+        let room = match (players.next(), players.next()) {
+            (Some(player), None) => (self.game_config.rack_size() as usize)
+                .saturating_sub(self.state.players[player].rack.len()),
             _ => 0,
         };
         self.state.bag.len() <= room
@@ -6468,17 +6472,17 @@ impl Session {
         };
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
         Ok(vec![simmer::KeptLeaves {
-            seat: mover as u8,
+            player: mover as u8,
             leaves: std::sync::Arc::new(leaves),
             racks: infer::ExchangeRacks::of(tables, &carried).map(std::sync::Arc::new),
         }])
     }
 
-    // the leaves a sim deals the seat after the mover: packed_kept's, but for
-    // a seat whose rack is given (what is known of it), the last mover's keeps
-    // that hold what is known, listed, or what is known alone when none does,
-    // so that it is dealt on every iteration; and packed with them, for a
-    // given mover short of a full rack while the bag holds tiles, what it is
+    // the leaves a sim deals the player after the mover: packed_kept's, but
+    // for a player whose rack is given (what is known of it), the last mover's
+    // keeps that hold what is known, listed, or what is known alone when none
+    // does, so that it is dealt on every iteration; and packed with them, for
+    // a given mover short of a full rack while the bag holds tiles, what it is
     // known to hold, so that the rest of its rack is dealt on every iteration;
     // each inferred by the bag its move was made from if by_bag says so
     // (infer_last_into)
@@ -6488,7 +6492,7 @@ impl Session {
         let short = rack.len() < self.game_config.rack_size() as usize;
         let mover_kept = (self.racks_given[mover] && short && !self.state.bag.is_empty())
             .then(|| simmer::KeptLeaves::listed(mover as u8, &[(rack.clone(), 1.0)]));
-        let next = (self.state.turn as usize + 1) % self.seats.len();
+        let next = (self.state.turn as usize + 1) % self.players.len();
         let known = self.state.players[next].rack.clone();
         if !self.racks_given[next] || known.is_empty() {
             let mut packed = self.packed_kept(by_bag)?;
@@ -6499,7 +6503,7 @@ impl Session {
         if self
             .moves_shown
             .last()
-            .is_some_and(|last| last.seat == next)
+            .is_some_and(|last| last.player == next)
         {
             for (leave, weight) in self.kept_leaves_with(by_bag)? {
                 if weight > 0.0 && holds_known(&leave, &known) {
@@ -6514,14 +6518,14 @@ impl Session {
     }
 
     // into leaves, the keeps of the last mover's last move, each of its moves
-    // inferred in turn from what the one before carried; that mover's seat and
-    // what its last move carried, or none before the first move. A move taken
-    // back is inferred as the play it placed, and carries nothing to the next;
-    // the last move taken back, each leave holds its tiles as well, back on
-    // the rack. By the bag, each move is inferred with the fuzz and the prior
-    // mix fitted for the bag it was made from (infer::fitted_fuzz, as the
-    // leave program's simmer seat infers with --fuzz-by-bag); else with the
-    // session's fuzz and no prior mix
+    // inferred in turn from what the one before carried; that mover's number
+    // and what its last move carried, or none before the first move. A move
+    // taken back is inferred as the play it placed, and carries nothing to the
+    // next; the last move taken back, each leave holds its tiles as well, back
+    // on the rack. By the bag, each move is inferred with the fuzz and the
+    // prior mix fitted for the bag it was made from (infer::fitted_fuzz, as
+    // the leave program's simmer player infers with --fuzz-by-bag); else with
+    // the session's fuzz and no prior mix
     fn infer_last_into(
         &mut self,
         leaves: &mut infer::PackedLeaves,
@@ -6530,8 +6534,8 @@ impl Session {
         let Some(last) = self.moves_shown.last() else {
             return Ok(None);
         };
-        let (mover, last_at) = (last.seat, self.moves_shown.len() - 1);
-        let watcher_seat = self.state.turn as usize;
+        let (mover, last_at) = (last.player, self.moves_shown.len() - 1);
+        let watcher_player = self.state.turn as usize;
         let walk = &self.walk_vocab()?;
         // the move taken back at a place of the moves shown, if it was
         let turns = self.game.as_ref().map_or(&[][..], |game| &game.turns[..]);
@@ -6546,7 +6550,7 @@ impl Session {
         let start_bag = usize::try_from(infer::bag_size(&[], &self.game_config)).unwrap_or(0);
         let walked = (|| -> error::Returns<()> {
             for (at, shown) in self.moves_shown.iter().enumerate() {
-                if shown.seat != mover {
+                if shown.player != mover {
                     if let movegen::Play::Exchange { tiles } = &shown.play
                         && !self.public_view
                     {
@@ -6560,7 +6564,7 @@ impl Session {
                 } else if at == last_at {
                     &self.state.current_player().rack
                 } else {
-                    &shown.racks[watcher_seat]
+                    &shown.racks[watcher_player]
                 };
                 let held = if known {
                     infer::Held::Kept(&carried, &put_back)
@@ -6674,11 +6678,11 @@ impl Session {
         }
     }
 
-    // run, as run_line runs it, the nick command that names a seat so (by its
-    // nickname alone where it has no full name), its words quoted in the line
-    // logged as source splits them
-    fn run_nick(&mut self, seat: usize, nickname: &str, full: &str) -> error::Returns<()> {
-        let n = seat + 1;
+    // run, as run_line runs it, the nick command that names a player so (by
+    // its nickname alone where it has no full name), its words quoted in the
+    // line logged as source splits them
+    fn run_nick(&mut self, player: usize, nickname: &str, full: &str) -> error::Returns<()> {
+        let n = player + 1;
         if full.is_empty() {
             let line = format!("nick {n} --nick {}", move_picker::shell_word(nickname));
             let command = Command::Setup(commands::SetupCommand::Nick {
@@ -6720,12 +6724,12 @@ impl Session {
     // pair gcg save writes for one): its lines are run and logged as the
     // commands they mean (a word a play forms that the lexicon lacks stands
     // until challenged), each taking the score the file gives (one the board
-    // makes otherwise is a misscore), every total following the scores; a seat
-    // is given if its rack shows an _ on any line or it has no line, and not
-    // given otherwise; then the racks it gives as they stand. A file records
-    // what happened. A line only a nonstandard game takes turns nonstandard on
-    // (logged), then runs again. The game is standard after. It stops at the
-    // first line that fails, keeping the game made so far
+    // makes otherwise is a misscore), every total following the scores; a
+    // player is given if its rack shows an _ on any line or it has no line,
+    // and not given otherwise; then the racks it gives as they stand. A file
+    // records what happened. A line only a nonstandard game takes turns
+    // nonstandard on (logged), then runs again. The game is standard after. It
+    // stops at the first line that fails, keeping the game made so far
     fn load_moves(&mut self, moves: &mut [GcgMove]) -> error::Returns<()> {
         for gcg_move in moves.iter() {
             if let GcgKind::Lexicon(lexicon) = &gcg_move.kind
@@ -6771,42 +6775,42 @@ impl Session {
                 _ => self.run_line(&format!("new {seed}"))?,
             }
             // the file's players are counted from the one that moved first,
-            // which is the position's seat to move
-            let (first, seats) = (
+            // which is the position's player to move
+            let (first, players) = (
                 self.game.as_ref().map_or(0, Game::first_turn),
-                self.seats.len(),
+                self.players.len(),
             );
-            for m in moves.iter_mut().filter(|m| m.seat < seats) {
-                m.seat = (m.seat + first) % seats;
+            for m in moves.iter_mut().filter(|m| m.player < players) {
+                m.player = (m.player + first) % players;
             }
             let moves = &*moves;
             // the players' nicknames and full names, as the file gives them,
-            // and the nickname pN alone, with no full name, for seat N where
+            // and the nickname pN alone, with no full name, for player N where
             // it gives none (not the default names the new game took)
-            for seat in 0..self.names.len() {
+            for player in 0..self.names.len() {
                 let named = moves.iter().any(|gcg_move| {
-                    gcg_move.seat == seat && matches!(gcg_move.kind, GcgKind::Player(..))
+                    gcg_move.player == player && matches!(gcg_move.kind, GcgKind::Player(..))
                 });
-                let nickname = format!("p{}", seat + 1);
-                if !named && self.names[seat] != (nickname.clone(), String::new()) {
-                    self.run_nick(seat, &nickname, "")?;
+                let nickname = format!("p{}", player + 1);
+                if !named && self.names[player] != (nickname.clone(), String::new()) {
+                    self.run_nick(player, &nickname, "")?;
                 }
             }
             // a nickname alone has no full name
             for gcg_move in moves {
                 if let GcgKind::Player(nickname, full) = &gcg_move.kind {
-                    self.run_nick(gcg_move.seat, nickname, full)?;
+                    self.run_nick(gcg_move.player, nickname, full)?;
                 }
             }
-            let mut lines = vec![false; self.seats.len()];
-            let mut unseen = vec![false; self.seats.len()];
+            let mut lines = vec![false; self.players.len()];
+            let mut unseen = vec![false; self.players.len()];
             for gcg_move in moves {
-                let seat = gcg_move.seat;
-                if seat >= self.seats.len() {
+                let player = gcg_move.player;
+                if player >= self.players.len() {
                     return Err(format!(
                         "line {}: player 1 to {}",
                         gcg_move.line_number,
-                        self.seats.len()
+                        self.players.len()
                     )
                     .into());
                 }
@@ -6824,28 +6828,28 @@ impl Session {
                         | GcgKind::Time(_)
                         | GcgKind::Penalty(_)
                 ) {
-                    lines[seat] = true;
+                    lines[player] = true;
                 }
                 if matches!(
                     gcg_move.kind,
                     GcgKind::Play(_) | GcgKind::Rack | GcgKind::Time(_) | GcgKind::Penalty(_)
                 ) {
-                    unseen[seat] |= gcg_move.rack.contains('_');
+                    unseen[player] |= gcg_move.rack.contains('_');
                 }
             }
             // a file of a game not over (no line counting a rack at its end)
-            // that gives no rack for a seat at its end (#rackN) leaves that
-            // rack unknown, so the seat is given and the shell deals it no
+            // that gives no rack for a player at its end (#rackN) leaves that
+            // rack unknown, so the player is given and the shell deals it no
             // rack the game never had (which gcg save would then write)
             let ended = (moves.iter()).any(|m| matches!(m.kind, GcgKind::Out | GcgKind::Shown));
-            let rack_at_end = |seat: usize| {
-                (moves.iter()).any(|m| m.seat == seat && matches!(m.kind, GcgKind::Rack))
+            let rack_at_end = |player: usize| {
+                (moves.iter()).any(|m| m.player == player && matches!(m.kind, GcgKind::Rack))
             };
-            for (seat, (&lines, &unseen)) in lines.iter().zip(&unseen).enumerate() {
-                let given = unseen || !lines || (!ended && !rack_at_end(seat));
-                if given != (matches!(self.seats[seat], Seat::Given)) {
+            for (player, (&lines, &unseen)) in lines.iter().zip(&unseen).enumerate() {
+                let given = unseen || !lines || (!ended && !rack_at_end(player));
+                if given != (matches!(self.players[player], PlayerKind::Given)) {
                     let kind = if given { "given" } else { "human" };
-                    self.run_line(&format!("player {} {kind}", seat + 1))?;
+                    self.run_line(&format!("player {} {kind}", player + 1))?;
                 }
             }
             let mut standing = Vec::new();
@@ -6857,13 +6861,15 @@ impl Session {
                 let line_number = gcg_move.line_number;
                 // a move belongs to the side to move; a phony taken back or a
                 // challenge's bonus belongs to the last mover (counted by the
-                // moves made from the seat that moved first, since a game
+                // moves made from the player that moved first, since a game
                 // ended by its last move leaves that mover to move)
                 let made = self.game.as_ref().map_or(0, |game| game.at);
-                let (seat, what) = match &gcg_move.kind {
-                    GcgKind::Play(play) => ((first + made) % seats, format!("play {play}")),
-                    GcgKind::Withdraw => ((first + made + 1) % seats, "withdraw".to_string()),
-                    GcgKind::Bonus(bonus) => ((first + made + 1) % seats, format!("bonus {bonus}")),
+                let (player, what) = match &gcg_move.kind {
+                    GcgKind::Play(play) => ((first + made) % players, format!("play {play}")),
+                    GcgKind::Withdraw => ((first + made + 1) % players, "withdraw".to_string()),
+                    GcgKind::Bonus(bonus) => {
+                        ((first + made + 1) % players, format!("bonus {bonus}"))
+                    }
                     GcgKind::Rack | GcgKind::Incomplete => {
                         standing.push(gcg_move);
                         continue;
@@ -6875,11 +6881,14 @@ impl Session {
                         if self.final_scores.is_none() && !not_over {
                             self.run_line("end").map_err(|e| on_line(line_number, &e))?;
                         }
-                        (gcg_move.seat, format!("time {} {lost}", gcg_move.seat + 1))
+                        (
+                            gcg_move.player,
+                            format!("time {} {lost}", gcg_move.player + 1),
+                        )
                     }
                     GcgKind::Penalty(lost) => (
-                        gcg_move.seat,
-                        format!("penalty {} {lost}", gcg_move.seat + 1),
+                        gcg_move.player,
+                        format!("penalty {} {lost}", gcg_move.player + 1),
                     ),
                     GcgKind::Note(note) if note.is_empty() => continue,
                     GcgKind::Note(_) if taken.is_some_and(|taken| taken.contains(&at)) => {
@@ -6896,13 +6905,13 @@ impl Session {
                         continue;
                     }
                 };
-                if gcg_move.seat != seat {
+                if gcg_move.player != player {
                     return Err(on_line(
                         line_number,
                         format_args!(
                             "the file's player {} is in the place of player {}",
-                            gcg_move.seat + 1,
-                            seat + 1
+                            gcg_move.player + 1,
+                            player + 1
                         ),
                     )
                     .into());
@@ -6920,7 +6929,7 @@ impl Session {
                 if let GcgKind::Bonus(_) | GcgKind::Penalty(_) = gcg_move.kind
                     && !known.is_empty()
                 {
-                    self.run_line(&format!("rack {} {known}", seat + 1))
+                    self.run_line(&format!("rack {} {known}", player + 1))
                         .map_err(|e| on_line(line_number, &e))?;
                 }
                 let game = self.game.as_ref().ok_or("no game")?;
@@ -6966,7 +6975,7 @@ impl Session {
                 let line = match gcg_move.kind {
                     GcgKind::Incomplete if self.final_scores.is_none() => format!("rack {known}"),
                     GcgKind::Incomplete => continue,
-                    _ => format!("rack {} {known}", gcg_move.seat + 1),
+                    _ => format!("rack {} {known}", gcg_move.player + 1),
                 };
                 if !known.is_empty() {
                     self.run_line(&line).map_err(|e| on_line(line_number, &e))?;
@@ -6994,13 +7003,13 @@ impl Session {
         if self.final_scores.is_none() {
             self.run_line("end")?;
         }
-        let seat = gcg_move.seat;
+        let player = gcg_move.player;
         let counted = match kind {
             GcgKind::Out => {
-                self.run_line(&format!("rack {} -", seat + 1))?;
-                1 - seat
+                self.run_line(&format!("rack {} -", player + 1))?;
+                1 - player
             }
-            GcgKind::Shown => seat,
+            GcgKind::Shown => player,
             _ => return Ok(()),
         };
         let rack = match gcg_move.rack.as_str() {
@@ -7044,7 +7053,7 @@ impl Session {
     // the game is over, the racks it counted (the other's to the player with
     // none, or each rack left against its player) and what time cost, else
     // each rack as it is (#rack1, #rack2). GCG has no bag order or seed, and
-    // cannot say that a seat showing no _ is given, that an end counted no
+    // cannot say that a player showing no _ is given, that an end counted no
     // rack, or that a challenge lost the game.
     fn gcg_text(&self) -> error::Returns<String> {
         let game = self.game.as_ref().ok_or("no game: new first")?;
@@ -7055,8 +7064,8 @@ impl Session {
             position.write_notes(&self.game_config, &mut text)?;
         }
         let mut nicknames = Vec::<String>::new();
-        for seat in 0..self.seats.len() {
-            let (nickname, full) = self.gcg_name(seat);
+        for player in 0..self.players.len() {
+            let (nickname, full) = self.gcg_name(player);
             if nicknames.contains(&nickname) {
                 return Err(
                     format!("two players are {nickname}: give one another nickname").into(),
@@ -7067,7 +7076,7 @@ impl Session {
                 true => nickname.clone(),
                 false => format!("{nickname} {full}"),
             };
-            text.push_str(&format!("#player{} {named}\n", seat + 1));
+            text.push_str(&format!("#player{} {named}\n", player + 1));
             nicknames.push(nickname);
         }
         if let Some(lexicon) = self.lexicon_name() {
@@ -7182,8 +7191,8 @@ impl Session {
                     // line, with its own word. Its rack: the mover's, as it is
                     // now; the side to move's, as given for its next move (if
                     // it was), which a rack typed for it sets
-                    After::Penalty(seat, points) => {
-                        let left_to = if *seat == mover {
+                    After::Penalty(player, points) => {
+                        let left_to = if *player == mover {
                             &mut total
                         } else {
                             &mut other
@@ -7194,13 +7203,13 @@ impl Session {
                             .get(at + 1)
                             .map_or(game.rack.as_ref(), |next| next.rack.as_ref());
                         let held = match next {
-                            Some(given) if *seat != mover => given,
-                            _ => &replay.state.players[*seat].rack,
+                            Some(given) if *player != mover => given,
+                            _ => &replay.state.players[*player].rack,
                         };
-                        let held = rack_text(&self.game_config, replay.given[*seat], held, held);
+                        let held = rack_text(&self.game_config, replay.given[*player], held, held);
                         text.push_str(&format!(
                             ">{}: {} (penalty) {:+} {}\n",
-                            nicknames[*seat], held, -points, *left_to
+                            nicknames[*player], held, -points, *left_to
                         ));
                     }
                     _ => {}
@@ -7214,18 +7223,19 @@ impl Session {
         let board = &replay.state;
         match final_scores {
             None => {
-                for (seat, player) in self.state.players.iter().enumerate() {
+                for (at, player) in self.state.players.iter().enumerate() {
                     if !player.rack.is_empty() {
-                        let (given, rack) = (self.racks_given[seat], &player.rack);
+                        let (given, rack) = (self.racks_given[at], &player.rack);
                         let rack = rack_text(&self.game_config, given, rack, rack);
-                        text.push_str(&format!("#rack{} {rack}\n", seat + 1));
+                        text.push_str(&format!("#rack{} {rack}\n", at + 1));
                     }
                 }
             }
             Some(final_scores) => {
                 let last = &game.turns[game.at - 1];
                 // before time, which comes off after
-                let total = |seat: usize| equity::Equity::new(final_scores[seat]).descaled().raw();
+                let total =
+                    |player: usize| equity::Equity::new(final_scores[player]).descaled().raw();
                 for rack in replay.end_racks(&self.game_config, last)? {
                     // the player going out holds nothing
                     let held = if rack.out {
@@ -7235,9 +7245,9 @@ impl Session {
                     };
                     text.push_str(&format!(
                         ">{}: {held}{} {}\n",
-                        nicknames[rack.seat],
+                        nicknames[rack.player],
                         rack.text(alphabet),
-                        total(rack.seat)
+                        total(rack.player)
                     ));
                 }
             }
@@ -7248,26 +7258,27 @@ impl Session {
         // #incomplete), so a game not over that gives no rack says so with an
         // empty one (#incomplete -)
         let time = time_of(&game.turns[..game.at]);
-        for (seat, &spent) in time.iter().enumerate() {
+        for (player, &spent) in time.iter().enumerate() {
             if spent == 0 {
                 continue;
             }
             let (held, total) = match &self.final_scores {
                 Some(final_scores) => (
-                    alphabet.fmt_rack(&board.players[seat].rack).to_string(),
-                    equity::Equity::new(final_scores[seat]).descaled().raw(),
+                    alphabet.fmt_rack(&board.players[player].rack).to_string(),
+                    equity::Equity::new(final_scores[player]).descaled().raw(),
                 ),
                 None => {
-                    let (given, held) = (self.racks_given[seat], &self.state.players[seat].rack);
+                    let (given, held) =
+                        (self.racks_given[player], &self.state.players[player].rack);
                     (
                         rack_text(&self.game_config, given, held, held).to_string(),
-                        self.state.players[seat].score.descaled().raw() - spent,
+                        self.state.players[player].score.descaled().raw() - spent,
                     )
                 }
             };
             text.push_str(&format!(
                 ">{}: {} (time) {:+} {}\n",
-                nicknames[seat], held, -spent, total
+                nicknames[player], held, -spent, total
             ));
         }
         let players = &self.state.players;
@@ -7282,9 +7293,9 @@ impl Session {
     // moves list shows them: the move's number from here, its player, their
     // rack as show prints it, the move with its score, and what its player
     // gains on the spread from the position it is played from
-    fn endgame_line<const TWO_SEATS: bool>(
+    fn endgame_line<const TWO_PLAYERS: bool>(
         &self,
-        solver: &mut AnySolver<TWO_SEATS>,
+        solver: &mut AnySolver<TWO_PLAYERS>,
         state: &game_state::GameState,
     ) -> error::Returns<Vec<String>> {
         let mut line = Vec::new();
@@ -7316,14 +7327,14 @@ impl Session {
         Ok(text)
     }
 
-    // a seat's nickname
-    fn nickname(&self, seat: usize) -> &str {
-        &self.names[seat].0
+    // a player's nickname
+    fn nickname(&self, player: usize) -> &str {
+        &self.names[player].0
     }
 
-    // a seat's names in GCG: its nickname and full name
-    fn gcg_name(&self, seat: usize) -> (String, String) {
-        self.names[seat].clone()
+    // a player's names in GCG: its nickname and full name
+    fn gcg_name(&self, player: usize) -> (String, String) {
+        self.names[player].clone()
     }
 
     // the lexicon's name, from its file's name: CSW24 for CSW24.kwg
@@ -7646,11 +7657,11 @@ fn vowels_consonants_blanks(alphabet: &alphabet::Alphabet, tiles: &[u8]) -> (usi
     (vowels, tiles.len() - vowels - blanks, blanks)
 }
 
-fn listened<T, const TWO_SEATS: bool>(
-    solver: &mut AnySolver<TWO_SEATS>,
+fn listened<T, const TWO_PLAYERS: bool>(
+    solver: &mut AnySolver<TWO_PLAYERS>,
     quiet: bool,
     printer: Option<&Printer>,
-    f: impl FnOnce(&mut AnySolver<TWO_SEATS>) -> T,
+    f: impl FnOnce(&mut AnySolver<TWO_PLAYERS>) -> T,
 ) -> T {
     if quiet {
         return f(solver);
@@ -7770,8 +7781,8 @@ fn say_how_far(how_far: &std::sync::Mutex<String>, depth: i8) -> error::Returns<
 // got in how_far. The listener raises pass_stop there (and as the limits' stop
 // is raised), which stops the solve to read the move, and pass_ended; the
 // solve then goes on
-fn solve_endgame_by_passes<const TWO_SEATS: bool>(
-    solver: &mut AnySolver<TWO_SEATS>,
+fn solve_endgame_by_passes<const TWO_PLAYERS: bool>(
+    solver: &mut AnySolver<TWO_PLAYERS>,
     state: &game_state::GameState,
     limits: &endgame::Limits,
     (quiet, printer): (bool, Option<&Printer>),
@@ -8043,7 +8054,7 @@ const GCG_CORRECT: &str = "#note the correct score is ";
 // the scores)
 struct GcgMove {
     line_number: usize,
-    seat: usize,
+    player: usize,
     rack: String,
     kind: GcgKind,
     score: i32,
@@ -8333,7 +8344,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                     nicknames[player] = Some(nickname.to_string());
                     moves.push(GcgMove {
                         line_number,
-                        seat: player,
+                        player,
                         rack: String::new(),
                         kind: GcgKind::Player(nickname.to_string(), full.join(" ")),
                         score: 0,
@@ -8344,7 +8355,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                 ["#incomplete", tiles] => {
                     moves.push(GcgMove {
                         line_number,
-                        seat: 0,
+                        player: 0,
                         rack: tiles.to_string(),
                         kind: GcgKind::Incomplete,
                         score: 0,
@@ -8355,7 +8366,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                 ["#lexicon", name, ..] => {
                     moves.push(GcgMove {
                         line_number,
-                        seat: 0,
+                        player: 0,
                         rack: String::new(),
                         kind: GcgKind::Lexicon(name.to_string()),
                         score: 0,
@@ -8366,16 +8377,16 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                 _ => {}
             }
             let rack = pragma.strip_prefix("#rack").map(str::split_whitespace);
-            let (seat, rack, kind) = match rack {
+            let (player, rack, kind) = match rack {
                 Some(mut tokens) => {
                     let n = tokens.next().and_then(|n| n.parse::<usize>().ok());
-                    let Some(seat) = n.and_then(|n| n.checked_sub(1)) else {
+                    let Some(player) = n.and_then(|n| n.checked_sub(1)) else {
                         continue;
                     };
                     // a rack of one word; any other is skipped, as a pragma
                     // this does not read is
                     match (tokens.next(), tokens.next()) {
-                        (Some(rack), None) => (seat, rack, GcgKind::Rack),
+                        (Some(rack), None) => (player, rack, GcgKind::Rack),
                         _ => continue,
                     }
                 }
@@ -8389,7 +8400,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
             note_open = matches!(kind, GcgKind::Note(_));
             moves.push(GcgMove {
                 line_number,
-                seat,
+                player,
                 rack: rack.to_string(),
                 kind,
                 score: 0,
@@ -8417,8 +8428,8 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
         };
         note_open = false;
         let (player, rest) = rest.split_once(':').ok_or_else(|| fail("no colon"))?;
-        let seat = match players.iter().position(|(p, _)| p == player) {
-            Some(seat) => seat,
+        let player = match players.iter().position(|(p, _)| p == player) {
+            Some(player) => player,
             None => {
                 players.push((player.to_string(), line_number));
                 players.len() - 1
@@ -8481,35 +8492,35 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
         };
         moves.push(GcgMove {
             line_number,
-            seat,
+            player,
             rack: rack.to_string(),
             kind,
             score: score.parse().map_err(|_| fail("no score"))?,
             correct: None,
         });
     }
-    // the player of #rackN or #playerN: the seat where #playerN's nickname
-    // first moved, else the seat the other nickname did not move in, else seat
-    // N
+    // the player of #rackN or #playerN: the player where #playerN's nickname
+    // first moved, else the player the other nickname did not move in, else
+    // player N
     let moved = |player: usize| {
         let nickname = nicknames[player].as_ref()?;
         players.iter().position(|(p, _)| p == nickname)
     };
     for gcg_move in moves.iter_mut() {
-        let player = gcg_move.seat;
+        let player = gcg_move.player;
         if matches!(gcg_move.kind, GcgKind::Rack | GcgKind::Player(..)) && player < 2 {
-            gcg_move.seat = moved(player)
-                .or_else(|| moved(1 - player).and_then(|seat| 1usize.checked_sub(seat)))
+            gcg_move.player = moved(player)
+                .or_else(|| moved(1 - player).and_then(|player| 1usize.checked_sub(player)))
                 .unwrap_or(player);
         }
     }
-    // a seat no #playerN line names is named by its move lines, with no full
+    // a player no #playerN line names is named by its move lines, with no full
     // name, where that name is one a nickname can be (one word, not starting
     // with # or >)
-    for (seat, (player, line_number)) in players.into_iter().enumerate().take(2) {
+    for (at, (player, line_number)) in players.into_iter().enumerate().take(2) {
         let named = moves
             .iter()
-            .any(|gcg_move| gcg_move.seat == seat && matches!(gcg_move.kind, GcgKind::Player(..)));
+            .any(|gcg_move| gcg_move.player == at && matches!(gcg_move.kind, GcgKind::Player(..)));
         if !named
             && !player.is_empty()
             && !player.contains(char::is_whitespace)
@@ -8517,7 +8528,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
         {
             moves.push(GcgMove {
                 line_number,
-                seat,
+                player: at,
                 rack: String::new(),
                 kind: GcgKind::Player(player, String::new()),
                 score: 0,
@@ -8590,9 +8601,9 @@ impl LineWords {
     }
 }
 
-// each seat's nickname and full name until set otherwise: pN and player N for
-// seat N
-fn seat_names() -> [(String, String); 2] {
+// each player's nickname and full name until set otherwise: pN and player N
+// for player N
+fn player_names() -> [(String, String); 2] {
     [1, 2].map(|n| (format!("p{n}"), format!("player {n}")))
 }
 
@@ -8601,8 +8612,8 @@ fn on_line(line_number: usize, what: impl std::fmt::Display) -> String {
     format!("line {line_number}: {what}")
 }
 
-// a rack as GCG writes it: its tiles, or for a seat given, the known tiles and
-// an _ for each of the rest of a full rack (none past full)
+// a rack as GCG writes it: its tiles, or for a player given, the known tiles
+// and an _ for each of the rest of a full rack (none past full)
 fn rack_text(
     game_config: &game_config::GameConfig,
     given: bool,
@@ -8617,11 +8628,11 @@ fn rack_text(
     format!("{}{}", alphabet.fmt_rack(known), "_".repeat(rest))
 }
 
-// a rack counted at the end of the game, as GCG writes it: its seat; whether
-// that seat went out, counting the other's rack (its points gained), or lost
+// a rack counted at the end of the game, as GCG writes it: its player; whether
+// that player went out, counting the other's rack (its points gained), or lost
 // its own (its points lost); the tiles counted; and their points
 struct EndRack {
-    seat: usize,
+    player: usize,
     out: bool,
     tiles: Vec<u8>,
     points: i32,
@@ -8636,11 +8647,11 @@ impl EndRack {
     }
 }
 
-// a game being replayed from its seed: its state; by seat, whether its rack is
-// given (as its last move's was, or before its first move, as that move's or
-// the seat's); and by seat, the tiles of its rack that were typed (a rack set,
-// and what moves left of it), which setting another seat's rack never takes,
-// unlike a tile the shell drew
+// a game being replayed from its seed: its state; by player, whether its rack
+// is given (as its last move's was, or before its first move, as that move's
+// or the player's); and by player, the tiles of its rack that were typed (a
+// rack set, and what moves left of it), which setting another player's rack
+// never takes, unlike a tile the shell drew
 struct Replay {
     state: game_state::GameState,
     given: [bool; 2],
@@ -8679,14 +8690,15 @@ impl Replay {
     }
 
     // finish a move once it is played (held is how many tiles its mover held
-    // before it): what the mover typed and kept stays typed; a seat given drew
-    // nothing anyone saw, so what it drew goes back in the bag and it keeps
-    // its leave; then the racks set after it apply. A challenge of it that
-    // lost the game ended the game, with the scores as they are. Else the game
-    // is over if it was declared over (end), if a dealt mover placed tiles and
-    // the bag left them none, or after the variant's scoreless turns; then the
-    // tiles left count, as end_racks counts them. (What time cost each player
-    // comes off after, by the time of every move: final_after_time.)
+    // before it): what the mover typed and kept stays typed; a player given
+    // drew nothing anyone saw, so what it drew goes back in the bag and it
+    // keeps its leave; then the racks set after it apply. A challenge of it
+    // that lost the game ended the game, with the scores as they are. Else the
+    // game is over if it was declared over (end), if a dealt mover placed
+    // tiles and the bag left them none, or after the variant's scoreless
+    // turns; then the tiles left count, as end_racks counts them. (What time
+    // cost each player comes off after, by the time of every move:
+    // final_after_time.)
     fn end_of_turn(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -8724,7 +8736,7 @@ impl Replay {
             .collect::<Vec<_>>();
         for rack in self.end_racks(game_config, turn)? {
             let points = if rack.out { rack.points } else { -rack.points };
-            let score = &mut final_scores[rack.seat];
+            let score = &mut final_scores[rack.player];
             *score = (equity::Points::new(points).checked_scaled())
                 .and_then(|points| score.checked_add(points.raw()))
                 .ok_or("score overflow")?;
@@ -8733,8 +8745,8 @@ impl Replay {
     }
 
     // the racks counted at the end of the game, once the turn that ended it is
-    // finished (end_of_turn), in seat order: a player with none (dealt, or set
-    // to none) counts twice the other's, and the other loses nothing;
+    // finished (end_of_turn), in player order: a player with none (dealt, or
+    // set to none) counts twice the other's, and the other loses nothing;
     // otherwise each player loses their own (where going out does not double,
     // the other loses theirs as the player with none gains it once). A
     // challenge that lost the game counts none.
@@ -8749,16 +8761,17 @@ impl Replay {
         }
         let players = &self.state.players;
         let shown = turn.shown();
-        let set_none = |seat| shown.iter().any(|(s, t)| *s == seat && t.is_empty());
-        let none = (0..players.len())
-            .find(|&seat| players[seat].rack.is_empty() && (!self.given[seat] || set_none(seat)));
+        let set_none = |player| shown.iter().any(|(s, t)| *s == player && t.is_empty());
+        let none = (0..players.len()).find(|&player| {
+            players[player].rack.is_empty() && (!self.given[player] || set_none(player))
+        });
         let alphabet = game_config.alphabet();
         let doubles = game_config.going_out_doubles();
-        for (seat, player) in players.iter().enumerate() {
-            if none == Some(seat) {
-                let other = &players[1 - seat].rack;
+        for (at, player) in players.iter().enumerate() {
+            if none == Some(at) {
+                let other = &players[1 - at].rack;
                 racks.push(EndRack {
-                    seat,
+                    player: at,
                     out: true,
                     tiles: other.clone(),
                     points: (alphabet.rack_score(other).raw())
@@ -8767,7 +8780,7 @@ impl Replay {
                 });
             } else if (none.is_none() || !doubles) && !player.rack.is_empty() {
                 racks.push(EndRack {
-                    seat,
+                    player: at,
                     out: false,
                     tiles: player.rack.clone(),
                     points: alphabet.rack_score(&player.rack).raw(),
@@ -8785,29 +8798,29 @@ impl Replay {
     // no more than they lack of full racks, full tiles each), those racks hold
     // the rest of the unseen tiles at once, a rack given too
     fn type_racks(&mut self, shown: &[(usize, Vec<u8>)], full: usize) -> error::Returns<()> {
-        for (seat, _) in shown {
-            let rack = std::mem::take(&mut self.state.players[*seat].rack);
+        for (player, _) in shown {
+            let rack = std::mem::take(&mut self.state.players[*player].rack);
             self.state.bag.return_tiles(&rack);
-            self.typed[*seat].clear();
+            self.typed[*player].clear();
         }
-        let set = shown.iter().map(|&(seat, _)| seat).collect::<Vec<_>>();
-        for (seat, tiles) in shown {
+        let set = shown.iter().map(|&(player, _)| player).collect::<Vec<_>>();
+        for (player, tiles) in shown {
             for &tile in tiles {
                 self.take_tile(&set, tile)?;
-                self.state.players[*seat].rack.push(tile);
+                self.state.players[*player].rack.push(tile);
             }
-            self.typed[*seat].clone_from(tiles);
+            self.typed[*player].clone_from(tiles);
         }
         let others = (0..self.state.players.len())
-            .filter(|seat| !set.contains(seat))
+            .filter(|player| !set.contains(player))
             .collect::<Vec<_>>();
         let players = &mut self.state.players;
         let lack = (others.iter())
-            .map(|&seat| full.saturating_sub(players[seat].rack.len()))
+            .map(|&player| full.saturating_sub(players[player].rack.len()))
             .sum::<usize>();
         if !self.state.bag.is_empty() && self.state.bag.len() <= lack {
-            for seat in others {
-                (self.state.bag).replenish(&mut players[seat].rack, full, seat);
+            for player in others {
+                (self.state.bag).replenish(&mut players[player].rack, full, player);
             }
         }
         Ok(())
@@ -8825,8 +8838,8 @@ impl Replay {
         }
         let count = |tiles: &[u8]| tiles.iter().filter(|&&t| t == tile).count();
         let other = (0..state.players.len())
-            .filter(|&seat| !not.contains(&seat))
-            .find(|&seat| count(&state.players[seat].rack) > count(&self.typed[seat]));
+            .filter(|&player| !not.contains(&player))
+            .find(|&player| count(&state.players[player].rack) > count(&self.typed[player]));
         let Some(other) = other else {
             return Err("those tiles are not all unseen".into());
         };
@@ -8850,9 +8863,9 @@ impl Replay {
     }
 
     // ready the mover's rack before their move, by the move's kind: the tiles
-    // given for it, if any; else a seat dealt draws a full rack, and a seat
-    // given holds what it was known to hold (of a rack dealt before, what was
-    // typed). Returns how many tiles that is.
+    // given for it, if any; else a player dealt draws a full rack, and a
+    // player given holds what it was known to hold (of a rack dealt before,
+    // what was typed). Returns how many tiles that is.
     fn ready_rack(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -8871,9 +8884,9 @@ impl Replay {
         Ok(self.state.players[mover].rack.len())
     }
 
-    fn forget_drawn(&mut self, seat: usize) {
-        let mut drawn = std::mem::take(&mut self.state.players[seat].rack);
-        let mut known = self.typed[seat].clone();
+    fn forget_drawn(&mut self, player: usize) {
+        let mut drawn = std::mem::take(&mut self.state.players[player].rack);
+        let mut known = self.typed[player].clone();
         keep_typed(&mut known, &drawn);
         for tile in &known {
             if let Some(at) = drawn.iter().position(|t| t == tile) {
@@ -8881,12 +8894,12 @@ impl Replay {
             }
         }
         self.state.bag.return_tiles(&drawn);
-        self.state.players[seat].rack = known;
+        self.state.players[player].rack = known;
     }
 }
 
-// a seat's rack as show prints it (Session::rack_text): its tiles, or an _ for
-// each when they are hidden; padded as a str is
+// a player's rack as show prints it (Session::rack_text): its tiles, or an _
+// for each when they are hidden; padded as a str is
 struct RackShown<'a> {
     hidden: bool,
     alphabet: &'a alphabet::Alphabet,
@@ -8946,11 +8959,11 @@ fn holds_known(leave: &[u8], known: &[u8]) -> bool {
     })
 }
 
-fn top_up(game_config: &game_config::GameConfig, state: &mut game_state::GameState, seat: usize) {
+fn top_up(game_config: &game_config::GameConfig, state: &mut game_state::GameState, player: usize) {
     let full = game_config.rack_size() as usize;
     state
         .bag
-        .replenish(&mut state.players[seat].rack, full, seat);
+        .replenish(&mut state.players[player].rack, full, player);
 }
 
 // a rack known to hold these tiles, plus whatever a move needs that they lack
@@ -8976,8 +8989,8 @@ pub(crate) mod tests {
     // solve the side to move's endgame, on a solver take_endgame_solver gave
     // for this state, within the limits: returns what it found, and the
     // solver's best line can be read
-    fn solve_endgame<const TWO_SEATS: bool>(
-        solver: &mut AnySolver<TWO_SEATS>,
+    fn solve_endgame<const TWO_PLAYERS: bool>(
+        solver: &mut AnySolver<TWO_PLAYERS>,
         state: &game_state::GameState,
         limits: &endgame::Limits,
         quiet: bool,
@@ -9020,10 +9033,10 @@ pub(crate) mod tests {
             let points = (after.players[mover].score)
                 .checked_sub(state.players[mover].score)
                 .ok_or("score overflow")?;
-            let rack = |seat: usize| {
+            let rack = |player: usize| {
                 game_config
                     .alphabet()
-                    .scaled_rack_score(&after.players[seat].rack)
+                    .scaled_rack_score(&after.players[player].rack)
             };
             let (mine, theirs) = (rack(mover), rack(1 - mover));
             let placed = matches!(play, movegen::Play::Place { .. }) && !withdrawn;
@@ -9058,7 +9071,7 @@ pub(crate) mod tests {
     // a simmer bot of so many iterations that solves once the bag is empty
     fn sim_bot(iters: u64) -> move_picker::BotArgs {
         move_picker::BotArgs {
-            picker: move_picker::SeatPicker::Simmer,
+            picker: move_picker::PlayerPicker::Simmer,
             iters,
             endgame: Some(move_picker::EndPicker::Solve),
             ..move_picker::BotArgs::hasty()
@@ -9516,7 +9529,7 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn a_bot_seat_moves_when_its_turn_comes_and_a_replay_adds_no_move() {
+    fn a_bot_player_moves_when_its_turn_comes_and_a_replay_adds_no_move() {
         let mut first = session();
         for line in ["player 2 bot", "new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut first, line).unwrap();
@@ -9544,7 +9557,7 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn rotate_moves_every_seat_one_on_from_the_next_new() {
+    fn rotate_moves_every_player_one_on_from_the_next_new() {
         let mut first = session();
         for line in [
             "player 2 bot deft --tilt 2",
@@ -9556,33 +9569,32 @@ pub(crate) mod tests {
             run(&mut first, line).unwrap();
         }
         let named = |session: &Session| session.names.clone().map(|(nickname, _)| nickname);
-        // the seat's bot, its settings and all, moves with the seat
-        let Seat::Bot(bot) = &first.seats[1] else {
+        // the player's bot, its settings and all, moves with the player
+        let PlayerKind::Bot(bot) = &first.players[1] else {
             panic!("no bot");
         };
         let args = bot.args.clone();
         assert!(args.tilt.is_some());
-        let the_bot =
-            |kind: &Seat| matches!(kind, Seat::Bot(bot) if bot.args.words() == args.words());
+        let the_bot = |kind: &PlayerKind| matches!(kind, PlayerKind::Bot(bot) if bot.args.words() == args.words());
         // the game shown is not changed until the next new
-        assert!(matches!(first.seats[0], Seat::Human) && the_bot(&first.seats[1]));
+        assert!(matches!(first.players[0], PlayerKind::Human) && the_bot(&first.players[1]));
         assert_eq!(named(&first), ["a", "b"]);
-        // the seats' names move with them, kept by new --same
+        // the players' names move with them, kept by new --same
         run(&mut first, "new --same 7").unwrap();
-        assert!(the_bot(&first.seats[0]) && matches!(first.seats[1], Seat::Human));
+        assert!(the_bot(&first.players[0]) && matches!(first.players[1], PlayerKind::Human));
         assert_eq!(named(&first), ["b", "a"]);
-        // as many rotates as seats bring every seat back
+        // as many rotates as players bring every player back
         for line in ["rotate", "rotate", "new --same 7"] {
             run(&mut first, line).unwrap();
         }
-        assert!(the_bot(&first.seats[0]) && matches!(first.seats[1], Seat::Human));
+        assert!(the_bot(&first.players[0]) && matches!(first.players[1], PlayerKind::Human));
         assert_eq!(named(&first), ["b", "a"]);
-        // the default names move with the seats too, so that new names each
-        // seat by the default names moved on
+        // the default names move with the players too, so that new names each
+        // player by the default names moved on
         for line in ["nick --default 1 c", "rotate", "new 7"] {
             run(&mut first, line).unwrap();
         }
-        assert!(matches!(first.seats[0], Seat::Human) && the_bot(&first.seats[1]));
+        assert!(matches!(first.players[0], PlayerKind::Human) && the_bot(&first.players[1]));
         assert_eq!(named(&first), ["p1", "c"]);
     }
 
@@ -9602,7 +9614,7 @@ pub(crate) mod tests {
         // announced by its count; a pass as a pass
         assert_eq!(first.computer_says(&exchange).unwrap(), "play exch __");
         assert_eq!(first.computer_says(&pass).unwrap(), "play pass");
-        // listed by its count for the computer's seat, or for tiles no one
+        // listed by its count for the computer's player, or for tiles no one
         // saw; a person's exchange and a pass list as the play prints
         let turn = |play: &movegen::Play, hidden| Turn {
             rack: None,
@@ -9681,7 +9693,7 @@ pub(crate) mod tests {
         // player 2, with no tiles, gets twice player 1's, and player 1 loses
         // nothing
         run(&mut first, "rack 2 -").unwrap();
-        let score = |seat: usize| first.state.players[seat].score.raw();
+        let score = |player: usize| first.state.players[player].score.raw();
         let twice = 2 * alphabet
             .scaled_rack_score(&first.state.players[0].rack)
             .raw();
@@ -9859,8 +9871,8 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn a_seat_changed_in_a_game_keeps_the_moves_made_before() {
-        // the computer moves, then the seat is made given
+    fn a_player_changed_in_a_game_keeps_the_moves_made_before() {
+        // the computer moves, then the player is made given
         let mut first = session();
         for line in ["player 2 bot", "new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut first, line).unwrap();
@@ -9877,7 +9889,7 @@ pub(crate) mod tests {
             replay(&mut second, &line).unwrap();
         }
         assert_eq!(snapshot(&second), snapshot(&first));
-        // the seat is given, then the computer's, which draws a rack of its
+        // the player is given, then the computer's, which draws a rack of its
         // own to move with
         let mut third = session();
         for line in [
@@ -10084,11 +10096,11 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_move_gone_back_to_holds_the_rack_recorded_for_it() {
-        // a game of seats given, typed in and loaded back from its GCG: moved
-        // back to a move, the side to move holds the rack recorded for that
-        // move, so gen and sim add take the move; nothing is cut, and the game
-        // saved at its end is the game typed. The same move played there again
-        // is played from that rack
+        // a game of players given, typed in and loaded back from its GCG:
+        // moved back to a move, the side to move holds the rack recorded for
+        // that move, so gen and sim add take the move; nothing is cut, and the
+        // game saved at its end is the game typed. The same move played there
+        // again is played from that rack
         let mut typed = session();
         for line in [
             "player 1 given",
@@ -10217,11 +10229,11 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn a_seat_keeps_its_bot_and_shows_it_by_its_settings() {
+    fn a_player_keeps_its_bot_and_shows_it_by_its_settings() {
         let mut session = session();
         let bad = "player 2 bot hasty --window 2";
         assert!(run(&mut session, bad).is_err(), "{bad}");
-        assert!(matches!(session.seats[1], Seat::Human), "{bad}");
+        assert!(matches!(session.players[1], PlayerKind::Human), "{bad}");
         for (line, shown) in [
             ("player 2 bot", "bot hasty"),
             ("player 2 bot deft", "bot deft"),
@@ -10235,7 +10247,7 @@ pub(crate) mod tests {
             ),
         ] {
             run(&mut session, line).unwrap();
-            let Seat::Bot(bot) = &session.seats[1] else {
+            let PlayerKind::Bot(bot) = &session.players[1] else {
                 panic!("{line}");
             };
             assert_eq!(format!("bot {}", bot.args.words()), shown, "{line}");
@@ -10247,9 +10259,9 @@ pub(crate) mod tests {
     fn a_bots_words_split_as_a_line_back_into_the_bot() {
         use clap::Parser as _;
         // a file's name with a space, a backslash, and quotes in it
-        for path in ["seat values.txt", "a\\b 'c' \"d\".txt", "plain.txt"] {
+        for path in ["player values.txt", "a\\b 'c' \"d\".txt", "plain.txt"] {
             let bot = move_picker::BotArgs {
-                picker: move_picker::SeatPicker::Deft,
+                picker: move_picker::PlayerPicker::Deft,
                 positional: Some(path.into()),
                 win_pct: Some(format!("{path}.csv").into()),
                 ..move_picker::BotArgs::hasty()
@@ -10441,7 +10453,7 @@ pub(crate) mod tests {
         for line in GAME {
             run(&mut session, line).unwrap();
         }
-        let score = |session: &Session, seat: usize| session.state.players[seat].score.raw();
+        let score = |session: &Session, player: usize| session.state.players[player].score.raw();
         let (first, second) = (score(&session, 0), score(&session, 1));
         // 30 off player 1, as for an exchange the rules forbid found late, and
         // 5 given back to player 2
@@ -10458,7 +10470,7 @@ pub(crate) mod tests {
         let mut rows = Vec::new();
         session.move_rows(&mut rows).unwrap();
         let rows = String::from_utf8(rows).unwrap();
-        let total = |seat: usize| session.state.players[seat].score.descaled();
+        let total = |player: usize| session.state.players[player].score.descaled();
         let given = format!(
             "\n    penalty: p1 -30 (total {})\n    penalty: p2 +5 (total {})\n",
             total(0),
@@ -10933,7 +10945,7 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn a_given_seats_tiles_taken_back_stay_known_until_played() {
+    fn a_given_players_tiles_taken_back_stay_known_until_played() {
         let mut session = session();
         for line in &GAME[..3] {
             run(&mut session, line).unwrap();
@@ -10960,9 +10972,9 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn a_sim_deals_a_seat_its_known_tiles_on_every_iteration() {
-        // a given seat's phony challenged off leaves its tiles known on its
-        // rack; a sim by the other seat deals them to it on every iteration
+    fn a_sim_deals_a_player_its_known_tiles_on_every_iteration() {
+        // a given player's phony challenged off leaves its tiles known on its
+        // rack; a sim by the other player deals them to it on every iteration
         let mut session = session();
         for line in &GAME[..3] {
             run(&mut session, line).unwrap();
@@ -11013,9 +11025,9 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_sim_deals_a_given_mover_the_tiles_it_is_not_known_to_hold() {
-        // player 1's seat given, known to hold only AT while the bag holds
-        // tiles: a sim of their move deals them the rest of a full rack on
-        // every iteration, AT always among it
+        // player 1 given, known to hold only AT while the bag holds tiles: a
+        // sim of their move deals them the rest of a full rack on every
+        // iteration, AT always among it
         let mut session = session();
         for line in ["player 1 given", "new 7", "rack AT"] {
             run(&mut session, line).unwrap();
@@ -11025,7 +11037,7 @@ pub(crate) mod tests {
         assert_eq!(filled.players[0].rack.len(), 7);
         assert_eq!(filled.bag.len() + 5, session.state.bag.len());
         let (kept, packed) = session.sim_leaves(false).unwrap();
-        assert!(packed.iter().any(|kept| kept.seat == 0));
+        assert!(packed.iter().any(|kept| kept.player == 0));
         let mut simmer = simmer::Simmer::new(
             &session.game_config,
             simmer::RolloutPolicy {
@@ -11062,7 +11074,7 @@ pub(crate) mod tests {
         assert!(dealt.iter().any(|rack| *rack != dealt[0]), "{dealt:?}");
         run(&mut session, "sim 8").unwrap();
         assert!(session.bot_move(&sim_bot(16), &(None, None)).is_ok());
-        // a rack typed for a seat not given is all its player holds: the sim
+        // a rack typed for a player not given is all its player holds: the sim
         // keeps it as it is, and deals no tile to it
         let mut typed = self::session();
         for line in ["new 7", "rack AT"] {
@@ -11070,14 +11082,14 @@ pub(crate) mod tests {
         }
         assert_eq!(typed.filled_state().players[0].rack, [1, 20]);
         let (_, packed) = typed.sim_leaves(false).unwrap();
-        assert!(!packed.iter().any(|kept| kept.seat == 0));
-        // nor to a given seat known to hold a full rack
+        assert!(!packed.iter().any(|kept| kept.player == 0));
+        // nor to a given player known to hold a full rack
         let mut full = self::session();
         for line in ["player 1 given", "new 7", "rack AETAETE"] {
             run(&mut full, line).unwrap();
         }
         let (_, packed) = full.sim_leaves(false).unwrap();
-        assert!(!packed.iter().any(|kept| kept.seat == 0));
+        assert!(!packed.iter().any(|kept| kept.player == 0));
         assert_eq!(
             full.filled_state().players[0].rack,
             full.state.players[0].rack
@@ -11192,7 +11204,7 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn a_given_seats_racks_go_out_as_gcg_and_come_back() {
+    fn a_given_players_racks_go_out_as_gcg_and_come_back() {
         let mut first = session();
         for line in [
             "player 2 given",
@@ -11226,7 +11238,7 @@ pub(crate) mod tests {
         assert!(!text.contains("#rack2"), "{text}");
         let mut second = session();
         second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
-        assert!(matches!(second.seats[1], Seat::Given));
+        assert!(matches!(second.players[1], PlayerKind::Given));
         assert_eq!(snapshot(&second), snapshot(&first));
         assert!(log_of(&second).iter().any(|i| i == "play exch 3"));
         assert_eq!(second.gcg_text().unwrap(), text);
@@ -11242,7 +11254,7 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn a_seat_given_with_no_line_comes_back_given_and_one_known_in_full_human() {
+    fn a_player_given_with_no_line_comes_back_given_and_one_known_in_full_human() {
         // player 2 never moved, and the game is over: nothing of theirs was
         // counted, and they have no line, so they come back given (dealt,
         // their rack would count)
@@ -11260,7 +11272,7 @@ pub(crate) mod tests {
         assert!(!text.contains('_'), "{text}");
         let mut second = session();
         second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
-        assert!(matches!(second.seats[1], Seat::Given));
+        assert!(matches!(second.players[1], PlayerKind::Given));
         assert_eq!(second.final_scores, first.final_scores);
         assert_eq!(snapshot(&second), snapshot(&first));
         // their racks given in full: no _ shows it, so they come back human,
@@ -11282,7 +11294,7 @@ pub(crate) mod tests {
         assert!(!text.contains('_'), "{text}");
         let mut second = session();
         second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
-        assert!(matches!(second.seats[1], Seat::Human));
+        assert!(matches!(second.players[1], PlayerKind::Human));
         assert_eq!(second.final_scores, first.final_scores);
         assert_eq!(snapshot(&second), snapshot(&first));
         assert_eq!(second.gcg_text().unwrap(), text);
@@ -11298,10 +11310,10 @@ pub(crate) mod tests {
         }
         let text = first.gcg_text().unwrap();
         let alphabet = &first.game_config.alphabet().clone();
-        for (seat, player) in first.state.players.iter().enumerate() {
+        for (at, player) in first.state.players.iter().enumerate() {
             let rack = alphabet.fmt_rack(&player.rack).to_string();
             assert!(
-                text.contains(&format!(">p{}: {rack} ({rack}) -", seat + 1)),
+                text.contains(&format!(">p{}: {rack} ({rack}) -", at + 1)),
                 "{text}"
             );
         }
@@ -11476,7 +11488,7 @@ pub(crate) mod tests {
         assert!(text.ends_with(&twice), "{text}");
         assert!(!text.contains(&counted), "{text}");
         loads_back(&text, &first);
-        // both seats given, nothing known of either: no rack to count
+        // both players given, nothing known of either: no rack to count
         let mut first = session();
         for line in [
             "player 1 given",
@@ -11576,12 +11588,12 @@ pub(crate) mod tests {
         }
         let text = first.gcg_text().unwrap();
         let scores = |s: &Session| s.state.players.iter().map(|p| p.score).collect::<Vec<_>>();
-        // a rack left empty is one no one saw, so the seat is given
+        // a rack left empty is one no one saw, so the player is given
         let empty = text.replace(">p2: TEATEAT 9H", ">p2:  9H");
         assert_ne!(empty, text);
         let mut second = session();
         second.load_moves(&mut gcg_moves(&empty).unwrap()).unwrap();
-        assert!(matches!(second.seats[1], Seat::Given));
+        assert!(matches!(second.players[1], PlayerKind::Given));
         assert_eq!(second.state.board_tiles, first.state.board_tiles);
         assert_eq!(scores(&second), scores(&first));
         // the side to move's rack, by #incomplete
@@ -11601,7 +11613,7 @@ pub(crate) mod tests {
         let moves = gcg_moves(swapped).unwrap();
         let last = moves.last().unwrap();
         assert!(matches!(last.kind, GcgKind::Rack));
-        assert_eq!(last.seat, 1);
+        assert_eq!(last.player, 1);
     }
 
     #[test]
@@ -12004,7 +12016,7 @@ pub(crate) mod tests {
     fn new_names_the_players_by_their_default_names_and_a_load_by_its_own() {
         let names = |session: &Session| session.names.clone().map(|(nickname, _)| nickname);
         let mut session = session();
-        // every seat has a name: pN until set otherwise
+        // every player has a name: pN until set otherwise
         assert_eq!(names(&session), ["p1", "p2"]);
         run(&mut session, "new 7").unwrap();
         assert_eq!(names(&session), ["p1", "p2"]);
@@ -12028,8 +12040,8 @@ pub(crate) mod tests {
         run(&mut session, "new 7").unwrap();
         assert_eq!(names(&session), ["ZedExample", "oppo"]);
         // a GCG file's game has the file's names, whatever the defaults (its
-        // move lines', for a seat no #playerN line names), and pN for seat N
-        // where it gives none; the defaults stay for the next new
+        // move lines', for a player no #playerN line names), and pN for player
+        // N where it gives none; the defaults stay for the next new
         let mut other = super::tests::session();
         for line in GAME {
             run(&mut other, line).unwrap();
@@ -12111,8 +12123,8 @@ pub(crate) mod tests {
                 .map(String::from)
                 .collect::<Vec<_>>()
         };
-        // saved with the names every seat has at first, p1 and p2, which load
-        // back as they are
+        // saved with the names every player has at first, p1 and p2, which
+        // load back as they are
         let mut first = session();
         for line in GAME {
             run(&mut first, line).unwrap();
@@ -13806,10 +13818,10 @@ pub(crate) mod tests {
             session.bot_move(&sim_bot(16), &(None, None)).unwrap(),
             movegen::Play::Exchange { tiles } if tiles.is_empty()
         ));
-        // with player 2's seat given and nothing known, the bag's one tile,
-        // all that is left, is theirs, also as the side to move (the position
-        // is set here, not rebuilt, so whose racks are given is set with it)
-        session.seats[1] = Seat::Given;
+        // with player 2 given and nothing known, the bag's one tile, all that
+        // is left, is theirs, also as the side to move (the position is set
+        // here, not rebuilt, so whose racks are given is set with it)
+        session.players[1] = PlayerKind::Given;
         session.racks_given[1] = true;
         let e = std::mem::take(&mut session.state.players[1].rack);
         session.state.bag.return_tiles(&e);
@@ -13820,9 +13832,9 @@ pub(crate) mod tests {
         session.state.turn = 1;
         assert_eq!(session.endgame_state().players[1].rack, [5]);
         run(&mut session, "endgame").unwrap();
-        // both seats given: whose the tile is is not known, so there is no
+        // both players given: whose the tile is is not known, so there is no
         // endgame
-        session.seats[0] = Seat::Given;
+        session.players[0] = PlayerKind::Given;
         session.racks_given[0] = true;
         assert!(!session.endgame_state().bag.is_empty());
         run(&mut session, "endgame").unwrap();
@@ -13858,7 +13870,7 @@ pub(crate) mod tests {
             play: movegen::Play::Exchange {
                 tiles: [][..].into(),
             },
-            seat: 1,
+            player: 1,
             racks: (state.players.iter())
                 .map(|player| player.rack.clone())
                 .collect(),
@@ -13956,15 +13968,16 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn the_inference_goes_through_each_of_the_movers_moves() {
-        // the game keeps each move it shows, with its seat and the racks then
+        // the game keeps each move it shows, with its player and the racks
+        // then
         let mut session = session();
         for line in GAME {
             run(&mut session, line).unwrap();
         }
-        let seats = (session.moves_shown.iter())
-            .map(|shown| shown.seat)
+        let players = (session.moves_shown.iter())
+            .map(|shown| shown.player)
             .collect::<Vec<_>>();
-        assert_eq!(seats, [0, 1, 0]);
+        assert_eq!(players, [0, 1, 0]);
         // late in a game, with 85 tiles down in the bag's order and the Z with
         // the watcher: player 2 placed a Y, player 1 passed, and player 2
         // placed a T. The leaves are the T's, inferred from what the Y kept,
@@ -13992,7 +14005,7 @@ pub(crate) mod tests {
         let mut shown = vec![ShownMove {
             board_before: board.clone(),
             play: place(7, 25),
-            seat: 1,
+            player: 1,
             racks: racks.clone(),
             hidden: false,
         }];
@@ -14002,14 +14015,14 @@ pub(crate) mod tests {
             play: movegen::Play::Exchange {
                 tiles: [][..].into(),
             },
-            seat: 0,
+            player: 0,
             racks: racks.clone(),
             hidden: false,
         });
         shown.push(ShownMove {
             board_before: board.clone(),
             play: place(8, 20),
-            seat: 1,
+            player: 1,
             racks,
             hidden: false,
         });
@@ -14130,7 +14143,7 @@ pub(crate) mod tests {
             play: movegen::Play::Exchange {
                 tiles: [][..].into(),
             },
-            seat: 1 - session.state.turn as usize,
+            player: 1 - session.state.turn as usize,
             racks: (session.state.players.iter())
                 .map(|player| player.rack.clone())
                 .collect(),
@@ -14739,10 +14752,10 @@ pub(crate) mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    // the final score of a seat, as the board prints it
-    fn final_of(session: &Session, seat: usize) -> String {
+    // the final score of a player, as the board prints it
+    fn final_of(session: &Session, player: usize) -> String {
         let final_scores = session.final_scores.as_ref().unwrap();
-        equity::Equity::new(final_scores[seat])
+        equity::Equity::new(final_scores[player])
             .descaled()
             .to_string()
     }
@@ -14763,7 +14776,7 @@ pub(crate) mod tests {
     fn the_list_ends_a_game_gone_out_with_the_rack_it_gained() {
         // player 1 goes out with ATE (its A under the A on row 13 making AA),
         // gaining twice player 2's A: the last row says so, with the final
-        // score (the seat a person's, not given, for its rack to count as
+        // score (the player a person, not given, for its rack to count as
         // dealt)
         let mut session = small_endgame_loaded();
         run(&mut session, "player 1 human").unwrap();
@@ -14792,9 +14805,9 @@ pub(crate) mod tests {
         let text = listed(&mut session);
         let lines = text.lines().collect::<Vec<_>>();
         let alphabet = &session.game_config.alphabet().clone();
-        let rack = |seat: usize| {
+        let rack = |player: usize| {
             alphabet
-                .fmt_rack(&session.state.players[seat].rack)
+                .fmt_rack(&session.state.players[player].rack)
                 .to_string()
         };
         let before = session.final_scores.as_ref().unwrap()[0] + 10 * equity::SCALE;
@@ -14842,8 +14855,8 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_rack_once_known_has_its_best_moves_listed() {
-        // with both seats given, no rack is known until one is typed in; then
-        // its moves are listed, kibitz N's count of them, but none while
+        // with both players given, no rack is known until one is typed in;
+        // then its moves are listed, kibitz N's count of them, but none while
         // kibitz is off, as at first; the setting outlasts new, and the log
         // keeps it for save
         let mut session = session();
@@ -15007,7 +15020,7 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_move_of_the_last_list_is_played_by_its_number() {
-        // the rack typed in for a seat given, play 2 plays the second move
+        // the rack typed in for a player given, play 2 plays the second move
         // listed, logged as the play it is; no such number, or a list of
         // another position, plays nothing
         let mut session = session();
@@ -15055,8 +15068,8 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_move_from_a_rack_known_is_ranked_by_its_equity_as_played() {
-        // the rack typed in for a seat given: a move ranks one after the moves
-        // the generator makes that beat it by equity (each the equity as
+        // the rack typed in for a player given: a move ranks one after the
+        // moves the generator makes that beat it by equity (each the equity as
         // played gives it), whatever it is: the best's mirror, which the
         // generator leaves out, as the best; a phony as its equity puts it. It
         // names the best, and of how many moves only where the generator gave

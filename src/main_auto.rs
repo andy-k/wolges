@@ -235,7 +235,7 @@ fn do_it(
     let mut win_stats_0 = stats::Stats::new();
     let mut loss_draw_win = [0u64; 3];
     let mut games_played = 0u64;
-    let mut seats = String::new();
+    let mut players = String::new();
     let spread_label = match game_config.num_players() {
         2 => "p1-p2".to_string(),
         n => format!("p1-max(p2..p{n})"),
@@ -373,7 +373,7 @@ fn do_it(
     // from game to game, the move there from the second turn of a game on
     let mut last_board = game_state.board_tiles.to_vec();
     let mut last_play: Option<movegen::Play> = None;
-    // each seat's inference of its opponent, carried to its next, and the
+    // each player's inference of its opponent, carried to its next, and the
     // tiles it has put back since, with the next carry's buffer: kept from
     // game to game, emptied at the start of each
     let mut carried = vec![infer::Carried::default(); game_state.players.len()];
@@ -643,7 +643,7 @@ fn do_it(
             if false {
                 move_generator.reset_for_another_kwg();
             }
-            let seat = game_state.turn as usize;
+            let player = game_state.turn as usize;
             move_picker.pick_a_move_after(
                 filtered_movegen,
                 &mut move_generator,
@@ -657,19 +657,19 @@ fn do_it(
                         .map(|play| move_picker::LastMove {
                             board_before: &last_board,
                             play,
-                            held: infer::Held::Kept(&carried[seat], &put_back[seat]),
+                            held: infer::Held::Kept(&carried[player], &put_back[player]),
                         }),
                     &mut next_carried,
                 ),
             )?;
-            std::mem::swap(&mut carried[seat], &mut next_carried);
+            std::mem::swap(&mut carried[player], &mut next_carried);
             let plays = &mut move_generator.plays;
             let play = &plays[0].play; // assume at least there's always Pass
             writeln!(std::io::stdout(), "Playing: {}", play.fmt(board_snapshot)?)?;
 
-            put_back[seat].clear();
+            put_back[player].clear();
             if let movegen::Play::Exchange { tiles } = play {
-                put_back[seat].extend_from_slice(tiles);
+                put_back[player].extend_from_slice(tiles);
             }
             last_board.copy_from_slice(&game_state.board_tiles);
             match &mut last_play {
@@ -768,10 +768,10 @@ fn do_it(
         games_played = games_played.checked_add(1).ok_or("too many games played")?;
         loss_draw_win[p0dw as usize] += 1;
 
-        seats.clear();
+        players.clear();
         for (i, s) in score_stats.iter().enumerate() {
             std::fmt::Write::write_fmt(
-                &mut seats,
+                &mut players,
                 format_args!(
                     " p{}={:.3} (sd={:.3})",
                     i + 1,
@@ -782,7 +782,7 @@ fn do_it(
         }
         writeln!(
             std::io::stdout(),
-            "Stats: {display_scores:?} n={} ({}-{}-{}){seats} {}={:.3} (sd={:.3}) p1w={:.3} (sd={:.3}) after {:?}",
+            "Stats: {display_scores:?} n={} ({}-{}-{}){players} {}={:.3} (sd={:.3}) p1w={:.3} (sd={:.3}) after {:?}",
             games_played,
             loss_draw_win[2],
             loss_draw_win[0],

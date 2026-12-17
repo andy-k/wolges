@@ -28,7 +28,7 @@ pub(crate) struct Preset {
 }
 
 // a bot's picker and settings, as the leave program's compare task takes them
-// for a seat
+// for a player
 #[derive(Clone, clap::Args)]
 pub(crate) struct Bot {
     #[command(flatten)]
@@ -100,7 +100,7 @@ pub(crate) enum SetupCommand {
     Player {
         n: usize,
         #[command(subcommand)]
-        kind: SeatKind,
+        kind: PlayerKindArg,
     },
     #[command(arg(wolges::twin!(default, "no-default")))]
     Nick {
@@ -737,9 +737,9 @@ pub(crate) enum OnOff {
     Off,
 }
 
-// how a seat's moves are made
+// how a player's moves are made
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum SeatKind {
+pub(crate) enum PlayerKindArg {
     Human,
     Given,
     // the bot's picker and settings, as bot takes them
