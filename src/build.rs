@@ -2,6 +2,37 @@
 
 use super::{bites, endgame, error, game_config, kwg};
 
+// how a build's lists grow: room in list for more items, or refused
+trait Growth: Clone {
+    type Refused: std::error::Error + Send + Sync + 'static;
+    fn room<T>(self, list: &mut Vec<T>, more: usize) -> Result<(), Self::Refused>;
+}
+
+// no limit: each list grows as std grows it when pushed to, so room asks
+// nothing, and a refusal cannot be made, so every check of one compiles away
+#[derive(Clone)]
+struct NoLimit;
+
+impl Growth for NoLimit {
+    type Refused = std::convert::Infallible;
+
+    #[inline(always)]
+    fn room<T>(self, _: &mut Vec<T>, _: usize) -> Result<(), Self::Refused> {
+        Ok(())
+    }
+}
+
+// a memory limit: a list grows only where the limit has room
+// (endgame::room_in)
+impl Growth for &endgame::MemoryLimit {
+    type Refused = endgame::Refused;
+
+    #[inline(always)]
+    fn room<T>(self, list: &mut Vec<T>, more: usize) -> Result<(), Self::Refused> {
+        endgame::room_in(Some(self), list, more)
+    }
+}
+
 // Unconfirmed entries.
 // Memory wastage notes:
 // - Arc index would be 22 bits max.
@@ -19,13 +50,9 @@ struct TransitionStack<'a> {
 
 impl TransitionStack<'_> {
     #[inline(always)]
-    fn push(
-        &mut self,
-        tile: &u8,
-        memory: Option<&endgame::MemoryLimit>,
-    ) -> Result<(), endgame::Refused> {
-        endgame::room_in(memory, self.transitions, 1)?;
-        endgame::room_in(memory, self.indexes, 1)?;
+    fn push<G: Growth>(&mut self, tile: &u8, growth: G) -> Result<(), G::Refused> {
+        growth.clone().room(self.transitions, 1)?;
+        growth.room(self.indexes, 1)?;
         self.transitions.push(Transition {
             tile: *tile,
             accepts: false,
@@ -36,7 +63,7 @@ impl TransitionStack<'_> {
     }
 
     #[inline(always)]
-    fn pop(&mut self, state_maker: &mut StateMaker<'_>) -> error::Returns<()> {
+    fn pop<G: Growth>(&mut self, state_maker: &mut StateMaker<'_, G>) -> error::Returns<()> {
         let start_of_batch = self.indexes.pop().unwrap();
         let new_arc_index = state_maker.make_state(&self.transitions[start_of_batch..])?;
         self.transitions[start_of_batch - 1].arc_index = new_arc_index;
@@ -107,18 +134,14 @@ impl<K: FinderKey> Finder<K> {
     const LOAD: (usize, usize) = (3, 4);
 
     // empty, with room for this many keys before it grows (len, until then,
-    // is the last fill's), its slots taken within memory, if given
+    // is the last fill's), its slots taken by growth
     #[inline(always)]
-    fn clear(
-        &mut self,
-        expected_len: usize,
-        memory: Option<&endgame::MemoryLimit>,
-    ) -> Result<(), endgame::Refused> {
+    fn clear<G: Growth>(&mut self, expected_len: usize, growth: G) -> Result<(), G::Refused> {
         let num_slots = (expected_len.max(1) * Self::LOAD.1)
             .div_ceil(Self::LOAD.0)
             .next_power_of_two();
         self.slots.clear();
-        endgame::room_in(memory, &mut self.slots, num_slots)?;
+        growth.room(&mut self.slots, num_slots)?;
         self.slots.resize(
             num_slots,
             FinderSlot {
@@ -137,15 +160,15 @@ impl<K: FinderKey> Finder<K> {
     }
 
     // the index of the key like this one, else new_index, now its index; the
-    // growth after it is taken within memory, if given (refused, the key is
-    // in, and the table is fuller than it keeps itself)
+    // growth after it is taken by growth (refused, the key is in, and the
+    // table is fuller than it keeps itself)
     #[inline(always)]
-    fn find_or_insert(
+    fn find_or_insert<G: Growth>(
         &mut self,
         key: &K,
         new_index: u32,
-        memory: Option<&endgame::MemoryLimit>,
-    ) -> Result<u32, endgame::Refused> {
+        growth: G,
+    ) -> Result<u32, G::Refused> {
         let mask = self.slots.len() - 1;
         let mut i = Self::slot_of(self.shift, key);
         loop {
@@ -164,19 +187,20 @@ impl<K: FinderKey> Finder<K> {
         };
         self.len += 1;
         if self.len * Self::LOAD.1 > self.slots.len() * Self::LOAD.0 {
-            self.grow(memory)?;
+            self.grow(growth)?;
         }
         Ok(new_index)
     }
 
-    // twice the slots, every key rehashed into them, the growth taken within
-    // memory, if given (refused, the table is as it was)
+    // twice the slots, every key rehashed into them, taken by growth (refused,
+    // the table is as it was); the spare is empty, as the last growth drained
+    // it
     #[cold]
-    fn grow(&mut self, memory: Option<&endgame::MemoryLimit>) -> Result<(), endgame::Refused> {
+    fn grow<G: Growth>(&mut self, growth: G) -> Result<(), G::Refused> {
         let num_slots = self.slots.len() * 2;
-        self.spare.clear();
-        endgame::room_in(memory, &mut self.spare, num_slots)?;
+        growth.room(&mut self.spare, num_slots)?;
         std::mem::swap(&mut self.slots, &mut self.spare);
+        self.slots.clear();
         self.slots.resize(
             num_slots,
             FinderSlot {
@@ -202,13 +226,13 @@ impl<K: FinderKey> Finder<K> {
 
 // for each i > 0, states[i].arc_index < i and states[i].next_index < i.
 // this ensures states is already a topologically sorted DAG.
-struct StateMaker<'a> {
+struct StateMaker<'a, G> {
     states: &'a mut Vec<State>,
     states_finder: &'a mut StatesFinder,
-    memory: Option<&'a endgame::MemoryLimit>, // every growth's limit
+    growth: G, // how every list grows
 }
 
-impl StateMaker<'_> {
+impl<G: Growth> StateMaker<'_, G> {
     #[inline(always)]
     fn make_state(&mut self, node_transitions: &[Transition]) -> error::Returns<u32> {
         let mut ret = 0;
@@ -223,10 +247,10 @@ impl StateMaker<'_> {
             if new_ret == u32::MAX {
                 return Err("too many word graph states".into());
             }
-            endgame::room_in(self.memory, self.states, 1)?;
+            self.growth.clone().room(self.states, 1)?;
             ret = self
                 .states_finder
-                .find_or_insert(&state, new_ret, self.memory)?;
+                .find_or_insert(&state, new_ret, self.growth.clone())?;
             if ret == new_ret {
                 self.states.push(state);
             }
@@ -261,7 +285,7 @@ impl StateMaker<'_> {
                 }
             }
             for tile in &this_word[prefix_len..this_word_len] {
-                transition_stack.push(tile, self.memory)?;
+                transition_stack.push(tile, self.growth.clone())?;
             }
             let transitions_len = transition_stack.transitions.len();
             if is_gaddag_phase && this_word[this_word_len - 1] == 0 {
@@ -365,21 +389,21 @@ impl MachineWords for PackedWords {
 }
 
 impl PackedWords {
-    // the word of the tiles just pushed, from start on, its room taken within
-    // memory, if given
+    // the word of the tiles just pushed, from start on, its room taken by
+    // growth
     #[inline(always)]
-    fn end_word(
+    fn end_word<G: Growth>(
         &mut self,
         start: usize,
         turnaround_target: u32,
-        memory: Option<&endgame::MemoryLimit>,
+        growth: G,
     ) -> error::Returns<()> {
         let start_u32 = u32::try_from(start)?;
         let end = u32::try_from(self.tiles.len())?;
         let len = end
             .checked_sub(start_u32)
             .ok_or("packed word starts past its tiles")?;
-        endgame::room_in(memory, &mut self.words, 1)?;
+        growth.room(&mut self.words, 1)?;
         let tiles = &self.tiles[start..];
         let mut key = [0u8; 8];
         let num_key_tiles = tiles.len().min(key.len());
@@ -420,20 +444,20 @@ impl PackedWords {
 
 // machine_drowwords, the builder's, emptied here; each turnaround's target in
 // the dawg made of machine_words (states, from dawg_start_state) is found from
-// the nodes of the prefix this word shares with the last one walked. Each
-// growth is taken within memory, if given
+// the nodes of the prefix this word shares with the last one walked. Each list
+// grows by growth
 #[inline]
-fn gen_machine_drowwords<W: MachineWords + ?Sized>(
+fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
     machine_words: &W,
     states: &[State],
     dawg_start_state: u32,
     machine_drowwords: &mut PackedWords,
-    memory: Option<&endgame::MemoryLimit>,
+    growth: G,
 ) -> error::Returns<()> {
     machine_drowwords.tiles.clear();
     machine_drowwords.words.clear();
     machine_drowwords.path.clear();
-    endgame::room_in(memory, &mut machine_drowwords.path, 1)?;
+    growth.clone().room(&mut machine_drowwords.path, 1)?;
     machine_drowwords.path.push(dawg_start_state);
     machine_drowwords.path_tiles.clear();
     for machine_word_index in 0..machine_words.num_words() {
@@ -451,11 +475,13 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized>(
         }
         // CARE = ERAC, RAC@, AC@, C@
         let start = machine_drowwords.tiles.len();
-        endgame::room_in(memory, &mut machine_drowwords.tiles, this_word_len)?;
+        growth
+            .clone()
+            .room(&mut machine_drowwords.tiles, this_word_len)?;
         machine_drowwords
             .tiles
             .extend(this_word.iter().rev().copied());
-        machine_drowwords.end_word(start, 0, memory)?;
+        machine_drowwords.end_word(start, 0, growth.clone())?;
         let num_prefixes = this_word_len - prefix_len;
         if num_prefixes >= 2 {
             // the walk keeps the prefix it shares with this word, and goes on
@@ -470,8 +496,10 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized>(
             }
             path.truncate(num_kept + 1);
             path_tiles.truncate(num_kept);
-            endgame::room_in(memory, path, this_word_len - 1 - num_kept)?;
-            endgame::room_in(memory, path_tiles, this_word_len - 1 - num_kept)?;
+            growth.clone().room(path, this_word_len - 1 - num_kept)?;
+            growth
+                .clone()
+                .room(path_tiles, this_word_len - 1 - num_kept)?;
             for &tile in &this_word[num_kept..this_word_len - 1] {
                 let p = *path.last().unwrap();
                 path.push(dawg_target(states, p, std::iter::once(tile)));
@@ -481,13 +509,15 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized>(
         for drow_prefix_len in 1..num_prefixes {
             let start = machine_drowwords.tiles.len();
             let target_len = this_word_len - drow_prefix_len;
-            endgame::room_in(memory, &mut machine_drowwords.tiles, target_len + 1)?;
+            growth
+                .clone()
+                .room(&mut machine_drowwords.tiles, target_len + 1)?;
             machine_drowwords
                 .tiles
                 .extend(this_word[..target_len].iter().rev().copied());
             machine_drowwords.tiles.push(0); // the '@'
             let turnaround_target = machine_drowwords.path[target_len];
-            machine_drowwords.end_word(start, turnaround_target, memory)?;
+            machine_drowwords.end_word(start, turnaround_target, growth.clone())?;
         }
     }
     machine_drowwords.sort();
@@ -499,28 +529,30 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized>(
 pub fn make_alphagrams(machine_words: &[bites::Bites]) -> error::Returns<Box<[bites::Bites]>> {
     let mut machine_dorws = PackedWords::default();
     // with no limit, nothing is refused
-    fill_packed_alphagrams(machine_words, &mut machine_dorws, None)?;
+    fill_packed_alphagrams(machine_words, &mut machine_dorws, NoLimit)?;
     Ok((0..machine_dorws.num_words())
         .map(|index| machine_dorws.word(index).into())
         .collect())
 }
 
 // make_alphagrams packed into machine_dorws, the builder's, emptied here, each
-// growth taken within memory, if given
+// list grown by growth
 #[inline]
-fn fill_packed_alphagrams(
+fn fill_packed_alphagrams<G: Growth>(
     machine_words: &[bites::Bites],
     machine_dorws: &mut PackedWords,
-    memory: Option<&endgame::MemoryLimit>,
+    growth: G,
 ) -> error::Returns<()> {
     machine_dorws.tiles.clear();
     machine_dorws.words.clear();
     for this_word in machine_words {
         let start = machine_dorws.tiles.len();
-        endgame::room_in(memory, &mut machine_dorws.tiles, this_word.len())?;
+        growth
+            .clone()
+            .room(&mut machine_dorws.tiles, this_word.len())?;
         machine_dorws.tiles.extend_from_slice(this_word);
         machine_dorws.tiles[start..].sort_unstable();
-        machine_dorws.end_word(start, 0, memory)?;
+        machine_dorws.end_word(start, 0, growth.clone())?;
     }
     machine_dorws.sort();
     machine_dorws.dedup();
@@ -569,29 +601,31 @@ impl StateDefraggerExperimentalParams<'_> {
     }
 }
 
-struct StatesDefragger<'a> {
+struct StatesDefragger<'a, G: Growth> {
     states: &'a [State],
     head_indexes: &'a [u32],
     to_end_lens: &'a [u32], // using u8 costs runtime.
     destination: &'a mut Vec<u32>,
     num_written: u32,
     stack: &'a mut Vec<(u32, u32, u32)>, // walk_lists: head, next arc, entered
-    memory: Option<&'a endgame::MemoryLimit>, // the walk's growths' limit
-    refused: bool,                       // one refused: it places no more
+    growth: G,                           // how the walk's lists grow
+    refused: Option<G::Refused>,         // one refused: it places no more
     too_many_nodes: bool,
 }
 
-impl StatesDefragger<'_> {
-    // whether list has room for more, its growth taken within memory, if
-    // given; once one is refused, none is
+impl<G: Growth> StatesDefragger<'_, G> {
+    // whether list has room for more, its growth taken by growth; once one is
+    // refused, none is
     #[inline(always)]
     fn room<T>(&mut self, list: &mut Vec<T>, more: usize) -> bool {
-        self.refused = self.refused || endgame::room_in(self.memory, list, more).is_err();
-        !self.refused
+        if self.refused.is_none() {
+            self.refused = self.growth.clone().room(list, more).err();
+        }
+        self.refused.is_none()
     }
 }
 
-impl StatesDefragger<'_> {
+impl<G: Growth> StatesDefragger<'_, G> {
     // walks the lists reached from p's list, each from its head: enter on
     // first reaching a list, leave once every list its arcs reach is left
     // (leave gets what enter returned), the order of a recursion into each
@@ -616,8 +650,10 @@ impl StatesDefragger<'_> {
                 if self.too_many_nodes {
                     return;
                 }
-                if self.refused || endgame::room_in(self.memory, self.stack, 1).is_err() {
-                    self.refused = true;
+                if self.refused.is_none() {
+                    self.refused = self.growth.clone().room(self.stack, 1).err();
+                }
+                if self.refused.is_some() {
                     return;
                 }
                 self.stack.push((p, p, entered));
@@ -896,7 +932,7 @@ impl StatesDefragger<'_> {
         params.blocks_with_len[self.num_written as usize].push(0u32);
         for &key in order.iter() {
             self.defrag_cache_friendly(params, Self::ordered_state_index(key));
-            if self.refused || self.too_many_nodes {
+            if self.refused.is_some() || self.too_many_nodes {
                 return;
             }
         }
@@ -1001,14 +1037,14 @@ impl StatesDefragger<'_> {
 
 // each gen_* below fills its output, the builder's, emptied first
 #[inline]
-fn gen_head_indexes(
+fn gen_head_indexes<G: Growth>(
     states: &[State],
     head_indexes: &mut Vec<u32>,
-    memory: Option<&endgame::MemoryLimit>,
+    growth: G,
 ) -> error::Returns<()> {
     let states_len = states.len();
     head_indexes.clear();
-    endgame::room_in(memory, head_indexes, states_len)?;
+    growth.room(head_indexes, states_len)?;
     head_indexes.extend(0..u32::try_from(states_len)?);
 
     // point to immediate prev.
@@ -1025,14 +1061,14 @@ fn gen_head_indexes(
 }
 
 #[inline]
-fn gen_to_end_lens(
+fn gen_to_end_lens<G: Growth>(
     states: &[State],
     to_end_lens: &mut Vec<u32>,
-    memory: Option<&endgame::MemoryLimit>,
-) -> Result<(), endgame::Refused> {
+    growth: G,
+) -> Result<(), G::Refused> {
     let states_len = states.len();
     to_end_lens.clear();
-    endgame::room_in(memory, to_end_lens, states_len)?;
+    growth.room(to_end_lens, states_len)?;
     to_end_lens.resize(states_len, 1);
 
     for p in 1..states_len {
@@ -1045,17 +1081,17 @@ fn gen_to_end_lens(
 }
 
 #[inline]
-fn gen_num_ways(
+fn gen_num_ways<G: Growth>(
     states: &[State],
     build_content: &BuildContent,
     dawg_start_state: u32,
     gaddag_start_state: u32,
     num_ways: &mut Vec<u32>,
-    memory: Option<&endgame::MemoryLimit>,
-) -> Result<(), endgame::Refused> {
+    growth: G,
+) -> Result<(), G::Refused> {
     let states_len = states.len();
     num_ways.clear();
-    endgame::room_in(memory, num_ways, states_len)?;
+    growth.room(num_ways, states_len)?;
     num_ways.resize(states_len, 0);
 
     num_ways[dawg_start_state as usize] = 1;
@@ -1134,15 +1170,6 @@ fn is_sublist(states: &[State], mut a: u32, mut b: u32) -> bool {
     true
 }
 
-// what a growth under no limit gives: never refused
-#[inline(always)]
-fn unlimited<T>(grown: Result<T, endgame::Refused>) -> T {
-    match grown {
-        Ok(value) => value,
-        Err(endgame::Refused) => unreachable!("no limit refuses a growth"),
-    }
-}
-
 // what reorder_states fills, kept by the builder from one build to the next
 #[derive(Default)]
 struct ReorderBuffers {
@@ -1209,7 +1236,7 @@ fn reorder_states(
     } = buffers;
 
     let states_len = states.len();
-    unlimited(gen_to_end_lens(states, to_end_lens, None));
+    gen_to_end_lens(states, to_end_lens, NoLimit)?;
 
     is_head.clear();
     is_head.resize(states_len, false);
@@ -1246,18 +1273,18 @@ fn reorder_states(
     }
 
     // room for an entry a list, or for as many as the last reorder found
-    unlimited(entry_indexes.clear(movable.len().max(entry_indexes.len), None));
+    entry_indexes.clear(movable.len().max(entry_indexes.len), NoLimit)?;
     entry_counts.clear();
     element_entries.clear();
     for &head in movable.iter() {
         let mut p = head;
         while p != 0 {
             let num_entries = u32::try_from(entry_counts.len())?;
-            let entry_index = unlimited(entry_indexes.find_or_insert(
+            let entry_index = entry_indexes.find_or_insert(
                 &entry_key(&states[p as usize]),
                 num_entries,
-                None,
-            ));
+                NoLimit,
+            )?;
             if entry_index == num_entries {
                 entry_counts.push(0);
             }
@@ -1438,12 +1465,12 @@ fn reorder_states(
     new_states.clear();
     new_states.reserve(states_len);
     new_states.push(states[0].clone());
-    unlimited(states_finder.clear(states_len, None));
-    unlimited(states_finder.find_or_insert(&states[0], 0, None));
+    states_finder.clear(states_len, NoLimit)?;
+    states_finder.find_or_insert(&states[0], 0, NoLimit)?;
     let mut state_maker = StateMaker {
         states: new_states,
         states_finder,
-        memory: None,
+        growth: NoLimit,
     };
     new_heads.clear();
     new_heads.resize(states_len, 0);
@@ -1518,12 +1545,12 @@ impl Builder {
         build_order: BuildOrder,
         machine_words: &[bites::Bites],
     ) -> error::Returns<&[u8]> {
-        self.do_build::<1, _>(
+        self.do_build::<1, _, _>(
             build_content,
             build_layout,
             build_order,
             machine_words,
-            None,
+            NoLimit,
         )?;
         Ok(&self.out)
     }
@@ -1536,12 +1563,12 @@ impl Builder {
         build_order: BuildOrder,
         machine_words: &[bites::Bites],
     ) -> error::Returns<&[u8]> {
-        self.do_build::<2, _>(
+        self.do_build::<2, _, _>(
             build_content,
             build_layout,
             build_order,
             machine_words,
-            None,
+            NoLimit,
         )?;
         Ok(&self.out)
     }
@@ -1553,7 +1580,7 @@ impl Builder {
         game_config: &game_config::GameConfig,
         machine_words: &[bites::Bites],
     ) -> error::Returns<&[u8]> {
-        self.build_for_game_within(game_config, machine_words, None)
+        self.build_for_game_by(game_config, machine_words, NoLimit)
     }
 
     // build_for_game, every growth of the build's own taken only within
@@ -1565,17 +1592,31 @@ impl Builder {
         machine_words: &[bites::Bites],
         memory: Option<&endgame::MemoryLimit>,
     ) -> error::Returns<&[u8]> {
+        match memory {
+            None => self.build_for_game_by(game_config, machine_words, NoLimit),
+            Some(memory) => self.build_for_game_by(game_config, machine_words, memory),
+        }
+    }
+
+    // build_for_game, each list grown by growth
+    #[inline]
+    fn build_for_game_by<G: Growth>(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        machine_words: &[bites::Bites],
+        growth: G,
+    ) -> error::Returns<&[u8]> {
         match game_config.game_rules() {
             game_config::GameRules::Classic | game_config::GameRules::Woadwage => self
-                .do_build::<2, _>(
+                .do_build::<2, _, _>(
                     BuildContent::Gaddawg,
                     BuildLayout::Wolges,
                     BuildOrder::Sorted,
                     machine_words,
-                    memory,
+                    growth,
                 )?,
             game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => {
-                self.build_alphagrams_within(machine_words, memory)?;
+                self.build_alphagrams_by(machine_words, growth)?;
             }
         }
         Ok(&self.out)
@@ -1587,33 +1628,45 @@ impl Builder {
         machine_words: &[bites::Bites],
         memory: Option<&endgame::MemoryLimit>,
     ) -> error::Returns<&[u8]> {
+        match memory {
+            None => self.build_alphagrams_by(machine_words, NoLimit),
+            Some(memory) => self.build_alphagrams_by(machine_words, memory),
+        }
+    }
+
+    #[inline]
+    fn build_alphagrams_by<G: Growth>(
+        &mut self,
+        machine_words: &[bites::Bites],
+        growth: G,
+    ) -> error::Returns<&[u8]> {
         // lent to the build, then put back for the next
         let mut alphagrams = std::mem::take(&mut self.alphagrams);
-        let built = fill_packed_alphagrams(machine_words, &mut alphagrams, memory).and_then(|()| {
-            self.do_build::<2, _>(
-                BuildContent::DawgOnly,
-                BuildLayout::Wolges,
-                BuildOrder::Sorted,
-                &alphagrams,
-                memory,
-            )
-        });
+        let built = fill_packed_alphagrams(machine_words, &mut alphagrams, growth.clone())
+            .and_then(|()| {
+                self.do_build::<2, _, _>(
+                    BuildContent::DawgOnly,
+                    BuildLayout::Wolges,
+                    BuildOrder::Sorted,
+                    &alphagrams,
+                    growth,
+                )
+            });
         self.alphagrams = alphagrams;
         built?;
         Ok(&self.out)
     }
 
-    // machine_words must be sorted and unique. Every growth is taken within
-    // memory, if given (a reordered build's, never asked of a limited one,
-    // aside)
+    // machine_words must be sorted and unique. Every list grows by growth (a
+    // reordered build's, never asked of a limited one, aside)
     #[inline]
-    fn do_build<const VARIANT: u8, W: MachineWords + ?Sized>(
+    fn do_build<const VARIANT: u8, W: MachineWords + ?Sized, G: Growth>(
         &mut self,
         build_content: BuildContent,
         build_layout: BuildLayout,
         build_order: BuildOrder,
         machine_words: &W,
-        memory: Option<&endgame::MemoryLimit>,
+        growth: G,
     ) -> error::Returns<()> {
         // a word ends on an accepting arc, so an empty word has nowhere to
         // end; sorted, it can only come first
@@ -1643,7 +1696,7 @@ impl Builder {
 
         // The sink state always exists.
         states.clear();
-        endgame::room_in(memory, states, 1)?;
+        growth.clone().room(states, 1)?;
         states.push(State {
             tile: 0,
             accepts: false,
@@ -1652,13 +1705,16 @@ impl Builder {
         });
 
         // room for a state a word, or for as many as the last build made
-        states_finder.clear(machine_words.num_words().max(states_finder.len), memory)?;
-        states_finder.find_or_insert(&states[0], 0, memory)?;
+        states_finder.clear(
+            machine_words.num_words().max(states_finder.len),
+            growth.clone(),
+        )?;
+        states_finder.find_or_insert(&states[0], 0, growth.clone())?;
 
         let mut state_maker = StateMaker {
             states,
             states_finder,
-            memory,
+            growth: growth.clone(),
         };
         let mut transition_stack = TransitionStack {
             transitions,
@@ -1674,7 +1730,7 @@ impl Builder {
                     state_maker.states,
                     dawg_start_state,
                     machine_drowwords,
-                    memory,
+                    growth.clone(),
                 )?;
                 state_maker.make_dawg(
                     &mut transition_stack,
@@ -1709,12 +1765,12 @@ impl Builder {
             BuildLayout::Legacy
             | BuildLayout::MagpieMerged
             | BuildLayout::Experimental
-            | BuildLayout::Wolges => gen_head_indexes(states, head_indexes, memory)?,
+            | BuildLayout::Wolges => gen_head_indexes(states, head_indexes, growth.clone())?,
             BuildLayout::Magpie => head_indexes.clear(),
         }
-        gen_to_end_lens(states, to_end_lens, memory)?;
+        gen_to_end_lens(states, to_end_lens, growth.clone())?;
         destination.clear();
-        endgame::room_in(memory, destination, states.len())?;
+        growth.clone().room(destination, states.len())?;
         destination.resize(states.len(), 0);
         let mut states_defragger = StatesDefragger {
             states,
@@ -1726,8 +1782,8 @@ impl Builder {
                 BuildContent::Gaddawg => 2,
             },
             stack,
-            memory,
-            refused: false,
+            growth: growth.clone(),
+            refused: None,
             too_many_nodes: false,
         };
         let mut params = StateDefraggerExperimentalParams {
@@ -1746,7 +1802,7 @@ impl Builder {
                     dawg_start_state,
                     gaddag_start_state,
                     num_ways,
-                    None,
+                    NoLimit,
                 )?;
                 gen_top_indexes(states, states_defragger.head_indexes, top_indexes)?;
                 states_defragger.build_experimental(num_ways, top_indexes, order, &mut params)
@@ -1758,7 +1814,7 @@ impl Builder {
                     dawg_start_state,
                     gaddag_start_state,
                     num_ways,
-                    memory,
+                    growth.clone(),
                 )?;
                 states_defragger.build_wolges(
                     num_ways,
@@ -1785,8 +1841,8 @@ impl Builder {
         if states_defragger.too_many_nodes {
             return Err("too many word graph nodes".into());
         }
-        if states_defragger.refused {
-            return Err(endgame::Refused.into());
+        if let Some(refused) = states_defragger.refused.take() {
+            return Err(refused.into());
         }
 
         if states_defragger.num_written
@@ -1804,7 +1860,7 @@ impl Builder {
         }
 
         out.clear();
-        endgame::room_in(memory, out, (states_defragger.num_written as usize) * 4)?;
+        growth.room(out, (states_defragger.num_written as usize) * 4)?;
         states_defragger.to_vec::<VARIANT>(
             build_content,
             dawg_start_state,
