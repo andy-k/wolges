@@ -1343,6 +1343,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "prune FILE",
                 "write that graph, the lexicon's words the board shown can still take whatever the racks, to FILE, a new .kbwg file for kwg to read",
             ),
+            ("prune FILE replace", "the same, written over any file FILE"),
         ],
     ),
     (
