@@ -642,7 +642,7 @@ enum Task {
     Auto,
     #[command(about = "generate a word graph from a word list")]
     Kwg(Kwg),
-    #[command(about = "generate a klv from a csv")]
+    #[command(about = "generate a klv from leave,value lines")]
     Klv(Klv),
     #[command(
         about = "blend two klvs into one klv2; a leave only one klv lists keeps that klv's value"
