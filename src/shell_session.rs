@@ -62,13 +62,34 @@ const RULED_OUT: &[&str] = &[
 // whether the mover was given, so that they drew nothing anyone saw; whether
 // its exchange was of tiles no one saw (exch N); and what was done to it
 // afterward, in order
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 struct Turn {
     rack: Option<Vec<u8>>,
     given: bool,
     play: movegen::Play,
     hidden: bool,
     after: Vec<After>,
+}
+
+// copied field by field, a copy into a held value made in place
+impl Clone for Turn {
+    fn clone(&self) -> Self {
+        Self {
+            rack: self.rack.clone(),
+            given: self.given,
+            play: self.play.clone(),
+            hidden: self.hidden,
+            after: self.after.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.rack.clone_from(&source.rack);
+        self.given = source.given;
+        self.play.clone_from(&source.play);
+        self.hidden = source.hidden;
+        self.after.clone_from(&source.after);
+    }
 }
 
 // what can be done to a move after it is played: taking it back as a phony
@@ -81,7 +102,7 @@ struct Turn {
 // player was given beyond the board's score, or short of it (a misscore); a
 // note on it; and points a player lost as a penalty after it (below 0 for
 // points given). A taking back leaves time and penalties as they are
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 enum After {
     Withdraw,
     Bonus(i32),
@@ -92,6 +113,36 @@ enum After {
     Adjust(i32),
     Note(String),
     Penalty(usize, i32),
+}
+
+// copied whole, a copy into a held value of the same kind made in place
+impl Clone for After {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Withdraw => Self::Withdraw,
+            Self::Bonus(a0) => Self::Bonus(*a0),
+            Self::Lose(a0) => Self::Lose(*a0),
+            Self::End => Self::End,
+            Self::Rack(a0, a1) => Self::Rack(*a0, a1.clone()),
+            Self::Time(a0, a1) => Self::Time(*a0, *a1),
+            Self::Adjust(a0) => Self::Adjust(*a0),
+            Self::Note(a0) => Self::Note(a0.clone()),
+            Self::Penalty(a0, a1) => Self::Penalty(*a0, *a1),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        match (self, source) {
+            (Self::Rack(a0, a1), Self::Rack(b0, b1)) => {
+                *a0 = *b0;
+                a1.clone_from(b1);
+            }
+            (Self::Note(a0), Self::Note(b0)) => {
+                a0.clone_from(b0);
+            }
+            (this, source) => *this = source.clone(),
+        }
+    }
 }
 
 // what a challenge of a move costs: under double, the challenger's turn if the
@@ -460,10 +511,24 @@ struct ShownMove {
 
 // a game a what-if cut away: the racks set and the notes made before its first
 // move, and its moves
-#[derive(Clone)]
 struct Line {
     start: Vec<Start>,
     turns: Vec<Turn>,
+}
+
+// copied field by field, a copy into a held value made in place
+impl Clone for Line {
+    fn clone(&self) -> Self {
+        Self {
+            start: self.start.clone(),
+            turns: self.turns.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.start.clone_from(&source.start);
+        self.turns.clone_from(&source.turns);
+    }
 }
 
 impl Game {
@@ -905,6 +970,7 @@ pub struct Session {
     played_words: Vec<String>, // that command's words, kept from play to play
     spare_unseen: std::cell::Cell<Vec<u8>>, // the unseen tiles last shown
     game_before: Option<Game>, // the game before the last change
+    game_spare: Option<Game>,  // the game a given player's move may restore
     spare_shown: Vec<ShownMove>, // the boards and racks for the next rebuild
     readers: Readers,          // the rules' alphabet's, made with the rules
     play_tiles: Vec<u8>,       // a play's tiles as read, for the next
@@ -1834,6 +1900,7 @@ impl Session {
             played_words: Vec::new(),
             spare_unseen: Default::default(),
             game_before: None,
+            game_spare: None,
             readers: Readers::new(game_config),
             play_tiles: Vec::new(),
             spare_shown: Vec::new(),
@@ -3603,13 +3670,17 @@ impl Session {
                         true => tiles,
                         false => completed(&self.state.current_player().rack, &tiles),
                     };
-                    let before = self.game.clone();
-                    self.change(|game| {
+                    let mut before = std::mem::take(&mut self.game_spare);
+                    before.clone_from(&self.game);
+                    if let Err(e) = self.change(|game| {
                         let game = game.as_mut().ok_or("no game: new first")?;
                         game.cut();
                         game.rack = Some(held);
                         Ok(())
-                    })?;
+                    }) {
+                        self.game_spare = before;
+                        return Err(e);
+                    }
                     if let Err(e) = self.read_play(&args).and_then(|play| {
                         // an exchange of tiles no one saw has none to rank
                         if known && !hidden {
@@ -3617,10 +3688,12 @@ impl Session {
                         }
                         self.push_turn(play, hidden)
                     }) {
-                        self.game = before;
+                        std::mem::swap(&mut self.game, &mut before);
+                        self.game_spare = before;
                         self.rebuild()?;
                         return Err(e);
                     }
+                    self.game_spare = before;
                 } else {
                     let play = self.read_play(args)?;
                     if known {
