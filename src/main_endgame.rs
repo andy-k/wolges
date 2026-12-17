@@ -1471,8 +1471,10 @@ fn main() -> error::Returns<()> {
     // 353-236: +117
     // Bob must helplessly pass 6 times in a row as Alfred starts with M8 PHO, then HAM/MAX, MAXI, MAXIM, MAXIMA, MAXIMAL. once Alfred is done now Bob can do AL/DAL/ODAL/NODAL/ENODAL, then LO/RORE to the E in ENODAL, then NOLO, to win by 1 point, for a total of 25 moves, 12 of which are passes
     let _ = question;
+    // the question solved, and the rules it is asked under
+    let game_config = game_config::make_english_game_config();
     let question = Question::from_fen(
-        &game_config::make_english_game_config(),
+        &game_config,
         "CSW24", // actually "CSW19",
         // "14C/13QI/12FIE/10VEE1R/9KIT2G/8CIG1IDE/8UTA2AS/7ST1SYPh1/6JA4HA1/5WOLD2BOBA/3PLOT1R1NU1EX/Y1VEIN1NOR1mOA1/UT1AT1N1L2FEH1/GUR2WIRER5/SNEEZED8", // 9M H(A): +21 -96 "AIILMM"
         // "14C/13QI/12FIE/10VEE1R/9KIT2G/8CIG1IDE/8UTA2AS/7ST1SYPh1/6JA4HAM/5WOLD2BOBA/3PLOT1R1NU1EX/Y1VEIN1NOR1mOA1/UT1AT1N1L2FEH1/GUR2WIRER5/SNEEZED8", // 9M (HA)M: +20 -76 "AIILM"
@@ -1527,7 +1529,7 @@ fn main() -> error::Returns<()> {
         "CGINTU?",
     )?;
 
-    solve_question(&question, 0, &solving)
+    solve_question(&game_config, &question, 0, &solving)
 }
 
 #[inline(always)]
@@ -1672,23 +1674,27 @@ fn lexicon_kwg_path(lexicon: &str) -> String {
 }
 
 #[inline(always)]
-fn solve_question(question: &Question, score_diff: i32, solving: &Solving) -> error::Returns<()> {
+fn solve_question(
+    game_config: &game_config::GameConfig,
+    question: &Question,
+    score_diff: i32,
+    solving: &Solving,
+) -> error::Returns<()> {
     // of course this should be cached
     let kwg_path = lexicon_kwg_path(&question.lexicon);
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
         run_line::read_input(&kwg_path)?,
         false,
     )?);
-    let game_config = game_config::make_english_game_config();
-    refuse_a_wider_graph(&kwg, &game_config, &kwg_path)?;
-    let kwg = movegen::graph_for_rules(&game_config, &kwg)?;
+    refuse_a_wider_graph(&kwg, game_config, &kwg_path)?;
+    let kwg = movegen::graph_for_rules(game_config, &kwg)?;
     writeln!(
         std::io::stdout(),
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
     )?;
 
-    solve_position(&game_config, &kwg, question, score_diff, solving)
+    solve_position(game_config, &kwg, question, score_diff, solving)
 }
 
 #[inline(always)]
@@ -2110,7 +2116,8 @@ mod tests {
             peg_estimates: false,
             peg_cuts: true,
         };
-        let error = solve_question(&question, 0, &solving).unwrap_err();
+        let game_config = game_config::make_english_game_config();
+        let error = solve_question(&game_config, &question, 0, &solving).unwrap_err();
         let read = error.downcast_ref::<std::io::Error>().unwrap();
         assert_eq!(read.kind(), std::io::ErrorKind::NotFound);
     }
