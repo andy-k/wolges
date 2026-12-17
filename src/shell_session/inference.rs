@@ -198,7 +198,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{run, session};
+    use super::super::tests::{run, session, small_bag_session};
 
     // AT played from AETAETE: at fuzz 0 the inference keeps fewer leaves than
     // at the fuzz a session starts with; a fuzz below 0 is refused
@@ -219,7 +219,7 @@ mod tests {
     // as any move does
     #[test]
     fn a_pass_weighs_the_racks_with_passes_on() {
-        let mut session = session();
+        let mut session = small_bag_session();
         for line in ["new 7", "rack AETAETE", "play 8G AT", "play pass"] {
             run(&mut session, line).unwrap();
         }
