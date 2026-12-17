@@ -526,6 +526,69 @@ impl<N: Node> Kwg<N> {
         self.0.iter().all(|node| node.tile() < alphabet_len)
     }
 
+    // whether the graph holds a gaddag beside its dawg, read from its nodes,
+    // never a file name: a gaddawg's node 1 is the gaddag's entry, of tile 0,
+    // as node 0 is the dawg's, where a graph of only a dawg begins its dawg's
+    // first arcs there, and no word holds tile 0
+    #[inline(always)]
+    pub fn has_gaddag(&self) -> bool {
+        self.0.get(1).is_some_and(|node| node.tile() == 0)
+    }
+
+    // whether the dawg's words each hold their tiles in order, as a dawg of
+    // alphagrams does: every arc's tile is at most the smallest tile of the
+    // arcs it leads to (their smallest of all, as a reordered graph does not
+    // keep a run's arcs in tile order). Each run of arcs the dawg reaches is
+    // read once, and a word out of order ends the walk. A list whose words all
+    // happen to be in order passes, being its own list of alphagrams. A graph
+    // whose arcs lead outside it does not
+    #[inline]
+    pub fn dawg_holds_alphagrams(&self) -> bool {
+        self.dawg_tiles_ascend().unwrap_or(false)
+    }
+
+    fn dawg_tiles_ascend(&self) -> Option<bool> {
+        let root = usize::try_from(self.0.first()?.arc_index()).ok()?;
+        if root == 0 {
+            return Some(true);
+        }
+        // by run, its smallest tile, 0 until found (no arc is of tile 0)
+        let mut smallest = vec![0u8; self.0.len()];
+        let mut seen = vec![false; self.0.len()];
+        let smallest_of = |smallest: &mut [u8], run: usize| -> Option<u8> {
+            if *smallest.get(run)? == 0 {
+                let mut tile = u8::MAX;
+                for node in self.0.get(run..)? {
+                    tile = tile.min(node.tile());
+                    if node.is_end() {
+                        break;
+                    }
+                }
+                smallest[run] = tile;
+            }
+            Some(smallest[run])
+        };
+        let mut stack = vec![root];
+        *seen.get_mut(root)? = true;
+        while let Some(run) = stack.pop() {
+            for node in self.0.get(run..)? {
+                let next = usize::try_from(node.arc_index()).ok()?;
+                if next != 0 {
+                    if smallest_of(&mut smallest, next)? < node.tile() {
+                        return Some(false);
+                    }
+                    if !std::mem::replace(seen.get_mut(next)?, true) {
+                        stack.push(next);
+                    }
+                }
+                if node.is_end() {
+                    break;
+                }
+            }
+        }
+        Some(true)
+    }
+
     // whether every run's tiles ascend, each above the one before, as the
     // graphs built here do: then a tile's node in a run is found by counting
     // the run's tiles below it. A node of no tile, flag, or arc after a run's
@@ -1182,5 +1245,66 @@ mod tests {
         assert!(ours.fits_alphabet(english.alphabet().len()));
         assert!(ours.fits_alphabet(polish.alphabet().len()));
         assert!(!ours.fits_alphabet(1));
+    }
+
+    // the graph of these words as built with this content and order
+    #[inline]
+    fn built(
+        words: &[&str],
+        alphagrams: bool,
+        content: build::BuildContent,
+        order: build::BuildOrder,
+    ) -> Kwg<Node24> {
+        let gc = game_config::make_english_game_config();
+        let reader = alphabet::AlphabetReader::new_for_words(gc.alphabet());
+        let mut buf = Vec::new();
+        let mut out = Vec::<bites::Bites>::with_capacity(words.len());
+        for w in words {
+            reader.set_word(w, &mut buf).unwrap();
+            out.push(buf[..].into());
+        }
+        out.sort_unstable();
+        let out = if alphagrams {
+            build::make_alphagrams(&out).unwrap()
+        } else {
+            out.into_boxed_slice()
+        };
+        kbwg_from_bytes_alloc(
+            build::build(content, build::BuildLayout::Wolges, order, &out)
+                .unwrap()
+                .to_vec(),
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    #[inline]
+    fn a_graph_says_from_its_nodes_whether_it_holds_a_gaddag_and_alphagrams() {
+        use build::{BuildContent::*, BuildOrder::*};
+        let words = [
+            "BA", "CAB", "ABA", "TEA", "SEAT", "EAST", "EATS", "AB", "ZOO",
+        ];
+        // in order already, so their own alphagrams
+        let ordered = ["AB", "ABC", "ACC", "EST", "AEST", "BOO", "CCC"];
+        for (words, alphagrams, content, order, gaddag, holds) in [
+            (&words[..], false, Gaddawg, Sorted, true, false),
+            (&words[..], false, Gaddawg, Reordered, true, false),
+            (&words[..], false, DawgOnly, Sorted, false, false),
+            (&words[..], false, DawgOnly, Reordered, false, false),
+            (&words[..], true, DawgOnly, Sorted, false, true),
+            (&ordered[..], false, Gaddawg, Sorted, true, true),
+            (&ordered[..], false, Gaddawg, Reordered, true, true),
+            (&ordered[..], false, DawgOnly, Sorted, false, true),
+            (&[][..], false, Gaddawg, Sorted, true, true),
+        ] {
+            let kwg = built(words, alphagrams, content, order);
+            assert_eq!(kwg.has_gaddag(), gaddag, "{words:?}");
+            assert_eq!(kwg.dawg_holds_alphagrams(), holds, "{words:?}");
+        }
+        // a word list fails at its first word out of order, wherever its arcs
+        // are
+        let one_late = built(&["AB", "AC", "ZA"], false, DawgOnly, Reordered);
+        assert!(!one_late.dawg_holds_alphagrams());
     }
 }

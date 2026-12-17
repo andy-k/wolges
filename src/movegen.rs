@@ -1941,7 +1941,8 @@ impl<N: kwg::Node> Vocab<N> {
     }
 }
 
-fn kad_of<N: kwg::Node>(kwg: &kwg::Kwg<N>) -> error::Returns<kwg::Kwg<N>> {
+// the words of a graph's dawg, in the order its arcs give them
+fn dawg_words<N: kwg::Node>(kwg: &kwg::Kwg<N>) -> error::Returns<Vec<bites::Bites>> {
     let counts = kwg.count_dawg_words_alloc()?;
     let root = kwg.node(0)?.arc_index();
     let num_words = *counts
@@ -1954,11 +1955,89 @@ fn kad_of<N: kwg::Node>(kwg: &kwg::Kwg<N>) -> error::Returns<kwg::Kwg<N>> {
         kwg.get_word_by_index(&counts, root, idx, |tile| word.push(tile))?;
         words.push(bites::Bites::from(&word[..]));
     }
-    let mut builder = build::Builder::default();
-    let bytes = builder.build_alphagrams_within(&words, None)?;
+    Ok(words)
+}
+
+fn graph_of_bytes<N: kwg::Node>(bytes: &[u8]) -> error::Returns<kwg::Kwg<N>> {
     kwg::Kwg::from_reader::<kwg::Node24>(bytes.len(), |at, piece| {
         piece.copy_from_slice(&bytes[at..at + piece.len()])
     })
+}
+
+// a dawg of the alphagrams of the words of a graph's dawg
+fn kad_of<N: kwg::Node>(kwg: &kwg::Kwg<N>) -> error::Returns<kwg::Kwg<N>> {
+    let words = dawg_words(kwg)?;
+    graph_of_bytes(build::Builder::default().build_alphagrams_within(&words, None)?)
+}
+
+// a gaddawg of the words of a graph's dawg, in tile order (as a reordered
+// graph's dawg does not give them)
+fn gaddawg_of<N: kwg::Node>(kwg: &kwg::Kwg<N>) -> error::Returns<kwg::Kwg<N>> {
+    let mut words = dawg_words(kwg)?;
+    words.sort_unstable();
+    words.dedup();
+    graph_of_bytes(&build::build_big(
+        build::BuildContent::Gaddawg,
+        build::BuildLayout::Wolges,
+        build::BuildOrder::Sorted,
+        &words,
+    )?)
+}
+
+// whether this graph is of the kind these rules generate on: one holding a
+// gaddag under classic and plain woadwage rules, a dawg of alphagrams under
+// jumbled ones (where this reads every run of arcs its dawg reaches)
+pub fn graph_fits_rules<N: kwg::Node>(
+    game_config: &game_config::GameConfig,
+    kwg: &kwg::Kwg<N>,
+) -> bool {
+    match game_config.game_rules() {
+        game_config::GameRules::Classic | game_config::GameRules::Woadwage => kwg.has_gaddag(),
+        game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => {
+            kwg.dawg_holds_alphagrams()
+        }
+    }
+}
+
+// a graph of the kind these rules generate on, made of this one's words: their
+// gaddawg under classic and plain woadwage rules, the dawg of their alphagrams
+// under jumbled ones. A dawg of alphagrams under classic rules serves as a
+// list of words
+pub fn made_for_rules<N: kwg::Node>(
+    game_config: &game_config::GameConfig,
+    kwg: &kwg::Kwg<N>,
+) -> error::Returns<kwg::Kwg<N>> {
+    match game_config.game_rules() {
+        game_config::GameRules::Classic | game_config::GameRules::Woadwage => gaddawg_of(kwg),
+        game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => kad_of(kwg),
+    }
+}
+
+// the graph these rules generate on, of this graph whichever kind it is: the
+// graph itself if it fits them, else one made of its words. For a program to
+// call once, as it loads its lexicon, and to keep what it gives
+pub fn into_graph_for_rules<N: kwg::Node>(
+    game_config: &game_config::GameConfig,
+    kwg: kwg::Kwg<N>,
+) -> error::Returns<kwg::Kwg<N>> {
+    if graph_fits_rules(game_config, &kwg) {
+        Ok(kwg)
+    } else {
+        made_for_rules(game_config, &kwg)
+    }
+}
+
+// as into_graph_for_rules, for a graph shared: a share of the graph itself if
+// it fits the rules, else of one made of its words
+pub fn graph_for_rules<N: kwg::Node>(
+    game_config: &game_config::GameConfig,
+    kwg: &std::sync::Arc<kwg::Kwg<N>>,
+) -> error::Returns<std::sync::Arc<kwg::Kwg<N>>> {
+    if graph_fits_rules(game_config, kwg) {
+        Ok(kwg.clone())
+    } else {
+        Ok(std::sync::Arc::new(made_for_rules(game_config, kwg)?))
+    }
 }
 
 // kwg must be Gaddawg for Classic and Woadwage, AlphaDawg for Jumbled and
@@ -19120,6 +19199,96 @@ mod corpus;
 pub(crate) mod tests {
     use super::*;
     use crate::{alphabet, bites, board_layout, build, display, game_config, klv, kwg};
+
+    // the words of a graph's dawg, in tile order
+    fn sorted_dawg_words(kwg: &kwg::Kwg<kwg::Node24>) -> Vec<bites::Bites> {
+        let mut words = dawg_words(kwg).unwrap();
+        words.sort_unstable();
+        words
+    }
+
+    #[test]
+    fn each_rules_get_the_graph_they_need_of_a_graph_of_any_kind() {
+        let classic = game_config::make_english_game_config();
+        let jumbled = game_config::make_jumbled_english_game_config();
+        let woadwage = game_config::make_woadwage_english_game_config();
+        let reader = alphabet::AlphabetReader::new_for_words(classic.alphabet());
+        let mut buf = Vec::new();
+        let mut words = [
+            "BA", "CAB", "ABA", "TEA", "SEAT", "EAST", "EATS", "AB", "ZOO",
+        ]
+        .iter()
+        .map(|w| {
+            reader.set_word(w, &mut buf).unwrap();
+            bites::Bites::from(&buf[..])
+        })
+        .collect::<Vec<_>>();
+        words.sort_unstable();
+        let alphagrams = build::make_alphagrams(&words).unwrap().to_vec();
+        let graph = |content, order, words: &[bites::Bites]| {
+            std::sync::Arc::new(
+                kwg::kbwg_from_bytes_alloc(
+                    build::build(content, build::BuildLayout::Wolges, order, words)
+                        .unwrap()
+                        .to_vec(),
+                    false,
+                )
+                .unwrap(),
+            )
+        };
+        let gaddawg = graph(
+            build::BuildContent::Gaddawg,
+            build::BuildOrder::Sorted,
+            &words,
+        );
+        let reordered = graph(
+            build::BuildContent::Gaddawg,
+            build::BuildOrder::Reordered,
+            &words,
+        );
+        let dawg = graph(
+            build::BuildContent::DawgOnly,
+            build::BuildOrder::Sorted,
+            &words,
+        );
+        let kad = graph(
+            build::BuildContent::DawgOnly,
+            build::BuildOrder::Sorted,
+            &alphagrams,
+        );
+        let same = std::sync::Arc::ptr_eq;
+
+        // a graph of the kind the rules need is taken as it is
+        assert!(same(
+            &graph_for_rules(&classic, &gaddawg).unwrap(),
+            &gaddawg
+        ));
+        assert!(same(
+            &graph_for_rules(&woadwage, &reordered).unwrap(),
+            &reordered
+        ));
+        assert!(same(&graph_for_rules(&jumbled, &kad).unwrap(), &kad));
+
+        // else one is made of its words
+        for (source, made_words) in [(&dawg, &words), (&kad, &alphagrams)] {
+            for rules in [&classic, &woadwage] {
+                let made = graph_for_rules(rules, source).unwrap();
+                assert!(made.has_gaddag());
+                assert_eq!(sorted_dawg_words(&made), *made_words);
+                assert!(same(&graph_for_rules(rules, &made).unwrap(), &made));
+            }
+        }
+        for source in [&gaddawg, &reordered, &dawg] {
+            let made = graph_for_rules(&jumbled, source).unwrap();
+            assert!(!made.has_gaddag());
+            assert!(made.dawg_holds_alphagrams());
+            assert_eq!(sorted_dawg_words(&made), alphagrams);
+            assert!(same(&graph_for_rules(&jumbled, &made).unwrap(), &made));
+            let owned = kwg::Kwg::<kwg::Node24>(source.0.clone());
+            let owned = into_graph_for_rules(&jumbled, owned).unwrap();
+            assert_eq!(sorted_dawg_words(&owned), alphagrams);
+        }
+    }
 
     #[test]
     fn every_rack_shape_agrees_with_the_subrack_walk() {
