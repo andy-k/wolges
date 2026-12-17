@@ -558,7 +558,7 @@ mod tests {
     // as played; a square no play reaches a zero
     #[test]
     fn threats_grid_shows_each_squares_chance_on_the_board() {
-        let mut session = session();
+        let mut session = small_bag_session();
         for line in ["new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut session, line).unwrap();
         }
@@ -616,8 +616,8 @@ mod tests {
     // they say said through the printer; threats show acts on the threats job
     #[test]
     fn threats_and_infer_show_run_as_jobs() {
-        use super::super::tests::{job_after, printing, run_typed};
-        let (mut typed, said) = printing();
+        use super::super::tests::{job_after, run_typed, small_bag_printing};
+        let (mut typed, said) = small_bag_printing();
         for line in ["new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut typed, line).unwrap();
         }
