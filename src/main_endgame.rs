@@ -679,7 +679,7 @@ struct Cli {
         long,
         value_name = "N",
         default_value_t = 0,
-        help = "passes in a row before the position, as the game counts them (a phony taken back \
+        help = "passes in a row before the position, as the game counts them (a phony withdrawn \
                 is one); a line of --batch may give its own as a fifth field"
     )]
     passes: u16,

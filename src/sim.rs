@@ -547,7 +547,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         (play, bonus, challenged_off): (&movegen::Play, i32, bool),
     ) -> error::Returns<HeldPlay> {
         if challenged_off && bonus != 0 {
-            return Err("a play challenged off scores nothing, so takes no bonus".into());
+            return Err("a play withdrawn scores nothing, so takes no bonus".into());
         }
         let board_snapshot =
             &movegen::BoardSnapshot::new(&self.game_state.board_tiles, game_config, graphs, klv);
