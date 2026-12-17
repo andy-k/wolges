@@ -766,6 +766,27 @@ pub(crate) enum Refused {
     Error(String),
 }
 
+// the short commands, each with the words it is short for
+pub(crate) const SHORT_FORMS: &[(&str, &[&str])] = &[
+    ("r", &["rack"]),
+    ("p", &["play"]),
+    ("k", &["gen"]),
+    ("b", &["board"]),
+    ("l", &["list"]),
+    ("z", &["pause"]),
+    ("kz", &["kibitz"]),
+    ("<", &["back"]),
+    (">", &["forward"]),
+    ("g", &["goto"]),
+    ("adj", &["adjust"]),
+    (".", &["source"]),
+    ("gl", &["gcg", "load"]),
+    ("glw", &["gcg", "load", "--woogles"]),
+    ("glx", &["gcg", "load", "--xt"]),
+    ("glu", &["gcg", "load", "--url"]),
+    ("gs", &["gcg", "save"]),
+];
+
 // a short form's words written out in full: +N is bonus N, and each short
 // command its long one; none for a command typed in full
 pub(crate) fn long_form(words: &[String]) -> Option<Vec<String>> {
@@ -774,21 +795,7 @@ pub(crate) fn long_form(words: &[String]) -> Option<Vec<String>> {
         let long = ["bonus", points].map(String::from).into_iter();
         return Some(long.chain(words[1..].iter().cloned()).collect());
     }
-    let longer: &[&str] = match first.as_str() {
-        "r" => &["rack"],
-        "p" => &["play"],
-        "k" => &["gen"],
-        "b" => &["board"],
-        "l" => &["list"],
-        "z" => &["pause"],
-        "kz" => &["kibitz"],
-        "<" => &["back"],
-        ">" => &["forward"],
-        "g" => &["goto"],
-        "adj" => &["adjust"],
-        "." => &["source"],
-        _ => return None,
-    };
+    let (_, longer) = SHORT_FORMS.iter().find(|(short, _)| short == first)?;
     let longer = longer.iter().map(|word| word.to_string());
     Some(longer.chain(words[1..].iter().cloned()).collect())
 }
@@ -1054,6 +1061,23 @@ mod tests {
         assert!(read(&format!(
                 "position {board} --turn 2 --scores -5 98 --zeros 1 --passes 0 --exchanges 1 0 --seed 7"
             )).is_ok());
+    }
+
+    // gl, glw, glx, glu, and gs are gcg load and gcg save written short
+    #[test]
+    fn gcg_has_short_forms() {
+        for (short, long) in [
+            ("gl a.gcg", "gcg load a.gcg"),
+            ("glw RSwBsyCj", "gcg load --woogles RSwBsyCj"),
+            ("glx 19009", "gcg load --xt 19009"),
+            ("glu http://a/b.gcg", "gcg load --url http://a/b.gcg"),
+            ("gs", "gcg save"),
+            ("gs a.gcg", "gcg save a.gcg"),
+            ("gs a.gcg -s", "gcg save a.gcg -s"),
+        ] {
+            assert_eq!(written(short), written(long), "{short}");
+            assert!(read(short).is_ok(), "{short}");
+        }
     }
 
     // l -s, list written short, takes its switch
