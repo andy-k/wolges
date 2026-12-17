@@ -53,8 +53,19 @@ pub struct GameArgs {
 
 // a flag for each rules key of a preset file, named as the key and taking the
 // values it takes, made from game_config::RULES_KEYS so the two cannot drift.
+// A key a file sets to yes or no is a switch instead, --key for yes and
+// --no-key for no, the later of the two winning.
 pub struct RulesArgs {
     keys: Vec<(&'static str, String)>,
+}
+
+// the values a switch's key takes in a file
+const YES_NO: &str = "yes|no";
+
+// the id of a switch's no- flag
+#[inline]
+fn no_id(key: &str) -> String {
+    format!("no-{key}")
 }
 
 impl clap::FromArgMatches for RulesArgs {
@@ -68,9 +79,20 @@ impl clap::FromArgMatches for RulesArgs {
     #[inline]
     fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
         for rules_key in game_config::RULES_KEYS {
-            if let Some(value) = matches.get_one::<String>(rules_key.key) {
+            let value = if rules_key.values == YES_NO {
+                if matches.get_flag(rules_key.key) {
+                    Some("yes".to_string())
+                } else if matches.get_flag(&no_id(rules_key.key)) {
+                    Some("no".to_string())
+                } else {
+                    None
+                }
+            } else {
+                matches.get_one::<String>(rules_key.key).cloned()
+            };
+            if let Some(value) = value {
                 self.keys.retain(|&(key, _)| key != rules_key.key);
-                self.keys.push((rules_key.key, value.clone()));
+                self.keys.push((rules_key.key, value));
             }
         }
         Ok(())
@@ -80,11 +102,29 @@ impl clap::FromArgMatches for RulesArgs {
 impl clap::Args for RulesArgs {
     #[inline]
     fn augment_args(command: clap::Command) -> clap::Command {
-        command.args(game_config::RULES_KEYS.iter().map(|rules_key| {
-            clap::Arg::new(rules_key.key)
-                .long(rules_key.key)
-                .value_name(rules_key.values)
-                .help(format!("{}, instead of the preset's", rules_key.about))
+        command.args(game_config::RULES_KEYS.iter().flat_map(|rules_key| {
+            let key = rules_key.key;
+            if rules_key.values == YES_NO {
+                vec![
+                    clap::Arg::new(key)
+                        .long(key)
+                        .action(clap::ArgAction::SetTrue)
+                        .overrides_with(no_id(key))
+                        .help(format!("{}: yes, instead of the preset's", rules_key.about)),
+                    clap::Arg::new(no_id(key))
+                        .long(no_id(key))
+                        .action(clap::ArgAction::SetTrue)
+                        .overrides_with(key)
+                        .help(format!("{}: no, instead of the preset's", rules_key.about)),
+                ]
+            } else {
+                vec![
+                    clap::Arg::new(key)
+                        .long(key)
+                        .value_name(rules_key.values)
+                        .help(format!("{}, instead of the preset's", rules_key.about)),
+                ]
+            }
         }))
     }
 

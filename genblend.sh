@@ -21,7 +21,8 @@ usage 5: (jumbled rules, whose word graph is a .kad)
   ../genblend.sh --preset english --rules jumbled
 usage 6: (no self-play: the two censuses blended, W of the weighted one)
   ../genblend.sh --preset english --census-blend W
-options:
+options (each switch, a flag with no value, also takes its twin: --no-lean for
+--lean; the later of the two wins):
   --generations N[:S],...
                     the self-play generations, comma separated, each a game
                     count N, or N:S to force every rack to S samples. Default
@@ -57,9 +58,9 @@ options:
   --board NAME or --board-file FILE, and each rules key of a preset file:
   --rules classic|jumbled|woadwage|jumbled-woadwage, --rack-size N,
   --players N, --bingo-bonus TILES:POINTS,..., --zeros-to-end N,
-  --passes-to-end N, --zeros-can-end-empty-board yes|no,
-  --challenges-are-passes yes|no, --exchanges-are-zeros yes|no,
-  --exchanges N|unlimited, --exchange-limit N, --going-out-doubles yes|no.
+  --passes-to-end N, --[no-]zeros-can-end-empty-board,
+  --[no-]challenges-are-passes, --[no-]exchanges-are-zeros,
+  --exchanges N|unlimited, --exchange-limit N, --[no-]going-out-doubles.
   buildlex reads the leaves with --tiles or --tiles-file, else the preset's
   tiles.
 defaults, spelled out: the census recipe above, then two self-play generations
@@ -107,8 +108,16 @@ while [ "$#" -gt 0 ]; do
       completion_weights=true
       shift
       ;;
+    --no-completion-weights)
+      completion_weights=false
+      shift
+      ;;
     --per-board-centering)
       per_board_centering=true
+      shift
+      ;;
+    --no-per-board-centering)
+      per_board_centering=false
       shift
       ;;
     --weight)
@@ -136,8 +145,16 @@ while [ "$#" -gt 0 ]; do
       lean_mode=1
       shift
       ;;
+    --no-lean)
+      lean_mode=""
+      shift
+      ;;
     --racks)
       racks_mode=1
+      shift
+      ;;
+    --no-racks)
+      racks_mode=""
       shift
       ;;
     --leave-bin)
@@ -167,9 +184,13 @@ while [ "$#" -gt 0 ]; do
       game_options+=(--rules "$rules")
       shift 2
       ;;
-    --board | --board-file | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --zeros-can-end-empty-board | --challenges-are-passes | --exchanges-are-zeros | --exchanges | --exchange-limit | --going-out-doubles)
+    --board | --board-file | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --exchanges | --exchange-limit)
       game_options+=("$1" "${2:?$1 needs a value}")
       shift 2
+      ;;
+    --zeros-can-end-empty-board | --no-zeros-can-end-empty-board | --challenges-are-passes | --no-challenges-are-passes | --exchanges-are-zeros | --no-exchanges-are-zeros | --going-out-doubles | --no-going-out-doubles)
+      game_options+=("$1")
+      shift
       ;;
     -h | --help)
       usage

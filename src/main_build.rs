@@ -463,6 +463,11 @@ enum KlvFormat {
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(reordered, "no-reordered")))]
+#[command(arg(wolges::twin!(score, "no-score")))]
+#[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
+#[command(arg(wolges::twin!(blanks, "no-blanks")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Kwg {
     #[arg(help = "the words, one a line")]
     word_list: String,
@@ -492,15 +497,19 @@ struct Kwg {
         long,
         help = "a smaller graph: each node's children in whatever order shares the most nodes, instead of in tile order (not for alphagrams)"
     )]
+    #[arg(overrides_with = "reordered_twin")]
     reordered: bool,
     #[arg(long, help = "one representative tile for each score")]
+    #[arg(overrides_with = "score_twin")]
     score: bool,
     #[arg(
         long,
         help = "the wider format, kbwg (16M nodes instead of 4M; not widely read)"
     )]
+    #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
     #[arg(long, help = "a word may hold ? (tile 0); the graph is then a dawg")]
+    #[arg(overrides_with = "blanks_twin")]
     blanks: bool,
 }
 
@@ -563,28 +572,38 @@ struct Lxd {
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(len, "no-len")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct SortWords {
     #[arg(help = "the words, one a line")]
     word_list: String,
     #[arg(help = "the sorted words to write")]
     out: String,
     #[arg(long, help = "by length first")]
+    #[arg(overrides_with = "len_twin")]
     len: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(len, "no-len")))]
+#[command(arg(wolges::twin!(val, "no-val")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct SortLeaves {
     #[arg(help = "the leaves and their values, leave,value a line")]
     leaves: String,
     #[arg(help = "the sorted leaves to write")]
     out: String,
     #[arg(long, help = "by length first")]
+    #[arg(overrides_with = "len_twin")]
     len: bool,
     #[arg(long, help = "by value, highest first (after length, with --len)")]
+    #[arg(overrides_with = "val_twin")]
     val: bool,
 }
 
 #[derive(clap::Args)]
+#[command(arg(wolges::twin!(csv, "no-csv")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Trim {
     #[arg(help = "the words, one a line; with --csv, a csv whose --column holds the tiles")]
     input: String,
@@ -598,6 +617,7 @@ struct Trim {
         long,
         help = "the input is a csv, read and written by the csv crate: leaves, summaries, playability or probability"
     )]
+    #[arg(overrides_with = "csv_twin")]
     csv: bool,
     #[arg(
         long,
@@ -647,7 +667,11 @@ enum Task {
     about = "build word graphs and leave tables",
     version = wolges::VERSION,
     arg_required_else_help = true,
-    after_help = "input/output files can be \"-\" (not advisable for binary files)"
+    after_help = concat!(
+        "input/output files can be \"-\" (not advisable for binary files)",
+        "\n\n",
+        wolges::twins_help!()
+    )
 )]
 struct Cli {
     #[arg(

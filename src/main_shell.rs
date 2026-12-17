@@ -17,10 +17,14 @@ use std::io::{IsTerminal, Write};
     about = "an interactive shell that keeps a game its commands build (help lists them)",
     version = wolges::VERSION
 )]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(arg(wolges::twin!(siu, "no-siu")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
     #[command(flatten)]
     digest: run_line::DigestArgs,
     #[arg(long, help = "print no progress (until progress on)")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
     #[arg(
         long,
@@ -35,6 +39,7 @@ struct Cli {
         help = "speak SIU on the standard input and output in place of the shell, an engine for \
                 a front end"
     )]
+    #[arg(overrides_with = "siu_twin")]
     siu: bool,
     #[command(flatten)]
     game: game_args::GameArgs,

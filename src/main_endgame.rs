@@ -379,7 +379,6 @@ struct Solving {
     scoreless: [u16; 2],
     peg_model: endgame::PegModel,
     peg_estimates: bool,
-    peg_exact_pass: bool,
     peg_cuts: Option<bool>,
 }
 
@@ -603,12 +602,19 @@ fn run_batch<N: kwg::Node>(
     about = "solve an endgame position; with no arguments, solve the built-in examples",
     version = wolges::VERSION
 )]
+#[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(arg(wolges::twin!(peg_estimates, "no-peg-estimates")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
     #[command(flatten)]
     digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
+    #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(
         long,
@@ -667,6 +673,7 @@ struct Cli {
     )]
     max_memory: f64,
     #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
     #[arg(
         long,
@@ -698,21 +705,23 @@ struct Cli {
         long,
         help = "for positions with tiles in the bag, estimate lines that still have tiles in the bag at each pass's cutoff"
     )]
+    #[arg(overrides_with = "peg_estimates_twin")]
     peg_estimates: bool,
     #[arg(
         long,
-        conflicts_with = "peg_estimates",
-        help = "value root moves exactly in one score-ordered pass for positions with tiles in the bag"
+        overrides_with = "no_peg_cuts",
+        help = "for positions with tiles in the bag, stop valuing a move once it cannot win \
+                as often as the best so far (its win% then the most it could reach, marked \
+                <=); the default without a time limit"
     )]
-    peg_exact_pass: bool,
+    peg_cuts: bool,
     #[arg(
         long,
-        value_name = "BOOL",
-        help = "for positions with tiles in the bag, whether to stop valuing a move \
-                once it cannot win as often as the best so far (its win% then the most it could \
-                reach, marked <=); on by default, off under a time limit"
+        overrides_with = "peg_cuts",
+        help = "for positions with tiles in the bag, value every move whole; the default \
+                under a time limit"
     )]
-    peg_cuts: Option<bool>,
+    no_peg_cuts: bool,
     #[arg(long, help = "path to a word graph built for the game")]
     kwg_file: Option<String>,
     #[arg(long, help = "board in FEN notation (quote it -- it contains '/')")]
@@ -785,8 +794,11 @@ fn main() -> error::Returns<()> {
         quiet: cli.quiet,
         scoreless: [cli.passes, cli.zeros],
         peg_estimates: cli.peg_estimates,
-        peg_exact_pass: cli.peg_exact_pass,
-        peg_cuts: cli.peg_cuts,
+        peg_cuts: match (cli.peg_cuts, cli.no_peg_cuts) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        },
         peg_model: match cli.peg_model {
             PegModelArg::InfoSets => endgame::PegModel::InfoSets,
             PegModelArg::RandomDraws => endgame::PegModel::RandomDraws,
@@ -1860,7 +1872,7 @@ fn solve_position<N: kwg::Node>(
                 },
                 endgame::PegBagChoices {
                     part: (0, 1),
-                    estimates: solving.peg_estimates && !solving.peg_exact_pass,
+                    estimates: solving.peg_estimates,
                     cuts: (solving.peg_cuts).unwrap_or_else(|| solving.limits.time.is_none()),
                     mover_unknown: 0,
                     roots: endgame::PegBagRoots::Every,
@@ -2110,7 +2122,6 @@ mod tests {
             scoreless: [0, 0],
             peg_model: endgame::PegModel::RandomDraws,
             peg_estimates: false,
-            peg_exact_pass: false,
             peg_cuts: None,
         };
         let error = solve_question(&question, 0, &solving).unwrap_err();

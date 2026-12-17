@@ -331,6 +331,8 @@ fn test_find_embedded_words<'a, N: kwg::Node>(
 
 #[derive(clap::Parser)]
 #[command(about = "find the words embedded in the built-in boards", version = wolges::VERSION)]
+#[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
     #[arg(
         long,
@@ -347,6 +349,7 @@ struct Cli {
     )]
     tiles_file: Option<String>,
     #[arg(long, help = "the word graphs are kbwg")]
+    #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
     #[arg(long, default_value = "lexbin/CSW24.kwg", help = "the word graph")]
     kwg: String,

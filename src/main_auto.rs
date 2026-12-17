@@ -20,6 +20,9 @@ type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 
 #[derive(clap::Parser)]
 #[command(version = wolges::VERSION)]
+#[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
+#[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
     #[command(flatten)]
     digest: run_line::DigestArgs,
@@ -34,6 +37,7 @@ struct Cli {
     )]
     max_memory: f64,
     #[arg(long, help = "the word graph is a kbwg")]
+    #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
     #[arg(
         long,
@@ -44,6 +48,7 @@ struct Cli {
     #[arg(long, value_name = "N", help = "stop after N games (default: never)")]
     games: Option<u64>,
     #[arg(long, help = "generate with the lean arm")]
+    #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(long, default_value = "lexbin/CSW24.kwg", help = "the word graph")]
     kwg: String,
@@ -784,3 +789,6 @@ fn do_it(
 
     //Ok(())
 }
+
+#[cfg(test)]
+mod tests {}

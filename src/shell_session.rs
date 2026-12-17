@@ -923,28 +923,34 @@ const PRESET_USAGE: &str =
     "preset NAME [flags], preset --file FILE [flags], or preset FLAGS (a flag at least)";
 
 // the words after preset, parsed by the flags of the programs' game options
-// (game_args::GameArgs): a bundled preset's name first, or --file and a preset
-// file, in place of --preset and --preset-file, or neither; and whether they
-// name a preset (a name or a file). An error is clap's, help (--help) among
-// them
+// (game_args::GameArgs, preset_command): a bundled preset's name first, or
+// --file and a preset file, in place of --preset and --preset-file, or
+// neither; and whether they name a preset (a name or a file). An error is
+// clap's, help (--help) among them
 fn preset_args(words: &[String]) -> Result<(game_args::GameArgs, bool), clap::Error> {
-    let command = <game_args::GameArgs as clap::Args>::augment_args(
+    let matches = preset_command().try_get_matches_from(words)?;
+    let named = ["preset", "preset_file"]
+        .iter()
+        .any(|id| matches.get_one::<String>(id).is_some());
+    let game_args = <game_args::GameArgs as clap::FromArgMatches>::from_arg_matches(&matches)?;
+    Ok((game_args, named))
+}
+
+// the preset command's flags: the programs' game options, a preset's name a
+// word of its own, and --file for --preset-file
+fn preset_command() -> clap::Command {
+    <game_args::GameArgs as clap::Args>::augment_args(
         clap::Command::new("preset")
             .no_binary_name(true)
-            .color(clap::ColorChoice::Never),
+            .color(clap::ColorChoice::Never)
+            .after_help(wolges::flags::TWINS_HELP),
     )
     .mut_arg("preset", |arg| {
         arg.long(None)
             .index(1)
             .help("a bundled preset, by its name")
     })
-    .mut_arg("preset_file", |arg| arg.long("file"));
-    let matches = command.try_get_matches_from(words)?;
-    let named = ["preset", "preset_file"]
-        .iter()
-        .any(|id| matches.get_one::<String>(id).is_some());
-    let game_args = <game_args::GameArgs as clap::FromArgMatches>::from_arg_matches(&matches)?;
-    Ok((game_args, named))
+    .mut_arg("preset_file", |arg| arg.long("file"))
 }
 
 // a file name from a home directory, as the path it names: ~ alone, or ~ and a
@@ -1039,7 +1045,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "preset NAME [flags]",
-                "play by a bundled preset's rules (tiles, board, rack size, ...), ending the game; each flag replaces a part of it, as in the programs' game options: --tiles NAME or --tiles-file FILE, --board NAME or --board-file FILE, and a flag for each rules key of a preset file, taking its values (--rules classic|jumbled|woadwage|jumbled-woadwage, --rack-size N, ...; preset --help lists them all)",
+                "play by a bundled preset's rules (tiles, board, rack size, ...), ending the game; each flag replaces a part of it, as in the programs' game options: --tiles NAME or --tiles-file FILE, --board NAME or --board-file FILE, and a flag for each rules key of a preset file, taking its values (--rules classic|jumbled|woadwage|jumbled-woadwage, --rack-size N, ...; a key a file sets to yes or no a switch, given for yes and with no- for no: --going-out-doubles, --no-going-out-doubles; preset --help lists them all)",
             ),
             (
                 "preset --file FILE [flags]",
@@ -8704,6 +8710,14 @@ fn completed(known: &[u8], needed: &[u8]) -> Vec<u8> {
 pub(crate) mod tests {
     use super::*;
 
+    // the preset command as clap builds it holds together: clap's own check,
+    // each twin overriding a switch that is there
+    #[test]
+    #[inline]
+    fn the_preset_command_is_well_formed() {
+        preset_command().debug_assert();
+    }
+
     // a session's log, as a list of its lines
     fn log_of(session: &Session) -> Vec<String> {
         session.log.lines().map(str::to_string).collect()
@@ -8937,10 +8951,6 @@ pub(crate) mod tests {
                 "\"chess\" is not classic, jumbled, woadwage, or jumbled-woadwage",
             ),
             (
-                "preset english --going-out-doubles maybe",
-                "\"maybe\" is not yes or no",
-            ),
-            (
                 "preset english --rack-size seven",
                 "rack-size \"seven\": invalid digit found in string",
             ),
@@ -9013,9 +9023,9 @@ pub(crate) mod tests {
         run(&mut session, "preset english").unwrap();
         let line = "preset english --tiles super-english --board super --rack-size 8 --players 3 \
                     --bingo-bonus 7:25,8:50 --zeros-to-end 4 --passes-to-end 2 \
-                    --zeros-can-end-empty-board no --challenges-are-passes yes \
-                    --exchanges-are-zeros no --exchanges 5 --exchange-limit 3 \
-                    --going-out-doubles no --rules woadwage";
+                    --no-zeros-can-end-empty-board --challenges-are-passes \
+                    --no-exchanges-are-zeros --exchanges 5 --exchange-limit 3 \
+                    --going-out-doubles --no-going-out-doubles --rules woadwage";
         run(&mut session, line).unwrap();
         let gc = session.game_config.clone();
         assert_eq!(gc.alphabet().num_tiles(), 200);

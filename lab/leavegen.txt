@@ -75,9 +75,12 @@ found next to the preset file.
 the preset, and each rules key of a preset file is a flag of its name taking
 its values, replacing the preset's: --rules (classic, jumbled for the anagram
 rules, woadwage, or jumbled-woadwage), --rack-size, --players, --bingo-bonus,
---zeros-to-end, --passes-to-end, --zeros-can-end-empty-board,
---challenges-are-passes, --exchanges-are-zeros, --exchanges, --exchange-limit,
-and --going-out-doubles. --kbwg reads a word graph in the wider format:
+--zeros-to-end, --passes-to-end, --exchanges, and --exchange-limit. A key a
+file sets to yes or no is a switch instead, given for yes and with no- for no:
+--zeros-can-end-empty-board, --challenges-are-passes, --exchanges-are-zeros,
+and --going-out-doubles (--no-going-out-doubles for plus/minus). Every switch
+of every program takes the same no- twin, the later of the two winning. --kbwg
+reads a word graph in the wider format:
 
   cargo run --release --bin leave -- --preset french autoplay french.kwg - -
 

@@ -29,6 +29,7 @@ pub mod display;
 pub mod endgame;
 pub mod equity;
 pub mod fash;
+pub mod flags;
 pub mod game_config;
 pub mod game_state;
 pub mod game_timers;
