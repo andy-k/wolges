@@ -29,6 +29,55 @@ pub fn sim_objective(sim_spread: i32, win_prob: f64, weightage: f64) -> f64 {
     spread_points(sim_spread) + win_prob * weightage
 }
 
+// n choose k, from the smaller of k and n - k (a pre-endgame's draws, which
+// fit a u128)
+#[inline(always)]
+pub(crate) fn choose(n: u16, k: u16) -> u128 {
+    let k = k.min(n.saturating_sub(k));
+    (0..u128::from(k)).fold(1, |a, i| a * (u128::from(n) - i) / (i + 1))
+}
+
+pub(crate) fn each_draw(
+    tally: &[u8],
+    k: u8,
+    at: usize,
+    cur: &mut Vec<u8>,
+    w: u128,
+    out: &mut Vec<(Vec<u8>, u128)>,
+) {
+    if k == 0 {
+        out.push((cur.clone(), w));
+        return;
+    }
+    if at >= tally.len() {
+        return;
+    }
+    for j in 0..=k.min(tally[at]) {
+        for _ in 0..j {
+            cur.push(at as u8);
+        }
+        each_draw(
+            tally,
+            k - j,
+            at + 1,
+            cur,
+            w * choose(u16::from(tally[at]), u16::from(j)),
+            out,
+        );
+        cur.truncate(cur.len() - j as usize);
+    }
+}
+
+// whether a play may empty the bag of a state: a placement of at least as many
+// tiles as the bag holds, one or more
+#[inline(always)]
+pub fn may_empty(state: &game_state::GameState, play: &movegen::Play) -> bool {
+    let bag = state.bag.len();
+    bag > 0
+        && matches!(play, movegen::Play::Place { word, .. }
+            if word.iter().filter(|&&tile| tile != 0).count() >= bag)
+}
+
 #[inline(always)]
 fn copy_within(room: &endgame::Room, to: &mut movegen::Play, from: &movegen::Play) {
     if let Some(_copy) = room.take(endgame::play_bytes(from)) {
@@ -142,11 +191,27 @@ pub struct SimChoices<'a> {
 // endgame_search, how a rollout's endgame is searched once its bag is empty
 // (none: played out by the generator's moves); and emptying_search, how the
 // player on turn picks its move while the bag holds at most a rack's worth of
-// tiles (none: the best by equity)
+// tiles (none: the best by equity); and exact_emptying, whether a candidate
+// emptying the bag is valued over every rack the opponent can hold, each
+// weighed by its chance, in place of a rack drawn each iteration
+// (emptying_deals)
 pub struct RolloutPolicy {
     pub positional: Option<PositionalTerm>,
     pub endgame_search: Option<EndgameSearch>,
     pub emptying_search: Option<EmptyingSearch>,
+    pub exact_emptying: bool,
+}
+
+// a candidate's value over every rack the opponent can hold, each weighed by
+// its chance: the means of what its rollouts give (sim_objective's, the spread
+// in points, the chance to win, and the spread's parts in points and in
+// leaves)
+pub struct ExactRow {
+    pub objective: f64,
+    pub equity: f64,
+    pub win_rate: f64,
+    pub points: f64,
+    pub leaves: f64,
 }
 
 // a rollout's endgame searched once its bag is empty after its candidate, in
@@ -379,6 +444,8 @@ pub struct Simmer<
     positional_buffers: (Vec<u8>, Vec<u8>),
     endgame_search: Option<EndgameSearch>,
     emptying_search: Option<EmptyingSearch>,
+    exact_emptying: bool,
+    exact_rows: Vec<(movegen::Play, Option<std::sync::Arc<ExactRow>>)>,
     endgame_plies: Option<std::num::NonZeroU8>, // the decision's search plies
     searcher: Searcher<G, JUMPS, ANY_SIDE>,
     search_scratch: (Vec<u8>, Vec<u8>), // a board and a rack after a move
@@ -483,6 +550,7 @@ impl<
             positional,
             endgame_search,
             emptying_search,
+            exact_emptying,
         } = policy;
         Self {
             initial_game_state: game_state::GameState::new(game_config),
@@ -508,6 +576,8 @@ impl<
             positional_buffers: (Vec::new(), Vec::new()),
             endgame_search,
             emptying_search,
+            exact_emptying,
+            exact_rows: Vec::new(),
             endgame_plies: None,
             searcher: Searcher {
                 kept: None,
@@ -585,6 +655,7 @@ impl<
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         );
         clone.prepare_as(game_config, self)?;
@@ -621,6 +692,9 @@ impl<
         // one census a preparation, whichever of its clones takes it
         self.census = other.census.clone();
         self.census_taken.clone_from(&other.census_taken);
+        // and the plays the other valued over every deal, shared
+        self.exact_emptying = other.exact_emptying;
+        self.exact_rows.clone_from(&other.exact_rows);
         Ok(())
     }
 
@@ -676,6 +750,7 @@ impl<
             crate::return_error!("invalid simulation players or turn".to_string());
         }
         self.positional_most = (self.positional.as_ref()).map_or(0, |term| term.most(game_config));
+        self.exact_rows.clear();
         self.kept.clear();
         if !choices.kept_leaves.is_empty() {
             let next_seat = (game_state.turn + 1) % players;
@@ -940,6 +1015,137 @@ impl<
                 );
             }
         }
+        Ok(())
+    }
+
+    // whether candidates emptying the bag are valued over every deal
+    #[inline(always)]
+    pub fn exact_emptying(&self) -> bool {
+        self.exact_emptying
+    }
+
+    // whether the play was asked for its value over every deal since the
+    // preparation, and that value, none where no deal lists it
+    #[inline(always)]
+    pub fn exact_row(&self, play: &movegen::Play) -> Option<Option<&ExactRow>> {
+        (self.exact_rows.iter())
+            .find(|(held, _)| held == play)
+            .map(|(_, row)| row.as_deref())
+    }
+
+    // keep the play's value over every deal (none: not valued so), until the
+    // next preparation
+    #[inline(always)]
+    pub fn keep_exact_row(&mut self, play: &movegen::Play, row: Option<ExactRow>) {
+        self.exact_rows
+            .push((play.clone(), row.map(std::sync::Arc::new)));
+    }
+
+    // for a placement that empties the bag (placing at least as many tiles as
+    // it holds, one or more), in a game of two where the mover's rack is not
+    // dealt: each rack the opponent can hold, as a count a letter, with its
+    // chance as prepare_iteration deals it (a leave or a rack kept for the
+    // opponent's seat picked by its weight, as many of its tiles as the rack
+    // holds put back where the tiles unseen have them, the rest drawn from
+    // those left, every draw alike; the blanks' strata keep each rack's
+    // chance), in the order of the counts. The bag holds what the opponent
+    // does not, and the mover draws it all. None for any other play
+    pub fn emptying_deals(
+        &self,
+        game_config: &game_config::GameConfig,
+        play: &movegen::Play,
+    ) -> Option<Vec<(Vec<u8>, f64)>> {
+        let state = &self.initial_game_state;
+        if state.players.len() != 2 || !may_empty(state, play) {
+            return None;
+        }
+        let mover = usize::from(state.turn);
+        let seat = 1 - mover;
+        if (self.kept.iter()).any(|kept| usize::from(kept.seat) == mover) {
+            return None;
+        }
+        let rack_len = state.players[seat].rack.len();
+        let mut pool = vec![0u8; game_config.alphabet().len() as usize];
+        for &tile in (state.bag.as_slice().iter()).chain(&state.players[seat].rack) {
+            pool[usize::from(tile)] += 1;
+        }
+        let mut deals = std::collections::BTreeMap::<Vec<u8>, f64>::new();
+        let mut left = vec![0u8; pool.len()];
+        let mut draws = Vec::new();
+        let mut add = |leave: &mut dyn Iterator<Item = u8>, chance: f64| {
+            left.copy_from_slice(&pool);
+            let mut held = vec![0u8; pool.len()];
+            let mut kept = 0;
+            for tile in leave.take(rack_len) {
+                let tile = usize::from(tile);
+                if tile < left.len() && left[tile] > 0 {
+                    left[tile] -= 1;
+                    held[tile] += 1;
+                    kept += 1;
+                }
+            }
+            // a rack holds at most 255 tiles; the tiles unseen may be more, up
+            // to every tile a game has (a u16)
+            let draw = (rack_len - kept) as u8;
+            let unseen = left.iter().map(|&n| u16::from(n)).sum::<u16>();
+            let all = choose(unseen, u16::from(draw)) as f64;
+            draws.clear();
+            each_draw(&left, draw, 0, &mut Vec::new(), 1, &mut draws);
+            for (tiles, ways) in &draws {
+                let mut rack = held.clone();
+                for &tile in tiles {
+                    rack[usize::from(tile)] += 1;
+                }
+                *deals.entry(rack).or_insert(0.0) += chance * (*ways as f64) / all;
+            }
+        };
+        match (self.kept.iter()).find(|kept| usize::from(kept.seat) == seat) {
+            Some(KeptLeaves {
+                racks: Some(racks), ..
+            }) if racks.total() > 0.0 => {
+                let total = racks.total();
+                racks.each_rack(|_, counts, weight| {
+                    let mut tiles = (0u8..)
+                        .zip(counts)
+                        .flat_map(|(tile, &count)| std::iter::repeat_n(tile, usize::from(count)));
+                    add(&mut tiles, weight / total);
+                });
+            }
+            Some(kept) if kept.racks.is_none() && kept.leaves.total() > 0.0 => {
+                let leaves = &kept.leaves;
+                let total = leaves.total();
+                for i in 0..leaves.len() {
+                    let weight = leaves.weight(i);
+                    if weight > 0.0 {
+                        add(&mut leaves.leave(i).iter().copied(), weight / total);
+                    }
+                }
+            }
+            _ => add(&mut std::iter::empty(), 1.0),
+        }
+        Some(deals.into_iter().collect())
+    }
+
+    // the iteration's deal set as given: the opponent of a game of two holds
+    // rack (a count a letter), the bag the rest of the tiles unseen, as
+    // emptying_deals lists them; the mover's rack as prepared
+    pub fn deal_exactly(&mut self, rack: &[u8]) -> error::Returns<()> {
+        let state = &mut self.initial_game_state;
+        let seat = 1 - usize::from(state.turn);
+        self.lane_bests.clear();
+        self.lane_rows_taken = 0;
+        self.lane_cols_taken = 0;
+        self.lanes_exhausted = false;
+        let (bag, player) = (&mut state.bag, &mut state.players[seat]);
+        bag.return_tiles(&player.rack);
+        player.rack.clear();
+        for (tile, &count) in (0u8..).zip(rack) {
+            for _ in 0..count {
+                bag.remove_tile(tile);
+                player.rack.push(tile);
+            }
+        }
+        self.final_scores[seat] = i32::try_from(player.rack.len())?;
         Ok(())
     }
 
@@ -1953,6 +2159,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -2055,6 +2262,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -2096,6 +2304,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -2236,6 +2445,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -2327,6 +2537,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -2431,6 +2642,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -2498,6 +2710,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -2573,6 +2786,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -2654,6 +2868,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -2726,6 +2941,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -2793,6 +3009,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -2869,6 +3086,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -2960,6 +3178,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -3044,6 +3263,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -3066,6 +3286,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -3171,6 +3392,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -3292,6 +3514,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -3496,6 +3719,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -3505,6 +3729,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -3616,6 +3841,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -3715,6 +3941,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -3750,6 +3977,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -3833,6 +4061,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -3913,6 +4142,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -4003,6 +4233,7 @@ pub(crate) mod tests {
                             positional: None,
                             endgame_search: None,
                             emptying_search: None,
+                            exact_emptying: false,
                         },
                     )
                     .unwrap();
@@ -4156,6 +4387,7 @@ pub(crate) mod tests {
                                 positional: None,
                                 endgame_search: None,
                                 emptying_search: None,
+                                exact_emptying: false,
                             },
                         )
                         .unwrap();
@@ -4295,6 +4527,7 @@ pub(crate) mod tests {
                         positional: None,
                         endgame_search: None,
                         emptying_search: None,
+                        exact_emptying: false,
                     },
                 )
                 .unwrap();
@@ -4437,6 +4670,7 @@ pub(crate) mod tests {
                         most_in_bag: None,
                     }),
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -4446,6 +4680,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -4455,6 +4690,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -4532,6 +4768,7 @@ pub(crate) mod tests {
                 positional: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -4568,6 +4805,7 @@ pub(crate) mod tests {
                             positional: None,
                             endgame_search: Some(EndgameSearch { plies, most_in_bag }),
                             emptying_search: None,
+                            exact_emptying: false,
                         },
                     )
                     .unwrap();
@@ -4709,6 +4947,7 @@ pub(crate) mod tests {
                         positional: None,
                         endgame_search: None,
                         emptying_search: Some(EmptyingSearch { moves, plies }),
+                        exact_emptying: false,
                     },
                 )
                 .unwrap()
@@ -4863,6 +5102,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: Some(EmptyingSearch { moves, plies }),
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -4872,6 +5112,7 @@ pub(crate) mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();

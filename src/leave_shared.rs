@@ -378,6 +378,7 @@ pub fn seat_picker<
         turn_time,
         endgame_search,
         emptying_search,
+        exact_emptying,
     } = simmer_params;
     match (picker.clone(), positional) {
         (SeatPicker::Hasty, None) => move_picker::MovePicker::Hasty,
@@ -413,6 +414,7 @@ pub fn seat_picker<
                     turn_time,
                     endgame_search,
                     emptying_search,
+                    exact_emptying,
                 },
                 wolges::simmer::DefaultRng::seed_from_u64(0),
             );

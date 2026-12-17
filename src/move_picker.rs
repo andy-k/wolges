@@ -741,6 +741,64 @@ struct RowsOf<'a, 'g, N: kwg::Node, L: kwg::Node> {
 }
 
 impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
+    // the play's value over every deal (simmer::Simmer::emptying_deals), each
+    // rolled out once as an iteration rolls it out, kept on the simmer, which
+    // is left prepared as pristine is; for a play no deal lists, that it has
+    // none
+    fn value_every_deal<const LEAN: bool, R: rand::Rng + SeedableRng + simmer::CopyState>(
+        &self,
+        simmer: &mut simmer::Simmer<R>,
+        pristine: &game_state::GameState,
+        play: &movegen::Play,
+        late: Option<&movegen::Vocab<kwg::Node24>>,
+    ) -> error::Returns<()> {
+        simmer.restore_prepared(pristine);
+        let Some(deals) = simmer.emptying_deals(self.game_config, play) else {
+            simmer.keep_exact_row(play, None);
+            return Ok(());
+        };
+        let mut row = simmer::ExactRow {
+            objective: 0.0,
+            equity: 0.0,
+            win_rate: 0.0,
+            points: 0.0,
+            leaves: 0.0,
+        };
+        for (rack, chance) in &deals {
+            simmer.restore_prepared(pristine);
+            simmer.deal_exactly(rack)?;
+            let (value, sim_spread, win_prob) = match late {
+                Some(late) => rollout_objective::<LEAN, _, _, _>(
+                    simmer,
+                    self.game_config,
+                    late,
+                    self.klv,
+                    (play, false),
+                    self.win_pct_table,
+                )?,
+                None => rollout_objective::<LEAN, _, _, _>(
+                    simmer,
+                    self.game_config,
+                    self.graphs,
+                    self.klv,
+                    (play, false),
+                    self.win_pct_table,
+                )?,
+            };
+            let (points, leaves) = simmer.final_spread_and_leaves()?;
+            let points =
+                (points.checked_sub(simmer.initial_score_spread)).ok_or("score overflow")?;
+            row.objective += chance * value;
+            row.equity += chance * simmer::spread_points(sim_spread);
+            row.win_rate += chance * win_prob;
+            row.points += chance * simmer::spread_points(points);
+            row.leaves += chance * simmer::spread_points(leaves);
+        }
+        simmer.restore_prepared(pristine);
+        simmer.keep_exact_row(play, Some(row));
+        Ok(())
+    }
+
     // one iteration's rows for plays (each with whether it is rolled out
     // challenged off), appended to rows, on a simmer prepared as pristine is,
     // which the iteration is restored to, on the late graph if given; the
@@ -756,10 +814,23 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         simmer: &mut simmer::Simmer<R>,
         pristine: &game_state::GameState,
         sim_iter: u64,
-        plays: impl Iterator<Item = (&'p movegen::Play, bool)>,
+        plays: impl Iterator<Item = (&'p movegen::Play, bool)> + Clone,
         late: Option<&movegen::Vocab<kwg::Node24>>,
         rows: &mut SimRows,
     ) -> error::Returns<()> {
+        // a play emptying the bag, valued over every deal once, takes that
+        // value each iteration
+        let exact = simmer.exact_emptying();
+        if exact {
+            for (play, challenged_off) in plays.clone() {
+                if !challenged_off
+                    && simmer::may_empty(pristine, play)
+                    && simmer.exact_row(play).is_none()
+                {
+                    self.value_every_deal::<LEAN, R>(simmer, pristine, play, late)?;
+                }
+            }
+        }
         // a part's iterations are part + 1, part + 1 + parts, and so on of one
         // sim's
         let (part, parts) = self.part;
@@ -768,6 +839,20 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         simmer.reseed(mix(self.decision_seed, sim_iter));
         simmer.prepare_iteration(Some(stratum_at(self.decision_seed, sim_iter)))?;
         for (play, challenged_off) in plays {
+            if exact
+                && !challenged_off
+                && let Some(Some(row)) = simmer.exact_row(play)
+            {
+                rows.objective.push(row.objective);
+                if OBSERVE {
+                    rows.equity.push(row.equity);
+                    rows.win_rate.push(row.win_rate);
+                    rows.points.push(row.points);
+                    rows.leaves.push(row.leaves);
+                    rows.num_plies.push(0);
+                }
+                continue;
+            }
             let (value, sim_spread, win_prob) = match late {
                 Some(late) => rollout_objective::<LEAN, _, _, _>(
                     simmer,
@@ -1148,6 +1233,7 @@ pub struct OpenRun<'a> {
     pub turn_time: Option<std::time::Duration>,
     pub endgame_search: Option<simmer::EndgameSearch>,
     pub emptying_search: Option<simmer::EmptyingSearch>,
+    pub exact_emptying: bool,
 }
 
 pub struct SimmerParams<'a> {
@@ -1162,6 +1248,7 @@ pub struct SimmerParams<'a> {
     pub turn_time: Option<std::time::Duration>,
     pub endgame_search: Option<simmer::EndgameSearch>,
     pub emptying_search: Option<simmer::EmptyingSearch>,
+    pub exact_emptying: bool, // simmer::RolloutPolicy's
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
@@ -1208,6 +1295,7 @@ impl<
             turn_time,
             endgame_search,
             emptying_search,
+            exact_emptying,
         } = params;
         let run = OpenRun {
             sim_threads,
@@ -1219,6 +1307,7 @@ impl<
             turn_time,
             endgame_search,
             emptying_search,
+            exact_emptying,
         };
         Self::made(
             (game_config, vocab, klv),
@@ -1266,6 +1355,7 @@ impl<
                     positional: params.positional.as_ref().map(PositionalTerm::copied),
                     endgame_search: params.endgame_search,
                     emptying_search: params.emptying_search,
+                    exact_emptying: params.exact_emptying,
                 },
             ),
             num_sim_iters,
@@ -3342,6 +3432,36 @@ impl<
             let worker = self.start_worker(workers.first())?;
             workers.push(worker);
         }
+        // the candidates' plays that empty the bag valued over every deal here
+        // once, which the threads' simmers, prepared as this one, share
+        if self.simmer.exact_emptying() {
+            let rows_of = RowsOf {
+                game_config: &self.game_config,
+                graphs: &self.graphs,
+                klv: &self.rollout_klv,
+                win_pct_table: self.win_pct_table.map(|table| &**table),
+                decision_seed: self.decision_seed,
+                late_graph: None,
+                memory: self.memory.clone(),
+                plies: self.num_sim_plies.unwrap_or(usize::MAX),
+                part: (self.part, self.parts),
+            };
+            for candidate in &self.candidates {
+                let play = &move_generator.plays[candidate.play_index].play;
+                if !candidate.challenged_off
+                    && simmer::may_empty(&self.prepared_pristine, play)
+                    && self.simmer.exact_row(play).is_none()
+                {
+                    let simmer = &mut self.simmer;
+                    let pristine = &self.prepared_pristine;
+                    if self.lean {
+                        rows_of.value_every_deal::<true, R>(simmer, pristine, play, None)?;
+                    } else {
+                        rows_of.value_every_deal::<false, R>(simmer, pristine, play, None)?;
+                    }
+                }
+            }
+        }
         for (_, _, kept, ..) in &workers {
             let mut kept = kept.lock().map_err(|_| stopped())?;
             let (simmer, _, pristine) = &mut *kept;
@@ -4750,6 +4870,7 @@ mod tests {
                     positional: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             },
             sim::SimParams {
@@ -5056,6 +5177,7 @@ mod tests {
                     turn_time: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -5176,6 +5298,7 @@ mod tests {
                     turn_time: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -5251,6 +5374,7 @@ mod tests {
                     turn_time: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -5334,6 +5458,7 @@ mod tests {
                 turn_time: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -5428,6 +5553,7 @@ mod tests {
                     turn_time: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -5544,6 +5670,7 @@ mod tests {
                         moves: std::num::NonZeroUsize::new(4).unwrap(),
                         plies,
                     }),
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -5671,6 +5798,7 @@ mod tests {
                     turn_time: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -5746,6 +5874,7 @@ mod tests {
                     turn_time: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -5844,6 +5973,7 @@ mod tests {
                     turn_time: None,
                     endgame_search: None,
                     emptying_search: None,
+                    exact_emptying: false,
                 },
             )
             .unwrap();
@@ -5925,6 +6055,7 @@ mod tests {
                 turn_time: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -6101,6 +6232,7 @@ mod tests {
                 turn_time: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             },
         )
         .unwrap();
@@ -6190,6 +6322,7 @@ mod tests {
             turn_time: None,
             endgame_search: None,
             emptying_search: None,
+            exact_emptying: false,
         };
 
         // the leaves are the inference's own, as the shell asks for them
@@ -6344,6 +6477,7 @@ mod tests {
             turn_time: None,
             endgame_search: None,
             emptying_search: None,
+            exact_emptying: false,
         };
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut pickers = [0, 1].map(|_| {
@@ -8047,6 +8181,7 @@ mod tests {
             turn_time: None,
             endgame_search: None,
             emptying_search: None,
+            exact_emptying: false,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let vocab_view =
@@ -8122,6 +8257,7 @@ mod tests {
                 turn_time: None,
                 endgame_search: None,
                 emptying_search: None,
+                exact_emptying: false,
             };
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut simmer =
