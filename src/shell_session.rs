@@ -1519,7 +1519,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ("sleep SECONDS", "wait this many seconds"),
             (
                 "timeout SECONDS COMMAND",
-                "run COMMAND, stopping its job after this many seconds",
+                "run COMMAND, stopping it (or its job) after this many seconds",
             ),
             (
                 "COMMAND &",
