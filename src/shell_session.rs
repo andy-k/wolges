@@ -9048,12 +9048,7 @@ pub(crate) mod tests {
         ));
         assert_eq!(jumbled.rack_size(), 8);
         assert_eq!(jumbled.board_layout().dim().rows, 21);
-        // a rack of 7 holds no bonus for 8 tiles, so the bonus goes with it
-        run(
-            &mut session,
-            "preset --rules woadwage --rack-size 7 --bingo-bonus 7:25",
-        )
-        .unwrap();
+        run(&mut session, "preset --rules woadwage --rack-size 7").unwrap();
         assert!(matches!(
             session.game_config.game_rules(),
             game_config::GameRules::Woadwage

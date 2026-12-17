@@ -195,11 +195,13 @@ impl GameConfig {
     }
 }
 
+// the bonus by tiles played: each of bonuses, in ascending order of tiles, for
+// its tiles and up until the next one's
 #[inline]
 pub fn make_num_played_bonus(bonuses: &[(u8, i16)]) -> [i16; 256] {
     let mut num_played_bonus = [0; 256];
     for &(num_played, bonus) in bonuses {
-        num_played_bonus[num_played as usize] = bonus;
+        num_played_bonus[usize::from(num_played)..].fill(bonus);
     }
     num_played_bonus
 }
@@ -743,29 +745,38 @@ where
     T::from_str(value).map_err(|e| error::new(format!("{what} {value:?}: {e}")).into())
 }
 
+// a bonus table's text: none, or TILES:POINTS entries split by commas, in
+// ascending order of tiles, each for its tiles and up until the next entry's,
+// such as 7:50, or 7:30,8:40,9:50, or 7:50,8:0 for exactly 7; read in one pass
+// into the table, each entry filling it from its tiles on
 #[inline]
-pub fn parse_num_played_bonus(s: &str, rack_size: u8) -> error::Returns<[i16; 256]> {
-    let mut bonuses = Vec::new();
-    if s != "none" {
-        for entry in s.split(',') {
-            let Some((num_played, bonus)) = entry.split_once(':') else {
-                return_error!(format!(
-                    "a bonus is tiles:points, as in 7:50, not {entry:?}"
-                ));
-            };
-            let num_played = number::<u8>("a bonus's tiles", num_played)?;
-            if !(1..=rack_size).contains(&num_played) {
-                return_error!(format!(
-                    "a rack of {rack_size} cannot play {num_played} tiles"
-                ));
-            }
-            if bonuses.iter().any(|&(n, _)| n == num_played) {
-                return_error!(format!("the bonus for {num_played} tiles is given twice"));
-            }
-            bonuses.push((num_played, number("a bonus's points", bonus)?));
-        }
+pub fn parse_num_played_bonus(s: &str) -> error::Returns<[i16; 256]> {
+    let mut num_played_bonus = [0; 256];
+    if s == "none" {
+        return Ok(num_played_bonus);
     }
-    Ok(make_num_played_bonus(&bonuses))
+    let mut last = 0;
+    for entry in s.split(',') {
+        let Some((num_played, bonus)) = entry.split_once(':') else {
+            return_error!(format!(
+                "a bonus is tiles:points, as in 7:50, not {entry:?}"
+            ));
+        };
+        let num_played = number::<u8>("a bonus's tiles", num_played)?;
+        if num_played == 0 {
+            return_error!("a bonus is for 1 tile or more, not 0".into());
+        }
+        if num_played <= last {
+            return_error!(format!(
+                "the bonuses are in ascending order of tiles, not {num_played} after {last}"
+            ));
+        }
+        last = num_played;
+        // from these tiles on; a bonus for more tiles than a rack holds is
+        // taken, and never paid
+        num_played_bonus[usize::from(num_played)..].fill(number("a bonus's points", bonus)?);
+    }
+    Ok(num_played_bonus)
 }
 
 // a part of a game a preset file gives by one of its two keys, bundled by its
@@ -899,9 +910,11 @@ pub const RULES_KEYS: &[RulesKey] = &[
     RulesKey {
         key: "bingo-bonus",
         values: "TILES:POINTS,...",
-        about: "the bonus by tiles played (none for no bonus)",
+        about: "the bonus by tiles played, for any count: TILES:POINTS for TILES tiles and up \
+                until the next entry, in ascending order of tiles, the points negative for a \
+                penalty, as in 7:50 or 4:10,6:-10 (none for no bonus)",
         set: |config, value| {
-            config.num_played_bonus = parse_num_played_bonus(value, config.rack_size)?;
+            config.num_played_bonus = parse_num_played_bonus(value)?;
             Ok(())
         },
     },
@@ -1133,14 +1146,6 @@ impl GameConfig {
             || self.exchange_tile_limit() < 1
         {
             return_error!("a game has a rack, a player and an exchange limit of 1 or more".into());
-        }
-        if let Some(num_played) = (self.rack_size()..=u8::MAX)
-            .find(|&n| n > self.rack_size() && self.num_played_bonus(n) != 0)
-        {
-            return_error!(format!(
-                "a bonus for {num_played} tiles is more than a rack of {} holds",
-                self.rack_size()
-            ));
         }
         Ok(())
     }
@@ -1401,15 +1406,78 @@ mod tests {
 
     #[test]
     #[inline]
-    fn the_bonus_is_paid_for_a_full_rack_only() {
+    fn the_bonus_is_paid_for_a_full_rack_or_more() {
         for (gc, rack_size) in [
             (make_english_game_config(), 7),
             (make_hong_kong_english_game_config(), 9),
         ] {
             for num_played in 0..=u8::MAX {
-                let bonus = if num_played == rack_size { 50 } else { 0 };
+                let bonus = if num_played >= rack_size { 50 } else { 0 };
                 assert_eq!(gc.num_played_bonus(num_played), bonus, "{num_played}");
             }
+        }
+    }
+
+    #[test]
+    #[inline]
+    fn a_bonus_table_gives_each_count_and_up_until_the_next() {
+        let table = |s: &str| parse_num_played_bonus(s);
+        let full = table("7:50").unwrap();
+        assert_eq!((full[6], full[7], full[8], full[255]), (0, 50, 50, 50));
+        let steps = table("7:30,8:40,9:50").unwrap();
+        assert_eq!(
+            (steps[6], steps[7], steps[8], steps[9], steps[255]),
+            (0, 30, 40, 50, 50)
+        );
+        let exactly = table("7:50,8:0").unwrap();
+        assert_eq!((exactly[6], exactly[7], exactly[8]), (0, 50, 0));
+        assert_eq!(table("none").unwrap(), [0; 256]);
+        // points below 0 are a penalty
+        let penalty = table("4:10,6:-10").unwrap();
+        assert_eq!(
+            (penalty[3], penalty[4], penalty[5], penalty[6], penalty[255]),
+            (0, 10, 10, -10, -10)
+        );
+        for (s, error) in [
+            ("0:50", "a bonus is for 1 tile or more, not 0"),
+            (
+                "8:40,7:30",
+                "the bonuses are in ascending order of tiles, not 7 after 8",
+            ),
+            (
+                "7:50,7:25",
+                "the bonuses are in ascending order of tiles, not 7 after 7",
+            ),
+            ("7", "a bonus is tiles:points, as in 7:50, not \"7\""),
+        ] {
+            assert_eq!(table(s).err().unwrap().to_string(), error, "{s}");
+        }
+        // a bonus past the rack is taken, and never paid: 9:50 under a rack of
+        // 7 pays nothing for 7 tiles
+        let past = Options {
+            preset: Source::Name("english"),
+            tiles: None,
+            board: None,
+            keys: &[("bingo-bonus", "9:50")],
+        }
+        .make_game_config(&no_files)
+        .unwrap();
+        assert_eq!((past.rack_size(), past.num_played_bonus(7)), (7, 0));
+    }
+
+    // a bonus table as the text parse_num_played_bonus reads: an entry at each
+    // count whose bonus differs from the count's before
+    #[inline]
+    fn bonus_text_of(gc: &GameConfig) -> String {
+        let bonus = |n| gc.num_played_bonus(n);
+        let entries = (1..=u8::MAX)
+            .filter(|&n| bonus(n) != bonus(n - 1))
+            .map(|n| format!("{n}:{}", bonus(n)))
+            .collect::<Vec<_>>();
+        if entries.is_empty() {
+            "none".to_owned()
+        } else {
+            entries.join(",")
         }
     }
 
@@ -1421,10 +1489,6 @@ mod tests {
         };
         let tiles = part(tiles, TILES_KEY, TILES_FILE_KEY);
         let board = part(board, BOARD_KEY, BOARD_FILE_KEY);
-        let bonuses = (0..=u8::MAX)
-            .filter(|&n| gc.num_played_bonus(n) != 0)
-            .map(|n| format!("{n}:{}", gc.num_played_bonus(n)))
-            .collect::<Vec<_>>();
         let yes_no = |b| if b { "yes" } else { "no" };
         format!(
             "# written by the test\n\n{tiles}\n{board}\nrules {}\nrack-size {}\n\
@@ -1438,11 +1502,7 @@ mod tests {
                 GameRules::Woadwage => "woadwage",
             },
             gc.rack_size(),
-            if bonuses.is_empty() {
-                "none".to_string()
-            } else {
-                bonuses.join(",")
-            },
+            bonus_text_of(gc),
             gc.num_players(),
             gc.num_passes_to_end(),
             yes_no(gc.challenges_are_passes()),
@@ -1621,7 +1681,6 @@ mod tests {
                 "\"chess\" is not classic, jumbled, woadwage, or jumbled-woadwage",
             ),
             ("going-out-doubles", "maybe", "\"maybe\" is not yes or no"),
-            ("bingo-bonus", "8:50", "a rack of 7 cannot play 8 tiles"),
         ] {
             let refused = Options {
                 preset: Source::Name("english"),
@@ -1792,7 +1851,6 @@ mod tests {
             ("rack-size 7\n", "rack-size 0\n"),
             ("rack-size 7\n", "rack-size\n"),
             ("rules classic\n", "rules chess\n"),
-            ("bingo-bonus 7:50\n", "bingo-bonus 8:50\n"),
             ("bingo-bonus 7:50\n", "bingo-bonus 0:50\n"),
             ("bingo-bonus 7:50\n", "bingo-bonus 7:50,7:25\n"),
             ("bingo-bonus 7:50\n", "bingo-bonus 7\n"),
@@ -1930,18 +1988,11 @@ mod tests {
         assert_eq!(gc.num_players(), 3);
         assert_eq!(gc.num_played_bonus(7), 25);
         assert_eq!(gc.num_played_bonus(8), 50);
-        assert_eq!(gc.num_played_bonus(9), 0);
+        assert_eq!(gc.num_played_bonus(9), 50);
         assert_eq!(gc.num_zeros_to_end(), 4);
         assert_eq!(gc.num_passes_to_end(), 2);
         assert_eq!(gc.exchange_tile_limit(), 3);
         assert_eq!(gc.exchanges_allowed_per_player(), 5);
-        let smaller_rack = Options {
-            preset: Source::Name("hong-kong-english"),
-            tiles: None,
-            board: None,
-            keys: &[("rack-size", "7")],
-        };
-        assert!(smaller_rack.make_game_config(&no_files).is_err());
         let unknown = Options {
             preset: Source::Name("chess"),
             tiles: None,
