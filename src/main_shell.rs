@@ -517,9 +517,8 @@ fn run_line(
                 let after = seconds_of(*seconds).map_err(|_| "timeout SECONDS COMMAND")?;
                 // its words quoted as typed, so that the line logged splits
                 // back into them
-                let Some((line, command)) =
-                    session.read(&shell_words::join(command), command, typed)?
-                else {
+                let line = shell_session::line_of(command);
+                let Some((line, command)) = session.read(&line, command, typed)? else {
                     return Ok(true);
                 };
                 // a command that runs here, not as a job (any command with no
