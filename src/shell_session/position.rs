@@ -101,9 +101,8 @@ impl Position {
 // what each note write_notes writes begins with
 const NOTE: &str = "starting position: ";
 
-// the position command, without its seed, for a game whose notes before its
-// first move are the pair write_notes writes and nothing else: none if they
-// are any other notes
+// the position command, without its seed, of notes that are the pair
+// write_notes writes: none if they are any other notes
 pub(super) fn command_of_notes(notes: &[&str]) -> Option<String> {
     let [board, rest] = notes else {
         return None;
@@ -305,23 +304,38 @@ mod tests {
         assert_eq!(points(state), [(272, 0), (444, 0)]);
         assert_eq!(state.turn, 1);
         assert_eq!(&state.board_tiles[7 * 15 + 4..][..5], [0, 0, 3, 1, 20]);
-        // any other notes before the first move are not a position: printed
-        // and not kept, the game started from an empty board
-        for notes in [
+        // a note before the first move that is not the pair is no position:
+        // kept as a note on the game, which starts from an empty board
+        let lone = "#note starting position: 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15\n";
+        let text = format!("{lone}>p1: AETAETE 8G AT +4 4\n");
+        let mut fourth = session();
+        fourth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        let gcg = fourth.gcg_text().unwrap();
+        assert!(gcg.contains(&format!("{lone}>p1: ")), "{gcg}");
+        assert!(fourth.game.as_ref().unwrap().position.is_none());
+        // the pair, then another note: the position, and the note kept
+        let notes = concat!(
             "#note starting position: 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15\n",
-            concat!(
-                "#note starting position: 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15\n",
-                "#note starting position: scores 0 0 turn 1 zeros 0 passes 0 exchanges 0 0\n",
-                "#note before any move\n",
-            ),
-        ] {
-            let text = format!("{notes}>p1: AETAETE 8G AT +4 4\n");
-            let mut fourth = session();
-            fourth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
-            let gcg = fourth.gcg_text().unwrap();
-            assert!(!gcg.contains("#note"), "{gcg}");
-            assert!(fourth.game.as_ref().unwrap().position.is_none());
-        }
+            "#note starting position: scores 0 0 turn 1 zeros 0 passes 0 exchanges 0 0\n",
+            "#note before any move\n",
+        );
+        let text = format!("{notes}>p1: AETAETE 8G AT +4 4\n");
+        let mut fifth = session();
+        fifth.load_moves(&gcg_moves(&text).unwrap()).unwrap();
+        let gcg = fifth.gcg_text().unwrap();
+        assert!(gcg.contains("#note before any move\n>p1: "), "{gcg}");
+        assert!(fifth.game.as_ref().unwrap().position.is_some());
+        // a game from no position takes no second such note before its first
+        // move, which would read back as one
+        let mut sixth = session();
+        run(&mut sixth, "new 7").unwrap();
+        run(
+            &mut sixth,
+            "note starting position: 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15",
+        )
+        .unwrap();
+        let pair = "note starting position: scores 0 0 turn 1 zeros 0 passes 0 exchanges 0 0";
+        assert!(run(&mut sixth, pair).is_err());
     }
 
     // a session that ran these lines, as source runs them
