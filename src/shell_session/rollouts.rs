@@ -32,6 +32,18 @@ type Opponent = (
     )>,
 );
 
+// what a sim verb does to a candidate (sim add, pin, unpin, drop, remove,
+// pause, or resume)
+pub(super) enum SimVerb {
+    Add,
+    Pin,
+    Unpin,
+    Drop,
+    Remove,
+    Pause,
+    Resume,
+}
+
 impl Session {
     // a sim command but a sim of so many iterations: whether it was a setting
     // (sim endgame, sim emptying, or sim exact), which ends the sim and the
@@ -331,6 +343,15 @@ impl Session {
     // a play as sim add takes it, held by the sim
     pub(super) fn sim_held(&mut self, held: &commands::Held) -> error::Returns<sim::HeldPlay> {
         let (play, withdrawn) = self.read_sim_play(&held.play, held.bonus, held.withdraw)?;
+        self.sim_held_play(play, withdrawn)
+    }
+
+    // a play read, as the sim holds it: its bonus over the board's score
+    fn sim_held_play(
+        &mut self,
+        play: movegen::Play,
+        withdrawn: bool,
+    ) -> error::Returns<sim::HeldPlay> {
         let bonus = match (&play, withdrawn) {
             (movegen::Play::Place { score, .. }, false) => {
                 let board = self.play_scorer.compute_score(
@@ -365,30 +386,62 @@ impl Session {
         what: &commands::Sim,
         held: &commands::Held,
     ) -> error::Returns<()> {
-        if matches!(what, commands::Sim::Add(_) | commands::Sim::Pin(_)) {
+        let verb = match what {
+            commands::Sim::Add(_) => SimVerb::Add,
+            commands::Sim::Pin(_) => SimVerb::Pin,
+            commands::Sim::Unpin(_) => SimVerb::Unpin,
+            commands::Sim::Drop(_) => SimVerb::Drop,
+            commands::Sim::Remove(_) => SimVerb::Remove,
+            commands::Sim::Resume(_) => SimVerb::Resume,
+            _ => SimVerb::Pause,
+        };
+        if matches!(verb, SimVerb::Add | SimVerb::Pin) {
             self.sim_started()?;
         }
-        let held = self.sim_held(held)?;
+        let (play, withdrawn) = self.read_sim_play(&held.play, held.bonus, held.withdraw)?;
+        self.sim_change_held(verb, play, withdrawn)
+    }
+
+    // the same, of a play read already (as a SIU go reads one)
+    pub(super) fn sim_change_play(
+        &mut self,
+        verb: SimVerb,
+        play: movegen::Play,
+        withdrawn: bool,
+    ) -> error::Returns<()> {
+        if matches!(verb, SimVerb::Add | SimVerb::Pin) {
+            self.sim_started()?;
+        }
+        self.sim_change_held(verb, play, withdrawn)
+    }
+
+    fn sim_change_held(
+        &mut self,
+        verb: SimVerb,
+        play: movegen::Play,
+        withdrawn: bool,
+    ) -> error::Returns<()> {
+        let held = self.sim_held_play(play, withdrawn)?;
         let sim = &mut self.sim_mut()?.sim;
         let was = sim
             .candidates()
             .find(|c| held.is(c))
             .map(|c| c.state.name());
         let out = matches!(was, Some("paused" | "pruned"));
-        let (change, then) = match what {
-            commands::Sim::Add(_) if out => (sim::SimChange::Resume, None),
-            commands::Sim::Add(_) => (sim::SimChange::Add, None),
-            commands::Sim::Pin(_) if out => (sim::SimChange::Resume, Some(sim::SimChange::Pin)),
-            commands::Sim::Pin(_) => (sim::SimChange::Pin, None),
-            commands::Sim::Unpin(_) => (sim::SimChange::Unpin, None),
+        let (change, then) = match verb {
+            SimVerb::Add if out => (sim::SimChange::Resume, None),
+            SimVerb::Add => (sim::SimChange::Add, None),
+            SimVerb::Pin if out => (sim::SimChange::Resume, Some(sim::SimChange::Pin)),
+            SimVerb::Pin => (sim::SimChange::Pin, None),
+            SimVerb::Unpin => (sim::SimChange::Unpin, None),
             // one held out already, or absent, is only unpinned
-            commands::Sim::Drop(_) => match was {
+            SimVerb::Drop => match was {
                 Some("running") => (sim::SimChange::Pause, Some(sim::SimChange::Unpin)),
                 _ => (sim::SimChange::Unpin, None),
             },
-            commands::Sim::Remove(_) => (sim::SimChange::Remove, None),
-            commands::Sim::Resume(_) => (sim::SimChange::Resume, None),
-            _ => (sim::SimChange::Pause, None),
+            SimVerb::Remove => (sim::SimChange::Remove, None),
+            SimVerb::Resume => (sim::SimChange::Resume, None),
+            SimVerb::Pause => (sim::SimChange::Pause, None),
         };
         sim.change(change, &held);
         if let Some(then) = then {

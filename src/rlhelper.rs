@@ -16,6 +16,7 @@ pub struct MyHelper {
     colored_prompt: String,
     commands: clap::Command,
     short_forms: &'static [ShortForm],
+    probe: std::cell::RefCell<String>, // offer's line, kept for the next
 }
 
 impl MyHelper {
@@ -26,16 +27,16 @@ impl MyHelper {
         line: &str,
         pos: usize,
     ) -> Result<(usize, Vec<rustyline::completion::Pair>), rustyline::error::ReadlineError> {
-        let Some((start, words, files)) = offer(&self.commands, self.short_forms, &line[..pos])
-        else {
+        let mut pairs = Vec::new();
+        let probe = &mut self.probe.borrow_mut();
+        let offered = offer(
+            (&self.commands, self.short_forms),
+            &line[..pos],
+            (probe, &mut pairs),
+        );
+        let Some((start, files)) = offered else {
             return self.completer.complete_path(line, pos);
         };
-        let mut pairs = (words.into_iter())
-            .map(|word| rustyline::completion::Pair {
-                display: word.clone(),
-                replacement: word,
-            })
-            .collect::<Vec<_>>();
         if !files {
             return Ok((start, pairs));
         }
@@ -72,15 +73,14 @@ fn most_values(arg: &clap::Arg) -> usize {
     }
 }
 
-// the values arg takes, when it names them
-fn possible_values(arg: &clap::Arg) -> Vec<String> {
-    (arg.get_value_parser()
-        .possible_values()
-        .into_iter()
-        .flatten())
-    .filter(|value| !value.is_hide_set())
-    .map(|value| value.get_name().to_string())
-    .collect()
+// the values arg takes, when it names them, each handed to f
+fn possible_values(arg: &clap::Arg, f: &mut impl FnMut(&str)) {
+    let values = arg.get_value_parser().possible_values();
+    for value in values.into_iter().flatten() {
+        if !value.is_hide_set() {
+            f(value.get_name());
+        }
+    }
 }
 
 // whether arg, hidden, is the --no-thing twin (or --thing) of a switch shown,
@@ -89,13 +89,14 @@ fn shown_twin(command: &clap::Command, arg: &clap::Arg) -> bool {
     let Some(long) = arg.get_long() else {
         return false;
     };
-    let twin = match long.strip_prefix("no-") {
-        Some(rest) => rest.to_string(),
-        None => format!("no-{long}"),
+    // the twin's long name: the rest after no-, else no- and the name
+    let is_twin = |other: &str| match long.strip_prefix("no-") {
+        Some(rest) => other == rest,
+        None => other.strip_prefix("no-") == Some(long),
     };
     (command.get_arguments()).any(|other| {
         !other.is_hide_set()
-            && other.get_long() == Some(twin.as_str())
+            && other.get_long().is_some_and(is_twin)
             && matches!(other.get_action(), clap::ArgAction::SetTrue)
     })
 }
@@ -110,30 +111,34 @@ fn names_files(arg: &clap::Arg) -> bool {
 }
 
 // the names a command's subcommands are typed as
-fn subcommand_names(command: &clap::Command) -> Vec<String> {
+fn subcommand_names(command: &clap::Command) -> impl Iterator<Item = &str> {
     (command.get_subcommands())
         .flat_map(|sub| std::iter::once(sub.get_name()).chain(sub.get_visible_aliases()))
-        .map(String::from)
-        .collect()
 }
 
 // the words Tab offers for the last word of before (the line up to the
-// cursor), the shell's commands the subcommands of root: where that word
-// starts, the words starting with it, and whether the files it could name are
-// offered too; none for files alone in the file completer's way (a line run by
-// sh, a word in quotes or escaped, or a command the shell does not know)
+// cursor), the shell's commands the subcommands of root, put in offered as the
+// line editor takes them, sorted, each once: where that word starts, and
+// whether the files it could name are offered too; none for files alone in the
+// file completer's way (a line run by sh, a word in quotes or escaped, or a
+// command the shell does not know). The probe is the caller's, kept for the
+// next
 fn offer(
-    root: &clap::Command,
-    short_forms: &[ShortForm],
+    (root, short_forms): (&clap::Command, &[ShortForm]),
     before: &str,
-) -> Option<(usize, Vec<String>, bool)> {
+    (probe, offered): (&mut String, &mut Vec<rustyline::completion::Pair>),
+) -> Option<(usize, bool)> {
+    offered.clear();
     if before.trim_start().starts_with('!') {
         return None;
     }
     let words = shell_words::split(before).ok()?;
     // a word typed next to the cursor joins the last word unless that one is
     // done
-    let fresh = shell_words::split(&format!("{before}x")).ok()?.len() > words.len();
+    probe.clear();
+    probe.push_str(before);
+    probe.push('x');
+    let fresh = shell_words::split(probe).ok()?.len() > words.len();
     let (done, typed) = match (fresh, words.split_last()) {
         (false, Some((typed, done))) => (done, typed.as_str()),
         _ => (&words[..], ""),
@@ -147,19 +152,27 @@ fn offer(
     {
         return None;
     }
-    let starting = |offered: Vec<String>| {
-        let mut offered = (offered.into_iter())
-            .filter(|word| word.starts_with(typed))
-            .collect::<Vec<_>>();
-        offered.sort();
-        offered.dedup();
-        offered
+    // each word offered that starts with the word typed, with what goes before
+    // it (-- before a flag's long name)
+    let mut offer_word = |before: &str, word: &str| {
+        let starts = (typed.strip_prefix(before))
+            .map_or(before.starts_with(typed), |rest| word.starts_with(rest));
+        if starts {
+            let replacement = [before, word].concat();
+            offered.push(rustyline::completion::Pair {
+                display: replacement.clone(),
+                replacement,
+            });
+        }
     };
     // the commands' names, and the short forms
-    let commands = || {
-        let mut names = subcommand_names(root);
-        names.extend(short_forms.iter().map(|(short, _)| short.to_string()));
-        names
+    let commands = |offer_word: &mut dyn FnMut(&str, &str)| {
+        for name in subcommand_names(root) {
+            offer_word("", name);
+        }
+        for (short, _) in short_forms {
+            offer_word("", short);
+        }
     };
     // timeout and its seconds run a command, its words read as that command's
     let mut done = done;
@@ -168,89 +181,103 @@ fn offer(
     {
         done = rest;
     }
-    let Some(first) = done.first() else {
-        // with no commands, the first word is a file
-        root.get_subcommands().next()?;
-        return Some((start, starting(commands()), false));
-    };
-    // the word after help names a command
-    if first == "help" {
-        return Some((start, starting(commands()), false));
-    }
-    // a short form's words written out in full
-    let longer = (short_forms.iter()).find(|(short, _)| short == first);
-    let done = match longer {
-        Some((_, long)) => (long.iter().map(|word| word.to_string()))
-            .chain(done[1..].iter().cloned())
-            .collect(),
-        None => done.to_vec(),
-    };
-    let mut command = root.find_subcommand(&done[0])?;
-    // the flag the next word is a value of, and how many more it takes
-    let mut taking: Option<(&clap::Arg, usize)> = None;
-    // the positional the next word fills, and how many words it has
-    let (mut positional, mut filled) = (0, 0);
-    for word in &done[1..] {
-        if let Some((arg, left)) = taking
-            && !is_flag(word)
-        {
-            taking = (left > 1).then_some((arg, left - 1));
-            continue;
+    let found = 'found: {
+        let Some(first) = done.first() else {
+            // with no commands, the first word is a file
+            root.get_subcommands().next()?;
+            commands(&mut offer_word);
+            break 'found (start, false);
+        };
+        // the word after help names a command
+        if first == "help" {
+            commands(&mut offer_word);
+            break 'found (start, false);
         }
-        taking = None;
-        if let Some(long) = word.strip_prefix("--") {
-            taking = (command.get_arguments())
-                .find(|arg| arg.get_long() == Some(long))
-                .filter(|arg| arg.get_action().takes_values())
-                .map(|arg| (arg, most_values(arg)));
-        } else if is_flag(word) {
-            // a run of short flags, a value written right after the one that
-            // takes it
-            let shorts = word[1..].chars().collect::<Vec<_>>();
-            for (i, short) in shorts.iter().enumerate() {
-                let arg = (command.get_arguments()).find(|arg| arg.get_short() == Some(*short));
-                if let Some(arg) = arg.filter(|arg| arg.get_action().takes_values()) {
-                    if i + 1 == shorts.len() {
-                        taking = Some((arg, most_values(arg)));
+        // a short form's words written out in full
+        let longer = (short_forms.iter()).find(|(short, _)| short == first);
+        let (name, more) = match longer {
+            Some((_, long)) => (long[0], &long[1..]),
+            None => (first.as_str(), &[][..]),
+        };
+        let mut command = root.find_subcommand(name)?;
+        // the flag the next word is a value of, and how many more it takes
+        let mut taking: Option<(&clap::Arg, usize)> = None;
+        // the positional the next word fills, and how many words it has
+        let (mut positional, mut filled) = (0, 0);
+        for word in (more.iter().copied()).chain(done[1..].iter().map(String::as_str)) {
+            if let Some((arg, left)) = taking
+                && !is_flag(word)
+            {
+                taking = (left > 1).then_some((arg, left - 1));
+                continue;
+            }
+            taking = None;
+            if let Some(long) = word.strip_prefix("--") {
+                taking = (command.get_arguments())
+                    .find(|arg| arg.get_long() == Some(long))
+                    .filter(|arg| arg.get_action().takes_values())
+                    .map(|arg| (arg, most_values(arg)));
+            } else if is_flag(word) {
+                // a run of short flags, a value written right after the one
+                // that takes it
+                let last = word[1..].chars().count() - 1;
+                for (i, short) in word[1..].chars().enumerate() {
+                    let arg = (command.get_arguments()).find(|arg| arg.get_short() == Some(short));
+                    if let Some(arg) = arg.filter(|arg| arg.get_action().takes_values()) {
+                        if i == last {
+                            taking = Some((arg, most_values(arg)));
+                        }
+                        break;
                     }
-                    break;
+                }
+            } else if let Some(sub) = command.find_subcommand(word) {
+                command = sub;
+                (positional, filled) = (0, 0);
+            } else {
+                filled += 1;
+                let arg = command.get_positionals().nth(positional);
+                if arg.is_some_and(|arg| filled >= most_values(arg)) {
+                    (positional, filled) = (positional + 1, 0);
                 }
             }
-        } else if let Some(sub) = command.find_subcommand(word) {
-            command = sub;
-            (positional, filled) = (0, 0);
-        } else {
-            filled += 1;
-            let arg = command.get_positionals().nth(positional);
-            if arg.is_some_and(|arg| filled >= most_values(arg)) {
-                (positional, filled) = (positional + 1, 0);
-            }
         }
-    }
-    if let Some((arg, _)) = taking
-        && !is_flag(typed)
-    {
-        let values = possible_values(arg);
-        let files = values.is_empty() && names_files(arg);
-        return Some((start, starting(values), files));
-    }
-    if typed.starts_with('-') {
-        let longs = (command.get_arguments())
-            .filter(|arg| !arg.is_hide_set() || shown_twin(command, arg))
-            .flat_map(|arg| {
+        if let Some((arg, _)) = taking
+            && !is_flag(typed)
+        {
+            let mut values = 0;
+            possible_values(arg, &mut |value| {
+                values += 1;
+                offer_word("", value);
+            });
+            break 'found (start, values == 0 && names_files(arg));
+        }
+        if typed.starts_with('-') {
+            let shown = (command.get_arguments())
+                .filter(|arg| !arg.is_hide_set() || shown_twin(command, arg));
+            for arg in shown {
                 let aliases = arg.get_visible_aliases().unwrap_or_default();
-                arg.get_long().into_iter().chain(aliases)
-            })
-            .map(|long| format!("--{long}"))
-            .collect();
-        return Some((start, starting(longs), false));
-    }
-    let mut names = subcommand_names(command);
-    let arg = command.get_positionals().nth(positional);
-    let values = arg.map(possible_values).unwrap_or_default();
-    let files = values.is_empty() && arg.is_some_and(names_files);
-    names.extend(values);
-    Some((start, starting(names), files))
+                for long in arg.get_long().into_iter().chain(aliases) {
+                    offer_word("--", long);
+                }
+            }
+            break 'found (start, false);
+        }
+        for name in subcommand_names(command) {
+            offer_word("", name);
+        }
+        let arg = command.get_positionals().nth(positional);
+        let mut values = 0;
+        if let Some(arg) = arg {
+            possible_values(arg, &mut |value| {
+                values += 1;
+                offer_word("", value);
+            });
+        }
+        (start, values == 0 && arg.is_some_and(names_files))
+    };
+    offered.sort_by(|a, b| a.replacement.cmp(&b.replacement));
+    offered.dedup_by(|a, b| a.replacement == b.replacement);
+    Some(found)
 }
 
 impl rustyline::completion::Completer for MyHelper {
@@ -344,6 +371,7 @@ fn new_helper(commands: clap::Command, short_forms: &'static [ShortForm]) -> MyH
         validator: rustyline::validate::MatchingBracketValidator::new(),
         commands,
         short_forms,
+        probe: Default::default(),
     }
 }
 
@@ -352,11 +380,23 @@ mod tests {
     use super::{new_helper, offer};
     use crate::shell_session::commands::{SHORT_FORMS, completions};
 
-    // what Tab offers at the end of line, the shell's commands its own
+    // what Tab offers at the end of line, the shell's commands its own: where
+    // the word starts, the words, and whether files are offered too
     fn offered(line: &str) -> Option<(usize, Vec<String>, bool)> {
-        offer(&completions(), SHORT_FORMS, line)
+        let mut pairs = Vec::new();
+        let (start, files) = offer(
+            (&completions(), SHORT_FORMS),
+            line,
+            (&mut String::new(), &mut pairs),
+        )?;
+        Some((
+            start,
+            pairs.into_iter().map(|pair| pair.replacement).collect(),
+            files,
+        ))
     }
 
+    // the words a test expects
     fn words(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| word.to_string()).collect()
     }
@@ -397,8 +437,8 @@ mod tests {
     // number, or the like does
     #[test]
     fn tab_completes_subcommands_flags_and_values() {
-        let none = |at: usize| Some((at, Vec::new(), false));
-        let files = |at: usize| Some((at, Vec::new(), true));
+        let none = |at: usize| Some((at, words(&[]), false));
+        let files = |at: usize| Some((at, words(&[]), true));
         assert_eq!(
             offered("gcg "),
             Some((4, words(&["load", "save", "words"]), false))
@@ -477,15 +517,15 @@ mod tests {
             offered("bot --winp"),
             Some((4, words(&["--winpct"]), false))
         );
-        assert_eq!(offered("bot --winpct "), Some((13, Vec::new(), true)));
-        assert_eq!(offered("bot --iters "), Some((12, Vec::new(), false)));
+        assert_eq!(offered("bot --winpct "), Some((13, words(&[]), true)));
+        assert_eq!(offered("bot --iters "), Some((12, words(&[]), false)));
         assert_eq!(
             offered("preset english --rack"),
             Some((15, words(&["--rack-size"]), false))
         );
         assert_eq!(
             offered("preset --tiles-file "),
-            Some((20, Vec::new(), true))
+            Some((20, words(&[]), true))
         );
     }
 

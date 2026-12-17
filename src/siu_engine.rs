@@ -45,6 +45,7 @@ struct Engine {
     leaves: String,
     read_lexicon: Option<std::path::PathBuf>,
     positioned: bool,
+    words: Vec<&'static str>, // empty, its room lent to each line's words
 }
 
 impl Engine {
@@ -56,6 +57,7 @@ impl Engine {
             leaves: "none".to_string(),
             read_lexicon: None,
             positioned: false,
+            words: Vec::new(),
         }
     }
 
@@ -63,9 +65,23 @@ impl Engine {
         self.session.as_mut().expect("a session between searches")
     }
 
-    // a line read while no search runs: what it says, and what it asks for
+    // a line read while no search runs: what it says, and what it asks for;
+    // its words split into the room kept for them, lent for the line and given
+    // back empty (a vector of no words reused, whatever they borrow)
     fn line(&mut self, line: &str, say: &mut dyn FnMut(String)) -> Next {
-        let words = line.split_whitespace().collect::<Vec<_>>();
+        let mut words = (std::mem::take(&mut self.words).into_iter())
+            .map(|_| "")
+            .collect::<Vec<&str>>();
+        words.extend(line.split_whitespace());
+        let next = self.line_words(&words, say);
+        words.clear();
+        self.words = words.into_iter().map(|_| "").collect();
+        next
+    }
+
+    // a line's words read while no search runs: what they say, and what they
+    // ask for
+    fn line_words(&mut self, words: &[&str], say: &mut dyn FnMut(String)) -> Next {
         let Some((&command, args)) = words.split_first() else {
             return Next::On;
         };
