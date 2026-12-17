@@ -1886,9 +1886,9 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             csv_out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
-        Task::Krt { krt } => {
+        Task::Krt { krt, out } => {
             let alphabet = make_alphabet()?;
-            let mut out = std::io::BufWriter::new(make_writer("-")?);
+            let mut out = std::io::BufWriter::new(make_writer(&out)?);
             do_krt(&read_to_end(&mut make_reader(&krt)?)?, &alphabet, &mut out)?;
             out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
@@ -3274,6 +3274,8 @@ enum Task {
     Krt {
         #[arg(help = "the rack table")]
         krt: String,
+        #[arg(help = "the racks to write")]
+        out: String,
     },
     #[command(about = "read kwg/kad file (dawg, or gaddag)")]
     #[command(arg(wolges::twin!(blanks, "no-blanks")))]
