@@ -729,6 +729,7 @@ impl EndgameSettings {
 #[derive(Clone, clap::ValueEnum)]
 pub(crate) enum Model {
     InfoSets,
+    Determinized,
     RandomDraws,
 }
 
@@ -770,6 +771,14 @@ pub(crate) enum EndgameList {
     Draws {
         #[arg(num_args = 1..=2, required = true, value_name = "MOVE")]
         play: Vec<String>,
+    },
+    Orders {
+        #[arg(num_args = 1..=2, required = true, value_name = "MOVE")]
+        play: Vec<String>,
+        #[arg(long, default_value_t = 0)]
+        from: usize,
+        #[arg(long)]
+        count: Option<usize>,
     },
 }
 

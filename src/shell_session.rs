@@ -633,6 +633,7 @@ struct KeptEndgame {
     searches: Vec<PlayedSearch>,
     steer: Steer,
     first_moves: endgame::FirstMoves, // with the bag empty, endgame moves's
+    orders: Vec<endgame::PegOrderResults>, // each move's, endgame orders's
 }
 
 // how an endgame command's solves steer the side to move's first moves: the
@@ -1562,8 +1563,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played: with the bag empty in the same solve, MOVE searched first; with tiles in the bag, in a search of its own; each setting given (the flags below) set first and kept for the endgames after it, the others as they were; flags with no MOVE only set, solving nothing",
             ),
             (
-                "endgame ... --model info-sets|random-draws",
-                "with tiles in the bag, search as each player knows only their own rack and what the moves show (info-sets, as at first), or as each draw is averaged after a first move blind to it (random-draws)",
+                "endgame ... --model info-sets|determinized|random-draws",
+                "with tiles in the bag, search as each player sees only its own rack (info-sets, as at first), as after the first move both racks and the bag's order are known (determinized), or as after the first move both racks are known, each draw at random, a faster approximation (random-draws)",
             ),
             (
                 "endgame ... --part K N",
@@ -1584,6 +1585,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (
                 "endgame draws MOVE",
                 "list how MOVE, valued by the last pre-endgame of this position, does for each rack the opponent may hold, and under random draws for each draw it makes",
+            ),
+            (
+                "endgame orders MOVE [--from N] [--count N]",
+                "list the bag orders of MOVE's class (the moves playing as many tiles), each once, tiles drawn together in brackets, with the told-apart orders each stands for, and whether MOVE wins each under the last pre-endgame's model, with the final margin; from the Nth on, N of them if given (Ctrl-C stops it, and the next asks go on where it stopped)",
             ),
             (
                 "endgame ... --only MOVE[, MOVE...]",
@@ -2789,6 +2794,7 @@ impl Session {
                 searches,
                 steer,
                 first_moves,
+                orders: Vec::new(),
             });
             let (solved, valued) = (&solved[0], solved.get(1));
             // a given rack known only in part holds tiles no one knows, said
@@ -2844,6 +2850,7 @@ impl Session {
             searches: Vec::new(),
             steer,
             first_moves,
+            orders: Vec::new(),
         });
         let (solved, line, valued) = solved?;
         let gains = |value: Option<equity::Equity>| {
@@ -2975,6 +2982,7 @@ impl Session {
             searches: Vec::new(),
             steer: Steer::default(),
             first_moves: endgame::FirstMoves::default(),
+            orders: Vec::new(),
         });
         let limits = endgame::Limits {
             time: None,
@@ -3078,6 +3086,102 @@ impl Session {
         Ok(())
     }
 
+    // a move the last pre-endgame of this position valued, over the bag orders
+    // of its class (the moves drawing as many tiles), each grouped order once
+    // from the from-th on, count of them if given (all else): the tiles drawn
+    // together in brackets, the told-apart orders it stands for, and the
+    // move's outcome on it under the position's model with the final margin.
+    // Walked as far as asked, kept for the next asks
+    fn endgame_orders(
+        &mut self,
+        play: &movegen::Play,
+        from: usize,
+        count: Option<usize>,
+    ) -> error::Returns<()> {
+        let of = self.endgame_of();
+        let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
+        let Some(mut kept) = kept else {
+            return Err("no pre-endgame of this position: endgame first".into());
+        };
+        let limits = endgame::Limits {
+            time: None,
+            states: None,
+            memory: self.memory.clone(),
+            clock: None,
+            stop: Some(self.pause.clone()),
+        };
+        let KeptEndgame {
+            searches, orders, ..
+        } = &mut kept;
+        let walked = match searches.iter_mut().find(|(its, _)| its.is_none()) {
+            Some((_, search)) => self.take_solver::<true>(false).and_then(|mut solver| {
+                // the search's own move, as it scored it
+                let valued = search.answer_moves(0..usize::MAX);
+                let found = valued.iter().find(|row| same_move(&row.play, play));
+                let play = found.map_or(play, |row| &row.play).clone();
+                let class = search.draw_class(&play);
+                let total = search.class_count(class);
+                let to = count.map_or(total, |count| from.saturating_add(count).min(total));
+                let at = orders
+                    .iter()
+                    .position(|kept| kept.play.as_ref() == Some(&play));
+                let at = at.unwrap_or_else(|| {
+                    orders.push(endgame::PegOrderResults::NONE);
+                    orders.len() - 1
+                });
+                let results = &mut orders[at];
+                let done = solver.peg_orders(search, &play, from..to, &limits, results);
+                self.keep_endgame_solver(solver)?;
+                let mut listed = Vec::new();
+                search.class_orders(class, from, |place, first, rest, told, deals| {
+                    if place >= to {
+                        return false;
+                    }
+                    listed.push((first.to_vec(), rest.to_vec(), told * deals, place));
+                    true
+                });
+                done.map(|done| (done, class, total, listed, at))
+            }),
+            None => Err("no pre-endgame of this position: endgame first".into()),
+        };
+        let shown = walked.map(|(done, class, total, listed, at)| {
+            let results = &kept.orders[at];
+            (
+                done,
+                class,
+                total,
+                listed,
+                results.outcomes.clone(),
+                results.leads.clone(),
+            )
+        });
+        self.kept_endgame = Some(kept);
+        let (done, class, total, listed, outcomes, leads) = shown?;
+        let mover = self.state.turn as usize;
+        let mut out = self.out();
+        writeln!(out, "{class} tiles drawn first: {total} grouped orders")?;
+        for (first, rest, told, place) in listed {
+            let mut groups = format!("[{}]", self.rack_text(1 - mover, &first));
+            for &tile in &rest {
+                groups.push_str(&self.rack_text(1 - mover, &[tile]));
+            }
+            match outcomes.get(place).copied() {
+                Some(outcome @ (b'W' | b'T' | b'L')) => writeln!(
+                    out,
+                    "{:>5}. {groups} x{told}: {}, margin {}",
+                    place + 1,
+                    outcome as char,
+                    equity::Equity::new(leads[place]),
+                )?,
+                _ => writeln!(out, "{:>5}. {groups} x{told}: not walked", place + 1)?,
+            }
+        }
+        if !done {
+            writeln!(out, "stopped: ask again to go on")?;
+        }
+        Ok(())
+    }
+
     // an endgame command's steering of the side to move's first moves, kept
     // with this position's solves for the next: only these moves searched,
     // these searched first, in order (moves split by commas), or one move
@@ -3121,6 +3225,7 @@ impl Session {
             searches: Vec::new(),
             steer: Steer::default(),
             first_moves: endgame::FirstMoves::default(),
+            orders: Vec::new(),
         });
         if let Some(only) = only {
             kept.searches.clear();
@@ -3154,6 +3259,7 @@ impl Session {
         if let Some(model) = settings.model.clone() {
             self.peg.model = match model {
                 commands::Model::InfoSets => endgame::PegModel::InfoSets,
+                commands::Model::Determinized => endgame::PegModel::Determinized,
                 commands::Model::RandomDraws => endgame::PegModel::RandomDraws,
             };
         }
@@ -4165,6 +4271,10 @@ impl Session {
                     Some(commands::EndgameList::Draws { play }) => {
                         let play = self.read_play(play)?;
                         return self.endgame_draws(&play);
+                    }
+                    Some(commands::EndgameList::Orders { play, from, count }) => {
+                        let play = self.read_play(play)?;
+                        return self.endgame_orders(&play, *from, *count);
                     }
                     None => {}
                 }
@@ -13962,6 +14072,58 @@ pub(crate) mod tests {
         let searches = &session.kept_endgame.as_ref().unwrap().searches;
         let (_, search) = searches.iter().find(|(its, _)| its.is_none()).unwrap();
         assert_eq!(deals, search.splits().1, "{said}");
+    }
+
+    #[test]
+    #[inline]
+    fn endgame_orders_lists_a_moves_bag_orders_each_once() {
+        // the best move: a row a grouped order, the told-apart orders they
+        // stand for summing to the bag's orders; a page as asked
+        let (mut session, said) = printing();
+        run(&mut session, "new 7").unwrap();
+        session.state = small_pre_endgame().state;
+        run_here(&mut session, "endgame").unwrap();
+        let (_, best) = kept_best(&session);
+        let (best, _, _) = best.unwrap();
+        let walk = session.walk_vocab().unwrap();
+        let snapshot = movegen::BoardSnapshot::new(
+            &session.state.board_tiles,
+            &session.game_config,
+            &walk,
+            &session.klv,
+        );
+        let text = best.fmt(&snapshot).unwrap().to_string();
+        let text = text.rsplit_once(' ').unwrap().0.to_string();
+        said.lock().unwrap().clear();
+        run_here(&mut session, &format!("endgame orders {text}")).unwrap();
+        let all = said.lock().unwrap().concat();
+        let told = |text: &str| {
+            (text.lines())
+                .filter_map(|row| {
+                    row.split(" x")
+                        .nth(1)?
+                        .split(':')
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .collect::<Vec<_>>()
+        };
+        let searches = &mut session.kept_endgame.as_mut().unwrap().searches;
+        let (_, search) = searches.iter_mut().find(|(its, _)| its.is_none()).unwrap();
+        let class = search.draw_class(&best);
+        assert_eq!(told(&all).len(), search.class_count(class), "{all}");
+        assert_eq!(told(&all).iter().sum::<u64>(), search.bag_orders(), "{all}");
+        assert!(!all.contains("not walked"), "{all}");
+        said.lock().unwrap().clear();
+        run_here(
+            &mut session,
+            &format!("endgame orders {text} --from 1 --count 2"),
+        )
+        .unwrap();
+        let page = said.lock().unwrap().concat();
+        let rows = all.lines().skip(2).take(2).collect::<Vec<_>>();
+        assert_eq!(page.lines().skip(1).collect::<Vec<_>>(), rows, "{page}");
     }
 
     #[test]

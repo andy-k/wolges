@@ -61,6 +61,7 @@ const ROOT_PLAYER: u64 = 9 << 32;
 const PLAYER_GAINS: u64 = 10 << 32;
 // past every player's PLAYER_GAINS
 const KNOWN_TILES: u64 = 1 << 48;
+const ORDER_KEYS: u64 = 11 << 32;
 
 #[inline(always)]
 fn player_to_move_key(player: u8) -> u64 {
@@ -8072,11 +8073,11 @@ where
     // a move followed to the game's end for one order of the bag (the bag's
     // tiles in the order they are drawn, the move's draw first; the opponent's
     // rack the tiles unseen less these): the move, then each reply as the
-    // random-draws model makes it, both racks known and each later draw
-    // weighed over the tiles it may bring, the draws themselves taken from the
-    // order (tiles an exchange throws back going under the rest), and once the
-    // bag is empty the endgame's best line. The mover's lead at the game's end
-    // gives the outcome. Within the limits: an error where one stops it
+    // position's model makes it (PegModel: under Determinized both players
+    // know the order), the draws themselves taken from the order (tiles an
+    // exchange throws back going under the rest), and once the bag is empty
+    // the endgame's best line. The mover's lead at the game's end gives the
+    // outcome. Within the limits: an error where one stops it
     pub fn peg_line(
         &mut self,
         progress: &mut PegBagProgress<LEAN>,
@@ -8084,29 +8085,183 @@ where
         order: &[u8],
         limits: &Limits,
     ) -> error::Returns<PegLine> {
-        let position = &progress.position;
-        if progress.mover_unknown != 0 || progress.challenged_off {
+        let mut given = Some(order);
+        let mut found = None;
+        let stopped = self.peg_lines(
+            progress,
+            play,
+            limits,
+            &mut |next| match given.take() {
+                Some(order) => {
+                    next.clear();
+                    next.extend_from_slice(order);
+                    true
+                }
+                None => false,
+            },
+            &mut |_, line, lead| {
+                found = Some((line, lead));
+                Ok(())
+            },
+        )?;
+        if stopped {
+            return Err("a line: a limit stopped it".into());
+        }
+        let ((plays, gained), lead) = found.ok_or("a line: none followed")?;
+        Ok(PegLine {
+            plays,
+            gained: gained.map(equity::Equity::new),
+            outcome: lead.cmp(&0),
+        })
+    }
+
+    // a move's results over its class's grouped orders (in
+    // PegBagProgress::class_orders's order) of the splits holding the orders
+    // at, a page: each order's outcome and the mover's lead at the game's end,
+    // each line as the position's model makes it. Walked as a tree of groups,
+    // each draw branching over the sets of tiles it may take (tiles drawn
+    // together one group), under Determinized each move over the orders still
+    // to come, parted by the move chosen for each; each group walked once, its
+    // result written into every order it stands for. Written on from where
+    // results stand for this move (afresh for another), so a walk a limit
+    // stopped goes on where it stopped. Whether every order at has its result
+    pub fn peg_orders(
+        &mut self,
+        progress: &mut PegBagProgress<LEAN>,
+        play: &movegen::Play,
+        at: std::ops::Range<usize>,
+        limits: &Limits,
+        results: &mut PegOrderResults,
+    ) -> error::Returns<bool> {
+        let class = progress.draw_class(play);
+        let total = progress.class_count(class);
+        if results.play.as_ref() != Some(play) || results.outcomes.len() != total {
+            match &mut results.play {
+                Some(held) => held.clone_from(play),
+                None => results.play = Some(play.clone()),
+            }
+            results.outcomes.clear();
+            results.outcomes.resize(total, UNWALKED);
+            results.leads.clear();
+            results.leads.resize(total, 0);
+        }
+        let stopped = self.with_line_search(
+            progress,
+            play,
+            limits,
+            |search, position, splits, room, _| {
+                let mut walk_room = std::mem::replace(&mut search.arena.walk, WalkRoom::new());
+                let asked = (position, splits, play);
+                let pos = &mut room.pos;
+                let given = (&mut *results, limits);
+                let found =
+                    search.group_orders(&mut walk_room, pos, asked, (class, at.clone()), given);
+                search.arena.walk = walk_room;
+                found
+            },
+        )?;
+        let asked = results.outcomes.get(at.start.min(total)..at.end.min(total));
+        Ok(!stopped && !asked.is_some_and(|asked| asked.contains(&UNWALKED)))
+    }
+
+    // each order next gives (false once there is none), followed as peg_line
+    // follows one, to each with its line and the mover's lead at the game's
+    // end; whether a limit stopped it
+    fn peg_lines(
+        &mut self,
+        progress: &mut PegBagProgress<LEAN>,
+        play: &movegen::Play,
+        limits: &Limits,
+        next: &mut dyn FnMut(&mut Vec<u8>) -> bool,
+        each: &mut impl FnMut(&[u8], OrderLine, i64) -> error::Returns<()>,
+    ) -> error::Returns<bool> {
+        let given = limits;
+        let root = progress.draw_class(play);
+        self.with_line_search(
+            progress,
+            play,
+            limits,
+            |search, position, _, room, limits| {
+                let scoreless = scoreless_counts(position.scoreless);
+                let mover = position.mover as usize;
+                let lead = position.score_diff.raw();
+                let mut order = std::mem::take(&mut room.next);
+                let mut pos = std::mem::take(&mut room.pos);
+                let found = (|| {
+                    while next(&mut order) {
+                        // the opponent's rack: the tiles unseen less the
+                        // order's (taken as given)
+                        room.rest.clone_from(&position.unseen_tally);
+                        room.bag.clear();
+                        room.bag.resize(room.rest.len(), 0);
+                        for &tile in &order {
+                            room.rest[tile as usize] -= 1;
+                            room.bag[tile as usize] += 1;
+                        }
+                        room.opp_rack.clear();
+                        for (tile, &count) in (0u8..).zip(room.rest.iter()) {
+                            room.opp_rack
+                                .extend(std::iter::repeat_n(tile, count as usize));
+                        }
+                        position.after_split(
+                            limits,
+                            scoreless,
+                            &room.opp_rack,
+                            &room.bag,
+                            &mut pos,
+                        )?;
+                        if position.model == PegModel::Determinized {
+                            pos.know_order(limits, &order)?;
+                        }
+                        let line = search.line_for_order(
+                            &mut pos,
+                            (play, &order, lead, root),
+                            (room, given),
+                        );
+                        let line = match line {
+                            Ok(line) => line,
+                            Err(_) if limits.stopped.get() => return Ok(true),
+                            Err(e) => return Err(e),
+                        };
+                        let gained = line.1;
+                        let margin = i64::from(gained[mover]) - i64::from(gained[mover ^ 1]);
+                        each(&order, line, i64::from(lead) + margin)?;
+                    }
+                    Ok(false)
+                })();
+                room.next = order;
+                room.pos = pos;
+                found
+            },
+        )
+    }
+
+    // a search to follow a move's lines with (peg_lines, peg_orders): the
+    // position's model, the solve's own table, depth to the end, the given
+    // limits; to f with it, the position, its splits, the room for lines, and
+    // the search's limits. The play fits the board and the mover's rack (its
+    // words and score taken as given)
+    fn with_line_search<T>(
+        &mut self,
+        progress: &mut PegBagProgress<LEAN>,
+        play: &movegen::Play,
+        limits: &Limits,
+        f: impl FnOnce(
+            &mut BagSearch<'_, 'a, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+            &PegBagPosition,
+            &[(Vec<u8>, Vec<u8>, u64)],
+            &mut LineRoom,
+            &BagLimits,
+        ) -> error::Returns<T>,
+    ) -> error::Returns<T> {
+        // the determinized model draws the mover's unknown tiles with its
+        // first group
+        let draws_unknown = progress.position.model == PegModel::Determinized;
+        let unknown = progress.mover_unknown != 0 && !draws_unknown;
+        if unknown || progress.challenged_off {
             return Err("a line: only for a mover whose whole rack is known".into());
         }
-        // the play fits the board and the mover's rack (its words and score
-        // taken as given)
-        PegBagProgress::played_root(&self.game_config, position, play.clone(), false)?;
-        // the opponent's rack: the tiles unseen less the bag's (the order,
-        // taken as given)
-        let room = &mut progress.line_room;
-        room.rest.clone_from(&position.unseen_tally);
-        room.bag.clear();
-        room.bag.resize(room.rest.len(), 0);
-        for &tile in order {
-            room.rest[tile as usize] -= 1;
-            room.bag[tile as usize] += 1;
-        }
-        room.opp_rack.clear();
-        for (tile, &count) in (0u8..).zip(room.rest.iter()) {
-            room.opp_rack
-                .extend(std::iter::repeat_n(tile, count as usize));
-        }
-        let given = limits;
+        PegBagProgress::played_root(&self.game_config, &progress.position, play.clone(), false)?;
         let limits = BagLimits::new(limits, None);
         limits.depth.set(COMPLETE);
         limits.may_stop.set(limits.is_limited());
@@ -8123,23 +8278,20 @@ where
             limits.memory.clone(),
             1,
         );
-        let scoreless = scoreless_counts(position.scoreless);
-        let valued = BagValued::new(1);
-        let mover = position.mover;
+        let valued = &progress.state.searched;
+        let splits = &progress.splits;
         let found = (|| {
             let tiles = gc.alphabet().len() as usize;
             BagArena::at_least(arenas, 1, tiles, position.bag_size, &limits)?;
-            let mut pos = InBag::default();
-            position.after_split(&limits, scoreless, &room.opp_rack, &room.bag, &mut pos)?;
             let mut search = BagSearch {
                 gc,
                 graphs: &self.graphs,
                 klv: &self.klv,
                 sub: &mut sub,
                 mg: &mut mg,
-                valued: &valued,
+                valued,
                 limits: &limits,
-                model: PegModel::RandomDraws,
+                model: position.model.clone(),
                 exact: true,
                 hand_overs: &[],
                 hand_over: None,
@@ -8148,23 +8300,15 @@ where
                 heap: None,
                 mover_unknown: 0,
                 challenged_off: false,
-                shown: &[],
+                shown: &progress.shown,
             };
-            search.line_for_order(&mut pos, (play, order), (room, given))
+            f(&mut search, position, splits, room, &limits)
         })();
         sub.work_buffer.swap_lanes(&mut progress.lanes);
         self.swap_tables(&mut sub)?;
         self.keep_sub(sub);
         self.kept_mg = Some(mg);
-        let (plays, gained) = found?;
-        let other = (mover ^ 1) as usize;
-        let margin = i64::from(gained[mover as usize]) - i64::from(gained[other]);
-        let lead = i64::from(position.score_diff.raw()) + margin;
-        Ok(PegLine {
-            plays,
-            gained: gained.map(equity::Equity::new),
-            outcome: lead.cmp(&0),
-        })
+        found
     }
 
     // the search with tiles in the bag, its endgames solved by sub. Deepening,
@@ -9062,17 +9206,19 @@ pub struct PegBagPosition {
 }
 
 // what a search with tiles in the bag takes each player to know once the first
-// move is made. InfoSets, the target: each player to move chooses blind, by
-// the mean over every split of what they cannot see (weighed by its deals) of
-// the other's value as the other then sees it, until the bag empties; the
-// chance to win counts first, then the mean margin. Not the whole game either:
-// a player infers nothing from the other's moves, and two blind players may
-// want mixed strategies. RandomDraws, a fast approximation: only the first
-// move is blind, both racks then known, each draw averaged over every set of
-// tiles it may bring
+// move is made. InfoSets, the target: each player sees only its own rack; to
+// move, it chooses blind, by the mean over every split of what it cannot see
+// (weighed by its deals) of the other's value as the other then sees it, until
+// the bag empties; the chance to win counts first, then the mean margin. Not
+// the whole game either: a player infers nothing from the other's moves, and
+// two blind players may want mixed strategies. Determinized: after the first
+// move both racks and the bag's order are known, a move's value the mean over
+// the orders. RandomDraws: after the first move both racks are known, each
+// draw at random (a faster approximation)
 #[derive(Clone, PartialEq)]
 pub enum PegModel {
     InfoSets,
+    Determinized,
     RandomDraws,
 }
 
@@ -9164,6 +9310,7 @@ where
 // as tiles, the bag's tally, the order (with the tiles exchanges throw back),
 // a draw's and a throw's tallies, and an endgame's line
 struct LineRoom {
+    next: Vec<u8>,
     rest: Vec<u8>,
     bag: Vec<u8>,
     opp_rack: Vec<u8>,
@@ -9171,12 +9318,18 @@ struct LineRoom {
     drawn: Vec<u8>,
     thrown: Vec<u8>,
     line: Vec<(equity::Equity, movegen::Play)>,
+    pos: InBag,
+    group: Vec<u8>,
+    first: Vec<u8>,
+    left: Vec<u8>,
+    tail: Vec<u8>,
 }
 
 impl LineRoom {
     // the LineRoom holding nothing
     fn empty() -> Self {
         Self {
+            next: Vec::new(),
             rest: Vec::new(),
             bag: Vec::new(),
             opp_rack: Vec::new(),
@@ -9184,6 +9337,11 @@ impl LineRoom {
             drawn: Vec::new(),
             thrown: Vec::new(),
             line: Vec::new(),
+            pos: InBag::default(),
+            group: Vec::new(),
+            first: Vec::new(),
+            left: Vec::new(),
+            tail: Vec::new(),
         }
     }
 }
@@ -9627,6 +9785,98 @@ where
         (1..=bag).fold(deals, u64::saturating_mul)
     }
 
+    // how many tiles a move takes from the bag, the root mover's unknown tiles
+    // drawn with them, as many as the bag holds: its class, the moves of a
+    // class drawing their first group alike
+    pub fn draw_class(&self, play: &movegen::Play) -> usize {
+        draw_size(play, self.mover_unknown, self.position.bag_size)
+    }
+
+    // how many grouped orders a class's moves are listed over
+    // (PegBagProgress::class_orders), over every split
+    pub fn class_count(&mut self, class: usize) -> usize {
+        let group = &mut self.line_room.group;
+        let mut count = 0usize;
+        for (_, bag, _) in &self.splits {
+            count = count.saturating_add(class_count_of(bag, class, group));
+        }
+        count
+    }
+
+    // the grouped orders of a class's moves, each once: in each split, in
+    // each_split's order, the first group (the tiles the move's draw takes, in
+    // tile order) and then the rest of the bag in an order, alike tiles not
+    // told apart; listed by the first group's tiles in tile order, then the
+    // rest's (so for a bag of ABC and two tiles drawn: [AB]C, [AC]B, [BC]A).
+    // From the one at from on, to f with its place, the first group, the rest,
+    // the told-apart orders it stands for (every order of the first group's
+    // tiles, every tile told apart), and the deals giving its split, until f
+    // says to stop (false)
+    pub fn class_orders(
+        &mut self,
+        class: usize,
+        from: usize,
+        mut f: impl FnMut(usize, &[u8], &[u8], u64, u64) -> bool,
+    ) {
+        let LineRoom {
+            group,
+            first,
+            left,
+            tail,
+            ..
+        } = &mut self.line_room;
+        let mut at = 0;
+        for (_, bag, deals) in &self.splits {
+            // every tile told apart: each tile's alike ones in every order
+            let apart = (bag.iter()).fold(1u64, |told, &n| {
+                (1..=u64::from(n)).fold(told, u64::saturating_mul)
+            });
+            let mut more = first_group(bag, class.min(bag_len_of(bag)), group);
+            while more {
+                let count = orders_left(bag, group);
+                if at + count <= from {
+                    at += count;
+                } else {
+                    first_order(group, first);
+                    left.clear();
+                    left.extend(bag.iter().zip(group.iter()).map(|(&b, &g)| b - g));
+                    // the first group's orders, its alike tiles not told apart
+                    let told = (orders_of(group) as u64).saturating_mul(apart);
+                    first_order(left, tail);
+                    loop {
+                        if at >= from && !f(at, first, tail, told, *deals) {
+                            return;
+                        }
+                        at += 1;
+                        if !next_order(tail) {
+                            break;
+                        }
+                    }
+                }
+                more = next_group(bag, group);
+            }
+        }
+    }
+
+    // the told-apart orders a move's results win (its class's), a tie counted
+    // half, each with its split's deals
+    pub fn orders_won(&mut self, class: usize, results: &PegOrderResults) -> f64 {
+        let mut won = 0.0;
+        self.class_orders(class, 0, |at, _, _, told, deals| {
+            let Some(&outcome) = results.outcomes.get(at) else {
+                return false;
+            };
+            let weight = (told as f64) * (deals as f64);
+            won += match outcome {
+                b'W' => weight,
+                b'T' => weight / 2.0,
+                _ => 0.0,
+            };
+            true
+        });
+        won
+    }
+
     // the moves the last solve's answer has not valued yet, in the order the
     // search values them: those it has yet to reach in the pass under way, or
     // after a pass, those added since; none it no longer values (removed)
@@ -10056,6 +10306,73 @@ where
         search.arena.root_info = info;
         let (win, margin) = found?;
         return Ok((margin + score_diff, win));
+    }
+    if search.model == PegModel::Determinized {
+        // each draw of the mover's unknown tiles from the bag (one of none
+        // where its rack is known), weighed by its ways; then each grouped
+        // order of the rest, known to both after the move: the tiles the
+        // move's draw takes one group (whatever their order), then the rest in
+        // an order, alike tiles not told apart, each walked once and weighed
+        // by the orders it stands for
+        let unknown = search.mover_unknown;
+        let mut room = std::mem::replace(&mut search.arena.root_room, RootRoom::new());
+        let RootRoom {
+            order,
+            drawn,
+            rest,
+            group,
+            left,
+            tail,
+        } = &mut room;
+        drawn.clear();
+        drawn.resize(bag.len(), 0);
+        search.mover_unknown = 0; // drawn here, before the move
+        let found = (|| {
+            let (mut value, mut win, mut total) = (0.0, 0.0, 0u64);
+            let mut more = first_draw(bag, unknown, drawn);
+            while more {
+                let ways = draw_ways(bag, drawn);
+                rest.clear();
+                rest.extend(bag.iter().zip(drawn.iter()).map(|(&b, &d)| b - d));
+                let n = draw_size(play, 0, bag_len_of(rest));
+                let (mut v, mut w, mut orders) = (0.0, 0.0, 0usize);
+                let mut grouped = first_group(rest, n, group);
+                while grouped {
+                    // the orders of the rest the group stands for: those of
+                    // its own tiles
+                    let stands = orders_of(group);
+                    left.clear();
+                    left.extend(rest.iter().zip(group.iter()).map(|(&r, &g)| r - g));
+                    first_order(left, tail);
+                    loop {
+                        first_order(group, order);
+                        order.extend_from_slice(tail);
+                        at(search.limits, opp_rack, bag, &mut pos)?;
+                        pos.draw(drawn);
+                        pos.know_order(search.limits, order)?;
+                        let (value, win) =
+                            value_root_draws(search, &mut pos, play, score_diff, None)?;
+                        v += stands as f64 * value;
+                        w += stands as f64 * win;
+                        orders += stands;
+                        if !next_order(tail) {
+                            break;
+                        }
+                    }
+                    grouped = next_group(rest, group);
+                }
+                let n = orders as f64;
+                value += ways as f64 * v / n;
+                win += ways as f64 * w / n;
+                total += ways;
+                more = next_draw(bag, drawn);
+            }
+            Ok((value / total as f64, win / total as f64))
+        })();
+        search.mover_unknown = unknown;
+        search.arena.root_room = room;
+        search.arena.root = pos;
+        return found;
     }
     let found = value_root_draws(search, &mut pos, play, score_diff, draws);
     search.arena.root = pos;
@@ -10560,6 +10877,269 @@ pub struct PegLine {
     pub outcome: std::cmp::Ordering,
 }
 
+// a move's results over its class's grouped orders (EndgameSolver::
+// peg_orders), in the order PegBagProgress::class_orders lists them: each an
+// outcome, b'W', b'T', or b'L' (the mover's lead at the game's end above, at,
+// or below 0), b'?' where not walked yet, and that lead; of the move given
+// last
+pub struct PegOrderResults {
+    pub play: Option<movegen::Play>,
+    pub outcomes: Vec<u8>,
+    pub leads: Vec<i32>,
+}
+
+impl PegOrderResults {
+    // results of no move yet
+    pub const NONE: Self = Self {
+        play: None,
+        outcomes: Vec::new(),
+        leads: Vec::new(),
+    };
+}
+
+// an order a move's walk has not reached yet (PegOrderResults::outcomes)
+const UNWALKED: u8 = b'?';
+
+// a lead's outcome: b'W', b'T', or b'L' as it is above, at, or below 0
+#[inline(always)]
+fn outcome_of(lead: i64) -> u8 {
+    match lead.cmp(&0) {
+        std::cmp::Ordering::Greater => b'W',
+        std::cmp::Ordering::Equal => b'T',
+        std::cmp::Ordering::Less => b'L',
+    }
+}
+
+// a lead within an i32
+#[inline(always)]
+fn lead_within(lead: i64) -> i32 {
+    i32::try_from(lead).unwrap_or(if lead < 0 { i32::MIN } else { i32::MAX })
+}
+
+// the room a move's walk over its orders works in (EndgameSolver::
+// peg_orders), kept in the search's arena and grown only: an endgame's
+// position with its line, the groups drawn (each group's tiles sorted) with
+// where each ends, the tiles thrown back in the order they go under the rest
+// with how many of them are drawn, the split's tiles, the orders still to come
+// (Determinized: rows of the split's tiles, the first group first) with their
+// places, the moves or draws picked for them and the moves told apart, a stack
+// of tallies, an order known, and each_order's scratch
+struct WalkRoom {
+    end: InBag,
+    plays: Vec<(u8, movegen::Play)>,
+    line: Vec<(equity::Equity, movegen::Play)>,
+    groups: Vec<u8>,
+    ends: Vec<usize>,
+    under: Vec<u8>,
+    under_at: usize,
+    bag: Vec<u8>,
+    orders: Vec<u8>,
+    places: Vec<usize>,
+    picks: Vec<usize>,
+    moves: Vec<movegen::Play>,
+    tallies: Vec<u8>,
+    known: Vec<u8>,
+    group: Vec<u8>,
+    first: Vec<u8>,
+    rest_of: Vec<u8>,
+    left: Vec<u8>,
+    segs: Vec<u8>,
+    order: Vec<u8>,
+    tail: Vec<u8>,
+    counts: Vec<u8>,
+}
+
+impl WalkRoom {
+    // the room empty, holding nothing
+    fn new() -> Self {
+        Self {
+            end: InBag::default(),
+            plays: Vec::new(),
+            line: Vec::new(),
+            groups: Vec::new(),
+            ends: Vec::new(),
+            under: Vec::new(),
+            under_at: 0,
+            bag: Vec::new(),
+            orders: Vec::new(),
+            places: Vec::new(),
+            picks: Vec::new(),
+            moves: Vec::new(),
+            tallies: Vec::new(),
+            known: Vec::new(),
+            group: Vec::new(),
+            first: Vec::new(),
+            rest_of: Vec::new(),
+            left: Vec::new(),
+            segs: Vec::new(),
+            order: Vec::new(),
+            tail: Vec::new(),
+            counts: Vec::new(),
+        }
+    }
+}
+
+impl WalkRoom {
+    // the orders of a..b (rows of s tiles) whose pick (from picks_at on) is
+    // this one, copied on top of the orders with their places: where they are
+    fn part(
+        &mut self,
+        (a, b): (usize, usize),
+        s: usize,
+        (picks_at, pick): (usize, usize),
+    ) -> (usize, usize) {
+        let from = self.places.len();
+        for k in a..b {
+            if self.picks[picks_at + k - a] == pick {
+                self.orders.extend_from_within(k * s..(k + 1) * s);
+                let place = self.places[k];
+                self.places.push(place);
+            }
+        }
+        (from, self.places.len())
+    }
+
+    // the walk set for a split of this bag (a count per tile): nothing drawn,
+    // nothing thrown back, no orders
+    fn set_for(&mut self, bag: &[u8]) {
+        self.bag.clear();
+        self.bag.extend_from_slice(bag);
+        self.groups.clear();
+        self.ends.clear();
+        self.under.clear();
+        self.under_at = 0;
+        self.orders.clear();
+        self.places.clear();
+        self.picks.clear();
+        self.moves.clear();
+        self.tallies.clear();
+    }
+}
+
+// what peg_orders walks: the position, its splits, and the move
+type Asked<'a> = (
+    &'a PegBagPosition,
+    &'a [(Vec<u8>, Vec<u8>, u64)],
+    &'a movegen::Play,
+);
+
+// a move's walk over a split's orders (EndgameSolver::peg_orders): the move's
+// class, the first mover and its lead before the move, what each player has
+// gained since, the split's first grouped order's place, the results written,
+// the walk's room, and the limits given
+struct GroupWalk<'w> {
+    class: usize,
+    first: usize,
+    lead: i32,
+    gained: [i32; 2],
+    base: usize,
+    results: &'w mut PegOrderResults,
+    r: &'w mut WalkRoom,
+    limits: &'w Limits,
+}
+
+impl GroupWalk<'_> {
+    // the split's tiles
+    #[inline(always)]
+    fn bag_len(&self) -> usize {
+        bag_len_of(&self.r.bag)
+    }
+
+    // the lead of the player to move, from the first mover's lead before
+    #[inline(always)]
+    fn lead_of(&self, mover: u8) -> i32 {
+        let lead = self.lead + self.gained[self.first] - self.gained[self.first ^ 1];
+        if mover as usize == self.first {
+            lead
+        } else {
+            -lead
+        }
+    }
+}
+
+// the grouped orders of a move's class the groups walked so far stand for
+// (PegBagProgress::class_orders): the first group's tiles (none for a class
+// drawing none), then every arrangement of each later group's tiles and every
+// order of the split's tiles not yet drawn: to f with each one's place among
+// the class's, the split's first at base
+fn each_order(r: &mut WalkRoom, class: usize, base: usize, mut f: impl FnMut(usize)) {
+    let WalkRoom {
+        groups,
+        ends,
+        bag,
+        group,
+        first,
+        rest_of,
+        left,
+        segs,
+        order,
+        tail,
+        counts,
+        ..
+    } = r;
+    let skip = usize::from(class > 0 && !ends.is_empty());
+    let start = if skip == 1 { ends[0] } else { 0 };
+    first.clear();
+    first.resize(bag.len(), 0);
+    for &tile in &groups[..start] {
+        first[tile as usize] += 1;
+    }
+    let place = base + first_group_place(bag, first, group);
+    rest_of.clear();
+    rest_of.extend(bag.iter().zip(first.iter()).map(|(&b, &d)| b - d));
+    left.clone_from(bag);
+    for &tile in groups.iter() {
+        left[tile as usize] -= 1;
+    }
+    segs.clear();
+    segs.extend_from_slice(&groups[start..]);
+    first_order(left, tail);
+    loop {
+        loop {
+            order.clear();
+            order.extend_from_slice(segs);
+            order.extend_from_slice(tail);
+            f(place + order_rank(order, rest_of, counts));
+            // the next arrangement of the later groups, the last group's first
+            let mut moved = false;
+            for e in (skip..ends.len()).rev() {
+                let from = if e == 0 { 0 } else { ends[e - 1] - start };
+                let to = ends[e] - start;
+                if next_order(&mut segs[from..to]) {
+                    moved = true;
+                    break;
+                }
+                segs[from..to].sort_unstable();
+            }
+            if !moved {
+                break;
+            }
+        }
+        if !next_order(tail) {
+            break;
+        }
+    }
+}
+
+// the place of an order among the orders of the tiles of bag (a count per
+// tile) in first_order and next_order's order, counts its scratch
+fn order_rank(order: &[u8], bag: &[u8], counts: &mut Vec<u8>) -> usize {
+    counts.clear();
+    counts.extend_from_slice(bag);
+    let mut rank = 0;
+    for &tile in order {
+        for t in 0..tile as usize {
+            if counts[t] > 0 {
+                counts[t] -= 1;
+                rank += orders_of(counts);
+                counts[t] += 1;
+            }
+        }
+        counts[tile as usize] -= 1;
+    }
+    rank
+}
+
 // a line for one order of the bag (line_for_order): each play with its player,
 // and the points each player gains to the game's end
 type OrderLine = (Vec<(u8, movegen::Play)>, [i32; 2]);
@@ -10861,7 +11441,10 @@ fn each_split(pool: &[u8], n: usize, walk: &mut SplitWalk, f: &mut impl FnMut(&[
 // a position with tiles in the bag as a search with the racks known walks it:
 // the board, each rack (sorted), the bag's counts, the player to move, the
 // scoreless turns before it (the passes, the zeros, and whether the line's
-// move before was a pass), and each player's exchanges so far
+// move before was a pass), each player's exchanges so far, and, where the
+// players know it (PegModel::Determinized), the order the bag's tiles come in,
+// those before taken drawn already (the tiles an exchange throws back going
+// under the rest)
 #[derive(Default)]
 struct InBag {
     board: Vec<u8>,
@@ -10872,6 +11455,8 @@ struct InBag {
     zeros: u8,
     answering: bool, // the line's move before was a pass
     exchanges: [i16; 2],
+    order: Vec<u8>,
+    taken: usize,
 }
 
 impl Clone for InBag {
@@ -10892,11 +11477,15 @@ impl Clone for InBag {
             zeros,
             answering,
             exchanges,
+            order,
+            taken,
         } = from;
         self.board.clone_from(board);
         self.racks[0].clone_from(rack0);
         self.racks[1].clone_from(rack1);
         self.bag.clone_from(bag);
+        self.order.clone_from(order);
+        self.taken = *taken;
         (self.mover, self.passes, self.zeros) = (*mover, *passes, *zeros);
         (self.answering, self.exchanges) = (*answering, *exchanges);
     }
@@ -10923,11 +11512,33 @@ impl InBag {
         self.bag.clear();
         limits.room(&mut self.bag, bag.len())?;
         self.bag.extend_from_slice(bag);
+        self.order.clear();
+        self.taken = 0;
         Ok(())
     }
 
+    // the bag's tiles in the order they come, known to the players from here
+    // on (PegModel::Determinized), with room for what exchanges throw back
+    fn know_order(&mut self, limits: &BagLimits, order: &[u8]) -> error::Returns<()> {
+        self.order.clear();
+        limits.room(
+            &mut self.order,
+            order.len() + self.racks[self.mover as usize].len(),
+        )?;
+        self.order.extend_from_slice(order);
+        self.taken = 0;
+        Ok(())
+    }
+
+    // the order's tiles not yet drawn, none where the order is not known
+    #[inline(always)]
+    fn order_left(&self) -> &[u8] {
+        &self.order[self.taken..]
+    }
+
     // the position's key: its board's tiles, each rack's counts, the bag's
-    // counts, the mover, the scoreless turns, and the exchanges made
+    // counts, the mover, the scoreless turns, the exchanges made, and the
+    // order the bag's tiles come in where it is known
     fn key(&self) -> u64 {
         let mut key = 0;
         for (square, &tile) in self.board.iter().enumerate() {
@@ -10942,6 +11553,9 @@ impl InBag {
             if count != 0 {
                 key ^= zobrist(BAG_KEYS | ((tile as u64) << 8) | u64::from(count));
             }
+        }
+        for (at, &tile) in self.order_left().iter().enumerate() {
+            key ^= zobrist(ORDER_KEYS | ((at as u64) << 8) | u64::from(tile));
         }
         if self.mover != 0 {
             key ^= zobrist(SECOND_TO_MOVE);
@@ -11089,7 +11703,8 @@ impl InBag {
         self.set_turn(turn);
     }
 
-    // the mover draws these tiles (a count per tile) from the bag
+    // the mover draws these tiles (a count per tile) from the bag, the next of
+    // the order where it is known
     fn draw(&mut self, drawn: &[u8]) {
         let rack = &mut self.racks[self.mover as usize];
         for (tile, (&d, count)) in (0u8..).zip(drawn.iter().zip(self.bag.iter_mut())) {
@@ -11097,11 +11712,17 @@ impl InBag {
             rack.extend(std::iter::repeat_n(tile, d as usize));
         }
         rack.sort_unstable();
+        if !self.order.is_empty() {
+            self.taken += drawn.iter().map(|&d| usize::from(d)).sum::<usize>();
+        }
     }
 
     // draw unmade: the tiles (a count per tile) off the mover's rack (sorted),
     // back in the bag
     fn undraw(&mut self, drawn: &[u8]) {
+        if !self.order.is_empty() {
+            self.taken -= drawn.iter().map(|&d| usize::from(d)).sum::<usize>();
+        }
         let rack = &mut self.racks[self.mover as usize];
         for (tile, (&d, count)) in (0u8..).zip(drawn.iter().zip(self.bag.iter_mut())) {
             *count += d;
@@ -11112,14 +11733,19 @@ impl InBag {
         }
     }
 
-    // the mover puts these tiles (a count per tile) back in the bag
+    // the mover puts these tiles (a count per tile) back in the bag, under the
+    // order where it is known
     fn put_back(&mut self, tiles: &[u8]) {
         let rack = &mut self.racks[self.mover as usize];
+        let known = !self.order.is_empty();
         for (tile, (&n, count)) in (0u8..).zip(tiles.iter().zip(self.bag.iter_mut())) {
             *count += n;
             for _ in 0..n {
                 let p = rack.iter().position(|&t| t == tile).unwrap();
                 rack.remove(p);
+                if known {
+                    self.order.push(tile);
+                }
             }
         }
     }
@@ -11127,6 +11753,10 @@ impl InBag {
     // put_back unmade: the tiles (a count per tile) out of the bag, back on
     // the mover's rack (sorted)
     fn take_back(&mut self, tiles: &[u8]) {
+        if !self.order.is_empty() {
+            let n = tiles.iter().map(|&n| usize::from(n)).sum::<usize>();
+            self.order.truncate(self.order.len() - n);
+        }
         let rack = &mut self.racks[self.mover as usize];
         for (tile, (&n, count)) in (0u8..).zip(tiles.iter().zip(self.bag.iter_mut())) {
             *count -= n;
@@ -11837,6 +12467,133 @@ fn next_draw(pool: &[u8], drawn: &mut [u8]) -> bool {
     false
 }
 
+// how many tiles a move takes from a bag of bag_len, unknown of the mover's
+// tiles drawn with them: those it places or throws back, as many as the bag
+// holds (a pass none but those)
+#[inline(always)]
+fn draw_size(play: &movegen::Play, unknown: usize, bag_len: usize) -> usize {
+    let taken = match play {
+        movegen::Play::Place { word, .. } => word.iter().filter(|&&tile| tile != 0).count(),
+        movegen::Play::Exchange { tiles } => tiles.len(),
+    };
+    (taken + unknown).min(bag_len)
+}
+
+// the tiles of a bag (a count per tile)
+#[inline(always)]
+fn bag_len_of(bag: &[u8]) -> usize {
+    bag.iter().map(|&count| count as usize).sum()
+}
+
+// the set of tiles of a group from the tile at from on: as many of each as the
+// bag holds (a count per tile), the earliest first, until left are taken,
+// written over group; whether they all were
+#[inline(always)]
+fn fill_group(bag: &[u8], group: &mut [u8], from: usize, mut left: usize) -> bool {
+    for (g, &count) in group[from..].iter_mut().zip(&bag[from..]) {
+        let take = left.min(count as usize);
+        *g = take as u8;
+        left -= take;
+    }
+    left == 0
+}
+
+// the first set of n tiles a bag (a count per tile) may give first, the most
+// of its earliest tiles first, written over group (a count per tile); false
+// where the bag holds fewer
+fn first_group(bag: &[u8], n: usize, group: &mut Vec<u8>) -> bool {
+    group.clear();
+    group.resize(bag.len(), 0);
+    fill_group(bag, group, 0, n)
+}
+
+// the set after this one in first_group's order, by the set's tiles in tile
+// order (AA before AB before AC before BC), written over it; false after the
+// last
+fn next_group(bag: &[u8], group: &mut [u8]) -> bool {
+    // past i: the group's tiles, and the bag's
+    let (mut after, mut room) = (0usize, 0usize);
+    for i in (0..group.len()).rev() {
+        if group[i] > 0 && room > after {
+            group[i] -= 1;
+            return fill_group(bag, group, i + 1, after + 1);
+        }
+        after += group[i] as usize;
+        room += bag[i] as usize;
+    }
+    false
+}
+
+// how many grouped orders a class's moves are listed over in a split of this
+// bag (a count per tile), group the scratch
+fn class_count_of(bag: &[u8], class: usize, group: &mut Vec<u8>) -> usize {
+    let mut count = 0usize;
+    let mut more = first_group(bag, class.min(bag_len_of(bag)), group);
+    while more {
+        count = count.saturating_add(orders_left(bag, group));
+        more = next_group(bag, group);
+    }
+    count
+}
+
+// the place of a first group (a count per tile) among first_group's of a bag,
+// counted in the grouped orders before it (each the orders of what it leaves),
+// scratch the groups walked
+fn first_group_place(bag: &[u8], group: &[u8], scratch: &mut Vec<u8>) -> usize {
+    let mut before = 0usize;
+    let mut more = first_group(bag, bag_len_of(group), scratch);
+    while more && scratch[..] != group[..] {
+        before = before.saturating_add(orders_left(bag, scratch));
+        more = next_group(bag, scratch);
+    }
+    before
+}
+
+// how many orders the tiles of a bag less a group's (each a count per tile)
+// may come in, alike tiles not told apart
+fn orders_left(bag: &[u8], group: &[u8]) -> usize {
+    let mut left = 0;
+    (bag.iter().zip(group)).fold(1usize, |orders, (&b, &g)| {
+        let count = (b - g) as usize;
+        left += count;
+        orders.saturating_mul(binom(left, count) as usize)
+    })
+}
+
+// how many orders a bag's tiles (a count per tile) may come in, alike tiles
+// not told apart
+fn orders_of(bag: &[u8]) -> usize {
+    let mut left = 0;
+    (bag.iter()).fold(1usize, |orders, &count| {
+        left += count as usize;
+        orders.saturating_mul(binom(left, count as usize) as usize)
+    })
+}
+
+// the bag's tiles (a count per tile) in their first order, written over order:
+// each tile as many times as the bag holds it, in tile order
+fn first_order(bag: &[u8], order: &mut Vec<u8>) {
+    order.clear();
+    for (tile, &count) in (0u8..).zip(bag) {
+        order.extend(std::iter::repeat_n(tile, count as usize));
+    }
+}
+
+// the order after this one, alike tiles not told apart (each order of the bag
+// once), written over it; false after the last
+fn next_order(order: &mut [u8]) -> bool {
+    let Some(i) = (1..order.len()).rev().find(|&i| order[i - 1] < order[i]) else {
+        return false;
+    };
+    let j = (i..order.len())
+        .rev()
+        .find(|&j| order[j] > order[i - 1])
+        .unwrap();
+    order.swap(i - 1, j);
+    order[i..].reverse();
+    true
+}
+
 // how many deals give a draw from a pool, as each_split counts them
 #[inline(always)]
 fn draw_ways(pool: &[u8], drawn: &[u8]) -> u64 {
@@ -11852,9 +12609,40 @@ fn draw_ways(pool: &[u8], drawn: &[u8]) -> u64 {
 struct BagArena {
     tiles: usize,
     plies: Vec<PlyRoom>,
-    root: InBag,        // a root split's position
-    root_info: InfoSet, // what the mover knows there
+    root: InBag,         // a root split's position
+    root_info: InfoSet,  // what the mover knows there
+    root_room: RootRoom, // a root split's orders (Determinized)
+    walk: WalkRoom,      // a move's walk over its orders
+    line_held: Vec<u8>,  // line_play's: the shown tiles the first mover holds
+    line_rack: Vec<u8>,  // and the rest of its rack
     heap: Option<BagHeap>,
+}
+
+// what a root split's grouped orders are walked in (Determinized): an order,
+// the root mover's unknown tiles drawn, the bag less them, the tiles the
+// move's draw takes first, the bag less those too, and an order of that (each
+// tally a count per tile)
+struct RootRoom {
+    order: Vec<u8>,
+    drawn: Vec<u8>,
+    rest: Vec<u8>,
+    group: Vec<u8>,
+    left: Vec<u8>,
+    tail: Vec<u8>,
+}
+
+impl RootRoom {
+    // the room empty, holding nothing
+    fn new() -> Self {
+        Self {
+            order: Vec::new(),
+            drawn: Vec::new(),
+            rest: Vec::new(),
+            group: Vec::new(),
+            left: Vec::new(),
+            tail: Vec::new(),
+        }
+    }
 }
 
 // a ply's room: a count per tile for each of the bag a draw is made from, the
@@ -11915,6 +12703,10 @@ impl BagArena {
             plies: (0..=bag_len).map(|_| Self::room(tiles)).collect(),
             root: Default::default(),
             root_info: Default::default(),
+            root_room: RootRoom::new(),
+            walk: WalkRoom::new(),
+            line_held: Vec::new(),
+            line_rack: Vec::new(),
             heap: None,
         }
     }
@@ -12943,10 +13735,20 @@ where
         pool.copy_from_slice(&pos.bag);
         let mut drawn = self.arena.take(ply, DRAW);
         let mut walked = Ok(());
-        let mut more = first_draw(&pool, n, &mut drawn);
+        let known = !pos.order.is_empty();
+        if known {
+            // the order known: the one draw its next tiles make
+            drawn.fill(0);
+            let left = pos.order_left();
+            for &tile in &left[..n.min(left.len())] {
+                drawn[tile as usize] += 1;
+            }
+        }
+        let mut more = known || first_draw(&pool, n, &mut drawn);
         while more {
-            more = match f(self, pos, &drawn, draw_ways(&pool, &drawn)) {
-                Ok(true) => next_draw(&pool, &mut drawn),
+            let ways = if known { 1 } else { draw_ways(&pool, &drawn) };
+            more = match f(self, pos, &drawn, ways) {
+                Ok(true) => !known && next_draw(&pool, &mut drawn),
                 Ok(false) => false,
                 Err(e) => {
                     walked = Err(e);
@@ -13519,15 +14321,547 @@ where
         }
     }
 
+    // a move's orders walked as a tree of groups (EndgameSolver::peg_orders),
+    // in each split holding an order of at not walked yet, from pos (the
+    // split's position, made there), into results; the endgames solved within
+    // the limits given; whether a limit stopped it
+    fn group_orders(
+        &mut self,
+        r: &mut WalkRoom,
+        pos: &mut InBag,
+        (position, splits, play): Asked<'_>,
+        (class, at): (usize, std::ops::Range<usize>),
+        (results, limits): (&mut PegOrderResults, &Limits),
+    ) -> error::Returns<bool> {
+        let scoreless = scoreless_counts(position.scoreless);
+        let mut walk = GroupWalk {
+            class,
+            first: position.mover as usize,
+            lead: position.score_diff.raw(),
+            gained: [0, 0],
+            base: 0,
+            results,
+            r,
+            limits,
+        };
+        for (opp_rack, bag, _) in splits {
+            let count = class_count_of(bag, class, &mut walk.r.group);
+            let asked = walk.base < at.end && at.start < walk.base + count;
+            let base = walk.base;
+            if asked && walk.results.outcomes[base..base + count].contains(&UNWALKED) {
+                position.after_split(self.limits, scoreless, opp_rack, bag, pos)?;
+                walk.r.set_for(bag);
+                let orders = if position.model == PegModel::Determinized {
+                    // each grouped order of the split once, a row of its
+                    // tiles, the first group first
+                    let s = bag_len_of(bag);
+                    let r = &mut *walk.r;
+                    self.limits.room(&mut r.orders, count * s)?;
+                    self.limits.room(&mut r.places, count)?;
+                    let WalkRoom {
+                        orders,
+                        places,
+                        group,
+                        left,
+                        tail,
+                        order,
+                        ..
+                    } = r;
+                    let mut place = base;
+                    let mut more = first_group(bag, class.min(s), group);
+                    while more {
+                        left.clear();
+                        left.extend(bag.iter().zip(group.iter()).map(|(&b, &g)| b - g));
+                        first_order(left, tail);
+                        first_order(group, order);
+                        loop {
+                            orders.extend_from_slice(order);
+                            orders.extend_from_slice(tail);
+                            places.push(place);
+                            place += 1;
+                            if !next_order(tail) {
+                                break;
+                            }
+                        }
+                        more = next_group(bag, group);
+                    }
+                    Some((0, count))
+                } else {
+                    None
+                };
+                match self.group_walk(pos, &mut walk, Some(play), orders) {
+                    Ok(()) => {}
+                    Err(_) if self.limits.stopped.get() => return Ok(true),
+                    Err(e) => return Err(e),
+                }
+            }
+            walk.base += count;
+        }
+        Ok(false)
+    }
+
+    // the move a line makes at pos as the search's model makes it: under
+    // InfoSets, the one the search chooses for what the mover knows there (its
+    // lead this; the tiles the first mover's play challenged off showed still
+    // on its rack known to the other), else the one it chooses for the
+    // position
+    fn line_play(
+        &mut self,
+        pos: &mut InBag,
+        lead: i32,
+        first: usize,
+    ) -> error::Returns<movegen::Play> {
+        if self.model != PegModel::InfoSets {
+            return self.node_play(pos);
+        }
+        // the shown tiles the first mover holds yet
+        let mut held = std::mem::take(&mut self.arena.line_held);
+        let mut rack = std::mem::take(&mut self.arena.line_rack);
+        held.clear();
+        rack.clone_from(&pos.racks[first]);
+        for &tile in self.shown {
+            if let Some(at) = rack.iter().position(|&t| t == tile) {
+                rack.swap_remove(at);
+                held.push(tile);
+            }
+        }
+        held.sort_unstable();
+        let mut info = std::mem::take(&mut self.arena.root_info);
+        let found = (|| {
+            if pos.mover as usize == first {
+                info.of(self.limits, pos, lead, &held)?;
+            } else {
+                info.of(self.limits, pos, lead, &[])?;
+                info.known.clone_from(&held);
+            }
+            self.info_value(&info)?;
+            let key = info.key();
+            let play = self.valued.read(key, |shard| {
+                shard.infos.get(key).map(|entry| match entry {
+                    BagEntry::Valued(_, play, _) | BagEntry::First(play) => play.clone(),
+                })
+            });
+            play.ok_or_else(|| "a line: the search chose no move".into())
+        })();
+        self.arena.root_info = info;
+        self.arena.line_held = held;
+        self.arena.line_rack = rack;
+        found
+    }
+
+    // a move's groups walked on from pos (EndgameSolver::peg_orders): the move
+    // given, else the one the line's model makes here, under Determinized one
+    // for each of the orders still to come (orders, a range of the room's),
+    // the orders parted by the move the search chooses for each; at the game's
+    // end the lead written into each order the groups walked stand for
+    fn group_walk(
+        &mut self,
+        pos: &mut InBag,
+        w: &mut GroupWalk<'_>,
+        play: Option<&movegen::Play>,
+        orders: Option<(usize, usize)>,
+    ) -> error::Returns<()> {
+        if pos.bag_len() == 0 {
+            return self.group_end(pos, w, orders, true);
+        }
+        if let Some(play) = play {
+            return self.group_move(pos, w, (play, Some(w.class)), orders);
+        }
+        let Some((a, b)) = orders else {
+            let lead = w.lead_of(pos.mover);
+            let play = self.line_play(pos, lead, w.first)?;
+            return self.group_move(pos, w, (&play, None), None);
+        };
+        // each order's move, the moves told apart in the room from moves_at
+        // on, each order's pick of them from picks_at on
+        let s = w.bag_len();
+        let drawn = w.r.groups.len();
+        let (moves_at, picks_at) = (w.r.moves.len(), w.r.picks.len());
+        let found = (|| {
+            self.limits.room(&mut w.r.picks, b - a)?;
+            for k in a..b {
+                let WalkRoom {
+                    orders,
+                    under,
+                    under_at,
+                    known,
+                    ..
+                } = &mut *w.r;
+                known.clear();
+                known.extend_from_slice(&orders[k * s + drawn..(k + 1) * s]);
+                known.extend_from_slice(&under[*under_at..]);
+                pos.know_order(self.limits, known)?;
+                let chosen = self.node_play(pos);
+                pos.order.clear();
+                pos.taken = 0;
+                let chosen = chosen?;
+                let r = &mut *w.r;
+                let pick = match r.moves[moves_at..].iter().position(|play| *play == chosen) {
+                    Some(pick) => pick,
+                    None => {
+                        self.limits.room(&mut r.moves, 1)?;
+                        r.moves.push(chosen);
+                        r.moves.len() - moves_at - 1
+                    }
+                };
+                r.picks.push(pick);
+            }
+            let chose = w.r.moves.len() - moves_at;
+            for pick in 0..chose {
+                let play = w.r.moves[moves_at + pick].clone();
+                let part = if chose == 1 {
+                    (a, b)
+                } else {
+                    let r = &mut *w.r;
+                    self.limits.room(&mut r.orders, (b - a) * s)?;
+                    self.limits.room(&mut r.places, b - a)?;
+                    r.part((a, b), s, (picks_at, pick))
+                };
+                let walked = self.group_move(pos, w, (&play, None), Some(part));
+                if chose > 1 {
+                    w.r.orders.truncate(part.0 * s);
+                    w.r.places.truncate(part.0);
+                }
+                walked?;
+            }
+            Ok(())
+        })();
+        w.r.moves.truncate(moves_at);
+        w.r.picks.truncate(picks_at);
+        found
+    }
+
+    // the move made at pos in a move's walk, and each draw after it; the
+    // root's (its first group's size given) drawing the mover's unknown tiles
+    // with its own
+    fn group_move(
+        &mut self,
+        pos: &mut InBag,
+        w: &mut GroupWalk<'_>,
+        (play, root): (&movegen::Play, Option<usize>),
+        orders: Option<(usize, usize)>,
+    ) -> error::Returns<()> {
+        let player = pos.mover as usize;
+        let tiles = pos.bag.len();
+        match play {
+            movegen::Play::Place { word, score, .. } => {
+                let placed = word.iter().filter(|&&tile| tile != 0).count();
+                let n = root.unwrap_or(placed.min(pos.bag_len()));
+                let turn = pos.place(self.gc, play);
+                w.gained[player] += score.raw();
+                let walked =
+                    self.group_draws(pos, w, n, orders, &mut |this, pos, w, drawn, orders| {
+                        pos.draw(&w.r.tallies[drawn..drawn + tiles]);
+                        pos.next_turn();
+                        let walked = this.group_walk(pos, w, None, orders);
+                        pos.next_turn();
+                        pos.undraw(&w.r.tallies[drawn..drawn + tiles]);
+                        walked
+                    });
+                w.gained[player] -= score.raw();
+                pos.unplace(self.gc, play, turn);
+                walked
+            }
+            movegen::Play::Exchange { tiles: thrown } if thrown.is_empty() => {
+                // the root's pass draws the mover's unknown tiles first
+                if let Some(n) = root.filter(|&n| n > 0) {
+                    return self.group_draws(
+                        pos,
+                        w,
+                        n,
+                        orders,
+                        &mut |this, pos, w, drawn, orders| {
+                            pos.draw(&w.r.tallies[drawn..drawn + tiles]);
+                            let walked = this.group_pass(pos, w, orders);
+                            pos.undraw(&w.r.tallies[drawn..drawn + tiles]);
+                            walked
+                        },
+                    );
+                }
+                self.group_pass(pos, w, orders)
+            }
+            movegen::Play::Exchange { tiles: thrown } => {
+                let zeros = if self.gc.exchanges_are_zeros() {
+                    pos.zeros.saturating_add(1)
+                } else {
+                    0
+                };
+                let ends = scoreless_turns_end(self.gc, Some(&pos.board), 0, zeros);
+                let n = root.unwrap_or(thrown.len());
+                // the tiles thrown back, a tally on the room's stack
+                let put = w.r.tallies.len();
+                self.limits.room(&mut w.r.tallies, tiles)?;
+                w.r.tallies.resize(put + tiles, 0);
+                for &tile in thrown.iter() {
+                    w.r.tallies[put + tile as usize] += 1;
+                }
+                let walked =
+                    self.group_draws(pos, w, n, orders, &mut |this, pos, w, drawn, orders| {
+                        let turn = {
+                            let tallies = &w.r.tallies;
+                            let (drawn, put) =
+                                (&tallies[drawn..drawn + tiles], &tallies[put..put + tiles]);
+                            pos.exchange(drawn, put, zeros)
+                        };
+                        // the tiles thrown back go under the rest
+                        this.limits.room(&mut w.r.under, thrown.len())?;
+                        w.r.under.extend_from_slice(thrown);
+                        let walked = if ends {
+                            this.group_end(pos, w, orders, false)
+                        } else {
+                            pos.next_turn();
+                            let walked = this.group_walk(pos, w, None, orders);
+                            pos.next_turn();
+                            walked
+                        };
+                        let under = w.r.under.len();
+                        w.r.under.truncate(under - thrown.len());
+                        let tallies = &w.r.tallies;
+                        pos.unexchange(
+                            &tallies[drawn..drawn + tiles],
+                            &tallies[put..put + tiles],
+                            turn,
+                        );
+                        walked
+                    });
+                w.r.tallies.truncate(put);
+                walked
+            }
+        }
+    }
+
+    // a pass at pos in a move's walk: the game's end where it ends it, else
+    // the walk on from the other's turn
+    fn group_pass(
+        &mut self,
+        pos: &mut InBag,
+        w: &mut GroupWalk<'_>,
+        orders: Option<(usize, usize)>,
+    ) -> error::Returns<()> {
+        if pos.a_pass_ends(self.gc) {
+            return self.group_end(pos, w, orders, false);
+        }
+        let turn = pos.pass();
+        pos.next_turn();
+        let walked = self.group_walk(pos, w, None, orders);
+        pos.next_turn();
+        pos.set_turn(turn);
+        walked
+    }
+
+    // each draw of n tiles at pos in a move's walk, one group each, to f with
+    // the tiles drawn (a tally on the room's stack, at the place given) and
+    // the orders still to come after it: under Determinized the orders parted
+    // by the tiles their next n make; else each set of n the split's tiles
+    // left may make (those thrown back drawn last, in their order)
+    fn group_draws(
+        &mut self,
+        pos: &mut InBag,
+        w: &mut GroupWalk<'_>,
+        n: usize,
+        orders: Option<(usize, usize)>,
+        f: &mut impl FnMut(
+            &mut Self,
+            &mut InBag,
+            &mut GroupWalk<'_>,
+            usize,
+            Option<(usize, usize)>,
+        ) -> error::Returns<()>,
+    ) -> error::Returns<()> {
+        let tiles = pos.bag.len();
+        let s = w.bag_len();
+        let drawn = w.r.groups.len();
+        // the split's tiles the draw takes, then those thrown back
+        let firsts = n.min(s - drawn);
+        let late = (n - firsts).min(w.r.under.len() - w.r.under_at);
+        let (tallies_at, picks_at) = (w.r.tallies.len(), w.r.picks.len());
+        let found = (|| {
+            match orders {
+                Some((a, b)) => {
+                    // each order's draw from the split as a tally, the kinds
+                    // told apart kept in a row from tallies_at on
+                    let r = &mut *w.r;
+                    self.limits.room(&mut r.tallies, (b - a + 2) * tiles)?;
+                    self.limits.room(&mut r.picks, b - a)?;
+                    let mut kinds = 0;
+                    for k in a..b {
+                        let slot = r.tallies.len();
+                        r.tallies.resize(slot + tiles, 0);
+                        for i in k * s + drawn..k * s + drawn + firsts {
+                            let tile = r.orders[i] as usize;
+                            r.tallies[slot + tile] += 1;
+                        }
+                        let kind = (0..kinds).find(|&d| {
+                            let seen = tallies_at + d * tiles;
+                            r.tallies[seen..seen + tiles] == r.tallies[slot..slot + tiles]
+                        });
+                        let pick = match kind {
+                            Some(d) => {
+                                r.tallies.truncate(slot);
+                                d
+                            }
+                            None => {
+                                kinds += 1;
+                                kinds - 1
+                            }
+                        };
+                        r.picks.push(pick);
+                    }
+                    for kind in 0..kinds {
+                        let r = &mut *w.r;
+                        let seen = tallies_at + kind * tiles;
+                        // the draw: the group's tiles and those from under
+                        let at = r.tallies.len();
+                        r.tallies.extend_from_within(seen..seen + tiles);
+                        let before = r.groups.len();
+                        for tile in 0..tiles {
+                            let count = r.tallies[seen + tile] as usize;
+                            r.groups.extend(std::iter::repeat_n(tile as u8, count));
+                        }
+                        for i in 0..late {
+                            let tile = r.under[r.under_at + i] as usize;
+                            r.tallies[at + tile] += 1;
+                        }
+                        r.ends.push(r.groups.len());
+                        r.under_at += late;
+                        let part = if kinds == 1 {
+                            (a, b)
+                        } else {
+                            self.limits.room(&mut r.orders, (b - a) * s)?;
+                            self.limits.room(&mut r.places, b - a)?;
+                            r.part((a, b), s, (picks_at, kind))
+                        };
+                        let walked = f(self, pos, w, at, Some(part));
+                        let r = &mut *w.r;
+                        if kinds > 1 {
+                            r.orders.truncate(part.0 * s);
+                            r.places.truncate(part.0);
+                        }
+                        r.under_at -= late;
+                        r.ends.pop();
+                        r.groups.truncate(before);
+                        r.tallies.truncate(at);
+                        walked?;
+                    }
+                    Ok(())
+                }
+                None => {
+                    // the pool (the bag less the tiles thrown back still in
+                    // it), a draw from it, and the draw with those from under
+                    let r = &mut *w.r;
+                    self.limits.room(&mut r.tallies, 3 * tiles)?;
+                    let pool = tallies_at;
+                    r.tallies.extend_from_slice(&pos.bag);
+                    for i in r.under_at..r.under.len() {
+                        let tile = r.under[i] as usize;
+                        r.tallies[pool + tile] -= 1;
+                    }
+                    let (draw, at) = (pool + tiles, pool + 2 * tiles);
+                    r.tallies.resize(at + tiles, 0);
+                    let mut more = {
+                        let (from, into) = r.tallies[pool..].split_at_mut(tiles);
+                        first_draw(from, firsts, &mut into[..tiles])
+                    };
+                    while more {
+                        let r = &mut *w.r;
+                        r.tallies.copy_within(draw..draw + tiles, at);
+                        let before = r.groups.len();
+                        for tile in 0..tiles {
+                            let count = r.tallies[draw + tile] as usize;
+                            r.groups.extend(std::iter::repeat_n(tile as u8, count));
+                        }
+                        for i in 0..late {
+                            let tile = r.under[r.under_at + i] as usize;
+                            r.tallies[at + tile] += 1;
+                        }
+                        r.ends.push(r.groups.len());
+                        r.under_at += late;
+                        let walked = f(self, pos, w, at, None);
+                        let r = &mut *w.r;
+                        r.under_at -= late;
+                        r.ends.pop();
+                        r.groups.truncate(before);
+                        walked?;
+                        more = {
+                            let (from, into) = r.tallies[pool..].split_at_mut(tiles);
+                            next_draw(from, &mut into[..tiles])
+                        };
+                    }
+                    Ok(())
+                }
+            }
+        })();
+        w.r.tallies.truncate(tallies_at);
+        w.r.picks.truncate(picks_at);
+        found
+    }
+
+    // a move's walk at the game's end, or at the bag's emptying (then the
+    // endgame's best line followed to the end): the first mover's lead there
+    // written into every order the groups walked stand for (orders, under
+    // Determinized), unless each has its result already (a walk going on where
+    // it stopped)
+    fn group_end(
+        &mut self,
+        pos: &mut InBag,
+        w: &mut GroupWalk<'_>,
+        orders: Option<(usize, usize)>,
+        bag_empty: bool,
+    ) -> error::Returns<()> {
+        let open = match orders {
+            Some((a, b)) => {
+                (w.r.places[a..b].iter()).any(|&place| w.results.outcomes[place] == UNWALKED)
+            }
+            None => {
+                let outcomes = &w.results.outcomes;
+                let mut open = false;
+                each_order(w.r, w.class, w.base, |place| {
+                    open |= outcomes[place] == UNWALKED;
+                });
+                open
+            }
+        };
+        if !open {
+            return Ok(());
+        }
+        let gained = if bag_empty {
+            let WalkRoom {
+                end, plays, line, ..
+            } = &mut *w.r;
+            end.clone_from(pos);
+            plays.clear();
+            self.line_to_end(end, plays, w.gained, (line, w.limits))?
+        } else {
+            counted_at_end(self.gc, w.gained, &pos.racks, None)
+        };
+        let lead = i64::from(w.lead) + i64::from(gained[w.first]) - i64::from(gained[w.first ^ 1]);
+        let (outcome, lead) = (outcome_of(lead), lead_within(lead));
+        let results = &mut *w.results;
+        match orders {
+            Some((a, b)) => {
+                for &place in &w.r.places[a..b] {
+                    results.outcomes[place] = outcome;
+                    results.leads[place] = lead;
+                }
+            }
+            None => each_order(w.r, w.class, w.base, |place| {
+                results.outcomes[place] = outcome;
+                results.leads[place] = lead;
+            }),
+        }
+        Ok(())
+    }
+
     // a move and the line after it for one order of the bag's tiles
     // (EndgameSolver::peg_line, whose limits the endgame's solve takes): each
     // play with its player, and the points each player gains to the game's end
     fn line_for_order(
         &mut self,
         pos: &mut InBag,
-        (play, order): (&movegen::Play, &[u8]),
+        (play, order, lead, root): (&movegen::Play, &[u8], i32, usize),
         (room, limits): (&mut LineRoom, &Limits),
     ) -> error::Returns<OrderLine> {
+        let first = pos.mover as usize;
         let tiles = self.gc.alphabet().len() as usize;
         // the tiles as a tally, in place
         let tally = |tally: &mut Vec<u8>, drawn: &[u8]| {
@@ -13551,23 +14885,42 @@ where
         let mut plays = Vec::new();
         let mut gained = [0i32; 2];
         let mut next = Some(play.clone());
+        // the root's draw: its first group, the mover's unknown tiles with it
+        let mut first_draw = Some(root);
         while pos.bag_len() > 0 {
             let play = match next.take() {
                 Some(play) => play,
-                None => self.node_play(pos)?,
+                None => {
+                    // the mover's lead now, from the first mover's lead before
+                    let gain = gained[first] - gained[first ^ 1];
+                    let lead = lead + gain;
+                    let lead = if pos.mover as usize == first {
+                        lead
+                    } else {
+                        -lead
+                    };
+                    self.line_play(pos, lead, first)?
+                }
             };
             let player = pos.mover;
             match &play {
                 movegen::Play::Place { word, score, .. } => {
                     gained[player as usize] += score.raw();
                     let placed = word.iter().filter(|&&tile| tile != 0).count();
-                    let to = (at + placed).min(order.len());
+                    let to = (at + first_draw.take().unwrap_or(placed)).min(order.len());
                     pos.place(self.gc, &play);
                     tally(drawn_tally, &order[at..to]);
                     pos.draw(drawn_tally);
                     at = to;
                 }
                 movegen::Play::Exchange { tiles: thrown } if thrown.is_empty() => {
+                    // the root's pass draws the mover's unknown tiles first
+                    if let Some(n) = first_draw.take().filter(|&n| n > 0) {
+                        let to = (at + n).min(order.len());
+                        tally(drawn_tally, &order[at..to]);
+                        pos.draw(drawn_tally);
+                        at = to;
+                    }
                     let ends = pos.a_pass_ends(self.gc);
                     plays.push((player, play));
                     if ends {
@@ -13583,7 +14936,8 @@ where
                     } else {
                         0
                     };
-                    let to = (at + thrown.len()).min(order.len());
+                    let n = first_draw.take().unwrap_or(thrown.len());
+                    let to = (at + n).min(order.len());
                     tally(drawn_tally, &order[at..to]);
                     tally(thrown_tally, thrown);
                     pos.exchange(drawn_tally, thrown_tally, zeros);
@@ -13598,9 +14952,23 @@ where
             plays.push((player, play));
             pos.next_turn();
         }
-        // the bag empty: the endgame's best line, solved again from where a
-        // line read from the table stops short of the game's end (the table
-        // also holds values the passes searched less deep)
+        // the bag empty: the endgame's best line
+        let gained = self.line_to_end(pos, &mut plays, gained, (line, limits))?;
+        Ok((plays, gained))
+    }
+
+    // the endgame's best line from pos, its bag empty, to the game's end, its
+    // plays pushed on plays, from what each player has gained so far: what
+    // each has gained at the end. Solved again from where a line read from the
+    // table stops short of the game's end (the table also holds values the
+    // passes searched less deep)
+    fn line_to_end(
+        &mut self,
+        pos: &mut InBag,
+        plays: &mut Vec<(u8, movegen::Play)>,
+        mut gained: [i32; 2],
+        (line, limits): (&mut Vec<(equity::Equity, movegen::Play)>, &Limits),
+    ) -> error::Returns<[i32; 2]> {
         loop {
             self.sub.init_after_scoreless_turns(
                 &pos.board,
@@ -13625,14 +14993,14 @@ where
                     plays.push((player, play));
                     if pos.racks[player as usize].is_empty() {
                         let out = Some(player as usize);
-                        return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, out)));
+                        return Ok(counted_at_end(self.gc, gained, &pos.racks, out));
                     }
                 } else {
                     plays.push((player, play));
                     let (passes, zeros) =
                         (pos.passes.saturating_add(1), pos.zeros.saturating_add(1));
                     if scoreless_turns_end(self.gc, Some(&pos.board), passes, zeros) {
-                        return Ok((plays, counted_at_end(self.gc, gained, &pos.racks, None)));
+                        return Ok(counted_at_end(self.gc, gained, &pos.racks, None));
                     }
                     pos.pass();
                 }
@@ -21020,6 +22388,189 @@ mod tests {
         assert!(cut > 0);
     }
 
+    // the moves taking as many tiles from the bag share their grouped orders,
+    // listed once a class: the first group the set of tiles their draw takes,
+    // then the rest in order, by the first group's tiles in tile order then
+    // the rest's, each standing for its told-apart orders, which add up to
+    // bag_orders; so with three tiles in the bag a move taking two has [AB]C,
+    // [AC]B, and [BC]A, each standing for two. A move's results come one to
+    // its class's grouped order, and under Determinized its chance to win is
+    // the share of the told-apart orders it wins, a tie counting half
+    #[test]
+    fn a_moves_results_come_one_to_its_class_grouped_order() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0; gc.alphabet().len() as usize];
+        for tile in [5, 8, 19, 20, 1] {
+            unseen_tally[tile] += 1;
+        }
+        let models = [
+            super::PegModel::InfoSets,
+            super::PegModel::Determinized,
+            super::PegModel::RandomDraws,
+        ];
+        for model in models {
+            let mut position =
+                bag_position(&board, &[5, 1, 20], &unseen_tally, 3, equity::Equity::ZERO);
+            position.model = model.clone();
+            let choices = super::PegBagChoices {
+                part: (0, 1),
+                estimates: false,
+                cuts: false,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Every,
+            };
+            let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+            let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]))
+                .unwrap()
+                .unwrap();
+            // ten splits of three distinct tiles: as many groups as tiles
+            // drawn first may be chosen, times the orders of the rest
+            for (class, count, told_each) in [(0, 60, 1), (1, 60, 1), (2, 30, 2), (3, 10, 6)] {
+                assert_eq!(progress.class_count(class), count, "{class}");
+                let (mut listed, mut told_apart) = (Vec::new(), 0);
+                progress.class_orders(class, 0, |at, first, rest, told, deals| {
+                    assert_eq!(at, listed.len());
+                    assert_eq!(told, told_each, "{class}");
+                    listed.push((first.to_vec(), rest.to_vec()));
+                    told_apart += told * deals;
+                    true
+                });
+                assert_eq!(told_apart, progress.bag_orders(), "{class}");
+                // each split's by the first group's tiles, then the rest's
+                for pair in listed.chunks(count / 10).flat_map(|split| split.windows(2)) {
+                    assert!(pair[0] < pair[1], "{class} {pair:?}");
+                }
+            }
+            for valued in &result.moves {
+                let class = progress.draw_class(&valued.play);
+                let mut results = super::PegOrderResults::NONE;
+                let done = (egs.peg_orders(
+                    &mut progress,
+                    &valued.play,
+                    0..usize::MAX,
+                    &super::Limits::NONE,
+                    &mut results,
+                ))
+                .unwrap();
+                assert!(done);
+                assert_eq!(results.outcomes.len(), progress.class_count(class));
+                if model == super::PegModel::Determinized {
+                    let won = progress.orders_won(class, &results) / progress.bag_orders() as f64;
+                    assert!(
+                        (won - valued.win_pct).abs() < 1e-9,
+                        "{won} {}",
+                        valued.win_pct
+                    );
+                }
+            }
+        }
+    }
+
+    // determinized draws the mover's unknown tiles with its first group: a
+    // move's orders and lines are walked, refusing no rack known in part, and
+    // its chance to win is the share of the told-apart orders it wins
+    #[test]
+    fn determinized_walks_a_movers_unknown_tiles_with_its_first_group() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];
+        for tile in [1, 8, 20, 20] {
+            unseen_tally[tile] += 1; // A H T T
+        }
+        let mut position = bag_position(&board, &[2, 2], &unseen_tally, 3, equity::Equity::ZERO);
+        position.model = super::PegModel::Determinized;
+        let choices = super::PegBagChoices {
+            part: (0, 1),
+            estimates: false,
+            cuts: false,
+            mover_unknown: 1,
+            roots: super::PegBagRoots::Every,
+        };
+        let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+        let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]))
+            .unwrap()
+            .unwrap();
+        assert!(result.exact);
+        assert!(!result.moves.is_empty());
+        for valued in &result.moves {
+            let class = progress.draw_class(&valued.play);
+            let mut results = super::PegOrderResults::NONE;
+            let done = (egs.peg_orders(
+                &mut progress,
+                &valued.play,
+                0..usize::MAX,
+                &super::Limits::NONE,
+                &mut results,
+            ))
+            .unwrap();
+            assert!(done);
+            let won = progress.orders_won(class, &results) / progress.bag_orders() as f64;
+            assert!(
+                (won - valued.win_pct).abs() < 1e-9,
+                "{won} {}",
+                valued.win_pct
+            );
+            // the first order's line ends as its result says
+            let mut order = Vec::new();
+            progress.class_orders(class, 0, |_, first, rest, _, _| {
+                order.extend_from_slice(first);
+                order.extend_from_slice(rest);
+                false
+            });
+            let line =
+                (egs.peg_line(&mut progress, &valued.play, &order, &super::Limits::NONE)).unwrap();
+            let outcome = match results.outcomes[0] {
+                b'W' => std::cmp::Ordering::Greater,
+                b'T' => std::cmp::Ordering::Equal,
+                _ => std::cmp::Ordering::Less,
+            };
+            assert_eq!(line.outcome, outcome);
+        }
+    }
+
+    // groups go on along a line: with the tiles A to G in the bag, a move
+    // playing three tiles draws [ABC], and a reply playing three [DEF], so the
+    // line is [ABC][DEF]G, one walk standing for every order of ABC and of DEF
+    // (36 told-apart orders), written into the six orders of its class's list
+    // it stands for: [ABC], then D, E, and F in each of their orders, then G
+    #[test]
+    fn a_line_groups_each_draw_by_the_tiles_its_move_played() {
+        let bag = [0, 1, 1, 1, 1, 1, 1, 1]; // A to G, one each
+        let mut room = super::WalkRoom::new();
+        room.set_for(&bag);
+        room.groups.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+        room.ends.extend_from_slice(&[3, 6]);
+        let mut at = Vec::new();
+        super::each_order(&mut room, 3, 0, |place| at.push(place));
+        at.sort_unstable();
+        assert_eq!(at, [0, 2, 6, 8, 12, 14]);
+        // each of those orders stands for every order of its first group
+        let told = super::orders_of(&[0, 1, 1, 1, 0, 0, 0, 0]);
+        assert_eq!(at.len() * told, 36);
+        // its class lists [ABC] first, then the rest's orders in tile order
+        let mut group = Vec::new();
+        assert!(super::first_group(&bag, 3, &mut group));
+        let listed = (group.clone(), super::orders_left(&bag, &group));
+        assert_eq!(listed, (vec![0, 1, 1, 1, 0, 0, 0, 0], 24));
+    }
+
     #[test]
     fn a_bag_search_marks_its_cut_rows() {
         let gc = game_config::make_english_game_config();
@@ -21837,6 +23388,8 @@ mod tests {
             zeros: 0,
             answering: false,
             exchanges: [0, 0],
+            order: Vec::new(),
+            taken: 0,
         };
         let pass = movegen::Play::Exchange {
             tiles: [][..].into(),
@@ -22893,6 +24446,8 @@ mod tests {
                     zeros: 0,
                     answering: false,
                     exchanges: [0, 0],
+                    order: Vec::new(),
+                    taken: 0,
                 };
                 let value = bag_reference_move(&mut reference, &pos, play);
                 sum += *ways as f64 * (value + 1000.0);
@@ -23152,6 +24707,8 @@ mod tests {
                     zeros: 0,
                     answering: false,
                     exchanges: [0, 0],
+                    order: Vec::new(),
+                    taken: 0,
                 };
                 let mut info = super::InfoSet::default();
                 let limits = super::BagLimits::new(&super::Limits::NONE, None);
@@ -23266,6 +24823,8 @@ mod tests {
                         zeros: 0,
                         answering: false,
                         exchanges: [0, 0],
+                        order: Vec::new(),
+                        taken: 0,
                     };
                     let mut info = super::InfoSet::default();
                     let limits = super::BagLimits::new(&super::Limits::NONE, None);
@@ -23653,6 +25212,8 @@ mod tests {
                     super::PegModel::InfoSets => {
                         assert_eq!((earlier.win_pct, earlier.expected_margin), (0.25, e(-1250)));
                     }
+                    // not among the models this test asks
+                    super::PegModel::Determinized => {}
                 }
             }
         }
@@ -24154,6 +25715,8 @@ mod tests {
                     zeros: 0,
                     answering: false,
                     exchanges: [0, 0],
+                    order: Vec::new(),
+                    taken: 0,
                 };
                 let mut info = super::InfoSet::default();
                 info.of(&limits, &pos, 0, &sorted).unwrap();
@@ -24431,6 +25994,8 @@ mod tests {
                     zeros: 0,
                     answering: false,
                     exchanges: [0, 0],
+                    order: Vec::new(),
+                    taken: 0,
                 };
                 sum +=
                     *ways as f64 * bag_reference_move_to(&mut reference, &pos, &valued.play, 0, 2);
