@@ -464,7 +464,13 @@ fn run_line(
             "wait" => {
                 let waiting = match &strings[1..] {
                     [] => Waiting::Jobs,
-                    [_] => Waiting::Job(job_number(&strings, "wait [N]")?),
+                    [_] => {
+                        let n = job_number(&strings, "wait [N]")?;
+                        if !session.has_job(n) && !shell.files.iter().any(|file| file.number == n) {
+                            return Err(format!("no job {n}").into());
+                        }
+                        Waiting::Job(n)
+                    }
                     _ => return Err("wait [N]".into()),
                 };
                 match (typed, shell.files.front_mut()) {
