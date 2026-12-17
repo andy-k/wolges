@@ -5,7 +5,7 @@
 use crate::run_line::{self, note_input, read_input, run_line};
 use rand::prelude::*;
 use std::io::Write as _;
-use wolges::{census, error, game_config, game_state, klv, kwg, move_picker, movegen};
+use wolges::{census, error, game_config, game_state, klv, kwg, movegen};
 
 // the generator the tasks draw with. another can take its place if it
 // implements Streams and CopyState.
@@ -269,16 +269,6 @@ pub fn write_run_line(args: &[std::ffi::OsString]) -> error::Returns<()> {
     Ok(())
 }
 
-#[inline(always)]
-pub fn checked_rounded_millipoints(value: f64) -> error::Returns<i32> {
-    let value = value.round();
-    if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) {
-        Ok(value as i32)
-    } else {
-        Err(format!("{value} millipoints does not fit in i32").into())
-    }
-}
-
 // https://doi.org/10.1145/2714064.2660195
 // https://prng.di.unimi.it/splitmix64.c
 #[inline]
@@ -286,26 +276,6 @@ pub const fn census_mix64(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
     z ^ (z >> 31)
-}
-
-#[derive(Clone, clap::ValueEnum)]
-pub enum SeatPicker {
-    Hasty,
-    Dynamic,
-    Simmer,
-    SimmerDynamicRoot, // a simmer whose field is ranked by dynamic leaves
-    Deft,
-}
-
-#[inline]
-pub fn picker_name(picker: SeatPicker) -> &'static str {
-    match picker {
-        SeatPicker::Hasty => "hasty",
-        SeatPicker::Dynamic => "dynamic",
-        SeatPicker::Simmer => "simmer",
-        SeatPicker::SimmerDynamicRoot => "simmer-dynamic-root",
-        SeatPicker::Deft => "deft",
-    }
 }
 
 #[inline]
@@ -332,86 +302,6 @@ pub fn lexicon_holds<N: kwg::Node>(kwg: &kwg::Kwg<N>, jumbled: bool, word: &mut 
         }
     }
     kwg.0[(p).cast_unsigned() as usize].accepts()
-}
-
-pub struct SeatParams<'a> {
-    pub dynamic_leaves: Option<klv::DynamicLeavesRef<'a>>,
-    pub simmer_params: move_picker::SimmerParams<'a>,
-    pub deft_window: i32,
-}
-
-#[inline]
-pub fn seat_picker<
-    'a,
-    N: kwg::Node + Send + Sync + 'static,
-    L: kwg::Node + Send + Sync + 'static,
->(
-    picker: SeatPicker,
-    game_config: &'a std::sync::Arc<game_config::GameConfig>,
-    vocab: &'a wolges::movegen::Vocab<N>,
-    klv: &'a std::sync::Arc<klv::Klv<L>>,
-    SeatParams {
-        dynamic_leaves,
-        simmer_params,
-        deft_window,
-    }: SeatParams<'a>,
-) -> move_picker::MovePicker<'a, N, L> {
-    // the seat's positional term, which every picker takes
-    let move_picker::SimmerParams {
-        num_sim_iters,
-        num_sim_plies,
-        sim_threads,
-        win_pct_table,
-        quiet,
-        memory,
-        positional,
-        dynamic_root: _,
-        turn_time,
-        endgame_search,
-        emptying_search,
-        exact_emptying,
-    } = simmer_params;
-    match (picker.clone(), positional) {
-        (SeatPicker::Hasty, None) => move_picker::MovePicker::Hasty,
-        (SeatPicker::Hasty, Some(term)) => {
-            move_picker::MovePicker::Positional(Box::new(move_picker::Positional::new(None, term)))
-        }
-        (SeatPicker::Deft, positional) => {
-            move_picker::MovePicker::Deft(move_picker::Deft::new(deft_window, positional))
-        }
-        (SeatPicker::Dynamic, None) => move_picker::MovePicker::Dynamic(dynamic_leaves.unwrap()),
-        (SeatPicker::Dynamic, Some(term)) => move_picker::MovePicker::Positional(Box::new(
-            move_picker::Positional::new(Some(dynamic_leaves.unwrap()), term),
-        )),
-        // reseeded before each of its turns, so its first generator is fixed
-        // rather than drawn from the system
-        (SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot, positional) => {
-            let simmer = move_picker::Simmer::with_rng(
-                game_config,
-                vocab,
-                klv,
-                move_picker::SimmerParams {
-                    num_sim_iters,
-                    num_sim_plies,
-                    sim_threads,
-                    win_pct_table,
-                    quiet,
-                    memory,
-                    positional,
-                    dynamic_root: match picker {
-                        SeatPicker::SimmerDynamicRoot => Some(dynamic_leaves.unwrap()),
-                        _ => None,
-                    },
-                    turn_time,
-                    endgame_search,
-                    emptying_search,
-                    exact_emptying,
-                },
-                wolges::simmer::DefaultRng::seed_from_u64(0),
-            );
-            move_picker::MovePicker::Simmer(Box::new(simmer))
-        }
-    }
 }
 
 // a bulk tool's generator (autoplay's and gilles's), its max_gen 1 plays made

@@ -21,13 +21,13 @@ mod game_args;
 mod leave_shared;
 mod run_line;
 use leave_shared::{
-    BulkGenerator, CompareMoveGenerator, GameRng, SeatParams, SeatPicker, Streams,
-    boxed_stdout_or_stderr, census_mix64, checked_rounded_millipoints, claim_output_path,
-    compare_hasty_params, full_rack_values, lexicon_holds, make_reader, make_writer, picker_name,
-    read_klv, read_kwg, run_stamp, seat_picker, seed_or_random, use_writer, write_run_line,
+    BulkGenerator, CompareMoveGenerator, GameRng, Streams, boxed_stdout_or_stderr, census_mix64,
+    claim_output_path, compare_hasty_params, full_rack_values, lexicon_holds, make_reader,
+    make_writer, read_klv, read_kwg, run_stamp, seed_or_random, use_writer, write_run_line,
     write_whole, write_whole_claimed,
 };
 use run_line::read_input;
+use wolges::move_picker::{BotArgs, BotTables, EndPicker, SeatPicker, picker_name};
 
 static BASE62: &[u8; 62] = b"\
 0123456789\
@@ -419,6 +419,43 @@ struct Compare {
     sim_threads: std::num::NonZeroUsize,
     #[arg(long, help = "print no progress")]
     quiet: bool,
+}
+
+impl Compare {
+    // each seat's bot, made of its p0- or p1- settings: the one place they are
+    // taken
+    fn bots(&self) -> [BotArgs; 2] {
+        [
+            BotArgs {
+                picker: self.p0_picker.clone(),
+                win_pct: self.p0_win_pct.clone(),
+                plies: self.p0_plies,
+                iters: self.p0_iters,
+                time_ms: self.p0_time_ms,
+                fuzz_by_bag: self.p0_fuzz_by_bag,
+                rollout_pool: self.p0_rollout_pool,
+                preempty: self.p0_preempty,
+                preempty_final: self.p0_preempty_final,
+                window: self.p0_window,
+                positional: self.p0_positional.clone(),
+                endgame: self.p0_endgame.clone(),
+            },
+            BotArgs {
+                picker: self.p1_picker.clone(),
+                win_pct: self.p1_win_pct.clone(),
+                plies: self.p1_plies,
+                iters: self.p1_iters,
+                time_ms: self.p1_time_ms,
+                fuzz_by_bag: self.p1_fuzz_by_bag,
+                rollout_pool: self.p1_rollout_pool,
+                preempty: self.p1_preempty,
+                preempty_final: self.p1_preempty_final,
+                window: self.p1_window,
+                positional: self.p1_positional.clone(),
+                endgame: self.p1_endgame.clone(),
+            },
+        ]
+    }
 }
 
 #[derive(clap::Args)]
@@ -884,33 +921,13 @@ fn run(
             )
         }
         Task::Compare(a) => {
-            // a deft seat's window, in points to milli-points: 1 point unless
-            // given, and given for no seat that is never deft
-            let window = |w: Option<f64>, deft: bool| -> error::Returns<i32> {
-                if w.is_some() && !deft {
-                    wolges::return_error!(
-                        "--p0-window and --p1-window are for a seat that is deft at some point"
-                            .to_string()
-                    );
-                }
-                match w {
-                    None => Ok(move_picker::DEFAULT_DEFT_WINDOW),
-                    Some(w) if w.is_finite() && w >= 0.0 => {
-                        checked_rounded_millipoints(w * f64::from(equity::SCALE))
-                    }
-                    Some(_) => wolges::return_error!(
-                        "a deft seat's window is points, 0 or more".to_string()
-                    ),
-                }
-            };
-            let p0_window = window(
-                a.p0_window,
-                ever_deft(a.p0_picker.clone(), a.p0_endgame.clone()),
-            )?;
-            let p1_window = window(
-                a.p1_window,
-                ever_deft(a.p1_picker.clone(), a.p1_endgame.clone()),
-            )?;
+            let bots = a.bots();
+            for bot in &bots {
+                bot.deft_window()?;
+                bot.preempty_mode()?;
+                bot.turn_time()?;
+                bot.check_simmer_settings()?;
+            }
             let positional = |path: Option<String>| -> error::Returns<_> {
                 match path {
                     None => Ok(None),
@@ -921,7 +938,10 @@ fn run(
                     }
                 }
             };
-            let positional = [positional(a.p0_positional)?, positional(a.p1_positional)?];
+            let positional = [
+                positional(bots[0].positional.clone())?,
+                positional(bots[1].positional.clone())?,
+            ];
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let (klv0, klv1) = read_klv_pair_with_racks(
                 &game_config,
@@ -930,84 +950,18 @@ fn run(
                 a.racks0.as_deref().or(a.racks.as_deref()),
                 a.racks1.as_deref().or(a.racks.as_deref()),
             )?;
-            let preempty = [
-                (a.p0_preempty, a.p0_preempty_final),
-                (a.p1_preempty, a.p1_preempty_final),
-            ]
-            .map(|(enabled, final_pick)| {
-                if final_pick {
-                    move_picker::PreemptyMode::WithSimmerRoot
-                } else if enabled {
-                    move_picker::PreemptyMode::Static
-                } else {
-                    move_picker::PreemptyMode::Off
-                }
+            let hasty_only = bots.iter().all(|bot| {
+                bot.hasty_throughout()
+                    && bot.positional.is_none()
+                    && !bot.preempty
+                    && !bot.preempty_final
             });
-            #[cfg(target_family = "wasm")]
-            if preempty
-                .iter()
-                .any(|mode| !matches!(mode, move_picker::PreemptyMode::Off))
-            {
-                wolges::return_error!("the pre-empty pick requires a native build".to_string());
-            }
-            let hasty_only = hasty_throughout(a.p0_picker.clone(), a.p0_endgame.clone())
-                && hasty_throughout(a.p1_picker.clone(), a.p1_endgame.clone())
-                && positional.iter().all(Option::is_none)
-                && preempty
-                    .iter()
-                    .all(|mode| matches!(mode, move_picker::PreemptyMode::Off));
-            let turn_times = [
-                (a.p0_picker.clone(), a.p0_time_ms),
-                (a.p1_picker.clone(), a.p1_time_ms),
-            ]
-            .map(|(picker, time)| -> error::Returns<_> {
-                if time.is_some()
-                    && !matches!(picker, SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot)
-                {
-                    wolges::return_error!(
-                        "a decision time budget requires a simmer picker".to_string()
-                    );
-                }
-                Ok(time.map(|ms| std::time::Duration::from_millis(ms.get())))
-            });
-            let [p0_time, p1_time] = turn_times;
-            for (picker, by_bag) in [
-                (a.p0_picker.clone(), a.p0_fuzz_by_bag),
-                (a.p1_picker.clone(), a.p1_fuzz_by_bag),
-            ] {
-                if by_bag && !matches!(picker, SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot) {
-                    wolges::return_error!("fuzz by bag requires a simmer picker".to_string());
-                }
-            }
-            for (picker, pool) in [
-                (a.p0_picker.clone(), a.p0_rollout_pool),
-                (a.p1_picker.clone(), a.p1_rollout_pool),
-            ] {
-                if pool && !matches!(picker, SeatPicker::Simmer | SeatPicker::SimmerDynamicRoot) {
-                    wolges::return_error!("a rollout pool requires a simmer picker".to_string());
-                }
-            }
             let params = CompareParams {
                 num_game_pairs: a.pairs,
                 seed: a.seed,
                 threads,
                 sim_threads: a.sim_threads.get(),
-                p0_picker: a.p0_picker,
-                p1_picker: a.p1_picker,
-                p0_win_pct: a.p0_win_pct,
-                p1_win_pct: a.p1_win_pct,
-                p0_plies: a.p0_plies.into(),
-                p1_plies: a.p1_plies.into(),
-                p0_iters: a.p0_iters,
-                p1_iters: a.p1_iters,
-                turn_times: [p0_time?, p1_time?],
-                fuzz_by_bag: [a.p0_fuzz_by_bag, a.p1_fuzz_by_bag],
-                rollout_pool: [a.p0_rollout_pool, a.p1_rollout_pool],
-                preempty,
-                p0_window,
-                p1_window,
-                p0_endgame: a.p0_endgame,
-                p1_endgame: a.p1_endgame,
+                bots,
                 positional,
                 quiet: a.quiet,
             };
@@ -6353,25 +6307,6 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     Ok(())
 }
 
-// how a seat picks its moves once the bag is empty, when not as its own picker
-#[derive(Clone, clap::ValueEnum)]
-enum EndPicker {
-    Hasty,
-    Deft,
-}
-
-// the picker a seat hands over to once the bag is empty, deft within window
-#[inline]
-fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
-    endgame: EndPicker,
-    window: i32,
-) -> move_picker::MovePicker<'a, N, L> {
-    match endgame {
-        EndPicker::Hasty => move_picker::MovePicker::Hasty,
-        EndPicker::Deft => move_picker::MovePicker::Deft(move_picker::Deft::new(window, None)),
-    }
-}
-
 // the picker a seat moves with: the one it hands over to, once the bag is
 // empty and it has one, else its own
 #[inline(always)]
@@ -6384,18 +6319,6 @@ fn seat_driver<'d, 'a, N: kwg::Node, L: kwg::Node>(
         Some(end) if bag_empty => end,
         _ => own,
     }
-}
-
-// whether a seat is deft at some point, and so takes a window
-#[inline(always)]
-fn ever_deft(picker: SeatPicker, endgame: Option<EndPicker>) -> bool {
-    matches!(picker, SeatPicker::Deft) || matches!(endgame, Some(EndPicker::Deft))
-}
-
-// whether a seat is hasty throughout
-#[inline(always)]
-fn hasty_throughout(picker: SeatPicker, endgame: Option<EndPicker>) -> bool {
-    matches!(picker, SeatPicker::Hasty) && matches!(endgame, None | Some(EndPicker::Hasty))
 }
 
 #[inline]
@@ -7999,22 +7922,7 @@ struct CompareParams {
     seed: Option<u64>,
     threads: usize,
     sim_threads: usize,
-    p0_picker: SeatPicker,
-    p1_picker: SeatPicker,
-    p0_win_pct: Option<String>,
-    p1_win_pct: Option<String>,
-    p0_plies: usize,
-    p1_plies: usize,
-    p0_iters: u64,
-    p1_iters: u64,
-    turn_times: [Option<std::time::Duration>; 2],
-    fuzz_by_bag: [bool; 2],  // each seat's simmer uses infer::fitted_fuzz
-    rollout_pool: [bool; 2], // rollout leaves valued from the decision's pool
-    preempty: [move_picker::PreemptyMode; 2], // by compare seat
-    p0_window: i32,
-    p1_window: i32,
-    p0_endgame: Option<EndPicker>,
-    p1_endgame: Option<EndPicker>,
+    bots: [BotArgs; 2],                                             // by seat
     positional: [Option<(String, move_picker::PositionalTerm)>; 2], // by seat
     quiet: bool,
 }
@@ -8165,26 +8073,25 @@ fn compare_seats<
         seed,
         threads,
         sim_threads,
-        p0_picker,
-        p1_picker,
-        p0_win_pct,
-        p1_win_pct,
-        p0_plies,
-        p1_plies,
-        p0_iters,
-        p1_iters,
-        turn_times,
-        fuzz_by_bag,
-        rollout_pool,
-        preempty,
-        p0_window,
-        p1_window,
-        p0_endgame,
-        p1_endgame,
+        bots,
         positional,
         quiet,
     }: CompareParams,
 ) -> error::Returns<()> {
+    let [p0, p1] = &bots;
+    let turn_times = [p0.turn_time()?, p1.turn_time()?];
+    // each seat's simmer uses infer::fitted_fuzz
+    let fuzz_by_bag = [p0.fuzz_by_bag, p1.fuzz_by_bag];
+    // rollout leaves valued from the decision's pool
+    let rollout_pool = [p0.rollout_pool, p1.rollout_pool];
+    // by compare seat
+    let preempty = [p0.preempty_mode()?, p1.preempty_mode()?];
+    let (p0_window, p1_window) = (p0.deft_window()?, p1.deft_window()?);
+    let (p0_picker, p1_picker) = (p0.picker.clone(), p1.picker.clone());
+    let (p0_win_pct, p1_win_pct) = (&p0.win_pct, &p1.win_pct);
+    let (p0_plies, p1_plies) = (usize::from(p0.plies), usize::from(p1.plies));
+    let (p0_iters, p1_iters) = (p0.iters, p1.iters);
+    let (p0_endgame, p1_endgame) = (p0.endgame.clone(), p1.endgame.clone());
     let game_config = std::sync::Arc::new(game_config);
     let kwg = std::sync::Arc::new(kwg);
     let seed = seed_or_random(seed)?;
@@ -8195,13 +8102,13 @@ fn compare_seats<
     let reported_secs = std::sync::atomic::AtomicU64::new(0);
     let t0 = std::time::Instant::now();
 
-    let winpct_p0 = match &p0_win_pct {
+    let winpct_p0 = match p0_win_pct {
         Some(path) => Some(std::sync::Arc::new(win_pct::WinPctTable::from_csv(
             make_reader(path)?,
         )?)),
         None => None,
     };
-    let winpct_p1 = match &p1_win_pct {
+    let winpct_p1 = match p1_win_pct {
         Some(path) => Some(std::sync::Arc::new(win_pct::WinPctTable::from_csv(
             make_reader(path)?,
         )?)),
@@ -8356,62 +8263,39 @@ fn compare_seats<
             #[cfg(not(target_family = "wasm"))]
             let preempty = &preempty;
             let dyn_refs = dyn_refs.clone();
-            let (p0_picker, p1_picker) = (p0_picker.clone(), p1_picker.clone());
-            let (p0_endgame, p1_endgame) = (p0_endgame.clone(), p1_endgame.clone());
+            let bots = &bots;
             thread_handles.push(s.spawn(move || -> error::Returns<GamePairStats> {
                 let mut generator = CompareMoveGenerator::<LEAN>::new(&game_config);
                 let mut paired = movegen::PairedHasty::default();
                 let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
-                let mut driver_p0 = seat_picker(
-                    p0_picker,
+                let mut driver_p0 = bots[0].move_picker(
                     &game_config,
                     vocab,
                     &arc_klv0,
-                    SeatParams {
+                    BotTables {
                         dynamic_leaves: dyn_refs.as_ref().map(|refs| refs[0].clone()),
-                        simmer_params: move_picker::SimmerParams {
-                            num_sim_iters: p0_iters,
-                            num_sim_plies: p0_plies,
-                            sim_threads,
-                            win_pct_table: winpct_p0,
-                            quiet: true,
-                            memory: None,
-                            positional: positional[0].as_ref().map(|(_, term)| term.copied()),
-                            dynamic_root: None,
-                            turn_time: turn_times[0],
-                            endgame_search: None,
-                            emptying_search: None,
-                            exact_emptying: false,
-                        },
-                        deft_window: p0_window,
+                        win_pct_table: winpct_p0,
+                        positional: positional[0].as_ref().map(|(_, term)| term.copied()),
+                        sim_threads,
+                        quiet: true,
+                        memory: None,
                     },
-                );
-                let mut driver_p1 = seat_picker(
-                    p1_picker,
+                )?;
+                let mut driver_p1 = bots[1].move_picker(
                     &game_config,
                     vocab,
                     &arc_klv1,
-                    SeatParams {
+                    BotTables {
                         dynamic_leaves: dyn_refs.as_ref().map(|refs| refs[1].clone()),
-                        simmer_params: move_picker::SimmerParams {
-                            num_sim_iters: p1_iters,
-                            num_sim_plies: p1_plies,
-                            sim_threads,
-                            win_pct_table: winpct_p1,
-                            quiet: true,
-                            memory: None,
-                            positional: positional[1].as_ref().map(|(_, term)| term.copied()),
-                            dynamic_root: None,
-                            turn_time: turn_times[1],
-                            endgame_search: None,
-                            emptying_search: None,
-                            exact_emptying: false,
-                        },
-                        deft_window: p1_window,
+                        win_pct_table: winpct_p1,
+                        positional: positional[1].as_ref().map(|(_, term)| term.copied()),
+                        sim_threads,
+                        quiet: true,
+                        memory: None,
                     },
-                );
-                let mut end_p0 = p0_endgame.map(|endgame| end_picker(endgame, p0_window));
-                let mut end_p1 = p1_endgame.map(|endgame| end_picker(endgame, p1_window));
+                )?;
+                let mut end_p0 = bots[0].end_picker()?;
+                let mut end_p1 = bots[1].end_picker()?;
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut saved_game_state = game_state.clone();
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
@@ -9477,7 +9361,7 @@ WCMP_P1_SCORE 402.000000
     fn a_seat_hands_over_to_its_end_picker_once_the_bag_is_empty() {
         type Picker<'a> = move_picker::MovePicker<'a, kwg::Node24, kwg::Node24>;
         let mut own: Picker = move_picker::MovePicker::Hasty;
-        let mut end = Some(end_picker(EndPicker::Deft, 7));
+        let mut end = Some(move_picker::end_picker(EndPicker::Deft, 7));
         assert!(matches!(
             seat_driver(&mut own, &mut end, false),
             move_picker::MovePicker::Hasty
@@ -9486,7 +9370,7 @@ WCMP_P1_SCORE 402.000000
             seat_driver(&mut own, &mut end, true),
             move_picker::MovePicker::Deft(deft) if deft.window() == 7
         ));
-        let mut end = Some(end_picker(EndPicker::Hasty, 7));
+        let mut end = Some(move_picker::end_picker(EndPicker::Hasty, 7));
         let mut own: Picker = move_picker::MovePicker::Deft(move_picker::Deft::new(3, None));
         assert!(matches!(
             seat_driver(&mut own, &mut end, true),
@@ -9497,6 +9381,67 @@ WCMP_P1_SCORE 402.000000
             seat_driver(&mut own, &mut none, true),
             move_picker::MovePicker::Deft(deft) if deft.window() == 3
         ));
+    }
+
+    #[test]
+    #[inline]
+    fn compare_makes_each_seats_bot_of_its_own_settings() {
+        use clap::Parser as _;
+        let cli = Cli::try_parse_from([
+            "leave",
+            "compare",
+            "k",
+            "-",
+            "-",
+            "1",
+            "--p0-picker",
+            "simmer",
+            "--p0-iters",
+            "7",
+            "--p0-plies",
+            "3",
+            "--p0-time-ms",
+            "9",
+            "--p0-win-pct",
+            "w.csv",
+            "--p0-fuzz-by-bag",
+            "--p0-rollout-pool",
+            "--p0-preempty-final",
+            "--p0-endgame",
+            "deft",
+            "--p0-window",
+            "2",
+            "--p1-picker",
+            "deft",
+            "--p1-positional",
+            "v.txt",
+            "--p1-preempty",
+        ])
+        .unwrap();
+        let Task::Compare(a) = cli.task else {
+            panic!("not compare")
+        };
+        let [p0, p1] = a.bots();
+        assert_eq!(picker_name(p0.picker.clone()), "simmer");
+        assert_eq!((p0.iters, p0.plies), (7, 3));
+        assert_eq!(p0.time_ms.map(std::num::NonZeroU64::get), Some(9));
+        assert_eq!(p0.win_pct.as_deref(), Some("w.csv"));
+        assert!(p0.fuzz_by_bag && p0.rollout_pool && !p0.preempty && p0.preempty_final);
+        assert!(matches!(p0.endgame, Some(EndPicker::Deft)));
+        assert_eq!(p0.window, Some(2.0));
+        assert!(p0.positional.is_none());
+        assert_eq!(picker_name(p1.picker.clone()), "deft");
+        assert_eq!(
+            (p1.iters, p1.plies),
+            (
+                move_picker::DEFAULT_NUM_SIM_ITERS,
+                move_picker::DEFAULT_NUM_SIM_PLIES as u8
+            )
+        );
+        assert!(p1.time_ms.is_none() && p1.win_pct.is_none() && p1.window.is_none());
+        assert!(!p1.fuzz_by_bag && !p1.rollout_pool && p1.preempty && !p1.preempty_final);
+        assert!(p1.endgame.is_none());
+        assert_eq!(p1.positional.as_deref(), Some("v.txt"));
     }
 
     #[test]
@@ -9514,8 +9459,13 @@ WCMP_P1_SCORE 402.000000
             (SeatPicker::Dynamic, hasty, false, false),
         ] {
             let name = picker_name(picker.clone());
-            assert_eq!(ever_deft(picker.clone(), endgame.clone()), ever, "{name}");
-            assert_eq!(hasty_throughout(picker, endgame), throughout, "{name}");
+            let bot = BotArgs {
+                picker,
+                endgame,
+                ..BotArgs::hasty()
+            };
+            assert_eq!(bot.ever_deft(), ever, "{name}");
+            assert_eq!(bot.hasty_throughout(), throughout, "{name}");
         }
     }
 
