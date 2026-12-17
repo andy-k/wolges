@@ -256,7 +256,8 @@ pub fn read_kwg(
 ) -> error::Returns<kwg::Kwg<kwg::Node24>> {
     let kwg = kwg::kbwg_from_bytes_alloc(read_to_end(&mut make_reader(path)?)?, kbwg)?;
     refuse_a_wider_graph(&kwg, game_config, path)?;
-    Ok(kwg)
+    // the graph these rules generate on, made of it if it is of another kind
+    movegen::into_graph_for_rules(game_config, kwg)
 }
 
 #[inline]

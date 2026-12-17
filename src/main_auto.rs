@@ -131,6 +131,8 @@ fn main() -> error::Returns<()> {
         cli.kbwg,
     )?);
     refuse_a_wider_graph(&kwg, &game_config, &cli.kwg)?;
+    // the graph these rules generate on, made of it if it is of another kind
+    let kwg = movegen::graph_for_rules(&game_config, &kwg)?;
     writeln!(
         std::io::stdout(),
         "{}",

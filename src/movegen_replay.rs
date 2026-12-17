@@ -74,6 +74,9 @@ impl Engine {
                     args.kwg
                 ));
             }
+            // the graph these rules generate on, made of it if it is of
+            // another kind
+            let kwg = movegen::into_graph_for_rules(&game, kwg)?;
             let klv = klv::kbwg_from_bytes_alloc(run_line::read_input(&args.klv)?)?;
             game.check_klv(&klv)?;
             Ok((std::sync::Arc::new(kwg), klv))
