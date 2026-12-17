@@ -168,6 +168,12 @@ struct Gilles {
     leave1: String,
     #[arg(help = "the games to play")]
     games: u64,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "at each snapshot, draw this many groups and keep the least likely"
+    )]
+    draws: std::num::NonZeroU32,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
     #[arg(
@@ -1020,8 +1026,11 @@ fn run(
                     lean: a.lean,
                     quiet: a.quiet,
                 },
-                a.min_samples,
-                a.resume,
+                GillesParams {
+                    num_draws: a.draws,
+                    min_samples: a.min_samples,
+                    resume: a.resume,
+                },
             )
         }
         Task::Census(a) => {
@@ -1347,6 +1356,14 @@ struct GamesParams {
     threads: usize,
     lean: bool,
     quiet: bool,
+}
+
+// what a gilles summary samples: the groups it draws, the samples a rack needs
+// before it is written, and the summary it goes on from
+struct GillesParams {
+    num_draws: std::num::NonZeroU32,
+    min_samples: u64,
+    resume: Option<String>,
 }
 
 #[inline]
@@ -2183,8 +2200,11 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         lean,
         quiet,
     }: GamesParams,
-    min_samples: u64,
-    resume: Option<String>,
+    GillesParams {
+        num_draws,
+        min_samples,
+        resume,
+    }: GillesParams,
 ) -> error::Returns<()> {
     let game_config = std::sync::Arc::new(game_config);
     let kwg = std::sync::Arc::new(kwg);
@@ -2220,7 +2240,6 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
     };
 
     let group_size = (2 * rack_size as usize).saturating_sub(1);
-    let num_draws = 10;
     let turn_stride = 3u32;
 
     writeln!(
@@ -2390,7 +2409,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                     }
 
                                     let mut best_lnp = f64::INFINITY;
-                                    for _ in 0..num_draws {
+                                    for _ in 0..num_draws.get() {
                                         for i in 0..group_size {
                                             let j = rng.random_range(i..unseen_pool.len());
                                             unseen_pool.swap(i, j);
