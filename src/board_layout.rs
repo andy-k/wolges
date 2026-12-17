@@ -179,7 +179,10 @@ impl BoardLayout {
             let line = line.trim_end();
             if let Some(grid) = line.strip_prefix('|') {
                 let Some(grid) = grid.strip_suffix('|') else {
-                    return_error!(format!("{line:?} is a grid line that does not end with |"));
+                    return_error!(format!(
+                        "{line} is a grid line that does not end with |",
+                        line = error::Quoted(&line)
+                    ));
                 };
                 let mut num_squares = 0usize;
                 for c in grid.chars() {
@@ -192,7 +195,7 @@ impl BoardLayout {
                         '\'' => dls(),
                         ' ' => fvs(),
                         '#' => del(),
-                        _ => return_error!(format!("{c:?} is not a square")),
+                        _ => return_error!(format!("'{}' is not a square", c.escape_debug())),
                     });
                     num_squares += 1;
                 }
@@ -207,13 +210,17 @@ impl BoardLayout {
                     return_error!("star takes a row and a column".into());
                 };
                 let index = |s: &str| {
-                    usize::from_str(s).map_err(|e| error::new(format!("star {s:?}: {e}")))
+                    usize::from_str(s)
+                        .map_err(|e| error::new(format!("star {s}: {e}", s = error::Quoted(&s))))
                 };
                 if star.replace((index(row)?, index(col)?)).is_some() {
                     return_error!("a board has one star".into());
                 }
             } else {
-                return_error!(format!("{line:?} is not a grid line or a star"));
+                return_error!(format!(
+                    "{line} is not a grid line or a star",
+                    line = error::Quoted(&line)
+                ));
             }
         }
         let Some(cols) = cols else {
@@ -1281,12 +1288,13 @@ pub fn make_board_layout_by_name(name: &str) -> Option<BoardLayout> {
 pub fn make_board_layout_named(name: &str) -> error::Returns<BoardLayout> {
     make_board_layout_by_name(name).ok_or_else(|| {
         error::new(format!(
-            "{name:?} is not a bundled board ({})",
+            "{name} is not a bundled board ({})",
             BOARD_LAYOUTS
                 .iter()
                 .map(|&(name, _)| name)
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            name = error::Quoted(&name)
         ))
         .into()
     })
@@ -1299,8 +1307,12 @@ pub fn make_board_layout_from_file(
     path: &std::path::Path,
     read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
 ) -> error::Returns<BoardLayout> {
-    let text =
-        read_file(path).map_err(|e| error::new(format!("{path:?} is not a readable file: {e}")))?;
+    let text = read_file(path).map_err(|e| {
+        error::new(format!(
+            "{} is not a readable file: {e}",
+            error::Quoted(path.to_string_lossy())
+        ))
+    })?;
     Ok(BoardLayout::new_static_from_text(&text)
         .map_err(|e| error::new(format!("{}: {e}", path.display())))?)
 }

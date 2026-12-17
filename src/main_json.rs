@@ -56,7 +56,7 @@ struct Cli {
     game: game_args::GameArgs,
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
     let game_config = std::sync::Arc::new(cli.game.make_game_config()?);
@@ -79,7 +79,7 @@ fn main() -> error::Returns<()> {
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
     )?;
-    answer(&kwg, &klv, &game_config, cli.lean)
+    Ok(answer(&kwg, &klv, &game_config, cli.lean)?)
 }
 
 #[inline]

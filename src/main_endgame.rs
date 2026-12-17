@@ -141,7 +141,12 @@ impl Question {
             let mut tokens = line.split_whitespace();
             macro_rules! fmt_error {
                 ($msg: expr) => {
-                    error::new(format!("{} on line {} {:?}", $msg, line_number, line))
+                    error::new(format!(
+                        "{} on line {} {}",
+                        $msg,
+                        line_number,
+                        error::Quoted(&line)
+                    ))
                 };
             }
             macro_rules! next_token {
@@ -218,7 +223,8 @@ impl Question {
                                     Err(_) => false,
                                 } {
                                     return Err(fmt_error!(format_args!(
-                                        "invalid exchanged tiles {exchanged:?}: {e}"
+                                        "invalid exchanged tiles {exchanged}: {e}",
+                                        exchanged = error::Quoted(&exchanged)
                                     )));
                                 }
                                 [][..].into()
@@ -320,7 +326,12 @@ impl Question {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        parse_rack(&mut v, rack).map_err(|e| error::new(format!("invalid rack {rack:?}: {e}")))?;
+        parse_rack(&mut v, rack).map_err(|e| {
+            error::new(format!(
+                "invalid rack {rack}: {e}",
+                rack = error::Quoted(&rack)
+            ))
+        })?;
         Ok(Question {
             lexicon: lexicon.to_string(),
             rack: v,
@@ -360,7 +371,12 @@ impl Question {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        parse_rack(&mut v, rack).map_err(|e| error::new(format!("invalid rack {rack:?}: {e}")))?;
+        parse_rack(&mut v, rack).map_err(|e| {
+            error::new(format!(
+                "invalid rack {rack}: {e}",
+                rack = error::Quoted(&rack)
+            ))
+        })?;
         Ok(Question {
             lexicon: lexicon.to_string(),
             rack: v,
@@ -456,9 +472,13 @@ fn player_to_move(field: &str, players: usize) -> Result<u8, String> {
     match field.parse::<u8>() {
         Ok(player) if player >= 1 && usize::from(player) <= players => Ok(player - 1),
         Ok(_) => Err(format!(
-            "bad player {field:?}: the player to move is 1 to {players}"
+            "bad player {field}: the player to move is 1 to {players}",
+            field = error::Quoted(&field)
         )),
-        Err(e) => Err(format!("bad player {field:?}: {e}")),
+        Err(e) => Err(format!(
+            "bad player {field}: {e}",
+            field = error::Quoted(&field)
+        )),
     }
 }
 
@@ -503,7 +523,10 @@ fn run_batch<N: kwg::Node>(
             racks_alphabet_reader
                 .set_word(rack_str, rack)
                 .map_err(|e| {
-                    error::new(format!("line {line_number}: bad rack {rack_str:?}: {e}"))
+                    error::new(format!(
+                        "line {line_number}: bad rack {rack_str}: {e}",
+                        rack_str = error::Quoted(&rack_str)
+                    ))
                 })?;
         }
         let player_str = fields
@@ -523,7 +546,10 @@ fn run_batch<N: kwg::Node>(
         for (count, what) in scoreless.iter_mut().zip(["passes", "zeros"]) {
             if let Some(field) = fields.next() {
                 *count = field.parse::<u16>().map_err(|e| {
-                    error::new(format!("line {line_number}: bad {what} {field:?}: {e}"))
+                    error::new(format!(
+                        "line {line_number}: bad {what} {field}: {e}",
+                        field = error::Quoted(&field)
+                    ))
                 })?;
             }
         }
@@ -759,7 +785,8 @@ fn exchanges_made(text: &str) -> Result<[i16; 2], String> {
     match made {
         Some(made) if made.iter().all(|&n| n >= 0) => Ok(made),
         _ => Err(format!(
-            "{text:?}: YOURS,THEIRS, each a whole number, 0 or more"
+            "{text}: YOURS,THEIRS, each a whole number, 0 or more",
+            text = error::Quoted(&text)
         )),
     }
 }
@@ -780,7 +807,7 @@ fn bound_pct(pct: f64) -> String {
     format!("{most:.places$}")
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
     let game_config = cli.game.make_game_config()?;
@@ -788,7 +815,13 @@ fn main() -> error::Returns<()> {
         let (Some(kwg_path), Some(fen)) = (&cli.kwg, &cli.fen) else {
             wolges::return_error!("--prune-words needs a word graph and a fen".to_string());
         };
-        return prune_words(&game_config, cli.kbwg, kwg_path, fen, out_path);
+        return Ok(prune_words(
+            &game_config,
+            cli.kbwg,
+            kwg_path,
+            fen,
+            out_path,
+        )?);
     }
     game_config.supports(game_config::Op::Endgame)?;
     let solving = Solving {
@@ -830,10 +863,16 @@ fn main() -> error::Returns<()> {
                 "{}",
                 run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
             )?;
-            return run_batch(game_config, kwg, &batch_path, &cli.out, &solving);
+            return Ok(run_batch(
+                game_config,
+                kwg,
+                &batch_path,
+                &cli.out,
+                &solving,
+            )?);
         }
         (None, Some(kwg_path), Some(fen), Some(rack)) => {
-            return run_cli(
+            return Ok(run_cli(
                 &game_config,
                 cli.kbwg,
                 &kwg_path,
@@ -841,7 +880,7 @@ fn main() -> error::Returns<()> {
                 &rack,
                 cli.score_diff,
                 &solving,
-            );
+            )?);
         }
         (None, None, None, None) => {}
         _ => wolges::return_error!(
@@ -1563,7 +1602,7 @@ fn main() -> error::Returns<()> {
         "CGINTU?",
     )?;
 
-    solve_question(&game_config, &question, 0, &solving)
+    Ok(solve_question(&game_config, &question, 0, &solving)?)
 }
 
 #[inline(always)]
@@ -2021,7 +2060,7 @@ fn solve_position<N: kwg::Node>(
                 Err(missing) => {
                     writeln!(
                         std::io::stdout(),
-                        "peg: no rows of the best move: {missing:?}"
+                        "peg: no rows of the best move: {missing}"
                     )?;
                     Vec::new()
                 }

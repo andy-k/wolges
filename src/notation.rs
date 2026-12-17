@@ -84,7 +84,9 @@ pub fn read_place_word(
                 let col = col + ((v.len() as i8) & -i8::from(!coord.down));
                 if row < 0 || col < 0 || row >= dim.rows || col >= dim.cols {
                     return Err(error::new(format!(
-                        "invalid coord (row {row} col {col}) after {v:?} in {s:?}"
+                        "invalid coord (row {row} col {col}) after {} in {s}",
+                        error::Quoted(&s[..ix]),
+                        s = error::Quoted(&s)
                     )));
                 }
                 let tile_on_board = board_tiles[dim.at_on_board(row, col)];
@@ -92,13 +94,17 @@ pub fn read_place_word(
                     // empty square, place this tile. must not be in paren.
                     if num_in_paren >= 0 {
                         return Err(error::new(format!(
-                            "invalid tile {tile} after {v:?} in {s:?} (no tile found on board at row {row} col {col})"
+                            "invalid tile {tile} after {} in {s} (no tile found on board at row {row} col {col})",
+                            error::Quoted(&s[..ix]),
+                            s = error::Quoted(&s)
                         )));
                     }
                     v.push(tile);
                 } else if tile_on_board != tile {
                     return Err(error::new(format!(
-                        "invalid tile {tile} after {v:?} in {s:?} (tile {tile_on_board} found on board at row {row} col {col})"
+                        "invalid tile {tile} after {} in {s} (tile {tile_on_board} found on board at row {row} col {col})",
+                        error::Quoted(&s[..ix]),
+                        s = error::Quoted(&s)
                     )));
                 } else {
                     // tile matches
@@ -111,13 +117,17 @@ pub fn read_place_word(
                 let col = col + ((v.len() as i8) & -i8::from(!coord.down));
                 if row < 0 || col < 0 || row >= dim.rows || col >= dim.cols {
                     return Err(error::new(format!(
-                        "invalid coord (row {row} col {col}) after {v:?} in {s:?}"
+                        "invalid coord (row {row} col {col}) after {} in {s}",
+                        error::Quoted(&s[..ix]),
+                        s = error::Quoted(&s)
                     )));
                 }
                 let tile_on_board = board_tiles[dim.at_on_board(row, col)];
                 if tile_on_board == 0 {
                     return Err(error::new(format!(
-                        "invalid tile 0 after {v:?} in {s:?} (no tile found on board at row {row} col {col})"
+                        "invalid tile 0 after {} in {s} (no tile found on board at row {row} col {col})",
+                        error::Quoted(&s[..ix]),
+                        s = error::Quoted(&s)
                     )));
                 }
                 v.push(0);
@@ -130,7 +140,11 @@ pub fn read_place_word(
                 ix += 1;
                 num_in_paren = -1;
             } else {
-                return Err(error::new(format!("invalid tile after {v:?} in {s:?}")));
+                return Err(error::new(format!(
+                    "invalid tile after {} in {s}",
+                    error::Quoted(&s[..ix]),
+                    s = error::Quoted(&s)
+                )));
             }
         }
         if num_in_paren >= 0 {

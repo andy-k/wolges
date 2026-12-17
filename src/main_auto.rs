@@ -71,7 +71,7 @@ struct Cli {
     game: game_args::GameArgs,
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
     if false {
@@ -151,7 +151,7 @@ fn main() -> error::Returns<()> {
     )?;
     let seed = AutoSeed::or_random(cli.seed.as_ref())?;
     writeln!(std::io::stdout(), "seed: {seed}")?;
-    do_it(
+    Ok(do_it(
         &kwg,
         &klv,
         &game_config,
@@ -159,7 +159,7 @@ fn main() -> error::Returns<()> {
         (cli.games, &seed),
         (cli.lean, endgame_watch::memory_limit(cli.max_memory)?),
         &mut std::io::stdout(),
-    )
+    )?)
 }
 
 #[inline]

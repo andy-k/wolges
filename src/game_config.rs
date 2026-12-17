@@ -750,7 +750,13 @@ fn number<T: FromStr>(what: &str, value: &str) -> error::Returns<T>
 where
     T::Err: std::fmt::Display,
 {
-    T::from_str(value).map_err(|e| error::new(format!("{what} {value:?}: {e}")).into())
+    T::from_str(value).map_err(|e| {
+        error::new(format!(
+            "{what} {value}: {e}",
+            value = error::Quoted(&value)
+        ))
+        .into()
+    })
 }
 
 // a bonus table's text: none, or TILES:POINTS entries split by commas, in
@@ -767,7 +773,8 @@ pub fn parse_num_played_bonus(s: &str) -> error::Returns<[i16; 256]> {
     for entry in s.split(',') {
         let Some((num_played, bonus)) = entry.split_once(':') else {
             return_error!(format!(
-                "a bonus is tiles:points, as in 7:50, not {entry:?}"
+                "a bonus is tiles:points, as in 7:50, not {entry}",
+                entry = error::Quoted(&entry)
             ));
         };
         let num_played = number::<u8>("a bonus's tiles", num_played)?;
@@ -808,7 +815,11 @@ fn yes_no(value: &str) -> error::Returns<bool> {
     match value {
         "yes" => Ok(true),
         "no" => Ok(false),
-        _ => Err(error::new(format!("{value:?} is not yes or no")).into()),
+        _ => Err(error::new(format!(
+            "{value} is not yes or no",
+            value = error::Quoted(&value)
+        ))
+        .into()),
     }
 }
 
@@ -895,7 +906,10 @@ pub fn preset_file_parts(
             continue;
         }
         let Some((key, value)) = line.trim_end().split_once(' ') else {
-            return_error!(format!("{line:?} is not a key and a value"));
+            return_error!(format!(
+                "{line} is not a key and a value",
+                line = error::Quoted(&line)
+            ));
         };
         let value = value.trim_start();
         let part = match key {
@@ -997,7 +1011,8 @@ pub const RULES_KEYS: &[RulesKey] = &[
                 "woadwage" => GameRules::Woadwage,
                 "jumbled-woadwage" => GameRules::JumbledWoadwage,
                 rules => return_error!(format!(
-                    "{rules:?} is not classic, jumbled, woadwage, or jumbled-woadwage"
+                    "{rules} is not classic, jumbled, woadwage, or jumbled-woadwage",
+                    rules = error::Quoted(&rules)
                 )),
             };
             Ok(())
@@ -1159,17 +1174,22 @@ impl<V: AsRef<str>> Options<'_, V> {
         let preset = match self.preset {
             Source::Name(name) => make_game_config_by_name(name).ok_or_else(|| {
                 error::new(format!(
-                    "{name:?} is not a bundled preset ({})",
+                    "{name} is not a bundled preset ({})",
                     GAME_CONFIGS
                         .iter()
                         .map(|&(name, _)| name)
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
+                    name = error::Quoted(&name)
                 ))
             })?,
             Source::File(file) => {
-                let text = read_file(file)
-                    .map_err(|e| error::new(format!("{file:?} is not a readable file: {e}")))?;
+                let text = read_file(file).map_err(|e| {
+                    error::new(format!(
+                        "{} is not a readable file: {e}",
+                        error::Quoted(file.to_string_lossy())
+                    ))
+                })?;
                 GameConfig::new_static_from_text(&text, &|path| read_file(&next_to(file, path)))
                     .map_err(|e| error::new(format!("{}: {e}", file.display())))?
             }
@@ -1230,7 +1250,10 @@ impl GameConfig {
                 continue;
             }
             let Some((key, value)) = line.trim_end().split_once(' ') else {
-                return_error!(format!("{line:?} is not a key and a value"));
+                return_error!(format!(
+                    "{line} is not a key and a value",
+                    line = error::Quoted(&line)
+                ));
             };
             if values.insert(key, value.trim_start()).is_some() {
                 return_error!(format!("{key} is given twice"));

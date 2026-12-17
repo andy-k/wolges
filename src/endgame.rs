@@ -11684,10 +11684,21 @@ type OrderLine = (Vec<(u8, movegen::Play)>, [i32; 2]);
 
 // why a move has no rows: the answer has no value of it, or a limit stopped
 // their search (out of memory when the memory limit did)
-#[derive(Debug)]
 pub enum PegBagRowsMissing {
     Unvalued,
     Stopped { out_of_memory: bool },
+}
+
+impl std::fmt::Display for PegBagRowsMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            Self::Unvalued => "the last pre-endgame valued no such move",
+            Self::Stopped {
+                out_of_memory: true,
+            } => "their search stopped at the memory cap",
+            Self::Stopped { .. } => "their search was stopped",
+        })
+    }
 }
 
 // a draw a move makes at the root with tiles left in the bag: the tiles it
@@ -23545,6 +23556,7 @@ mod tests {
             .map(|valued| {
                 (egs.peg_bag_rows(progress, &valued.play, 0..splits, limits))
                     .unwrap()
+                    .ok()
                     .unwrap()
             })
             .collect()

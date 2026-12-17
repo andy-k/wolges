@@ -52,7 +52,8 @@ impl<R: SeedableRng> std::str::FromStr for Seed<R> {
         };
         if hex.len() != digits || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(format!(
-                "a seed starting 0x takes {digits} hex digits, not {hex:?}"
+                "a seed starting 0x takes {digits} hex digits, not {hex}",
+                hex = crate::error::Quoted(&hex)
             ));
         }
         for (byte, pair) in bytes.as_mut().iter_mut().zip(hex.as_bytes().chunks(2)) {

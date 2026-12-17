@@ -2857,9 +2857,14 @@ fn field_of<T: std::str::FromStr>(field: &str, line: &str) -> error::Returns<T>
 where
     T::Err: std::fmt::Display,
 {
-    field
-        .parse()
-        .map_err(|e| error::new(format!("{field:?} in {line:?}: {e}")).into())
+    field.parse().map_err(|e| {
+        error::new(format!(
+            "{field} in {line}: {e}",
+            field = error::Quoted(&field),
+            line = error::Quoted(&line)
+        ))
+        .into()
+    })
 }
 
 pub(crate) type TermBuffers<'b> = (&'b mut Vec<u8>, &'b mut Vec<u8>);
@@ -2910,7 +2915,8 @@ impl PositionalTerm {
                 (it.next(), it.next(), it.next(), it.next(), it.next())
             else {
                 return_error!(format!(
-                    "a positional line is \"word letter reach value\", not {line:?}"
+                    "a positional line is \"word letter reach value\", not {line}",
+                    line = error::Quoted(&line)
                 ));
             };
             let key: (i8, i8, u8) = (
@@ -2920,7 +2926,10 @@ impl PositionalTerm {
             );
             let millipoints = (field_of::<f64>(value, line)? * equity::SCALE as f64).round();
             if !(i32::MIN as f64..=i32::MAX as f64).contains(&millipoints) {
-                return_error!(format!("the positional value in {line:?} is out of range"));
+                return_error!(format!(
+                    "the positional value in {line} is out of range",
+                    line = error::Quoted(&line)
+                ));
             }
             if matches!((key.0, key.1), (1, 1) | (0, 0)) || key.2 == 0 {
                 continue;

@@ -138,9 +138,12 @@ fn check_known(
         match left.get_mut(tile as usize) {
             Some(count) if *count > 0 => *count -= 1,
             _ => {
-                return Err(
-                    format!("{}: {known:?} are not all among the tiles unseen", what()).into(),
-                );
+                return Err(format!(
+                    "{}: [{}] are not all among the tiles unseen",
+                    what(),
+                    error::Joined(known, ", ")
+                )
+                .into());
             }
         }
     }
@@ -251,7 +254,8 @@ fn opponent_leaves(
                 Some(count) if *count > 0 => *count -= 1,
                 _ => {
                     return Err(format!(
-                        "inferred: leave {i}, {leave:?}, is not all among the tiles unseen"
+                        "inferred: leave {i}, [{}], is not all among the tiles unseen",
+                        error::Joined(leave, ", ")
                     )
                     .into());
                 }

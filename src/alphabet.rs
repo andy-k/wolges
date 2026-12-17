@@ -470,12 +470,13 @@ pub fn make_alphabet_by_name(name: &str) -> Option<Alphabet> {
 pub fn make_alphabet_named(name: &str) -> error::Returns<Alphabet> {
     make_alphabet_by_name(name).ok_or_else(|| {
         error::new(format!(
-            "{name:?} is not bundled tiles ({})",
+            "{name} is not bundled tiles ({})",
             ALPHABETS
                 .iter()
                 .map(|&(name, _)| name)
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            name = error::Quoted(&name)
         ))
         .into()
     })
@@ -488,8 +489,12 @@ pub fn make_alphabet_from_file(
     path: &std::path::Path,
     read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
 ) -> error::Returns<Alphabet> {
-    let text =
-        read_file(path).map_err(|e| error::new(format!("{path:?} is not a readable file: {e}")))?;
+    let text = read_file(path).map_err(|e| {
+        error::new(format!(
+            "{} is not a readable file: {e}",
+            error::Quoted(path.to_string_lossy())
+        ))
+    })?;
     Ok(Alphabet::new_static_from_text(&text)
         .map_err(|e| error::new(format!("{}: {e}", path.display())))?)
 }
@@ -693,7 +698,11 @@ impl AlphabetReader {
                     v.push(tile);
                     ix = end_ix;
                 } else {
-                    crate::return_error!(format!("invalid tile after {v:?} in {s:?}"));
+                    crate::return_error!(format!(
+                        "invalid tile after {} in {s}",
+                        error::Quoted(&s[..ix]),
+                        s = error::Quoted(&s)
+                    ));
                 }
             }
         }

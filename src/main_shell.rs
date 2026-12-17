@@ -88,14 +88,14 @@ struct Shell {
 // typed, 0 when not known (not a terminal)
 static TERMINAL_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
     if cli.siu {
-        return siu_engine::run(
+        return Ok(siu_engine::run(
             cli.game.make_game_config()?,
             endgame_watch::memory_limit(cli.max_memory)?,
-        );
+        )?);
     }
     let mut rl = rlhelper::new_rl_editor(
         shell_session::commands::completions(),
@@ -227,7 +227,7 @@ fn main() -> error::Returns<()> {
                         shell.typed.push_back("exit".into());
                     }
                     Err(err) => {
-                        writeln!(std::io::stdout(), "Error: {err:?}")?;
+                        writeln!(std::io::stdout(), "Error: {err}")?;
                         break;
                     }
                 }
@@ -356,7 +356,7 @@ fn run_line(
     let strings = match shell_words::split(line) {
         Ok(strings) => strings,
         Err(err) => {
-            writeln!(session.out(), "Bad quoting: {err:?}")?;
+            writeln!(session.out(), "Bad quoting: {err}")?;
             return Ok(true);
         }
     };

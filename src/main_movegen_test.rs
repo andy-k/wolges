@@ -280,7 +280,8 @@ fn parse_rack(alphabet: &alphabet::Alphabet, rack_str: &str) -> error::Returns<V
             ix = next_ix;
         } else {
             return_error!(format!(
-                "unrecognized tile at position {ix} in rack {rack_str:?}"
+                "unrecognized tile at position {ix} in rack {rack_str}",
+                rack_str = error::Quoted(&rack_str)
             ));
         }
     }
@@ -338,15 +339,17 @@ struct Cli {
     game: game_args::GameArgs,
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
     let (check_mode, files) = match &cli.task {
         Task::Check(files) => (true, files),
         Task::Write(files) => (false, files),
-        Task::Replay(args) => return movegen_replay::replay(&cli.game, cli.kbwg, args),
-        Task::Capture(args) => return movegen_replay::capture(&cli.game, cli.kbwg, args),
-        Task::Throughput(args) => return movegen_replay::throughput(&cli.game, cli.kbwg, args),
+        Task::Replay(args) => return Ok(movegen_replay::replay(&cli.game, cli.kbwg, args)?),
+        Task::Capture(args) => return Ok(movegen_replay::capture(&cli.game, cli.kbwg, args)?),
+        Task::Throughput(args) => {
+            return Ok(movegen_replay::throughput(&cli.game, cli.kbwg, args)?);
+        }
     };
     let kwg_bytes = run_line::read_input(&files.kwg)?;
     let klv_bytes = run_line::read_input(&files.klv)?;
@@ -359,7 +362,7 @@ fn main() -> error::Returns<()> {
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
     )?;
-    run(
+    Ok(run(
         &kwg,
         &klv,
         &game_config,
@@ -367,7 +370,7 @@ fn main() -> error::Returns<()> {
         files,
         &kwg_bytes,
         &klv_bytes,
-    )
+    )?)
 }
 
 #[inline(always)]
