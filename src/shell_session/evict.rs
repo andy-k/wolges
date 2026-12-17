@@ -102,7 +102,7 @@ mod tests {
         let other_gone = std::sync::Arc::downgrade(&other);
         session.kwgs_read.insert("other".into(), other.clone());
         session.use_kwg("other", other).unwrap();
-        for line in ["new 7", "rack AETAETE", "play 8G AT", "threats count 1"] {
+        for line in ["new 7", "rack AETAETE", "play 8G AT", "threats --count 1"] {
             run(&mut session, line).unwrap();
         }
         session.use_kwg(&tiny, in_use.clone()).unwrap();

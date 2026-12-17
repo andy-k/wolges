@@ -143,7 +143,11 @@ pub(crate) enum Command {
         #[arg(value_parser = kibitz)]
         n: Kibitz,
     },
-    Reply(Rest),
+    Reply {
+        n: usize,
+        #[command(flatten)]
+        told: Told,
+    },
     Score {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         moves: Vec<String>,
@@ -160,7 +164,8 @@ pub(crate) enum Command {
         #[arg(long)]
         grid: bool,
     },
-    Threats(Rest),
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    Threats(Threats),
     Review(Rest),
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Prune {
@@ -236,6 +241,72 @@ pub(crate) enum Command {
         dir: Option<String>,
     },
     Exit,
+}
+
+// what a command is told of the opponent's rack: the tiles known to be on it,
+// the inference job whose inference they may hold by, and the leaves they may
+// have kept, each with its weight
+#[derive(Clone, PartialEq, clap::Args)]
+pub(crate) struct Told {
+    #[arg(long, value_name = "TILES")]
+    pub(crate) known: Option<String>,
+    #[arg(long, value_name = "N")]
+    pub(crate) inferred: Option<usize>,
+    #[arg(long, num_args = 2.., value_names = ["LEAVE", "WEIGHT"])]
+    pub(crate) kept: Option<Vec<String>>,
+}
+
+impl Told {
+    // the Told holding nothing
+    pub(crate) fn empty() -> Self {
+        Self {
+            known: None,
+            inferred: None,
+            kept: None,
+        }
+    }
+}
+
+// a threats question: after the move given, if any, the plays to list, how
+// they are shown, the tiles unseen if given, and what is told of the
+// opponent's rack; or threats show, the last question listed again
+#[derive(Clone, PartialEq, clap::Args)]
+pub(crate) struct Threats {
+    #[arg(num_args = 0..=2, value_name = "MOVE")]
+    pub(crate) play: Vec<String>,
+    #[arg(long, value_name = "N", required = true)]
+    pub(crate) count: Option<usize>,
+    #[command(flatten)]
+    pub(crate) shown: Shown,
+    #[arg(long, value_name = "TILES")]
+    pub(crate) unseen: Option<String>,
+    #[command(flatten)]
+    pub(crate) told: Told,
+    #[command(subcommand)]
+    pub(crate) show: Option<ThreatsShow>,
+}
+
+// how a threats answer is shown: only the plays placing a tile on a square,
+// each square some play reaches, and the board with each empty square's chance
+// of any play there
+#[derive(Clone, PartialEq, clap::Args)]
+pub(crate) struct Shown {
+    #[arg(long, value_name = "SQUARE")]
+    pub(crate) square: Option<String>,
+    #[arg(long)]
+    pub(crate) squares: bool,
+    #[arg(long)]
+    pub(crate) grid: bool,
+}
+
+#[derive(Clone, PartialEq, clap::Subcommand)]
+pub(crate) enum ThreatsShow {
+    Show {
+        #[arg(long, value_name = "N")]
+        count: Option<usize>,
+        #[command(flatten)]
+        shown: Shown,
+    },
 }
 
 // a setting turned on or off
@@ -586,6 +657,13 @@ mod tests {
         for line in ["goto x", "kibitz on"] {
             assert!(read(line).is_err(), "{line}");
         }
+    }
+
+    // reply takes its options as flags, in any order
+    #[test]
+    fn threats_and_reply_take_flags() {
+        let typed = "reply 3 --kept A -1 --inferred 2 --known E";
+        assert!(read(typed).is_ok());
     }
 
     // l -s, list written short, takes its switch

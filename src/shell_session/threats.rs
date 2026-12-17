@@ -1,7 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::opponent_rack::{TOLD, Told};
-use super::{Seat, Session, completed, coordinates};
+use super::{Seat, Session, commands, completed, coordinates};
 use std::fmt::Write as _;
 use std::io::Write;
 use wolges::{
@@ -13,8 +12,8 @@ type Room = wolges::threats::ThreatsRoom<u128, true, true>;
 
 // the last threats question asked, weighed as far as it was: the question, the
 // tables it walks, the board it is of, whose plays they are and after what, as
-// its answer says it, and its words and the position shown it was asked of, so
-// that it is asked again only to go on with it
+// its answer says it, and how it was asked and the position shown it was asked
+// of, so that it is asked again only to go on with it
 pub(super) struct HeldThreats {
     question: Question,
     rules: std::sync::Arc<game_config::GameConfig>,
@@ -22,7 +21,7 @@ pub(super) struct HeldThreats {
     no_leaves: std::sync::Arc<klv::Klv<kwg::Node24>>,
     board: Vec<u8>,
     of: String,
-    asked: Vec<String>,         // its words as typed
+    asked: commands::Threats,   // how it was asked
     listing: Listing,           // how they list it
     position: super::EndgameOf, // the position shown it was asked of
 }
@@ -38,7 +37,7 @@ struct Listing {
     grid: bool,
 }
 
-const USAGE: &str = "threats [MOVE] count N [square SQUARE] [squares] [grid] [unseen TILES] [known TILES] [kept LEAVE WEIGHT ...], or threats show [count N] [square SQUARE] [squares] [grid]";
+const USAGE: &str = "threats [MOVE] --count N [--square SQUARE] [--squares] [--grid] [--unseen TILES] [--known TILES] [--kept LEAVE WEIGHT ...], or threats show [--count N] [--square SQUARE] [--squares] [--grid]";
 
 impl HeldThreats {
     // whether the question walks the graph at this address
@@ -48,75 +47,57 @@ impl HeldThreats {
 }
 
 impl Session {
-    // a listing option at the start of words, read into listing: count N,
-    // square SQUARE (a coordinate, as 8H or H8), squares, or grid; how many
-    // words it took, none where words start with no such option
-    fn read_listing(&self, words: &[String], listing: &mut Listing) -> error::Returns<usize> {
+    // how a threats answer is listed: count N plays, --square SQUARE (a
+    // coordinate, as 8H or H8), --squares, and --grid
+    fn read_listing(
+        &self,
+        count: Option<usize>,
+        shown: &commands::Shown,
+    ) -> error::Returns<Listing> {
         let dim = self.game_config.board_layout().dim();
-        Ok(match words {
-            [count, n, ..] if count == "count" && listing.count.is_none() => {
-                listing.count = Some(n.parse::<usize>().map_err(|_| USAGE)?);
-                2
-            }
-            [square, at, ..] if square == "square" && listing.square.is_none() => {
+        let square = match &shown.square {
+            None => None,
+            Some(at) => {
                 let at = notation::parse_coord(at, dim).ok_or("no such coordinate")?;
                 let (row, col) = if at.down {
                     (at.idx, at.lane)
                 } else {
                     (at.lane, at.idx)
                 };
-                listing.square = Some([row as usize, col as usize]);
-                2
+                Some([row as usize, col as usize])
             }
-            [squares, ..] if squares == "squares" && !listing.squares => {
-                listing.squares = true;
-                1
-            }
-            [grid, ..] if grid == "grid" && !listing.grid => {
-                listing.grid = true;
-                1
-            }
-            _ => 0,
+        };
+        Ok(Listing {
+            count,
+            square,
+            squares: shown.squares,
+            grid: shown.grid,
         })
     }
 
-    // threats [MOVE] count N [...]: what the opponent may play next, its N
+    // threats [MOVE] --count N [...]: what the opponent may play next, its N
     // best plays by score, over every rack they may hold, weighed by its
     // chance: after MOVE, the next player's, the mover's draw unseen; else the
     // side to move's. The tiles unseen are those the other player cannot see
-    // (as infer mover or public says), or unseen TILES; known TILES and kept
-    // LEAVE WEIGHT ... say what is known of the opponent's rack, else a seat
-    // given's tiles, and after MOVE the inference of the opponent's last
+    // (as infer mover or public says), or --unseen TILES; --known TILES and
+    // --kept LEAVE WEIGHT ... say what is known of the opponent's rack, else a
+    // seat given's tiles, and after MOVE the inference of the opponent's last
     // moves. Weighed to the end, as a job (ps saying how far it has got, a
-    // stop or kill stopping it). threats show [...]: the last question listed
-    // again: its N best plays (as asked if not given), only those placing a
-    // tile on SQUARE, with squares each square reached, with grid the board
+    // stop or kill stopping it). threats show [...]: the last question again:
+    // its N best plays (as asked if not given), only those placing a tile on
+    // SQUARE, with --squares each square reached, with --grid the board
     pub(super) fn threats_command(
         &mut self,
-        args: &[String],
+        asked: &commands::Threats,
         out: &mut impl Write,
     ) -> error::Returns<()> {
-        let mut listing = Listing {
-            count: None,
-            square: None,
-            squares: false,
-            grid: false,
-        };
-        if let [show, rest @ ..] = args
-            && show == "show"
-        {
-            let mut rest = rest;
-            while !rest.is_empty() {
-                let taken = self.read_listing(rest, &mut listing)?;
-                if taken == 0 {
-                    return Err(USAGE.into());
-                }
-                rest = &rest[taken..];
-            }
+        if let Some(commands::ThreatsShow::Show { count, shown }) = &asked.show {
+            let listing = self.read_listing(*count, shown)?;
             let flipped = self.flipped();
             let held = (self.threats.as_mut()).ok_or("no threats question yet: threats first")?;
             return write_answer(held, (&listing, flipped), out);
         }
+        let listing = self.read_listing(asked.count, &asked.shown)?;
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -127,7 +108,7 @@ impl Session {
         // on where it was
         let position = self.endgame_of();
         if let Some(mut held) = self.threats.take() {
-            if held.asked == args && held.position.same_as(&position) {
+            if held.asked == *asked && held.position.same_as(&position) {
                 self.weigh_threats(&mut held)?;
                 let listing = std::mem::replace(&mut held.listing, listing);
                 let written = write_answer(&mut held, (&listing, self.flipped()), out);
@@ -137,65 +118,30 @@ impl Session {
             }
             self.threats = Some(held);
         }
-        let dim = self.game_config.board_layout().dim();
-        // the words that start the question's own parts; any other first word
-        // starts the move, as play takes it (a word alone, or with its score;
-        // N, move N of the last list of moves shown)
-        let part = |word: &String| {
-            matches!(
-                word.as_str(),
-                "count" | "square" | "squares" | "grid" | "unseen" | "known" | "inferred" | "kept"
-            )
-        };
-        let taken = match args {
-            [pass, ..] if pass == "pass" => 1,
-            [exch, _, ..] if exch == "exch" => 2,
-            [coord, _, ..] if notation::parse_coord(coord, dim).is_some() => 2,
-            [word, score, ..] if !part(word) && score.parse::<i32>().is_ok() => 2,
-            [word, ..] if !part(word) => 1,
-            _ => 0,
-        };
-        let (typed, mut rest) = args.split_at(taken);
-        let typed = &self.move_written_out(typed)?;
-        let mut told = Told::new();
-        let mut unseen_typed = false;
-        let alphabet_len = self.game_config.alphabet().len() as usize;
-        while !rest.is_empty() {
-            let taken = match rest {
-                [unseen, tiles, ..] if unseen == "unseen" && !unseen_typed => {
-                    let (tally, read) = (&mut self.infer_scratch.unseen, &mut self.play_tiles);
-                    self.readers.typed_tiles(tiles, read)?;
-                    tally.clear();
-                    tally.resize(alphabet_len, 0);
-                    for &tile in read.iter() {
-                        tally[tile as usize] += 1;
-                    }
-                    unseen_typed = true;
-                    2
-                }
-                _ => match self.read_listing(rest, &mut listing)? {
-                    0 => self.read_told(rest, &mut told)?,
-                    taken => taken,
-                },
-            };
-            if taken == 0 {
-                return Err(format!("{USAGE}; {TOLD}").into());
+        // the move as play takes it (a word alone, or with its score; N, move
+        // N of the last list of moves shown)
+        let typed = &self.move_written_out(&asked.play)?;
+        let unseen_typed = asked.unseen.is_some();
+        if let Some(tiles) = &asked.unseen {
+            let alphabet_len = self.game_config.alphabet().len() as usize;
+            let (tally, read) = (&mut self.infer_scratch.unseen, &mut self.play_tiles);
+            self.readers.typed_tiles(tiles, read)?;
+            tally.clear();
+            tally.resize(alphabet_len, 0);
+            for &tile in read.iter() {
+                tally[tile as usize] += 1;
             }
-            rest = &rest[taken..];
         }
-        let Some(count) = listing.count else {
-            return Err(USAGE.into());
-        };
+        let told = self.read_told(&asked.told)?;
+        let count = listing.count.ok_or(USAGE)?;
         // the last question gives its buffers back for the next
-        let (mut board, mut of, mut asked) = match self.threats.take() {
+        let (mut board, mut of) = match self.threats.take() {
             Some(held) => {
                 self.threats_room = Some(held.question.free());
-                (held.board, held.of, held.asked)
+                (held.board, held.of)
             }
-            None => (Vec::new(), String::new(), Vec::new()),
+            None => (Vec::new(), String::new()),
         };
-        asked.clear();
-        asked.extend(args.iter().cloned());
         board.clear();
         board.extend_from_slice(&self.state.board_tiles);
         of.clear();
@@ -274,7 +220,7 @@ impl Session {
             no_leaves,
             board,
             of,
-            asked,
+            asked: asked.clone(),
             listing: Listing {
                 count: None,
                 square: None,
@@ -546,16 +492,19 @@ const TENTHS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 mod tests {
     use super::super::tests::{run, session};
 
-    fn words(line: &str) -> Vec<String> {
-        line.split_whitespace().map(String::from).collect()
-    }
-
     // a threats command's lines
     fn asked(session: &mut super::Session, line: &str) -> Vec<String> {
+        let words = line
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let Ok(super::super::commands::Command::Threats(asked)) =
+            super::super::commands::parse(&words)
+        else {
+            panic!("not a threats command: {line}");
+        };
         let mut out = Vec::new();
-        session
-            .threats_command(&words(line)[1..], &mut out)
-            .unwrap();
+        session.threats_command(&asked, &mut out).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -572,17 +521,12 @@ mod tests {
         for line in ["new 7", "rack AETAETE", "play 8G AT", "rack AEETTAE"] {
             run(&mut session, line).unwrap();
         }
-        assert!(
-            session
-                .threats_command(&words("show"), &mut Vec::new())
-                .is_err()
-        );
-        assert!(session.threats_command(&[], &mut Vec::new()).is_err());
-        let shown = asked(&mut session, "threats count 10");
+        assert!(run(&mut session, "threats show").is_err());
+        let shown = asked(&mut session, "threats --count 10");
         assert!(shown[0].starts_with("player 2's threats: "), "{shown:?}");
         assert!(shown[0].ends_with(", exact"), "{shown:?}");
         assert!(shown.len() > 1 && shown.len() <= 11, "{shown:?}");
-        let after = asked(&mut session, "threats 9G AT count 3 squares");
+        let after = asked(&mut session, "threats 9G AT --count 3 --squares");
         assert!(
             after[0].starts_with("player 1's threats after 9G AT: "),
             "{after:?}"
@@ -596,13 +540,9 @@ mod tests {
             after[4..].iter().all(|line| line.contains(" best ")),
             "{after:?}"
         );
-        let again = asked(&mut session, "threats show count 1");
+        let again = asked(&mut session, "threats show --count 1");
         assert_eq!(again, after[..2]);
-        assert!(
-            session
-                .threats_command(&words("9G"), &mut Vec::new())
-                .is_err()
-        );
+        assert!(run(&mut session, "threats 9G --count 1").is_err());
         assert_eq!(session.game.as_ref().unwrap().turns.len(), 1);
     }
 
@@ -615,7 +555,7 @@ mod tests {
         for line in ["new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut session, line).unwrap();
         }
-        let shown = asked(&mut session, "threats count 1 grid");
+        let shown = asked(&mut session, "threats --count 1 --grid");
         assert!(shown[0].ends_with(", exact"), "{shown:?}");
         let grid = &shown[2..];
         assert_eq!(grid.len(), 15 + 4, "{shown:?}");
@@ -627,7 +567,7 @@ mod tests {
         let digits = cells.filter(u8::is_ascii_digit).collect::<Vec<_>>();
         assert_eq!(digits.len(), 13, "{shown:?}");
         assert!(digits.iter().any(|&digit| digit != b'0'), "{shown:?}");
-        assert_eq!(asked(&mut session, "threats show count 1 grid"), shown);
+        assert_eq!(asked(&mut session, "threats show --count 1 --grid"), shown);
     }
 
     // the plays placing a tile on a square only; the tiles unseen as given
@@ -645,28 +585,24 @@ mod tests {
                 .map(|line| line.split_once(". ").unwrap().1.to_string())
                 .collect::<Vec<_>>()
         };
-        let all = plays(&asked(&mut session, "threats count 1000000"));
-        let through = plays(&asked(&mut session, "threats square 8F count 1000000"));
+        let all = plays(&asked(&mut session, "threats --count 1000000"));
+        let through = plays(&asked(&mut session, "threats --square 8F --count 1000000"));
         assert!(
             !through.is_empty() && through.len() < all.len(),
             "{through:?}"
         );
         assert!(through.iter().all(|play| all.contains(play)), "{through:?}");
-        let few = asked(&mut session, "threats unseen AEET count 10");
+        let few = asked(&mut session, "threats --unseen AEET --count 10");
         assert!(few[0].contains(": 1 racks, "), "{few:?}");
         assert!(
             few[1..].iter().all(|line| line.contains(" 100.000% ")),
             "{few:?}"
         );
-        let known = asked(&mut session, "threats known A count 10");
+        let known = asked(&mut session, "threats --known A --count 10");
         assert!(known[0].ends_with(", exact"), "{known:?}");
-        let kept = asked(&mut session, "threats count 10 kept E 1 A 1");
+        let kept = asked(&mut session, "threats --count 10 --kept E 1 A 1");
         assert!(kept[0].ends_with(", exact"), "{kept:?}");
-        assert!(
-            session
-                .threats_command(&words("square 99"), &mut Vec::new())
-                .is_err()
-        );
+        assert!(run(&mut session, "threats --square 99 --count 1").is_err());
     }
 
     // typed with a printer, threats and infer show each run as a job, what
@@ -678,14 +614,14 @@ mod tests {
         for line in ["new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut typed, line).unwrap();
         }
-        let n = run_typed(&mut typed, "threats count 2").unwrap();
+        let n = run_typed(&mut typed, "threats --count 2").unwrap();
         assert!(job_after(&mut typed, n).threats.is_some());
         assert!(typed.threats.is_none());
         let heard = |said: &std::sync::Mutex<Vec<String>>, start: &str| {
             (said.lock().unwrap().iter()).any(|text| text.starts_with(start))
         };
         assert!(heard(&said, "player 2's threats: "));
-        assert_eq!(run_typed(&mut typed, "threats show count 1"), Some(n));
+        assert_eq!(run_typed(&mut typed, "threats show --count 1"), Some(n));
         let m = run_typed(&mut typed, "infer show 2").unwrap();
         assert_ne!(m, n);
         job_after(&mut typed, m);
@@ -701,21 +637,21 @@ mod tests {
         for line in ["new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut session, line).unwrap();
         }
-        let whole = asked(&mut session, "threats count 3");
+        let whole = asked(&mut session, "threats --count 3");
         let pause = session.pause();
         pause.store(true, std::sync::atomic::Ordering::SeqCst);
         session.threats = None;
-        let stopped = asked(&mut session, "threats count 3");
+        let stopped = asked(&mut session, "threats --count 3");
         pause.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(stopped[0].contains(", stopped: "), "{stopped:?}");
         // a question asked afresh says whose threats anew; one gone on with
         // keeps what it said
         session.threats.as_mut().unwrap().of.push_str(" (gone on)");
-        let again = asked(&mut session, "threats count 3");
+        let again = asked(&mut session, "threats --count 3");
         assert!(again[0].contains(" (gone on): "), "{again:?}");
         assert_eq!(again[1..], whole[1..]);
         run(&mut session, "play pass").unwrap();
-        let other = asked(&mut session, "threats count 3");
+        let other = asked(&mut session, "threats --count 3");
         assert!(other[0].starts_with("player 1's threats: "), "{other:?}");
     }
 
@@ -731,7 +667,7 @@ mod tests {
             for line in ["new 7", "rack AETAETE", "play 8G AT"] {
                 run(&mut session, line).unwrap();
             }
-            let shown = asked(&mut session, "threats count 3 unseen AEETS");
+            let shown = asked(&mut session, "threats --count 3 --unseen AEETS");
             assert!(shown[0].ends_with(", exact"), "{shown:?}");
             assert_eq!(shown.len(), 4, "{shown:?}");
         }
