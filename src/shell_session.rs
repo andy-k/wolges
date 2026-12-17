@@ -6515,11 +6515,13 @@ impl Session {
             if let GcgKind::Lexicon(lexicon) = &gcg_move.kind
                 && self.lexicon_name() != Some(lexicon.as_str())
             {
-                writeln!(
-                    self.out(),
-                    "the file's lexicon is {lexicon}, the session's {}",
-                    self.lexicon_name().unwrap_or("none")
-                )?;
+                let said = match self.lexicon_name() {
+                    Some(ours) => {
+                        format!("the file's lexicon is {lexicon}; the session's is {ours}")
+                    }
+                    None => format!("the file's lexicon is {lexicon}; the session has none loaded"),
+                };
+                writeln!(self.out(), "{said}")?;
             }
         }
         // the notes before the first move: if they are the pair gcg save
