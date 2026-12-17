@@ -2,7 +2,7 @@
 
 use super::Session;
 use std::io::Write;
-use wolges::{alphabet, error, game_config, woadwage};
+use wolges::{alphabet, error, game_config, woadwage, word_anagrams};
 
 impl Session {
     // each word as the game's rules take it: a word of the lexicon (classic),
@@ -79,11 +79,70 @@ impl Session {
         }
         Ok(())
     }
+
+    // each rack, then the words of the lexicon the rules play by that mode
+    // takes of its tiles, a line a rack (none if there are none)
+    pub(super) fn anagram(
+        &mut self,
+        args: &[String],
+        mode: &word_anagrams::Mode,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let empty = (Vec::new(), word_anagrams::Walker::empty());
+        let (mut rack, mut walker) = std::mem::replace(&mut self.anagram_kept, empty);
+        let listed = self.anagram_with(args, mode, &mut rack, &mut walker, out);
+        self.anagram_kept = (rack, walker);
+        listed
+    }
+
+    fn anagram_with(
+        &self,
+        args: &[String],
+        mode: &word_anagrams::Mode,
+        rack: &mut Vec<u8>,
+        walker: &mut word_anagrams::Walker,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let graph = self.kwg()?;
+        let alphabet = self.game_config.alphabet();
+        for arg in args {
+            self.readers.typed_tiles(arg, rack)?;
+            for &tile in rack.iter() {
+                out.write_all(
+                    alphabet
+                        .of_rack(tile)
+                        .ok_or("a tile has no name")?
+                        .as_bytes(),
+                )?;
+            }
+            out.write_all(b":")?;
+            let mut none = true;
+            walker.walk(graph, rack, mode, &mut |word| {
+                none = false;
+                out.write_all(b" ")?;
+                for &tile in word {
+                    out.write_all(
+                        alphabet
+                            .of_board(tile)
+                            .ok_or("a tile has no name")?
+                            .as_bytes(),
+                    )?;
+                }
+                Ok(())
+            })?;
+            if none {
+                out.write_all(b" none")?;
+            }
+            writeln!(out)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{run, session};
+    use wolges::word_anagrams::Mode;
 
     // the test lexicon's words, and the empty leave table's values
     #[test]
@@ -99,5 +158,34 @@ mod tests {
         let mut out = Vec::new();
         session.value(&["AE".to_string()], &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "AE: 0\n");
+    }
+
+    fn anagrams(session: &mut super::Session, racks: &[&str], mode: &Mode) -> String {
+        let racks = racks
+            .iter()
+            .map(|rack| rack.to_string())
+            .collect::<Vec<_>>();
+        let mut out = Vec::new();
+        session.anagram(&racks, mode, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    // the test lexicon's words of each rack, then its alphagrams under jumbled
+    // rules
+    #[test]
+    fn anagram_lists_each_racks_words() {
+        let mut session = session();
+        assert_eq!(
+            anagrams(&mut session, &["TEA", "a?", "QZ"], &Mode::Exact),
+            "TEA: AET ATE EAT ETA TAE TEA\nA?: AA AE AT EA TA\nQZ: none\n"
+        );
+        assert_eq!(anagrams(&mut session, &["AT"], &Mode::Sub), "AT: AT TA\n");
+        assert_eq!(
+            anagrams(&mut session, &["TT"], &Mode::Super),
+            "TT: ATT ETT TAT TET TT TTA TTE TTT\n"
+        );
+        run(&mut session, "anagram+ TT TA").unwrap();
+        run(&mut session, "preset english --rules jumbled").unwrap();
+        assert_eq!(anagrams(&mut session, &["TEA"], &Mode::Exact), "TEA: AET\n");
     }
 }
