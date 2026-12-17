@@ -167,8 +167,8 @@ impl Engine {
                     "single" => "single",
                     "double" => "double",
                     "triple" => "triple",
-                    "five_point" => "bonus 5 turn",
-                    "ten_point" => "bonus 10 turn",
+                    "five_point" => "bonus 5 word",
+                    "ten_point" => "bonus 10 word",
                     _ => return Err(format!("bad-option ChallengeRule {value}")),
                 };
                 let words = std::iter::once("challenges").chain(rule.split(' '));

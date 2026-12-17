@@ -198,11 +198,11 @@ impl Session {
             ChallengeRule::Bonus { points: 0, .. } => Some("single"),
             ChallengeRule::Bonus {
                 points: 5,
-                per_word: false,
+                per_word: true,
             } => Some("five_point"),
             ChallengeRule::Bonus {
                 points: 10,
-                per_word: false,
+                per_word: true,
             } => Some("ten_point"),
             ChallengeRule::Bonus { .. } | ChallengeRule::Minus { .. } => None,
         }
