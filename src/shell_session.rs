@@ -1304,8 +1304,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "short for bonus N: +5 twice gives the last move's player 10 more points",
     ),
     (
-        "help",
-        "this list, each row wrapped to the terminal's width",
+        "help [WORD]",
+        "this list, or only its rows naming WORD (case ignored), each wrapped to the terminal's width",
     ),
     ("exit", "leave the shell"),
 ];
