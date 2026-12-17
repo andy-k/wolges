@@ -502,8 +502,9 @@ mod tests {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        let Ok(super::super::commands::Command::Threats(asked)) =
-            super::super::commands::parse(&words)
+        let Ok(super::super::commands::Command::Analysis(
+            super::super::commands::AnalysisCommand::Threats(asked),
+        )) = super::super::commands::parse(&words)
         else {
             panic!("not a threats command: {line}");
         };

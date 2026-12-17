@@ -148,7 +148,7 @@ mod tests {
             .map(String::from)
             .collect::<Vec<_>>();
         let told = match parse(&words) {
-            Ok(Command::Reply { told, .. }) => told,
+            Ok(Command::View(super::super::commands::ViewCommand::Reply { told, .. })) => told,
             Ok(_) => return Err("not reply".into()),
             Err(Refused::Help(text) | Refused::Error(text)) => return Err(text.into()),
         };

@@ -375,7 +375,7 @@ fn run_line(
             return Ok(true);
         };
         match &command {
-            Command::Help { words } => {
+            Command::Shell(shell_session::commands::ShellCommand::Help { words }) => {
                 let size = TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
                 let word = (!words.is_empty()).then(|| words.join(" "));
                 let width = usize::try_from(size >> 32).unwrap_or(0);
@@ -394,15 +394,17 @@ fn run_line(
             }
             // typed at a terminal, it asks before leaving moves not saved;
             // from a file or a pipe it leaves as it is told
-            Command::Exit if typed && shell.terminal && !asked && session.unsaved() => {
+            Command::Shell(shell_session::commands::ShellCommand::Exit)
+                if typed && shell.terminal && !asked && session.unsaved() =>
+            {
                 writeln!(
                     session.out(),
                     "the game has changes not saved; exit again to leave"
                 )?;
                 shell.asked = true;
             }
-            Command::Exit => return Ok(false),
-            Command::Size => {
+            Command::Shell(shell_session::commands::ShellCommand::Exit) => return Ok(false),
+            Command::Shell(shell_session::commands::ShellCommand::Size) => {
                 let size = TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
                 let mut out = session.out();
                 match (size >> 32, size & u64::from(u32::MAX)) {
@@ -410,7 +412,7 @@ fn run_line(
                     (columns, rows) => writeln!(out, "{columns} columns, {rows} rows")?,
                 }
             }
-            Command::Source { file: path } => {
+            Command::Shell(shell_session::commands::ShellCommand::Source { file: path }) => {
                 let name = path.display().to_string();
                 // the error names the file it could not read
                 let text = std::fs::read_to_string(path).map_err(|err| format!("{name}: {err}"))?;
@@ -441,7 +443,7 @@ fn run_line(
                     }
                 }
             }
-            Command::Ps => {
+            Command::Job(shell_session::commands::JobCommand::Ps) => {
                 let mut rows = session.job_rows()?;
                 for (at, file) in shell.files.iter().enumerate() {
                     let state = if at == 0 { "running" } else { "waiting" };
@@ -459,8 +461,10 @@ fn run_line(
                     writeln!(out, "{row}")?;
                 }
             }
-            Command::Kill { n: Killed::Done } => session.kill_done_jobs()?,
-            Command::Kill { n: Killed::Job(n) } => {
+            Command::Job(shell_session::commands::JobCommand::Kill { n: Killed::Done }) => {
+                session.kill_done_jobs()?
+            }
+            Command::Job(shell_session::commands::JobCommand::Kill { n: Killed::Job(n) }) => {
                 let n = *n;
                 match shell.files.iter().position(|file| file.number == n) {
                     Some(at) => {
@@ -477,7 +481,7 @@ fn run_line(
             // as a terminal's shell brings a job to the foreground: the
             // current job, and the lines after wait for its end, Ctrl-C
             // stopping it
-            Command::Fg { n } => {
+            Command::Job(shell_session::commands::JobCommand::Fg { n }) => {
                 let n = *n;
                 session.fg_job(n)?;
                 if session.job_running(n) {
@@ -487,7 +491,7 @@ fn run_line(
                     }
                 }
             }
-            Command::Bg => {
+            Command::Job(shell_session::commands::JobCommand::Bg) => {
                 let file = shell.files.front_mut();
                 let job = file.and_then(|file| match file.waiting.take() {
                     Some(Waiting::Job(n)) => Some(n),
@@ -499,7 +503,7 @@ fn run_line(
                 let n = job.ok_or("no line of a file runs to send to the background")?;
                 writeln!(session.out(), "job {n} runs in the background")?;
             }
-            Command::Wait { n } => {
+            Command::Job(shell_session::commands::JobCommand::Wait { n }) => {
                 let waiting = match *n {
                     None => Waiting::Jobs,
                     Some(n) => {
@@ -514,7 +518,7 @@ fn run_line(
                     _ => shell.waiting = Some(waiting),
                 }
             }
-            Command::Sleep { seconds } => {
+            Command::Job(shell_session::commands::JobCommand::Sleep { seconds }) => {
                 let seconds = seconds_of(*seconds).map_err(|_| "sleep SECONDS")?;
                 let until = Waiting::Until(std::time::Instant::now() + seconds);
                 match (typed, shell.files.front_mut()) {
@@ -522,7 +526,7 @@ fn run_line(
                     _ => shell.waiting = Some(until),
                 }
             }
-            Command::Timeout { seconds, command } => {
+            Command::Job(shell_session::commands::JobCommand::Timeout { seconds, command }) => {
                 let after = seconds_of(*seconds).map_err(|_| "timeout SECONDS COMMAND")?;
                 // the command's line as typed (quote prints it so), else its
                 // words quoted again, so that the line logged splits back into
