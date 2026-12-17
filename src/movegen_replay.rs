@@ -11,7 +11,9 @@ use wolges::{display, error, game_config, game_state, klv, kwg, movegen, racks, 
 #[command(arg(wolges::twin!(lean, "no-lean")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct EngineArgs {
+    #[arg(help = "the word graph")]
     kwg: String,
+    #[arg(help = "the leaves")]
     klv: String,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
@@ -33,7 +35,11 @@ pub(crate) struct ReplayArgs {
     engine: EngineArgs,
     #[arg(help = "the trace as JSON lines")]
     trace: String,
-    #[arg(long = "repeats", value_name = "N")]
+    #[arg(
+        long = "repeats",
+        value_name = "N",
+        help = "how many timed passes over the trace, after its untimed one"
+    )]
     passes: std::num::NonZeroUsize,
     #[arg(long, help = "start each position with a fresh generator")]
     #[arg(overrides_with = "cold_twin")]
@@ -334,7 +340,7 @@ fn replay_using<S: movegen::BoardStore>(
 pub(crate) struct CaptureArgs {
     #[command(flatten)]
     engine: EngineArgs,
-    #[arg(long)]
+    #[arg(long, help = "the games to play")]
     games: std::num::NonZeroU64,
     #[arg(long)]
     seed: u64,
@@ -460,7 +466,7 @@ fn capture_using<S: movegen::BoardStore>(
 pub(crate) struct ThroughputArgs {
     #[command(flatten)]
     engine: EngineArgs,
-    #[arg(long)]
+    #[arg(long, help = "the games to play")]
     games: std::num::NonZeroUsize,
     #[arg(long)]
     seed: u64,
