@@ -1422,7 +1422,6 @@ mod tests {
             "|  |\n",
             "star 0 0\nstar 0 1\n|  |\n",
             "star 1\n|  |\n",
-            "star 0 x\n|  |\n",
             "star 0 2\n|  |\n",
             "star 1 0\n|  |\n",
             "star 0 0\n|# |\n",

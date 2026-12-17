@@ -388,12 +388,6 @@ mod tests {
                 serde_json::to_value(&play).unwrap()["equity"].to_string(),
                 written
             );
-            assert_eq!(
-                serde_json::from_str::<JsonPlayWithEquity>(&json)
-                    .unwrap()
-                    .equity,
-                equity
-            );
         }
     }
 

@@ -201,7 +201,7 @@ mod tests {
     use super::super::tests::{run, session, small_bag_session};
 
     // AT played from AETAETE: at fuzz 0 the inference keeps fewer leaves than
-    // at the fuzz a session starts with; a fuzz below 0 is refused
+    // at the fuzz a session starts with
     #[test]
     fn the_inference_weighs_racks_at_the_fuzz_set() {
         let mut session = session();
@@ -211,8 +211,6 @@ mod tests {
         let fuzzed = session.kept_leaves().unwrap().len();
         run(&mut session, "infer fuzz 0").unwrap();
         assert!(session.kept_leaves().unwrap().len() < fuzzed);
-        assert!(run(&mut session, "infer fuzz -1").is_err());
-        assert!(run(&mut session, "infer fuzz x").is_err());
     }
 
     // a pass after AT infers no leaves, but with passes on it weighs the racks

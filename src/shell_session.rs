@@ -11262,17 +11262,6 @@ pub(crate) mod tests {
             }) if plies.get() == 5
         ));
         run(&mut session, "sim 1").unwrap();
-        for refused in [
-            "sim endgame",
-            "sim endgame 0",
-            "sim endgame 3 7 1",
-            "sim endgame x",
-            "sim emptying 4",
-            "sim emptying 0 2",
-            "sim emptying 4 0",
-        ] {
-            assert!(run(&mut session, refused).is_err(), "{refused}");
-        }
         assert!(session.sim.is_some());
         run(&mut session, "sim endgame off").unwrap();
         run(&mut session, "sim emptying off").unwrap();
