@@ -30,6 +30,7 @@ mod review;
 mod rollouts;
 mod score;
 // the SIU engine's use of a session (shell --siu)
+mod draw_value;
 pub mod siu;
 mod threats;
 
@@ -930,6 +931,7 @@ pub struct Session {
     pruning: (Vec<wolges::bites::Bites>, wolges::build::Builder), // prune's
     threats: Option<threats::HeldThreats>, // the last threats question asked
     threats_room: Option<wolges::threats::ThreatsRoom<u128, true, true>>,
+    draw_value: Option<draw_value::DrawValueHeld>,
     infer_fuzz: f64,    // how fast inferred racks grow unlikely
     weigh_passes: bool, // whether an inference weighs a pass too
     infer_scratch: inference::InferScratch,
@@ -1407,6 +1409,14 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "the same, the opponent known to hold TILES",
             ),
             (
+                "draw prepare [--kept TILES] [--unseen TILES]",
+                "value every draw the tiles unseen allow to the tiles kept, each rack by its best play on the board shown, for draw of to read: kept the leave of the last move made (the side that just drew) unless given, unseen what that side could not see (the tiles off the board less kept and less each other rack the game knows whole) unless given; says the mean and standard deviation of the value over every draw, and the ways to draw",
+            ),
+            (
+                "draw of [TILES]",
+                "the value of drawing TILES (the tiles the side drew, by default) as draw prepare valued it, that value less the mean, the shares of the ways worth less and worth the same, the mean, the standard deviation, and the ways to draw",
+            ),
+            (
                 "threats ... --inferred N",
                 "the same, the opponent's leaves those of the inference job N holds",
             ),
@@ -1837,6 +1847,7 @@ impl Session {
             pruning: (Vec::new(), wolges::build::Builder::default()),
             threats: None,
             threats_room: None,
+            draw_value: None,
             infer_fuzz: infer::FUZZ,
             weigh_passes: false,
             infer_scratch: inference::InferScratch::new(),
@@ -4175,6 +4186,11 @@ impl Session {
             Command::Analysis(commands::AnalysisCommand::Threats(asked)) => {
                 let mut out = self.out();
                 return self.threats_command(asked, &mut out);
+            }
+            Command::Analysis(commands::AnalysisCommand::Draw { step }) => {
+                let answer = self.draw_command(step)?;
+                write!(self.out(), "{answer}")?;
+                return Ok(());
             }
             Command::View(commands::ViewCommand::Gen { n }) => return self.best_moves(*n),
             Command::View(commands::ViewCommand::Kibitz { n }) => {

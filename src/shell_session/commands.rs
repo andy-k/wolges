@@ -285,6 +285,24 @@ pub(crate) enum AnalysisCommand {
     },
     #[command(args_conflicts_with_subcommands = true)]
     Endgame(Endgame),
+    Draw {
+        #[command(subcommand)]
+        step: DrawStep,
+    },
+}
+
+// the two steps of a draw's value: every draw prepared, then one asked of
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum DrawStep {
+    Prepare {
+        #[arg(long, value_name = "TILES")]
+        kept: Option<String>,
+        #[arg(long, value_name = "TILES")]
+        unseen: Option<String>,
+    },
+    Of {
+        tiles: Option<String>,
+    },
 }
 
 // the commands of the jobs, and the memory they take
