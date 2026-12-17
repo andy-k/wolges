@@ -323,13 +323,28 @@ impl Table {
         self.moved = 0;
     }
 
-    // an empty table of this many buckets (at least one), growing on from
-    // there as new's does: emptied in place where it has that many and is not
-    // growing
+    // an empty table of this many buckets (at least one), else of as many as
+    // it has, growing on from there as new's does: emptied in place where it
+    // has that many, so a solver kept from one solve to the next keeps the
+    // room its table grew to unless a size is asked. A table still growing
+    // becomes its bigger table first, its old buckets let go, as nothing in
+    // either is kept
     #[inline]
-    fn empty_to(&mut self, buckets: usize) {
-        let buckets = buckets.max(1);
-        if self.buckets.len() != buckets || self.growing() {
+    fn empty_to(&mut self, buckets: Option<usize>) {
+        if self.target != 0 {
+            // the bigger table's room was taken whole when it began, so this
+            // takes no more memory
+            self.next.resize(self.target, [0; 8]);
+            let bigger = std::mem::take(&mut self.next);
+            let was = std::mem::replace(&mut self.buckets, bigger);
+            self.keep_spare(was);
+            self.target = 0;
+        }
+        let old = std::mem::take(&mut self.old);
+        self.keep_spare(old);
+        self.moved = 0;
+        let buckets = buckets.map_or(self.buckets.len(), |buckets| buckets.max(1));
+        if self.buckets.len() != buckets {
             self.remake_or_new(buckets);
             return;
         }
@@ -2445,6 +2460,17 @@ where
     #[inline(always)]
     fn limit_memory(&mut self, memory: Option<MemoryLimit>) {
         self.table.keep_spares(memory.is_none());
+        // a table holding nothing, kept at the size an earlier solve grew it
+        // to, where the program passes the limit holding it, starts again at a
+        // bucket as a new solver's does, so the solve is not stopped at once
+        if let Some(limit) = &memory
+            && self.table.held == 0
+            && !self.table.growing()
+            && self.table.buckets.len() > 1
+            && limit.passed(0)
+        {
+            self.table.remake_or_new(1);
+        }
         self.memory_limit = memory.clone();
         self.movegen.begin_within(memory.clone());
         if let Some(PoolParts {
@@ -3560,12 +3586,14 @@ where
     // the solver as with_generator made it, for a caller that keeps it from
     // one solve to the next (a shell's, a batch's), with what it holds of its
     // generators, its lists, its bag searches' solver, and its threads' kept,
-    // and its table as reserve_table makes one of this many bytes in a new
-    // solver, emptied in place where it has that many buckets
+    // and its table emptied at the size it grew to, or, where a size is asked
+    // (a reserve the user typed), as reserve_table makes one of this many
+    // bytes in a new solver, smaller or bigger
     #[inline]
-    pub fn renew_for_another_solve(&mut self, table_bytes: usize) {
+    pub fn renew_for_another_solve(&mut self, table_bytes: Option<usize>) {
         self.renew();
-        (self.work_buffer.table).empty_to(table_bytes / std::mem::size_of::<[u64; 8]>());
+        let buckets = table_bytes.map(|bytes| bytes / std::mem::size_of::<[u64; 8]>());
+        (self.work_buffer.table).empty_to(buckets);
     }
 
     // the solver a helper thread keeps between its searches, taken apart
@@ -4624,7 +4652,7 @@ where
         // the replies' solver, kept from one check to the next
         let mut reply = match self.kept_reply.take() {
             Some(mut reply) => {
-                reply.renew_for_another_solve(0);
+                reply.renew_for_another_solve(None);
                 reply
             }
             None => Box::new(
@@ -18104,6 +18132,41 @@ mod tests {
             !reserved.reserve_table(bucket << 12),
             "a table holding positions stays"
         );
+    }
+
+    #[test]
+    fn a_kept_solver_answers_each_solve_as_a_new_one() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut kept = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut grew = false;
+        for _ in 0..2 {
+            for (name, pos) in &all_positions() {
+                let room = kept.work_buffer.table.room();
+                kept.renew_for_another_solve(None);
+                assert!(
+                    kept.work_buffer.table.room() >= room,
+                    "[{name}] the table keeps the size it grew to"
+                );
+                assert_eq!(kept.work_buffer.table.held, 0, "[{name}]");
+                grew |= kept.work_buffer.table.room() > 4;
+                kept.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
+                let mut fresh =
+                    EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+                fresh.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
+                assert_eq!(
+                    kept.solve(0, &mut None).unwrap(),
+                    fresh.solve(0, &mut None).unwrap(),
+                    "[{name}] a kept solver answers as a new one"
+                );
+            }
+        }
+        assert!(grew, "no solve grew the table");
     }
 
     #[test]

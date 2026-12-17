@@ -54,6 +54,7 @@ impl Session {
             Some(commands::Memory::Endgame { gb }) => self.memory = read_cap(*gb)?,
             Some(commands::Memory::Reserve { mb }) => {
                 self.table_reserve = mb.checked_mul(1 << 20).ok_or(USAGE)?;
+                self.reserve_typed = true;
             }
             Some(commands::Memory::Sim { gb }) => {
                 let cap = read_cap(*gb)?;

@@ -935,6 +935,7 @@ pub struct Session {
     memory: Option<endgame::MemoryLimit>, // an endgame solve's memory cap
     sim_memory: Option<endgame::MemoryLimit>, // a sim's memory cap
     table_reserve: usize, // the bytes an endgame's table starts with
+    reserve_typed: bool, // a reserve typed since the last solve, to size it
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
     pause: Flag, // stops a job's step
     pass_stop: Flag, // a solve's, at a pass
@@ -1588,7 +1589,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "memory reserve MIB",
-                "start an endgame solve's table at MIB mebibytes (0 for the smallest, as at first)",
+                "start an endgame solve's table at MIB mebibytes (0 for the smallest, as at first): the next solve's, smaller or bigger, a solve after it keeping the size its table grew to",
             ),
             (
                 "memory sim GB",
@@ -1828,6 +1829,7 @@ impl Session {
             memory,
             sim_memory: None,
             table_reserve: 0,
+            reserve_typed: false,
             kept_endgame: None,
             pause: Default::default(),
             pass_stop: Default::default(),
@@ -2202,6 +2204,7 @@ impl Session {
         self.memory.clone_from(&other.memory);
         self.sim_memory.clone_from(&other.sim_memory);
         self.table_reserve = other.table_reserve;
+        self.reserve_typed = other.reserve_typed;
         self.infer_fuzz = other.infer_fuzz;
         self.weigh_passes = other.weigh_passes;
         self.flipped.clone_from(&other.flipped);
@@ -4363,7 +4366,8 @@ impl Session {
     // the lexicon's solver, renewed for another solve, or as the last solve
     // left it: its table, and a pass a limit stopped, kept for a solve of the
     // same position to go on with; a table holding nothing as many bytes as
-    // memory reserve asks
+    // memory reserve asks, a reserve typed since the last solve sizing a kept
+    // table too, smaller or bigger, and a kept table else the size it grew to
     fn take_solver<const TWO_SEATS: bool>(
         &mut self,
         renew: bool,
@@ -4378,10 +4382,11 @@ impl Session {
             &mut self.seats_endgame_solvers,
         );
         let reserve = self.table_reserve;
+        let typed = renew && std::mem::take(&mut self.reserve_typed);
         let mut solver = match kept.remove(path) {
             Some(mut solver) => {
                 if renew {
-                    solver.renew_for_another_solve(reserve);
+                    solver.renew_for_another_solve(typed.then_some(reserve));
                 }
                 solver
             }
@@ -4471,7 +4476,7 @@ impl Session {
                 }
             }
             if renew {
-                solver.renew_for_another_solve(0);
+                solver.renew_for_another_solve(None);
                 solver.init_seats_after_scoreless_turns(
                     &state.board_tiles,
                     state.players.iter().map(|player| &player.rack[..]),
