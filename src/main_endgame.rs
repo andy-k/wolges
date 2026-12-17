@@ -389,20 +389,14 @@ enum PegModelArg {
     RandomDraws,
 }
 
-// the solver's table reserved from the start, as --reserve-table-mb asks: held
-// to half the memory limit, as a growing table holds its old buckets beside
-// the new ones; none at 0
+// the solver's table reserved from the start, as --reserve-table-mb asks; none
+// at 0
 type AnySolver<'a, const TWO_SEATS: bool> =
     endgame::EndgameSolver<'a, kwg::Node24, kwg::Node24, false, u128, true, true, TWO_SEATS>;
 
 fn reserve_table<const TWO_SEATS: bool>(egs: &mut AnySolver<'_, TWO_SEATS>, solving: &Solving) {
-    let bytes = (solving.limits.memory)
-        .clone()
-        .map_or(solving.reserve_table_bytes, |limit| {
-            solving.reserve_table_bytes.min(limit.bytes / 2)
-        });
-    if bytes != 0 {
-        egs.reserve_table(bytes);
+    if solving.reserve_table_bytes != 0 {
+        egs.reserve_table(solving.reserve_table_bytes);
     }
 }
 
@@ -628,7 +622,7 @@ struct Cli {
         value_name = "MIB",
         default_value = "32",
         help = "each solve's table from the start, in MiB (0: none; it grows from one \
-                bucket), held to half of --max-memory"
+                bucket)"
     )]
     reserve_table_mb: Option<usize>,
     #[arg(

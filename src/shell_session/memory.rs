@@ -34,8 +34,8 @@ impl Session {
     // memory: the bytes the shell holds, as its allocator counts them, and the
     // caps on an endgame's and a sim's memory. memory endgame GB: an endgame
     // solve's cap from here on. memory reserve MIB: the table an endgame solve
-    // starts with, in mebibytes, held to half that cap. memory sim GB: a
-    // sim's, a sim under way starting again under it
+    // starts with, in mebibytes. memory sim GB: a sim's, a sim under way
+    // starting again under it
     pub(super) fn memory_command(
         &mut self,
         args: &[String],
@@ -117,8 +117,8 @@ mod tests {
     }
 
     // a solver taken holds a table of 4 MiB with memory reserve 4, so one of 1
-    // MiB is not made in its place; with none, it is; under a cap of 1 MB the
-    // reserve is held to 0.5 MB, and a table of 1 MiB is made again
+    // MiB is not made in its place, under a cap of 1 MB too (the reserve is
+    // the table asked, whatever the cap); with none, it is
     #[test]
     fn memory_reserve_starts_an_endgames_table_that_big() {
         let mut session = session();
@@ -133,7 +133,7 @@ mod tests {
         run(&mut session, "memory reserve 4").unwrap();
         assert!(!renewed(&mut session));
         run(&mut session, "memory endgame 0.001").unwrap();
-        assert!(renewed(&mut session));
+        assert!(!renewed(&mut session));
         run(&mut session, "memory reserve 0").unwrap();
         assert!(renewed(&mut session));
     }
