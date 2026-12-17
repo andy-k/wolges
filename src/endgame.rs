@@ -5712,204 +5712,29 @@ impl<
         })
     }
 
-    // the move for player_idx to play, lead being their score less the other's
-    // (a game is won when lead plus the value of the rest is above zero).
-    // Under a time or state limit, a quarter of it first asks whether any move
-    // wins; then the solve runs on the same table and clock, a tenth kept back
-    // once a move won. The solve's answer is played when it finished or no win
-    // was found; else the found win is kept: the answer if it is the winning
-    // move or a check in the tenth shows it wins, else the winning move
-    pub fn best_move_to_win(
+    // the move for player_idx to play: the first of the solve's best line,
+    // within the limits (stopped, the deepest finished pass's); none when no
+    // pass finished
+    pub fn solved_move(
         &mut self,
         player_idx: u8,
-        lead: equity::Equity,
         limits: &Limits,
         root_moves: &mut Option<RootMoves>,
     ) -> error::Returns<Option<movegen::Play>> {
         self.rooted(root_moves, |solver| {
-            solver.best_move_to_win_rooted(player_idx, lead, limits)
+            solver.start_clock(limits);
+            solver.run_id_loop(
+                player_idx,
+                false,
+                limits,
+                None,
+                false,
+                DEFAULT_ASPIRATION_WINDOW_POINTS,
+            )?;
+            let mut line = Vec::new();
+            solver.collect_pv_rooted(player_idx, &mut line)?;
+            Ok(line.into_iter().next().map(|(_, play)| play))
         })
-    }
-
-    fn best_move_to_win_rooted(
-        &mut self,
-        player_idx: u8,
-        lead: equity::Equity,
-        limits: &Limits,
-    ) -> error::Returns<Option<movegen::Play>> {
-        self.start_clock(limits);
-        let margin = -lead;
-        let share = |part: u32, whole: u32| Limits {
-            time: limits.time.map(|time| time * part / whole),
-            states: limits
-                .states
-                .map(|states| states / whole as usize * part as usize),
-            memory: limits.memory.clone(),
-            clock: limits.clock,
-            stop: limits.stop,
-        };
-        let mut winner = None;
-        if (limits.time.is_some() || limits.states.is_some())
-            && let Some(index) = self.ask_margin(player_idx, margin, &share(1, 4))?
-        {
-            winner = self.root_play(player_idx, index)?;
-        }
-        let solved = self.run_id_loop(
-            player_idx,
-            false,
-            &share(if winner.is_some() { 9 } else { 10 }, 10),
-            None,
-            false,
-            DEFAULT_ASPIRATION_WINDOW_POINTS,
-        )?;
-        let mut line = Vec::new();
-        self.collect_pv_rooted(player_idx, &mut line)?;
-        let answer = line.into_iter().next().map(|(_, play)| play);
-        let Some(winner) = winner.filter(|_| !solved.exact) else {
-            return Ok(answer);
-        };
-        Ok(Some(match answer {
-            Some(answer)
-                if answer == winner || self.move_wins(player_idx, &answer, margin, limits)? =>
-            {
-                answer
-            }
-            _ => winner,
-        }))
-    }
-
-    // whether a move of player_idx is worth more than margin, asked depth by
-    // depth with a zero-width window there, within the limits on the clock as
-    // it stands: the winning move's index, once a pass that reaches the end of
-    // every line finds one
-    #[inline]
-    fn ask_margin(
-        &mut self,
-        player_idx: u8,
-        margin: equity::Equity,
-        limits: &Limits,
-    ) -> error::Returns<Option<u16>> {
-        let longest = self.longest_line(player_idx);
-        self.begin_search(limits);
-        let limited = limits.is_limited();
-        let point = equity::Equity::new(equity::SCALE);
-        for max_depth in 1..=longest as i8 {
-            self.work_buffer.max_depth = max_depth;
-            self.work_buffer.check_limits = max_depth > 1 && limited;
-            self.work_buffer.nodes = 0;
-            self.work_buffer.next_look = self.work_buffer.cadence;
-            self.work_buffer.cut_short = false;
-            self.work_buffer.proven = None;
-            match self.root_search(player_idx, max_depth, margin, margin + point) {
-                Ok(searched) if searched.complete || max_depth as usize == longest => {
-                    return Ok((searched.value > margin).then_some(self.work_buffer.pass_best));
-                }
-                Ok(_) if self.past_a_limit() => return Ok(None),
-                Ok(_) => {}
-                Err(_) if self.work_buffer.cut_short => return Ok(None),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(None)
-    }
-
-    // the move of player_idx at the root with this index (its place in the
-    // whole order), a pass for PASS_PLAY
-    #[inline]
-    fn root_play(&mut self, player_idx: u8, index: u16) -> error::Returns<Option<movegen::Play>> {
-        if index == PASS_PLAY {
-            return Ok(Some(movegen::Play::Exchange {
-                tiles: [][..].into(),
-            }));
-        }
-        self.reset_position();
-        self.generate_root(player_idx, false)?;
-        let work_buffer = &mut self.work_buffer;
-        order(
-            &mut work_buffer.lists[0],
-            &mut work_buffer.orders[0],
-            0,
-            NO_PLAY,
-        );
-        Ok(self.work_buffer.lists[0]
-            .iter()
-            .find(|candidate| candidate.index == index)
-            .map(|candidate| candidate.play.clone()))
-    }
-
-    // whether player_idx's move play from the position to solve is worth more
-    // than margin: its reply asked depth by depth with a zero-width window,
-    // within the limits on the clock as it stands, the table kept; false
-    // unless the reply's search reaches the end of every line
-    #[inline]
-    fn move_wins(
-        &mut self,
-        player_idx: u8,
-        play: &movegen::Play,
-        margin: equity::Equity,
-        limits: &Limits,
-    ) -> error::Returns<bool> {
-        self.work_buffer.root_seat = player_idx;
-        self.reset_position();
-        let scoreless = self.entering();
-        // this list keeps no rack places, so two plies down generates whole
-        self.generate_root(player_idx, false)?;
-        if self.work_buffer.movegen_cut {
-            return Ok(false);
-        }
-        let (valuation, after) = match play {
-            movegen::Play::Exchange { .. } => {
-                if self.pass_ends_the_line(scoreless.clone()) {
-                    return Ok(self.both_pass_value(player_idx) > margin);
-                }
-                (equity::Equity::ZERO, self.after_pass(scoreless))
-            }
-            movegen::Play::Place { .. } => {
-                let Some(candidate) = self.work_buffer.lists[0]
-                    .iter()
-                    .find(|candidate| candidate.play == *play)
-                else {
-                    return Ok(false);
-                };
-                if candidate.plays_out {
-                    return Ok(self.out_value(player_idx, candidate) > margin);
-                }
-                let counted = Scoreless::Counted {
-                    passes: 0,
-                    zeros: 0,
-                };
-                (Self::credit(candidate.valuation), counted)
-            }
-        };
-        self.place(player_idx, play);
-        let work_buffer = &mut self.work_buffer;
-        work_buffer.time_limit = limits.time;
-        work_buffer.state_limit = limits.states;
-        work_buffer.limit_memory(limits.memory.clone());
-        work_buffer.stop_limit = limits.stop;
-        work_buffer.check_limits = limits.is_limited();
-        // the move wins when its reply is worth less than valuation - margin
-        let point = equity::Equity::new(equity::SCALE);
-        let (alpha, beta) = self.reply_window(player_idx, valuation, margin, margin + point);
-        let next = self.next_seat(player_idx);
-        let mut wins = Ok(false);
-        for depth in 1..COMPLETE {
-            self.work_buffer.cut_short = false;
-            match self.negamax_eval(1, next, depth, alpha, beta, after.clone()) {
-                Ok(searched) if searched.complete => {
-                    wins = Ok(self.after_reply(player_idx, valuation, searched.value) > margin);
-                    break;
-                }
-                Ok(_) => {}
-                Err(_) if self.work_buffer.cut_short => break,
-                Err(e) => {
-                    wins = Err(e);
-                    break;
-                }
-            }
-        }
-        self.unplace(player_idx, play);
-        wins
     }
 
     // every move of player_idx from the position to solve (each that places
@@ -13750,19 +13575,6 @@ impl<
     }
 }
 
-// the side to move's lead, as best_move_to_win takes it: its score less the
-// most any other seat has (its own score with no other seat)
-#[inline]
-pub fn mover_lead(state: &game_state::GameState) -> equity::Equity {
-    let mover = state.turn as usize;
-    let score = state.players[mover].score;
-    (state.players.iter().enumerate())
-        .filter(|&(seat, _)| seat != mover)
-        .map(|(_, player)| player.score)
-        .max()
-        .map_or(score, |most| score - most)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{EndgameSolver, ordered_play_index, splitmix64};
@@ -19921,66 +19733,13 @@ mod tests {
 
     #[test]
     #[inline]
-    fn a_move_wins_when_its_value_beats_the_margin() {
-        // with no limit, move_wins says of each first move, the pass among
-        // them, whether it is worth more than a margin a point under or at its
-        // value
+    fn the_solved_move_is_a_best_one() {
+        // with no limit, the move solved_move gives is worth the solve's value
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
             std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap());
         let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
-        let point = equity::Equity::new(equity::SCALE);
-        let mut asked = 0usize;
-        for (name, pos) in all_positions() {
-            for mover in 0..2u8 {
-                let vocab = crate::movegen::Vocab::bare(&kwg);
-                let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
-                let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-                egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-                egs.reset_position();
-                egs.generate(0, mover, false).unwrap();
-                let mut plays = egs.work_buffer.lists[0]
-                    .iter()
-                    .map(|candidate| candidate.play.clone())
-                    .collect::<Vec<_>>();
-                plays.push(movegen::Play::Exchange {
-                    tiles: [][..].into(),
-                });
-                for play in &plays {
-                    let value = move_value(&mut egs, mover, play);
-                    for (below, wins) in [(point, true), (equity::Equity::ZERO, false)] {
-                        assert_eq!(
-                            egs.move_wins(mover, play, value - below, &super::Limits::NONE)
-                                .unwrap(),
-                            wins,
-                            "[{name}] a move of value {value} against {}",
-                            value - below
-                        );
-                        asked += 1;
-                    }
-                }
-            }
-        }
-        println!("moves asked: {asked}");
-        assert!(asked > 0);
-    }
-
-    #[test]
-    #[inline]
-    fn playing_to_win_keeps_a_win_it_found() {
-        // at margins about the exact value, under state limits that stop the
-        // solve: wherever the margin's question, within the quarter of the
-        // limit best_move_to_win gives it, finds a win, the move played wins
-        // by exact value; no win is found where none exists. With no limit, a
-        // win is found exactly where one exists, its move wins, and the move
-        // played is a best one
-        let gc = game_config::make_english_game_config();
-        let kwg_bytes = tiny_kwg_bytes();
-        let kwg =
-            std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap());
-        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
-        let point = equity::Equity::new(equity::SCALE);
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let fresh = |pos: &Position| {
@@ -19988,15 +19747,7 @@ mod tests {
             egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
             egs
         };
-        let states = |cap: usize| super::Limits {
-            time: None,
-            states: Some(cap),
-            memory: None,
-            clock: None,
-            stop: None,
-        };
-        let mut found = 0usize;
-        let mut kept = 0usize;
+        let mut solved = 0usize;
         for (name, pos) in all_positions()
             .into_iter()
             .enumerate()
@@ -20004,77 +19755,20 @@ mod tests {
             .map(|(_, named)| named)
         {
             for mover in 0..2u8 {
-                let mut egs = fresh(&pos);
-                let exact = egs.solve(mover, &mut None).unwrap();
-                let held = egs.work_buffer.table.held;
-                let mut egs = fresh(&pos);
-                let play = egs
-                    .best_move_to_win(
-                        mover,
-                        equity::Equity::new(0),
-                        &super::Limits::NONE,
-                        &mut None,
-                    )
+                let exact = fresh(&pos).solve(mover, &mut None).unwrap();
+                let play = fresh(&pos)
+                    .solved_move(mover, &super::Limits::NONE, &mut None)
                     .unwrap()
                     .unwrap();
                 assert_eq!(
                     move_value(&mut fresh(&pos), mover, &play),
                     exact,
-                    "[{name}] with no limit, a best move"
+                    "[{name}] mover {mover}: a best move"
                 );
-                for k in [-3, -1, 0] {
-                    let margin = exact + equity::Equity::new(k * point.raw());
-                    let lead = -margin;
-                    let mut asking = fresh(&pos);
-                    asking.start_clock(&super::Limits::NONE);
-                    let won = asking
-                        .ask_margin(mover, margin, &super::Limits::NONE)
-                        .unwrap();
-                    assert_eq!(
-                        won.is_some(),
-                        k < 0,
-                        "[{name}] with no limit, a win found exactly where one exists"
-                    );
-                    if let Some(index) = won {
-                        let play = asking.root_play(mover, index).unwrap().unwrap();
-                        assert!(
-                            move_value(&mut fresh(&pos), mover, &play) > margin,
-                            "[{name}] the question's move wins"
-                        );
-                    }
-                    for cap in (1..=6).map(|j| (held >> j).max(8)) {
-                        let mut asking = fresh(&pos);
-                        asking.start_clock(&super::Limits::NONE);
-                        let won = asking.ask_margin(mover, margin, &states(cap / 4)).unwrap();
-                        assert!(
-                            won.is_none() || k < 0,
-                            "[{name}] a win found where none exists"
-                        );
-                        let mut egs = fresh(&pos);
-                        let play = egs
-                            .best_move_to_win(mover, lead, &states(cap), &mut None)
-                            .unwrap()
-                            .unwrap();
-                        if won.is_none() {
-                            continue;
-                        }
-                        assert!(
-                            move_value(&mut fresh(&pos), mover, &play) > margin,
-                            "[{name}] mover {mover}, margin {k} points, cap {cap}: a found win given up"
-                        );
-                        found += 1;
-                        let mut alone = fresh(&pos);
-                        alone.solve_within(mover, &states(cap), &mut None).unwrap();
-                        let mut line = Vec::new();
-                        alone.collect_pv(mover, &mut line, &mut None).unwrap();
-                        kept +=
-                            usize::from(move_value(&mut fresh(&pos), mover, &line[0].1) <= margin);
-                    }
-                }
+                solved += 1;
             }
         }
-        println!("played to win: {found} found wins kept, {kept} the solve alone gives up");
-        assert!(found > 0);
+        assert!(solved > 0);
     }
 
     // a position with tiles in the bag for solve_peg, the mover first to move,
