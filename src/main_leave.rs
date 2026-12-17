@@ -98,7 +98,7 @@ fn read_klv_with_racks(
 #[derive(clap::Args)]
 #[command(arg(wolges::twin!(lean, "no-lean")))]
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
-#[command(arg(wolges::twin!(no_games_log, "games-log")))]
+#[command(arg(wolges::twin!(no_games_log, "logs")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct SelfPlay {
     #[arg(help = "the word graph (- for stdin)")]
@@ -148,7 +148,7 @@ struct SelfPlay {
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
     #[arg(
-        long,
+        long = "no-logs",
         help = "write no games-log-... file, a line a game; the progress lines still count the games"
     )]
     #[arg(overrides_with = "no_games_log_twin")]

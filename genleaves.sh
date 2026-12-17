@@ -397,7 +397,7 @@ generate_subcommand="generate"
 games_log_flag=""
 if [ ! "$logs_mode" ]; then
   autoplay_subcommand="${autoplay_subcommand}-only"
-  games_log_flag="--no-games-log"
+  games_log_flag="--no-logs"
 fi
 if [ "$full_mode" ] || [ "$census_mode" ]; then
   generate_subcommand="${generate_subcommand}-full"
