@@ -611,7 +611,7 @@ struct Infer {
     rack: Option<String>,
     #[arg(
         long,
-        help = "how many points of equity below its best play make a rack e (2.718) times less likely to have made the move; 0 keeps only the racks closest to their best"
+        help = "how fuzzily this klv's equity predicts the move: the points of equity a move falls below a rack's best that make that rack e (2.718) times less likely to have made it; 0 keeps only the racks for which the move was best by this klv (lab infer-fit measures it for a lexicon and a mover)"
     )]
     fuzz: f64,
     #[arg(long, help = "how many racks to list (every one if omitted)")]
