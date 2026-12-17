@@ -1209,6 +1209,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "make DIR the current directory, that file names are found from (the home directory if not given)",
     ),
     (
+        "! COMMAND",
+        "run COMMAND through the user's shell (SHELL, or /bin/sh; COMSPEC, or cmd.exe, on Windows), saying its exit status if not zero, from a line typed or of a file, and never logged",
+    ),
+    (
+        "!",
+        "start that shell, the wolges shell going on when it exits",
+    ),
+    (
         "fg N",
         "make job N the current one, which sim and endgame commands act on",
     ),

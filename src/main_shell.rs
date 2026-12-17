@@ -278,6 +278,16 @@ fn run_line(
     line: &str,
     typed: bool,
 ) -> error::Returns<bool> {
+    // a line of ! goes to the user's shell whole, & and quotes and all, and is
+    // never logged
+    if let Some(command) = line.trim_start().strip_prefix('!') {
+        match bang(command.trim()) {
+            Ok(status) if !status.success() => writeln!(session.out(), "{status}")?,
+            Ok(_) => {}
+            Err(err) => writeln!(session.out(), "error: {err}")?,
+        }
+        return Ok(true);
+    }
     let (line, in_background) = match line.trim_end().strip_suffix('&') {
         Some(line) => (line, true),
         None => (line, false),
@@ -472,6 +482,38 @@ fn job_number(strings: &[String], usage: &str) -> error::Returns<usize> {
     }
 }
 
+// run a line of ! (the command after it, empty for a bare !) through the
+// user's shell, SHELL (or /bin/sh) with -c, or on Windows COMSPEC (or cmd.exe)
+// with /C, a bare ! starting that shell itself, with the shell's input and
+// output, till it exits: its exit status, from a line typed or one of a file
+fn bang(command: &str) -> error::Returns<std::process::ExitStatus> {
+    let (variable, fallback) = if cfg!(windows) {
+        ("COMSPEC", "cmd.exe")
+    } else {
+        ("SHELL", "/bin/sh")
+    };
+    let shell = std::env::var_os(variable)
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| fallback.into());
+    let mut run = std::process::Command::new(&shell);
+    if !command.is_empty() {
+        #[cfg(windows)]
+        {
+            // cmd.exe takes the line after /C as it is, unquoted
+            use std::os::windows::process::CommandExt;
+            run.arg("/C").raw_arg(command);
+        }
+        #[cfg(not(windows))]
+        run.arg("-c").arg(command);
+    }
+    // what was said before goes out before what the command says
+    std::io::stdout().flush()?;
+    let status = run
+        .status()
+        .map_err(|err| format!("{}: {err}", shell.to_string_lossy()))?;
+    Ok(status)
+}
+
 // a time given in seconds, as a sleep or a timeout takes it
 fn seconds_of(seconds: &str) -> error::Returns<std::time::Duration> {
     Ok(std::time::Duration::try_from_secs_f64(
@@ -559,7 +601,17 @@ fn split_keeping_backslashes(line: &str) -> Result<Vec<String>, shell_words::Par
 
 #[cfg(test)]
 mod tests {
-    use super::{ctrl_c, split_keeping_backslashes};
+    use super::{bang, ctrl_c, split_keeping_backslashes};
+
+    // a line of ! runs through the user's shell, saying how it exited
+    #[test]
+    #[inline]
+    fn bang_runs_through_the_users_shell() {
+        if cfg!(unix) {
+            assert!(bang("exit 0").unwrap().success());
+            assert_eq!(bang("exit 3").unwrap().code(), Some(3));
+        }
+    }
 
     #[test]
     #[inline]
