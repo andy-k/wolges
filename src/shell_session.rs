@@ -218,6 +218,29 @@ fn final_after_time(mut final_scores: Vec<i32>, turns: &[Turn]) -> error::Return
     Ok(final_scores)
 }
 
+// a row for each player these moves cost time, as the moves list gives it: the
+// player's nickname (names, by seat), the points lost (+ for points given
+// back), and the total left, by scaled score
+fn time_rows(
+    out: &mut impl Write,
+    turns: &[Turn],
+    totals: &[i32],
+    names: &[(String, String)],
+) -> error::Returns<()> {
+    for (seat, spent) in time_of(turns).into_iter().enumerate() {
+        if spent != 0 {
+            writeln!(
+                out,
+                "      time: {} {:+} (total {})",
+                names[seat].0,
+                -spent,
+                equity::Equity::new(totals[seat]).descaled()
+            )?;
+        }
+    }
+    Ok(())
+}
+
 // of racks set, in the order set, each seat's last
 fn last_each(racks: Vec<(usize, Vec<u8>)>) -> Vec<(usize, Vec<u8>)> {
     let mut last = Vec::<(usize, Vec<u8>)>::new();
@@ -1011,7 +1034,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "list",
-                "list the moves, a row each, under each the words it formed that the lexicon lacks (whether they stood or were taken back) and its notes",
+                "list the moves, a row each, under each the words it formed that the lexicon lacks (whether they stood or were taken back), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
             ),
             (
                 "show",
@@ -4802,7 +4825,8 @@ impl Session {
     }
 
     // a row a move, the moves ahead of the one shown marked ~; under it, the
-    // words it formed that the lexicon lacks, then its notes and penalties
+    // words it formed that the lexicon lacks, then its notes and penalties,
+    // and under the move that ended the game, its end (end_rows)
     fn move_rows(&mut self, out: &mut impl Write) -> error::Returns<()> {
         if let (Some(game), Some(_)) = (&self.game, &self.kwg) {
             let (mut replay, mut rng) = self.dealt(game)?;
@@ -4863,7 +4887,7 @@ impl Session {
                     &mut phonies,
                 );
                 replay.play_turn(&self.game_config, &mut rng, turn)?;
-                replay.end_of_turn(&self.game_config, turn, held)?;
+                let final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
                 writeln!(
                     out,
                     " (total {})",
@@ -4897,11 +4921,39 @@ impl Session {
                         _ => {}
                     }
                 }
+                if let Some(final_scores) = final_scores {
+                    self.end_rows(out, &replay, turn, final_scores, &game.turns[..=i])?;
+                }
                 replay.state.next_turn()?;
             }
             self.spare_state.set(Some(replay.state));
         }
         Ok(())
+    }
+
+    // the rows of the end of the game, under the move that ended it: each rack
+    // it counted, as GCG writes it, with its player's total before time, then
+    // what time cost each player, with their final score
+    fn end_rows(
+        &self,
+        out: &mut impl Write,
+        replay: &Replay,
+        last: &Turn,
+        final_scores: Vec<i32>,
+        turns: &[Turn],
+    ) -> error::Returns<()> {
+        let alphabet = self.game_config.alphabet();
+        for rack in replay.end_racks(&self.game_config, last)? {
+            writeln!(
+                out,
+                "      end: {} {} (total {})",
+                self.nickname(rack.seat),
+                rack.text(alphabet),
+                equity::Equity::new(final_scores[rack.seat]).descaled()
+            )?;
+        }
+        let after = final_after_time(final_scores, turns)?;
+        time_rows(out, turns, &after, &self.names)
     }
 
     // whether the game is over, and how: the final scores, a loss on a
@@ -6259,9 +6311,7 @@ impl Session {
             replay.state.next_turn()?;
         }
         let board = &replay.state;
-        let lost = game.at > 0 && game.turns[game.at - 1].loser().is_some();
         match final_scores {
-            Some(_) if lost => {}
             None => {
                 for (seat, player) in self.state.players.iter().enumerate() {
                     if !player.rack.is_empty() {
@@ -6273,34 +6323,21 @@ impl Session {
             }
             Some(final_scores) => {
                 let last = &game.turns[game.at - 1];
-                let shown = last.shown();
-                let set_none = |seat| shown.iter().any(|(s, t)| *s == seat && t.is_empty());
-                let none = (0..board.players.len()).find(|&seat| {
-                    board.players[seat].rack.is_empty() && (!replay.given[seat] || set_none(seat))
-                });
                 // before time, which comes off after
                 let total = |seat: usize| equity::Equity::new(final_scores[seat]).descaled().raw();
-                let doubles = self.game_config.going_out_doubles();
-                for (seat, player) in board.players.iter().enumerate() {
-                    let other = &board.players[1 - seat].rack;
-                    if none == Some(seat) {
-                        text.push_str(&format!(
-                            ">{}: ({}) +{} {}\n",
-                            nicknames[seat],
-                            alphabet.fmt_rack(other),
-                            (if doubles { 2 } else { 1 }) * alphabet.rack_score(other).raw(),
-                            total(seat)
-                        ));
-                    } else if (none.is_none() || !doubles) && !player.rack.is_empty() {
-                        text.push_str(&format!(
-                            ">{}: {} ({}) -{} {}\n",
-                            nicknames[seat],
-                            alphabet.fmt_rack(&player.rack),
-                            alphabet.fmt_rack(&player.rack),
-                            alphabet.rack_score(&player.rack).raw(),
-                            total(seat)
-                        ));
-                    }
+                for rack in replay.end_racks(&self.game_config, last)? {
+                    // the player going out holds nothing
+                    let held = if rack.out {
+                        String::new()
+                    } else {
+                        format!("{} ", alphabet.fmt_rack(&rack.tiles))
+                    };
+                    text.push_str(&format!(
+                        ">{}: {held}{} {}\n",
+                        nicknames[rack.seat],
+                        rack.text(alphabet),
+                        total(rack.seat)
+                    ));
                 }
             }
         }
@@ -7465,6 +7502,25 @@ fn rack_text(
     format!("{}{}", alphabet.fmt_rack(known), "_".repeat(rest))
 }
 
+// a rack counted at the end of the game, as GCG writes it: its seat; whether
+// that seat went out, counting the other's rack (its points gained), or lost
+// its own (its points lost); the tiles counted; and their points
+struct EndRack {
+    seat: usize,
+    out: bool,
+    tiles: Vec<u8>,
+    points: i32,
+}
+
+impl EndRack {
+    // as GCG writes it after the rack its player holds: (S) +2 going out,
+    // (AEI) -3 a rack lost
+    fn text(&self, alphabet: &alphabet::Alphabet) -> String {
+        let sign = if self.out { '+' } else { '-' };
+        format!("({}) {sign}{}", alphabet.fmt_rack(&self.tiles), self.points)
+    }
+}
+
 // a game being replayed from its seed: its state; by seat, whether its rack is
 // given (as its last move's was, or before its first move, as that move's or
 // the seat's); and by seat, the tiles of its rack that were typed (a rack set,
@@ -7514,10 +7570,8 @@ impl Replay {
     // lost the game ended the game, with the scores as they are. Else the game
     // is over if it was declared over (end), if a dealt mover placed tiles and
     // the bag left them none, or after the variant's scoreless turns; then the
-    // tiles left count: a player with none (dealt, or set to none) gets twice
-    // the other's, and the other loses nothing; otherwise each player loses
-    // their own. (What time cost each player comes off after, by the time of
-    // every move: final_after_time.)
+    // tiles left count, as end_racks counts them. (What time cost each player
+    // comes off after, by the time of every move: final_after_time.)
     fn end_of_turn(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -7553,35 +7607,59 @@ impl Replay {
             .iter()
             .map(|p| p.score.raw())
             .collect::<Vec<_>>();
-        if turn.loser().is_none() {
-            let set_none = |seat| shown.iter().any(|(s, t)| *s == seat && t.is_empty());
-            let none = (0..state.players.len()).find(|&seat| {
-                state.players[seat].rack.is_empty() && (!self.given[seat] || set_none(seat))
-            });
-            let alphabet = game_config.alphabet();
-            for (seat, (score, player)) in final_scores
-                .iter_mut()
-                .zip(state.players.iter())
-                .enumerate()
-            {
-                let doubles = game_config.going_out_doubles();
-                *score = match none {
-                    Some(none) if none == seat => alphabet
-                        .scaled_rack_score(&state.players[1 - seat].rack)
-                        .raw()
-                        .checked_mul(if doubles { 2 } else { 1 })
-                        .and_then(|bonus| player.score.raw().checked_add(bonus))
-                        .ok_or("score overflow")?,
-                    Some(_) if doubles => player.score.raw(),
-                    _ => player
-                        .score
-                        .raw()
-                        .checked_sub(alphabet.scaled_rack_score(&player.rack).raw())
-                        .ok_or("score overflow")?,
-                };
-            }
+        for rack in self.end_racks(game_config, turn)? {
+            let points = if rack.out { rack.points } else { -rack.points };
+            let score = &mut final_scores[rack.seat];
+            *score = (equity::Points::new(points).checked_scaled())
+                .and_then(|points| score.checked_add(points.raw()))
+                .ok_or("score overflow")?;
         }
         Ok(Some(final_scores))
+    }
+
+    // the racks counted at the end of the game, once the turn that ended it is
+    // finished (end_of_turn), in seat order: a player with none (dealt, or set
+    // to none) counts twice the other's, and the other loses nothing;
+    // otherwise each player loses their own (where going out does not double,
+    // the other loses theirs as the player with none gains it once). A
+    // challenge that lost the game counts none.
+    fn end_racks(
+        &self,
+        game_config: &game_config::GameConfig,
+        turn: &Turn,
+    ) -> error::Returns<Vec<EndRack>> {
+        let mut racks = Vec::new();
+        if turn.loser().is_some() {
+            return Ok(racks);
+        }
+        let players = &self.state.players;
+        let shown = turn.shown();
+        let set_none = |seat| shown.iter().any(|(s, t)| *s == seat && t.is_empty());
+        let none = (0..players.len())
+            .find(|&seat| players[seat].rack.is_empty() && (!self.given[seat] || set_none(seat)));
+        let alphabet = game_config.alphabet();
+        let doubles = game_config.going_out_doubles();
+        for (seat, player) in players.iter().enumerate() {
+            if none == Some(seat) {
+                let other = &players[1 - seat].rack;
+                racks.push(EndRack {
+                    seat,
+                    out: true,
+                    tiles: other.clone(),
+                    points: (alphabet.rack_score(other).raw())
+                        .checked_mul(if doubles { 2 } else { 1 })
+                        .ok_or("score overflow")?,
+                });
+            } else if (none.is_none() || !doubles) && !player.rack.is_empty() {
+                racks.push(EndRack {
+                    seat,
+                    out: false,
+                    tiles: player.rack.clone(),
+                    points: alphabet.rack_score(&player.rack).raw(),
+                });
+            }
+        }
+        Ok(racks)
     }
 
     // set racks, in any order, each then counted as typed: each rack's tiles
@@ -12716,6 +12794,98 @@ pub(crate) mod tests {
             assert_eq!(lines[2], "      not in the lexicon: EEEE, ATEE", "{text}");
         }
         assert!(taken_back.contains(", taken back"), "{taken_back}");
+    }
+
+    // the move list of a session, as list prints it
+    fn listed(session: &mut Session) -> String {
+        let mut out = Vec::new();
+        session.move_rows(&mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    // the final score of a seat, as the board prints it
+    fn final_of(session: &Session, seat: usize) -> String {
+        let final_scores = session.final_scores.as_ref().unwrap();
+        equity::Equity::new(final_scores[seat])
+            .descaled()
+            .to_string()
+    }
+
+    // the small endgame's position loaded whole: player 1 to move holding A,
+    // T, and E, player 2 an A, the bag empty
+    fn small_endgame_loaded() -> Session {
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        small_endgame(&mut session, (0, 0));
+        let line = session.cgp_text().unwrap();
+        run(&mut session, &format!("cgp load {line}")).unwrap();
+        session
+    }
+
+    #[test]
+    #[inline]
+    fn the_list_ends_a_game_gone_out_with_the_rack_it_gained() {
+        // player 1 goes out with ATE (its A under the A on row 13 making AA),
+        // gaining twice player 2's A: the last row says so, with the final
+        // score (the seat a person's, not given, for its rack to count as
+        // dealt)
+        let mut session = small_endgame_loaded();
+        run(&mut session, "player 1 human").unwrap();
+        run(&mut session, "play 14A ATE").unwrap();
+        let text = listed(&mut session);
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2, "{text}");
+        let total = final_of(&session, 0);
+        assert_eq!(lines[1], format!("      end: p1 (A) +2 (total {total})"));
+        // GCG writes the same rack and points
+        let gcg = session.gcg_text().unwrap();
+        assert!(gcg.contains(&format!(">p1: (A) +2 {total}\n")), "{gcg}");
+    }
+
+    #[test]
+    #[inline]
+    fn the_list_ends_a_game_of_passes_with_each_rack_lost_and_time() {
+        // six passes end the game, each rack left counting against its player,
+        // then 10 points of time off player 1: the last totals are the final
+        // scores
+        let mut session = small_endgame_loaded();
+        for _ in 0..6 {
+            run(&mut session, "play pass").unwrap();
+        }
+        run(&mut session, "time 1 10").unwrap();
+        let text = listed(&mut session);
+        let lines = text.lines().collect::<Vec<_>>();
+        let alphabet = &session.game_config.alphabet().clone();
+        let rack = |seat: usize| {
+            alphabet
+                .fmt_rack(&session.state.players[seat].rack)
+                .to_string()
+        };
+        let before = session.final_scores.as_ref().unwrap()[0] + 10 * equity::SCALE;
+        let before = equity::Equity::new(before).descaled();
+        assert_eq!(
+            lines[6..],
+            [
+                format!("      end: p1 ({}) -3 (total {before})", rack(0)),
+                format!(
+                    "      end: p2 ({}) -1 (total {})",
+                    rack(1),
+                    final_of(&session, 1)
+                ),
+                format!("      time: p1 -10 (total {})", final_of(&session, 0)),
+            ],
+            "{text}"
+        );
+        // GCG writes the same racks, points, and time
+        let gcg = session.gcg_text().unwrap();
+        assert!(
+            gcg.contains(&format!(" ({}) -3 {before}\n", rack(0))),
+            "{gcg}"
+        );
+        assert!(
+            gcg.contains(&format!(" (time) -10 {}\n", final_of(&session, 0))),
+            "{gcg}"
+        );
     }
 
     #[test]
