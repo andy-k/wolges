@@ -68,10 +68,10 @@ options (each switch, a flag with no value, also takes its twin: --no-full for
                 on N boards
   --lean        play the games with the lean arm (less memory, slower)
   --racks       before each generation's games, make the rack table of the
-                leaves they play with (leave racks, to leaves.krt, written
-                over each time; about 313 MB for an English bag) and play with
-                it, faster on a classic game; none for the first generation,
-                which plays with no leaves
+                leaves they play with (leave racks, named as the leaves with
+                .krt, kept to go on with; about 313 MB for an English bag) and
+                play with it, faster on a classic game; none for the first
+                generation, which plays with no leaves
   --leave-bin PATH  run this leave binary (a profile-guided build, say) in
                 place of cargo run --release --bin leave
   the game, as leave takes it (see leave --help): --preset NAME (default:
@@ -454,8 +454,13 @@ for full_arg in "$@"; do
   # the rack table of the leaves this generation plays with
   racks_flag=()
   if [ "$racks_mode" ] && [ -z "$census_mode" ] && [ "$last_leave" != "-" ]; then
-    time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" leaves.krt
-    racks_flag=(--krt leaves.krt)
+    # named as its leaves, so a run going on after a stop plays with the one
+    # these leaves made, as it plays with the leaves
+    krt="${last_leave%.*}.krt"
+    if [ ! -e "$krt" ]; then
+      time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" "$krt"
+    fi
+    racks_flag=(--krt "$krt")
   fi
 
   if [ "$census_mode" ]; then

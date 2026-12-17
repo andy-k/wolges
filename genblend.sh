@@ -54,9 +54,9 @@ its twin: --no-lean for --lean; the later of the two wins):
   --threads N       worker threads for every leave run (default: every core).
   --lean            play the games with the lean arm (less memory, slower).
   --racks           before each self-play generation, make the rack table of
-                    the leaves it plays with (leave racks, to leaves.krt,
-                    written over each time; about 313 MB for an English bag)
-                    and play with it, faster on a classic game.
+                    the leaves it plays with (leave racks, named as the leaves
+                    with .krt, kept to go on with; about 313 MB for an English
+                    bag) and play with it, faster on a classic game.
   --leave-bin PATH  run this leave binary (a profile-guided build, say) in
                     place of cargo run --release --bin leave.
   the game, as leave takes it (see leave --help): --preset NAME (default:
@@ -441,8 +441,13 @@ for full_arg in "$@"; do
   # the rack table of the leaves this generation plays with
   racks_flag=()
   if [ "$racks_mode" ]; then
-    time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" leaves.krt
-    racks_flag=(--krt leaves.krt)
+    # named as its leaves, so a run going on after a stop plays with the one
+    # these leaves made, as it plays with the leaves
+    krt="${last_leave%.*}.krt"
+    if [ ! -e "$krt" ]; then
+      time run_leave "${leave_options[@]}" ${threads:+--threads "$threads"} racks "$last_leave" "$krt"
+    fi
+    racks_flag=(--krt "$krt")
   fi
   time run_leave "${leave_options[@]}" ${kbwg_flag:+"$kbwg_flag"} ${threads:+--threads "$threads"} \
     "$autoplay_subcommand" --no-logs ${lean_mode:+--lean} "${racks_flag[@]}" "$kwg" "$last_leave"{,} "$before_colon" --min-samples "$after_colon" ${gen_seed:+--seed "$gen_seed"}

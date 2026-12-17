@@ -52,19 +52,14 @@ pub fn make_writer(filename: &str) -> std::io::Result<wolges::whole_file::Output
     wolges::whole_file::Output::create(filename)
 }
 
-// bytes written whole to filename, as make_writer writes
+// path written whole by write through the library's writer, which refuses a
+// file there already (an error of kind AlreadyExists)
 #[inline]
-fn write_out(filename: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let mut out = make_writer(filename)?;
-    out.write_all(bytes)?;
-    out.done()
-}
-
-// path written whole with bytes by the library's writer, which refuses a file
-// there already (an error of kind AlreadyExists)
-#[inline]
-fn write_whole_new(path: &str, bytes: &[u8]) -> error::Returns<()> {
-    wolges::whole_file::write_whole(path, false, |file| Ok(file.write_all(bytes)?))
+fn write_whole_new(
+    path: &str,
+    write: &mut impl FnMut(&mut dyn std::io::Write) -> error::Returns<()>,
+) -> error::Returns<()> {
+    wolges::whole_file::write_whole(path, false, |file| write(file))
 }
 
 // whether a write failed for a file there already
@@ -77,18 +72,32 @@ fn already_exists(e: &error::BoxAnyError) -> bool {
 // "-" is stdout; else desired, or the first free numbered name beside it
 #[inline]
 pub fn write_whole(desired: &str, bytes: &[u8]) -> error::Returns<String> {
+    write_whole_by(desired, |out| Ok(out.write_all(bytes)?))
+}
+
+// write_whole, what write writes in place of bytes
+#[inline]
+pub fn write_whole_by(
+    desired: &str,
+    mut write: impl FnMut(&mut dyn std::io::Write) -> error::Returns<()>,
+) -> error::Returns<String> {
     if desired == "-" {
-        write_out(desired, bytes)?;
+        let mut out = make_writer(desired)?;
+        write(&mut out)?;
+        out.done()?;
         return Ok(desired.to_owned());
     }
-    write_whole_claimed(desired, bytes)
+    write_whole_claimed_by(desired, write)
 }
 
 #[inline]
-pub fn write_whole_claimed(desired: &str, bytes: &[u8]) -> error::Returns<String> {
+fn write_whole_claimed_by(
+    desired: &str,
+    mut write: impl FnMut(&mut dyn std::io::Write) -> error::Returns<()>,
+) -> error::Returns<String> {
     for n in 0u32.. {
         let path = numbered_output_path(desired, n);
-        match write_whole_new(&path, bytes) {
+        match write_whole_new(&path, &mut write) {
             Ok(()) => {
                 if n != 0 {
                     writeln!(
@@ -556,13 +565,13 @@ mod tests {
     }
 
     #[test]
-    fn write_whole_claimed_steps_past_each_target_there() {
+    fn write_whole_steps_past_each_target_there() {
         let dir = write_whole_dir("claimed");
         let path = format!("{dir}/out.bin");
         let taken = format!("{dir}/out_1.bin");
         std::fs::write(&path, b"").unwrap();
         std::fs::write(&taken, b"old").unwrap();
-        let got = write_whole_claimed(&path, b"abc").unwrap();
+        let got = write_whole(&path, b"abc").unwrap();
         assert_eq!(got, format!("{dir}/out_2.bin"));
         assert_eq!(std::fs::read(&got).unwrap(), b"abc");
         assert_eq!(std::fs::read(&path).unwrap(), b"");
