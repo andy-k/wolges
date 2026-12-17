@@ -3455,7 +3455,7 @@ fn census_board<N: kwg::Node + Sync + Send>(
     let lo = lat.full_rack_start();
     let rack_size = lat.rack_size();
     let (low_tiles, high_tiles) = cg.window;
-    let mut rng = GameRng::seed_from_u64(census_mix64(cg.seed.wrapping_add(census_mix64(b))));
+    let mut rng = GameRng::from_stream(cg.seed, b);
     let log_first = !cg.quiet && b == 0;
     let target = if high_tiles <= low_tiles {
         low_tiles
@@ -7816,8 +7816,8 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
         Ok(())
     };
     for game in 0..num_games {
-        let mut rng = GameRng::seed_from_u64(census_mix64(seed.wrapping_add(census_mix64(game))));
-        game_state.reset_and_draw_tiles(&game_config, &mut rng);
+        let mut rng = GameRng::from_stream(seed, game);
+        game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
         let mut ply = 0u32;
         loop {
             let board_snapshot =
