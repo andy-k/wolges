@@ -3366,6 +3366,7 @@ impl Session {
                     // the rules' checks, on the game as it stood before the
                     // move
                     let before = self.state_before_last()?;
+                    let before = self.exchange_checked(&before, &turn.play);
                     let forbidden = (self.play_scorer.validate_play(
                         &movegen::BoardSnapshot::new(
                             &before.board_tiles,
@@ -4815,11 +4816,11 @@ impl Session {
         match args.as_slice() {
             [exch, n] if exch == "exch" && n.bytes().all(|b| b.is_ascii_digit()) => {
                 let n = n.parse::<usize>()?;
-                let bag = self.state.bag.as_slice();
-                if n == 0 || n > bag.len() {
-                    return Err(format!("exch 1 to {} tiles", bag.len()).into());
+                let counted = self.exchange_bag(&self.state);
+                if n == 0 || n > counted {
+                    return Err(format!("exch 1 to {counted} tiles").into());
                 }
-                tiles = bag[..n].to_vec();
+                tiles = self.state.bag.as_slice()[..n].to_vec();
                 args[1] = alphabet.fmt_rack(&tiles).to_string();
                 hidden = true;
             }
@@ -5028,7 +5029,8 @@ impl Session {
         {
             self.nonstandard_exchange(&play)?
         } else {
-            match (self.play_scorer).validate_play(board_snapshot, &self.state, &play) {
+            let state = self.exchange_checked(&self.state, &play);
+            match (self.play_scorer).validate_play(board_snapshot, &state, &play) {
                 Ok(valid) => valid.unwrap_or(play),
                 // what the rules forbid but a game can still show: a
                 // nonstandard game takes such a move as played
@@ -5065,13 +5067,13 @@ impl Session {
     // an exchange as a nonstandard game takes it: the rules forbid one with
     // too few tiles in the bag, or by a player with no exchanges left, but a
     // game can still hold one, so it stands as played; what cannot be done at
-    // all, more tiles than the bag holds or a tile not on the rack, is still
-    // refused
+    // all, more tiles than the bag holds (as exchange_bag counts it) or a tile
+    // not on the rack, is still refused
     fn nonstandard_exchange(&self, play: &movegen::Play) -> error::Returns<movegen::Play> {
         let movegen::Play::Exchange { tiles } = play else {
             return Ok(play.clone());
         };
-        if tiles.len() > self.state.bag.len() {
+        if tiles.len() > self.exchange_bag(&self.state) {
             return Err("cannot exchange more tiles than the bag holds".into());
         }
         let mut left = self.state.current_player().rack.clone();
@@ -5085,6 +5087,40 @@ impl Session {
         Ok(movegen::Play::Exchange {
             tiles: sorted[..].into(),
         })
+    }
+
+    // the tiles in state's bag as an exchange counts them: the tiles unseen by
+    // the side to move less the other players' racks, a rack given short of a
+    // full one counted full, as the tiles no one knows of it sit in the bag
+    fn exchange_bag(&self, state: &game_state::GameState) -> usize {
+        let full = self.game_config.rack_size() as usize;
+        let mover = state.turn as usize;
+        (state.players.iter().enumerate())
+            .filter(|&(seat, _)| seat != mover)
+            .fold(state.bag.len(), |bag, (_, player)| {
+                bag.saturating_sub(full.saturating_sub(player.rack.len()))
+            })
+    }
+
+    // state as an exchange of tiles is checked on it: its bag holding only as
+    // many tiles as exchange_bag counts (which tiles stays unread, as a check
+    // counts them); state itself for any other move, or where the two agree
+    fn exchange_checked<'s>(
+        &self,
+        state: &'s game_state::GameState,
+        play: &movegen::Play,
+    ) -> std::borrow::Cow<'s, game_state::GameState> {
+        let counted = self.exchange_bag(state);
+        match play {
+            movegen::Play::Exchange { tiles } if !tiles.is_empty() && counted < state.bag.len() => {
+                let mut checked = state.clone();
+                while checked.bag.len() > counted {
+                    checked.bag.pop();
+                }
+                std::borrow::Cow::Owned(checked)
+            }
+            _ => std::borrow::Cow::Borrowed(state),
+        }
     }
 
     // the board, the players, and the moves, as board then list, the game's

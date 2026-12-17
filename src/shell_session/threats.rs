@@ -309,6 +309,7 @@ impl Session {
             &held_walk,
             &self.klv,
         );
+        let state = &*self.exchange_checked(state, &play);
         let checked = (self.play_scorer).validate_play(board_snapshot, state, &play);
         let rack = &mut self.infer_scratch.tiles;
         rack.clear();
