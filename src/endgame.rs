@@ -2979,17 +2979,19 @@ pub struct Solved {
 }
 
 // how far a solve has got, sent to its listener at every node, and at each
-// finished depth with that depth's value; with a tile in the bag, at every
-// node alone. The listener keeps the time, on its own clock
+// finished depth with that depth's value (and its best move, while the solver
+// names passes: EndgameSolver::naming_passes); with a tile in the bag, at
+// every node alone. The listener keeps the time, on its own clock
 pub struct Progress {
     pub endgames: Option<u64>, // with a tile in the bag: endgames so far
     pub moves: Option<(usize, usize)>, // root moves valued so far, of all
     pub depth: i8,
     pub value: Option<equity::Equity>, // the depth's value, once finished
     pub movegen: std::time::Duration,
-    pub nodes: u64,  // the solve's nodes so far
-    pub held: usize, // the positions the table holds
-    pub room: usize, // the positions it has room for
+    pub nodes: u64,                  // the solve's nodes so far
+    pub held: usize,                 // the positions the table holds
+    pub room: usize,                 // the positions it has room for
+    pub best: Option<movegen::Play>, // its best move, when named
 }
 
 impl Progress {
@@ -3256,6 +3258,7 @@ pub struct EndgameSolver<
     first: Option<Box<RootFirst>>, // solve_within_first's, while it runs
     work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE>,
     progress: Option<ProgressFn>, // its listener, apart from the buffer
+    names_passes: bool,           // whether a depth's best move is said
     helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE>>>, // kept across passes
     kept_sub: Box<Option<KeptSolver<L, G, JUMPS, ANY_SIDE>>>, // bag searches'
     kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
@@ -3349,6 +3352,7 @@ impl<
             first: None,
             work_buffer: WorkBuffer::new(movegen, run_letter_bits),
             progress: None,
+            names_passes: false,
             helpers: Vec::new(),
             kept_sub: Box::new(None),
             kept_mg: None,
@@ -3468,6 +3472,7 @@ impl<
             first: None,
             work_buffer: helper.work_buffer,
             progress: None,
+            names_passes: false,
             helpers: Vec::new(),
             kept_sub: helper.kept_sub,
             kept_mg: helper.kept_mg,
@@ -5117,7 +5122,16 @@ impl<
             self.work_buffer.finished = max_depth;
             self.work_buffer.root_best = self.work_buffer.pass_best;
             if self.work_buffer.in_bag.is_none() {
-                self.report(Some(searched.value))?;
+                // the depth's best move, read as a verbose solve reads its
+                // line, for a listener that names passes
+                let best = if self.names_passes && self.progress.is_some() {
+                    let mut line = Vec::new();
+                    self.collect_pv_rooted(player_idx, &mut line)?;
+                    line.into_iter().next().map(|(_, play)| play)
+                } else {
+                    None
+                };
+                self.report(Some(searched.value), best)?;
             }
             if verbose {
                 self.print_best_line_rooted(player_idx)?;
@@ -5278,6 +5292,15 @@ impl<
     #[inline(always)]
     pub fn searched(&self) -> u64 {
         self.work_buffer.searched
+    }
+
+    // what f makes, each finished depth said to the listener with its best
+    // move (Progress::best)
+    pub fn naming_passes<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let before = std::mem::replace(&mut self.names_passes, true);
+        let made = f(self);
+        self.names_passes = before;
+        made
     }
 
     // every solve f makes sends its progress to the listener, at every node
@@ -6140,7 +6163,7 @@ impl<
         let root = root.unwrap_or_else(|| std::mem::take(&mut self.work_buffer.at_root));
 
         if self.progress.is_some() {
-            self.report(None)?;
+            self.report(None, None)?;
         }
         self.work_buffer.searched += 1;
 
@@ -7346,7 +7369,11 @@ impl<
     }
 
     #[inline]
-    fn report(&mut self, value: Option<equity::Equity>) -> error::Returns<()> {
+    fn report(
+        &mut self,
+        value: Option<equity::Equity>,
+        best: Option<movegen::Play>,
+    ) -> error::Returns<()> {
         let work_buffer = &mut self.work_buffer;
         match self.progress.as_mut() {
             Some(progress_fn) => progress_fn(&Progress {
@@ -7358,6 +7385,7 @@ impl<
                 nodes: work_buffer.searched,
                 held: work_buffer.table.held,
                 room: work_buffer.table.room(),
+                best,
             }),
             None => Ok(()),
         }

@@ -4537,9 +4537,55 @@ impl Session {
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
         let mut solver = self.take_endgame_solver::<TWO_SEATS>(state, true)?;
-        let play = listened(&mut solver, self.quiet, None, |solver| {
+        let solve = |solver: &mut AnySolver<TWO_SEATS>| {
             solver.best_move_to_win(state.turn, lead, limits, &mut None)
-        });
+        };
+        let play = if self.quiet {
+            solve(&mut solver)
+        } else {
+            // each depth said as it finishes, as the endgame command says it
+            // (solve_endgame_by_passes), through the printer if given, else to
+            // the terminal's error stream; between, its progress as it ticks
+            let (game_config, walk, klv) = (
+                self.game_config.clone(),
+                self.walk_vocab()?,
+                self.klv.clone(),
+            );
+            let (board_tiles, flipped) = (state.board_tiles.clone(), self.flipped());
+            let printer = self.printer.clone();
+            let ticks = printer.clone();
+            let mut tick = endgame_watch::ticking(move |progress, elapsed| {
+                say_on(
+                    ticks.as_ref(),
+                    format!("endgame: {}\n", progress.after(elapsed)),
+                )
+            });
+            let t0 = std::time::Instant::now();
+            let watch = move |progress: &endgame::Progress| {
+                let Some(value) = progress.value else {
+                    return tick(progress);
+                };
+                let best = match &progress.best {
+                    Some(play) => {
+                        let board_snapshot =
+                            movegen::BoardSnapshot::new(&board_tiles, &game_config, &walk, &klv);
+                        let text = play.fmt(&board_snapshot)?.to_string();
+                        let dim = game_config.board_layout().dim();
+                        coordinates::shown_text(text, flipped, dim)
+                    }
+                    None => "none".to_string(),
+                };
+                say_on(
+                    printer.as_ref(),
+                    format!(
+                        "endgame: depth {} finished after {:?}: {best}, the side to move gains {value}\n",
+                        progress.depth,
+                        t0.elapsed(),
+                    ),
+                )
+            };
+            solver.listening(watch, |solver| solver.naming_passes(solve))
+        };
         self.keep_endgame_solver(solver)?;
         play
     }
@@ -12333,6 +12379,48 @@ pub(crate) mod tests {
         state.zero_turns = zeros;
         session.state = state.clone();
         state
+    }
+
+    // a bot's solve says each depth as it finishes, as the endgame command
+    // says it: the same depths, best moves, and values, each after its time
+    #[test]
+    #[inline]
+    fn a_bots_solve_says_each_depth_as_the_endgame_command_does() {
+        let depths = |said: &std::sync::Mutex<Vec<String>>| {
+            let said = said.lock().unwrap().concat();
+            (said.lines())
+                .filter_map(|line| {
+                    let (depth, rest) = line.split_once(" finished after ")?;
+                    let depth = depth.strip_prefix("endgame: depth ")?;
+                    let (_, found) = rest.split_once(": ")?;
+                    Some(format!("{depth}: {found}"))
+                })
+                .collect::<Vec<_>>()
+        };
+        let (mut solving, said) = printing();
+        run(&mut solving, "new 7").unwrap();
+        small_endgame(&mut solving, (0, 0));
+        solving.quiet = false;
+        let bot = move_picker::BotArgs {
+            endgame: Some(move_picker::EndPicker::Solve),
+            ..move_picker::BotArgs::hasty()
+        };
+        solving.bot_move(&bot).unwrap();
+        let (mut asked, heard) = printing();
+        run(&mut asked, "new 7").unwrap();
+        small_endgame(&mut asked, (0, 0));
+        asked.quiet = false;
+        // as the endgame command solves, typed in, not as a job
+        let printer = asked.printer.clone();
+        let t0 = std::time::Instant::now();
+        asked.endgame_step(None, t0, printer.as_ref()).unwrap();
+        let (bot_depths, endgame_depths) = (depths(&said), depths(&heard));
+        assert!(!bot_depths.is_empty());
+        assert!(
+            bot_depths[0].contains(", the side to move gains "),
+            "{bot_depths:?}"
+        );
+        assert_eq!(bot_depths, endgame_depths);
     }
 
     #[test]
