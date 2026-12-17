@@ -31,10 +31,13 @@ struct Arm {
     call: Call,
 }
 
-// a move as listed: its equity and the move, and the lane of a place move
+// a move as listed: its equity and the move, and the lane of a place move; the
+// line, which the hash reads, holds the equity in millipoints, and what is
+// shown holds it in points
 #[derive(PartialEq, Debug)]
 struct Listed {
     line: String,
+    equity: crate::equity::Equity,
     play: String,
     lane: Option<(bool, i8)>,
 }
@@ -50,6 +53,7 @@ fn listed<N: kwg::Node, L: kwg::Node>(
             let play = format!("{}", p.play.fmt(board_snapshot).unwrap());
             Listed {
                 line: format!("{} {play}", p.equity.raw()),
+                equity: p.equity,
                 play,
                 lane: match p.play {
                     Play::Place { down, lane, .. } => Some((down, lane)),
@@ -695,7 +699,7 @@ fn run_case(
             )
             .unwrap();
             for l in expected.iter().take(SHOWN) {
-                writeln!(out, "{}", l.line).unwrap();
+                writeln!(out, "{:.3} {}", l.equity, l.play).unwrap();
             }
         }
     }
