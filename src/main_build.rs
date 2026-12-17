@@ -520,7 +520,8 @@ struct Klv {
     #[arg(help = "the leave table to write")]
     out: String,
     #[arg(
-        long,
+        long = "klv-format",
+        value_name = "N",
         value_enum,
         default_value = "2",
         help = "2 (klv2, preferred), 1 (klv, deprecated?) or 16 (klv16, magpie-retro)"
