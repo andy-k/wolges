@@ -216,8 +216,8 @@ mod tests {
     // job that holds none, nor once the job is killed; kept besides it refused
     #[test]
     fn reply_and_threats_take_an_inference_jobs_inference() {
-        use super::super::tests::{job_after, printing, run_typed};
-        let (mut typed, _) = printing();
+        use super::super::tests::{job_after, run_typed, small_bag_printing};
+        let (mut typed, _) = small_bag_printing();
         for line in ["new 7", "rack AETAETE", "play 8G AT", "rack AEETTAE"] {
             run(&mut typed, line).unwrap();
         }
