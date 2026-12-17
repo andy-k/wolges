@@ -128,7 +128,7 @@ impl Session {
         self.printing = false;
         let loaded = (|| -> error::Returns<()> {
             for seat in 0..seats {
-                if self.seats[seat] != Seat::Given {
+                if !matches!(self.seats[seat], Seat::Given) {
                     self.run_line(&format!("player {} given", seat + 1))?;
                 }
             }
