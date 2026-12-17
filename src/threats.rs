@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{endgame, equity, error, game_config, inferred, interned, klv, kwg, movegen, opponent};
-use rand::{RngExt, SeedableRng};
+use rand::RngExt;
 
 // each way to deal more tiles from tally (a count each tile) from tile on,
 // found with the ways to deal it: held, the tiles dealt so far, in tile order,
@@ -510,7 +510,7 @@ pub struct ThreatsQuestion<'q> {
     pub unseen: &'q [u8],
     pub opponent: opponent::OpponentRack<'q>,
     pub count: Option<usize>,
-    pub seed: u64,
+    pub seed: crate::streams::Seed<rand::rngs::ChaCha20Rng>,
 }
 
 // a threats question's buffers: they live with the question, reused from step
@@ -1023,7 +1023,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             rack_tiles: room.rack_tiles,
             counted: 0,
             covered: 0.0,
-            rng: rand::rngs::ChaCha20Rng::seed_from_u64(question.seed),
+            rng: question.seed.rng(),
             list_ms: 0.0,
             drawn: (drawn_sums, 0.0, 0),
             spare_sums: room.spare_sums,
@@ -1850,7 +1850,7 @@ mod tests {
                     unseen: &self.question.1,
                     opponent,
                     count,
-                    seed,
+                    seed: crate::streams::Seed::Short(seed),
                 },
             )
         }

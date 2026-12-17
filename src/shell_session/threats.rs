@@ -199,7 +199,9 @@ impl Session {
         let mut room = (self.threats_room.take()).unwrap_or_else(|| Room::new(None));
         // the racks drawn when a step's time runs out are drawn from the seed
         // given, else from the position's seed
-        let seed = asked.seed.unwrap_or_else(|| self.position_seed());
+        let seed = (asked.seed)
+            .clone()
+            .unwrap_or_else(|| self.position_seed().cast());
         let made = Question::new(
             &rules,
             &mut room,

@@ -1,7 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Game, GameRng, Session, commands};
-use rand::{Rng, SeedableRng};
 use std::fmt::Write as _;
 use wolges::{display, equity, error, game_config, game_state};
 
@@ -146,10 +145,7 @@ impl Session {
             return Err(USAGE.into());
         }
         let (n, zero_turns, pass_turns) = (typed.turn, typed.zeros, typed.passes);
-        let seed = match typed.seed {
-            None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
-            Some(seed) => seed,
-        };
+        let seed = super::GameSeed::or_random(typed.seed.as_ref())?;
         if !(1..=players).contains(&n) {
             return Err(format!("turn 1 to {players}").into());
         }
@@ -170,7 +166,7 @@ impl Session {
         };
         self.change(|game| {
             *game = Some(Game {
-                seed,
+                seed: seed.clone(),
                 start: Vec::new(),
                 turns: Vec::new(),
                 at: 0,

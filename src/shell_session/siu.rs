@@ -47,7 +47,7 @@ pub struct Go {
     pub candidates: Option<usize>,
     pub top: Option<usize>,
     pub movetime: Option<u64>,
-    pub seed: Option<u64>,
+    pub seed: Option<super::GameSeed>,
     pub threads: Option<usize>,
     pub ignored: Vec<String>,
 }
@@ -135,7 +135,10 @@ impl Go {
                     "candidates" => go.candidates = Some(value.parse().map_err(bad)?),
                     "top" => go.top = Some(value.parse().map_err(bad)?),
                     "movetime" => go.movetime = Some(value.parse().map_err(bad)?),
-                    "seed" => go.seed = Some(value.parse().map_err(bad)?),
+                    "seed" => {
+                        let bad = |_| format!("bad-go {word} {value}");
+                        go.seed = Some(value.parse().map_err(bad)?);
+                    }
                     "threads" => go.threads = Some(value.parse().map_err(bad)?),
                     _ => {
                         value
@@ -510,7 +513,7 @@ impl Session {
             return Err("bad-position the game is over".to_string());
         }
         let plies = go.depth.unwrap_or(move_picker::DEFAULT_NUM_SIM_PLIES);
-        let seed = go.seed.unwrap_or_else(|| self.position_seed());
+        let seed = go.seed.clone().unwrap_or_else(|| self.position_seed());
         self.end_sim();
         // a move given, checked, pinned as sim pin pins it
         let pin = |session: &mut Self, word: &str| -> Said<()> {
