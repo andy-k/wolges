@@ -1145,6 +1145,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "list each empty square beside a tile with the letters a tile placed there may be to make a word across and down (none if no letter does)",
     ),
     (
+        "hooks grid",
+        "show the board, each empty square where some letter makes a word marked: - across only, | down only, + both at once, . no letter",
+    ),
+    (
         "score MOVE ...",
         "check and score each MOVE (as play takes it) without playing it: its equity, the move as written to be played, and the words it makes that the lexicon lacks, or why it is no move",
     ),

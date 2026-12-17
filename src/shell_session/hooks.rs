@@ -2,17 +2,21 @@
 
 use super::{Session, coordinates};
 use std::io::Write;
-use wolges::{error, hooks, movegen};
+use wolges::{display, error, hooks, movegen};
 
 impl Session {
     // each empty square beside a tile on the board shown, row by row, with the
     // letters a tile placed there may be to make a word with the tiles beside
     // it, across and down: none where tiles are beside it that way but no
-    // letter makes a word, and the way left out where no tile is beside it
+    // letter makes a word, and the way left out where no tile is beside it.
+    // With grid, the board instead, each empty square marked by the ways a
+    // letter placed there makes a word, a legend under it
     pub(super) fn hooks(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
-        if !args.is_empty() {
-            return Err("hooks takes nothing more".into());
-        }
+        let grid = match args {
+            [] => false,
+            [grid] if grid == "grid" => true,
+            _ => return Err("hooks, or hooks grid".into()),
+        };
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -24,6 +28,9 @@ impl Session {
             &self.klv,
         );
         hooks::hooks_into(&mut self.move_generator, board_snapshot, &mut self.hooks);
+        if grid {
+            return self.hooks_grid(out);
+        }
         let alphabet = self.game_config.alphabet();
         let flipped = self.flipped();
         for hook in &self.hooks {
@@ -47,7 +54,53 @@ impl Session {
         }
         Ok(())
     }
+
+    // the board, each empty square of the hooks listed last marked by the ways
+    // some letter placed there makes a word: across only, down only, or both
+    // at once (one letter making both words); the rest a dot
+    fn hooks_grid(&self, out: &mut impl Write) -> error::Returns<()> {
+        let layout = self.game_config.board_layout();
+        let cols = layout.dim().cols as usize;
+        let mut marks = vec![MARK_NONE; self.state.board_tiles.len()];
+        for hook in &self.hooks {
+            // the lowest bit says a tile is beside the square that way; the
+            // letters are the other bits, any letter fitting a way with no
+            // tile
+            let way = |bits: u64| match bits {
+                0 => (false, !1),
+                _ => (true, bits & !1),
+            };
+            let ((across, across_fit), (down, down_fit)) = (way(hook.across), way(hook.down));
+            if across_fit & down_fit != 0 {
+                marks[hook.row as usize * cols + hook.col as usize] = match (across, down) {
+                    (true, true) => MARK_BOTH,
+                    (true, false) => MARK_ACROSS,
+                    _ => MARK_DOWN,
+                };
+            }
+        }
+        let mark = |row: i8, col: i8| marks[row as usize * cols + col as usize];
+        display::write_board_marking(
+            out,
+            self.game_config.alphabet(),
+            layout,
+            &self.state.board_tiles,
+            &mark,
+            self.flipped(),
+        )?;
+        writeln!(
+            out,
+            "{MARK_ACROSS} a word across only, {MARK_DOWN} down only, {MARK_BOTH} both, {MARK_NONE} no letter"
+        )?;
+        Ok(())
+    }
 }
+
+// the marks of hooks grid, none of them a tile's
+const MARK_ACROSS: &str = "-";
+const MARK_DOWN: &str = "|";
+const MARK_BOTH: &str = "+";
+const MARK_NONE: &str = ".";
 
 #[cfg(test)]
 mod tests {
@@ -68,5 +121,48 @@ mod tests {
             "  7G  down AET\n  7H  down AET\n  7I  down AET\n  8F  across none\n  8J  across none\n  9G  down AET\n  9H  down AET\n  9I  down AET\n"
         );
         assert!(session.hooks(&["x".to_string()], &mut Vec::new()).is_err());
+    }
+
+    // AET across from 8G on a board laid out as board shows it: each square
+    // above and below a tile down only, those before and after it no letter, a
+    // legend under it
+    #[test]
+    fn hooks_grid_marks_each_square_by_its_ways() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AET"] {
+            run(&mut session, line).unwrap();
+        }
+        let mut out = Vec::new();
+        session.hooks(&["grid".to_string()], &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 15 + 4 + 1, "{text}");
+        assert_eq!(lines[0], "   A B C D E F G H I J K L M N O", "{text}");
+        assert_eq!(lines[8], " 7|. . . . . . | | | . . . . . .|7", "{text}");
+        assert_eq!(lines[9], " 8|. . . . . . A E T . . . . . .|8", "{text}");
+        assert_eq!(lines[10], " 9|. . . . . . | | | . . . . . .|9", "{text}");
+        assert_eq!(lines[2], " 1|. . . . . . . . . . . . . . .|1", "{text}");
+        assert!(lines[19].starts_with("- a word across only, "), "{text}");
+        // AT across from 8G and a T at 9H under its T: 9G takes a letter
+        // making both words at once, 8F, 8I, and 9I across only, 7G, 7H, and
+        // 10H down only
+        session = super::super::tests::session();
+        for line in [
+            "new 7",
+            "rack AETAETE",
+            "play 8G AT",
+            "rack AEETTAE",
+            "play H8 .T",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        let mut out = Vec::new();
+        session.hooks(&["grid".to_string()], &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines[8], " 7|. . . . . . | | . . . . . . .|7", "{text}");
+        assert_eq!(lines[9], " 8|. . . . . - A T - . . . . . .|8", "{text}");
+        assert_eq!(lines[10], " 9|. . . . . . + T - . . . . . .|9", "{text}");
+        assert_eq!(lines[11], "10|. . . . . . . | . . . . . . .|10", "{text}");
     }
 }
