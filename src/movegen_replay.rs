@@ -74,9 +74,10 @@ impl Engine {
         game.supports(game_config::Op::Generation)?;
         let load = || -> error::Returns<_> {
             let kwg = kwg::kbwg_from_bytes_alloc(run_line::read_input(&args.kwg)?, kbwg)?;
-            if !kwg.fits_alphabet(game.alphabet().len()) {
+            let alphabet_len = game.alphabet().len();
+            if !kwg.fits_alphabet(alphabet_len) {
                 return_error!(format!(
-                    "{} has tiles outside the game's alphabet",
+                    "{} has tiles past this game's {alphabet_len}",
                     args.kwg
                 ));
             }
