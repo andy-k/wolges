@@ -132,6 +132,16 @@ the orders. With --peg-model random-draws, after the first move both racks
 are known, each draw at random (a faster approximation): unseen draws are
 averaged as they arise.
 
+With --peg-model adversarial or cooperative, the opponent knows the bag's order
+and both racks, and on each order replies worst (adversarial) or best
+(cooperative) for the player to move: the first reply in move order that gives
+that outcome settles the order. A pass, or a play that opens the board, is
+among the replies. The player to move stays blind at its later turns: it makes
+one choice for all the orders it cannot tell apart, the one winning the most of
+them, then the one with the larger mean margin, then the first. Once the bag
+empties, each order's endgame is solved. A move's win share is the share of the
+bag's orders it wins.
+
 SOLVING A REAL POSITION FROM THE COMMAND LINE
 
   cargo run --release --bin endgame -- \

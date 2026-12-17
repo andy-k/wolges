@@ -1563,8 +1563,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played: with the bag empty in the same solve, MOVE searched first; with tiles in the bag, in a search of its own; each setting given (the flags below) set first and kept for the endgames after it, the others as they were; flags with no MOVE only set, solving nothing",
             ),
             (
-                "endgame ... --model info-sets|determinized|random-draws",
-                "with tiles in the bag, search as each player sees only its own rack (info-sets, as at first), as after the first move both racks and the bag's order are known (determinized), or as after the first move both racks are known, each draw at random, a faster approximation (random-draws)",
+                "endgame ... --model info-sets|determinized|random-draws|adversarial|cooperative",
+                "with tiles in the bag, search as each player sees only its own rack (info-sets, as at first), as after the first move both racks and the bag's order are known (determinized), as after the first move both racks are known, each draw at random, a faster approximation (random-draws), or as the opponent knows the bag's order and both racks and on each order replies worst (adversarial) or best (cooperative) for the player to move, whose later turns are blind",
             ),
             (
                 "endgame ... --part K N",
@@ -3090,8 +3090,10 @@ impl Session {
     // of its class (the moves drawing as many tiles), each grouped order once
     // from the from-th on, count of them if given (all else): the tiles drawn
     // together in brackets, the told-apart orders it stands for, and the
-    // move's outcome on it under the position's model with the final margin.
-    // Walked as far as asked, kept for the next asks
+    // move's outcome on it under the position's model with the final margin;
+    // under a reply model, the outcome and margin under each, both walked at
+    // once, and the bag orders the move wins under each. Walked as far as
+    // asked, kept for the next asks
     fn endgame_orders(
         &mut self,
         play: &movegen::Play,
@@ -3118,6 +3120,8 @@ impl Session {
                 // the search's own move, as it scored it
                 let valued = search.answer_moves(0..usize::MAX);
                 let found = valued.iter().find(|row| same_move(&row.play, play));
+                let won = found.map(|row| (row.adversarial_won_halves, row.cooperative_won_halves));
+                let bag_orders = search.bag_orders();
                 let play = found.map_or(play, |row| &row.play).clone();
                 let class = search.draw_class(&play);
                 let total = search.class_count(class);
@@ -3140,30 +3144,62 @@ impl Session {
                     listed.push((first.to_vec(), rest.to_vec(), told * deals, place));
                     true
                 });
-                done.map(|done| (done, class, total, listed, at))
+                done.map(|done| (done, class, total, listed, (at, won, bag_orders)))
             }),
             None => Err("no pre-endgame of this position: endgame first".into()),
         };
-        let shown = walked.map(|(done, class, total, listed, at)| {
+        let shown = walked.map(|(done, class, total, listed, (at, won, bag_orders))| {
             let results = &kept.orders[at];
+            let replies = [&results.adversarial, &results.cooperative]
+                .map(|model| (model.outcomes.clone(), model.leads.clone()));
             (
                 done,
                 class,
                 total,
                 listed,
-                results.outcomes.clone(),
-                results.leads.clone(),
+                (results.outcomes.clone(), results.leads.clone()),
+                (replies, won, bag_orders),
             )
         });
         self.kept_endgame = Some(kept);
-        let (done, class, total, listed, outcomes, leads) = shown?;
+        let (done, class, total, listed, (outcomes, leads), (replies, won, bag_orders)) = shown?;
+        let reply = !replies[0].0.is_empty();
         let mover = self.state.turn as usize;
         let mut out = self.out();
         writeln!(out, "{class} tiles drawn first: {total} grouped orders")?;
+        // the bag orders won under each reply model, a tie half
+        let halved = |halves: u64| match halves % 2 {
+            0 => format!("{}", halves / 2),
+            _ => format!("{}.5", halves / 2),
+        };
+        if let Some((Some(adversarial), Some(cooperative))) = won {
+            writeln!(
+                out,
+                "of {bag_orders} bag orders: won {} adversarial, {} cooperative",
+                halved(adversarial),
+                halved(cooperative),
+            )?;
+        }
         for (first, rest, told, place) in listed {
             let mut groups = format!("[{}]", self.rack_text(1 - mover, &first));
             for &tile in &rest {
                 groups.push_str(&self.rack_text(1 - mover, &[tile]));
+            }
+            let each = |(outcomes, leads): &(Vec<u8>, Vec<i32>)| {
+                (outcomes.get(place).copied())
+                    .filter(|outcome| matches!(outcome, b'W' | b'T' | b'L'))
+                    .map(|outcome| (outcome as char, equity::Equity::new(leads[place])))
+            };
+            if reply {
+                match (each(&replies[0]), each(&replies[1])) {
+                    (Some((a, a_lead)), Some((c, c_lead))) => writeln!(
+                        out,
+                        "{:>5}. {groups} x{told}: adversarial {a}, margin {a_lead}; cooperative {c}, margin {c_lead}",
+                        place + 1,
+                    )?,
+                    _ => writeln!(out, "{:>5}. {groups} x{told}: not walked", place + 1)?,
+                }
+                continue;
             }
             match outcomes.get(place).copied() {
                 Some(outcome @ (b'W' | b'T' | b'L')) => writeln!(
@@ -3261,6 +3297,8 @@ impl Session {
                 commands::Model::InfoSets => endgame::PegModel::InfoSets,
                 commands::Model::Determinized => endgame::PegModel::Determinized,
                 commands::Model::RandomDraws => endgame::PegModel::RandomDraws,
+                commands::Model::Adversarial => endgame::PegModel::Adversarial,
+                commands::Model::Cooperative => endgame::PegModel::Cooperative,
             };
         }
         if let Some(estimates) = settings.estimates() {
@@ -14124,6 +14162,41 @@ pub(crate) mod tests {
         let page = said.lock().unwrap().concat();
         let rows = all.lines().skip(2).take(2).collect::<Vec<_>>();
         assert_eq!(page.lines().skip(1).collect::<Vec<_>>(), rows, "{page}");
+    }
+
+    // under a reply model a move's bag orders give each model's outcome and
+    // margin, both walked at once, and the bag orders it wins under each
+    #[test]
+    #[inline]
+    fn endgame_orders_under_a_reply_model_give_both_models() {
+        let (mut session, said) = printing();
+        run(&mut session, "new 7").unwrap();
+        session.state = small_pre_endgame().state;
+        run_here(&mut session, "endgame --model adversarial").unwrap();
+        run_here(&mut session, "endgame").unwrap();
+        let (_, best) = kept_best(&session);
+        let (best, _, _) = best.unwrap();
+        let walk = session.walk_vocab().unwrap();
+        let snapshot = movegen::BoardSnapshot::new(
+            &session.state.board_tiles,
+            &session.game_config,
+            &walk,
+            &session.klv,
+        );
+        let text = best.fmt(&snapshot).unwrap().to_string();
+        let text = text.rsplit_once(' ').unwrap().0.to_string();
+        said.lock().unwrap().clear();
+        run_here(&mut session, &format!("endgame orders {text}")).unwrap();
+        let all = said.lock().unwrap().concat();
+        assert!(all.contains(" bag orders: won "), "{all}");
+        let rows = (all.lines())
+            .filter(|row| row.contains(" x"))
+            .collect::<Vec<_>>();
+        assert!(!rows.is_empty(), "{all}");
+        for row in rows {
+            assert!(row.contains(": adversarial "), "{row}");
+            assert!(row.contains("; cooperative "), "{row}");
+        }
     }
 
     #[test]
