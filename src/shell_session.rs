@@ -688,6 +688,26 @@ pub struct Session {
     words_session: Option<Box<Session>>, // gcg words' own, kept for the next
 }
 
+// a file name from the home directory, as the path it names: ~ alone, or ~ and
+// a separator and the rest. None for every other name (~user among them), and
+// for a home not found, the name then left as typed
+pub fn home_path(name: &str) -> Option<std::path::PathBuf> {
+    let rest = name.strip_prefix('~')?;
+    let (user, rest) = match rest.find(std::path::is_separator) {
+        Some(at) => (&rest[..at], &rest[at + 1..]),
+        None => (rest, ""),
+    };
+    let home = match user {
+        "" => std::env::home_dir()?,
+        _ => return None,
+    };
+    Some(if rest.is_empty() {
+        home
+    } else {
+        home.join(rest)
+    })
+}
+
 // each command as it is typed, and what it does, for help
 pub const COMMANDS: &[(&str, &str)] = &[
     ("lexicon FILE", "use the lexicon in FILE (a kwg)"),
@@ -1094,6 +1114,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("<, >, g", "short for back, forward, and goto"),
     ("adj", "short for adjust"),
     (". FILE", "short for source FILE"),
+    (
+        "~",
+        "in a file name, the home directory, as in ~/games/r1.txt",
+    ),
     (
         "+N",
         "short for bonus N: +5 twice gives the last move's player 10 more points",
@@ -2229,6 +2253,25 @@ impl Session {
                 .collect::<Vec<_>>();
             return self.run_one(&words.join(" "), &words);
         }
+        // a file named from ~ is read from the home directory, the line logged
+        // as typed (none of these commands takes another word starting with ~)
+        const NAMES_FILES: &[&str] = &[
+            "evict", "gcg", "infer", "leaves", "lexicon", "prune", "rules", "save",
+        ];
+        let from_home;
+        let words = if NAMES_FILES.contains(&words[0].as_str())
+            && words[1..].iter().any(|word| home_path(word).is_some())
+        {
+            from_home = (words.iter().enumerate())
+                .map(|(at, word)| match home_path(word) {
+                    Some(path) if at > 0 => path.to_string_lossy().into_owned(),
+                    _ => word.clone(),
+                })
+                .collect::<Vec<_>>();
+            &from_home[..]
+        } else {
+            words
+        };
         let args = &words[1..];
         // what is logged: an empty String logs the line as it was typed
         let logged = match words[0].as_str() {
@@ -11834,5 +11877,16 @@ mod tests {
         run(&mut session, "goto 1").unwrap();
         run(&mut session, "adj 2").unwrap();
         assert_eq!(session.game.as_ref().unwrap().turns[0].adjust(), 2);
+    }
+
+    // ~ names the home directory
+    #[test]
+    fn a_tilde_names_the_home_directory() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(home_path("~"), Some(home.clone()));
+        assert_eq!(home_path(&format!("~{sep}a")), Some(home.join("a")));
+        assert_eq!(home_path("a~"), None);
+        assert_eq!(home_path("a"), None);
     }
 }

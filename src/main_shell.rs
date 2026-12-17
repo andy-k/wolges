@@ -312,7 +312,10 @@ fn run_line(
                 let [_, name] = &strings[..] else {
                     return Err("source FILE, or . FILE".into());
                 };
-                let text = std::fs::read_to_string(name)?;
+                // a file named from ~ is read from the home directory
+                let path = shell_session::home_path(name)
+                    .unwrap_or_else(|| std::path::PathBuf::from(name));
+                let text = std::fs::read_to_string(path)?;
                 let mut lines = (text::lines(&text).enumerate())
                     .map(|(at, line)| (line.to_string(), name.clone(), at + 1))
                     .collect::<Vec<_>>();
