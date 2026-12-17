@@ -358,17 +358,48 @@ impl PlayScorer {
     }
 
     #[inline(always)]
-    fn collect_invalid_words<'a>(
+    fn collect_words<'a>(
         &mut self,
         mut checker: impl FnMut(&[u8]) -> bool + 'a,
-        mut save_invalid_word: impl FnMut(&[u8]) + 'a,
+        mut save_word: impl FnMut(&[u8], bool) + 'a,
     ) -> impl FnMut(&[u8]) -> bool + 'a {
         move |word: &[u8]| {
-            if !checker(word) {
-                save_invalid_word(word);
-            }
+            save_word(word, checker(word));
             true // always continue iterating
         }
+    }
+
+    // every word the play forms, in the order it forms them (its own word
+    // first, then each word across it), each with whether the lexicon has it
+    #[inline(always)]
+    pub fn find_words<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        play: &movegen::Play,
+        save_word: impl FnMut(&[u8], bool),
+    ) {
+        match board_snapshot.game_config.game_rules() {
+            game_config::GameRules::Classic => {
+                let checker = self.classic_words_checker(board_snapshot);
+                let checker = self.collect_words(checker, save_word);
+                self.words_all(board_snapshot, play, checker)
+            }
+            game_config::GameRules::Woadwage => {
+                let checker = self.woadwage_words_checker(board_snapshot);
+                let checker = self.collect_words(checker, save_word);
+                self.words_all(board_snapshot, play, checker)
+            }
+            game_config::GameRules::JumbledWoadwage => {
+                let checker = self.jumbled_woadwage_words_checker(board_snapshot);
+                let checker = self.collect_words(checker, save_word);
+                self.words_all(board_snapshot, play, checker)
+            }
+            game_config::GameRules::Jumbled => {
+                let checker = self.jumbled_words_checker(board_snapshot);
+                let checker = self.collect_words(checker, save_word);
+                self.words_all(board_snapshot, play, checker)
+            }
+        };
     }
 
     #[inline(always)]
@@ -376,30 +407,13 @@ impl PlayScorer {
         &mut self,
         board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
         play: &movegen::Play,
-        save_invalid_word: impl FnMut(&[u8]),
+        mut save_invalid_word: impl FnMut(&[u8]),
     ) {
-        match board_snapshot.game_config.game_rules() {
-            game_config::GameRules::Classic => {
-                let checker = self.classic_words_checker(board_snapshot);
-                let checker = self.collect_invalid_words(checker, save_invalid_word);
-                self.words_all(board_snapshot, play, checker)
+        self.find_words(board_snapshot, play, |word, valid| {
+            if !valid {
+                save_invalid_word(word);
             }
-            game_config::GameRules::Woadwage => {
-                let checker = self.woadwage_words_checker(board_snapshot);
-                let checker = self.collect_invalid_words(checker, save_invalid_word);
-                self.words_all(board_snapshot, play, checker)
-            }
-            game_config::GameRules::JumbledWoadwage => {
-                let checker = self.jumbled_woadwage_words_checker(board_snapshot);
-                let checker = self.collect_invalid_words(checker, save_invalid_word);
-                self.words_all(board_snapshot, play, checker)
-            }
-            game_config::GameRules::Jumbled => {
-                let checker = self.jumbled_words_checker(board_snapshot);
-                let checker = self.collect_invalid_words(checker, save_invalid_word);
-                self.words_all(board_snapshot, play, checker)
-            }
-        };
+        });
     }
 
     // Unused &mut self for future-proofing.
