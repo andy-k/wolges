@@ -1492,8 +1492,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "cap an endgame solve's memory at GB gigabytes (0 for no cap; --max-memory at first)",
             ),
             (
-                "memory reserve MB",
-                "start an endgame solve's table at MB mebibytes, held to half the endgame cap (0 for the smallest, as at first)",
+                "memory reserve MIB",
+                "start an endgame solve's table at MIB mebibytes, held to half the endgame cap (0 for the smallest, as at first)",
             ),
             (
                 "memory sim GB",

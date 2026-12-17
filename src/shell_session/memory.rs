@@ -6,7 +6,7 @@ use std::io::Write;
 use wolges::{endgame, error};
 
 const USAGE: &str =
-    "memory, memory endgame GB, memory reserve MB, or memory sim GB, GB and MB 0 or more";
+    "memory, memory endgame GB, memory reserve MIB, or memory sim GB, GB and MIB 0 or more";
 
 // a cap's line: its gigabytes, or none
 fn write_cap(
@@ -33,7 +33,7 @@ fn read_cap(gb: &str) -> error::Returns<Option<endgame::MemoryLimit>> {
 impl Session {
     // memory: the bytes the shell holds, as its allocator counts them, and the
     // caps on an endgame's and a sim's memory. memory endgame GB: an endgame
-    // solve's cap from here on. memory reserve MB: the table an endgame solve
+    // solve's cap from here on. memory reserve MIB: the table an endgame solve
     // starts with, in mebibytes, held to half that cap. memory sim GB: a
     // sim's, a sim under way starting again under it
     pub(super) fn memory_command(
@@ -45,7 +45,11 @@ impl Session {
             [] => {
                 writeln!(out, "held {} bytes", endgame_watch::held_bytes())?;
                 write_cap(out, "endgame", &self.memory)?;
-                writeln!(out, "endgame table reserve {} MB", self.table_reserve >> 20)?;
+                writeln!(
+                    out,
+                    "endgame table reserve {} MiB",
+                    self.table_reserve >> 20
+                )?;
                 write_cap(out, "sim", &self.sim_memory)?;
             }
             [endgame, gb] if endgame == "endgame" => self.memory = read_cap(gb)?,
@@ -99,7 +103,7 @@ mod tests {
             lines[1..],
             [
                 "endgame cap 2 GB",
-                "endgame table reserve 64 MB",
+                "endgame table reserve 64 MiB",
                 "sim cap 1.5 GB"
             ]
         );
