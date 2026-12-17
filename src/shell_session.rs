@@ -1402,8 +1402,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played, in a solve of its own",
             ),
             (
-                "endgame model infosets|randomdraws",
-                "with tiles in the bag, search as each player knows only their own rack and what the moves show (infosets, as at first), or as each draw is averaged after a first move blind to it (randomdraws)",
+                "endgame model info-sets|random-draws",
+                "with tiles in the bag, search as each player knows only their own rack and what the moves show (info-sets, as at first), or as each draw is averaged after a first move blind to it (random-draws)",
             ),
             (
                 "endgame part K N",
@@ -3880,9 +3880,9 @@ impl Session {
                 // after
                 if args.first().is_some_and(|word| word == "model") {
                     self.peg.model = match &args[1..] {
-                        [which] if which == "infosets" => endgame::PegModel::InfoSets,
-                        [which] if which == "randomdraws" => endgame::PegModel::RandomDraws,
-                        _ => return Err("endgame model infosets|randomdraws".into()),
+                        [which] if which == "info-sets" => endgame::PegModel::InfoSets,
+                        [which] if which == "random-draws" => endgame::PegModel::RandomDraws,
+                        _ => return Err("endgame model info-sets|random-draws".into()),
                     };
                     self.kept_endgame = None;
                     return Ok(());
@@ -12989,13 +12989,13 @@ pub(crate) mod tests {
     fn a_pre_endgame_searches_by_the_model_set() {
         // random draws: searched to its end, as info sets are
         let mut session = small_pre_endgame();
-        run(&mut session, "endgame model randomdraws").unwrap();
+        run(&mut session, "endgame model random-draws").unwrap();
         assert!(session.peg.model == endgame::PegModel::RandomDraws);
         run(&mut session, "endgame").unwrap();
         let (done, best) = kept_best(&session);
         assert!(done && best.is_some());
         assert!(run(&mut session, "endgame model other").is_err());
-        run(&mut session, "endgame model infosets").unwrap();
+        run(&mut session, "endgame model info-sets").unwrap();
         assert!(session.kept_endgame.is_none());
     }
 
