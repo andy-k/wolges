@@ -333,6 +333,15 @@ fn run_line(
         }
         return Ok(true);
     }
+    // a line of quote prints the rest of it as typed, & and quotes and all, as
+    // one word the line splitting reads back whole
+    if let Some(text) = shell_session::quote_text(line) {
+        match text {
+            "" => writeln!(session.out(), "error: quote TEXT")?,
+            text => writeln!(session.out(), "{}", wolges::move_picker::shell_word(text))?,
+        }
+        return Ok(true);
+    }
     let (line, in_background) = match in_background(line) {
         Some(line) => (line, true),
         None => (line, false),
@@ -358,7 +367,7 @@ fn run_line(
     let ran = (|| -> error::Returns<bool> {
         // the line read as its command, once: clap's help for it shown as
         // asked, and a line that is no command refused
-        let Some((line, command)) = session.read(line, &strings, typed)? else {
+        let Some((logged, command)) = session.read(line, &strings, typed)? else {
             return Ok(true);
         };
         match &command {
@@ -515,9 +524,11 @@ fn run_line(
             }
             Command::Timeout { seconds, command } => {
                 let after = seconds_of(*seconds).map_err(|_| "timeout SECONDS COMMAND")?;
-                // its words quoted as typed, so that the line logged splits
-                // back into them
-                let line = shell_session::line_of(command);
+                // the command's line as typed (quote prints it so), else its
+                // words quoted again, so that the line logged splits back into
+                // them
+                let line = (typed_rest(line, 2, command))
+                    .map_or_else(|| shell_session::line_of(command), String::from);
                 let Some((line, command)) = session.read(&line, command, typed)? else {
                     return Ok(true);
                 };
@@ -546,8 +557,8 @@ fn run_line(
             }
             _ => {
                 let started = match in_background {
-                    true => session.run_in_background(&line, &command, typed)?,
-                    false => session.run(&line, &command, typed)?,
+                    true => session.run_in_background(&logged, &command, typed)?,
+                    false => session.run(&logged, &command, typed)?,
                 };
                 if let Some(n) = started {
                     wait_for(shell, n);
@@ -639,6 +650,20 @@ fn write_wrapped(out: &mut impl Write, row: &str, width: usize) -> error::Return
     Ok(())
 }
 
+// the rest of a line after its first skip words, as typed, if it splits into
+// words (none where the words skipped are quoted, say)
+fn typed_rest<'a>(line: &'a str, skip: usize, words: &[String]) -> Option<&'a str> {
+    let mut rest = line.trim_start();
+    for _ in 0..skip {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        rest = rest[end..].trim_start();
+    }
+    (shell_words::split(rest).ok()? == words).then_some(rest)
+}
+
 // a line that sh would run in the background, less its &: one ending with an &
 // that is neither quoted nor escaped, a space before it or not, so that the
 // line less it splits into the same words, the last of them shorter by the &
@@ -724,7 +749,7 @@ fn ctrl_c(
 #[cfg(test)]
 mod tests {
     use super::shell_session::tests::session;
-    use super::{Shell, bang, ctrl_c, in_background, run_line, write_help};
+    use super::{Shell, bang, ctrl_c, in_background, run_line, typed_rest, write_help};
 
     // a shell of no files, its lines typed at a terminal or not
     fn shell(terminal: bool) -> Shell {
@@ -763,6 +788,24 @@ mod tests {
         assert!(run(&mut at_terminal, "exit", true));
         assert!(!run(&mut at_terminal, "exit", false));
         assert!(!run(&mut shell(false), "exit", true));
+    }
+
+    // the rest of a line as typed, after its first words, only where it splits
+    // into the words given
+    #[test]
+    fn typed_rest_is_the_line_as_typed() {
+        let words = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| word.to_string())
+                .collect::<Vec<_>>()
+        };
+        let line = "timeout  5 quote a  'b c' ";
+        let rest = typed_rest(line, 2, &words(&["quote", "a", "b c"]));
+        assert_eq!(rest, Some("quote a  'b c' "));
+        assert_eq!(typed_rest(line, 2, &words(&["quote", "a"])), None);
+        assert_eq!(typed_rest("timeout 5", 2, &words(&[])), Some(""));
+        assert_eq!(typed_rest("timeout", 2, &words(&[])), None);
     }
 
     // a line of ! runs through the user's shell, saying how it exited

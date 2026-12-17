@@ -1661,6 +1661,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "size",
                 "say the terminal's columns and rows (as the line was typed)",
             ),
+            (
+                "quote TEXT",
+                "print TEXT, the rest of the line as typed, as one word the shell reads back whole, to copy into a command: a backslash before each whitespace, backslash, and quote, before a # or ~ that starts it, and before an & that ends it (quote C:\\some dir\\r1.gcg prints C:\\\\some\\ dir\\\\r1.gcg)",
+            ),
             ("pwd", "say the shell's current directory"),
             (
                 "cd [DIR]",
@@ -4194,6 +4198,14 @@ impl Session {
                 }
             },
             // the shell's own commands, which main_shell runs
+            // quote prints the rest of its line as typed (as main_shell does
+            // before it splits a line), as one word
+            Command::Quote { text } => {
+                let text = (quote_text(line).filter(|text| !text.is_empty()))
+                    .map_or_else(|| text.join(" "), String::from);
+                writeln!(self.out(), "{}", move_picker::shell_word(&text))?;
+                return Ok(());
+            }
             Command::Help { .. }
             | Command::Size
             | Command::Source { .. }
@@ -8345,6 +8357,13 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
         }
     }
     Ok(moves)
+}
+
+// the text of a line of quote: the rest of it after quote and the spaces after
+// that, as typed; none for any other line
+pub fn quote_text(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix("quote")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())
 }
 
 // words as a line holds them for the shell to split back into them, each
