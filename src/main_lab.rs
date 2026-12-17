@@ -23,8 +23,8 @@ mod leave_shared;
 mod run_line;
 use leave_shared::{
     BulkGenerator, CompareMoveGenerator, GameRng, Streams, boxed_stdout_or_stderr, census_mix64,
-    claim_output_path, compare_hasty_params, full_rack_values, lexicon_holds, make_reader,
-    read_klv, read_kwg, run_stamp, seed_or_random, use_writer, write_run_line, write_whole,
+    claim_output_path, compare_hasty_params, lexicon_holds, make_reader, read_klv, read_kwg,
+    run_stamp, seed_or_random, use_writer, write_run_line, write_whole,
 };
 use wolges::move_picker::{
     SeatParams, SeatPicker, checked_rounded_millipoints, picker_name, seat_picker,
@@ -1265,7 +1265,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
     let dyn_ctx = if matches!(mover, SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot) {
         Some((
             census::AddTable::new_with_threads(&lat, threads, false),
-            full_rack_values(&lat, &klv)?,
+            census::full_rack_values(&lat, &klv)?,
         ))
     } else {
         None

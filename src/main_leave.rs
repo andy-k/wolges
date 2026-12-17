@@ -22,9 +22,9 @@ mod leave_shared;
 mod run_line;
 use leave_shared::{
     BulkGenerator, CompareMoveGenerator, GameRng, Streams, boxed_stdout_or_stderr, census_mix64,
-    claim_output_path, compare_hasty_params, full_rack_values, lexicon_holds, make_reader,
-    make_writer, read_klv, read_kwg, run_stamp, seed_or_random, use_writer, write_run_line,
-    write_whole, write_whole_claimed,
+    claim_output_path, compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv,
+    read_kwg, run_stamp, seed_or_random, use_writer, write_run_line, write_whole,
+    write_whole_claimed,
 };
 use run_line::read_input;
 use wolges::move_picker::{BotArgs, BotTables, EndPicker, SeatPicker, picker_name};
@@ -7220,7 +7220,7 @@ fn lattice_leaves<L: kwg::Node>(
 ) -> error::Returns<(census::MultisetLattice, census::AddTable, Vec<i32>)> {
     census::check_letters(num_letters)?;
     let lat = census::MultisetLattice::new(num_letters, rack_size)?;
-    let full_v = full_rack_values(&lat, klv)?;
+    let full_v = census::full_rack_values(&lat, klv)?;
     let add = census::AddTable::new_with_threads(&lat, threads, false);
     Ok((lat, add, full_v))
 }
@@ -7306,67 +7306,6 @@ fn print_rack_keeps<L: kwg::Node>(
         }
     }
     Ok(())
-}
-
-#[inline]
-fn rollout_pool_klv<L: kwg::Node>(
-    lat: &census::MultisetLattice,
-    add: &census::AddTable,
-    full_v: &[i32],
-    klv: &klv::Klv<L>,
-    pool: &[u8],
-) -> error::Returns<klv::Klv<L>> {
-    let value = dynamic_leaves_of_pool(lat, add, full_v, pool)?;
-    let baseline = value[0];
-    Ok(klv.revalued(lat.num_letters(), |tally, leave| {
-        let Ok(ridx) = lat.rank(tally) else {
-            return leave;
-        };
-        match value.get(ridx as usize) {
-            Some(&v) if ridx != !0 && v.is_finite() && baseline.is_finite() => {
-                (v - baseline).round() as i32
-            }
-            _ => leave,
-        }
-    }))
-}
-
-// each multiset's value once the tiles still to draw come from the pool less
-// itself, one draw at a time from the full racks down; NaN where the pool
-// cannot hold it.
-#[inline]
-fn dynamic_leaves_of_pool(
-    lat: &census::MultisetLattice,
-    add: &census::AddTable,
-    full_v: &[i32],
-    pool: &[u8],
-) -> error::Returns<Vec<f64>> {
-    let n = lat.num_letters();
-    let full_start = lat.full_rack_start();
-    let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
-    let mut value = lat.dense(f64::NAN)?;
-    let mut tally = vec![0u8; n];
-    for idx in (0..lat.len()).rev() {
-        lat.unrank_into(idx, &mut tally)?;
-        if tally.iter().zip(pool).any(|(&s, &p)| s > p) {
-            continue;
-        }
-        let size: usize = tally.iter().map(|&c| c as usize).sum();
-        let left = pool_size - size;
-        if idx >= full_start || left == 0 {
-            value[idx] = f64::from(full_v[idx]);
-            continue;
-        }
-        let mut sum = 0.0;
-        for t in 0..n {
-            let r = pool[t] - tally[t];
-            if r != 0 {
-                sum += f64::from(r) * value[add.add(idx, t)];
-            }
-        }
-        value[idx] = sum / left as f64;
-    }
-    Ok(value)
 }
 
 #[inline]
@@ -7636,7 +7575,7 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
         }
     }
     if let (Some(path), Some((lat, add, full_v))) = (dynamic_out, &lattice) {
-        let value = dynamic_leaves_of_pool(lat, add, full_v, &off_board)?;
+        let value = census::dynamic_leaves_of_pool(lat, add, full_v, &off_board)?;
         let baseline = value[0];
         if baseline.is_nan() {
             return Err("the tiles not on the board cannot fill a rack".into());
@@ -8183,8 +8122,10 @@ fn compare_seats<
             census::check_letters(num_letters)?;
             let lat = census::MultisetLattice::new(num_letters, rack_size)?;
             let full_v_of = |picker: SeatPicker, pool: bool, klv: &klv::Klv<L>| match picker {
-                SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot => full_rack_values(&lat, klv),
-                SeatPicker::Simmer if pool => full_rack_values(&lat, klv),
+                SeatPicker::Dynamic | SeatPicker::SimmerDynamicRoot => {
+                    census::full_rack_values(&lat, klv)
+                }
+                SeatPicker::Simmer if pool => census::full_rack_values(&lat, klv),
                 SeatPicker::Hasty | SeatPicker::Simmer | SeatPicker::Deft => Ok(Vec::new()),
             };
             let full_v = [
@@ -8474,7 +8415,7 @@ fn compare_seats<
                                         )?;
                                         let klv = if is_p0_seat { &arc_klv0 } else { &arc_klv1 };
                                         simmer_driver.set_rollout_klv(std::sync::Arc::new(
-                                            rollout_pool_klv(
+                                            census::rollout_pool_klv(
                                                 lat,
                                                 add,
                                                 &full_v[klv_seat],
@@ -9177,7 +9118,7 @@ WCMP_P1_SCORE 402.000000
             .collect::<Vec<_>>();
         let pool = [1u8, 2, 0, 3];
         let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
-        let value = dynamic_leaves_of_pool(&lat, &add, &full_v, &pool).unwrap();
+        let value = census::dynamic_leaves_of_pool(&lat, &add, &full_v, &pool).unwrap();
         let mut tally = vec![0u8; lat.num_letters()];
         let mut checked = 0;
         for (idx, &got) in value.iter().enumerate() {
@@ -10093,12 +10034,12 @@ WCMP_P1_SCORE 402.000000
         let made = |idx: usize| (idx as i64 * 7919 % 1000 - 500) as f64 * 10.0;
         let (bin, _) = census_klv2_bytes(&lat, &made, 0.0, &|_| true, true).unwrap();
         let klv = klv::kbwg_from_bytes_alloc(bin).unwrap();
-        let full_v = full_rack_values(&lat, &klv).unwrap();
+        let full_v = census::full_rack_values(&lat, &klv).unwrap();
         let pool = [1u8, 2, 0, 3];
-        let value = dynamic_leaves_of_pool(&lat, &add, &full_v, &pool).unwrap();
+        let value = census::dynamic_leaves_of_pool(&lat, &add, &full_v, &pool).unwrap();
         let baseline = value[0];
         assert!(baseline.is_finite());
-        let pooled = rollout_pool_klv(&lat, &add, &full_v, &klv, &pool).unwrap();
+        let pooled = census::rollout_pool_klv(&lat, &add, &full_v, &klv, &pool).unwrap();
         let (mut drawn, mut own) = (0, 0);
         klv.for_each_tally_leave(4, |tally, leave| {
             let ridx = lat.rank(tally).unwrap() as usize;

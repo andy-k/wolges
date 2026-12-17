@@ -5,7 +5,7 @@
 use crate::run_line::{self, note_input, read_input, run_line};
 use rand::prelude::*;
 use std::io::Write as _;
-use wolges::{census, error, game_config, game_state, klv, kwg, movegen};
+use wolges::{error, game_config, game_state, klv, kwg, movegen};
 
 // the generator the tasks draw with. another can take its place if it
 // implements Streams and CopyState.
@@ -276,16 +276,6 @@ pub const fn census_mix64(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
     z ^ (z >> 31)
-}
-
-#[inline]
-pub fn full_rack_values<L: kwg::Node>(
-    lat: &census::MultisetLattice,
-    klv: &klv::Klv<L>,
-) -> error::Returns<Vec<i32>> {
-    let mut full_v = lat.dense(0i32)?;
-    census::fill_lattice_klv_leaves(lat, &mut full_v, klv);
-    Ok(full_v)
 }
 
 // whether the lexicon holds the word; a jumbled lexicon holds alphagrams.
