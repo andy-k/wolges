@@ -23,13 +23,19 @@ fn stdout_unless_dash(filename: &str) -> Box<dyn std::io::Write> {
     }
 }
 
-fn make_writer(filename: &str) -> Result<Box<dyn std::io::Write>, std::io::Error> {
-    Ok(if filename == "-" {
+fn make_writer(filename: &str) -> std::io::Result<wolges::whole_file::Output> {
+    if filename == "-" {
         USED_STDOUT.store(true, std::sync::atomic::Ordering::Relaxed);
-        Box::new(std::io::stdout())
-    } else {
-        Box::new(std::fs::File::create(filename)?)
-    })
+    }
+    wolges::whole_file::Output::create(filename)
+}
+
+// bytes written whole to filename, as make_writer writes
+#[inline]
+fn write_out(filename: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let mut out = make_writer(filename)?;
+    out.write_all(bytes)?;
+    out.done()
 }
 
 #[inline]
@@ -584,6 +590,7 @@ fn run_batch<N: kwg::Node>(
             )?;
         }
     }
+    out.done()?;
     Ok(())
 }
 
@@ -1603,9 +1610,7 @@ fn prune_words(
         build::BuildOrder::Sorted,
         &words,
     )?;
-    let mut out = make_writer(out_path)?;
-    out.write_all(&bytes)?;
-    out.flush()?;
+    write_out(out_path, &bytes)?;
     // stdout, or stderr while the word graph takes stdout
     writeln!(
         stdout_unless_dash(out_path),

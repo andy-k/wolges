@@ -373,13 +373,19 @@ static USED_STDOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 // support "-" to mean stdout.
 #[inline]
-fn make_writer(filename: &str) -> Result<Box<dyn std::io::Write>, std::io::Error> {
-    Ok(if filename == "-" {
+fn make_writer(filename: &str) -> std::io::Result<wolges::whole_file::Output> {
+    if filename == "-" {
         USED_STDOUT.store(true, std::sync::atomic::Ordering::Relaxed);
-        Box::new(std::io::stdout())
-    } else {
-        Box::new(std::fs::File::create(filename)?)
-    })
+    }
+    wolges::whole_file::Output::create(filename)
+}
+
+// bytes written whole to filename, as make_writer writes
+#[inline]
+fn write_out(filename: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let mut out = make_writer(filename)?;
+    out.write_all(bytes)?;
+    out.done()
 }
 
 // when using "-" as output filename, print things to stderr.
@@ -751,7 +757,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
         Task::Auto => old_main(),
         Task::Kwg(args) => {
             let built = make_kwg(args, &make_alphabet()?)?;
-            make_writer(&args.out)?.write_all(&built)?;
+            write_out(&args.out, &built)?;
             Ok(())
         }
         Task::Klv(args) => {
@@ -772,7 +778,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                     },
                 )?,
             };
-            make_writer(&args.out)?.write_all(&built)?;
+            write_out(&args.out, &built)?;
             Ok(())
         }
         Task::Blend(args) => {
@@ -820,36 +826,31 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                 args.b,
             )?;
             out.write_all(&write_leaves_f32(&leaves, args.layout.build_layout())?)?;
+            out.done()?;
             Ok(())
         }
         Task::Macondo(args) => {
             let alphabet = make_alphabet()?;
             let kwg = kwg::kbwg_from_bytes_alloc(std::fs::read(&args.kwg)?, false)?;
             refuse_a_wider_graph(&kwg, &alphabet, &args.kwg)?;
-            make_writer(&args.dawg)?.write_all(&lexport::to_macondo(
-                &kwg,
-                &alphabet,
-                &args.name,
-                lexport::MacondoFormat::Dawg,
-            )?)?;
-            make_writer(&args.gaddag)?.write_all(&lexport::to_macondo(
-                &kwg,
-                &alphabet,
-                &args.name,
-                lexport::MacondoFormat::Gaddag,
-            )?)?;
+            write_out(
+                &args.dawg,
+                &lexport::to_macondo(&kwg, &alphabet, &args.name, lexport::MacondoFormat::Dawg)?,
+            )?;
+            write_out(
+                &args.gaddag,
+                &lexport::to_macondo(&kwg, &alphabet, &args.name, lexport::MacondoFormat::Gaddag)?,
+            )?;
             Ok(())
         }
         Task::Lxd(args) => {
             let alphabet = make_alphabet()?;
             let kwg = kwg::kbwg_from_bytes_alloc(std::fs::read(&args.kwg)?, false)?;
             refuse_a_wider_graph(&kwg, &alphabet, &args.kwg)?;
-            make_writer(&args.out)?.write_all(&lexport::to_lxd(
-                &kwg,
-                &alphabet,
-                &args.title,
-                &args.date,
-            )?)?;
+            write_out(
+                &args.out,
+                &lexport::to_lxd(&kwg, &alphabet, &args.title, &args.date)?,
+            )?;
             Ok(())
         }
         Task::SortWords(args) => {
@@ -869,7 +870,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                 }
                 ret.push('\n');
             }
-            make_writer(&args.out)?.write_all(ret.as_bytes())?;
+            write_out(&args.out, ret.as_bytes())?;
             Ok(())
         }
         Task::SortLeaves(args) => {
@@ -906,6 +907,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                 klv::value_text_into(v, &mut value_text);
                 csv_out.serialize((&s, &value_text))?;
             }
+            csv_out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
         Task::Trim(args) => {
@@ -915,15 +917,17 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             // a leave may hold ? (tile 0), as sort-words and sort-leaves allow
             let alphabet_reader = alphabet::AlphabetReader::new_for_racks(&alphabet);
             if args.csv {
+                let mut out = make_writer(&args.out)?;
                 trim_csv(
                     &alphabet_reader,
                     make_reader(&args.input)?,
-                    make_writer(&args.out)?,
+                    &mut out,
                     args.column.get() - 1,
                     args.header,
                     min_len,
                     max_len,
-                )
+                )?;
+                Ok(out.done()?)
             } else {
                 let kept = trim_words(
                     &alphabet_reader,
@@ -931,7 +935,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                     min_len,
                     max_len,
                 )?;
-                make_writer(&args.out)?.write_all(kept.as_bytes())?;
+                write_out(&args.out, kept.as_bytes())?;
                 Ok(())
             }
         }

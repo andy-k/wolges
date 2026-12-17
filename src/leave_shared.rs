@@ -47,52 +47,38 @@ pub fn use_writer(filename: &str) {
 }
 
 #[inline]
-pub fn make_writer(filename: &str) -> Result<Box<dyn std::io::Write>, std::io::Error> {
+pub fn make_writer(filename: &str) -> std::io::Result<wolges::whole_file::Output> {
     use_writer(filename);
-    Ok(if filename == "-" {
-        Box::new(std::io::stdout())
-    } else {
-        Box::new(std::fs::File::create(filename)?)
-    })
+    wolges::whole_file::Output::create(filename)
 }
 
+// bytes written whole to filename, as make_writer writes
 #[inline]
-fn part_path(path: &str) -> String {
-    format!("{path}.part")
+fn write_out(filename: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let mut out = make_writer(filename)?;
+    out.write_all(bytes)?;
+    out.done()
 }
 
+// path written whole with bytes by the library's writer, which refuses a file
+// there already (an error of kind AlreadyExists)
 #[inline]
-fn write_whole_new(path: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let part = part_path(path);
-    {
-        // closed at the end of this block, before the link
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    if let Err(e) = std::fs::hard_link(&part, path) {
-        std::fs::remove_file(&part)?;
-        return Err(e);
-    }
-    std::fs::remove_file(&part)?;
-    let parent = match std::path::Path::new(path).parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => std::path::Path::new("."),
-    };
-    if let Ok(dir) = std::fs::File::open(parent) {
-        dir.sync_all()?;
-    }
-    Ok(())
+fn write_whole_new(path: &str, bytes: &[u8]) -> error::Returns<()> {
+    wolges::whole_file::write_whole(path, false, |file| Ok(file.write_all(bytes)?))
+}
+
+// whether a write failed for a file there already
+#[inline]
+fn already_exists(e: &error::BoxAnyError) -> bool {
+    (e.downcast_ref::<std::io::Error>())
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
 }
 
 // "-" is stdout; else desired, or the first free numbered name beside it
 #[inline]
 pub fn write_whole(desired: &str, bytes: &[u8]) -> error::Returns<String> {
     if desired == "-" {
-        make_writer(desired)?.write_all(bytes)?;
+        write_out(desired, bytes)?;
         return Ok(desired.to_owned());
     }
     write_whole_claimed(desired, bytes)
@@ -112,8 +98,8 @@ pub fn write_whole_claimed(desired: &str, bytes: &[u8]) -> error::Returns<String
                 }
                 return Ok(path);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
+            Err(e) if already_exists(&e) => continue,
+            Err(e) => return Err(e),
         }
     }
     unreachable!()
@@ -147,6 +133,10 @@ fn numbered_output_path(desired: &str, n: u32) -> String {
     format!("{stem}_{n}{ext}")
 }
 
+// desired, or the first free numbered name beside it, made empty and kept as a
+// run's log: written in place a row at a time as the run goes, not whole
+// (whole_file), so that what a long run found is there as it goes, kept on
+// purpose
 #[inline]
 pub fn claim_output_path(desired: &str) -> std::io::Result<String> {
     for n in 0u32.. {
@@ -651,24 +641,23 @@ mod tests {
         assert_eq!(got, format!("{dir}/out_1"));
         assert_eq!(std::fs::read(&got).unwrap(), b"abc");
         assert_eq!(std::fs::read(&path).unwrap(), b"");
-        assert!(!std::path::Path::new(&part_path(&path)).exists());
-        assert!(!std::path::Path::new(&part_path(&got)).exists());
         std::fs::remove_file(&got).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }
 
+    // a file of another name beside the target, a stale part of an older
+    // writer's, is left alone, and the target is written
     #[test]
-    fn write_whole_steps_past_a_stale_part() {
+    fn write_whole_leaves_a_stale_part_alone() {
         let dir = write_whole_dir("stale");
         let path = format!("{dir}/out");
-        let part = part_path(&path);
+        let part = format!("{path}.part");
         std::fs::write(&part, b"old").unwrap();
         let got = write_whole(&path, b"abc").unwrap();
-        assert_eq!(got, format!("{dir}/out_1"));
+        assert_eq!(got, path);
         assert_eq!(std::fs::read(&got).unwrap(), b"abc");
         assert_eq!(std::fs::read(&part).unwrap(), b"old");
-        assert!(!std::path::Path::new(&path).exists());
         std::fs::remove_file(&got).unwrap();
         std::fs::remove_file(&part).unwrap();
         std::fs::remove_dir(&dir).unwrap();
@@ -680,25 +669,26 @@ mod tests {
         let path = format!("{dir}/out");
         assert_eq!(write_whole(&path, b"abc").unwrap(), path);
         assert_eq!(std::fs::read(&path).unwrap(), b"abc");
-        assert!(!std::path::Path::new(&part_path(&path)).exists());
+        let names = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(names, 1);
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
-    fn write_whole_claimed_steps_past_a_target_and_a_part() {
+    fn write_whole_claimed_steps_past_each_target_there() {
         let dir = write_whole_dir("claimed");
         let path = format!("{dir}/out.bin");
         let taken = format!("{dir}/out_1.bin");
         std::fs::write(&path, b"").unwrap();
-        std::fs::write(part_path(&taken), b"old").unwrap();
+        std::fs::write(&taken, b"old").unwrap();
         let got = write_whole_claimed(&path, b"abc").unwrap();
         assert_eq!(got, format!("{dir}/out_2.bin"));
         assert_eq!(std::fs::read(&got).unwrap(), b"abc");
         assert_eq!(std::fs::read(&path).unwrap(), b"");
-        assert!(!std::path::Path::new(&part_path(&got)).exists());
+        assert_eq!(std::fs::read(&taken).unwrap(), b"old");
         std::fs::remove_file(&got).unwrap();
-        std::fs::remove_file(part_path(&taken)).unwrap();
+        std::fs::remove_file(&taken).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }

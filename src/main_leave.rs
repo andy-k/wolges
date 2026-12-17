@@ -1029,9 +1029,9 @@ fn run(
         Task::Racks(a) => {
             game_config.supports(game_config::Op::Tables)?;
             let klv = read_klv(&game_config, &a.klv)?;
-            let mut out = std::io::BufWriter::new(std::fs::File::create(&a.out)?);
+            let mut out = std::io::BufWriter::new(make_writer(&a.out)?);
             racks::RackTable::write_krt(&klv, &game_config, &mut out)?;
-            out.flush()?;
+            out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
         Task::HarvestBoards(a) => {
@@ -1126,63 +1126,89 @@ fn run(
         }
         Task::WinpctCombine(a) => {
             let acc = win_pct::WinPctAccumulator::from_csv(make_reader(&a.input)?)?;
-            acc.to_csv(make_writer(&a.output)?)
+            let mut out = make_writer(&a.output)?;
+            acc.to_csv(&mut out)?;
+            Ok(out.done()?)
         }
         Task::CompareCombine(a) => {
             let totals = CompareTotals::read(std::io::BufReader::new(make_reader(&a.input)?))?;
             totals.print()?;
             Ok(())
         }
-        Task::Summarize(a) => generate_summary(
-            game_config,
-            make_reader(&a.input)?,
-            csv::Writer::from_writer(make_writer(&a.output)?),
-            a.quiet,
-        ),
-        Task::Resummarize(a) => resummarize_summaries::<'a', _, _>(
-            game_config,
-            csv::ReaderBuilder::new()
-                .has_headers(false)
-                .from_reader(make_reader(&a.input)?),
-            csv::Writer::from_writer(make_writer(&a.output)?),
-            a.quiet,
-        ),
-        Task::ResummarizePlayability(a) => resummarize_summaries::<'p', _, _>(
-            game_config,
-            csv::ReaderBuilder::new()
-                .has_headers(false)
-                .from_reader(make_reader(&a.input)?),
-            csv::Writer::from_writer(make_writer(&a.output)?),
-            a.quiet,
-        ),
-        Task::ResummarizePlayabilityAll(a) => resummarize_summaries::<'P', _, _>(
-            game_config,
-            csv::ReaderBuilder::new()
-                .has_headers(false)
-                .from_reader(make_reader(&a.input)?),
-            csv::Writer::from_writer(make_writer(&a.output)?),
-            a.quiet,
-        ),
-        Task::Generate(a) => generate_leaves::<_, _, false>(
-            game_config,
-            csv::ReaderBuilder::new()
-                .has_headers(false)
-                .from_reader(make_reader(&a.summary)?),
-            csv::Writer::from_writer(make_writer(&a.leaves)?),
-            a.leave_rows,
-            threads,
-            a.quiet,
-        ),
-        Task::GenerateFull(a) => generate_leaves::<_, _, true>(
-            game_config,
-            csv::ReaderBuilder::new()
-                .has_headers(false)
-                .from_reader(make_reader(&a.summary)?),
-            csv::Writer::from_writer(make_writer(&a.leaves)?),
-            a.leave_rows,
-            threads,
-            a.quiet,
-        ),
+        Task::Summarize(a) => {
+            let mut out = make_writer(&a.output)?;
+            generate_summary(
+                game_config,
+                make_reader(&a.input)?,
+                csv::Writer::from_writer(&mut out),
+                a.quiet,
+            )?;
+            Ok(out.done()?)
+        }
+        Task::Resummarize(a) => {
+            let mut out = make_writer(&a.output)?;
+            resummarize_summaries::<'a', _, _>(
+                game_config,
+                csv::ReaderBuilder::new()
+                    .has_headers(false)
+                    .from_reader(make_reader(&a.input)?),
+                csv::Writer::from_writer(&mut out),
+                a.quiet,
+            )?;
+            Ok(out.done()?)
+        }
+        Task::ResummarizePlayability(a) => {
+            let mut out = make_writer(&a.output)?;
+            resummarize_summaries::<'p', _, _>(
+                game_config,
+                csv::ReaderBuilder::new()
+                    .has_headers(false)
+                    .from_reader(make_reader(&a.input)?),
+                csv::Writer::from_writer(&mut out),
+                a.quiet,
+            )?;
+            Ok(out.done()?)
+        }
+        Task::ResummarizePlayabilityAll(a) => {
+            let mut out = make_writer(&a.output)?;
+            resummarize_summaries::<'P', _, _>(
+                game_config,
+                csv::ReaderBuilder::new()
+                    .has_headers(false)
+                    .from_reader(make_reader(&a.input)?),
+                csv::Writer::from_writer(&mut out),
+                a.quiet,
+            )?;
+            Ok(out.done()?)
+        }
+        Task::Generate(a) => {
+            let mut out = make_writer(&a.leaves)?;
+            generate_leaves::<_, _, false>(
+                game_config,
+                csv::ReaderBuilder::new()
+                    .has_headers(false)
+                    .from_reader(make_reader(&a.summary)?),
+                csv::Writer::from_writer(&mut out),
+                a.leave_rows,
+                threads,
+                a.quiet,
+            )?;
+            Ok(out.done()?)
+        }
+        Task::GenerateFull(a) => {
+            let mut out = make_writer(&a.leaves)?;
+            generate_leaves::<_, _, true>(
+                game_config,
+                csv::ReaderBuilder::new()
+                    .has_headers(false)
+                    .from_reader(make_reader(&a.summary)?),
+                csv::Writer::from_writer(&mut out),
+                a.leave_rows,
+                threads,
+                a.quiet,
+            )?;
+            Ok(out.done()?)
+        }
         Task::Playability(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
             let klv = read_klv(&game_config, &a.leave)?;
@@ -6129,7 +6155,7 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
 
     let mut out = std::io::BufWriter::new(make_writer(out_path)?);
     acc.to_csv(&mut out)?;
-    out.flush()?;
+    out.into_inner().map_err(|e| e.into_error())?.done()?;
     writeln!(
         boxed_stdout_or_stderr(),
         "winpct: {num_games} games in {}s",
@@ -7798,6 +7824,7 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
         }
         writeln!(out)?;
     }
+    out.into_inner().map_err(|e| e.into_error())?.done()?;
     let secs = t0.elapsed().as_secs_f64();
     writeln!(
         boxed_stdout_or_stderr(),

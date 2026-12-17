@@ -19,13 +19,17 @@ fn use_writer(filename: &str) {
 }
 
 #[inline]
-fn make_writer(filename: &str) -> Result<Box<dyn std::io::Write>, std::io::Error> {
+fn make_writer(filename: &str) -> std::io::Result<wolges::whole_file::Output> {
     use_writer(filename);
-    Ok(if filename == "-" {
-        Box::new(std::io::stdout())
-    } else {
-        Box::new(std::fs::File::create(filename)?)
-    })
+    wolges::whole_file::Output::create(filename)
+}
+
+// bytes written whole to filename, as make_writer writes
+#[inline]
+fn write_out(filename: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let mut out = make_writer(filename)?;
+    std::io::Write::write_all(&mut out, bytes)?;
+    out.done()
 }
 
 // when using "-" as output filename, print things to stderr.
@@ -657,7 +661,7 @@ fn run(
             return_error!("output differs from baseline".into());
         }
     } else {
-        make_writer(&files.baseline)?.write_all(output.as_bytes())?;
+        write_out(&files.baseline, output.as_bytes())?;
     }
     Ok(())
 }

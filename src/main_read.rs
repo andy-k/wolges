@@ -406,13 +406,19 @@ fn use_writer(filename: &str) {
 
 // support "-" to mean stdout.
 #[inline]
-fn make_writer(filename: &str) -> Result<Box<dyn std::io::Write>, std::io::Error> {
-    Ok(if filename == "-" {
+fn make_writer(filename: &str) -> std::io::Result<wolges::whole_file::Output> {
+    if filename == "-" {
         USED_STDOUT.store(true, std::sync::atomic::Ordering::Relaxed);
-        Box::new(std::io::stdout())
-    } else {
-        Box::new(std::fs::File::create(filename)?)
-    })
+    }
+    wolges::whole_file::Output::create(filename)
+}
+
+// bytes written whole to filename, as make_writer writes
+#[inline]
+fn write_out(filename: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let mut out = make_writer(filename)?;
+    out.write_all(bytes)?;
+    out.done()
 }
 
 // when using "-" as output filename, print things to stderr.
@@ -779,7 +785,7 @@ fn do_wg_anagram(
             Ok(())
         },
     )?;
-    make_writer(out)?.write_all(ret.as_bytes())?;
+    write_out(out, ret.as_bytes())?;
     Ok(())
 }
 
@@ -826,7 +832,7 @@ fn dump_dawg<R: WgReader, A: AlphabetLabel>(
         &mut default_in,
         &mut default_out,
     )?;
-    make_writer(out)?.write_all(ret.as_bytes())?;
+    write_out(out, ret.as_bytes())?;
     Ok(())
 }
 
@@ -920,6 +926,7 @@ fn do_klv_anagram(
     if r != klv_bytes.len() {
         return Err("too many leaves".into());
     }
+    csv_out.into_inner().map_err(|e| e.into_error())?.done()?;
     Ok(())
 }
 
@@ -1055,7 +1062,7 @@ fn do_wg_nodes(
         }
         ret.push('\n');
     }
-    make_writer(out)?.write_all(ret.as_bytes())?;
+    write_out(out, ret.as_bytes())?;
     Ok(())
 }
 
@@ -1125,6 +1132,7 @@ fn do_wg_prob(kwg_bytes: &[u8], out: &str, alphabet: &alphabet::Alphabet) -> err
         num_in_set += 1;
         csv_out.serialize(((&words[word_at], len, ways), num_sets, num_in_set))?;
     }
+    csv_out.into_inner().map_err(|e| e.into_error())?.done()?;
     Ok(())
 }
 
@@ -1815,7 +1823,7 @@ fn do_wmp(
         return Err("incorrect file size".into());
     }
 
-    make_writer(out)?.write_all(ret.as_bytes())?;
+    write_out(out, ret.as_bytes())?;
     Ok(())
 }
 
@@ -1827,12 +1835,12 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
     match task {
         Task::Hash { input, out } => {
             let bytes = read_to_end(&mut make_reader(&input)?)?;
-            writeln!(
-                make_writer(&out)?,
-                "{input:?}[{} bytes {:016x}]",
+            let line = format!(
+                "{input:?}[{} bytes {:016x}]\n",
                 bytes.len(),
                 wolges::digest::Digest::of(&bytes)
-            )?;
+            );
+            write_out(&out, line.as_bytes())?;
             Ok(())
         }
         Task::Klv { klv, leaves, out } => {
@@ -1883,6 +1891,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             if r != klv_bytes.len() {
                 return Err("too many leaves".into());
             }
+            csv_out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
         Task::Krt { krt, alphabet } => {
@@ -1897,7 +1906,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                 alphabet.as_ref(),
                 &mut out,
             )?;
-            out.flush()?;
+            out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
         Task::Kwg {
@@ -2030,7 +2039,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                     writeln!(writer)?;
                 }
             }
-            writer.flush()?;
+            writer.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
         Task::WoadwageCheck {
@@ -2171,6 +2180,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                     ))?;
                 }
             }
+            csv_out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
         Task::MakeQ2Ort {
@@ -2254,7 +2264,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                 ret.extend(&(quotient | val).to_le_bytes());
             }
             // binary output
-            make_writer(&out)?.write_all(&ret)?;
+            write_out(&out, &ret)?;
             writeln!(
                 boxed_stdout_or_stderr(),
                 "each bucket has at most {max_bucket_size} values"
@@ -2850,7 +2860,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                 ret[6..10].copy_from_slice(&max_blank_pair_results.to_le_bytes());
             }
             // binary output
-            make_writer(&out)?.write_all(&ret)?;
+            write_out(&out, &ret)?;
             Ok(())
         }
         Task::KlvKwgExtract { leaves, out } => {
@@ -2858,7 +2868,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             check_klv(klv_bytes, None)?;
             let parts = parse_klv(klv_bytes)?;
             // binary output
-            make_writer(&out)?.write_all(parts.kwg_bytes)?;
+            write_out(&out, parts.kwg_bytes)?;
             Ok(())
         }
         Task::KwgHitcheck {
@@ -2873,7 +2883,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             let initial_idx = if matches!(graph, Graph::Gaddag) { 1 } else { 0 };
             let mut ret = String::new();
             kwg_hitcheck(&mut ret, kwg_bytes, initial_idx, cls, csa, ncs)?;
-            make_writer(&out)?.write_all(ret.as_bytes())?;
+            write_out(&out, ret.as_bytes())?;
             Ok(())
         }
         Task::QuackleMakeSuperleaves { leaves, out } => {
@@ -2913,7 +2923,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                 return Err("too many leaves".into());
             }
             // binary output
-            make_writer(&out)?.write_all(&ret)?;
+            write_out(&out, &ret)?;
             Ok(())
         }
         Task::QuackleSuperleaves { superleaves, out } => {
@@ -2945,6 +2955,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                 );
                 csv_out.serialize((&s, &value_text))?;
             }
+            csv_out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
         Task::Quackle { dawg, out, small } => {
