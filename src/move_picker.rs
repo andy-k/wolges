@@ -56,9 +56,9 @@ pub const DEFAULT_NUM_SIM_ITERS: u64 = 1000;
 pub const DEFAULT_NUM_SIM_PLIES: usize = 4;
 // one point
 pub const DEFAULT_DEFT_WINDOW: i32 = equity::SCALE;
-// three points: how far below its best deft takes a move that leaves exactly
-// one tile in the bag
-const DEFT_ONE_WINDOW: i32 = 3 * equity::SCALE;
+// six points: how far below its best deft takes a move that leaves exactly one
+// tile in the bag, the best of a sweep of windows 0 to 10, 15, 20, and 30
+const DEFT_ONE_WINDOW: i32 = 6 * equity::SCALE;
 
 pub struct FieldShape {
     pub max_gen: usize,
@@ -7440,10 +7440,10 @@ mod tests {
     fn deft_leaves_one_in_the_bag_within_its_window() {
         let game_config = game_config::make_english_game_config();
         let mut game_state = game_state::GameState::new(&game_config);
-        // plays[i] places 7 - i tiles and is i points below the best
+        // plays[i] places 7 - i tiles and is 2i points below the best
         let plays = (0..7)
             .map(|i| movegen::ValuedMove {
-                equity: equity::Equity::new(-i * equity::SCALE),
+                equity: equity::Equity::new(-2 * i * equity::SCALE),
                 play: movegen::Play::Place {
                     down: false,
                     lane: 7,
@@ -7453,7 +7453,7 @@ mod tests {
                 },
             })
             .collect::<Vec<_>>();
-        assert_eq!(DEFT_ONE_WINDOW, 3 * equity::SCALE);
+        assert_eq!(DEFT_ONE_WINDOW, 6 * equity::SCALE);
         for (bag, fewest, want) in [
             (7, 0, Some(1)),
             (7, 1, None),

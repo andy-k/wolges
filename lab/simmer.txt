@@ -68,7 +68,7 @@ the fewest bingo lanes, with an eye on the bag: with it empty, deft goes out
 when that wins, and otherwise weighs each of its moves against the other side's
 best reply (going out, passing, or blocking its outs) to go out in two; with
 two to a rack's worth of tiles in the bag, it leaves exactly one there when a
-move within three points of its best can; or "simmer". So the question the
+move within six points of its best can; or "simmer". So the question the
 simmer exists to answer -- is it worth anything over just taking the
 best-looking move? -- is one run of one subcommand, on the same deals, with the
 same leaves on both sides and nothing else differing. Twenty pairs at 200
