@@ -1873,24 +1873,32 @@ impl Session {
         let words = standard.as_deref().unwrap_or(words);
         let joined = standard.as_deref().map(line_of);
         let line = joined.as_deref().unwrap_or(line);
-        let written = self.numbers_written_out(words)?;
-        let words = written.as_deref().unwrap_or(words);
-        let joined = written.as_deref().map(line_of);
-        let line = joined.as_deref().unwrap_or(line);
         let long = commands::long_form(words);
         let words = long.as_deref().unwrap_or(words);
         let joined = long.as_deref().map(line_of);
         let line = joined.as_deref().unwrap_or(line);
+        let Some((command, runs)) = self.parsed(words)? else {
+            return Ok(None);
+        };
+        // read again only where moves were written out, as the command's
+        // values are then those words
+        let Some(written) = self.numbers_written_out(words, &runs)? else {
+            return Ok(Some((line.to_string(), command)));
+        };
         Ok(self
-            .parsed(words)?
-            .map(|command| (line.to_string(), command)))
+            .parsed(&written)?
+            .map(|(command, _)| (line_of(&written), command)))
     }
 
-    // the command words name, as clap reads it: none where they ask for clap's
-    // help for a command, shown
-    fn parsed(&self, words: &[String]) -> error::Returns<Option<Command>> {
-        match commands::parse(words) {
-            Ok(command) => Ok(Some(command)),
+    // the command words name, as clap reads it, with the runs of its words
+    // that name moves: none where they ask for clap's help for a command,
+    // shown
+    fn parsed(
+        &self,
+        words: &[String],
+    ) -> error::Returns<Option<(Command, Vec<commands::MoveRun>)>> {
+        match commands::parse_with_runs(words) {
+            Ok(read) => Ok(Some(read)),
             Err(commands::Refused::Help(text)) => {
                 write!(self.out(), "{text}")?;
                 Ok(None)
@@ -5853,16 +5861,22 @@ impl Session {
     // a command's moves named by their numbers in the last list shown, written
     // out as the command takes them (sim add N, endgame N, endgame --only N,
     // N, and the rest): none for a command that names none
-    fn numbers_written_out(&mut self, words: &[String]) -> error::Returns<Option<Vec<String>>> {
-        // each run of words that name moves as clap reads them: where it
-        // starts and ends, and whether its move takes a bonus or withdraw (a
-        // sim's, or the one an endgame values)
-        let runs = commands::move_runs(words);
+    fn numbers_written_out(
+        &mut self,
+        words: &[String],
+        runs: &[commands::MoveRun],
+    ) -> error::Returns<Option<Vec<String>>> {
+        // a word of a run: the flag its move is joined to by =, if any, and
+        // the move's text
+        let split = |word: &String| match word.split_once('=') {
+            Some((flag, n)) if word.starts_with("--") => (Some(flag.to_string()), n.to_string()),
+            _ => (None, word.clone()),
+        };
         // a run is written out only if each of its words names a move
-        let names = |word: &String| word.trim_end_matches(',').parse::<usize>().is_ok();
+        let names = |word: &String| split(word).1.trim_end_matches(',').parse::<usize>().is_ok();
         let length = words.len();
-        let runs = (runs.into_iter())
-            .map(|(start, end, held)| (start.min(length), end.min(length), held))
+        let runs = (runs.iter())
+            .map(|&(start, end, held)| (start.min(length), end.min(length), held))
             .filter(|&(start, end, _)| {
                 start < end && (words[start..end].iter()).all(|word| names(word) || word == ",")
             })
@@ -5870,22 +5884,18 @@ impl Session {
         if runs.is_empty() {
             return Ok(None);
         }
-        // a bonus or withdraw typed on the line is the move's in place of the
-        // list's own
-        let typed_own = (words.iter()).any(|word| {
-            let flag = word.split('=').next().unwrap_or(word);
-            ["--bonus", "--withdraw", "--no-withdraw"].contains(&flag)
-        });
         let mut written = Vec::new();
         let mut done = 0;
         for (start, end, held) in runs {
-            let held = held && !typed_own;
             written.extend_from_slice(&words[done..start]);
             for word in &words[start..end] {
+                let (flag, word) = split(word);
                 let Ok(n) = word.trim_end_matches(',').parse::<usize>() else {
-                    written.push(word.clone());
+                    written.push(word);
                     continue;
                 };
+                // a move joined to its flag is written spaced from it
+                written.extend(flag);
                 let (play, withdrawn, bonus) = self.listed_move(n)?;
                 let mut text = String::new();
                 self.write_play_text(&play, &mut text)?;
@@ -6501,7 +6511,7 @@ impl Session {
             .map(String::from)
             .collect::<Vec<_>>();
         match self.parsed(&words)? {
-            Some(command) => self.run_one(line, &command),
+            Some((command, _)) => self.run_one(line, &command),
             None => Ok(()),
         }
     }
@@ -13188,7 +13198,7 @@ pub(crate) mod tests {
             .collect::<Vec<_>>();
         session.live = true;
         match session.parsed(&words)? {
-            Some(command) => session.run_one(line, &command),
+            Some((command, _)) => session.run_one(line, &command),
             None => Ok(()),
         }
     }
