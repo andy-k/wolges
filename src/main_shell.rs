@@ -77,7 +77,7 @@ struct Shell {
     typed: std::collections::VecDeque<String>,
     waiting: Option<Waiting>,
     reading: bool,
-    sourcing: &'static std::sync::atomic::AtomicBool,
+    sourcing: shell_session::Flag,
     terminal: bool,
     asked: bool,
 }
@@ -124,11 +124,11 @@ fn main() -> error::Returns<()> {
     // typed that runs here, a wait or a sleep typed, and a file sourced with
     // the command of it that runs; at any other time it does nothing
     let pause = session.pause();
-    let sourcing: &'static _ = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
-    let typing: &'static _ = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
+    let sourcing = shell_session::Flag::default();
+    let typing = shell_session::Flag::default();
     let interrupts = session.events();
-    let stops = pause.clone();
-    ctrlc::set_handler(move || ctrl_c(typing, sourcing, &stops, &interrupts))?;
+    let (stops, typed, sourced) = (pause.clone(), typing.clone(), sourcing.clone());
+    ctrlc::set_handler(move || ctrl_c(&typed, &sourced, &stops, &interrupts))?;
     // lines are read on a thread of their own, each once the shell has nothing
     // to run, so that the prompt shows while jobs run
     let (ready, read_ready) = std::sync::mpsc::channel::<()>();
@@ -759,7 +759,7 @@ mod tests {
             typed: Default::default(),
             waiting: None,
             reading: false,
-            sourcing: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
+            sourcing: Default::default(),
             terminal,
             asked: false,
         }
