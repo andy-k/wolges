@@ -506,7 +506,7 @@ impl Compare {
         [
             BotArgs {
                 picker: self.p0_picker.clone(),
-                win_pct: self.p0_win_pct.clone(),
+                win_pct: self.p0_win_pct.clone().map(Into::into),
                 plies: self.p0_plies,
                 iters: self.p0_iters,
                 time_ms: self.p0_time_ms,
@@ -515,13 +515,13 @@ impl Compare {
                 preempty: self.p0_preempty,
                 preempty_final: self.p0_preempty_final,
                 window: self.p0_window,
-                positional: self.p0_positional.clone(),
+                positional: self.p0_positional.clone().map(Into::into),
                 endgame: self.p0_endgame.clone(),
                 tilt: self.p0_tilt,
             },
             BotArgs {
                 picker: self.p1_picker.clone(),
-                win_pct: self.p1_win_pct.clone(),
+                win_pct: self.p1_win_pct.clone().map(Into::into),
                 plies: self.p1_plies,
                 iters: self.p1_iters,
                 time_ms: self.p1_time_ms,
@@ -530,7 +530,7 @@ impl Compare {
                 preempty: self.p1_preempty,
                 preempty_final: self.p1_preempty_final,
                 window: self.p1_window,
-                positional: self.p1_positional.clone(),
+                positional: self.p1_positional.clone().map(Into::into),
                 endgame: self.p1_endgame.clone(),
                 tilt: self.p1_tilt,
             },
@@ -1066,10 +1066,12 @@ fn run(
                 bot.turn_time()?;
                 bot.check_simmer_settings()?;
             }
-            let positional = |path: Option<String>| -> error::Returns<_> {
+            let positional = |path: Option<std::path::PathBuf>| -> error::Returns<_> {
                 match path {
                     None => Ok(None),
                     Some(path) => {
+                        // its name as the leave program's flags give it, text
+                        let path = path.to_string_lossy().into_owned();
                         let text = String::from_utf8(read_input(&path)?)?;
                         let term = move_picker::PositionalTerm::parse(&text)?;
                         Ok(Some((path, term)))
@@ -8185,7 +8187,12 @@ fn compare_seats<
     let preempty = [p0.preempty_mode()?, p1.preempty_mode()?];
     let (p0_window, p1_window) = (p0.deft_window()?, p1.deft_window()?);
     let (p0_picker, p1_picker) = (p0.picker.clone(), p1.picker.clone());
-    let (p0_win_pct, p1_win_pct) = (&p0.win_pct, &p1.win_pct);
+    // the seats' win% tables by their names, which the leave program's flags
+    // give as text
+    let text = |path: &Option<std::path::PathBuf>| {
+        (path.as_deref()).map(|path| path.to_string_lossy().into_owned())
+    };
+    let (p0_win_pct, p1_win_pct) = (&text(&p0.win_pct), &text(&p1.win_pct));
     let (p0_plies, p1_plies) = (usize::from(p0.plies), usize::from(p1.plies));
     let (p0_iters, p1_iters) = (p0.iters, p1.iters);
     let (p0_endgame, p1_endgame) = (p0.endgame.clone(), p1.endgame.clone());
@@ -8896,7 +8903,7 @@ WCMP_P2_SCORE 402.000000
             board: None,
             keys: &[("rack-size", "4"), ("bingo-bonus", "4:50")],
         }
-        .make_game_config(&|path| Err(format!("no {path} to read").into()))
+        .make_game_config(&|path| Err(format!("no {} to read", path.display()).into()))
         .unwrap()
     }
 
@@ -9571,7 +9578,7 @@ WCMP_P2_SCORE 402.000000
         assert_eq!(picker_name(p0.picker.clone()), "simmer");
         assert_eq!((p0.iters, p0.plies), (7, 3));
         assert_eq!(p0.time_ms.map(std::num::NonZeroU64::get), Some(9));
-        assert_eq!(p0.win_pct.as_deref(), Some("w.csv"));
+        assert_eq!(p0.win_pct.as_deref(), Some(std::path::Path::new("w.csv")));
         assert!(p0.fuzz_by_bag && p0.rollout_pool && !p0.preempty && p0.preempty_final);
         assert!(matches!(p0.endgame, Some(EndPicker::Deft)));
         assert_eq!(p0.window, Some(2.0));
@@ -9589,7 +9596,10 @@ WCMP_P2_SCORE 402.000000
         assert!(p1.time_ms.is_none() && p1.win_pct.is_none() && p1.window.is_none());
         assert!(!p1.fuzz_by_bag && !p1.rollout_pool && p1.preempty && !p1.preempty_final);
         assert!(p1.endgame.is_none());
-        assert_eq!(p1.positional.as_deref(), Some("v.txt"));
+        assert_eq!(
+            p1.positional.as_deref(),
+            Some(std::path::Path::new("v.txt"))
+        );
     }
 
     #[test]

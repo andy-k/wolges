@@ -4,7 +4,7 @@
 // themselves, which save writes out and source replays to build the same state
 // again
 
-use crate::{endgame_watch, game_args, run_line};
+use crate::{endgame_watch, run_line};
 use rand::{Rng, SeedableRng};
 use std::io::Write;
 use wolges::{
@@ -1028,58 +1028,6 @@ struct Ranked {
     best_is: std::cmp::Ordering,
     best_text: String,
     equity: f64,
-}
-
-const PRESET_USAGE: &str =
-    "preset NAME [flags], preset --file FILE [flags], or preset FLAGS (a flag at least)";
-
-// the words after preset, parsed by the flags of the programs' game options
-// (game_args::GameArgs, preset_command): a bundled preset's name first, or
-// --file and a preset file, in place of --preset and --preset-file, or
-// neither; and whether they name a preset (a name or a file); a file named
-// from ~ or ~user is found in that home directory, its bytes kept as they are,
-// after --file, --tiles-file, or --board-file, or joined to one by =. An error
-// is clap's, help (--help) among them
-fn preset_args(words: &[String]) -> Result<(game_args::GameArgs, bool), clap::Error> {
-    const FILE_FLAGS: &[&str] = &["--file", "--tiles-file", "--board-file"];
-    let words = words.iter().enumerate().map(|(at, word)| {
-        let home = match word.split_once('=') {
-            _ if at > 0 && FILE_FLAGS.contains(&words[at - 1].as_str()) => {
-                home_path(word).map(std::path::PathBuf::into_os_string)
-            }
-            Some((flag, file)) if FILE_FLAGS.contains(&flag) => home_path(file).map(|path| {
-                let mut joined = std::ffi::OsString::from(format!("{flag}="));
-                joined.push(path);
-                joined
-            }),
-            _ => None,
-        };
-        home.unwrap_or_else(|| word.into())
-    });
-    let matches = preset_command().try_get_matches_from(words)?;
-    let named = ["preset", "preset_file"]
-        .iter()
-        .any(|id| matches.get_one::<String>(id).is_some());
-    let game_args = <game_args::GameArgs as clap::FromArgMatches>::from_arg_matches(&matches)?;
-    Ok((game_args, named))
-}
-
-// preset's words as clap reads them (Tab completes them so): the programs'
-// game options, a preset's name a word of its own, and --file for
-// --preset-file
-pub(crate) fn preset_command() -> clap::Command {
-    <game_args::GameArgs as clap::Args>::augment_args(
-        clap::Command::new("preset")
-            .no_binary_name(true)
-            .color(clap::ColorChoice::Never)
-            .after_help(wolges::flags::TWINS_HELP),
-    )
-    .mut_arg("preset", |arg| {
-        arg.long(None)
-            .index(1)
-            .help("a bundled preset, by its name")
-    })
-    .mut_arg("preset_file", |arg| arg.long("file"))
 }
 
 // a file name from a home directory, as the path it names: ~ alone, or ~ and a
@@ -3216,40 +3164,13 @@ impl Session {
                 }
                 String::new()
             }
-            Command::Preset(rest) => {
-                if rest.words.is_empty() {
-                    return Err(PRESET_USAGE.into());
-                }
-                let (game_args, named) = match preset_args(&rest.words) {
-                    Ok(parsed) => parsed,
-                    // preset --help lists the flags, changing nothing
-                    Err(err) if err.kind() == clap::error::ErrorKind::DisplayHelp => {
-                        return Ok(write!(self.out(), "{}", err.render())?);
-                    }
-                    // the usage, and clap's first paragraph, its lines joined
-                    Err(err) => {
-                        let rendered = err.render().to_string();
-                        let first = (rendered.lines())
-                            .take_while(|line| !line.trim().is_empty())
-                            .map(str::trim)
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        return Err(format!(
-                            "{PRESET_USAGE} ({})",
-                            first.strip_prefix("error: ").unwrap_or(&first)
-                        )
-                        .into());
-                    }
-                };
+            Command::Preset(commands::Preset { game: game_args }) => {
                 // the rules made afresh each time the line runs: every part
                 // from the preset it names (a bundled one, or a file read as
                 // the line runs, never again after), then its flags; with
                 // flags alone, the rules played by, only the flags' parts
                 // changed
-                let game_config = match named {
-                    true => game_args.make_game_config()?,
-                    false => game_args.make_game_config_on(Some(&self.game_config))?,
-                };
+                let game_config = game_args.make_game_config_on(Some(&self.game_config))?;
                 self.use_rules(std::sync::Arc::new(game_config))?;
                 String::new()
             }
@@ -3947,10 +3868,9 @@ impl Session {
                 let seat = match kind {
                     commands::SeatKind::Human => Seat::Human,
                     commands::SeatKind::Given => Seat::Given,
-                    commands::SeatKind::Bot(rest) => match self.parse_bot(&rest.words)? {
-                        Some(bot) => Seat::Bot(Box::new(bot)),
-                        None => return Ok(()),
-                    },
+                    commands::SeatKind::Bot(bot) => {
+                        Seat::Bot(Box::new(self.checked_bot(&bot.args)?))
+                    }
                 };
                 let before = std::mem::replace(&mut self.seats[n - 1], seat);
                 if let Err(e) = self.rebuild() {
@@ -4024,10 +3944,8 @@ impl Session {
                 self.board()?;
                 String::new()
             }
-            Command::Bot(rest) => {
-                let Some(bot) = self.parse_bot(&rest.words)? else {
-                    return Ok(());
-                };
+            Command::Bot(bot) => {
+                let bot = self.checked_bot(&bot.args)?;
                 let play = self.bot_move(&bot.args, &bot.files)?;
                 // run and logged as the move it chose, so that a replay makes
                 // the same move however the sim went
@@ -6015,26 +5933,10 @@ impl Session {
         Ok(())
     }
 
-    // the bot words name (the words after bot, as bot or player N bot takes
-    // them): its picker, hasty if none, and its settings, each checked as the
-    // leave program checks a seat's, its files read; none, its settings
-    // listed, when asked for --help
-    fn parse_bot(&self, words: &[String]) -> error::Returns<Option<Bot>> {
-        use clap::Parser as _;
-        let words = std::iter::once("bot").chain(words.iter().map(String::as_str));
-        let bot = match move_picker::BotArgs::try_parse_from(words) {
-            Ok(bot) => bot,
-            Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
-                write!(self.out(), "{}", e.render())?;
-                return Ok(None);
-            }
-            // the shell says error: before it
-            Err(e) => {
-                let text = e.render().to_string();
-                let text = text.strip_prefix("error: ").unwrap_or(&text);
-                return Err(text.trim_end().into());
-            }
-        };
+    // the bot given (as bot or player N bot takes it), its settings checked as
+    // the leave program checks a seat's, and its files read
+    fn checked_bot(&self, bot: &move_picker::BotArgs) -> error::Returns<Bot> {
+        let bot = bot.clone();
         if bot.solves() {
             self.game_config.supports(game_config::Op::Endgame)?;
         }
@@ -6043,7 +5945,7 @@ impl Session {
         bot.turn_time()?;
         bot.check_simmer_settings()?;
         let files = std::sync::Arc::new(bot_files(&bot)?);
-        Ok(Some(Bot { args: bot, files }))
+        Ok(Bot { args: bot, files })
     }
 
     // the move a bot would make for the side to move, picked by the picker its
@@ -8872,14 +8774,6 @@ pub(crate) mod tests {
         }
     }
 
-    // the preset command as clap builds it holds together: clap's own check,
-    // each twin overriding a switch that is there
-    #[test]
-    #[inline]
-    fn the_preset_command_is_well_formed() {
-        preset_command().debug_assert();
-    }
-
     // a session's log, as a list of its lines
     fn log_of(session: &Session) -> Vec<String> {
         session.log.lines().map(str::to_string).collect()
@@ -9073,7 +8967,9 @@ pub(crate) mod tests {
             );
             failed
         };
-        assert_eq!(failed(&mut session, "preset"), PRESET_USAGE);
+        // preset alone shows its help, changing nothing
+        run(&mut session, "preset").unwrap();
+        assert!(std::sync::Arc::ptr_eq(&session.game_config, &english));
         for (line, why) in [
             (
                 "preset --file english",
@@ -10053,8 +9949,8 @@ pub(crate) mod tests {
         for path in ["seat values.txt", "a\\b 'c' \"d\".txt", "plain.txt"] {
             let bot = move_picker::BotArgs {
                 picker: move_picker::SeatPicker::Deft,
-                positional: Some(path.to_string()),
-                win_pct: Some(format!("{path}.csv")),
+                positional: Some(path.into()),
+                win_pct: Some(format!("{path}.csv").into()),
                 ..move_picker::BotArgs::hasty()
             };
             let line = format!("player 2 bot {}", bot.words());
@@ -12610,11 +12506,10 @@ pub(crate) mod tests {
             (&["simmer", "--iters", "8", "--endgame", "solve"][..], true),
             (&["deft", "--endgame", "solve", "--time-ms", "1"][..], false),
         ] {
-            let words = words
-                .iter()
-                .map(|word| word.to_string())
-                .collect::<Vec<_>>();
-            let bot = session.parse_bot(&words).unwrap().unwrap();
+            use clap::Parser as _;
+            let line = std::iter::once(&"bot").chain(words);
+            let args = move_picker::BotArgs::try_parse_from(line).unwrap();
+            let bot = session.checked_bot(&args).unwrap();
             session.pause().store(stopped, seq_cst);
             let play = session.bot_move(&bot.args, &bot.files).unwrap();
             session.pause().store(false, seq_cst);

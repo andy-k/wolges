@@ -975,7 +975,7 @@ fn main() -> error::Returns<()> {
     do_task(&cli.task, || {
         alphabet::make_alphabet_named_or_from_file(
             cli.tiles.as_deref(),
-            cli.tiles_file.as_deref(),
+            cli.tiles_file.as_deref().map(std::path::Path::new),
             &|path| Ok(std::fs::read_to_string(path)?),
         )
     })?;

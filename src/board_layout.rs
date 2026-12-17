@@ -1296,12 +1296,13 @@ pub fn make_board_layout_named(name: &str) -> error::Returns<BoardLayout> {
 // name of a bundled board.
 #[inline]
 pub fn make_board_layout_from_file(
-    path: &str,
-    read_file: &impl Fn(&str) -> error::Returns<String>,
+    path: &std::path::Path,
+    read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
 ) -> error::Returns<BoardLayout> {
     let text =
         read_file(path).map_err(|e| error::new(format!("{path:?} is not a readable file: {e}")))?;
-    Ok(BoardLayout::new_static_from_text(&text).map_err(|e| error::new(format!("{path}: {e}")))?)
+    Ok(BoardLayout::new_static_from_text(&text)
+        .map_err(|e| error::new(format!("{}: {e}", path.display())))?)
 }
 
 #[cfg(test)]
@@ -1448,11 +1449,11 @@ mod tests {
     #[test]
     #[inline]
     fn a_board_name_is_bundled_and_a_file_is_read() {
-        let read_file = |path: &str| -> error::Returns<String> {
-            match path {
+        let read_file = |path: &std::path::Path| -> error::Returns<String> {
+            match path.to_str().unwrap_or_default() {
                 "tiny.txt" => Ok("star 0 1\n|- |\n| '|\n".into()),
                 "starless.txt" => Ok("|- |\n| '|\n".into()),
-                _ => Err(format!("no file {path}").into()),
+                _ => Err(format!("no file {}", path.display()).into()),
             }
         };
         assert!(same_layout(
@@ -1460,7 +1461,7 @@ mod tests {
             &make_super_board_layout()
         ));
         assert_eq!(
-            (make_board_layout_from_file("tiny.txt", &read_file)
+            (make_board_layout_from_file(std::path::Path::new("tiny.txt"), &read_file)
                 .unwrap()
                 .dim())
             .cols,
@@ -1474,7 +1475,7 @@ mod tests {
             unnamed.starts_with("\"tiny.txt\" is not a bundled board"),
             "{unnamed}"
         );
-        let unread = (make_board_layout_from_file("super", &read_file))
+        let unread = (make_board_layout_from_file(std::path::Path::new("super"), &read_file))
             .err()
             .unwrap()
             .to_string();
@@ -1482,10 +1483,11 @@ mod tests {
             unread.starts_with("\"super\" is not a readable file"),
             "{unread}"
         );
-        let unparsed = (make_board_layout_from_file("starless.txt", &read_file))
-            .err()
-            .unwrap()
-            .to_string();
+        let unparsed =
+            (make_board_layout_from_file(std::path::Path::new("starless.txt"), &read_file))
+                .err()
+                .unwrap()
+                .to_string();
         assert!(unparsed.starts_with("starless.txt: "), "{unparsed}");
     }
 }

@@ -20,12 +20,19 @@ struct Typed {
     command: Command,
 }
 
-// the words a command takes from where it starts to the end of its line, as
-// typed, a word starting with - among them
+// the programs' game options, as preset takes them
 #[derive(Clone, clap::Args)]
-pub(crate) struct Rest {
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub(crate) words: Vec<String>,
+pub(crate) struct Preset {
+    #[command(flatten)]
+    pub(crate) game: crate::game_args::GameArgs,
+}
+
+// a bot's picker and settings, as the leave program's compare task takes them
+// for a seat
+#[derive(Clone, clap::Args)]
+pub(crate) struct Bot {
+    #[command(flatten)]
+    pub(crate) args: wolges::move_picker::BotArgs,
 }
 
 #[derive(Clone, clap::Subcommand)]
@@ -40,8 +47,20 @@ pub(crate) enum Command {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         racks: Option<std::path::PathBuf>,
     },
-    // preset's words are read by its own flags, as the programs read them
-    Preset(Rest),
+    // preset takes the programs' game options, a bundled preset's name a word
+    // of its own and --file for --preset-file, each file named from ~ or ~user
+    // found in that home directory
+    #[command(arg_required_else_help = true)]
+    #[command(mut_arg("preset", |arg| {
+        arg.long(None)
+            .index(1)
+            .help("a bundled preset, by its name")
+    }))]
+    #[command(mut_arg("preset_file", |arg| arg.long("file").value_parser(path())))]
+    #[command(mut_arg("tiles_file", |arg| arg.value_parser(path())))]
+    #[command(mut_arg("board_file", |arg| arg.value_parser(path())))]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
+    Preset(Preset),
     Position(Position),
     #[command(arg(wolges::twin!(same, "no-same")))]
     New {
@@ -84,8 +103,9 @@ pub(crate) enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         play: Vec<String>,
     },
-    // bot's words are read by its own flags, as player N bot reads them
-    Bot(Rest),
+    // bot takes a bot's picker and settings, as player N bot does
+    #[command(after_help = wolges::flags::TWINS_HELP)]
+    Bot(Bot),
     Challenge {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         words: Vec<String>,
@@ -660,8 +680,9 @@ pub(crate) enum OnOff {
 pub(crate) enum SeatKind {
     Human,
     Given,
-    // the bot's words are read by its own flags, as bot reads them
-    Bot(Rest),
+    // the bot's picker and settings, as bot takes them
+    #[command(after_help = wolges::flags::TWINS_HELP)]
+    Bot(Bot),
 }
 
 // where goto goes: the end of a move, or the end of the game
@@ -912,22 +933,14 @@ static COMMANDS: std::sync::LazyLock<std::sync::Mutex<clap::Command>> =
         std::sync::Mutex::new(command)
     });
 
-// the commands as Tab completes them: each as clap reads it, but preset, bot,
-// and player N bot as their own flags read them (the bot's picker and
-// settings)
+// the commands as Tab completes them: each as clap reads it
 pub(crate) fn completions() -> clap::Command {
-    let bot = || <wolges::move_picker::BotArgs as clap::CommandFactory>::command().name("bot");
     let commands = COMMANDS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut root = clap::Command::new("shell");
     for sub in commands.get_subcommands() {
-        root = root.subcommand(match sub.get_name() {
-            "preset" => super::preset_command(),
-            "bot" => bot(),
-            "player" => sub.clone().mut_subcommand("bot", |_| bot()),
-            _ => sub.clone(),
-        });
+        root = root.subcommand(sub.clone());
     }
     root
 }
@@ -967,10 +980,7 @@ fn with_usages(mut command: clap::Command, path: &mut Vec<String>) -> clap::Comm
             // flags, numbers below 0
             let flagged = (sub.get_arguments())
                 .any(|arg| arg.get_long().is_some() || arg.get_short().is_some());
-            // preset and bot read their words with their own flags, --help
-            // among them
-            let own = OWN_FLAGS.contains(&path.join(" ").as_str());
-            let sub = (with_usages(sub, path).disable_help_flag(own))
+            let sub = with_usages(sub, path)
                 .mut_args(|arg| match arg.is_positional() && !flagged {
                     true => arg.allow_hyphen_values(true),
                     false => arg,
@@ -1002,8 +1012,7 @@ pub(crate) fn parse(words: &[String]) -> Result<Command, Refused> {
         at = at.find_subcommand_mut(word).expect("found");
         rest = after;
     }
-    let own = (words.first()).is_some_and(|first| OWN_FLAGS.contains(&first.as_str()));
-    if rest.len() < words.len() && !own {
+    if rest.len() < words.len() {
         match rest.first().map(String::as_str) {
             Some("-h") => return Err(Refused::Help(at.render_help().to_string())),
             Some("--help") => return Err(Refused::Help(at.render_long_help().to_string())),
@@ -1103,9 +1112,6 @@ fn path() -> impl clap::builder::TypedValueParser<Value = std::path::PathBuf> {
     })
 }
 
-// the commands whose words are read by their own flags
-const OWN_FLAGS: &[&str] = &["preset", "bot", "player bot"];
-
 #[cfg(test)]
 mod tests {
     use super::{Refused, long_form, parse};
@@ -1124,7 +1130,8 @@ mod tests {
         }
     }
 
-    // a command is read into its values, its short form written out
+    // a command is read into its values: its short form written out, and a
+    // value its own parser reads, as end for goto or off for kibitz
     #[test]
     fn a_command_is_read_into_its_values() {
         assert_eq!(written("+5"), written("bonus 5"));
@@ -1138,6 +1145,7 @@ mod tests {
         assert!(matches!(super::kibitz("off"), Ok(super::Kibitz::Off)));
         assert!(matches!(super::killed("done"), Ok(super::Killed::Done)));
         assert!(matches!(super::killed("2"), Ok(super::Killed::Job(2))));
+        assert!(read("player 1 bot simmer --plies 3").is_ok());
     }
 
     // a file or directory named from ~ is found in the home directory, as clap

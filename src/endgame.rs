@@ -20559,7 +20559,7 @@ mod tests {
             board: None,
             keys: &[("zeros-to-end", "12"), ("exchange-limit", "1")],
         }
-        .make_game_config(&|_: &str| Err("no files".into()))
+        .make_game_config(&|_: &std::path::Path| Err("no files".into()))
         .unwrap();
         let kwg = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),

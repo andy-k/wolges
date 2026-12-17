@@ -4714,7 +4714,7 @@ pub struct BotArgs {
         value_hint = clap::ValueHint::FilePath,
         help = "the player reads unfinished games' win chances from this win% table"
     )]
-    pub win_pct: Option<String>,
+    pub win_pct: Option<std::path::PathBuf>,
     #[arg(
         long,
         default_value_t = DEFAULT_NUM_SIM_PLIES as u8,
@@ -4768,7 +4768,7 @@ pub struct BotArgs {
         value_hint = clap::ValueHint::FilePath,
         help = "the player adds to each of its moves' equity the positional term of this values file"
     )]
-    pub positional: Option<String>,
+    pub positional: Option<std::path::PathBuf>,
     #[arg(
         long,
         value_enum,
@@ -4983,7 +4983,7 @@ impl BotArgs {
             }
         };
         if let Some(path) = &self.win_pct {
-            add("winpct", Some(shell_word(path)));
+            add("winpct", Some(shell_word(&path.to_string_lossy())));
         }
         if self.plies != default.plies {
             add("plies", Some(self.plies.to_string()));
@@ -5010,7 +5010,7 @@ impl BotArgs {
             add("window", Some(window.to_string()));
         }
         if let Some(path) = &self.positional {
-            add("positional", Some(shell_word(path)));
+            add("positional", Some(shell_word(&path.to_string_lossy())));
         }
         if let Some(endgame) = &self.endgame {
             add(
