@@ -5,7 +5,9 @@
 // protocol's words; its moves written as CGP's last move is written. An error
 // is the protocol's: its code, a space, and what went wrong
 
-use super::{ChallengeRule, GameRng, Session, pre_endgame_progress, rollouts::ShellSim, same_move};
+use super::{
+    ChallengeRule, GameRng, Session, commands, pre_endgame_progress, rollouts::ShellSim, same_move,
+};
 use rand::SeedableRng as _;
 use std::sync::atomic::Ordering::SeqCst;
 use wolges::{cgp, endgame, equity, error, game_state, move_filter, move_picker, movegen, stats};
@@ -474,32 +476,43 @@ impl Session {
         let seed = go.seed.unwrap_or_else(|| self.position_seed());
         self.end_sim();
         // a move given, checked, as sim add takes it
-        let to_add = |session: &mut Self, word: &str| -> Said<Vec<String>> {
+        let to_add = |session: &mut Self, word: &str| -> Said<commands::Held> {
             session.siu_read_play(word)?;
             let game_config = &session.game_config.clone();
             let (alphabet, dim) = (game_config.alphabet(), game_config.board_layout().dim());
             let (read, _) = cgp::Move::read(word, alphabet, dim).map_err(said("bad-move"))?;
             let (lines, _) = session.siu_lines(&read).map_err(said("bad-move"))?;
-            Ok(lines[0]
-                .split_whitespace()
-                .skip(1)
-                .map(String::from)
-                .collect())
+            let play = lines[0].split_whitespace().skip(1).map(String::from);
+            Ok(commands::Held {
+                play: play.collect(),
+                bonus: None,
+                withdraw: false,
+            })
+        };
+        // a move given, pinned
+        let pin = |session: &mut Self, word: &str| -> Said<()> {
+            let held = to_add(session, word)?;
+            let pin = commands::Sim::Pin(held.clone());
+            session.sim_change(&pin, &held).map_err(said("bad-move"))
         };
         if go.only.is_empty() {
             let field = go.candidates.unwrap_or(move_picker::SIMMER_FIELD);
             self.sim_started_with((Some(plies), seed), field)
                 .map_err(said("bad-position"))?;
             for word in &go.also {
-                let args = to_add(self, word)?;
-                self.sim_change("pin", &args).map_err(said("bad-move"))?;
+                pin(self, word)?;
             }
         } else {
-            let args = ["plies", &plies.to_string(), "seed", &seed.to_string()].map(String::from);
-            self.sim_new(&args).map_err(said("bad-position"))?;
+            let new = commands::SimNew {
+                plies: Some(commands::Plies::Plies(plies)),
+                seed: Some(seed),
+                part: None,
+                pass: false,
+                told: crate::shell_session::commands::Told::empty(),
+            };
+            self.sim_new(&new).map_err(said("bad-position"))?;
             for word in go.only.iter().chain(&go.also) {
-                let args = to_add(self, word)?;
-                self.sim_change("pin", &args).map_err(said("bad-move"))?;
+                pin(self, word)?;
             }
         }
         let top = go.top.unwrap_or(usize::MAX);

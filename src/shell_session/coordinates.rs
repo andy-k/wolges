@@ -282,9 +282,9 @@ mod tests {
         for (typed, standard) in [
             ("play H4 AT", "play 8D AT"),
             ("p 4H AT", "p D8 AT"),
-            ("endgame only H4 AT, 4H TA", "endgame only 8D AT, D8 TA"),
-            ("endgame only 2, H4, 3", "endgame only 2, 8D, 3"),
-            ("sim add H4 AT bonus 5", "sim add 8D AT bonus 5"),
+            ("endgame --only H4 AT, 4H TA", "endgame --only 8D AT, D8 TA"),
+            ("endgame --only 2, H4, 3", "endgame --only 2, 8D, 3"),
+            ("sim add H4 AT --bonus 5", "sim add 8D AT --bonus 5"),
             ("score H4 AT 4H TA", "score 8D AT D8 TA"),
             (
                 "threats H4 AT --count 3 --square O15",

@@ -1370,27 +1370,27 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "sim the position shown this many more iterations, started with no sim as the move picker starts one (its field, pruned by its budget until one candidate is left), then name its best candidate (sim show N lists more): at a terminal, as a job, the current one going on where it is a sim of this position",
             ),
             (
-                "sim add MOVE [bonus POINTS | withdraw]",
-                "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate, starting the sim if there is none; one held out runs again with what it had; bonus adds POINTS to a placement's score, and withdraw sims it as withdrawn, scoring nothing",
+                "sim add MOVE [--bonus POINTS | --withdraw]",
+                "add MOVE (as play takes it, a word the lexicon lacks standing) to the sim as a candidate, starting the sim if there is none; one held out runs again with what it had; --bonus adds POINTS to a placement's score, and --withdraw sims it as withdrawn, scoring nothing",
             ),
             (
-                "sim drop MOVE",
+                "sim drop MOVE [--bonus POINTS | --withdraw]",
                 "hold a candidate out of the sim, its rollouts kept, unpinned (one held out already only unpinned)",
             ),
             (
-                "sim against MOVE",
+                "sim against MOVE [--bonus POINTS | --withdraw]",
                 "show the candidates less the candidate MOVE, best first, on the iterations both ran",
             ),
             (
-                "sim new [plies N|end] [seed SEED] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]",
-                "start a sim of the position shown with no candidates: its rollouts play N plies after a candidate (end: to the game's end), drawing from seed SEED (a random one, said, if not given), as part K of N, the opponents passing if pass is given, the opponent holding what is told (else a whole rack drawn); then sim, sim add, and the rest act on it until sim stop",
+                "sim new [--plies N|end] [--seed SEED] [--part K N] [--pass] [--known TILES] [--inferred N] [--kept LEAVE WEIGHT ...]",
+                "start a sim of the position shown with no candidates: its rollouts play N plies after a candidate (end: to the game's end), drawing from seed SEED (a random one, said, if not given), as part K of N, the opponents passing if --pass is given, the opponent holding what is told (else a whole rack drawn); then sim, sim add, and the rest act on it until sim stop",
             ),
             (
-                "sim remove|pause|resume MOVE",
+                "sim remove|pause|resume MOVE [--bonus POINTS | --withdraw]",
                 "take a candidate out and forget its rollouts, hold it out with them kept, or let it run again",
             ),
             (
-                "sim pin|unpin MOVE",
+                "sim pin|unpin MOVE [--bonus POINTS | --withdraw]",
                 "keep a candidate from being pruned (added as sim add adds it, run again if it was held out), or let it be pruned again",
             ),
             (
@@ -1402,7 +1402,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "the Z that keeps within ALPHA the chance of ever pruning the best candidate, at the sim's iterations so far",
             ),
             (
-                "sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ...",
+                "sim set --plies N|end, sim set [--known TILES] [--inferred N] [--kept LEAVE WEIGHT ...]",
                 "change the sim's plies or what the opponent holds, its results kept",
             ),
             ("sim show N", "show the sim's N best candidates"),
@@ -1461,24 +1461,24 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "Endgames",
         &[
             (
-                "endgame [MOVE [bonus POINTS | withdraw]]",
-                "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played: with the bag empty in the same solve, MOVE searched first; with tiles in the bag, in a search of its own",
+                "endgame [MOVE [--bonus POINTS | --withdraw]] [SETTINGS]",
+                "solve the endgame for the side to move to its end, or with tiles in the bag, the pre-endgame, at a terminal as a job, endgame again on the same position going on where it stopped; with MOVE (as sim add takes it), also value MOVE as played: with the bag empty in the same solve, MOVE searched first; with tiles in the bag, in a search of its own; each setting given (the flags below) set first and kept for the endgames after it, the others as they were; flags with no MOVE only set, solving nothing",
             ),
             (
-                "endgame model info-sets|random-draws",
+                "endgame ... --model info-sets|random-draws",
                 "with tiles in the bag, search as each player knows only their own rack and what the moves show (info-sets, as at first), or as each draw is averaged after a first move blind to it (random-draws)",
             ),
             (
-                "endgame part K N",
-                "with tiles in the bag, value only the Kth of N shares of the ways the unseen tiles may lie, so that N endgames split one search (part 1 1, as at first, values them all)",
+                "endgame ... --part K N",
+                "with tiles in the bag, value only the Kth of N shares of the ways the unseen tiles may lie, so that N endgames split one search (--part 1 1, as at first, values them all)",
             ),
             (
-                "endgame estimates on|off",
-                "with tiles in the bag, value every move fast in the early passes and exactly in the passes after (on), or exactly in every pass (off, as at first)",
+                "endgame ... --estimates, --no-estimates",
+                "with tiles in the bag, value every move fast in the early passes and exactly in the passes after (--estimates), or exactly in every pass (--no-estimates, as at first)",
             ),
             (
-                "endgame cuts on|off",
-                "with tiles in the bag, stop valuing a move once it cannot win as often as the best so far (on, as at first), or value every move whole (off)",
+                "endgame ... --cuts, --no-cuts",
+                "with tiles in the bag, stop valuing a move once it cannot win as often as the best so far (--cuts, as at first), or value every move whole (--no-cuts)",
             ),
             (
                 "endgame moves [N]",
@@ -1489,20 +1489,20 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "list how MOVE, valued by the last pre-endgame of this position, does for each rack the opponent may hold, and under random draws for each draw it makes",
             ),
             (
-                "endgame only MOVE[, MOVE...]",
+                "endgame ... --only MOVE[, MOVE...]",
                 "search only these first moves in the endgame's solves of this position",
             ),
             (
-                "endgame first MOVE[, MOVE...]",
+                "endgame ... --first [MOVE[, MOVE...]]",
                 "search these first moves before the others, in this order (with the bag empty, as endgame moves values them)",
             ),
             (
-                "endgame add|remove|pause|resume MOVE",
+                "endgame ... --add|--remove|--pause|--resume MOVE",
                 "add a first move to the endgame's solves of this position, take it out, hold it out with what it found kept, or let it run again",
             ),
             (
                 "N for MOVE",
-                "in sim add, drop, pin, unpin, against, remove, pause, and resume, and in endgame, move N of the last list of moves shown, as play N takes it",
+                "in sim add, drop, pin, unpin, against, remove, pause, and resume, and in endgame and its flags that steer, move N of the last list of moves shown, as play N takes it",
             ),
         ],
     ),
@@ -1951,81 +1951,101 @@ impl Session {
         if self.printer.is_none() {
             return Ok(None);
         }
-        let (name, words) = match command {
-            Command::Endgame(rest) => ("endgame", &rest.words[..]),
+        match command {
+            Command::Endgame(endgame) => self.endgame_job(line, command, endgame),
             Command::Threats(commands::Threats { show: Some(_), .. }) => {
                 let n = self.current_of(&Work::Threats)?;
                 self.act_on_job(n, line, command)?;
-                return Ok(Some(n));
+                Ok(Some(n))
             }
-            Command::Threats(_) => return self.start_job(Work::Threats, line, command).map(Some),
-            Command::Sim(rest) => ("sim", &rest.words[..]),
-            Command::Pause => ("pause", &[][..]),
+            Command::Threats(_) => self.start_job(Work::Threats, line, command).map(Some),
             Command::Infer {
                 what: Some(commands::Infer::Show { .. } | commands::Infer::Import { .. }),
                 ..
-            } => return self.start_job(Work::Infer, line, command).map(Some),
-            _ => return Ok(None),
-        };
-        let sub = words.first().map(String::as_str);
-        match (name, sub) {
-            // an empty bag's first moves valued, a search of its own
-            ("endgame", Some("moves")) if self.endgame_state().bag.is_empty() => {
-                self.start_job(Work::Endgame, line, command).map(Some)
-            }
-            ("pause", None) => {
+            } => self.start_job(Work::Infer, line, command).map(Some),
+            Command::Pause => {
                 let n = (self.current)
                     .filter(|&n| self.job_running(n))
                     .ok_or("nothing runs in the background")?;
                 self.stop_job(n)?;
                 Ok(Some(n))
             }
-            ("endgame", Some("model"))
-            | ("endgame", Some("cuts"))
-            | ("endgame", Some("estimates"))
-            | ("endgame", Some("part")) => {
-                if self.current_of(&Work::Endgame).is_ok() {
-                    self.current = None;
+            Command::Sim {
+                iterations: Some(_),
+                ..
+            } => self.start_job(Work::Sim, line, command).map(Some),
+            Command::Sim {
+                what: Some(what), ..
+            } => match what {
+                commands::Sim::Stop => {
+                    let n = self.current_of(&Work::Sim)?;
+                    self.kill_job(n)?;
+                    Ok(Some(n))
                 }
-                Ok(None)
-            }
-            (
-                "endgame",
-                Some("only" | "first" | "add" | "remove" | "pause" | "resume" | "moves" | "draws"),
-            ) => {
-                let n = match self.current_of(&Work::Endgame) {
-                    Ok(n) => n,
-                    Err(_) => self.new_job(&Work::Endgame)?,
-                };
-                self.act_on_job(n, line, command)?;
-                Ok(Some(n))
-            }
-            ("endgame", _) => self.start_job(Work::Endgame, line, command).map(Some),
-            ("sim", Some(n)) if words.len() == 1 && n.parse::<u64>().is_ok() => {
-                self.start_job(Work::Sim, line, command).map(Some)
-            }
-            ("sim", Some("stop")) if words.len() == 1 => {
-                let n = self.current_of(&Work::Sim)?;
-                self.kill_job(n)?;
-                Ok(Some(n))
-            }
-            ("sim", Some("new")) => {
-                let n = self.new_job(&Work::Sim)?;
-                self.act_on_job(n, line, command)?;
-                Ok(Some(n))
-            }
-            ("sim", Some("add" | "pin" | "unpin" | "drop" | "against" | "show"))
-            | ("sim", Some("remove" | "pause" | "resume" | "prune" | "z" | "set")) => {
-                let n = match self.current_of(&Work::Sim) {
-                    Ok(n) => n,
-                    Err(_) if matches!(sub, Some("add" | "pin")) => self.new_job(&Work::Sim)?,
-                    Err(err) => return Err(err),
-                };
-                self.act_on_job(n, line, command)?;
-                Ok(Some(n))
-            }
+                commands::Sim::New(_) => {
+                    let n = self.new_job(&Work::Sim)?;
+                    self.act_on_job(n, line, command)?;
+                    Ok(Some(n))
+                }
+                commands::Sim::Endgame { .. }
+                | commands::Sim::Emptying { .. }
+                | commands::Sim::Exact { .. } => Ok(None),
+                _ => {
+                    let adds = matches!(what, commands::Sim::Add(_) | commands::Sim::Pin(_));
+                    let n = match self.current_of(&Work::Sim) {
+                        Ok(n) => n,
+                        Err(_) if adds => self.new_job(&Work::Sim)?,
+                        Err(err) => return Err(err),
+                    };
+                    self.act_on_job(n, line, command)?;
+                    Ok(Some(n))
+                }
+            },
             _ => Ok(None),
         }
+    }
+
+    // an endgame command of a job: an empty bag's first moves valued, a search
+    // of its own; a list acting on the current endgame job; settings given
+    // made this session's, for the jobs after (the current endgame job, made
+    // with the ones before, let go); a move or none valued in a job; and first
+    // moves steered on the current endgame job
+    fn endgame_job(
+        &mut self,
+        line: &str,
+        command: &Command,
+        endgame: &commands::Endgame,
+    ) -> error::Returns<Option<usize>> {
+        let current_or_new = |session: &mut Self| match session.current_of(&Work::Endgame) {
+            Ok(n) => Ok(n),
+            Err(_) => session.new_job(&Work::Endgame),
+        };
+        match &endgame.what {
+            Some(commands::EndgameList::Moves { .. }) if self.endgame_state().bag.is_empty() => {
+                return self.start_job(Work::Endgame, line, command).map(Some);
+            }
+            Some(_) => {
+                let n = current_or_new(self)?;
+                self.act_on_job(n, line, command)?;
+                return Ok(Some(n));
+            }
+            None => {}
+        }
+        if endgame.settings.given() {
+            self.endgame_settings(&endgame.settings)?;
+            if self.current_of(&Work::Endgame).is_ok() {
+                self.current = None;
+            }
+        }
+        if !endgame.sets_only() {
+            return self.start_job(Work::Endgame, line, command).map(Some);
+        }
+        if !endgame.steer.given() {
+            return Ok(None);
+        }
+        let n = current_or_new(self)?;
+        self.act_on_job(n, line, command)?;
+        Ok(Some(n))
     }
 
     // the current job, if it does this work
@@ -2475,10 +2495,11 @@ impl Session {
         if running {
             let again = match slot.kind {
                 "sim" if session.sim_left > 0 => {
-                    let left = session.sim_left.to_string();
-                    let command = Command::Sim(commands::Rest {
-                        words: vec![left.clone()],
-                    });
+                    let left = session.sim_left;
+                    let command = Command::Sim {
+                        iterations: Some(left),
+                        what: None,
+                    };
                     Some((format!("sim {left}"), command))
                 }
                 "sim" => None,
@@ -2700,12 +2721,8 @@ impl Session {
     // its expected margin, whether it was searched to the end, and whether it
     // was cut, under how many of them it valued of how many splits, of how
     // many deals
-    fn endgame_moves(&mut self, args: &[String]) -> error::Returns<()> {
-        let count = match args {
-            [] => usize::MAX,
-            [n] => n.parse::<usize>().map_err(|_| "endgame moves [N]")?,
-            _ => return Err("endgame moves [N]".into()),
-        };
+    fn endgame_moves(&mut self, n: Option<usize>) -> error::Returns<()> {
+        let count = n.unwrap_or(usize::MAX);
         if self.endgame_state().bag.is_empty() {
             return self.first_moves(count);
         }
@@ -2790,8 +2807,8 @@ impl Session {
     }
 
     // with the bag empty, every first move of the side to move valued, as
-    // steered (endgame only, first, and the rest), the best first, count of
-    // them said: what each gains on the spread, and whether it is exact
+    // steered (endgame --only, --first, and the rest), the best first, count
+    // of them said: what each gains on the spread, and whether it is exact
     fn first_moves(&mut self, count: usize) -> error::Returns<()> {
         let state = self.endgame_state();
         let of = self.endgame_of();
@@ -2909,14 +2926,37 @@ impl Session {
     // with this position's solves for the next: only these moves searched,
     // these searched first, in order (moves split by commas), or one move
     // added, removed, paused, or resumed
-    fn steer_endgame(&mut self, verb: &str, args: &[String]) -> error::Returns<()> {
-        let mut plays = Vec::new();
-        for words in args.split(|word| word == ",") {
-            let words = words.iter().map(|word| word.trim_end_matches(','));
-            let words = words.map(String::from).collect::<Vec<_>>();
-            if !words.is_empty() {
-                plays.push(self.read_play(&words)?);
+    fn steer_endgame(&mut self, steer: &commands::EndgameSteer) -> error::Returns<()> {
+        // moves split by commas
+        let mut plays_of = |moves: &[String]| -> error::Returns<Vec<movegen::Play>> {
+            let mut plays = Vec::new();
+            for words in moves.split(|word| word == ",") {
+                let words = words.iter().map(|word| word.trim_end_matches(','));
+                let words = words.map(String::from).collect::<Vec<_>>();
+                if !words.is_empty() {
+                    plays.push(self.read_play(&words)?);
+                }
             }
+            Ok(plays)
+        };
+        let only = steer.only.as_deref().map(&mut plays_of).transpose()?;
+        let first = steer.first.as_deref().map(&mut plays_of).transpose()?;
+        let mut changes = Vec::new();
+        for (moves, change) in [
+            (&steer.add, endgame::PegBagChange::Add),
+            (&steer.remove, endgame::PegBagChange::Remove),
+            (&steer.pause, endgame::PegBagChange::Pause),
+            (&steer.resume, endgame::PegBagChange::Resume),
+        ] {
+            if let Some(moves) = moves {
+                changes.push((self.read_play(moves)?, change));
+            }
+        }
+        if only.as_ref().is_some_and(Vec::is_empty) {
+            return Err(
+                "endgame --only MOVE[, MOVE...], endgame --first [MOVE[, MOVE...]], or endgame --add|--remove|--pause|--resume MOVE"
+                    .into(),
+            );
         }
         let of = self.endgame_of();
         let kept = self.kept_endgame.take().filter(|kept| kept.of.same_as(&of));
@@ -2926,35 +2966,51 @@ impl Session {
             steer: Steer::default(),
             first_moves: endgame::FirstMoves::default(),
         });
-        let change = match verb {
-            "add" => Some(endgame::PegBagChange::Add),
-            "remove" => Some(endgame::PegBagChange::Remove),
-            "pause" => Some(endgame::PegBagChange::Pause),
-            "resume" => Some(endgame::PegBagChange::Resume),
-            _ => None,
-        };
-        let steered = match (verb, change, &plays[..]) {
-            ("only", _, [_, ..]) => {
-                kept.searches.clear();
-                kept.steer.roots = None;
-                kept.steer.only = Some(plays);
-                Ok(())
-            }
-            ("first", _, _) => {
-                kept.steer.first = plays;
-                Ok(())
-            }
-            (_, Some(change), [play]) => {
-                kept.steer.changes.push((play.clone(), change));
-                Ok(())
-            }
-            _ => Err(
-                "endgame only MOVE[, MOVE...], endgame first MOVE[, MOVE...], or endgame add|remove|pause|resume MOVE"
-                    .into(),
-            ),
-        };
+        if let Some(only) = only {
+            kept.searches.clear();
+            kept.steer.roots = None;
+            kept.steer.only = Some(only);
+        }
+        if let Some(first) = first {
+            kept.steer.first = first;
+        }
+        kept.steer.changes.extend(changes);
         self.kept_endgame = Some(kept);
-        steered
+        Ok(())
+    }
+
+    // an endgame command's settings given, made this session's for its
+    // endgames from now on (the endgame kept to go on with forgotten where any
+    // is given): with no game, or the game over, none
+    fn endgame_settings(&mut self, settings: &commands::EndgameSettings) -> error::Returns<()> {
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        if self.final_scores.is_some() {
+            return Err("the game is over".into());
+        }
+        if let Some(&[k, n]) = settings.part.as_deref() {
+            if k == 0 || k > n {
+                return Err("endgame --part K N, K from 1 to N".into());
+            }
+            self.peg.part = (k - 1, n);
+        }
+        if let Some(model) = settings.model.clone() {
+            self.peg.model = match model {
+                commands::Model::InfoSets => endgame::PegModel::InfoSets,
+                commands::Model::RandomDraws => endgame::PegModel::RandomDraws,
+            };
+        }
+        if let Some(estimates) = settings.estimates() {
+            self.peg.estimates = estimates;
+        }
+        if let Some(cuts) = settings.cuts() {
+            self.peg.cuts = cuts;
+        }
+        if settings.given() {
+            self.kept_endgame = None;
+        }
+        Ok(())
     }
 
     // while the side to move is the computer's, the game is not over, and its
@@ -3920,77 +3976,32 @@ impl Session {
                     Ok(())
                 });
             }
-            Command::Endgame(rest) => {
-                let args = &rest.words[..];
-                if self.game.is_none() {
-                    return Err("no game: new first".into());
-                }
-                if self.final_scores.is_some() {
-                    return Err("the game is over".into());
-                }
-                // how it searches with tiles in the bag, for the searches
-                // after
-                if args.first().is_some_and(|word| word == "model") {
-                    self.peg.model = match &args[1..] {
-                        [which] if which == "info-sets" => endgame::PegModel::InfoSets,
-                        [which] if which == "random-draws" => endgame::PegModel::RandomDraws,
-                        _ => return Err("endgame model info-sets|random-draws".into()),
-                    };
-                    self.kept_endgame = None;
-                    return Ok(());
-                }
-                if args.first().is_some_and(|word| word == "part") {
-                    const USAGE: &str = "endgame part K N, K from 1 to N";
-                    let [_, k, n] = args else {
-                        return Err(USAGE.into());
-                    };
-                    let n = n.parse::<usize>().map_err(|_| USAGE)?;
-                    let k = k.parse::<usize>().map_err(|_| USAGE)?;
-                    if k == 0 || k > n {
-                        return Err(USAGE.into());
+            Command::Endgame(endgame) => {
+                // how it searches with tiles in the bag, for this search and
+                // the searches after
+                self.endgame_settings(&endgame.settings)?;
+                match &endgame.what {
+                    // the moves its last solve valued
+                    Some(commands::EndgameList::Moves { n }) => return self.endgame_moves(*n),
+                    // how a move it valued does for each way the tiles may lie
+                    Some(commands::EndgameList::Draws { play }) => {
+                        let play = self.read_play(play)?;
+                        return self.endgame_draws(&play);
                     }
-                    self.peg.part = (k - 1, n);
-                    self.kept_endgame = None;
-                    return Ok(());
-                }
-                if args.first().is_some_and(|word| word == "estimates") {
-                    self.peg.estimates = match &args[1..] {
-                        [on] if on == "on" => true,
-                        [off] if off == "off" => false,
-                        _ => return Err("endgame estimates on|off".into()),
-                    };
-                    self.kept_endgame = None;
-                    return Ok(());
-                }
-                if args.first().is_some_and(|word| word == "cuts") {
-                    self.peg.cuts = match &args[1..] {
-                        [on] if on == "on" => true,
-                        [off] if off == "off" => false,
-                        _ => return Err("endgame cuts on|off".into()),
-                    };
-                    self.kept_endgame = None;
-                    return Ok(());
-                }
-                // the moves its last solve valued
-                if args.first().is_some_and(|word| word == "moves") {
-                    return self.endgame_moves(&args[1..]);
-                }
-                // how a move it valued does for each way the tiles may lie
-                if args.first().is_some_and(|word| word == "draws") {
-                    let play = self.read_play(&args[1..])?;
-                    return self.endgame_draws(&play);
+                    None => {}
                 }
                 // its first moves steered, for its next solve
-                let verb = args.first().map(String::as_str);
-                if let Some(verb @ ("only" | "first" | "add" | "remove" | "pause" | "resume")) =
-                    verb
-                {
-                    return self.steer_endgame(verb, &args[1..]);
+                if endgame.steer.given() {
+                    self.steer_endgame(&endgame.steer)?;
+                }
+                // a line that only sets or steers solves nothing
+                if endgame.sets_only() {
+                    return Ok(());
                 }
                 // a move played to value too, as sim add takes one
-                let played = match args {
+                let played = match &endgame.play[..] {
                     [] => None,
-                    played => Some(self.read_sim_play(played)?),
+                    play => Some(self.read_sim_play(play, endgame.bonus, endgame.withdraw)?),
                 };
                 let printer = self.printer.clone();
                 let t0 = std::time::Instant::now();
@@ -4156,51 +4167,17 @@ impl Session {
                 };
             }
             Command::Cgp { what } => return self.cgp_command(what),
-            Command::Sim(rest) if rest.words.first().is_some_and(|word| word == "endgame") => {
-                let args = &rest.words[..];
-                const USAGE: &str = "sim endgame PLIES [BAG] | off";
-                self.sim_endgame = match &args[1..] {
-                    [off] if off == "off" => None,
-                    [plies, bag @ ..] if bag.len() <= 1 => Some(simmer::EndgameSearch {
-                        plies: plies.parse().map_err(|_| USAGE)?,
-                        most_in_bag: (bag.first())
-                            .map(|bag| bag.parse())
-                            .transpose()
-                            .map_err(|_| USAGE)?,
-                    }),
-                    _ => return Err(USAGE.into()),
-                };
-                self.end_sim();
-                self.sim_kept = None;
-                String::new()
-            }
-            Command::Sim(rest) if rest.words.first().is_some_and(|word| word == "emptying") => {
-                let args = &rest.words[..];
-                const USAGE: &str = "sim emptying MOVES PLIES | off";
-                self.sim_emptying = match &args[1..] {
-                    [off] if off == "off" => None,
-                    [moves, plies] => Some(simmer::EmptyingSearch {
-                        moves: moves.parse().map_err(|_| USAGE)?,
-                        plies: plies.parse().map_err(|_| USAGE)?,
-                    }),
-                    _ => return Err(USAGE.into()),
-                };
-                self.end_sim();
-                self.sim_kept = None;
-                String::new()
-            }
-            Command::Sim(rest) if rest.words.first().is_some_and(|word| word == "exact") => {
-                let args = &rest.words[..];
-                self.sim_exact = match &args[1..] {
-                    [on] if on == "on" => true,
-                    [off] if off == "off" => false,
-                    _ => return Err("sim exact on|off".into()),
-                };
-                self.end_sim();
-                self.sim_kept = None;
-                String::new()
-            }
-            Command::Sim(rest) => return self.sim_command(&rest.words),
+            Command::Sim { iterations, what } => match what {
+                None => return self.sim_run(iterations.ok_or("sim ITERS")?),
+                // sim endgame, sim emptying, and sim exact are settings,
+                // logged
+                Some(what) => {
+                    if !self.sim_command(what)? {
+                        return Ok(());
+                    }
+                    String::new()
+                }
+            },
             // the shell's own commands, which main_shell runs
             Command::Help { .. }
             | Command::Size
@@ -5842,46 +5819,50 @@ impl Session {
     }
 
     // a command's moves named by their numbers in the last list shown, written
-    // out as the command takes them (sim add N, endgame N, endgame only N, N,
-    // and the rest): none for a command that names none
+    // out as the command takes them (sim add N, endgame N, endgame --only N,
+    // N, and the rest): none for a command that names none
     fn numbers_written_out(&mut self, words: &[String]) -> error::Returns<Option<Vec<String>>> {
-        let at = match (words[0].as_str(), words.get(1).map(String::as_str)) {
-            (
-                "sim",
-                Some("add" | "drop" | "pin" | "unpin" | "against" | "remove" | "pause" | "resume"),
-            ) => 2,
-            (
-                "endgame",
-                Some("add" | "remove" | "pause" | "resume" | "draws" | "only" | "first"),
-            ) => 2,
-            ("endgame", _) => 1,
-            _ => return Ok(None),
-        };
-        // with a bonus or withdraw where the command takes one
-        let held = words[0] == "sim" || at == 1;
+        // each run of words that name moves as clap reads them: where it
+        // starts and ends, and whether its move takes a bonus or withdraw (a
+        // sim's, or the one an endgame values)
+        let runs = commands::move_runs(words);
+        // a run is written out only if each of its words names a move
         let names = |word: &String| word.trim_end_matches(',').parse::<usize>().is_ok();
-        if words.len() <= at || !words[at..].iter().all(|word| names(word) || word == ",") {
+        let length = words.len();
+        let runs = (runs.into_iter())
+            .map(|(start, end, held)| (start.min(length), end.min(length), held))
+            .filter(|&(start, end, _)| {
+                start < end && (words[start..end].iter()).all(|word| names(word) || word == ",")
+            })
+            .collect::<Vec<_>>();
+        if runs.is_empty() {
             return Ok(None);
         }
-        let mut written = words[..at].to_vec();
-        for word in &words[at..] {
-            let Ok(n) = word.trim_end_matches(',').parse::<usize>() else {
-                written.push(word.clone());
-                continue;
-            };
-            let (play, withdrawn, bonus) = self.listed_move(n)?;
-            let mut text = String::new();
-            self.write_play_text(&play, &mut text)?;
-            written.extend(text.split_whitespace().map(String::from));
-            if held && withdrawn {
-                written.push("withdraw".to_string());
-            } else if held && bonus != 0 {
-                written.extend(["bonus".to_string(), bonus.to_string()]);
+        let mut written = Vec::new();
+        let mut done = 0;
+        for (start, end, held) in runs {
+            written.extend_from_slice(&words[done..start]);
+            for word in &words[start..end] {
+                let Ok(n) = word.trim_end_matches(',').parse::<usize>() else {
+                    written.push(word.clone());
+                    continue;
+                };
+                let (play, withdrawn, bonus) = self.listed_move(n)?;
+                let mut text = String::new();
+                self.write_play_text(&play, &mut text)?;
+                written.extend(text.split_whitespace().map(String::from));
+                if held && withdrawn {
+                    written.push("--withdraw".to_string());
+                } else if held && bonus != 0 {
+                    written.extend(["--bonus".to_string(), bonus.to_string()]);
+                }
+                if word.ends_with(',') {
+                    written.push(",".to_string());
+                }
             }
-            if word.ends_with(',') {
-                written.push(",".to_string());
-            }
+            done = end;
         }
+        written.extend_from_slice(&words[done..]);
         Ok(Some(written))
     }
 
@@ -6459,23 +6440,18 @@ impl Session {
 
     // a move as the sim takes one: as play reads it (a word alone, or with its
     // score, where it goes), its words standing whether or not the lexicon
-    // holds them (as a phony no one challenged would); after a placement,
-    // "bonus N" adds N points to its score (a challenge's, or a misscoring's),
-    // or "withdraw" takes it back off the board as challenged off, scoring
+    // holds them (as a phony no one challenged would); a placement's bonus
+    // adds that many points to its score (a challenge's, or a misscoring's),
+    // and withdrawn takes it back off the board as challenged off, scoring
     // nothing. The wasm's sims take the same
     pub(super) fn read_sim_play(
         &mut self,
-        args: &[String],
+        play: &[String],
+        bonus: Option<i32>,
+        withdrawn: bool,
     ) -> error::Returns<(movegen::Play, bool)> {
-        const USAGE: &str = "sim add MOVE, then withdraw, or bonus POINTS for a placement";
-        let (args, bonus, withdrawn) = match args {
-            [rest @ .., b, points] if b == "bonus" => {
-                (rest, Some(points.parse::<i32>().map_err(|_| USAGE)?), false)
-            }
-            [rest @ .., w] if w == "withdraw" => (rest, None, true),
-            _ => (args, None, false),
-        };
-        let placed = self.placed_by_word(args)?;
+        const USAGE: &str = "sim add MOVE, then --withdraw, or --bonus POINTS for a placement";
+        let placed = self.placed_by_word(play)?;
         let mut play = self.read_play(&placed)?;
         match (&mut play, bonus, withdrawn) {
             (_, None, false) => {}
@@ -10496,13 +10472,25 @@ pub(crate) mod tests {
             .count()
     }
 
-    // the candidate a sim move names, read as sim add reads it
-    fn sim_index_of(session: &mut Session, line: &str) -> usize {
+    // a move as sim add takes it, its flags among its words
+    fn sim_add(line: &str) -> commands::Held {
+        let line = format!("sim add {line}");
         let words = line
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        let held = session.sim_held(&words).unwrap();
+        match commands::parse(&words) {
+            Ok(Command::Sim {
+                what: Some(commands::Sim::Add(held)),
+                ..
+            }) => held,
+            _ => panic!("not a move sim add takes: {line}"),
+        }
+    }
+
+    // the candidate a sim move names, read as sim add reads it
+    fn sim_index_of(session: &mut Session, line: &str) -> usize {
+        let held = session.sim_held(&sim_add(line)).unwrap();
         (candidates_of(session).iter())
             .position(|c| c.play == held.play && c.withdrawn == held.challenged_off)
             .unwrap()
@@ -10543,15 +10531,15 @@ pub(crate) mod tests {
         // as scored: each a candidate of its own, each rolled out on every
         // iteration
         run(&mut session, "sim pin 8G TEAT").unwrap();
-        run(&mut session, "sim pin 8G TEAT bonus 5").unwrap();
-        run(&mut session, "sim pin 8G TEAT bonus -2").unwrap();
+        run(&mut session, "sim pin 8G TEAT --bonus 5").unwrap();
+        run(&mut session, "sim pin 8G TEAT --bonus -2").unwrap();
         // no points more is the play as scored: the same candidate, added
         // again
-        run(&mut session, "sim add 8G TEAT bonus 0").unwrap();
+        run(&mut session, "sim add 8G TEAT --bonus 0").unwrap();
         let plain = sim_index_of(&mut session, "8G TEAT");
-        let bonus = sim_index_of(&mut session, "8G TEAT bonus 5");
-        let fewer = sim_index_of(&mut session, "8G TEAT bonus -2");
-        assert_eq!(sim_index_of(&mut session, "8G TEAT bonus 0"), plain);
+        let bonus = sim_index_of(&mut session, "8G TEAT --bonus 5");
+        let fewer = sim_index_of(&mut session, "8G TEAT --bonus -2");
+        assert_eq!(sim_index_of(&mut session, "8G TEAT --bonus 0"), plain);
         let candidates = candidates_of(&mut session);
         let score = |index: usize| match &candidates[index].play {
             movegen::Play::Place { score, .. } => score.raw(),
@@ -10564,11 +10552,11 @@ pub(crate) mod tests {
         for index in [plain, bonus, fewer] {
             assert_eq!(candidates[index].rollouts, 8.0);
         }
-        run(&mut session, "sim against 8G TEAT bonus 5").unwrap();
-        run(&mut session, "sim drop 8G TEAT bonus 5").unwrap();
+        run(&mut session, "sim against 8G TEAT --bonus 5").unwrap();
+        run(&mut session, "sim drop 8G TEAT --bonus 5").unwrap();
         run(&mut session, "sim show 3").unwrap();
         // a bonus is a placement's
-        assert!(run(&mut session, "sim add exch AE bonus 5").is_err());
+        assert!(run(&mut session, "sim add exch AE --bonus 5").is_err());
     }
 
     #[test]
@@ -10582,15 +10570,15 @@ pub(crate) mod tests {
         // with five more points: each a candidate of its own
         for line in [
             "sim add 8G TEAT",
-            "sim add 8G TEAT bonus 5",
-            "sim add 8G TEAT withdraw",
+            "sim add 8G TEAT --bonus 5",
+            "sim add 8G TEAT --withdraw",
             "sim add pass",
         ] {
             run(&mut session, line).unwrap();
         }
         let standing = sim_index_of(&mut session, "8G TEAT");
-        let bonus = sim_index_of(&mut session, "8G TEAT bonus 5");
-        let withdrawn = sim_index_of(&mut session, "8G TEAT withdraw");
+        let bonus = sim_index_of(&mut session, "8G TEAT --bonus 5");
+        let withdrawn = sim_index_of(&mut session, "8G TEAT --withdraw");
         let pass = sim_index_of(&mut session, "pass");
         let candidates = candidates_of(&mut session);
         let score = |index: usize| match &candidates[index].play {
@@ -10607,7 +10595,7 @@ pub(crate) mod tests {
         // each is rolled out on every iteration; withdrawn, as a play
         // challenged off is: as the pass, iteration for iteration (simmer's
         // a_play_challenged_off_rolls_out_as_a_pass_but_for_its_turns)
-        run(&mut session, "sim pin 8G TEAT withdraw").unwrap();
+        run(&mut session, "sim pin 8G TEAT --withdraw").unwrap();
         run(&mut session, "sim 8").unwrap();
         let candidates = candidates_of(&mut session);
         for index in [standing, bonus, withdrawn, pass] {
@@ -10616,12 +10604,12 @@ pub(crate) mod tests {
         let sim = &mut session.sim.as_mut().unwrap().sim;
         let off = sim.against(withdrawn, pass).unwrap().objective;
         assert_eq!((off.mean(), off.count()), (0.0, 8.0));
-        run(&mut session, "sim against 8G TEAT withdraw").unwrap();
+        run(&mut session, "sim against 8G TEAT --withdraw").unwrap();
         run(&mut session, "sim show 3").unwrap();
         // a pass taken back is a candidate of its own beside the pass, as a
         // placement withdrawn is beside itself standing
-        run(&mut session, "sim add pass withdraw").unwrap();
-        let pass_withdrawn = sim_index_of(&mut session, "pass withdraw");
+        run(&mut session, "sim add pass --withdraw").unwrap();
+        let pass_withdrawn = sim_index_of(&mut session, "pass --withdraw");
         assert_ne!(pass_withdrawn, pass);
         assert!(candidates_of(&mut session)[pass_withdrawn].withdrawn);
     }
@@ -12728,14 +12716,12 @@ pub(crate) mod tests {
         // as typed
         for line in [
             "endgame 13A .AT.",
-            "endgame 13A .AT. bonus 2",
-            "endgame 13A .AT. withdraw",
+            "endgame 13A .AT. --bonus 2",
+            "endgame 13A .AT. --withdraw",
             "endgame pass",
         ] {
             run(&mut session, line).unwrap();
         }
-        assert!(run(&mut session, "endgame 13A .AT. bonus x").is_err());
-        assert!(run(&mut session, "endgame 13A .AT. more").is_err());
         // the endgame command's one solve, the move played searched first,
         // values it as a solve of its own after it does: the phony as played,
         // and withdrawn
@@ -12808,8 +12794,8 @@ pub(crate) mod tests {
         }
         for line in [
             "endgame 13A .AE.",
-            "endgame 13A .AE. bonus -2",
-            "endgame 13A .AE. withdraw",
+            "endgame 13A .AE. --bonus -2",
+            "endgame 13A .AE. --withdraw",
             "endgame pass",
         ] {
             run(&mut session, line).unwrap();
@@ -12995,7 +12981,8 @@ pub(crate) mod tests {
         let n = typed.new_job(&Work::Endgame).unwrap();
         let stop = typed.job_slot(n).unwrap().stop;
         stop.store(true, seq_cst);
-        let command = Command::Endgame(commands::Rest { words: Vec::new() });
+        let words = ["endgame".to_string()];
+        let command = commands::parse(&words).ok().unwrap();
         typed.spawn_job(n, "endgame", &command).unwrap();
         let job = job_after(&mut typed, n);
         stop.store(false, seq_cst);
@@ -13086,14 +13073,22 @@ pub(crate) mod tests {
     fn a_pre_endgame_searches_by_the_model_set() {
         // random draws: searched to its end, as info sets are
         let mut session = small_pre_endgame();
-        run(&mut session, "endgame model random-draws").unwrap();
+        run(&mut session, "endgame --model random-draws").unwrap();
         assert!(session.peg.model == endgame::PegModel::RandomDraws);
         run(&mut session, "endgame").unwrap();
         let (done, best) = kept_best(&session);
         assert!(done && best.is_some());
-        assert!(run(&mut session, "endgame model other").is_err());
-        run(&mut session, "endgame model info-sets").unwrap();
+        assert!(run(&mut session, "endgame model info-sets").is_err());
+        run(&mut session, "endgame --model info-sets").unwrap();
         assert!(session.kept_endgame.is_none());
+        // a setting given with a move is set, kept, and solved with
+        let mut moved = small_pre_endgame();
+        let text = best
+            .map(|(play, _, _)| moved.play_text(&play).unwrap())
+            .unwrap();
+        run(&mut moved, &format!("endgame {text} --model random-draws")).unwrap();
+        assert!(moved.peg.model == endgame::PegModel::RandomDraws);
+        assert!(kept_best(&moved).1.is_some());
     }
 
     #[test]
@@ -13101,12 +13096,13 @@ pub(crate) mod tests {
     fn a_pre_endgame_values_the_part_set() {
         // part 2 of 2: its search is of that part; 0 of 2 and 3 of 2 refused
         let mut session = small_pre_endgame();
-        run(&mut session, "endgame part 2 2").unwrap();
+        run(&mut session, "endgame --part 2 2").unwrap();
         run(&mut session, "endgame").unwrap();
         let kept = &session.kept_endgame.as_ref().unwrap().searches;
         assert!(kept.iter().all(|(_, search)| search.part_of() == (1, 2)));
-        assert!(run(&mut session, "endgame part 0 2").is_err());
-        assert!(run(&mut session, "endgame part 3 2").is_err());
+        assert!(run(&mut session, "endgame --part 0 2").is_err());
+        assert!(run(&mut session, "endgame --part 3 2").is_err());
+        assert_eq!(session.peg.part, (1, 2));
     }
 
     #[test]
@@ -13116,12 +13112,18 @@ pub(crate) mod tests {
         let mut whole = small_pre_endgame();
         run(&mut whole, "endgame").unwrap();
         let mut session = small_pre_endgame();
-        run(&mut session, "endgame estimates on").unwrap();
+        run(&mut session, "endgame --estimates").unwrap();
         assert!(session.peg.estimates);
         run(&mut session, "endgame").unwrap();
         let (done, best) = kept_best(&session);
         assert!(done && best == kept_best(&whole).1);
-        assert!(run(&mut session, "endgame estimates maybe").is_err());
+        // each setting given changes only itself
+        run(&mut session, "endgame --no-estimates --no-cuts").unwrap();
+        assert!(!session.peg.estimates && !session.peg.cuts);
+        run(&mut session, "endgame --estimates").unwrap();
+        assert!(session.peg.estimates && !session.peg.cuts);
+        run(&mut session, "endgame --estimates --no-estimates").unwrap();
+        assert!(!session.peg.estimates);
     }
 
     #[test]
@@ -13131,12 +13133,12 @@ pub(crate) mod tests {
         let mut whole = small_pre_endgame();
         run(&mut whole, "endgame").unwrap();
         let mut session = small_pre_endgame();
-        run(&mut session, "endgame cuts off").unwrap();
+        run(&mut session, "endgame --no-cuts").unwrap();
         assert!(!session.peg.cuts);
         run(&mut session, "endgame").unwrap();
         let (done, best) = kept_best(&session);
         assert!(done && best == kept_best(&whole).1);
-        assert!(run(&mut session, "endgame cuts maybe").is_err());
+        assert!(run(&mut session, "endgame cuts off").is_err());
     }
 
     // a line run as main_shell runs it with the prompt shown, what it says
@@ -13247,7 +13249,7 @@ pub(crate) mod tests {
         let best = best.split_once(". ").unwrap().1;
         let best = best.rsplit_once(' ').unwrap().0.to_string();
         said.lock().unwrap().clear();
-        run_here(&mut session, &format!("endgame only {best}")).unwrap();
+        run_here(&mut session, &format!("endgame --only {best}")).unwrap();
         run_here(&mut session, "endgame moves").unwrap();
         assert_eq!(said.lock().unwrap().concat().lines().count(), 1);
     }
@@ -13267,7 +13269,7 @@ pub(crate) mod tests {
             let texts = (session.listed_moves.clone().iter())
                 .map(|(play, _)| session.play_text(play).unwrap())
                 .collect::<Vec<_>>();
-            run(&mut session, "sim new plies 2 seed 1 known ?").unwrap();
+            run(&mut session, "sim new --plies 2 --seed 1 --known ?").unwrap();
             for text in &texts {
                 run(&mut session, &format!("sim add {text}")).unwrap();
             }
@@ -13291,7 +13293,7 @@ pub(crate) mod tests {
         run(&mut session, "sim 8").unwrap();
         assert_eq!(session.sim.as_ref().unwrap().sim.iterations(), 16);
         run(&mut session, &format!("sim resume {}", texts[0])).unwrap();
-        run(&mut session, "sim set plies end").unwrap();
+        run(&mut session, "sim set --plies end").unwrap();
         run(&mut session, "sim prune 4 2 0.01").unwrap();
         run(&mut session, "sim z 0.05").unwrap();
         run(&mut session, "sim 8").unwrap();
@@ -13311,7 +13313,7 @@ pub(crate) mod tests {
         let texts = (session.listed_moves.clone().iter())
             .map(|(play, _)| session.play_text(play).unwrap())
             .collect::<Vec<_>>();
-        run(&mut session, "sim new plies 2 seed 1 known ?").unwrap();
+        run(&mut session, "sim new --plies 2 --seed 1 --known ?").unwrap();
         run(&mut session, &format!("sim add {}", texts[0])).unwrap();
         for text in &texts {
             run(&mut session, &format!("sim pin {text}")).unwrap();
@@ -13337,7 +13339,7 @@ pub(crate) mod tests {
         run(&mut session, "gen 1").unwrap();
         let (play, _) = session.listed_moves[0].clone();
         let text = session.play_text(&play).unwrap();
-        let n = run_typed(&mut session, "sim new seed 1").unwrap();
+        let n = run_typed(&mut session, "sim new --seed 1").unwrap();
         assert_eq!(run_typed(&mut session, &format!("sim add {text}")), Some(n));
         assert_eq!(run_typed(&mut session, "sim 8"), Some(n));
         let job = job_after(&mut session, n);
@@ -13385,12 +13387,12 @@ pub(crate) mod tests {
         );
         let best = line[0].1.fmt(&snapshot).unwrap().to_string();
         let best = best.rsplit_once(' ').unwrap().0.to_string();
-        run(&mut session, &format!("endgame only {best}")).unwrap();
+        run(&mut session, &format!("endgame --only {best}")).unwrap();
         run(&mut session, "endgame").unwrap();
         assert_eq!(answered_at_once(&mut session, &state), whole);
-        run(&mut session, &format!("endgame pause {best}")).unwrap();
+        run(&mut session, &format!("endgame --pause {best}")).unwrap();
         assert!(run(&mut session, "endgame").is_err());
-        run(&mut session, &format!("endgame resume {best}")).unwrap();
+        run(&mut session, &format!("endgame --resume {best}")).unwrap();
         run(&mut session, "endgame").unwrap();
         let mut others =
             super::Session::new(true, None, session.game_config.clone(), None).unwrap();
@@ -13399,7 +13401,7 @@ pub(crate) mod tests {
             .unwrap();
         run(&mut others, "new 7").unwrap();
         small_endgame(&mut others, (0, 0));
-        run(&mut others, &format!("endgame pause {best}")).unwrap();
+        run(&mut others, &format!("endgame --pause {best}")).unwrap();
         run(&mut others, "endgame").unwrap();
         let steer = &others.kept_endgame.as_ref().unwrap().steer;
         let roots = steer.roots.as_ref().unwrap();
@@ -13418,7 +13420,7 @@ pub(crate) mod tests {
             movegen::BoardSnapshot::new(&pre.state.board_tiles, &pre.game_config, &walk, &pre.klv);
         let text = best.fmt(&snapshot).unwrap().to_string();
         let text = text.rsplit_once(' ').unwrap().0.to_string();
-        run(&mut pre, &format!("endgame remove {text}")).unwrap();
+        run(&mut pre, &format!("endgame --remove {text}")).unwrap();
         run(&mut pre, "endgame").unwrap();
         let (_, now) = kept_best(&pre);
         assert!(now.is_some_and(|(play, _, _)| play != best));
@@ -14604,7 +14606,7 @@ pub(crate) mod tests {
     #[test]
     #[inline]
     fn a_move_of_the_last_list_is_named_by_its_number_in_sim_and_endgame() {
-        // sim add 2 adds the second move listed; endgame only 1, 2 searches
+        // sim add 2 adds the second move listed; endgame --only 1, 2 searches
         // the first two; a number past the list is refused
         let mut session = session();
         for line in [
@@ -14621,7 +14623,7 @@ pub(crate) mod tests {
         run(&mut session, "sim add 2").unwrap();
         assert!(sim_index_of(&mut session, &text) < candidates_of(&mut session).len());
         let (first, _) = session.listed_moves[0].clone();
-        run(&mut session, "endgame only 1, 2").unwrap();
+        run(&mut session, "endgame --only 1, 2").unwrap();
         let steer = &session.kept_endgame.as_ref().unwrap().steer;
         assert!(
             steer
@@ -14669,15 +14671,15 @@ pub(crate) mod tests {
             run(&mut session, &format!("sim add {candidate}")).unwrap();
             let all = candidates_of(&mut session).len();
             run(&mut session, &format!("sim show {all}")).unwrap();
-            let words = candidate.split_whitespace().map(String::from);
-            let held = session.read_sim_play(&words.collect::<Vec<_>>()).unwrap();
+            let held = sim_add(candidate);
+            let held = (session.read_sim_play(&held.play, held.bonus, held.withdraw)).unwrap();
             let mut listed = session.listed_moves.iter();
             let at = listed.position(|listed| *listed == held).unwrap();
             run(&mut session, &format!("p {}", at + 1)).unwrap();
             log_of(&session)[2..].to_vec()
         };
-        assert_eq!(chosen("8G TEAT withdraw"), ["play 8G TEAT", "withdraw"]);
-        assert_eq!(chosen("8G TEAT bonus 5"), ["play 8G TEAT", "bonus 5"]);
+        assert_eq!(chosen("8G TEAT --withdraw"), ["play 8G TEAT", "withdraw"]);
+        assert_eq!(chosen("8G TEAT --bonus 5"), ["play 8G TEAT", "bonus 5"]);
     }
 
     #[test]
