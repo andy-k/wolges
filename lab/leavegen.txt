@@ -1125,7 +1125,7 @@ Options:
   --generations N[:S],...
                     the self-play generations, as above (default
                     10000000,10000000)
-  --recipe LIST     board counts for the census stage (default 3x256,2048)
+  --recipe RECIPE   board counts for the census stage (default 3x256,2048)
   --weight W        how much of the self-play table the mix takes, 0 being the
                     census alone and 1 self-play alone (default 0.5)
   --census-seed S   fix the census stage's seed so that stage is reproducible

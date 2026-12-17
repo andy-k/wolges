@@ -27,7 +27,7 @@ options (each switch, a flag with no value, also takes its twin: --no-lean for
                     the self-play generations, comma separated, each a game
                     count N, or N:S to force every rack to S samples. Default
                     10000000,10000000.
-  --recipe LIST     board counts for the census, comma separated, each N or KxN
+  --recipe RECIPE   board counts for the census, comma separated, each N or KxN
                     (K generations of N boards). Default 3x256,2048.
   --completion-weights  weight the census by draws after setting aside the
                     leave.
