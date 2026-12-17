@@ -441,7 +441,8 @@ pub(crate) enum ThreatsShow {
 #[derive(Clone, clap::Args)]
 pub(crate) struct Position {
     pub(crate) fen: String,
-    #[arg(long, num_args = 2, required = true, value_names = ["POINTS", "POINTS"])]
+    #[arg(long, num_args = 1.., required = true, value_name = "POINTS")]
+    #[arg(allow_negative_numbers = true)]
     pub(crate) scores: Vec<i32>,
     #[arg(long, value_name = "N")]
     pub(crate) turn: usize,
@@ -449,7 +450,8 @@ pub(crate) struct Position {
     pub(crate) zeros: u16,
     #[arg(long, value_name = "PASSES")]
     pub(crate) passes: u16,
-    #[arg(long, num_args = 2, required = true, value_names = ["EXCHANGES", "EXCHANGES"])]
+    #[arg(long, num_args = 1.., required = true, value_name = "EXCHANGES")]
+    #[arg(allow_negative_numbers = true)]
     pub(crate) exchanges: Vec<i16>,
     #[arg(long, value_name = "SEED")]
     pub(crate) seed: Option<u64>,

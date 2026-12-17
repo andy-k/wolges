@@ -10,24 +10,38 @@ use wolges::{display, equity, error, game_config, game_state};
 // row so far, and each player's exchanges made
 pub(super) struct Position {
     board: Box<[u8]>,
-    scores: [i32; 2],
+    scores: Vec<i32>,
     turn: u8,
     zero_turns: u16,
     pass_turns: u16,
-    exchanges: [i16; 2],
+    exchanges: Vec<i16>,
 }
 
 impl Clone for Position {
     fn clone(&self) -> Self {
         Self {
             board: self.board.clone(),
-            scores: self.scores,
+            scores: self.scores.clone(),
             turn: self.turn,
             zero_turns: self.zero_turns,
             pass_turns: self.pass_turns,
-            exchanges: self.exchanges,
+            exchanges: self.exchanges.clone(),
         }
     }
+}
+
+// each of these, a space before it
+fn spaced<T: std::fmt::Display>(values: &[T]) -> impl std::fmt::Display + '_ {
+    struct Spaced<'a, T>(&'a [T]);
+    impl<T: std::fmt::Display> std::fmt::Display for Spaced<'_, T> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            for value in self.0 {
+                write!(f, " {value}")?;
+            }
+            Ok(())
+        }
+    }
+    Spaced(values)
 }
 
 impl Position {
@@ -51,14 +65,14 @@ impl Position {
             &self.board,
         );
         writeln!(text, "#note {NOTE}{board}")?;
-        let [score0, score1] = self.scores;
-        let [exchanges0, exchanges1] = self.exchanges;
         writeln!(
             text,
-            "#note {NOTE}--scores {score0} {score1} --turn {} --zeros {} --passes {} --exchanges {exchanges0} {exchanges1}",
+            "#note {NOTE}--scores{} --turn {} --zeros {} --passes {} --exchanges{}",
+            spaced(&self.scores),
             self.turn + 1,
             self.zero_turns,
-            self.pass_turns
+            self.pass_turns,
+            spaced(&self.exchanges),
         )?;
         Ok(())
     }
@@ -114,32 +128,32 @@ pub(super) fn command_of_notes(notes: &[&str]) -> Option<String> {
         .then(|| format!("position {board} {rest}"))
 }
 
-const USAGE: &str = "position FEN --scores POINTS POINTS --turn N --zeros ZEROS --passes PASSES --exchanges EXCHANGES EXCHANGES [--seed SEED]";
+const USAGE: &str = "position FEN --scores POINTS... --turn N --zeros ZEROS --passes PASSES --exchanges EXCHANGES... [--seed SEED] (one score and one exchange count a player)";
 
 impl Session {
-    // position FEN --scores POINTS POINTS --turn N --zeros ZEROS --passes
-    // PASSES --exchanges EXCHANGES EXCHANGES [--seed SEED]: a new game from a
-    // position typed in whole, its racks dealt from a bag shuffled from SEED
-    // (a random one if not given); the line it is logged as, with its seed
+    // position FEN --scores POINTS... --turn N --zeros ZEROS --passes PASSES
+    // --exchanges EXCHANGES... [--seed SEED], a score and an exchange count
+    // each player: a new game from a position typed in whole, its racks dealt
+    // from a bag shuffled from SEED (a random one if not given); the line it
+    // is logged as, with its seed
     pub(super) fn position_command(
         &mut self,
         typed: &commands::Position,
     ) -> error::Returns<String> {
         let board_text = &typed.fen;
-        let ([score0, score1], [exchanges0, exchanges1]) = (
-            <[i32; 2]>::try_from(&typed.scores[..]).map_err(|_| USAGE)?,
-            <[i16; 2]>::try_from(&typed.exchanges[..]).map_err(|_| USAGE)?,
-        );
+        let players = self.players.len();
+        if typed.scores.len() != players || typed.exchanges.len() != players {
+            return Err(USAGE.into());
+        }
         let (n, zero_turns, pass_turns) = (typed.turn, typed.zeros, typed.passes);
         let seed = match typed.seed {
             None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
             Some(seed) => seed,
         };
-        let players = self.players.len();
         if !(1..=players).contains(&n) {
             return Err(format!("turn 1 to {players}").into());
         }
-        if exchanges0 < 0 || exchanges1 < 0 {
+        if typed.exchanges.iter().any(|&exchanges| exchanges < 0) {
             return Err("exchanges are 0 or more".into());
         }
         let mut parser = display::BoardFenParser::new(
@@ -148,11 +162,11 @@ impl Session {
         );
         let position = Position {
             board: parser.parse(board_text)?.into(),
-            scores: [score0, score1],
+            scores: typed.scores.clone(),
             turn: (n - 1) as u8,
             zero_turns,
             pass_turns,
-            exchanges: [exchanges0, exchanges1],
+            exchanges: typed.exchanges.clone(),
         };
         self.change(|game| {
             *game = Some(Game {
@@ -174,7 +188,9 @@ impl Session {
         self.listed = None;
         self.board()?;
         Ok(format!(
-            "position {board_text} --scores {score0} {score1} --turn {n} --zeros {zero_turns} --passes {pass_turns} --exchanges {exchanges0} {exchanges1} --seed {seed}"
+            "position {board_text} --scores{} --turn {n} --zeros {zero_turns} --passes {pass_turns} --exchanges{} --seed {seed}",
+            spaced(&typed.scores),
+            spaced(&typed.exchanges),
         ))
     }
 }
