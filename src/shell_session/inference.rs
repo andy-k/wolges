@@ -110,7 +110,7 @@ impl Session {
                 writeln!(
                     out,
                     "{:>4} held {:>7.3}% prior {:>7.3}%",
-                    alphabet.of_rack(tile).unwrap_or("?"),
+                    alphabet.of_rack(tile).ok_or("a tile has no name")?,
                     100.0 * held,
                     100.0 * prior
                 )?;

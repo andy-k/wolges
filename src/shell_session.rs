@@ -5120,7 +5120,7 @@ impl Session {
                 &play,
                 &mut phonies,
                 None,
-            );
+            )?;
             if !phonies.is_empty() {
                 writeln!(self.out(), "not in the lexicon: {phonies}")?;
             }
@@ -5432,7 +5432,7 @@ impl Session {
                 &turn.play,
                 &mut phonies,
                 Some(&mut also),
-            );
+            )?;
             // the move as the library writes it (8D RAT 6, Exch. ABC, Pass),
             // in its columns: a pass or an exchange scores 0
             let (coordinate, rest) = shown.split_once(' ').unwrap_or((&shown, ""));
@@ -7318,7 +7318,7 @@ impl Session {
             let (nickname, _) = self.gcg_name(replay.state.turn as usize);
             let taken_back = if turn.withdrawn() { "\twithdrawn" } else { "" };
             let mut kind = "main";
-            let mut written = Ok(());
+            let mut written: error::Returns<()> = Ok(());
             self.play_scorer.words_all(
                 &movegen::BoardSnapshot::new(
                     &replay.state.board_tiles,
@@ -7328,15 +7328,18 @@ impl Session {
                 ),
                 &turn.play,
                 |word: &[u8]| {
-                    let word = word
-                        .iter()
-                        .map(|&tile| alphabet.of_board(tile).unwrap_or("?"))
-                        .collect::<String>();
+                    let word = (word.iter())
+                        .map(|&tile| alphabet.of_board(tile))
+                        .collect::<Option<String>>();
                     if written.is_ok() {
-                        written = writeln!(
-                            out,
-                            "{name}\t{number}\t{nickname}\t{word}\t{kind}{taken_back}"
-                        );
+                        written = match word {
+                            Some(word) => writeln!(
+                                out,
+                                "{name}\t{number}\t{nickname}\t{word}\t{kind}{taken_back}"
+                            )
+                            .map_err(Into::into),
+                            None => Err("a tile has no name".into()),
+                        };
                     }
                     kind = "cross";
                     true
@@ -7444,25 +7447,29 @@ fn infer_tables_for<'a>(
 
 // the words play forms on board_snapshot that the lexicon lacks, in the order
 // it forms them, its own word first: written after what text holds as the
-// board shows them (? for a tile with no letter), a comma and a space between;
-// and in the same pass, if also is given, each word it forms after its own
-// (the words across it) written after what also holds, the same way
+// board shows them, a comma and a space between; and in the same pass, if also
+// is given, each word it forms after its own (the words across it) written
+// after what also holds, the same way. A tile with no name is an error
 fn write_phonies(
     play_scorer: &mut play_scorer::PlayScorer,
     board_snapshot: &movegen::BoardSnapshot<'_, kwg::Node24, kwg::Node24>,
     play: &movegen::Play,
     text: &mut String,
     mut also: Option<&mut String>,
-) {
+) -> error::Returns<()> {
     let alphabet = board_snapshot.game_config.alphabet();
     let (at, also_at) = (text.len(), also.as_ref().map_or(0, |also| also.len()));
     let mut own = true;
-    let write = |text: &mut String, at: usize, word: &[u8]| {
+    let mut named = true;
+    let mut write = |text: &mut String, at: usize, word: &[u8]| {
         if text.len() > at {
             text.push_str(", ");
         }
         for &tile in word {
-            text.push_str(alphabet.of_board(tile).unwrap_or("?"));
+            match alphabet.of_board(tile) {
+                Some(name) => text.push_str(name),
+                None => named = false,
+            }
         }
     };
     play_scorer.find_words(board_snapshot, play, |word: &[u8], valid| {
@@ -7476,6 +7483,10 @@ fn write_phonies(
         }
         own = false;
     });
+    if !named {
+        return Err("a tile has no name".into());
+    }
+    Ok(())
 }
 
 // sorted tiles shown grouped by letter, a space between letters, and each
