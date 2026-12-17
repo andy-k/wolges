@@ -65,9 +65,9 @@ pub fn note_input(
         Some(digest) => format!("{path:?}[{len} bytes {:016x}]", digest.finish()),
         None => format!("{path:?}[{len} bytes]"),
     };
-    if let Ok(mut digests) = INPUT_DIGESTS.lock() {
-        digests.push(digest);
-    }
+    (INPUT_DIGESTS.lock())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(digest);
 }
 
 #[inline]
@@ -91,10 +91,9 @@ pub fn run_line(args: &[std::ffi::OsString]) -> String {
     for arg in args {
         write!(line, " {arg:?}").ok();
     }
-    if let Ok(digests) = INPUT_DIGESTS.lock() {
-        for digest in digests.iter() {
-            write!(line, " {digest}").ok();
-        }
+    let digests = (INPUT_DIGESTS.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+    for digest in digests.iter() {
+        write!(line, " {digest}").ok();
     }
     line
 }
