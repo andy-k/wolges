@@ -576,7 +576,7 @@ struct CensusBoard {
     kwg: String,
     #[arg(help = "the leaves (- for none)")]
     klv: String,
-    #[arg(help = "the board, as a fen")]
+    #[arg(value_name = "FEN", help = "the board, as a fen")]
     board: String,
     #[arg(required = true, help = "the racks, such as AEINRST")]
     racks: Vec<String>,
@@ -588,7 +588,7 @@ struct Infer {
     kwg: String,
     #[arg(help = "the leaves (- for none)")]
     klv: String,
-    #[arg(help = "the board before the move, as a fen")]
+    #[arg(value_name = "FEN", help = "the board before the move, as a fen")]
     board: String,
     #[arg(
         help = "the move: \"8H QI\" (across from row 8, column H) or \"H8 Q.I\" (down), with . for a tile already on the board and lowercase for a blank; \"exch 3\"; or \"pass\""
@@ -614,7 +614,7 @@ struct Dynaleaves {
     klv: String,
     #[arg(help = "the rack, such as AEINRST")]
     rack: String,
-    #[arg(help = "the board, as a fen")]
+    #[arg(value_name = "FEN", help = "the board, as a fen")]
     board: String,
 }
 
@@ -652,7 +652,7 @@ struct Position {
     kwg: String,
     #[arg(help = "the leaves (- for none)")]
     klv: String,
-    #[arg(help = "the board, as a fen")]
+    #[arg(value_name = "FEN", help = "the board, as a fen")]
     board: String,
     #[arg(long, help = "the rack of the player to move, such as AEINRST")]
     rack: Option<String>,

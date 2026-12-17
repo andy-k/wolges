@@ -133,7 +133,7 @@ SOLVING A REAL POSITION FROM THE COMMAND LINE
   cargo run --release --bin endgame -- \
     --kwg CSW24.kwg --fen FEN --rack ADENOOO
 
-Give the board in FEN notation and the mover's rack. The solver fills the
+Give the board as a fen and the mover's rack. The solver fills the
 opponent's rack from the unseen tiles and treats the rest as the bag. It
 solves an empty bag as an endgame and chooses a move with tiles in the bag
 as a pre-endgame. --spread is the number of points the mover leads by, and
