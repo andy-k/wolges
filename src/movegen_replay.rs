@@ -13,7 +13,7 @@ use wolges::{display, error, game_config, game_state, klv, kwg, movegen, racks, 
 struct EngineArgs {
     kwg: String,
     klv: String,
-    #[arg(long, help = "generate on the lean arm")]
+    #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
     #[arg(
