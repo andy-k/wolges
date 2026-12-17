@@ -8151,10 +8151,10 @@ fn fetched_unless<T: Send + 'static>(
     }
 }
 
-// decode a GCG file's text by the encoding it declares, UTF-8 or ISO 8859-1
-// (one character per byte); if it declares none, UTF-8 if it is valid UTF-8,
-// else ISO 8859-1. A UTF-8 byte order mark at the start is dropped first, or
-// the # line it is on would not read as one
+// decode a GCG file's text: ISO 8859-1 (one character per byte) where it
+// declares that; else, whatever it declares, UTF-8 if it is valid UTF-8, else
+// ISO 8859-1. A UTF-8 byte order mark at the start is dropped first, or the #
+// line it is on would not read as one
 fn gcg_decode(bytes: &[u8]) -> error::Returns<String> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let latin1 = bytes.iter().map(|&b| char::from(b)).collect::<String>();
@@ -8165,9 +8165,7 @@ fn gcg_decode(bytes: &[u8]) -> error::Returns<String> {
     });
     match declared.as_deref() {
         Some("ISO-8859-1") => Ok(latin1),
-        Some("UTF-8") => Ok(String::from_utf8(bytes.to_vec())?),
-        Some(other) => Err(format!("the encoding {other:?}: UTF-8 or ISO-8859-1 only").into()),
-        None => Ok(String::from_utf8(bytes.to_vec()).unwrap_or(latin1)),
+        _ => Ok(String::from_utf8(bytes.to_vec()).unwrap_or(latin1)),
     }
 }
 
@@ -11419,13 +11417,15 @@ pub(crate) mod tests {
     fn a_gcg_reads_in_the_encoding_it_declares() {
         let latin1 = b"#character-encoding ISO-8859-1\n#player1 p1 Jos\xe9\n";
         assert!(gcg_decode(latin1).unwrap().contains("Jos\u{e9}"));
-        // with none declared and not UTF-8, ISO 8859-1; with UTF-8 declared,
-        // it must be valid UTF-8
+        // with none declared, another declared, or UTF-8 declared, UTF-8 if it
+        // is valid UTF-8, else ISO 8859-1
         assert!(gcg_decode(&latin1[31..]).unwrap().contains("Jos\u{e9}"));
-        assert!(gcg_decode(b"#character-encoding UTF-8\nJos\xe9\n").is_err());
+        let read = gcg_decode(b"#character-encoding UTF-8\nJos\xe9\n").unwrap();
+        assert!(read.contains("Jos\u{e9}"), "{read:?}");
         let utf8 = "#character-encoding UTF-8\nJos\u{e9}\n";
         assert!(gcg_decode(utf8.as_bytes()).unwrap().contains("Jos\u{e9}"));
-        assert!(gcg_decode(b"#character-encoding KOI8-R\n").is_err());
+        let other = "#character-encoding KOI8-R\nJos\u{e9}\n";
+        assert!(gcg_decode(other.as_bytes()).unwrap().contains("Jos\u{e9}"));
         // a UTF-8 byte order mark at the start is dropped, so a file reads the
         // same with it as without, whatever its first line
         for text in [
@@ -11437,7 +11437,9 @@ pub(crate) mod tests {
             assert_eq!(gcg_decode(&marked).unwrap(), text);
         }
         // an encoding declared after the mark still counts
-        assert!(gcg_decode(b"\xef\xbb\xbf#character-encoding UTF-8\nJos\xe9\n").is_err());
+        let marked = "\u{feff}#character-encoding ISO-8859-1\nJos\u{e9}\n";
+        let read = gcg_decode(marked.as_bytes()).unwrap();
+        assert!(read.ends_with("\nJos\u{c3}\u{a9}\n"), "{read:?}");
     }
 
     #[test]
