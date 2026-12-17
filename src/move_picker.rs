@@ -1356,10 +1356,10 @@ impl<
     #[inline]
     pub fn set_rollout_klv(&mut self, klv: std::sync::Arc<klv::Klv<L>>) {
         self.rollout_klv = klv;
+        // each thread rolls out on the leaves it began with, so the threads
+        // begin again, on these
         #[cfg(not(target_family = "wasm"))]
-        {
-            self.sim_threads = 1;
-        }
+        self.thread_kept.clear();
     }
 
     #[inline(always)]
