@@ -9152,7 +9152,7 @@ pub(crate) mod tests {
         let text = |rack_size: u8| {
             format!(
                 "tiles english\nboard standard\nrules classic\nrack-size {rack_size}\n\
-                 bingo-bonus 7:50\nplayers 2\npasses-to-end 6\nchallenges-are-passes no\n\
+                 played-bonus 7:50\nplayers 2\npasses-to-end 6\nchallenges-are-passes no\n\
                  zeros-to-end 6\nzeros-can-end-empty-board yes\nexchanges-are-zeros yes\n\
                  exchanges unlimited\nexchange-limit 7\ngoing-out-doubles yes\n"
             )
@@ -9182,7 +9182,7 @@ pub(crate) mod tests {
         let mut session = session();
         run(&mut session, "preset english").unwrap();
         let line = "preset english --tiles super-english --board super --rack-size 8 --players 3 \
-                    --bingo-bonus 7:25,8:50 --zeros-to-end 4 --passes-to-end 2 \
+                    --played-bonus 7:25,8:50 --zeros-to-end 4 --passes-to-end 2 \
                     --no-zeros-can-end-empty-board --challenges-are-passes \
                     --no-exchanges-are-zeros --exchanges 5 --exchange-limit 3 \
                     --going-out-doubles --no-going-out-doubles --rules woadwage";

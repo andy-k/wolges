@@ -908,7 +908,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
         },
     },
     RulesKey {
-        key: "bingo-bonus",
+        key: "played-bonus",
         values: "TILES:POINTS,...",
         about: "the bonus by tiles played, for any count: TILES:POINTS for TILES tiles and up \
                 until the next entry, in ascending order of tiles, the points negative for a \
@@ -1066,7 +1066,7 @@ impl GameConfig {
     // (bundled tiles by their name) or tiles-file (a file like
     // src/alphabets/*), board (a bundled board layout by its name) or
     // board-file (a board file), and each key of RULES_KEYS with one of its
-    // values, such as rules classic, rack-size 7, or bingo-bonus 7:50, none
+    // values, such as rules classic, rack-size 7, or played-bonus 7:50, none
     // left out. A name is never read as a file, nor a file taken as a name. A
     // line starting with # is a comment and a blank line is ignored. A file is
     // what read_file returns for its path.
@@ -1458,7 +1458,7 @@ mod tests {
             preset: Source::Name("english"),
             tiles: None,
             board: None,
-            keys: &[("bingo-bonus", "9:50")],
+            keys: &[("played-bonus", "9:50")],
         }
         .make_game_config(&no_files)
         .unwrap();
@@ -1492,7 +1492,7 @@ mod tests {
         let yes_no = |b| if b { "yes" } else { "no" };
         format!(
             "# written by the test\n\n{tiles}\n{board}\nrules {}\nrack-size {}\n\
-             bingo-bonus {}\nplayers {}\npasses-to-end {}\nchallenges-are-passes {}\n\
+             played-bonus {}\nplayers {}\npasses-to-end {}\nchallenges-are-passes {}\n\
              zeros-to-end {}\nzeros-can-end-empty-board {}\nexchanges-are-zeros {}\n\
              exchanges {}\nexchange-limit {}\ngoing-out-doubles {}\n",
             match gc.game_rules() {
@@ -1855,9 +1855,9 @@ mod tests {
             ("rack-size 7\n", "rack-size 0\n"),
             ("rack-size 7\n", "rack-size\n"),
             ("rules classic\n", "rules chess\n"),
-            ("bingo-bonus 7:50\n", "bingo-bonus 0:50\n"),
-            ("bingo-bonus 7:50\n", "bingo-bonus 7:50,7:25\n"),
-            ("bingo-bonus 7:50\n", "bingo-bonus 7\n"),
+            ("played-bonus 7:50\n", "played-bonus 0:50\n"),
+            ("played-bonus 7:50\n", "played-bonus 7:50,7:25\n"),
+            ("played-bonus 7:50\n", "played-bonus 7\n"),
             ("players 2\n", "players 0\n"),
             (
                 "challenges-are-passes no\n",
@@ -1877,7 +1877,7 @@ mod tests {
                 "{new:?}"
             );
         }
-        let no_bonus = good.replace("bingo-bonus 7:50\n", "bingo-bonus none\n");
+        let no_bonus = good.replace("played-bonus 7:50\n", "played-bonus none\n");
         let read = GameConfig::new_static_from_text(&no_bonus, &no_files).unwrap();
         assert_eq!(read.num_played_bonus(7), 0);
         // every key given, none taken as a default
@@ -1905,7 +1905,7 @@ mod tests {
             "rack-size \"seven\": invalid digit found in string"
         );
         assert_eq!(format!("{e:?}"), e.to_string());
-        let bonus = good.replace("bingo-bonus 7:50\n", "bingo-bonus 7\n");
+        let bonus = good.replace("played-bonus 7:50\n", "played-bonus 7\n");
         let e = GameConfig::new_static_from_text(&bonus, &no_files)
             .err()
             .unwrap();
@@ -1978,7 +1978,7 @@ mod tests {
             keys: &[
                 ("rack-size", "8"),
                 ("players", "3"),
-                ("bingo-bonus", "7:25,8:50"),
+                ("played-bonus", "7:25,8:50"),
                 ("zeros-to-end", "4"),
                 ("passes-to-end", "2"),
                 ("exchange-limit", "3"),

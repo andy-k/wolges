@@ -63,7 +63,7 @@ its twin: --no-lean for --lean; the later of the two wins):
   english) or --preset-file FILE, --tiles NAME or --tiles-file FILE,
   --board NAME or --board-file FILE, and each rules key of a preset file:
   --rules classic|jumbled|woadwage|jumbled-woadwage, --rack-size N,
-  --players N, --bingo-bonus TILES:POINTS,..., --zeros-to-end N,
+  --players N, --played-bonus TILES:POINTS,..., --zeros-to-end N,
   --passes-to-end N, --[no-]zeros-can-end-empty-board,
   --[no-]challenges-are-passes, --[no-]exchanges-are-zeros,
   --exchanges N|unlimited, --exchange-limit N, --[no-]going-out-doubles.
@@ -187,7 +187,7 @@ while [ "$#" -gt 0 ]; do
       game_options+=(--rules "$rules")
       shift 2
       ;;
-    --board | --board-file | --rack-size | --players | --bingo-bonus | --zeros-to-end | --passes-to-end | --exchanges | --exchange-limit)
+    --board | --board-file | --rack-size | --players | --played-bonus | --zeros-to-end | --passes-to-end | --exchanges | --exchange-limit)
       game_options+=("$1" "${2:?$1 needs a value}")
       shift 2
       ;;

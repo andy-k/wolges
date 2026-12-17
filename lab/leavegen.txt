@@ -75,7 +75,7 @@ found next to the preset file.
 --tiles or --tiles-file and --board or --board-file each replace one part of
 the preset, and each rules key of a preset file is a flag of its name taking
 its values, replacing the preset's: --rules (classic, jumbled for the anagram
-rules, woadwage, or jumbled-woadwage), --rack-size, --players, --bingo-bonus,
+rules, woadwage, or jumbled-woadwage), --rack-size, --players, --played-bonus,
 --zeros-to-end, --passes-to-end, --exchanges, and --exchange-limit. A key a
 file sets to yes or no is a switch instead, given for yes and with no- for no:
 --zeros-can-end-empty-board, --challenges-are-passes, --exchanges-are-zeros,
@@ -637,7 +637,7 @@ letter is left (real preferred), so each feasible word comes out once. Then the
 census reconstructs every blank spelling of that word by arithmetic, with no
 further move generation. This works because blanking a placed tile only removes
 that tile's own face value -- the blank stays in place, so every word and
-letter multiplier and the bingo bonus are untouched. The score drops from
+letter multiplier and the played bonus are untouched. The score drops from
 turning tiles into blanks are therefore independent and simply add up: for any
 choice of which placed tiles are blank, the score is the all-real score minus
 the face-value drops at those positions. For a given number of blanks spent on
