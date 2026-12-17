@@ -71,7 +71,9 @@ pub fn note_input(
 #[inline]
 pub fn read_input<P: AsRef<std::path::Path>>(path: P) -> Result<Vec<u8>, std::io::Error> {
     let path = path.as_ref();
-    let bytes = std::fs::read(path)?;
+    // the error names the file it could not read
+    let bytes = std::fs::read(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     if digests() {
         let mut digest = wolges::digest::Digest::default();
         digest.write(&bytes);
