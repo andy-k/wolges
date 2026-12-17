@@ -4814,10 +4814,10 @@ impl Session {
                 let mover = board.turn as usize;
                 write!(
                     out,
-                    "{}{:>3}. player {} {:<7} ",
+                    "{}{:>3}. {} {:<7} ",
                     if i < game.at { " " } else { "~" },
                     i + 1,
-                    mover + 1,
+                    self.nickname(mover),
                     self.rack_shown(mover, &board.players[mover].rack),
                 )?;
                 match self.exchange_shown(mover, turn) {
@@ -4888,8 +4888,8 @@ impl Session {
                             let total = replay.state.players[*seat].score.descaled().raw();
                             writeln!(
                                 out,
-                                "      penalty: player {} {:+} (total {})",
-                                seat + 1,
+                                "      penalty: {} {:+} (total {})",
+                                self.nickname(*seat),
                                 -points,
                                 total + later
                             )?;
@@ -8800,11 +8800,17 @@ pub(crate) mod tests {
         let rows = String::from_utf8(rows).unwrap();
         let total = |seat: usize| session.state.players[seat].score.descaled();
         let given = format!(
-            "\n      penalty: player 1 -30 (total {})\n      penalty: player 2 +5 (total {})\n",
+            "\n      penalty: p1 -30 (total {})\n      penalty: p2 +5 (total {})\n",
             total(0),
             total(1)
         );
         assert!(rows.contains(&given), "{rows}");
+        // each by the player's nickname, as the move rows give it
+        run(&mut session, "nick 2 bob").unwrap();
+        let mut rows = Vec::new();
+        session.move_rows(&mut rows).unwrap();
+        let rows = String::from_utf8(rows).unwrap();
+        assert!(rows.contains("\n      penalty: bob +5 (total "), "{rows}");
         // its GCG gives each after the move it followed, and reads back
         let text = session.gcg_text().unwrap();
         assert!(text.contains(" (penalty) -30 "), "{text}");
@@ -10189,7 +10195,7 @@ pub(crate) mod tests {
         first.move_rows(&mut rows).unwrap();
         let rows = String::from_utf8(rows).unwrap();
         let total = (challenger - ten - ten).descaled();
-        let row = format!("\n      penalty: player 1 -20 (total {total})\n");
+        let row = format!("\n      penalty: p1 -20 (total {total})\n");
         assert!(rows.contains(&row), "{rows}");
         let text = round_trip(&first);
         assert!(text.contains(" (penalty) -20 "), "{text}");
