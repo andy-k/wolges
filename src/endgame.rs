@@ -8106,10 +8106,8 @@ impl<
             state.next = 0;
             state.split_order.clear();
             state.pass_exact = true;
-            let (answered, copies) = state.searched.shared(limits.memory.clone()).unzip();
-            state.answered_searched = answered;
-            state.searched.deepen();
-            drop(copies);
+            let kept = state.answered_searched.take();
+            state.answered_searched = (state.searched).deepen_keeping(kept, limits.memory.clone());
             state.depth += 1;
             if let Some(report) = report.as_mut() {
                 let value = state.answered[best].as_ref().unwrap();
@@ -11639,22 +11637,52 @@ impl<T> BagTable<T> {
             held: self.held,
         }
     }
+
+    // this table made as kept_through makes one from from, in the room it
+    // holds
+    fn refill_through(&mut self, from: &Self, f: impl Fn(&T) -> T) {
+        self.entries.clear();
+        self.entries.reserve_exact(from.entries.len());
+        (self.entries).extend(
+            (from.entries.iter()).map(|entry| entry.as_ref().map(|(key, value)| (*key, f(value)))),
+        );
+        self.held = from.held;
+    }
 }
 
 impl BagValued {
-    fn shared(&self, memory: Option<MemoryLimit>) -> Option<(Self, Reserved)> {
-        let shards = (self.shards.iter())
-            .map(|shard| shard.lock().unwrap().clone())
-            .collect::<Box<[_]>>();
-        let bytes = (shards.iter())
-            .map(|shard| shard.nodes.bytes() + shard.endgames.bytes() + shard.infos.bytes())
+    // for a deeper pass, with what this pass valued kept for what reads it
+    // while that pass runs: this pass's tables moved to the one returned,
+    // which takes kept's shards (the one the pass before returned) for its
+    // own, and these refilled, in the room kept held, with copies of them as
+    // deepen leaves them. None, kept let go and these deepened in place, where
+    // the memory limit refuses the room for the copies, counted whole as when
+    // they were made afresh
+    fn deepen_keeping(&mut self, kept: Option<Self>, memory: Option<MemoryLimit>) -> Option<Self> {
+        let bytes = (self.shards.iter_mut())
+            .map(|shard| {
+                let shard = shard.get_mut().unwrap();
+                shard.nodes.bytes() + shard.endgames.bytes() + shard.infos.bytes()
+            })
             .sum::<usize>();
-        let copies = reserve_in(memory.as_ref(), bytes)?;
-        let shared = Self {
-            shards: shards.into_iter().map(std::sync::Mutex::new).collect(),
-            ..Default::default()
+        let Some(copies) = reserve_in(memory.as_ref(), bytes) else {
+            drop(kept);
+            self.deepen();
+            return None;
         };
-        Some((shared, copies))
+        let mut answered = kept.unwrap_or_else(|| Self::new(self.shards.len()));
+        debug_assert_eq!(answered.shards.len(), self.shards.len());
+        std::mem::swap(&mut self.shards, &mut answered.shards);
+        let endgame = |endgame: &Option<(f64, bool)>| endgame.filter(|&(_, exact)| exact);
+        for (shard, from) in (self.shards.iter_mut()).zip(answered.shards.iter_mut()) {
+            let shard = std::sync::Arc::make_mut(shard.get_mut().unwrap());
+            let from = &**from.get_mut().unwrap();
+            (shard.nodes).refill_through(&from.nodes, BagEntry::deepened_from);
+            (shard.endgames).refill_through(&from.endgames, endgame);
+            (shard.infos).refill_through(&from.infos, BagEntry::deepened_from);
+        }
+        drop(copies);
+        Some(answered)
     }
 
     // nothing valued yet, in as many shards as threads search
