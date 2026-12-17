@@ -194,7 +194,7 @@ impl Session {
         self.names.clone_from(&self.default_names);
         // no list of moves shown is of the new game
         self.listed = None;
-        self.show()?;
+        self.board()?;
         Ok(format!(
             "position {board_text} scores {score0} {score1} turn {n} zeros {zero_turns} passes {pass_turns} exchanges {exchanges0} {exchanges1} seed {seed}"
         ))

@@ -162,7 +162,7 @@ impl Session {
         })();
         self.printing = printing;
         if printing {
-            self.show()?;
+            self.board()?;
             self.kibitz(false)?;
         }
         loaded

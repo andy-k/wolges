@@ -3137,7 +3137,7 @@ impl Session {
                 }
                 // no list of moves shown is of the new game
                 self.listed = None;
-                self.show()?;
+                self.board()?;
                 format!("new {}{seed}", if same { "same " } else { "" })
             }
             "nonstandard" => {
@@ -3244,7 +3244,7 @@ impl Session {
                     turn.after.push(After::End);
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "withdraw" | "bonus" | "challenge" => {
@@ -3526,7 +3526,7 @@ impl Session {
                     turn.after.push(After::Lose(n - 1));
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "nick" => {
@@ -3625,7 +3625,7 @@ impl Session {
                     turn.after.push(After::Time(n - 1, points));
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "penalty" => {
@@ -3652,7 +3652,7 @@ impl Session {
                     turn.after.push(After::Penalty(n - 1, points));
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "adjust" => {
@@ -3682,7 +3682,7 @@ impl Session {
                     turn.after.push(After::Adjust(points));
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "note" => {
@@ -3718,7 +3718,7 @@ impl Session {
                     game.turns[last].after.push(After::Note(text));
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "lines" => {
@@ -3777,7 +3777,7 @@ impl Session {
                     game.rack = None;
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "challenges" => {
@@ -3902,7 +3902,7 @@ impl Session {
                     game.rack = None;
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "goto" => {
@@ -3924,7 +3924,7 @@ impl Session {
                     game.rack = None;
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "undo" => {
@@ -3953,7 +3953,7 @@ impl Session {
                     }
                     Ok(())
                 })?;
-                self.show()?;
+                self.board()?;
                 String::new()
             }
             "bot" => {
@@ -6843,7 +6843,7 @@ impl Session {
         })();
         self.printing = printing;
         if printing {
-            self.show()?;
+            self.board()?;
             self.kibitz(false)?;
         }
         loaded
