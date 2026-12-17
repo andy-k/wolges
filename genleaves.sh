@@ -43,7 +43,7 @@ options (each switch, a flag with no value, also takes its twin: --no-full for
                 --no-forcing reverts to plain natural-rack sampling. ignored
                 under --gilles.
   --threads N   worker threads for every leave run (default: every core)
-  --seed S      fix each generation's seed: S for the first, one more for
+  --seed SEED   fix each generation's seed: SEED for the first, one more for
                 each after it (default: each picks one and prints it)
   --gilles      collect samples via gillesb board-sampling instead
                 of autoplay. each count is a number of games.

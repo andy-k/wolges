@@ -40,11 +40,11 @@ options (each switch, a flag with no value, also takes its twin: --no-lean for
                     (census.klv2) and with --completion-weights
                     (census-weighted.klv2), and blend them, W of the second:
                     0 is the first alone, 1 the second alone. No default.
-  --census-seed S   fix the census's seed. Omitted means the census picks one
+  --census-seed SEED  fix the census's seed. Omitted means the census picks one
                     and prints it.
-  --seed S          fix the self-play generations' seeds: S for the first, one
-                    more for each after it. Omitted means each picks one and
-                    prints it.
+  --seed SEED       fix the self-play generations' seeds: SEED for the first,
+                    one more for each after it. Omitted means each picks one
+                    and prints it.
   --threads N       worker threads for every leave run (default: every core).
   --lean            play the games with the lean arm (less memory, slower).
   --racks           before each self-play generation, make the rack table of
