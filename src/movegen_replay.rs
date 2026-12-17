@@ -107,11 +107,6 @@ impl Engine {
         } else {
             load()?
         };
-        writeln!(
-            std::io::stdout(),
-            "{}",
-            run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-        )?;
         Ok(Self {
             game,
             kwg,
@@ -139,6 +134,11 @@ impl Engine {
     ) -> movegen::BoardSnapshot<'a, kwg::Node24, kwg::Node24> {
         movegen::BoardSnapshot::new(board, &self.game, graphs, &self.klv)
     }
+}
+
+// the run line, once the inputs are read
+fn this_run_line() -> String {
+    run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
 }
 
 type Generator<S> = movegen::KurniaMoveGenerator<u128, true, true, false, S>;
@@ -173,6 +173,7 @@ pub(crate) fn replay(
 ) -> error::Returns<()> {
     let started = Instant::now();
     let engine = Engine::load(options, kbwg, &args.engine)?;
+    writeln!(std::io::stdout(), "{}", this_run_line())?;
     let graphs = engine.graphs()?;
     let setup = started.elapsed();
     let dim = engine.game.board_layout().dim();
@@ -391,6 +392,8 @@ pub(crate) fn capture(
     args: &CaptureArgs,
 ) -> error::Returns<()> {
     let engine = Engine::load(options, kbwg, &args.engine)?;
+    // the trace is stdout, so the run line goes to stderr
+    writeln!(std::io::stderr(), "{}", this_run_line())?;
     let graphs = engine.graphs()?;
     let dim = engine.game.board_layout().dim();
     match (dim.rows, dim.cols) {
@@ -481,6 +484,7 @@ pub(crate) fn throughput(
 ) -> error::Returns<()> {
     let started = Instant::now();
     let engine = Engine::load(options, kbwg, &args.engine)?;
+    writeln!(std::io::stdout(), "{}", this_run_line())?;
     let graphs = engine.graphs()?;
     let setup = started.elapsed();
     let dim = engine.game.board_layout().dim();
