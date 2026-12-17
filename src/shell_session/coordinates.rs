@@ -349,7 +349,7 @@ mod tests {
             "{listed}"
         );
         let mut hooks = Vec::new();
-        session.hooks(&[], &mut hooks).unwrap();
+        session.hooks(false, &mut hooks).unwrap();
         let hooks = String::from_utf8(hooks).unwrap();
         assert!(hooks.lines().all(|line| line.starts_with("  H")
             || line.starts_with("  G")

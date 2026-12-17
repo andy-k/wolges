@@ -127,7 +127,10 @@ pub(crate) enum Command {
         k: usize,
     },
     Board,
-    List(Rest),
+    List {
+        #[arg(short = 's', long)]
+        sheet: bool,
+    },
     Show,
     Coordinates {
         which: Option<Coordinates>,
@@ -152,7 +155,10 @@ pub(crate) enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         tiles: Vec<String>,
     },
-    Hooks(Rest),
+    Hooks {
+        #[arg(long)]
+        grid: bool,
+    },
     Threats(Rest),
     Review(Rest),
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
@@ -579,5 +585,11 @@ mod tests {
         for line in ["goto x", "kibitz on"] {
             assert!(read(line).is_err(), "{line}");
         }
+    }
+
+    // l -s, list written short, takes its switch
+    #[test]
+    fn list_and_hooks_take_their_switches() {
+        assert_eq!(written("l -s"), written("list -s"));
     }
 }

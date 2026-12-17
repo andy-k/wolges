@@ -1254,7 +1254,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "list the moves, a row each, its columns lined up (number, player's nickname, rack, coordinate, tiles, score, total), then every other word it formed; under each the words it formed that the lexicon lacks (whether they stood or were withdrawn), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
             ),
             (
-                "list sheet",
+                "list --sheet",
                 "list the moves as a scoresheet: a column a player and a row a turn, each move's rack, coordinate, tiles, score, and total in its player's column, the rows that are not a move under its turn; where the terminal is too narrow for the columns, as list lists them",
             ),
             (
@@ -1309,7 +1309,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "list each empty square beside a tile with the letters a tile placed there may be to make a word across and down (none if no letter does)",
             ),
             (
-                "hooks grid",
+                "hooks --grid",
                 "show the board, each empty square where some letter makes a word marked: - across only, | down only, + both at once, . no letter",
             ),
             (
@@ -1689,6 +1689,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ("<, >, g", "short for back, forward, and goto"),
             ("adj", "short for adjust"),
             (". FILE", "short for source FILE"),
+            ("list -s", "short for list --sheet"),
             (
                 "+N",
                 "short for bonus POINTS: +5 twice gives the last move's player 10 more points",
@@ -4007,9 +4008,9 @@ impl Session {
             }
             Command::Show => return self.show(),
             Command::Board => return self.board(),
-            Command::List(rest) => return self.list(&rest.words),
+            Command::List { sheet } => return self.list(*sheet),
             Command::Pause => return Err("nothing runs in the background".into()),
-            Command::Hooks(rest) => return self.hooks(&rest.words, &mut std::io::stdout()),
+            Command::Hooks { grid } => return self.hooks(*grid, &mut std::io::stdout()),
             Command::Coordinates { which } => {
                 let mut out = self.out();
                 return self.coordinates_command(which.clone(), &mut out);
@@ -5153,12 +5154,7 @@ impl Session {
 
     // the moves, a row each (move_rows), or with sheet, as a scoresheet
     // (move_sheet)
-    fn list(&mut self, args: &[String]) -> error::Returns<()> {
-        let sheet = match args {
-            [] => false,
-            [sheet] if sheet == "sheet" => true,
-            _ => return Err("list, or list sheet".into()),
-        };
+    fn list(&mut self, sheet: bool) -> error::Returns<()> {
         if !self.printing {
             return Ok(());
         }
@@ -5266,7 +5262,7 @@ impl Session {
         write_move_rows(out, &moves, &last)
     }
 
-    // the moves list as a scoresheet (list sheet): a column a player, headed
+    // the moves list as a scoresheet (list --sheet): a column a player, headed
     // by them, and a row a turn, each player's move of it in their column
     // (marked ~ ahead of the one shown): its rack, coordinate, tiles, score,
     // and total, each padded to its widest entry in that player's column, the
@@ -14346,7 +14342,7 @@ pub(crate) mod tests {
         assert_eq!(widths, [3, 2]);
     }
 
-    // the move list of a session as list sheet prints it, at a terminal of
+    // the move list of a session as list --sheet prints it, at a terminal of
     // these columns
     fn sheet(session: &mut Session, columns: usize) -> String {
         let mut out = Vec::new();
@@ -14391,10 +14387,9 @@ pub(crate) mod tests {
         let wide = lines.iter().map(|line| printed_width(line)).max().unwrap();
         assert_eq!(sheet(&mut session, wide), text);
         assert_eq!(sheet(&mut session, wide - 1), listed(&mut session));
-        // list takes sheet and nothing else
-        run(&mut session, "list sheet").unwrap();
-        run(&mut session, "l sheet").unwrap();
-        assert!(run(&mut session, "list what").is_err());
+        // list takes --sheet, and l -s too
+        run(&mut session, "list --sheet").unwrap();
+        run(&mut session, "l -s").unwrap();
         // each player is headed by this game's nickname, not by a default one
         // set since
         run_split(&mut session, r#"nick 1 "Ann Example" --nick ann"#).unwrap();

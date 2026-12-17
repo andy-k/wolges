@@ -11,12 +11,7 @@ impl Session {
     // letter makes a word, and the way left out where no tile is beside it.
     // With grid, the board instead, each empty square marked by the ways a
     // letter placed there makes a word, a legend under it
-    pub(super) fn hooks(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
-        let grid = match args {
-            [] => false,
-            [grid] if grid == "grid" => true,
-            _ => return Err("hooks, or hooks grid".into()),
-        };
+    pub(super) fn hooks(&mut self, grid: bool, out: &mut impl Write) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -96,7 +91,7 @@ impl Session {
     }
 }
 
-// the marks of hooks grid, none of them a tile's
+// the marks of hooks --grid, none of them a tile's
 const MARK_ACROSS: &str = "-";
 const MARK_DOWN: &str = "|";
 const MARK_BOTH: &str = "+";
@@ -115,12 +110,11 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         let mut out = Vec::new();
-        session.hooks(&[], &mut out).unwrap();
+        session.hooks(false, &mut out).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "  7G  down AET\n  7H  down AET\n  7I  down AET\n  8F  across none\n  8J  across none\n  9G  down AET\n  9H  down AET\n  9I  down AET\n"
         );
-        assert!(session.hooks(&["x".to_string()], &mut Vec::new()).is_err());
     }
 
     // AET across from 8G on a board laid out as board shows it: each square
@@ -133,7 +127,7 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         let mut out = Vec::new();
-        session.hooks(&["grid".to_string()], &mut out).unwrap();
+        session.hooks(true, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let lines = text.lines().collect::<Vec<_>>();
         assert_eq!(lines.len(), 15 + 4 + 1, "{text}");
@@ -157,7 +151,7 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         let mut out = Vec::new();
-        session.hooks(&["grid".to_string()], &mut out).unwrap();
+        session.hooks(true, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let lines = text.lines().collect::<Vec<_>>();
         assert_eq!(lines[8], " 7|. . . . . . | | . . . . . . .|7", "{text}");
