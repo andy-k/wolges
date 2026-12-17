@@ -308,7 +308,7 @@ impl Session {
                 "{}{} {}",
                 self.shown_play(&best.0, board_snapshot)?,
                 if best.1 { " withdrawn" } else { "" },
-                kept_text(self.game_config.alphabet(), &self.klv, rack, &best.0),
+                kept_text(self.game_config.alphabet(), &self.klv, rack, &best.0)?,
             );
             Ok(Some((
                 at + 1,
