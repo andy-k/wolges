@@ -83,7 +83,7 @@ impl Session {
             ),
             (
                 "mcnz",
-                "scoreless turns to end",
+                "zeros to end",
                 i64::from(game_config.num_zeros_to_end()),
             ),
         ];
