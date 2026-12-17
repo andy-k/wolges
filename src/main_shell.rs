@@ -332,7 +332,8 @@ fn run_line(
                 let [_, name] = &strings[..] else {
                     return Err("source FILE, or . FILE".into());
                 };
-                // a file named from ~ is read from the home directory
+                // a file named from ~ or ~user is read from that home
+                // directory
                 let path = shell_session::home_path(name)
                     .unwrap_or_else(|| std::path::PathBuf::from(name));
                 let text = std::fs::read_to_string(path)?;
