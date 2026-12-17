@@ -134,6 +134,13 @@ impl CopyState for rand_xoshiro::Xoshiro256PlusPlus {
     }
 }
 
+// the other seats' lexicon in a rollout, where it is not the mover's, and the
+// move generator kept for it (Simmer::simulate_lean_knowing)
+type Theirs<'v, 'g, N, G, const JUMPS: bool, const ANY_SIDE: bool> = Option<(
+    &'v movegen::Vocab<N>,
+    &'g mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+)>;
+
 // the generator a simmer draws with unless it is given another.
 pub type DefaultRng = rand_xoshiro::Xoshiro256PlusPlus;
 
@@ -1465,7 +1472,7 @@ where
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
     ) -> error::Returns<bool> {
-        self.simulate_impl::<false, _, _>(game_config, graphs, klv, candidate_play, false)
+        self.simulate_impl::<false, _, _>(game_config, (graphs, None), klv, candidate_play, false)
     }
 
     // as simulate, its moves found by the move generator's lean arm, so that a
@@ -1478,7 +1485,42 @@ where
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
     ) -> error::Returns<bool> {
-        self.simulate_impl::<true, _, _>(game_config, graphs, klv, candidate_play, false)
+        self.simulate_impl::<true, _, _>(game_config, (graphs, None), klv, candidate_play, false)
+    }
+
+    // as simulate_lean (challenged off, if so), every seat but the mover's
+    // finding its moves on theirs, a lexicon of the words it knows (a graph
+    // without the words it is taken not to know, so that no move of it forms
+    // one, as its main word or across), by its own move generator (one kept
+    // for that lexicon alone, as a generator's cross checks are its graph's),
+    // the mover on graphs. A rollout's emptying search weighs both sides on
+    // the lexicon of the seat on turn, its endgame search on graphs, and a
+    // census is not taken
+    #[inline(always)]
+    pub fn simulate_lean_knowing<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        (graphs, theirs): (&'_ movegen::Vocab<N>, &'_ movegen::Vocab<N>),
+        their_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        klv: &klv::Klv<L>,
+        candidate_play: &movegen::Play,
+        challenged_off: bool,
+    ) -> error::Returns<bool> {
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let play = if challenged_off {
+            &pass
+        } else {
+            candidate_play
+        };
+        self.simulate_impl::<true, _, _>(
+            game_config,
+            (graphs, Some((theirs, their_generator))),
+            klv,
+            play,
+            challenged_off,
+        )
     }
 
     // as simulate, its candidate a play challenged off the board: the tiles go
@@ -1495,7 +1537,7 @@ where
         let pass = movegen::Play::Exchange {
             tiles: [][..].into(),
         };
-        self.simulate_impl::<false, _, _>(game_config, graphs, klv, &pass, true)
+        self.simulate_impl::<false, _, _>(game_config, (graphs, None), klv, &pass, true)
     }
 
     // as simulate_challenged_off, by the move generator's lean arm
@@ -1509,14 +1551,14 @@ where
         let pass = movegen::Play::Exchange {
             tiles: [][..].into(),
         };
-        self.simulate_impl::<true, _, _>(game_config, graphs, klv, &pass, true)
+        self.simulate_impl::<true, _, _>(game_config, (graphs, None), klv, &pass, true)
     }
 
     #[inline(always)]
     fn simulate_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<N>,
+        (graphs, mut theirs): (&'_ movegen::Vocab<N>, Theirs<'_, '_, N, G, JUMPS, ANY_SIDE>),
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
         challenged_off: bool,
@@ -1525,6 +1567,13 @@ where
         endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
     {
         let positional = self.positional.take();
+        // whether the other seats' generator is the simmer's, to be given back
+        let mut swapped = false;
+        let graphs = (
+            graphs,
+            theirs.as_mut().map(|(theirs, g)| (*theirs, &mut **g)),
+            &mut swapped,
+        );
         let rolled = match &positional {
             None => self.roll_out::<LEAN, _, _, _>(
                 game_config,
@@ -1541,15 +1590,24 @@ where
                 term,
             ),
         };
+        if swapped && let Some((_, their_generator)) = theirs {
+            std::mem::swap(&mut self.move_generator, their_generator);
+        }
         self.positional = positional;
         rolled
     }
 
+    // graphs: the mover's lexicon, and the other seats' where they know other
+    // words (simulate_lean_knowing)
     #[inline(always)]
     fn roll_out<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<N>,
+        (graphs, mut theirs, swapped): (
+            &'_ movegen::Vocab<N>,
+            Theirs<'_, '_, N, G, JUMPS, ANY_SIDE>,
+            &mut bool,
+        ),
         klv: &klv::Klv<L>,
         (candidate_play, challenged_off): (&movegen::Play, bool),
         term: &T,
@@ -1560,8 +1618,10 @@ where
         self.game_state.clone_from(&self.initial_game_state);
         // the generator starts from its state on the start board, kept the
         // first time it generated there, so it brings up only the lanes this
-        // rollout changes rather than also undoing the last rollout's
-        if self.start_board.is_of(&self.initial_game_state.board_tiles) {
+        // rollout changes rather than also undoing the last rollout's; not
+        // where the other seats have their own (a reply on the start board is
+        // theirs, so the state kept there is their generator's)
+        if theirs.is_none() && self.start_board.is_of(&self.initial_game_state.board_tiles) {
             self.move_generator.restore_board_state(&self.start_board);
         }
         // reset leave values from previous iteration
@@ -1593,6 +1653,7 @@ where
         let mut scoreless_ends = self.scoreless_end_start;
         let mut ply = 0;
         if !LEAN
+            && theirs.is_none()
             && self.census_taken.is_none()
             && self
                 .census
@@ -1610,7 +1671,8 @@ where
             }
             self.census_taken.clone_from(&taken);
         }
-        let held = self.census_taken.clone();
+        // a census steers by the mover's lexicon alone, so not with theirs
+        let held = self.census_taken.clone().filter(|_| theirs.is_none());
         let census = held.as_deref().and_then(Option::as_ref);
         // the lanes this rollout's plays have touched since the start board
         let mut touched = (0u128, 0u128);
@@ -1627,6 +1689,18 @@ where
             {
                 return self.search_to_the_end::<LEAN, _>(game_config, graphs, plies);
             }
+            // the lexicon of the seat on turn, and its generator
+            let their_turn = self.game_state.turn != self.initial_game_state.turn;
+            let graphs = match &mut theirs {
+                Some((theirs, their_generator)) => {
+                    if their_turn != *swapped {
+                        std::mem::swap(&mut self.move_generator, *their_generator);
+                        *swapped = their_turn;
+                    }
+                    if their_turn { *theirs } else { graphs }
+                }
+                None => graphs,
+            };
             // whether the generator picks this ply's move: not the
             // candidate's, nor a pass the opponents make by choice
             let generated = ply > 0
@@ -4707,6 +4781,79 @@ pub(crate) mod tests {
         }
         assert!(rollouts > 0, "{rollouts}");
         assert!(placed > 0, "{placed}");
+    }
+
+    // a seat that knows no word holding an A never makes one in a rollout: the
+    // opponent's reply, the one ply rolled out after a pass, never puts an A
+    // on the board (a blank as an A neither), as every tile placed is in a
+    // word, while it does place tiles
+    #[test]
+    fn a_seat_that_does_not_know_a_word_never_plays_it() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_every_tile(&game_config));
+        let theirs = std::sync::Arc::new(kwg_of(
+            &(2..game_config.alphabet().len()).collect::<Vec<_>>(),
+        ));
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let graphs = crate::movegen::Vocab::bare(&kwg);
+        let their_graphs = crate::movegen::Vocab::bare(&theirs);
+        let mut their_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        let pass = movegen::Play::Exchange {
+            tiles: [][..].into(),
+        };
+        let mut placed = 0;
+        for seed in 1..=6 {
+            let game_state = near_the_end(&game_config, seed, ([7, 7], 20));
+            let mut simmer = Simmer::new(
+                &game_config,
+                RolloutPolicy {
+                    positional: None,
+                    endgame_search: None,
+                    emptying_search: None,
+                    exact_emptying: false,
+                },
+            )
+            .unwrap();
+            t_prepare(
+                &mut simmer,
+                &game_config,
+                &game_state,
+                &SimChoices {
+                    num_sim_plies: 1,
+                    report_win_prob: true,
+                    kept_leaves: &[],
+                    packed: &[],
+                    opponents_pass: false,
+                },
+            )
+            .unwrap();
+            let pristine = simmer.prepared_state().clone();
+            for iteration in 0..10 {
+                simmer.restore_prepared(&pristine);
+                simmer.reseed(seed * 100 + iteration);
+                t_prepare_iteration(&mut simmer, None).unwrap();
+                simmer
+                    .simulate_lean_knowing(
+                        &game_config,
+                        (&graphs, &their_graphs),
+                        &mut their_generator,
+                        &klv,
+                        &pass,
+                        false,
+                    )
+                    .unwrap();
+                assert_eq!(simmer.plies_played().len(), 1, "{seed}");
+                for (after, before) in (simmer.game_state.board_tiles.iter())
+                    .zip(pristine.board_tiles.iter())
+                    .filter(|(after, before)| after != before)
+                {
+                    assert_eq!(*before, 0);
+                    assert_ne!(after & 0x7f, 1, "{seed} {iteration}");
+                    placed += 1;
+                }
+            }
+        }
+        assert!(placed > 0, "no reply placed a tile");
     }
 
     // every word of two or three tiles, so that every tile plays

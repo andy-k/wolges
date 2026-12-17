@@ -40,9 +40,33 @@ pub fn pruned_bytes<
     words: &mut Vec<bites::Bites>,
     builder: &'b mut build::Builder,
 ) -> error::Returns<Option<&'b [u8]>> {
+    pruned_bytes_without(move_generator, board_snapshot, memory, words, builder, &[])
+}
+
+// the same graph without the words unknown (each as tiles, unblanked), so that
+// no play on it forms one, as its main word or across: a lexicon of the words
+// a player knows, for a sim's rollouts to play that player by
+pub fn pruned_bytes_without<
+    'b,
+    N: kwg::Node,
+    L: kwg::Node,
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+>(
+    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    memory: Option<&endgame::MemoryLimit>,
+    words: &mut Vec<bites::Bites>,
+    builder: &'b mut build::Builder,
+    unknown: &[bites::Bites],
+) -> error::Returns<Option<&'b [u8]>> {
     words.clear();
     let mut refused = false;
     let pruned = move_generator.gen_remaining_words_within(board_snapshot, memory, |word| {
+        if unknown.iter().any(|unknown| unknown[..] == *word) {
+            return;
+        }
         // a word too long to be held in its Bites takes its tiles' bytes too
         refused = refused
             || endgame::room_in(memory, words, 1).is_err()
@@ -158,5 +182,24 @@ mod tests {
             .unwrap()
             .is_none()
         );
+        // without words a player does not know: the graph of the rest
+        let unknown = [words[0].clone(), words[5].clone()];
+        let rest = (words.iter())
+            .filter(|word| !unknown.contains(word))
+            .cloned()
+            .collect::<Vec<_>>();
+        let want = build::build_for_game(&game_config, &rest).unwrap();
+        let known = pruned_bytes_without(
+            &mut move_generator,
+            board_snapshot,
+            None,
+            &mut found,
+            &mut builder,
+            &unknown,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(known, &want[..]);
+        assert_eq!(found, rest);
     }
 }
