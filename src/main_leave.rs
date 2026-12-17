@@ -3940,9 +3940,11 @@ fn census_board_means(
     Ok(value)
 }
 
-// each multiset the bag holds still without a value, by size from two tiles to
+// each multiset the bag holds still without a value, by size from one tile to
 // max_keep, takes the mean over its tiles of the multiset without that tile,
-// those with values, as generate fills them in: how many it fills
+// those with values, as generate fills them in, a tile alone taking the empty
+// multiset's 0 (each value is taken less its mean); so every one has a value:
+// how many it fills
 #[inline]
 fn census_fill_in(
     lat: &census::MultisetLattice,
@@ -3953,7 +3955,7 @@ fn census_fill_in(
     let n = lat.num_letters();
     let mut tally = vec![0u8; n];
     let mut filled = 0u64;
-    for size in 2..=max_keep {
+    for size in 1..=max_keep {
         for idx in lat.size_start(size)..lat.size_start(size + 1) {
             if !held[idx] || !value[idx].is_nan() {
                 continue;
@@ -3967,7 +3969,11 @@ fn census_fill_in(
                     continue;
                 }
                 tally[t] -= 1;
-                let v = value[lat.rank(&tally)? as usize];
+                let v = if size == 1 {
+                    0.0
+                } else {
+                    value[lat.rank(&tally)? as usize]
+                };
                 tally[t] += 1;
                 if !v.is_nan() {
                     for _ in 0..c {
@@ -4132,27 +4138,16 @@ fn census_leaves_csv(
 }
 
 // a table's klv2, its leaves those of the layout (the bag's, up to its size),
-// or, when some of those have no value, those with one
+// every one valued (census_fill_in)
 #[inline]
-fn census_table_klv2(
-    lat: &census::MultisetLattice,
-    layout: &CensusKlvLayout,
-    values: &[f32],
-    max_keep: usize,
-) -> error::Returns<(Vec<u8>, usize)> {
-    let take = |order: &[u32]| {
-        order
-            .iter()
-            .map(|&idx| values[idx as usize])
-            .collect::<Vec<_>>()
-    };
-    let all = take(&layout.order);
-    if all.iter().all(|v| !v.is_nan()) {
-        return Ok((census_klv2_of(layout, &all), all.len()));
+fn census_table_klv2(layout: &CensusKlvLayout, values: &[f32]) -> error::Returns<(Vec<u8>, usize)> {
+    let all = (layout.order.iter())
+        .map(|&idx| values[idx as usize])
+        .collect::<Vec<_>>();
+    if all.iter().any(|v| v.is_nan()) {
+        return Err("a leave of the table has no value".into());
     }
-    let valued = census_klv2_layout(lat, &|idx| !values[idx].is_nan(), max_keep)?;
-    let some = take(&valued.order);
-    Ok((census_klv2_of(&valued, &some), some.len()))
+    Ok((census_klv2_of(layout, &all), all.len()))
 }
 
 // the fewest boards that any full rack the tiles can make is valued on, from
@@ -4469,7 +4464,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         };
         let filled = census_fill_in(&lat, &held, &mut value, rack_size)?;
         let values = census_values_f32(&value, threads)?;
-        let (bin, num_leaves) = census_table_klv2(&lat, &full_layout, &values, rack_size)?;
+        let (bin, num_leaves) = census_table_klv2(&full_layout, &values)?;
         let (summary, num_rows) =
             census_summary_bytes(&lat, alphabet, (&sums, &counts, sums_from), threads)?;
         let table_name = write_whole(&format!("census-gen-{run_epoch}-{:02}.klv2", g + 1), &bin)?;
@@ -4513,7 +4508,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
             (bin, num_leaves)
         } else {
             let layout = census_klv2_layout(&lat, &|idx| held[idx], max_keep)?;
-            census_table_klv2(&lat, &layout, &values, max_keep)?
+            census_table_klv2(&layout, &values)?
         };
         let klv_name = write_whole(&format!("census-leaves-{run_epoch}.klv2"), &bin)?;
         writeln!(
