@@ -3335,13 +3335,10 @@ impl<
         run_letters: kwg::RunLetters<'_>,
         movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     ) -> error::Returns<Self> {
-        // the run letters, unless the tables are the lean arm's (rack
-        // lengths), which reads no more than the word graph, and only for a
-        // graph whose runs ascend, as a walk with them goes straight to a
-        // tile's node
-        let run_letter_bits = (run_letters.of(graphs.words())?)
-            .filter(|_| graphs.rack_lengths().is_none())
-            .cloned();
+        // the run letters (the rack lengths' own when those are loaded), only
+        // for a graph whose runs ascend, as a walk with them goes straight to
+        // a tile's node
+        let run_letter_bits = (run_letters.of(graphs.words())?).cloned();
         Ok(Self {
             game_config: game_config.clone(),
             graphs: graphs.clone(),
@@ -16341,10 +16338,9 @@ mod tests {
                     solver
                 };
                 let mut egs = new_solver();
-                if letters && egs.work_buffer.run_letter_bits.is_none() {
-                    // these tables read no run letters
-                    continue;
-                }
+                // every table walks by the run letters, the rack lengths' own
+                // among them
+                assert_eq!(egs.work_buffer.run_letter_bits.is_some(), letters);
                 let mut afresh = new_solver();
                 let mut expected = 0usize;
                 let positions = named_positions(&["rand#0"]);
