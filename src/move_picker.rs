@@ -329,6 +329,22 @@ pub fn paired_difference_of(
     diff
 }
 
+// a statistic of one sim less the same of another sim, whose samples are drawn
+// apart (not paired by iteration): the difference of the means, its standard
+// error (the root of the sum of each mean's variance, a sample variance over
+// its count), and their quotient, the z (none where that error is 0, as under
+// two samples a side)
+#[inline]
+pub fn unpaired_difference(mine: &stats::Stats, others: &stats::Stats) -> (f64, f64, Option<f64>) {
+    let change = mine.mean() - others.mean();
+    let error_of = |stats: &stats::Stats| {
+        let n = stats.count();
+        if n > 0.0 { stats.variance() / n } else { 0.0 }
+    };
+    let error = (error_of(mine) + error_of(others)).sqrt();
+    (change, error, (error > 0.0).then_some(change / error))
+}
+
 // whether a candidate is behind the leader on the iterations both were rolled
 // out: its objective minus the leader's is below 0 even at the top of its
 // interval
@@ -5085,6 +5101,29 @@ mod tests {
         matrix,
         zone::{footprint, zone_lanes},
     };
+
+    // two sims' means apart: the change, the root of the sum of the means'
+    // variances, and their quotient; none where neither sim has two samples
+    #[test]
+    fn two_sims_differ_by_their_means_over_their_joint_error() {
+        let of = |values: &[f64]| {
+            let mut stats = stats::Stats::new();
+            values.iter().for_each(|&value| stats.update(value));
+            stats
+        };
+        // means 2 and 1; sample variances 1 and 4, over 3 and 4 samples
+        let (change, error, z) =
+            unpaired_difference(&of(&[1.0, 2.0, 3.0]), &of(&[-1.0, -1.0, 3.0, 3.0]));
+        let want = (1.0f64 / 3.0 + 16.0 / 3.0 / 4.0).sqrt();
+        assert_eq!(change, 1.0);
+        assert!((error - want).abs() < 1e-12);
+        assert!((z.unwrap() - 1.0 / want).abs() < 1e-12);
+        // under two samples a side, no error, so no z
+        assert_eq!(
+            unpaired_difference(&of(&[5.0]), &of(&[2.0])),
+            (3.0, 0.0, None)
+        );
+    }
 
     #[test]
     fn a_bot_takes_a_picker_and_the_leave_programs_settings_for_a_seat() {
