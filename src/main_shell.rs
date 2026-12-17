@@ -127,7 +127,8 @@ fn main() -> error::Returns<()> {
     let sourcing: &'static _ = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
     let typing: &'static _ = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
     let interrupts = session.events();
-    ctrlc::set_handler(move || ctrl_c(typing, sourcing, pause, &interrupts))?;
+    let stops = pause.clone();
+    ctrlc::set_handler(move || ctrl_c(typing, sourcing, &stops, &interrupts))?;
     // lines are read on a thread of their own, each once the shell has nothing
     // to run, so that the prompt shows while jobs run
     let (ready, read_ready) = std::sync::mpsc::channel::<()>();
@@ -536,11 +537,12 @@ fn run_line(
                 // stops it
                 let stop = session.pause();
                 let (ended, timer) = std::sync::mpsc::channel::<()>();
+                let stops = stop.clone();
                 let watch = std::thread::spawn(move || {
                     if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                         timer.recv_timeout(after)
                     {
-                        shell_session::raise(stop);
+                        shell_session::raise(&stops);
                     }
                 });
                 let started = session.run(&line, &command, typed);

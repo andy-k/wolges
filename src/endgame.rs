@@ -2045,7 +2045,7 @@ struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
     time_limit: Option<std::time::Duration>,
     state_limit: Option<usize>,
     memory_limit: Option<MemoryLimit>,
-    stop_limit: Option<&'static std::sync::atomic::AtomicBool>,
+    stop_limit: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     held_kept: usize,   // the bytes a generated play holds beyond its list
     check_limits: bool, // from the second pass on, when a limit is set
     nodes: u64,         // this pass's nodes, to space the looks at the clock
@@ -2343,7 +2343,9 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> WorkBuffer<G
     // the next look comes is set by how long the nodes since the last took
     // (LOOK_EVERY)
     fn time_or_memory_passed(&mut self) -> bool {
-        if (self.stop_limit).is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)) {
+        if (self.stop_limit.as_ref())
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+        {
             return true;
         }
         let mut cadence = LIMIT_CADENCE;
@@ -2374,7 +2376,7 @@ pub struct Limits {
     pub states: Option<usize>, // a solve stops once the table holds this many
     pub memory: Option<MemoryLimit>,
     pub clock: Option<Clock>, // std's if none; a wasm32 page must give one
-    pub stop: Option<&'static std::sync::atomic::AtomicBool>,
+    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Limits {
@@ -2713,7 +2715,7 @@ struct BagLimits {
     refused: std::cell::Cell<bool>, // stopped before passing the memory limit
     memory_stopped: std::cell::Cell<bool>, // the memory limit stopped it
     estimates: bool,
-    stop: Option<&'static std::sync::atomic::AtomicBool>,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl BagLimits {
@@ -2736,7 +2738,7 @@ impl BagLimits {
             refused: std::cell::Cell::new(false),
             memory_stopped: std::cell::Cell::new(false),
             estimates: false,
-            stop: limits.stop,
+            stop: limits.stop.clone(),
         }
     }
 
@@ -2755,7 +2757,7 @@ impl BagLimits {
             t0: self.t0.clone(),
             depth: self.depth.get(),
             estimates: self.estimates,
-            stop: self.stop,
+            stop: self.stop.clone(),
         }
     }
 
@@ -2827,7 +2829,8 @@ impl BagLimits {
     fn other_passed(&self, table: &Table) -> bool {
         self.time.is_some_and(|time| self.t0.elapsed() >= time)
             || self.states.is_some_and(|states| table.held >= states)
-            || (self.stop).is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+            || (self.stop.as_ref())
+                .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     #[inline(always)]
@@ -2854,7 +2857,7 @@ struct OnOneClock {
     t0: Started,
     depth: i8,
     estimates: bool,
-    stop: Option<&'static std::sync::atomic::AtomicBool>,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 // an average of values in millipoints, such as the peg's margin, kept in f32,
@@ -4981,7 +4984,7 @@ impl<
         work_buffer.time_limit = limits.time;
         work_buffer.state_limit = limits.states;
         work_buffer.limit_memory(limits.memory.clone());
-        work_buffer.stop_limit = limits.stop;
+        work_buffer.stop_limit = limits.stop.clone();
         work_buffer.can_grow = true;
         work_buffer.searched = 0;
         work_buffer.memory_cut = false;
@@ -5177,7 +5180,7 @@ impl<
         }) || work_buffer
             .state_limit
             .is_some_and(|limit| work_buffer.table.held >= limit)
-            || (work_buffer.stop_limit)
+            || (work_buffer.stop_limit.as_ref())
                 .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
         {
             return true;
@@ -5872,7 +5875,7 @@ impl<
         work_buffer.time_limit = limits.time;
         work_buffer.state_limit = limits.states;
         work_buffer.limit_memory(limits.memory.clone());
-        work_buffer.stop_limit = limits.stop;
+        work_buffer.stop_limit = limits.stop.clone();
         work_buffer.check_limits = limits.is_limited();
         let mut found = Ok((None, false));
         for depth in 1..COMPLETE {
@@ -6471,7 +6474,7 @@ impl<
             states: work_buffer.state_limit,
             memory: work_buffer.memory_limit.clone(),
             clock: work_buffer.clock,
-            stop: work_buffer.stop_limit,
+            stop: work_buffer.stop_limit.clone(),
         };
         let (t0, check_limits) = (work_buffer.t0.clone(), work_buffer.check_limits);
         let t0 = &t0;
@@ -7352,7 +7355,7 @@ impl<
             states: limits.states,
             memory: limits.memory.clone(),
             clock: None,
-            stop: limits.stop,
+            stop: limits.stop.clone(),
         });
         let work_buffer = &mut self.work_buffer;
         work_buffer.t0 = Some(limits.t0.clone());

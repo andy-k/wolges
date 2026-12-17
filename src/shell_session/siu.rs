@@ -580,7 +580,7 @@ impl Session {
     // the sim run so many more iterations, until the pause flag is raised: how
     // many it ran
     fn siu_sim_step(&mut self, iterations: u64) -> Said<u64> {
-        let (pause, memory) = (self.pause, self.sim_memory.clone());
+        let (pause, memory) = (self.pause.clone(), self.sim_memory.clone());
         let shell_sim: &mut ShellSim = self.sim_mut().map_err(said("bad-position"))?;
         let prune = match (&shell_sim.pruning, shell_sim.budget) {
             (Some(pruning), _) => move_picker::Prune::Every(pruning),
@@ -753,26 +753,34 @@ impl Session {
             true => None,
             false => Some(self.root_moves(state, &only).map_err(said("bad-move"))?),
         };
-        let (pass_stop, pass_ended, pause) = (self.pass_stop, self.pass_ended, self.pause);
+        let (pass_stop, pass_ended, pause) = (
+            self.pass_stop.clone(),
+            self.pass_ended.clone(),
+            self.pause.clone(),
+        );
         let by_pass = endgame::Limits {
             time: None,
             states: None,
             memory: self.memory.clone(),
             clock: None,
-            stop: Some(pass_stop),
+            stop: Some(pass_stop.clone()),
         };
         let nodes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let seen = nodes.clone();
         let late = move || deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline);
-        let watch = move |progress: &endgame::Progress| {
-            seen.store(progress.nodes, SeqCst);
-            if progress.value.is_some() {
-                pass_ended.store(true, SeqCst);
-                pass_stop.store(true, SeqCst);
-            } else if pause.load(SeqCst) || late() {
-                pass_stop.store(true, SeqCst);
+        let watch = {
+            let (pass_stop, pass_ended, pause) =
+                (pass_stop.clone(), pass_ended.clone(), pause.clone());
+            move |progress: &endgame::Progress| {
+                seen.store(progress.nodes, SeqCst);
+                if progress.value.is_some() {
+                    pass_ended.store(true, SeqCst);
+                    pass_stop.store(true, SeqCst);
+                } else if pause.load(SeqCst) || late() {
+                    pass_stop.store(true, SeqCst);
+                }
+                Ok(())
             }
-            Ok(())
         };
         let mut solver = self
             .take_endgame_solver::<true>(state, true)
@@ -875,7 +883,7 @@ impl Session {
             states: None,
             memory: self.memory.clone(),
             clock: None,
-            stop: Some(self.pause),
+            stop: Some(self.pause.clone()),
         };
         let mut solver = self
             .take_solver::<true>(true)

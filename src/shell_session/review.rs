@@ -264,7 +264,7 @@ impl Session {
                 (play, withdrawn, static_equity),
             );
         }
-        let pause = self.pause;
+        let pause = self.pause.clone();
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
         let stepped = made.step::<false>(
             (iterations, move_picker::Prune::Off, self.sim_memory.clone()),
@@ -336,7 +336,7 @@ impl Session {
             states: None,
             memory: self.memory.clone(),
             clock: None,
-            stop: Some(self.pause),
+            stop: Some(self.pause.clone()),
         };
         let printer = self.printer.clone();
         let mut solver = self.take_endgame_solver::<true>(&state, true)?;
