@@ -956,7 +956,7 @@ impl<V: AsRef<str>> Options<'_, V> {
         &self,
         read_file: &impl Fn(&str) -> error::Returns<String>,
     ) -> error::Returns<GameConfig> {
-        let GameConfig::Static(mut config) = match self.preset {
+        let preset = match self.preset {
             Source::Name(name) => make_game_config_by_name(name).ok_or_else(|| {
                 error::new(format!(
                     "{name:?} is not a bundled preset ({})",
@@ -974,6 +974,18 @@ impl<V: AsRef<str>> Options<'_, V> {
                     .map_err(|e| error::new(format!("{file}: {e}")))?
             }
         };
+        self.applied_to(preset, read_file)
+    }
+
+    // given, with what these options replace of it replaced (their preset not
+    // read)
+    #[inline]
+    pub fn applied_to(
+        &self,
+        given: GameConfig,
+        read_file: &impl Fn(&str) -> error::Returns<String>,
+    ) -> error::Returns<GameConfig> {
+        let GameConfig::Static(mut config) = given;
         match self.tiles {
             Some(Source::Name(name)) => config.alphabet = alphabet::make_alphabet_named(name)?,
             Some(Source::File(file)) => {
