@@ -56,11 +56,11 @@ impl Session {
     // line; how many words it took, none where words start with no such
     // option. Each is told once
     pub(super) fn read_told(&self, words: &[String], told: &mut Told) -> error::Returns<usize> {
-        let reader = &self.readers.racks;
+        let readers = &self.readers;
         let tiles_of = |text: &str| -> error::Returns<Vec<u8>> {
             let mut tiles = Vec::new();
             if text != "-" {
-                reader.set_word(text, &mut tiles)?;
+                readers.typed_tiles(text, &mut tiles)?;
             }
             Ok(tiles)
         };
