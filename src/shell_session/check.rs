@@ -80,6 +80,76 @@ impl Session {
         Ok(())
     }
 
+    // each rack, then a line a leave of the leave values read that mode takes
+    // of its tiles, with its value, best first (none if there are none)
+    pub(super) fn value_leaves(
+        &mut self,
+        args: &[String],
+        mode: &word_anagrams::Mode,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let empty = (
+            Vec::new(),
+            word_anagrams::Walker::empty(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let mut kept = std::mem::replace(&mut self.leaves_kept, empty);
+        let listed = self.value_leaves_with(args, mode, &mut kept, out);
+        self.leaves_kept = kept;
+        listed
+    }
+
+    fn value_leaves_with(
+        &self,
+        args: &[String],
+        mode: &word_anagrams::Mode,
+        (rack, walker, tiles, leaves): &mut super::LeavesKept,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let alphabet = self.game_config.alphabet();
+        for arg in args {
+            self.readers.racks.set_word(arg, rack)?;
+            tiles.clear();
+            leaves.clear();
+            walker.walk_leaves(&self.klv, rack, mode, &mut |leave, idx| {
+                let start = tiles.len();
+                tiles.extend_from_slice(leave);
+                leaves.push((idx, start..tiles.len()));
+                Ok(())
+            })?;
+            for &tile in rack.iter() {
+                out.write_all(
+                    alphabet
+                        .of_rack(tile)
+                        .ok_or("a tile has no name")?
+                        .as_bytes(),
+                )?;
+            }
+            out.write_all(if leaves.is_empty() {
+                b": none
+"
+            } else {
+                b":
+"
+            })?;
+            leaves.sort_unstable_by_key(|(idx, _)| (std::cmp::Reverse(self.klv.leave(*idx)), *idx));
+            for (idx, range) in leaves.iter() {
+                out.write_all(b"  ")?;
+                for &tile in &tiles[range.clone()] {
+                    out.write_all(
+                        alphabet
+                            .of_rack(tile)
+                            .ok_or("a tile has no name")?
+                            .as_bytes(),
+                    )?;
+                }
+                writeln!(out, ": {}", self.klv.leave(*idx))?;
+            }
+        }
+        Ok(())
+    }
+
     // each rack, then the words of the lexicon the rules play by that mode
     // takes of its tiles, a line a rack (none if there are none)
     pub(super) fn anagram(
@@ -187,5 +257,57 @@ mod tests {
         run(&mut session, "anagram+ TT TA").unwrap();
         run(&mut session, "preset english --rules jumbled").unwrap();
         assert_eq!(anagrams(&mut session, &["TEA"], &Mode::Exact), "TEA: AET\n");
+    }
+
+    fn listed(session: &mut super::Session, racks: &[&str], mode: &Mode) -> String {
+        let racks = (racks.iter())
+            .map(|rack| rack.to_string())
+            .collect::<Vec<_>>();
+        let mut out = Vec::new();
+        session.value_leaves(&racks, mode, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    // the leaves a rack keeps and the leaves holding it, by their values
+    #[test]
+    fn value_lists_each_racks_leaves_best_first() {
+        use wolges::{bites, build, klv, kwg};
+        let valued: [(&[u8], f32); 5] = [
+            (&[0], 25.0),
+            (&[1], 1.5),
+            (&[1, 5], 3.25),
+            (&[5], 2.0),
+            (&[5, 5], -1.0),
+        ];
+        let leaves = (valued.iter())
+            .map(|&(leave, _)| leave.into())
+            .collect::<Vec<bites::Bites>>();
+        let graph = build::build_big(
+            build::BuildContent::DawgOnly,
+            build::BuildLayout::Wolges,
+            build::BuildOrder::Sorted,
+            &leaves,
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&((graph.len() / 4) as u32).to_le_bytes());
+        bytes.extend_from_slice(&graph);
+        bytes.extend_from_slice(&(valued.len() as u32).to_le_bytes());
+        for &(_, value) in &valued {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut session = session();
+        session.klv =
+            std::sync::Arc::new(klv::Klv::<kwg::Node24>::from_bytes_alloc(&bytes).unwrap());
+        assert_eq!(
+            listed(&mut session, &["AE?"], &Mode::Sub),
+            "AE?:\n  ?: 25\n  AE: 3.25\n  E: 2\n  A: 1.5\n"
+        );
+        assert_eq!(
+            listed(&mut session, &["E", "Z"], &Mode::Super),
+            "E:\n  AE: 3.25\n  E: 2\n  EE: -1\nZ: none\n"
+        );
+        run(&mut session, "value- AE").unwrap();
+        run(&mut session, "value+ EE").unwrap();
     }
 }

@@ -1056,7 +1056,17 @@ pub struct Session {
     line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
     play_text: String, // a play's text, kept for the next
     anagram_kept: (Vec<u8>, word_anagrams::Walker), // anagram's rack and walk
+    leaves_kept: LeavesKept, // value-'s and value+'s, kept for the next
 }
+
+// what value- and value+ keep for the next: the rack, the walk, and the leaves
+// found, as their tiles end to end and each one's index and range there
+type LeavesKept = (
+    Vec<u8>,
+    word_anagrams::Walker,
+    Vec<u8>,
+    Vec<(u32, std::ops::Range<usize>)>,
+);
 
 // what a move keeps of the rack (- for nothing), in the rack's order, and that
 // leave's own value in the leave values read, as gen lists it beside the move:
@@ -1456,6 +1466,14 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (
                 "value TILES...",
                 "say each leave's value in the leave values read",
+            ),
+            (
+                "value- RACK...",
+                "list each leave each rack can keep, of some of its tiles, with its value in the leave values read, best first",
+            ),
+            (
+                "value+ RACK...",
+                "list each leave in the leave values read that holds all of each rack's tiles and more, with its value, best first",
             ),
             (
                 "anagram RACK...",
@@ -2017,6 +2035,12 @@ impl Session {
             line_runs: Vec::new(),
             play_text: String::new(),
             anagram_kept: (Vec::new(), word_anagrams::Walker::empty()),
+            leaves_kept: (
+                Vec::new(),
+                word_anagrams::Walker::empty(),
+                Vec::new(),
+                Vec::new(),
+            ),
         })
     }
 
@@ -4454,6 +4478,14 @@ impl Session {
             Command::View(commands::ViewCommand::AnagramSuper { racks }) => {
                 let mode = &word_anagrams::Mode::Super;
                 return self.anagram(racks, mode, &mut std::io::stdout());
+            }
+            Command::View(commands::ViewCommand::ValueSub { racks }) => {
+                let mode = &word_anagrams::Mode::Sub;
+                return self.value_leaves(racks, mode, &mut std::io::stdout());
+            }
+            Command::View(commands::ViewCommand::ValueSuper { racks }) => {
+                let mode = &word_anagrams::Mode::Super;
+                return self.value_leaves(racks, mode, &mut std::io::stdout());
             }
             Command::View(commands::ViewCommand::Score { moves }) => {
                 return self.score(moves, &mut std::io::stdout());
