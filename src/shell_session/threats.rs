@@ -5,7 +5,7 @@ use super::{Seat, Session, completed, coordinates};
 use std::fmt::Write as _;
 use std::io::Write;
 use wolges::{
-    equity, error, game_config, game_state, glance, klv, kwg, movegen, notation, opponent,
+    display, equity, error, game_config, game_state, glance, klv, kwg, movegen, notation, opponent,
 };
 
 type Question = wolges::threats::Threats<u128, true, true>;
@@ -28,15 +28,17 @@ pub(super) struct HeldThreats {
 }
 
 // how a threats answer is listed: how many plays (none: as the question was
-// asked), those placing a tile on a square (its row and column) only, and
-// whether each square is listed too
+// asked), those placing a tile on a square (its row and column) only, whether
+// each square is listed too, and whether the board is shown with each empty
+// square's chance of any play there
 struct Listing {
     count: Option<usize>,
     square: Option<[usize; 2]>,
     squares: bool,
+    grid: bool,
 }
 
-const USAGE: &str = "threats [MOVE] count N [square SQUARE] [squares] [unseen TILES] [known TILES] [kept LEAVE WEIGHT ...], or threats show [count N] [square SQUARE] [squares]";
+const USAGE: &str = "threats [MOVE] count N [square SQUARE] [squares] [grid] [unseen TILES] [known TILES] [kept LEAVE WEIGHT ...], or threats show [count N] [square SQUARE] [squares] [grid]";
 
 impl HeldThreats {
     // whether the question walks the graph at this address
@@ -47,8 +49,8 @@ impl HeldThreats {
 
 impl Session {
     // a listing option at the start of words, read into listing: count N,
-    // square SQUARE (a coordinate, as 8H or H8), or squares; how many words it
-    // took, none where words start with no such option
+    // square SQUARE (a coordinate, as 8H or H8), squares, or grid; how many
+    // words it took, none where words start with no such option
     fn read_listing(&self, words: &[String], listing: &mut Listing) -> error::Returns<usize> {
         let dim = self.game_config.board_layout().dim();
         Ok(match words {
@@ -70,6 +72,10 @@ impl Session {
                 listing.squares = true;
                 1
             }
+            [grid, ..] if grid == "grid" && !listing.grid => {
+                listing.grid = true;
+                1
+            }
             _ => 0,
         })
     }
@@ -83,8 +89,8 @@ impl Session {
     // given's tiles, and after MOVE the inference of the opponent's last
     // moves. Weighed to the end, as a job (ps saying how far it has got, a
     // stop or kill stopping it). threats show [...]: the last question listed
-    // again: its N best plays (as many as asked if not given), only those
-    // placing a tile on SQUARE, and each square some play reaches with squares
+    // again: its N best plays (as asked if not given), only those placing a
+    // tile on SQUARE, with squares each square reached, with grid the board
     pub(super) fn threats_command(
         &mut self,
         args: &[String],
@@ -94,6 +100,7 @@ impl Session {
             count: None,
             square: None,
             squares: false,
+            grid: false,
         };
         if let [show, rest @ ..] = args
             && show == "show"
@@ -260,6 +267,7 @@ impl Session {
                 count: None,
                 square: None,
                 squares: false,
+                grid: false,
             },
             position,
         };
@@ -390,7 +398,9 @@ impl Session {
 // with the chance the opponent's rack holds it; then, if asked, each square
 // some play reaches, row by row, with its best score, the chance of a play
 // there that scores it, the expected best score there, and the chance of any
-// play there; each coordinate flipped if asked
+// play there; then, if asked, the board with each empty square's chance of any
+// play there in tenths, rounded down, its tiles as they are; each coordinate
+// flipped if asked
 fn write_answer(
     held: &mut HeldThreats,
     (listing, flipped): (&Listing, bool),
@@ -477,8 +487,30 @@ fn write_answer(
             )?;
         }
     }
+    if listing.grid {
+        let layout = held.rules.board_layout();
+        let cols = layout.dim().cols as usize;
+        let squares = &answer.squares;
+        let tenths = |row: i8, col: i8| {
+            let reach = (squares.get(row as usize * cols + col as usize))
+                .map_or(0.0, |square| square.reach);
+            // a whole chance (or one rounded over it) shows as nine tenths
+            TENTHS[((reach * 10.0) as usize).min(9)]
+        };
+        display::write_board_marking(
+            out,
+            held.rules.alphabet(),
+            layout,
+            &held.board,
+            &tenths,
+            flipped,
+        )?;
+    }
     Ok(())
 }
+
+// the digits of threats grid, a chance's tenths, each its own text
+const TENTHS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 #[cfg(test)]
 mod tests {
@@ -542,6 +574,30 @@ mod tests {
                 .is_err()
         );
         assert_eq!(session.game.as_ref().unwrap().turns.len(), 1);
+    }
+
+    // with grid, the board under the plays, laid out as board shows it, each
+    // empty square a digit (the chance of any play there in tenths), the tiles
+    // as played; a square no play reaches a zero
+    #[test]
+    fn threats_grid_shows_each_squares_chance_on_the_board() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AT"] {
+            run(&mut session, line).unwrap();
+        }
+        let shown = asked(&mut session, "threats count 1 grid");
+        assert!(shown[0].ends_with(", exact"), "{shown:?}");
+        let grid = &shown[2..];
+        assert_eq!(grid.len(), 15 + 4, "{shown:?}");
+        assert_eq!(grid[0], "   A B C D E F G H I J K L M N O", "{shown:?}");
+        assert_eq!(grid[2], " 1|0 0 0 0 0 0 0 0 0 0 0 0 0 0 0|1", "{shown:?}");
+        let row8 = &grid[9][3..32];
+        assert_eq!(&row8[12..15], "A T", "{shown:?}");
+        let cells = (0..15).map(|col| row8.as_bytes()[2 * col]);
+        let digits = cells.filter(u8::is_ascii_digit).collect::<Vec<_>>();
+        assert_eq!(digits.len(), 13, "{shown:?}");
+        assert!(digits.iter().any(|&digit| digit != b'0'), "{shown:?}");
+        assert_eq!(asked(&mut session, "threats show count 1 grid"), shown);
     }
 
     // the plays placing a tile on a square only; the tiles unseen as given
