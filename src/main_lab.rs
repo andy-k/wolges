@@ -1215,25 +1215,53 @@ enum MoveKind {
     Passed,
 }
 
+// the likelihood at a fuzz, with its first and second derivatives in ln fuzz
+struct FitAt {
+    log_likelihood: f64,
+    slope: f64,
+    curvature: f64,
+}
+
 // the log of the chance that each true rack made its move, summed over the
 // moves: exp(-gap / fuzz) times the chance to be dealt, over the same for
 // every rack the pool could have dealt. At fuzz 0 it is minus infinity once a
-// true rack gave up more than the smallest gap.
+// true rack gave up more than the smallest gap. Each rack's log weight w is
+// -gap / fuzz, whose derivative in ln fuzz is -w and second derivative w, so a
+// move's slope is the mean w over its racks (weighted as they are summed) less
+// the true rack's w, and its curvature the true rack's w less that mean and
+// less the variance of w
 #[inline]
-fn fit_log_likelihood(moves: &[FitMove], buckets: &[(i32, f64)], fuzz: f64) -> f64 {
+fn fit_at(moves: &[FitMove], buckets: &[(i32, f64)], fuzz: f64) -> FitAt {
     let fuzz = fuzz * f64::from(equity::SCALE);
-    moves
-        .iter()
-        .map(|m| {
-            let buckets = &buckets[m.buckets.0..m.buckets.1];
-            let g0 = buckets[0].0.max(0);
-            let z: f64 = buckets
-                .iter()
-                .map(|&(g, s)| s * fuzz_ln_weight(g, g0, fuzz).exp())
-                .sum();
-            m.true_prior.ln() + fuzz_ln_weight(m.true_gap, g0, fuzz) - z.ln()
-        })
-        .sum()
+    let mut at = FitAt {
+        log_likelihood: 0.0,
+        slope: 0.0,
+        curvature: 0.0,
+    };
+    for m in moves {
+        let buckets = &buckets[m.buckets.0..m.buckets.1];
+        let g0 = buckets[0].0.max(0);
+        // each rack's weight and log weight; a weight of 0 adds nothing, and
+        // its log weight (minus infinity at fuzz 0) is left out of the sums
+        let weighed = || {
+            buckets.iter().filter_map(|&(g, s)| {
+                let w = fuzz_ln_weight(g, g0, fuzz);
+                let weight = s * w.exp();
+                (weight != 0.0).then_some((weight, w))
+            })
+        };
+        let z: f64 = weighed().map(|(weight, _)| weight).sum();
+        let mean = weighed().map(|(weight, w)| weight * w).sum::<f64>() / z;
+        let variance = weighed()
+            .map(|(weight, w)| weight * (w - mean) * (w - mean))
+            .sum::<f64>()
+            / z;
+        let true_w = fuzz_ln_weight(m.true_gap, g0, fuzz);
+        at.log_likelihood += m.true_prior.ln() + true_w - z.ln();
+        at.slope += mean - true_w;
+        at.curvature += true_w - mean - variance;
+    }
+    at
 }
 
 // what infer_fit takes beyond the game; the rollouts a move are given for a
@@ -1600,42 +1628,33 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
             (m.true_prior / buckets.iter().map(|&(_, s)| s).sum::<f64>()).ln()
         })
         .sum();
-    // fuzz is in points; the likelihood is read on a grid of 0.01 to 1000,
-    // then narrowed by golden sections around the grid's best
-    let grid: Vec<f64> = (0..=250)
-        .map(|i| 10f64.powf(-2.0 + f64::from(i) / 50.0))
-        .collect();
-    let lls: Vec<f64> = grid
-        .iter()
-        .map(|&fuzz| fit_log_likelihood(&moves, &buckets, fuzz))
-        .collect();
-    let best_i = (1..grid.len()).fold(0, |best, i| if lls[i] > lls[best] { i } else { best });
-    let (mut lo, mut hi) = (
-        grid[best_i.saturating_sub(1)].ln(),
-        grid[(best_i + 1).min(grid.len() - 1)].ln(),
-    );
-    let golden = (5f64.sqrt() - 1.0) / 2.0;
-    for _ in 0..60 {
-        let a = hi - golden * (hi - lo);
-        let b = lo + golden * (hi - lo);
-        if fit_log_likelihood(&moves, &buckets, a.exp())
-            < fit_log_likelihood(&moves, &buckets, b.exp())
-        {
-            lo = a;
+    // fuzz is in points; the likeliest is where the slope turns from rising to
+    // falling, found by halving the positive floats between 0 and infinity (in
+    // the order of their bits, which is theirs) until two adjacent ones hold
+    // it
+    let (mut lo, mut hi) = (0f64.to_bits(), f64::INFINITY.to_bits());
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fit_at(&moves, &buckets, f64::from_bits(mid)).slope > 0.0 {
+            lo = mid;
         } else {
-            hi = b;
+            hi = mid;
         }
     }
-    let fuzz = ((lo + hi) / 2.0).exp();
-    let ll = fit_log_likelihood(&moves, &buckets, fuzz);
+    let (at_lo, at_hi) = (
+        fit_at(&moves, &buckets, f64::from_bits(lo)),
+        fit_at(&moves, &buckets, f64::from_bits(hi)),
+    );
+    let (fuzz, at) = if at_lo.log_likelihood > at_hi.log_likelihood {
+        (f64::from_bits(lo), at_lo)
+    } else {
+        (f64::from_bits(hi), at_hi)
+    };
+    let ll = at.log_likelihood;
     // the likelihood's curvature in ln fuzz at its top gives one standard
-    // error; at the grid's edge there is no top to read it from
-    let h = 0.01f64;
-    let curvature = (fit_log_likelihood(&moves, &buckets, fuzz * h.exp()) - 2.0 * ll
-        + fit_log_likelihood(&moves, &buckets, fuzz / h.exp()))
-        / (h * h);
-    let within = if curvature < 0.0 {
-        let se = (-1.0 / curvature).sqrt();
+    // error; where it is not below 0 there is no top to read it from
+    let within = if at.curvature < 0.0 {
+        let se = (-1.0 / at.curvature).sqrt();
         format!(
             " ({:.3} to {:.3} within one standard error)",
             fuzz / se.exp(),
@@ -1651,16 +1670,16 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
         prior_only / n as f64,
         (ll - prior_only) / n as f64 / std::f64::consts::LN_2,
     )?;
-    if best_i == 0 || best_i == grid.len() - 1 {
+    if lo == 0f64.to_bits() {
         writeln!(
             std::io::stdout(),
-            "  at the grid's edge: the likeliest fuzz may lie beyond {:.2} points",
-            grid[best_i]
+            "  the likelihood falls with any fuzz: the likeliest is none"
         )?;
-    }
-    writeln!(std::io::stdout(), "        fuzz nats a move")?;
-    for (fuzz, ll) in grid.iter().zip(&lls).step_by(25) {
-        writeln!(std::io::stdout(), "  {fuzz:>10.3} {:.4}", ll / n as f64)?;
+    } else if hi == f64::INFINITY.to_bits() {
+        writeln!(
+            std::io::stdout(),
+            "  the likelihood rises with the fuzz as far as a float goes"
+        )?;
     }
     Ok(())
 }
@@ -2866,7 +2885,7 @@ mod tests {
             kind: MoveKind::Placed,
         }];
         let want = -(1.0 + (-1.0f64).exp()).ln();
-        assert!((fit_log_likelihood(&moves, &buckets, 1.0) - want).abs() < 1e-12);
+        assert!((fit_at(&moves, &buckets, 1.0).log_likelihood - want).abs() < 1e-12);
     }
 
     #[test]
@@ -2882,15 +2901,15 @@ mod tests {
             kind: MoveKind::Placed,
         };
         assert_eq!(
-            fit_log_likelihood(&[fit_move(1_000)], &buckets, 0.0),
+            fit_at(&[fit_move(1_000)], &buckets, 0.0).log_likelihood,
             f64::NEG_INFINITY
         );
         assert_eq!(
-            fit_log_likelihood(&[fit_move(0), fit_move(1_000)], &buckets, 0.0),
+            fit_at(&[fit_move(0), fit_move(1_000)], &buckets, 0.0).log_likelihood,
             f64::NEG_INFINITY
         );
         // at the smallest gap, the true rack's share of the racks there
-        assert!((fit_log_likelihood(&[fit_move(0)], &buckets, 0.0) - 0.5f64.ln()).abs() < 1e-12);
+        assert!((fit_at(&[fit_move(0)], &buckets, 0.0).log_likelihood - 0.5f64.ln()).abs() < 1e-12);
     }
 
     #[test]
