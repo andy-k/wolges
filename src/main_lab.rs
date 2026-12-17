@@ -2708,7 +2708,12 @@ mod tests {
         );
         std::fs::create_dir_all(&dir).unwrap();
         let path = format!("{dir}/playability");
-        let classic = game_config::make_english_game_config();
+        // racks of five, so that each game's plays are few
+        let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
+        let classic = game_config::GameConfig::Static(game_config::StaticGameConfig {
+            rack_size: 5,
+            ..english
+        });
         let spelled = |list: &[bites::Bites]| {
             list.iter()
                 .enumerate()
@@ -2808,7 +2813,7 @@ mod tests {
                         playability: &path,
                         sizes: &[4],
                         num_pairs: 1,
-                        seed: Some(RunSeed::Short(1)),
+                        seed: Some(RunSeed::Short(2)),
                         threads: 2,
                         quiet: true,
                     },
