@@ -1125,8 +1125,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "the same, the opponent's leaves these, each as likely as its weight (- for no tiles), the pairs running to the line's end",
     ),
     (
-        "review [sim N]",
-        "grade each move of the game whose whole rack is known (dealt, typed in, or read from a GCG file), a line each: its rank by equity among that rack's moves, its gap to the best, and the best with its leave; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so",
+        "review [sim N] [endgame]",
+        "grade each move of the game whose whole rack is known (dealt, typed in, or read from a GCG file), a line each: its rank by equity among that rack's moves, its gap to the best, and the best with its leave; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first",
     ),
     (
         "kibitz N|off",
@@ -10525,6 +10525,91 @@ mod tests {
 
     #[test]
     #[inline]
+    fn review_solves_once_a_turn() {
+        // a turn's review is one solve, of the position before the move, the
+        // move played searched first: a solve not quiet says each pass as it
+        // ends, so whatever the move, the passes said start at depth 1 once
+        // and only deepen. The move played as the best's first move gains what
+        // the best does; any other move gains what a solve after it finds
+        // (played_endgame), solved to the end
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        let state = small_endgame(&mut session, (0, 0));
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = said.clone();
+        let printer: Printer = std::sync::Arc::new(std::sync::Mutex::new(move |line: String| {
+            heard.lock().unwrap().push(line);
+            Ok(())
+        }));
+        // the passes said after the first lines said, by depth
+        let passes = |after: usize| {
+            (said.lock().unwrap()[after..].iter())
+                .filter_map(|line| {
+                    let depth = line.strip_prefix("endgame: depth ")?;
+                    depth.split_once(" is ")?.0.parse::<i8>().ok()
+                })
+                .collect::<Vec<_>>()
+        };
+        let lines = || said.lock().unwrap().len();
+        let once =
+            |depths: Vec<i8>| depths.first() == Some(&1) && depths.is_sorted_by(|a, b| a < b);
+        let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
+        let limits = endgame::Limits::NONE;
+        let solved = solve_endgame(&mut solver, &state, &limits, false, Some(&printer));
+        let mut line = Vec::new();
+        solver.collect_pv(state.turn, &mut line, &mut None).unwrap();
+        let plays = solver.root_plays(state.turn, &mut None).unwrap().unwrap();
+        session.keep_endgame_solver(solver).unwrap();
+        let (best, best_value) = (line[0].1.clone(), solved.unwrap().value.unwrap());
+        assert!(once(passes(0)), "{:?}", passes(0));
+        (session.quiet, session.printer) = (false, Some(printer));
+        let before = lines();
+        let (gains, gap, _) = session.review_endgame(&best, false).unwrap().unwrap();
+        assert!(once(passes(before)), "{:?}", passes(before));
+        assert_eq!((gains, gap), (best_value.to_string(), 0.0));
+        let mut others = 0;
+        for play in plays.iter().filter(|play| !same_move(play, &best)) {
+            let held = (play.clone(), false);
+            let (after, after_how) = session
+                .played_endgame(&state, &held, &limits, None)
+                .unwrap();
+            assert_eq!(after_how, "exactly");
+            let before = lines();
+            let (gains, gap, _) = session.review_endgame(play, false).unwrap().unwrap();
+            assert!(once(passes(before)), "{:?}", passes(before));
+            assert_eq!(gains, after.unwrap().to_string());
+            assert_eq!(gap, best_value.as_f64() - after.unwrap().as_f64());
+            others += 1;
+        }
+        assert!(others > 1, "{others}");
+        // a move no root holds: a phony that stood, 13A .AT., and the same
+        // withdrawn, a scoreless turn where challenges are not passes, else a
+        // pass; each as a solve after it finds it
+        let phony = movegen::Play::Place {
+            down: false,
+            lane: 12,
+            idx: 0,
+            word: [0, 1, 20, 0][..].into(),
+            score: equity::Points::new(9).scaled(),
+        };
+        let mut passing = session_of(|rules| rules.challenges_are_passes = true);
+        run(&mut passing, "new 7").unwrap();
+        small_endgame(&mut passing, (0, 0));
+        let check = |session: &mut Session, withdrawn: bool| {
+            let held = (phony.clone(), withdrawn);
+            let (after, _) = session
+                .played_endgame(&state, &held, &limits, None)
+                .unwrap();
+            let (gains, ..) = session.review_endgame(&phony, withdrawn).unwrap().unwrap();
+            assert_eq!(gains, after.unwrap().to_string(), "{withdrawn}");
+        };
+        check(&mut session, false);
+        check(&mut session, true);
+        check(&mut passing, true);
+    }
+
+    #[test]
+    #[inline]
     fn an_endgame_values_a_move_played() {
         // each move the solve makes, played, is worth what the solve finds it
         // worth: with no scoreless turn before it, and after a pass, where a
@@ -12829,7 +12914,7 @@ mod tests {
         for args in [&["sim"][..], &["sim", "x"], &["sim", "9", "gap"], &["what"]] {
             let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
             let refused = session.review(&args, &mut Vec::new()).unwrap_err();
-            assert_eq!(refused.to_string(), "review [sim N]");
+            assert_eq!(refused.to_string(), "review [sim N] [endgame]");
         }
     }
 }

@@ -1,23 +1,26 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{Ranked, Session, Turn, kept_text, same_move};
+use super::{Ranked, Session, Turn, kept_text, listened, same_move};
 use std::io::Write;
-use wolges::{error, move_picker, movegen, sim};
+use wolges::{endgame, error, move_picker, movegen, sim};
 
-const USAGE: &str = "review [sim N]";
+const USAGE: &str = "review [sim N] [endgame]";
 
 // what a review does beyond ranking each move by equity: a sim of so many
-// iterations of each move
+// iterations of each move, and a solve of each position whose bag is empty
 struct ReviewOptions {
     sim: Option<u64>,
+    endgame: bool,
 }
 
 // what a player's moves graded add up to: how many, the gaps to the best (the
-// sim's where it ran, else the static), and how many of them the sim graded
+// endgame's where it was solved, else the sim's where it ran, else the
+// static), and how many of them the sim and the endgame graded
 struct ReviewTotal {
     graded: usize,
     gap: f64,
     by_sim: usize,
+    by_endgame: usize,
 }
 
 impl ReviewTotal {
@@ -27,14 +30,16 @@ impl ReviewTotal {
             graded: 0,
             gap: 0.0,
             by_sim: 0,
+            by_endgame: 0,
         }
     }
 }
 
-// what graded a move: its rank by equity, or a sim
+// what graded a move: its rank by equity, a sim, or an endgame's solve
 enum Graded {
     Static,
     Sim,
+    Endgame,
 }
 
 impl Session {
@@ -42,13 +47,20 @@ impl Session {
     // session, the game shown here unmoved, each move whose rack is known
     // graded (review_move), a line each; then each player's total
     pub(super) fn review(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
-        let mut options = ReviewOptions { sim: None };
+        let mut options = ReviewOptions {
+            sim: None,
+            endgame: false,
+        };
         let mut rest = args;
         while !rest.is_empty() {
             let taken = match rest {
                 [word, n, ..] if word == "sim" => {
                     options.sim = Some(n.parse::<u64>().map_err(|_| USAGE)?);
                     2
+                }
+                [word, ..] if word == "endgame" => {
+                    options.endgame = true;
+                    1
                 }
                 _ => return Err(USAGE.into()),
             };
@@ -98,6 +110,7 @@ impl Session {
                 match by {
                     Graded::Static => {}
                     Graded::Sim => total.by_sim += 1,
+                    Graded::Endgame => total.by_endgame += 1,
                 }
             }
         }
@@ -109,8 +122,12 @@ impl Session {
                 "{nickname}: {} {moves} graded, {:.3} below the best in all",
                 total.graded, total.gap
             )?;
-            if options.sim.is_some() {
-                write!(out, ", {} by sim", total.by_sim)?;
+            if options.sim.is_some() || options.endgame {
+                write!(
+                    out,
+                    ", {} by sim and {} by endgame",
+                    total.by_sim, total.by_endgame
+                )?;
             }
             writeln!(out)?;
         }
@@ -133,8 +150,9 @@ impl Session {
     // played with its score (a move taken back is ranked as the pass it left),
     // its rank by equity among its rack's moves, its gap to the best, and the
     // best with its leave; then with sim, its rank and gap in a sim against
-    // the field the shell's sim starts with. The gap it is graded by and what
-    // graded it, or none
+    // the field the shell's sim starts with; and with endgame, if the bag is
+    // empty, what it gains against the best by the endgame's one solve. The
+    // gap it is graded by and what graded it, or none
     fn review_move(
         &mut self,
         at: usize,
@@ -179,6 +197,16 @@ impl Session {
                 "     sim {iterations}: rank {rank} of {of}, gap {gap:.3}, best {best}"
             )?;
             graded = (gap, Graded::Sim);
+        }
+        if options.endgame
+            && let Some((gains, gap, best)) = self.review_endgame(&turn.play, withdrawn)?
+        {
+            writeln!(
+                out,
+                "     endgame: gains {gains}, gap {:.3}, best {best}",
+                gap
+            )?;
+            graded = (gap, Graded::Endgame);
         }
         Ok(Some(graded))
     }
@@ -264,5 +292,55 @@ impl Session {
         // kept for the next sim on the same tables, as an ended sim is
         self.sim_kept = Some((self.sim_made_for, made));
         found
+    }
+
+    // with the bag empty (as an endgame sees it), of two players, what the
+    // move played (taken back, if withdrawn) gains on the spread, its gap to
+    // what the best gains, and the best as the solve found it with what it
+    // gains; none with tiles in the bag, or where the solve proved no value.
+    // One solve of the position before the move gives both, the move played
+    // searched first at its root (solve_within_first)
+    pub(super) fn review_endgame(
+        &mut self,
+        play: &movegen::Play,
+        withdrawn: bool,
+    ) -> error::Returns<Option<(String, f64, String)>> {
+        let state = self.endgame_state();
+        if !state.bag.is_empty() || state.players.len() != 2 {
+            return Ok(None);
+        }
+        let limits = endgame::Limits {
+            time: None,
+            states: None,
+            memory: self.memory.clone(),
+            clock: None,
+            stop: Some(self.pause),
+        };
+        let printer = self.printer.clone();
+        let mut solver = self.take_endgame_solver::<true>(&state, true)?;
+        let mut line = Vec::new();
+        let solved = listened(&mut solver, self.quiet, printer.as_ref(), |solver| {
+            solver.solve_within_first(state.turn, &limits, &mut None, (play, withdrawn))
+        })
+        .and_then(|solved| {
+            solver.collect_pv(state.turn, &mut line, &mut None)?;
+            Ok(solved)
+        });
+        self.keep_endgame_solver(solver)?;
+        let (solved, played) = solved?;
+        let (Some(best), Some(gains), Some((_, best_play))) =
+            (solved.value, played.value, line.first())
+        else {
+            return Ok(None);
+        };
+        let walk = self.walk_vocab()?;
+        let board_snapshot =
+            &movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
+        let best_text = format!(
+            "{} (gains {best})",
+            self.shown_play(best_play, board_snapshot)?
+        );
+        let gap = best.as_f64() - gains.as_f64();
+        Ok(Some((gains.to_string(), gap, best_text)))
     }
 }
