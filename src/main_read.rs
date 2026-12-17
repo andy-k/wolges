@@ -950,26 +950,17 @@ fn write_krt_header(
     Ok(())
 }
 
-// a tally's tiles: their labels with an alphabet, else their numbers joined by
-// commas
+// a tally's tiles, by their labels.
 #[inline]
 fn tally_tiles(
     tiles: &mut String,
     tally: &[u8],
-    alphabet: Option<&alphabet::Alphabet>,
+    alphabet: &alphabet::Alphabet,
 ) -> error::Returns<()> {
     tiles.clear();
     for (tile, &count) in (0u8..).zip(tally) {
         for _ in 0..count {
-            match alphabet {
-                Some(alphabet) => WolgesAlphabetLabelAllowBlank { alphabet }.label(tiles, tile)?,
-                None => {
-                    if !tiles.is_empty() {
-                        tiles.push(',');
-                    }
-                    write!(tiles, "{tile}")?;
-                }
-            }
+            WolgesAlphabetLabelAllowBlank { alphabet }.label(tiles, tile)?;
         }
     }
     Ok(())
@@ -980,7 +971,7 @@ fn tally_tiles(
 #[inline]
 fn do_krt(
     krt: &[u8],
-    alphabet: Option<&alphabet::Alphabet>,
+    alphabet: &alphabet::Alphabet,
     out: &mut impl std::io::Write,
 ) -> error::Returns<()> {
     let (rack_size, counts) = racks::RackTable::krt_header(krt);
@@ -1894,18 +1885,10 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             csv_out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
-        Task::Krt { krt, alphabet } => {
-            let alphabet = alphabet
-                .map(|name| {
-                    alphabet::make_alphabet_from(&name, &|path| Ok(std::fs::read_to_string(path)?))
-                })
-                .transpose()?;
+        Task::Krt { krt } => {
+            let alphabet = make_alphabet()?;
             let mut out = std::io::BufWriter::new(make_writer("-")?);
-            do_krt(
-                &read_to_end(&mut make_reader(&krt)?)?,
-                alphabet.as_ref(),
-                &mut out,
-            )?;
+            do_krt(&read_to_end(&mut make_reader(&krt)?)?, &alphabet, &mut out)?;
             out.into_inner().map_err(|e| e.into_error())?.done()?;
             Ok(())
         }
@@ -3283,15 +3266,12 @@ enum Task {
         #[arg(help = "the csv to write")]
         out: String,
     },
-    #[command(about = "read .krt (a rack table)")]
+    #[command(
+        about = "read .krt (a rack table), its tiles labeled by --tiles or --tiles-file (--tiles decimal or --tiles hex for their numbers)"
+    )]
     Krt {
         #[arg(help = "the rack table")]
         krt: String,
-        #[arg(
-            long,
-            help = "bundled tiles or an alphabet file, as --tiles takes, to label the tiles with (tile numbers if none)"
-        )]
-        alphabet: Option<String>,
     },
     #[command(about = "read kwg/kad file (dawg, or gaddag)")]
     Kwg {
@@ -3629,19 +3609,23 @@ mod tests {
         // racks of 2 from a bag of one tile 0 and two tile 1: by rank 1,1 (3
         // subracks) and 0,1 (4), each with its order as it is held
         let krt = [2, 2, 1, 2, 2, 3, 2, 1, 0, 3, 2, 1, 0];
-        let printed = |alphabet: Option<&alphabet::Alphabet>| {
+        let printed = |alphabet: &alphabet::Alphabet| {
             let mut out = Vec::new();
             do_krt(&krt, alphabet, &mut out).unwrap();
             String::from_utf8(out).unwrap()
         };
         let header = "rack size 2\ntile kinds 2\ntile counts 1 2\n";
         assert_eq!(
-            printed(Some(&alphabet::make_english_alphabet())),
+            printed(&alphabet::make_english_alphabet()),
             format!("{header}0 AA 3 2 1 0\n1 ?A 4 3 2 1 0\n")
         );
         assert_eq!(
-            printed(None),
-            format!("{header}0 1,1 3 2 1 0\n1 0,1 4 3 2 1 0\n")
+            printed(&alphabet::make_decimal_alphabet()),
+            format!("{header}0 [1][1] 3 2 1 0\n1 [0][1] 4 3 2 1 0\n")
+        );
+        assert_eq!(
+            printed(&alphabet::make_hex_alphabet()),
+            format!("{header}0 0101 3 2 1 0\n1 0001 4 3 2 1 0\n")
         );
     }
 
