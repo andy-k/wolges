@@ -59,7 +59,7 @@ impl Session {
                 2
             }
             [square, at, ..] if square == "square" && listing.square.is_none() => {
-                let at = notation::parse_coord(at, dim).ok_or("no such square")?;
+                let at = notation::parse_coord(at, dim).ok_or("no such coordinate")?;
                 let (row, col) = if at.down {
                     (at.idx, at.lane)
                 } else {
