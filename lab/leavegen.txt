@@ -69,10 +69,13 @@ hong-kong-english, and the rest of GAME_CONFIGS in src/game_config.rs), and
 --preset-file a preset file instead, whose format is described where
 src/game_config.rs reads it; a name is never read as a file, nor a file taken
 as a name.
---tiles or --tiles-file, --board or --board-file, --rack-size, --players,
---bingo-bonus, --zeros-to-end, --passes-to-end, --exchange-limit, and
---exchanges each replace one part of the preset, --jumbled plays the anagram
-rules, and --kbwg reads a word graph in the wider format:
+--tiles or --tiles-file and --board or --board-file each replace one part of
+the preset, and each rules key of a preset file is a flag of its name taking
+its values, replacing the preset's: --rules (classic, jumbled for the anagram
+rules, woadwage, or jumbled-woadwage), --rack-size, --players, --bingo-bonus,
+--zeros-to-end, --passes-to-end, --zeros-can-end-empty-board,
+--challenges-are-passes, --exchanges-are-zeros, --exchanges, --exchange-limit,
+and --going-out-doubles. --kbwg reads a word graph in the wider format:
 
   cargo run --release --bin leave -- --preset french autoplay french.kwg - -
 
@@ -1063,7 +1066,7 @@ just built):
 
 The game is given the way leave takes it: --preset english (the default),
 --preset norwegian, --preset super-english, and any of leave's other game
-options such as --tiles or --jumbled. The leave table is compiled with --tiles
+options such as --tiles or --rules. The leave table is compiled with --tiles
 or --tiles-file if given, else the preset's tiles. Each trailing number is one
 generation's game count, so three numbers means three generations; append :N to
 a count to have autoplay gather N samples of every rack that generation. Run

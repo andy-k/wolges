@@ -2907,15 +2907,11 @@ impl Session {
                     preset: game_config::Source::Name(name),
                     tiles: None,
                     board: None,
-                    rack_size: None,
-                    jumbled,
-                    woadwage: false,
-                    players: None,
-                    bingo_bonus: None,
-                    zeros_to_end: None,
-                    passes_to_end: None,
-                    exchange_limit: None,
-                    exchanges: None,
+                    keys: if jumbled {
+                        &[("rules", "jumbled")]
+                    } else {
+                        &[]
+                    },
                 }
                 .make_game_config(&|path| Ok(std::fs::read_to_string(path)?))?;
                 self.use_rules(std::sync::Arc::new(game_config))?;

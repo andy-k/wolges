@@ -18473,20 +18473,12 @@ mod tests {
             &[&[1], &[2], &[20], &[8, 1]],
             &[&[1, 20], &[2, 1], &[8], &[1, 19]],
         ];
-        for players in [3, 4] {
+        for players in [3u8, 4] {
             let gc = game_config::Options {
                 preset: game_config::Source::Name("english"),
                 tiles: None,
                 board: None,
-                rack_size: None,
-                jumbled: false,
-                woadwage: false,
-                players: Some(players),
-                bingo_bonus: None,
-                zeros_to_end: None,
-                passes_to_end: None,
-                exchange_limit: None,
-                exchanges: None,
+                keys: &[("players", &players.to_string())],
             }
             .make_game_config(&|_| Err("no files here".into()))
             .unwrap();
@@ -18559,15 +18551,7 @@ mod tests {
             preset: game_config::Source::Name("english"),
             tiles: None,
             board: None,
-            rack_size: None,
-            jumbled: false,
-            woadwage: false,
-            players: Some(3),
-            bingo_bonus: None,
-            zeros_to_end: None,
-            passes_to_end: None,
-            exchange_limit: None,
-            exchanges: None,
+            keys: &[("players", "3")],
         }
         .make_game_config(&|_| Err("no files here".into()))
         .unwrap();
@@ -20829,15 +20813,7 @@ mod tests {
             preset: game_config::Source::Name("english"),
             tiles: None,
             board: None,
-            rack_size: None,
-            jumbled: false,
-            woadwage: false,
-            players: None,
-            bingo_bonus: None,
-            zeros_to_end: Some(12),
-            passes_to_end: None,
-            exchange_limit: Some(1),
-            exchanges: None,
+            keys: &[("zeros-to-end", "12"), ("exchange-limit", "1")],
         }
         .make_game_config(&|_: &str| Err("no files".into()))
         .unwrap();

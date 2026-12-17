@@ -48,44 +48,51 @@ pub struct GameArgs {
         help = "a board file, instead of the preset's board"
     )]
     board_file: Option<String>,
-    #[arg(long, help = "the rack size, instead of the preset's")]
-    rack_size: Option<u8>,
-    #[arg(long, help = "jumbled rules; the word graph is then a .kad")]
-    jumbled: bool,
-    #[arg(
-        long,
-        help = "woadwage rules: a word, or two words of the lexicon joined; jumbled with --jumbled"
-    )]
-    woadwage: bool,
-    #[arg(long, help = "the number of players, instead of the preset's")]
-    players: Option<u8>,
-    #[arg(
-        long,
-        value_name = "TILES:POINTS,...",
-        help = "the bonus by tiles played (none for no bonus), instead of the preset's"
-    )]
-    bingo_bonus: Option<String>,
-    #[arg(
-        long,
-        help = "the scoreless turns in a row that end a game (0: never), instead of the preset's"
-    )]
-    zeros_to_end: Option<u8>,
-    #[arg(
-        long,
-        help = "the passes in a row that end a game (0: never), instead of the preset's"
-    )]
-    passes_to_end: Option<u8>,
-    #[arg(
-        long,
-        help = "the fewest tiles the bag holds for an exchange, instead of the preset's"
-    )]
-    exchange_limit: Option<i16>,
-    #[arg(
-        long,
-        value_name = "N|unlimited",
-        help = "the exchanges each player may make, instead of the preset's"
-    )]
-    exchanges: Option<String>,
+    #[command(flatten)]
+    rules: RulesArgs,
+}
+
+// a flag for each rules key of a preset file, named as the key and taking the
+// values it takes, made from game_config::RULES_KEYS so the two cannot drift.
+pub struct RulesArgs {
+    keys: Vec<(&'static str, String)>,
+}
+
+impl clap::FromArgMatches for RulesArgs {
+    #[inline]
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        let mut rules = Self { keys: Vec::new() };
+        rules.update_from_arg_matches(matches)?;
+        Ok(rules)
+    }
+
+    #[inline]
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        for rules_key in game_config::RULES_KEYS {
+            if let Some(value) = matches.get_one::<String>(rules_key.key) {
+                self.keys.retain(|&(key, _)| key != rules_key.key);
+                self.keys.push((rules_key.key, value.clone()));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl clap::Args for RulesArgs {
+    #[inline]
+    fn augment_args(command: clap::Command) -> clap::Command {
+        command.args(game_config::RULES_KEYS.iter().map(|rules_key| {
+            clap::Arg::new(rules_key.key)
+                .long(rules_key.key)
+                .value_name(rules_key.values)
+                .help(format!("{}, instead of the preset's", rules_key.about))
+        }))
+    }
+
+    #[inline]
+    fn augment_args_for_update(command: clap::Command) -> clap::Command {
+        Self::augment_args(command)
+    }
 }
 
 // a part given by its file, else by its name.
@@ -108,15 +115,7 @@ impl GameArgs {
             },
             tiles: source(self.tiles.as_deref(), self.tiles_file.as_deref()),
             board: source(self.board.as_deref(), self.board_file.as_deref()),
-            rack_size: self.rack_size,
-            jumbled: self.jumbled,
-            woadwage: self.woadwage,
-            players: self.players,
-            bingo_bonus: self.bingo_bonus.as_deref(),
-            zeros_to_end: self.zeros_to_end,
-            passes_to_end: self.passes_to_end,
-            exchange_limit: self.exchange_limit,
-            exchanges: self.exchanges.as_deref(),
+            keys: &self.rules.keys,
         }
         .make_game_config(&|path| Ok(std::fs::read_to_string(path)?))
     }
