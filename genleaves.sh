@@ -256,27 +256,27 @@ fi
 # buildlex reads the leaves with the game's tiles: --tiles or --tiles-file,
 # else the preset's (a bundled preset's tiles have its name, less a jumbled-
 # or woadwage- in front, those presets playing another game on the same
-# tiles; a preset file names its own: a file if there is one, an absolute
-# path as it is and any other from the preset file's directory, as leave
-# reads it, else bundled tiles by that name)
+# tiles; a preset file names its own, bundled by tiles or a file by
+# tiles-file, an absolute path as it is and any other from the preset file's
+# directory, as leave reads it)
 if [ "$tiles_file" ]; then
   buildlex_tiles=(--tiles-file "$tiles_file")
 elif [ "$tiles" ]; then
   buildlex_tiles=(--tiles "$tiles")
 elif [ "$preset_file" ]; then
   preset_tiles="$(sed -n 's/^tiles //p' "$preset_file" | head -1)"
-  if [ ! "$preset_tiles" ]; then
+  preset_tiles_file="$(sed -n 's/^tiles-file //p' "$preset_file" | head -1)"
+  if [ "$preset_tiles_file" ]; then
+    case "$preset_tiles_file" in
+      /* | [A-Za-z]:[/\\]*) ;;
+      *) preset_tiles_file="$(dirname "$preset_file")/$preset_tiles_file" ;;
+    esac
+    buildlex_tiles=(--tiles-file "$preset_tiles_file")
+  elif [ "$preset_tiles" ]; then
+    buildlex_tiles=(--tiles "$preset_tiles")
+  else
     echo "$preset_file names no tiles: give --tiles or --tiles-file" >&2
     exit 1
-  fi
-  case "$preset_tiles" in
-    /* | [A-Za-z]:[/\\]*) preset_tiles_path="$preset_tiles" ;;
-    *) preset_tiles_path="$(dirname "$preset_file")/$preset_tiles" ;;
-  esac
-  if [ -f "$preset_tiles_path" ]; then
-    buildlex_tiles=(--tiles-file "$preset_tiles_path")
-  else
-    buildlex_tiles=(--tiles "$preset_tiles")
   fi
 else
   preset_tiles="${preset#jumbled-}"

@@ -1304,26 +1304,6 @@ pub fn make_board_layout_from_file(
     Ok(BoardLayout::new_static_from_text(&text).map_err(|e| error::new(format!("{path}: {e}")))?)
 }
 
-// a bundled board layout by its name, else the text read_file returns for it.
-#[inline]
-pub fn make_board_layout_from(
-    name_or_path: &str,
-    read_file: &impl Fn(&str) -> error::Returns<String>,
-) -> error::Returns<BoardLayout> {
-    match make_board_layout_by_name(name_or_path) {
-        Some(board_layout) => Ok(board_layout),
-        None => {
-            let text = read_file(name_or_path).map_err(|e| {
-                error::new(format!(
-                    "{name_or_path:?} is not a bundled board or a readable file: {e}"
-                ))
-            })?;
-            Ok(BoardLayout::new_static_from_text(&text)
-                .map_err(|e| error::new(format!("{name_or_path}: {e}")))?)
-        }
-    }
-}
-
 #[cfg(test)]
 #[inline]
 pub fn make_test_board_layout(
@@ -1467,7 +1447,7 @@ mod tests {
 
     #[test]
     #[inline]
-    fn a_board_is_a_name_or_else_a_file() {
+    fn a_board_name_is_bundled_and_a_file_is_read() {
         let read_file = |path: &str| -> error::Returns<String> {
             match path {
                 "tiny.txt" => Ok("star 0 1\n|- |\n| '|\n".into()),
@@ -1476,25 +1456,33 @@ mod tests {
             }
         };
         assert!(same_layout(
-            &make_board_layout_from("super", &read_file).unwrap(),
+            &make_board_layout_named("super").unwrap(),
             &make_super_board_layout()
         ));
         assert_eq!(
-            make_board_layout_from("tiny.txt", &read_file)
+            (make_board_layout_from_file("tiny.txt", &read_file)
                 .unwrap()
-                .dim()
-                .cols,
+                .dim())
+            .cols,
             2
         );
-        let unread = make_board_layout_from("round", &read_file)
+        let unnamed = make_board_layout_named("tiny.txt")
             .err()
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("\"round\" is not a bundled board"),
+            unnamed.starts_with("\"tiny.txt\" is not a bundled board"),
+            "{unnamed}"
+        );
+        let unread = (make_board_layout_from_file("super", &read_file))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            unread.starts_with("\"super\" is not a readable file"),
             "{unread}"
         );
-        let unparsed = make_board_layout_from("starless.txt", &read_file)
+        let unparsed = (make_board_layout_from_file("starless.txt", &read_file))
             .err()
             .unwrap()
             .to_string();

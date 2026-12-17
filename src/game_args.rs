@@ -22,26 +22,26 @@ pub struct GameArgs {
     )]
     preset_file: Option<String>,
     #[arg(
-        long,
+        long = game_config::TILES_KEY,
         value_name = "NAME",
         help = "bundled tiles, by their name, instead of the preset's"
     )]
     tiles: Option<String>,
     #[arg(
-        long,
+        long = game_config::TILES_FILE_KEY,
         value_name = "FILE",
         conflicts_with = "tiles",
         help = "a tiles file, instead of the preset's tiles"
     )]
     tiles_file: Option<String>,
     #[arg(
-        long,
+        long = game_config::BOARD_KEY,
         value_name = "NAME",
         help = "a bundled board, by its name, instead of the preset's"
     )]
     board: Option<String>,
     #[arg(
-        long,
+        long = game_config::BOARD_FILE_KEY,
         value_name = "FILE",
         conflicts_with = "board",
         help = "a board file, instead of the preset's board"
