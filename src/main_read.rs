@@ -3469,7 +3469,13 @@ enum Task {
         word_list: String,
         #[arg(help = "the wmp to write")]
         out: String,
-        #[arg(long, value_enum, default_value = "3", help = "the wmp version")]
+        #[arg(
+            long = "wmp-format",
+            value_name = "N",
+            value_enum,
+            default_value = "3",
+            help = "the wmp version"
+        )]
         wmp: WmpVersion,
         #[arg(
             long,
