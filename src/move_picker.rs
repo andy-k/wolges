@@ -5314,7 +5314,8 @@ mod tests {
                 };
                 assert_eq!(*bot_level, level);
                 // tilt_by_rng's range for the level
-                let lo = move_filter::TILT_DENOM / 2 - i32::from(level) * 102;
+                let lo =
+                    move_filter::TILT_DENOM / 2 - i32::from(level) * (move_filter::TILT_DENOM / 10);
                 assert!((lo..move_filter::TILT_DENOM).contains(&tilt.tilt_factor));
                 drawn.push(tilt.tilt_factor);
             }

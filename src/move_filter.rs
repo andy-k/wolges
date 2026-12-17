@@ -148,13 +148,14 @@ impl<'a> Tilt<'a> {
     pub fn tilt_to(&mut self, new_tilt_factor: i32, bot_level: i8) {
         self.tilt_factor = new_tilt_factor.clamp(0, TILT_DENOM);
 
-        self.leave_scale = (i32::from(bot_level) * 102 + TILT_DENOM - self.tilt_factor)
+        self.leave_scale = (i32::from(bot_level) * (TILT_DENOM / 10) + TILT_DENOM
+            - self.tilt_factor)
             .clamp(0, LEAVE_SCALE_DENOM);
     }
 
     #[inline(always)]
     pub fn tilt_by_rng<R: Rng + ?Sized>(&mut self, rng: &mut R, bot_level: i8) {
-        let lo = TILT_DENOM / 2 - i32::from(bot_level) * 102;
+        let lo = TILT_DENOM / 2 - i32::from(bot_level) * (TILT_DENOM / 10);
         self.tilt_to(rng.random_range(lo..TILT_DENOM), bot_level);
     }
 
