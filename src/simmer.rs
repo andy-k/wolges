@@ -37,16 +37,19 @@ pub(crate) fn choose(n: u16, k: u16) -> u128 {
     (0..u128::from(k)).fold(1, |a, i| a * (u128::from(n) - i) / (i + 1))
 }
 
-pub(crate) fn each_draw(
+// each draw of k tiles from tally (a count a letter, from letter at on), after
+// the tiles in cur, with its ways (w times the ways of each letter's count),
+// handed to f
+pub(crate) fn each_draw_with(
     tally: &[u8],
     k: u8,
     at: usize,
     cur: &mut Vec<u8>,
     w: u128,
-    out: &mut Vec<(Vec<u8>, u128)>,
+    f: &mut impl FnMut(&[u8], u128),
 ) {
     if k == 0 {
-        out.push((cur.clone(), w));
+        f(cur, w);
         return;
     }
     if at >= tally.len() {
@@ -56,13 +59,13 @@ pub(crate) fn each_draw(
         for _ in 0..j {
             cur.push(at as u8);
         }
-        each_draw(
+        each_draw_with(
             tally,
             k - j,
             at + 1,
             cur,
             w * choose(u16::from(tally[at]), u16::from(j)),
-            out,
+            f,
         );
         cur.truncate(cur.len() - j as usize);
     }
@@ -446,6 +449,7 @@ pub struct Simmer<
     emptying_search: Option<EmptyingSearch>,
     exact_emptying: bool,
     exact_rows: Vec<(movegen::Play, Option<std::sync::Arc<ExactRow>>)>,
+    deals: DealList, // the last emptying_deals, and its room
     endgame_plies: Option<std::num::NonZeroU8>, // the decision's search plies
     searcher: Searcher<G, JUMPS, ANY_SIDE>,
     search_scratch: (Vec<u8>, Vec<u8>), // a board and a rack after a move
@@ -469,6 +473,42 @@ pub struct Simmer<
     room: endgame::Room,                  // the request's limit, for its lists
 
     rng: R,
+}
+
+// what emptying_deals lists, kept for the next list: each rack, a count a
+// letter (letters to a rack, in one row), with its chance; and the room it
+// lists them in: the tiles unseen, those left after a kept leave, the leave
+// held, a draw, and each deal found (in found and found_chances) before deals
+// of the same rack are summed, in the order of order
+struct DealList {
+    letters: usize,
+    racks: Vec<u8>,
+    chances: Vec<f64>,
+    pool: Vec<u8>,
+    left: Vec<u8>,
+    held: Vec<u8>,
+    drawn: Vec<u8>,
+    found: Vec<u8>,
+    found_chances: Vec<f64>,
+    order: Vec<usize>,
+}
+
+impl DealList {
+    // the DealList holding nothing
+    fn empty() -> Self {
+        Self {
+            letters: 0,
+            racks: Vec::new(),
+            chances: Vec::new(),
+            pool: Vec::new(),
+            left: Vec::new(),
+            held: Vec::new(),
+            drawn: Vec::new(),
+            found: Vec::new(),
+            found_chances: Vec::new(),
+            order: Vec::new(),
+        }
+    }
 }
 
 // the most tiles off the start board, blanks aside, a census is taken over
@@ -578,6 +618,7 @@ impl<
             emptying_search,
             exact_emptying,
             exact_rows: Vec::new(),
+            deals: DealList::empty(),
             endgame_plies: None,
             searcher: Searcher {
                 kept: None,
@@ -1049,12 +1090,13 @@ impl<
     // holds put back where the tiles unseen have them, the rest drawn from
     // those left, every draw alike; the blanks' strata keep each rack's
     // chance), in the order of the counts. The bag holds what the opponent
-    // does not, and the mover draws it all. None for any other play
+    // does not, and the mover draws it all: how many, each read by listed_deal
+    // and dealt by deal_listed until the next call. None for any other play
     pub fn emptying_deals(
-        &self,
+        &mut self,
         game_config: &game_config::GameConfig,
         play: &movegen::Play,
-    ) -> Option<Vec<(Vec<u8>, f64)>> {
+    ) -> Option<usize> {
         let state = &self.initial_game_state;
         if state.players.len() != 2 || !may_empty(state, play) {
             return None;
@@ -1065,16 +1107,32 @@ impl<
             return None;
         }
         let rack_len = state.players[seat].rack.len();
-        let mut pool = vec![0u8; game_config.alphabet().len() as usize];
+        let letters = game_config.alphabet().len() as usize;
+        let DealList {
+            letters: list_letters,
+            racks,
+            chances,
+            pool,
+            left,
+            held,
+            drawn,
+            found,
+            found_chances,
+            order,
+        } = &mut self.deals;
+        *list_letters = letters;
+        pool.clear();
+        pool.resize(letters, 0);
         for &tile in (state.bag.as_slice().iter()).chain(&state.players[seat].rack) {
             pool[usize::from(tile)] += 1;
         }
-        let mut deals = std::collections::BTreeMap::<Vec<u8>, f64>::new();
-        let mut left = vec![0u8; pool.len()];
-        let mut draws = Vec::new();
+        found.clear();
+        found_chances.clear();
         let mut add = |leave: &mut dyn Iterator<Item = u8>, chance: f64| {
-            left.copy_from_slice(&pool);
-            let mut held = vec![0u8; pool.len()];
+            left.clear();
+            left.extend_from_slice(pool);
+            held.clear();
+            held.resize(letters, 0);
             let mut kept = 0;
             for tile in leave.take(rack_len) {
                 let tile = usize::from(tile);
@@ -1089,15 +1147,15 @@ impl<
             let draw = (rack_len - kept) as u8;
             let unseen = left.iter().map(|&n| u16::from(n)).sum::<u16>();
             let all = choose(unseen, u16::from(draw)) as f64;
-            draws.clear();
-            each_draw(&left, draw, 0, &mut Vec::new(), 1, &mut draws);
-            for (tiles, ways) in &draws {
-                let mut rack = held.clone();
+            drawn.clear();
+            each_draw_with(left, draw, 0, drawn, 1, &mut |tiles, ways| {
+                let at = found.len();
+                found.extend_from_slice(held);
                 for &tile in tiles {
-                    rack[usize::from(tile)] += 1;
+                    found[at + usize::from(tile)] += 1;
                 }
-                *deals.entry(rack).or_insert(0.0) += chance * (*ways as f64) / all;
-            }
+                found_chances.push(chance * (ways as f64) / all);
+            });
         };
         match (self.kept.iter()).find(|kept| usize::from(kept.seat) == seat) {
             Some(KeptLeaves {
@@ -1123,13 +1181,38 @@ impl<
             }
             _ => add(&mut std::iter::empty(), 1.0),
         }
-        Some(deals.into_iter().collect())
+        // the deals of a rack summed in the order found, from zero, the racks
+        // in order of their counts
+        let rack = |i: usize| &found[i * letters..(i + 1) * letters];
+        order.clear();
+        order.extend(0..found_chances.len());
+        order.sort_unstable_by(|&a, &b| rack(a).cmp(rack(b)).then(a.cmp(&b)));
+        racks.clear();
+        chances.clear();
+        for &i in order.iter() {
+            if chances.is_empty() || racks[racks.len() - letters..] != *rack(i) {
+                racks.extend_from_slice(rack(i));
+                chances.push(0.0);
+            }
+            *chances.last_mut().unwrap() += found_chances[i];
+        }
+        Some(chances.len())
     }
 
-    // the iteration's deal set as given: the opponent of a game of two holds
-    // rack (a count a letter), the bag the rest of the tiles unseen, as
-    // emptying_deals lists them; the mover's rack as prepared
-    pub fn deal_exactly(&mut self, rack: &[u8]) -> error::Returns<()> {
+    // the deal emptying_deals lists at i: the opponent's rack, a count a
+    // letter, and its chance
+    pub fn listed_deal(&self, i: usize) -> (&[u8], f64) {
+        let letters = self.deals.letters;
+        let rack = &self.deals.racks[i * letters..(i + 1) * letters];
+        (rack, self.deals.chances[i])
+    }
+
+    // the iteration's deal set as emptying_deals lists it at i: the opponent
+    // of a game of two holds that rack (a count a letter), the bag the rest of
+    // the tiles unseen; the mover's rack as prepared. Its chance
+    pub fn deal_listed(&mut self, i: usize) -> error::Returns<f64> {
+        let letters = self.deals.letters;
+        let rack = &self.deals.racks[i * letters..(i + 1) * letters];
         let state = &mut self.initial_game_state;
         let seat = 1 - usize::from(state.turn);
         self.lane_bests.clear();
@@ -1146,7 +1229,7 @@ impl<
             }
         }
         self.final_scores[seat] = i32::try_from(player.rack.len())?;
-        Ok(())
+        Ok(self.deals.chances[i])
     }
 
     // the next seat draws the rest of its rack holding k blanks, k the count

@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{bites, equity, error, fash, kwg, movegen, zone};
-use crate::simmer::each_draw;
+use crate::simmer::each_draw_with;
 
 #[inline(always)]
 fn placed(word: &[u8]) -> impl Iterator<Item = u8> + '_ {
@@ -176,6 +176,20 @@ impl Threats {
             })
             .max()
     }
+}
+
+// each draw of k tiles from tally (each_draw_with), with its ways, in out
+fn each_draw(
+    tally: &[u8],
+    k: u8,
+    at: usize,
+    cur: &mut Vec<u8>,
+    w: u128,
+    out: &mut Vec<(Vec<u8>, u128)>,
+) {
+    each_draw_with(tally, k, at, cur, w, &mut |cur, w| {
+        out.push((cur.to_vec(), w))
+    });
 }
 
 struct Draws {
