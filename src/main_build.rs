@@ -169,28 +169,22 @@ struct LeaveRecord<T> {
 // the first record, in the input's order, whose leave an earlier one had, of
 // these records sorted by leave and then by position
 #[inline]
-fn first_duplicate<T>(sorted: &[LeaveRecord<T>]) -> Option<u64> {
+fn first_duplicate<T>(sorted: &[LeaveRecord<T>]) -> Option<&LeaveRecord<T>> {
     sorted
         .windows(2)
         .filter(|pair| pair[0].leave == pair[1].leave)
-        .map(|pair| pair[1].position)
-        .min()
+        .map(|pair| &pair[1])
+        .min_by_key(|leave_record| leave_record.position)
 }
 
-// the error a duplicate record gives, read again from the input at its
-// position
+// the error a duplicate record gives, its leave in tile order
 #[inline(never)]
-fn duplicate_error(input: &[u8], position: u64) -> error::BoxAnyError {
-    let mut record = csv::StringRecord::new();
-    let read = csv::ReaderBuilder::new()
-        .has_headers(false)
-        .flexible(true)
-        .from_reader(&input[position as usize..])
-        .read_record(&mut record);
-    match read {
-        Ok(true) => error::new(format!("duplicate record {}", &record[0])).into(),
-        _ => error::new(format!("duplicate record at byte {position}")).into(),
-    }
+fn duplicate_error<T>(alph: &alphabet::Alphabet, duplicate: &LeaveRecord<T>) -> error::BoxAnyError {
+    error::new(format!(
+        "duplicate record {}",
+        alph.fmt_rack(&duplicate.leave[..])
+    ))
+    .into()
 }
 
 // the records sorted by leave and then by position
@@ -251,13 +245,13 @@ fn read_leave_records<T>(
                 // a duplicate before this record is the first error
                 sort_leave_records(&mut records);
                 return Err(first_duplicate(&records)
-                    .map_or(e, |position| duplicate_error(input, position)));
+                    .map_or(e, |duplicate| duplicate_error(alph, duplicate)));
             }
         }
     }
     sort_leave_records(&mut records);
-    if let Some(position) = first_duplicate(&records) {
-        return Err(duplicate_error(input, position));
+    if let Some(duplicate) = first_duplicate(&records) {
+        return Err(duplicate_error(alph, duplicate));
     }
     Ok(records
         .into_iter()
