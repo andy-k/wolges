@@ -4,8 +4,9 @@
 // themselves, which save writes out and source replays to build the same state
 // again
 
+use crate::streams::Streams as _;
 use crate::{endgame_watch, run_line};
-use rand::{Rng, SeedableRng};
+use rand::{Rng, RngExt, SeedableRng};
 use std::io::Write;
 use wolges::{
     alphabet, census, display, endgame, equity, error, fash, game_config, game_state, infer, klv,
@@ -939,7 +940,6 @@ pub struct Session {
     racks_given: Vec<bool>,          // by player, whether its rack is given
     names: Vec<(String, String)>,    // a player's nickname and full name
     default_names: Vec<(String, String)>, // a new game's names
-    rotations: usize,                // players moved on at the next new
     challenge_rule: ChallengeRule,
     public_view: bool, // a sim's inference knows neither rack, as an annotator
     peg: PegSettings,  // how an endgame searches with tiles in the bag
@@ -1168,7 +1168,19 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "start a new game as new does, its players keeping this game's names",
             ),
             (
-                "position FEN --scores POINTS POINTS --turn N --zeros ZEROS --passes PASSES --exchanges EXCHANGES EXCHANGES [--seed SEED]",
+                "new --rotate N [SEED]",
+                "start a new game as new does, player N + 1 to start (N taken mod the players, never below 0: -1 the last player), every player's kind (human, given, or bot), names, and default names moved with it so that it is player 1, and the players after it next; the tiles dealt are new's",
+            ),
+            (
+                "new --swap [SEED]",
+                "start a new game as new --rotate 1 does: player 2 to start, player 1 last",
+            ),
+            (
+                "new --random [SEED]",
+                "start a new game as new --rotate R does, R drawn from 0 to the players less 1 from the seed, apart from the tiles it deals; logged with the R drawn",
+            ),
+            (
+                "position FEN --scores POINTS... --turn N --zeros ZEROS --passes PASSES --exchanges EXCHANGES... [--seed SEED]",
                 "start a new game from a position typed in whole: FEN its rows top to bottom, a / between rows, each its tiles (a blank in lowercase) and a number for each run of empty squares; each player's score; player N to move; the scoreless turns and the passes in a row so far; and the exchanges each player has made; its racks dealt from a bag shuffled from SEED (a random one if not given), rack setting them as at any game's start",
             ),
             (
@@ -1202,10 +1214,6 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (
                 "nick --default N NAME [--nick NICK]",
                 "name player N so in each new game from now on (pN and player N at first)",
-            ),
-            (
-                "rotate",
-                "every player's kind (human, given, or bot), names, and default names move one player on, the last player's to player 1, from the next new (the names kept by new --same only: new names each player by its default names)",
             ),
         ],
     ),
@@ -1834,7 +1842,6 @@ impl Session {
             default_names: (0..usize::from(game_config.num_players()))
                 .map(player_name)
                 .collect(),
-            rotations: 0,
             challenge_rule: ChallengeRule::Bonus {
                 points: 5,
                 per_word: true,
@@ -3275,7 +3282,13 @@ impl Session {
             Command::Setup(commands::SetupCommand::Position(typed)) => {
                 self.position_command(typed)?
             }
-            Command::Setup(commands::SetupCommand::New { same, seed }) => {
+            Command::Setup(commands::SetupCommand::New {
+                same,
+                rotate,
+                swap,
+                random,
+                seed,
+            }) => {
                 // with --same, the players keep this game's names; else they
                 // take their default names
                 let same = *same;
@@ -3283,12 +3296,28 @@ impl Session {
                     None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
                     Some(seed) => seed,
                 };
-                // the players rotate moved on, their names and default names
-                // with them, put back if the game is not made
-                let rotations = std::mem::take(&mut self.rotations) % self.players.len();
-                self.players.rotate_right(rotations);
-                self.names.rotate_right(rotations);
-                self.default_names.rotate_right(rotations);
+                // --rotate N: player N + 1 (N taken mod the players, never
+                // below 0) starts, every player moved on so that it is player
+                // 1; --swap is --rotate 1, --random a rotation drawn from the
+                // seed's stream 1 (Streams), the deal drawing from the seed
+                // itself, so that the tiles dealt are the same whatever the
+                // rotation
+                let count = self.players.len();
+                let rotate = match (*rotate, *swap, *random) {
+                    (Some(n), _, _) => n,
+                    (None, true, _) => 1,
+                    (None, false, true) => {
+                        let mut pick = GameRng::from_stream(seed, 1);
+                        pick.random_range(0..count) as i64
+                    }
+                    (None, false, false) => 0,
+                };
+                let rotations = rotate.rem_euclid(count as i64) as usize;
+                // the players' kinds, names, and default names moved with
+                // them, put back if the game is not made
+                self.players.rotate_left(rotations);
+                self.names.rotate_left(rotations);
+                self.default_names.rotate_left(rotations);
                 if let Err(e) = self.change(|game| {
                     *game = Some(Game {
                         seed,
@@ -3303,10 +3332,9 @@ impl Session {
                     });
                     Ok(())
                 }) {
-                    self.players.rotate_left(rotations);
-                    self.names.rotate_left(rotations);
-                    self.default_names.rotate_left(rotations);
-                    self.rotations = rotations;
+                    self.players.rotate_right(rotations);
+                    self.names.rotate_right(rotations);
+                    self.default_names.rotate_right(rotations);
                     self.rebuild()?;
                     return Err(e);
                 }
@@ -3316,7 +3344,12 @@ impl Session {
                 // no list of moves shown is of the new game
                 self.listed = None;
                 self.board()?;
-                format!("new {}{seed}", if same { "--same " } else { "" })
+                // logged with the rotation it took, so that a replay takes it
+                let same = if same { "--same " } else { "" };
+                match rotate {
+                    0 => format!("new {same}{seed}"),
+                    rotate => format!("new {same}--rotate {rotate} {seed}"),
+                }
             }
             Command::Setup(commands::SetupCommand::Nonstandard { on }) => {
                 let on = *on == commands::OnOff::On;
@@ -3742,13 +3775,6 @@ impl Session {
                 };
                 names[n - 1] = (nickname, full);
                 // logged, but no position changes: what is found of it stays
-                self.log.push(line);
-                return Ok(());
-            }
-            Command::Setup(commands::SetupCommand::Rotate) => {
-                self.rotations += 1;
-                // logged; the players move at the next new, so the position
-                // shown, and what is found of it, stay
                 self.log.push(line);
                 return Ok(());
             }
@@ -9683,19 +9709,14 @@ pub(crate) mod tests {
         assert_eq!(first.rack_text(0, &[1, 2, 0]), "AB?");
     }
 
+    // new --rotate N starts with player N + 1 (N mod the players, never below
+    // 0), every player's kind, names, and default names moved with it so that
+    // it is player 1; --swap is --rotate 1, --random a rotation drawn apart
+    // from the deal: each deals the tiles new does, and is logged with the
+    // rotation it took, so that its log replays it
     #[test]
     #[inline]
-    fn rotate_moves_every_player_one_on_from_the_next_new() {
-        let mut first = session();
-        for line in [
-            "player 2 bot deft --tilt 2",
-            "new 7",
-            "nick 1 a",
-            "nick 2 b",
-            "rotate",
-        ] {
-            run(&mut first, line).unwrap();
-        }
+    fn new_rotates_the_players_so_that_the_one_named_starts() {
         let named = |session: &Session| {
             session
                 .names
@@ -9703,33 +9724,70 @@ pub(crate) mod tests {
                 .map(|(nickname, _)| nickname.clone())
                 .collect::<Vec<_>>()
         };
-        // the player's bot, its settings and all, moves with the player
+        let racks = |session: &Session| {
+            let state = &session.state;
+            let racks = state.players.iter().map(|player| player.rack.clone());
+            (racks.collect::<Vec<_>>(), state.bag.as_slice().to_vec())
+        };
+        // two players: player 2 a bot
+        let mut first = session();
+        for line in [
+            "player 2 bot deft --tilt 2",
+            "new 7",
+            "nick 1 a",
+            "nick 2 b",
+        ] {
+            run(&mut first, line).unwrap();
+        }
         let PlayerKind::Bot(bot) = &first.players[1] else {
             panic!("no bot");
         };
         let args = bot.args.clone();
         assert!(args.tilt.is_some());
         let the_bot = |kind: &PlayerKind| matches!(kind, PlayerKind::Bot(bot) if bot.args.words() == args.words());
-        // the game shown is not changed until the next new
+        run(&mut first, "new --same --rotate 1 7").unwrap();
+        assert!(the_bot(&first.players[0]) && matches!(first.players[1], PlayerKind::Human));
+        assert_eq!(named(&first), ["b", "a"]);
+        run(&mut first, "new --same --swap 7").unwrap();
         assert!(matches!(first.players[0], PlayerKind::Human) && the_bot(&first.players[1]));
         assert_eq!(named(&first), ["a", "b"]);
-        // the players' names move with them, kept by new --same
-        run(&mut first, "new --same 7").unwrap();
-        assert!(the_bot(&first.players[0]) && matches!(first.players[1], PlayerKind::Human));
-        assert_eq!(named(&first), ["b", "a"]);
-        // as many rotates as players bring every player back
-        for line in ["rotate", "rotate", "new --same 7"] {
-            run(&mut first, line).unwrap();
+        // three players: 0, 1, -1, and 4 (as 1)
+        for (rotate, order) in [
+            ("--rotate 0", ["p1", "p2", "p3"]),
+            ("--rotate 1", ["p2", "p3", "p1"]),
+            ("--rotate -1", ["p3", "p1", "p2"]),
+            ("--rotate 4", ["p2", "p3", "p1"]),
+            ("--swap", ["p2", "p3", "p1"]),
+        ] {
+            let mut three = session();
+            run(&mut three, "preset english --players 3").unwrap();
+            run(&mut three, &format!("new {rotate} 42")).unwrap();
+            assert_eq!(named(&three), order, "{rotate}");
         }
-        assert!(the_bot(&first.players[0]) && matches!(first.players[1], PlayerKind::Human));
-        assert_eq!(named(&first), ["b", "a"]);
-        // the default names move with the players too, so that new names each
-        // player by the default names moved on
-        for line in ["nick --default 1 c", "rotate", "new 7"] {
-            run(&mut first, line).unwrap();
+        // the same tiles whatever the rotation: only the players' order moves
+        let mut plain = session();
+        run(&mut plain, "preset english --players 3").unwrap();
+        run(&mut plain, "new 42").unwrap();
+        for rotate in ["--swap", "--random", "--rotate 2"] {
+            let mut rotated = session();
+            run(&mut rotated, "preset english --players 3").unwrap();
+            run(&mut rotated, &format!("new {rotate} 42")).unwrap();
+            assert_eq!(racks(&rotated), racks(&plain), "{rotate}");
         }
-        assert!(matches!(first.players[0], PlayerKind::Human) && the_bot(&first.players[1]));
-        assert_eq!(named(&first), ["p1", "c"]);
+        // --random logs the rotation it drew, which replays it
+        let mut drawn = session();
+        run(&mut drawn, "preset english --players 3").unwrap();
+        run(&mut drawn, "new --random 42").unwrap();
+        let logged = log_of(&drawn).last().unwrap().clone();
+        assert!(
+            logged == "new 42" || logged.starts_with("new --rotate "),
+            "{logged}"
+        );
+        let mut again = session();
+        run(&mut again, "preset english --players 3").unwrap();
+        run(&mut again, &logged).unwrap();
+        assert_eq!(named(&again), named(&drawn));
+        assert_eq!(racks(&again), racks(&drawn));
     }
 
     #[test]

@@ -21,11 +21,13 @@ use wolges::{
 mod game_args;
 mod leave_shared;
 mod run_line;
+mod streams;
 use leave_shared::{
-    BulkGenerator, CompareMoveGenerator, GameRng, Streams, boxed_stdout_or_stderr, census_mix64,
-    claim_output_path, compare_hasty_params, lexicon_holds, make_reader, read_klv, read_kwg,
-    run_stamp, seed_or_random, use_writer, write_run_line, write_whole,
+    BulkGenerator, CompareMoveGenerator, GameRng, boxed_stdout_or_stderr, claim_output_path,
+    compare_hasty_params, lexicon_holds, make_reader, read_klv, read_kwg, run_stamp,
+    seed_or_random, use_writer, write_run_line, write_whole,
 };
+use streams::{Streams, census_mix64};
 use wolges::move_picker::{
     PlayerParams, PlayerPicker, checked_rounded_millipoints, picker_name, player_picker,
 };

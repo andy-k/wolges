@@ -87,6 +87,13 @@ pub(crate) enum SetupCommand {
         #[arg(long)]
         #[arg(overrides_with = "same_twin")]
         same: bool,
+        #[arg(long, value_name = "N", allow_negative_numbers = true)]
+        #[arg(conflicts_with_all = ["swap", "random"])]
+        rotate: Option<i64>,
+        #[arg(long, conflicts_with = "random")]
+        swap: bool,
+        #[arg(long)]
+        random: bool,
         seed: Option<u64>,
     },
     Challenges {
@@ -113,7 +120,6 @@ pub(crate) enum SetupCommand {
         #[arg(long, value_name = "NICK")]
         nick: Option<String>,
     },
-    Rotate,
 }
 
 // the commands of the moves of a game, and moving through them
@@ -1349,6 +1355,12 @@ mod tests {
     #[test]
     fn quote_takes_any_words() {
         assert!(read("quote --x").is_ok());
+    }
+
+    // new refuses a word that is no seed where its seed goes
+    #[test]
+    fn new_takes_same_as_a_switch() {
+        assert!(read("new same 7").is_err());
     }
 
     // l -s, list written short, takes its switch
