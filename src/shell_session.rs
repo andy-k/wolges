@@ -5662,7 +5662,7 @@ impl Session {
         let alphabet = self.game_config.alphabet();
         let layout = self.game_config.board_layout();
         display::write_board_labeled(
-            &mut std::io::stdout(),
+            &mut out,
             alphabet,
             layout,
             &self.state.board_tiles,
