@@ -689,6 +689,60 @@ pub struct Session {
     words_session: Option<Box<Session>>, // gcg words' own, kept for the next
 }
 
+// what a move keeps of the rack (- for nothing), in the rack's order, and that
+// leave's own value in the leave values read, as gen lists it beside the move:
+// "LE +2.614"; the value whatever the bag holds, so a leave reads the same in
+// every line
+fn kept_text(
+    alphabet: &alphabet::Alphabet,
+    klv: &klv::Klv<kwg::Node24>,
+    rack: &[u8],
+    play: &movegen::Play,
+) -> String {
+    let (leave, _) = leave_and_score(rack, play);
+    let mut tally = vec![0u8; alphabet.len() as usize];
+    for &tile in &leave {
+        if let Some(count) = tally.get_mut(tile as usize) {
+            *count = count.saturating_add(1);
+        }
+    }
+    let tiles = if leave.is_empty() {
+        "-".to_string()
+    } else {
+        (leave.iter())
+            .map(|&tile| alphabet.of_rack(tile).unwrap_or("?"))
+            .collect()
+    };
+    format!(
+        "{tiles} {:+.3}",
+        klv.leave_value_from_tally(&tally).as_f64()
+    )
+}
+
+// the tiles a move keeps of the rack, in the rack's order, and its score (an
+// exchange's 0): a placed blank comes off the rack as a blank, a tile played
+// through takes none
+fn leave_and_score(rack: &[u8], play: &movegen::Play) -> (Vec<u8>, equity::Equity) {
+    let mut leave = rack.to_vec();
+    let mut take = |tile: u8| {
+        if let Some(at) = leave.iter().position(|&held| held == tile) {
+            leave.remove(at);
+        }
+    };
+    match play {
+        movegen::Play::Exchange { tiles } => {
+            tiles.iter().for_each(|&tile| take(tile));
+            (leave, equity::Equity::ZERO)
+        }
+        movegen::Play::Place { word, score, .. } => {
+            (word.iter())
+                .filter(|&&tile| tile != 0)
+                .for_each(|&tile| take(if tile & 0x80 != 0 { 0 } else { tile }));
+            (leave, *score)
+        }
+    }
+}
+
 // a file name from the home directory, as the path it names: ~ alone, or ~ and
 // a separator and the rest. None for every other name (~user among them), and
 // for a home not found, the name then left as typed
@@ -4465,14 +4519,17 @@ impl Session {
                 pass_policy: movegen::PassPolicy::AsACandidate,
                 dynamic_leaves: None,
             })?;
+        let rack = &self.state.current_player().rack;
+        let alphabet = self.game_config.alphabet();
         let mut out = self.out();
         for (i, valued) in self.move_generator.plays.iter().enumerate() {
             writeln!(
                 out,
-                "{:>3}. {:>8.3} {}",
+                "{:>3}. {:>8.3} {} {}",
                 i + 1,
                 valued.equity.as_f64(),
                 valued.play.fmt(board_snapshot)?,
+                kept_text(alphabet, &self.klv, rack, &valued.play),
             )?;
         }
         self.list_here();
