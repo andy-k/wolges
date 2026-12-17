@@ -647,7 +647,7 @@ struct Openness {
     kwg: String,
     #[arg(help = "the leaves (- for none)")]
     klv: String,
-    #[arg(help = "the fen file, one board a line")]
+    #[arg(help = "the fen file, one board a line (- for stdin)")]
     boards: String,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
@@ -7107,7 +7107,9 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let dim = game_config.board_layout().dim();
     let area = dim.rows as usize * dim.cols as usize;
     let mut all_boards = Vec::new();
-    for line in board_lines(&std::fs::read_to_string(boards_path)?) {
+    let mut text = String::new();
+    make_reader(boards_path)?.read_to_string(&mut text)?;
+    for line in board_lines(&text) {
         all_boards.extend_from_slice(fen_parser.parse(line)?);
     }
     let num_boards = all_boards.len() / area;
