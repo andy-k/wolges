@@ -564,9 +564,9 @@ struct Macondo {
 struct Lxd {
     #[arg(help = "the word graph")]
     kwg: String,
-    #[arg(help = "the title, such as \"CSW24 something\"")]
+    #[arg(help = "the title, for example \"CSW24 something\"")]
     title: String,
-    #[arg(help = "the date, such as \"17 June 2021\"")]
+    #[arg(help = "the date, for example \"17 June 2021\"")]
     date: String,
     #[arg(help = "the lxd to write")]
     out: String,
@@ -631,7 +631,7 @@ struct Trim {
         long,
         requires = "csv",
         default_value_t = 0,
-        help = "with --csv, the first records kept as they are, such as a header"
+        help = "with --csv, the first records kept as they are, for example a header"
     )]
     header: usize,
 }
