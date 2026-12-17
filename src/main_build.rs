@@ -605,9 +605,9 @@ struct Trim {
     #[arg(help = "the words or records kept, in their order")]
     out: String,
     #[arg(long, help = "keep at least this many tiles (absent, no least)")]
-    min_len: Option<usize>,
+    min_length: Option<usize>,
     #[arg(long, help = "keep at most this many tiles (absent, no most)")]
-    max_len: Option<usize>,
+    max_length: Option<usize>,
     #[arg(
         long,
         help = "the input is a csv, read and written by the csv crate: leaves, summaries, playability or probability"
@@ -651,7 +651,7 @@ enum Task {
     #[command(about = "rewrite leave,value lines, sorted")]
     SortLeaves(SortLeaves),
     #[command(
-        about = "keep the words, or the csv records, whose tiles number from --min-len to --max-len"
+        about = "keep the words, or the csv records, whose tiles number from --min-length to --max-length"
     )]
     Trim(Trim),
 }
@@ -934,8 +934,8 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             Ok(())
         }
         Task::Trim(args) => {
-            let min_len = args.min_len.unwrap_or(0);
-            let max_len = args.max_len.unwrap_or(usize::MAX);
+            let min_len = args.min_length.unwrap_or(0);
+            let max_len = args.max_length.unwrap_or(usize::MAX);
             let alphabet = make_alphabet()?;
             // a leave may hold ? (tile 0), as sort-words and sort-leaves allow
             let alphabet_reader = alphabet::AlphabetReader::new_for_racks(&alphabet);
@@ -1425,8 +1425,8 @@ mod tests {
             &Task::Trim(Trim {
                 input: input.clone(),
                 out: out.clone(),
-                min_len: Some(4),
-                max_len: Some(3),
+                min_length: Some(4),
+                max_length: Some(3),
                 csv: false,
                 column: std::num::NonZeroUsize::new(1).unwrap(),
                 header: 0,
