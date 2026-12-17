@@ -169,11 +169,11 @@ impl Session {
     }
 
     // sim_started, its rollouts playing plies after a candidate (none: to the
-    // game's end), drawn from seed, its field of this shape
+    // game's end), drawn from seed, its field the best max_gen moves
     pub(super) fn sim_started_with(
         &mut self,
         (plies, seed): (Option<usize>, u64),
-        shape: move_picker::FieldShape,
+        max_gen: usize,
     ) -> error::Returns<&mut ShellSim> {
         if self.sim.is_none() {
             if self.final_scores.is_some() {
@@ -208,8 +208,7 @@ impl Session {
                 ),
                 &self.state.current_player().rack,
                 self.state.current_player().num_exchanges,
-                shape,
-                &mut Vec::new(),
+                max_gen,
             );
             if made_field.is_ok() {
                 for valued in &field.plays {

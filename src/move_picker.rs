@@ -60,15 +60,8 @@ pub const DEFAULT_DEFT_WINDOW: i32 = equity::SCALE;
 // tile in the bag, the best of a sweep of windows 0 to 10, 15, 20, and 30
 const DEFT_ONE_WINDOW: i32 = 6 * equity::SCALE;
 
-pub struct FieldShape {
-    pub max_gen: usize,
-    pub nonplacing_quota: usize,
-}
-
-pub const SIMMER_FIELD: FieldShape = FieldShape {
-    max_gen: 100,
-    nonplacing_quota: 5,
-};
+// the moves a sim's decision rolls out: the best by equity, as many as this
+pub const SIMMER_FIELD: usize = 100;
 
 #[inline(always)]
 fn places_no_tiles(play: &movegen::Play) -> bool {
@@ -85,8 +78,7 @@ pub fn gen_simmer_candidates<N: kwg::Node, L: kwg::Node>(
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     rack: &[u8],
     num_exchanges_by_this_player: i16,
-    field: FieldShape,
-    scratch: &mut Vec<movegen::ValuedMove>,
+    max_gen: usize,
 ) -> error::Returns<()> {
     gen_simmer_field(
         filtered_movegen,
@@ -95,23 +87,21 @@ pub fn gen_simmer_candidates<N: kwg::Node, L: kwg::Node>(
             board_snapshot,
             rack,
             num_exchanges_by_this_player,
-            max_gen: field.max_gen,
+            max_gen,
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         },
-        field.nonplacing_quota,
-        scratch,
         None,
     )
 }
 
+// the field: the best moves by equity, with the positional term if any added
+// to each before they are ranked
 #[inline]
 fn gen_simmer_field<N: kwg::Node, L: kwg::Node>(
     filtered_movegen: &mut move_filter::GenMoves<'_>,
     move_generator: &mut movegen::KurniaMoveGenerator,
     params: &movegen::GenMovesParams<'_, N, L>,
-    nonplacing_quota: usize,
-    scratch: &mut Vec<movegen::ValuedMove>,
     positional: Option<(&PositionalTerm, TermBuffers<'_>)>,
 ) -> error::Returns<()> {
     let max_gen = params.max_gen;
@@ -137,72 +127,6 @@ fn gen_simmer_field<N: kwg::Node, L: kwg::Node>(
         )?;
         move_generator.plays.truncate(max_gen);
     }
-    let quota = nonplacing_quota.min(max_gen);
-    let mut held = move_generator
-        .plays
-        .iter()
-        .filter(|valued_move| places_no_tiles(&valued_move.play))
-        .count();
-    if held >= quota {
-        return Ok(());
-    }
-    let pass_policy = if move_generator.num_tiles_in_bag()
-        < i32::from(params.board_snapshot.game_config.exchange_tile_limit())
-    {
-        movegen::PassPolicy::AsACandidate
-    } else {
-        movegen::PassPolicy::OnlyWhenForced
-    };
-    std::mem::swap(&mut move_generator.plays, scratch);
-    let generated = filtered_movegen.gen_nonplacing_moves_with(
-        move_generator,
-        &movegen::GenMovesParams {
-            max_gen: quota,
-            pass_policy,
-            dynamic_leaves: params.dynamic_leaves.as_ref().map(|dynamic_leaves| {
-                klv::DynamicLeavesRef {
-                    lat: dynamic_leaves.lat,
-                    add: dynamic_leaves.add,
-                    full_v: dynamic_leaves.full_v,
-                    min_keep: dynamic_leaves.min_keep,
-                    take_kept: true,
-                }
-            }),
-            ..*params
-        },
-    );
-    if let Err(e) = generated {
-        std::mem::swap(&mut move_generator.plays, scratch);
-        return Err(e);
-    }
-    let mut held_any = false;
-    for candidate in move_generator.plays.drain(..) {
-        if held >= quota {
-            break;
-        }
-        if scratch
-            .iter()
-            .any(|valued_move| valued_move.play == candidate.play)
-        {
-            continue;
-        }
-        if scratch.len() < max_gen {
-            scratch.push(candidate);
-        } else if let Some(idx) = scratch
-            .iter()
-            .rposition(|valued_move| !places_no_tiles(&valued_move.play))
-        {
-            scratch[idx] = candidate;
-        } else {
-            break;
-        }
-        held += 1;
-        held_any = true;
-    }
-    if held_any {
-        scratch.sort_unstable();
-    }
-    std::mem::swap(&mut move_generator.plays, scratch);
     Ok(())
 }
 
@@ -545,7 +469,6 @@ pub struct Simmer<
     #[cfg(not(target_family = "wasm"))]
     sim_threads: usize,
     decision_seed: u64,
-    candidate_scratch: Vec<movegen::ValuedMove>,
     dynamic_root: Option<klv::DynamicLeavesRef<'a>>,
     positional: Option<PositionalTerm>,
     positional_buffers: (Vec<u8>, Vec<u8>),
@@ -1381,7 +1304,6 @@ impl<
             #[cfg(not(target_family = "wasm"))]
             sim_threads: params.sim_threads,
             decision_seed,
-            candidate_scratch: Vec::new(),
             dynamic_root: params.dynamic_root,
             positional: params.positional,
             positional_buffers: (Vec::new(), Vec::new()),
@@ -4482,7 +4404,6 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
             MovePicker::Simmer(simmer) => {
                 let t0 =
                     (!simmer.quiet || simmer.turn_time.is_some()).then(std::time::Instant::now);
-                let mut scratch = std::mem::take(&mut simmer.candidate_scratch);
                 gen_simmer_field(
                     filtered_movegen,
                     move_generator,
@@ -4490,18 +4411,15 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                         board_snapshot,
                         rack,
                         num_exchanges_by_this_player: game_state.current_player().num_exchanges,
-                        max_gen: SIMMER_FIELD.max_gen,
+                        max_gen: SIMMER_FIELD,
                         pass_policy: movegen::PassPolicy::OnlyWhenForced,
                         dynamic_leaves: simmer.dynamic_root.clone(),
                     },
-                    SIMMER_FIELD.nonplacing_quota,
-                    &mut scratch,
                     simmer.positional.as_ref().map(|term| {
                         let (board_after, reach) = &mut simmer.positional_buffers;
                         (term, (board_after, reach))
                     }),
                 )?;
-                simmer.candidate_scratch = scratch;
                 let budget =
                     (simmer.num_sim_iters).ok_or("a sim begun by its caller picks no move")?;
                 let result = match opponents {
@@ -5381,21 +5299,13 @@ mod tests {
     }
 
     #[inline]
-    fn count_nonplacing(plays: &[movegen::ValuedMove]) -> usize {
-        plays
-            .iter()
-            .filter(|valued_move| places_no_tiles(&valued_move.play))
-            .count()
-    }
-
-    #[inline]
     fn field_for(
         game_config: &game_config::GameConfig,
         kwg_bytes: &[u8],
         klv_bytes: &[u8],
         board_tiles: &[u8],
         rack: &[u8],
-        field: FieldShape,
+        max_gen: usize,
     ) -> Vec<movegen::ValuedMove> {
         let kwg =
             std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap());
@@ -5405,15 +5315,13 @@ mod tests {
             movegen::BoardSnapshot::new(board_tiles, game_config, &vocab_view, &klv);
         let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
         let mut filtered_movegen = move_filter::GenMoves::Unfiltered;
-        let mut scratch = Vec::new();
         gen_simmer_candidates(
             &mut filtered_movegen,
             &mut move_generator,
             &board_snapshot,
             rack,
             0,
-            field,
-            &mut scratch,
+            max_gen,
         )
         .unwrap();
         move_generator.plays
@@ -5436,147 +5344,28 @@ mod tests {
         board_tiles
     }
 
+    // the field is the best moves by equity and nothing else: no move that
+    // places no tiles is held in it past its equity
     #[test]
     #[inline]
-    fn the_field_keeps_room_for_moves_that_place_no_tiles() {
+    fn the_field_is_the_best_moves_by_equity() {
         let game_config = game_config::make_english_game_config();
         let kwg_bytes = tiny_lexicon();
         let klv_bytes = klv::make_klv2(&[(&[1, 5], 0.5)]);
         let board_tiles = board_with(&game_config, 7, 0);
         let rack = [1u8, 1, 5, 5, 20, 20, 20]; // AAEETTT
-
-        let unheld = field_for(
+        let every = field_for(
             &game_config,
             &kwg_bytes,
             &klv_bytes,
             &board_tiles,
             &rack,
-            FieldShape {
-                max_gen: 8,
-                nonplacing_quota: 0,
-            },
+            usize::MAX,
         );
-        assert_eq!(unheld.len(), 8);
-        assert_eq!(
-            count_nonplacing(&unheld),
-            0,
-            "the tile plays should crowd the class out; without that this test proves nothing",
-        );
-
-        let held = field_for(
-            &game_config,
-            &kwg_bytes,
-            &klv_bytes,
-            &board_tiles,
-            &rack,
-            FieldShape {
-                max_gen: 8,
-                nonplacing_quota: 3,
-            },
-        );
-        assert_eq!(held.len(), 8, "the quota displaces, it does not extend");
-        assert_eq!(count_nonplacing(&held), 3);
-        let best_nonplacing = held
-            .iter()
-            .find(|valued_move| places_no_tiles(&valued_move.play))
-            .expect("the class is represented");
-        match &best_nonplacing.play {
-            movegen::Play::Exchange { tiles } => {
-                let mut kept = rack.to_vec();
-                for &tile in &tiles[..] {
-                    kept.remove(kept.iter().position(|&t| t == tile).unwrap());
-                }
-                assert_eq!(kept, [1, 5], "should keep AE");
-            }
-            movegen::Play::Place { .. } => panic!("that is a tile play"),
-        }
-        let worst_place_kept = held
-            .iter()
-            .filter(|valued_move| !places_no_tiles(&valued_move.play))
-            .map(|valued_move| valued_move.equity)
-            .min()
-            .unwrap();
-        let dropped = unheld
-            .iter()
-            .filter(|valued_move| !held.iter().any(|kept| kept.play == valued_move.play))
-            .map(|valued_move| valued_move.equity)
-            .max()
-            .unwrap();
-        assert!(worst_place_kept >= dropped);
-    }
-
-    #[test]
-    #[inline]
-    fn the_field_holds_a_pass_once_the_bag_is_too_short_to_exchange() {
-        let game_config = game_config::make_english_game_config();
-        let kwg_bytes = tiny_lexicon();
-        let klv_bytes = klv::make_klv2(&[(&[1, 5], 0.5)]);
-        let board_tiles = board_with(&game_config, 12, 80);
-        let rack = [1u8, 1, 5, 5, 20, 20, 20];
-        let field = field_for(
-            &game_config,
-            &kwg_bytes,
-            &klv_bytes,
-            &board_tiles,
-            &rack,
-            FieldShape {
-                max_gen: 8,
-                nonplacing_quota: 3,
-            },
-        );
-        assert_eq!(field.len(), 8, "the board should still offer tile plays");
-        let passes = field
-            .iter()
-            .filter(|valued_move| match &valued_move.play {
-                movegen::Play::Exchange { tiles } => tiles.is_empty(),
-                movegen::Play::Place { .. } => false,
-            })
-            .count();
-        assert_eq!(passes, 1, "exactly one pass, held by the quota");
-        assert_eq!(
-            count_nonplacing(&field),
-            1,
-            "and nothing else, since no exchange is legal",
-        );
-    }
-
-    #[test]
-    #[inline]
-    fn a_field_that_already_has_the_class_is_left_alone() {
-        let game_config = game_config::make_english_game_config();
-        let kwg_bytes = tiny_lexicon();
-        let klv_bytes = klv::make_klv2(&[(&[1, 5], 0.5)]);
-        let board_tiles = board_with(&game_config, 7, 0);
-        let rack = [1u8, 1, 5, 5, 20, 20, 20];
-        let wide = field_for(
-            &game_config,
-            &kwg_bytes,
-            &klv_bytes,
-            &board_tiles,
-            &rack,
-            FieldShape {
-                max_gen: usize::MAX,
-                nonplacing_quota: 0,
-            },
-        );
-        assert!(count_nonplacing(&wide) >= 3);
-        let with_quota = field_for(
-            &game_config,
-            &kwg_bytes,
-            &klv_bytes,
-            &board_tiles,
-            &rack,
-            FieldShape {
-                max_gen: usize::MAX,
-                nonplacing_quota: 3,
-            },
-        );
-        assert_eq!(
-            wide.len(),
-            with_quota.len(),
-            "nothing to hold, so nothing changes",
-        );
-        for (a, b) in wide.iter().zip(with_quota.iter()) {
+        let field = field_for(&game_config, &kwg_bytes, &klv_bytes, &board_tiles, &rack, 8);
+        assert!(every.len() > 8);
+        assert_eq!(field.len(), 8);
+        for (a, b) in field.iter().zip(every.iter()) {
             assert!(a.play == b.play);
         }
     }
@@ -5894,7 +5683,6 @@ mod tests {
         let board_snapshot =
             movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &vocab_view, &klv);
         let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-        let mut scratch = Vec::new();
         gen_simmer_candidates(
             &mut move_filter::GenMoves::Unfiltered,
             &mut move_generator,
@@ -5902,7 +5690,6 @@ mod tests {
             &game_state.current_player().rack,
             0,
             SIMMER_FIELD,
-            &mut scratch,
         )
         .unwrap();
         assert!(move_generator.plays.len() > 2);
@@ -6024,7 +5811,6 @@ mod tests {
             &game_state.current_player().rack,
             0,
             SIMMER_FIELD,
-            &mut Vec::new(),
         )
         .unwrap();
         // its half, 36, falls between two looks
@@ -6101,7 +5887,6 @@ mod tests {
             &game_state.current_player().rack,
             0,
             SIMMER_FIELD,
-            &mut Vec::new(),
         )
         .unwrap();
         let iters = 128;
@@ -6187,7 +5972,6 @@ mod tests {
             &game_state.current_player().rack,
             0,
             SIMMER_FIELD,
-            &mut Vec::new(),
         )
         .unwrap();
         let mut simmer = Simmer::<_, _, false>::new(
@@ -6280,7 +6064,6 @@ mod tests {
             &game_state.current_player().rack,
             0,
             SIMMER_FIELD,
-            &mut Vec::new(),
         )
         .unwrap();
         // run sequentially, on three threads, and a block at a time
@@ -6387,11 +6170,7 @@ mod tests {
             &movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &tabled, &klv),
             &game_state.current_player().rack,
             0,
-            FieldShape {
-                max_gen: 8,
-                nonplacing_quota: 1,
-            },
-            &mut Vec::new(),
+            8,
         )
         .unwrap();
         let plies = std::num::NonZeroU8::new(2).unwrap();
@@ -6523,7 +6302,6 @@ mod tests {
             &game_state.current_player().rack,
             0,
             SIMMER_FIELD,
-            &mut Vec::new(),
         )
         .unwrap();
         assert!(move_generator.plays.len() > 2);
@@ -6599,7 +6377,6 @@ mod tests {
             &game_state.current_player().rack,
             0,
             SIMMER_FIELD,
-            &mut Vec::new(),
         )
         .unwrap();
         let vocab = crate::movegen::Vocab::bare(&kwg);
@@ -6699,7 +6476,6 @@ mod tests {
                 &game_state.current_player().rack,
                 0,
                 SIMMER_FIELD,
-                &mut Vec::new(),
             )
             .unwrap();
         };
@@ -6772,7 +6548,6 @@ mod tests {
         let board_snapshot =
             movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, &vocab_view, &klv);
         let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-        let mut scratch = Vec::new();
         let vocab = crate::movegen::Vocab::bare(&kwg);
         gen_simmer_candidates(
             &mut move_filter::GenMoves::Unfiltered,
@@ -6781,7 +6556,6 @@ mod tests {
             &game_state.current_player().rack,
             0,
             SIMMER_FIELD,
-            &mut scratch,
         )
         .unwrap();
         let num_plays = move_generator.plays.len();
@@ -7142,7 +6916,6 @@ mod tests {
             &rack,
             0,
             SIMMER_FIELD,
-            &mut Vec::new(),
         )
         .unwrap();
         by_hand

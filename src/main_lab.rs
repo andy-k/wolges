@@ -104,11 +104,11 @@ struct SimRecall {
     seed: Option<u64>,
     #[arg(long, help = "the decision's iterations")]
     iters: u64,
-    #[arg(long, default_value_t = move_picker::SIMMER_FIELD.max_gen, help = "the decision's tile plays")]
+    #[arg(long, default_value_t = move_picker::SIMMER_FIELD, help = "the decision's moves")]
     field: usize,
     #[arg(long, help = "the reference's iterations")]
     reference_iters: u64,
-    #[arg(long, help = "the reference's tile plays")]
+    #[arg(long, help = "the reference's moves")]
     reference_field: usize,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
@@ -982,8 +982,8 @@ struct RecallOne {
     chosen: bool,
 }
 
-// a sim's decision of the position on a field of this many tile plays, by a
-// driver kept for the run, reseeded
+// a sim's decision of the position on a field of this many moves, by a driver
+// kept for the run, reseeded
 struct RecallBudget {
     field: usize,
     iters: u64,
@@ -995,7 +995,6 @@ fn sim_decide<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
     game_state: &game_state::GameState,
     move_generator: &mut movegen::KurniaMoveGenerator,
     driver: &mut move_picker::Simmer<'_, N, L, false>,
-    scratch: &mut Vec<movegen::ValuedMove>,
     RecallBudget { field, iters }: RecallBudget,
     seed: u64,
 ) -> error::Returns<movegen::Play> {
@@ -1005,11 +1004,7 @@ fn sim_decide<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
         board_snapshot,
         &game_state.current_player().rack,
         game_state.current_player().num_exchanges,
-        move_picker::FieldShape {
-            max_gen: field,
-            nonplacing_quota: move_picker::SIMMER_FIELD.nonplacing_quota,
-        },
-        scratch,
+        field,
     )?;
     driver.reseed(seed);
     driver.begin_decision(move_generator, game_state, iters, &[])?;
@@ -1041,7 +1036,7 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
     game_state.reset_and_draw_tiles(game_config, &mut rng);
     let mut tally = Vec::new();
     let mut final_scores = vec![0i32; game_config.num_players() as usize];
-    // the reference's driver and the decision's, made once, and their scratch
+    // the reference's driver and the decision's, made once
     let driver = |iters| {
         move_picker::Simmer::<_, _, false>::new(
             game_config,
@@ -1065,7 +1060,6 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
     };
     let mut reference_driver = driver(a.reference_iters)?;
     let mut chosen_driver = driver(a.iters)?;
-    let mut scratch = Vec::new();
     let mut ranked = Vec::new(); // each position's plays, best first
     let graphs = vocab;
     let t0 = std::time::Instant::now();
@@ -1090,7 +1084,6 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                 &game_state,
                 &mut move_generator,
                 &mut reference_driver,
-                &mut scratch,
                 RecallBudget {
                     field: a.reference_field,
                     iters: a.reference_iters,
@@ -1102,7 +1095,6 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                 &game_state,
                 &mut move_generator,
                 &mut chosen_driver,
-                &mut scratch,
                 RecallBudget {
                     field: a.field,
                     iters: a.iters,
@@ -1165,7 +1157,7 @@ fn print_sim_recall(tally: &[RecallOne], a: &SimRecall) -> error::Returns<()> {
     };
     writeln!(
         out,
-        "decision: {} tile plays, {} iterations; reference: {} tile plays, {} iterations",
+        "decision: {} moves, {} iterations; reference: {} moves, {} iterations",
         a.field, a.iters, a.reference_field, a.reference_iters
     )?;
     line(

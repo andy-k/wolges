@@ -487,11 +487,8 @@ impl Session {
                 .collect())
         };
         if go.only.is_empty() {
-            let shape = move_picker::FieldShape {
-                max_gen: go.candidates.unwrap_or(move_picker::SIMMER_FIELD.max_gen),
-                nonplacing_quota: move_picker::SIMMER_FIELD.nonplacing_quota,
-            };
-            self.sim_started_with((Some(plies), seed), shape)
+            let field = go.candidates.unwrap_or(move_picker::SIMMER_FIELD);
+            self.sim_started_with((Some(plies), seed), field)
                 .map_err(said("bad-position"))?;
             for word in &go.also {
                 let args = to_add(self, word)?;
