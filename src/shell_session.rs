@@ -1291,7 +1291,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "review [sim N] [endgame [SECONDS]]",
-                "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first; with endgame SECONDS, that solve stopped past that many seconds, at the deepest depth it finished (the move played's value from the deepest depth its own search finished), its line saying how deep the best and the move played were seen",
+                "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first; with endgame SECONDS, that solve stopped past that many seconds, at the deepest depth it finished (the move played's value from the deepest depth its own search finished), its line saying how deep the best and the move played were seen",
             ),
             (
                 "prune pays USES",
@@ -1307,7 +1307,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "Sims",
         &[
             (
-                "sim ITERATIONS",
+                "sim ITERS",
                 "sim the position shown this many more iterations, started with no sim as the move picker starts one (its field, pruned by its budget until one candidate is left), then name its best candidate (sim show N lists more): at a terminal, as a job, the current one going on where it is a sim of this position",
             ),
             (
@@ -1808,11 +1808,11 @@ impl Session {
         }
     }
 
-    // a command of a job, at a terminal: sim, sim ITERATIONS, endgame, threats
-    // (but threats show), infer show, and infer import start one, or go on
-    // with the current job where it does that and is of the position shown;
-    // the other sim commands, threats show, and pause act on the current job.
-    // None for any other command, or with no printer: run here
+    // a command of a job, at a terminal: sim, sim ITERS, endgame, threats (but
+    // threats show), infer show, and infer import start one, or go on with the
+    // current job where it does that and is of the position shown; the other
+    // sim commands, threats show, and pause act on the current job. None for
+    // any other command, or with no printer: run here
     fn run_job(&mut self, line: &str, words: &[String]) -> error::Returns<Option<usize>> {
         if self.printer.is_none() {
             return Ok(None);

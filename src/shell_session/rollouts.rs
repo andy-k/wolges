@@ -8,9 +8,8 @@ use wolges::{equity, error, kwg, move_filter, move_picker, movegen, sim, simmer}
 
 // the sim of the position shown, as sim::Sim runs one: the sim, and how its
 // steps prune: by the move picker's budget, until one candidate is left (one
-// that sim ITERATIONS or sim add starts, of the move picker's field), or else
-// as sim prune sets, if at all (one sim new starts, of the caller's plays
-// alone)
+// that sim ITERS or sim add starts, of the move picker's field), or else as
+// sim prune sets, if at all (one sim new starts, of the caller's plays alone)
 pub(super) struct ShellSim {
     pub(super) sim: SimBox,
     pub(super) budget: bool,
@@ -35,7 +34,7 @@ type Opponent = (
 
 const NEW: &str = "sim new [plies N|end] [seed S] [part K N] [pass] [known TILES] [inferred N] [kept LEAVE WEIGHT ...]";
 
-const USAGE: &str = "sim ITERATIONS, sim new ..., sim add|pin MOVE [bonus POINTS | withdraw], sim unpin|drop|remove|pause|resume MOVE, sim show N, sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., sim stop, sim endgame PLIES [BAG] | off, sim emptying MOVES PLIES | off, or sim exact on|off";
+const USAGE: &str = "sim ITERS, sim new ..., sim add|pin MOVE [bonus POINTS | withdraw], sim unpin|drop|remove|pause|resume MOVE, sim show N, sim against MOVE, sim prune EVERY Z DECIDED | off, sim z ALPHA, sim set plies N|end, sim set known TILES | inferred N | kept LEAVE WEIGHT ..., sim stop, sim endgame PLIES [BAG] | off, sim emptying MOVES PLIES | off, or sim exact on|off";
 
 impl Session {
     // a sim command, but sim endgame, sim emptying, and sim exact
