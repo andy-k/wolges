@@ -72,3 +72,6 @@ pub mod zone;
 
 // the commit this was built from and the target, as build.rs stamps them
 pub const VERSION: &str = env!("WOLGES_VERSION");
+
+// the bytes of the common cache line, x86's
+pub(crate) const CACHE_LINE_BYTES: usize = 64;
