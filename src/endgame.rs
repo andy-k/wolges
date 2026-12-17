@@ -2908,6 +2908,67 @@ pub struct FirstMove {
     pub exact: bool,
 }
 
+// the value of the move a solve searched first at its root
+// (solve_within_first), at the deepest depth its own search finished: none
+// when no depth did; exact when no line after it was cut short by the depth
+pub struct FirstValued {
+    pub value: Option<equity::Equity>,
+    pub depth: i8,
+    pub exact: bool,
+}
+
+// the move a solve searches first at its root, challenged off if so, and its
+// value so far
+struct RootFirst {
+    play: movegen::Play,
+    challenged_off: bool,
+    valued: FirstValued,
+}
+
+impl RootFirst {
+    // whether its turn is a pass as the solve counts one, or a play challenged
+    // off that the rules count as no pass (the turn passed on, the zeros
+    // counted, the passes not); none where it places tiles
+    #[inline(always)]
+    fn scoreless(&self, gc: &game_config::GameConfig) -> Option<bool> {
+        let counted = gc.challenges_are_passes();
+        match self.play {
+            _ if self.challenged_off => Some(counted),
+            movegen::Play::Exchange { .. } => Some(true),
+            movegen::Play::Place { .. } => None,
+        }
+    }
+
+    // its place in a root's list, where it is one of the root's placements
+    #[inline(always)]
+    fn found_in(&self, list: &[Candidate]) -> Option<usize> {
+        if self.challenged_off {
+            return None;
+        }
+        list.iter()
+            .position(|candidate| same_placement(&candidate.play, &self.play))
+    }
+}
+
+// whether two plays place the same tiles on the same squares, whatever score
+// each holds
+#[inline(always)]
+fn same_placement(a: &movegen::Play, b: &movegen::Play) -> bool {
+    matches!(
+        (a, b),
+        (
+            movegen::Play::Place { down, lane, idx, word, .. },
+            movegen::Play::Place {
+                down: down_b,
+                lane: lane_b,
+                idx: idx_b,
+                word: word_b,
+                ..
+            },
+        ) if down == down_b && lane == lane_b && idx == idx_b && word == word_b
+    )
+}
+
 pub struct Solved {
     pub value: Option<equity::Equity>, // none when no move was proved
     pub depth: i8,
@@ -3192,6 +3253,7 @@ pub struct EndgameSolver<
     seat_racks: Vec<Vec<u8>>,
     scoreless: [u8; 2],            // passes and zeros before the position
     root_moves: Option<RootMoves>, // the solve's, lent to it (rooted)
+    first: Option<Box<RootFirst>>, // solve_within_first's, while it runs
     work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE>,
     progress: Option<ProgressFn>, // its listener, apart from the buffer
     helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE>>>, // kept across passes
@@ -3284,6 +3346,7 @@ impl<
             seat_racks: Vec::new(),
             scoreless: [0, 0],
             root_moves: None,
+            first: None,
             work_buffer: WorkBuffer::new(movegen, run_letter_bits),
             progress: None,
             helpers: Vec::new(),
@@ -3402,6 +3465,7 @@ impl<
             seat_racks: helper.seat_racks,
             scoreless: [0, 0],
             root_moves: None,
+            first: None,
             work_buffer: helper.work_buffer,
             progress: None,
             helpers: Vec::new(),
@@ -5001,7 +5065,11 @@ impl<
             {
                 self.work_buffer.proven = None;
             }
-            let searched = if beta < equity::Equity::INFINITY {
+            // the move a solve searches first (solve_within_first) is valued
+            // at the depth before the root is searched, which a limit may stop
+            let searched = if let Err(e) = self.value_first(player_idx, max_depth) {
+                Err(e)
+            } else if beta < equity::Equity::INFINITY {
                 self.root_search(player_idx, max_depth, equity::Equity::NEG_INFINITY, beta)
             } else if let Some(last_valuation) = last_valuation
                 && max_depth > 1
@@ -5311,6 +5379,221 @@ impl<
                 DEFAULT_ASPIRATION_WINDOW_POINTS,
             )
         })
+    }
+
+    // solve_within, play (challenged off, if so) searched first at the root:
+    // each depth, before the root, its reply is searched with the whole
+    // window, so that its value there is exact for that depth whatever window
+    // or table entry the root meets, and at the root it goes first where it is
+    // one of the root's placements. A play the root does not hold (challenged
+    // off where the rules count that as no pass, or one whose words stood
+    // unchecked) is valued all the same, never as the root's. Once the solve
+    // is exact, the play alone is searched deeper till it is too, or a limit
+    // stops it. The solve, and the play's value at the deepest depth its own
+    // search finished, which may be deeper than the solve's, by a depth or by
+    // several
+    pub fn solve_within_first(
+        &mut self,
+        player_idx: u8,
+        limits: &Limits,
+        root_moves: &mut Option<RootMoves>,
+        (play, challenged_off): (&movegen::Play, bool),
+    ) -> error::Returns<(Solved, FirstValued)> {
+        self.first = Some(Box::new(RootFirst {
+            play: play.clone(),
+            challenged_off,
+            valued: FirstValued {
+                value: None,
+                depth: 0,
+                exact: false,
+            },
+        }));
+        let solved = self.rooted(root_moves, |solver| {
+            solver.start_clock(limits);
+            let solved = solver.run_id_loop(
+                player_idx,
+                false,
+                limits,
+                None,
+                true,
+                DEFAULT_ASPIRATION_WINDOW_POINTS,
+            )?;
+            if solved.exact {
+                solver.value_first_to_the_end(player_idx, limits.is_limited(), solved.depth)?;
+            }
+            error::Returns::Ok(solved)
+        });
+        let first = self.first.take();
+        let valued = first.map_or(
+            FirstValued {
+                value: None,
+                depth: 0,
+                exact: false,
+            },
+            |first| first.valued,
+        );
+        Ok((solved?, valued))
+    }
+
+    // the move searched first (solve_within_first), unless none is or its
+    // value is exact already, valued at depth (value_first_at)
+    #[inline(always)]
+    fn value_first(&mut self, player_idx: u8, depth: i8) -> error::Returns<()> {
+        if (self.first.as_ref()).is_none_or(|first| first.valued.exact) {
+            return Ok(());
+        }
+        self.value_first_at(player_idx, depth)
+    }
+
+    // the move searched first valued at depth (first_value), any stopped pass
+    // set aside meanwhile, as a line's search sets it aside; its value kept
+    // with that depth, exact where no line after it was cut short, or where
+    // the depth reaches the longest line and the move is one a root may hold
+    // (a placement or a pass), as the root's own pass at that depth is exact
+    fn value_first_at(&mut self, player_idx: u8, depth: i8) -> error::Returns<()> {
+        let Some(mut first) = self.first.take() else {
+            return Ok(());
+        };
+        let stopped = self.take_paused_depth();
+        let found = self.first_value(player_idx, depth, &first);
+        self.restore_paused_depth(stopped);
+        let found = found.map(|(value, complete)| {
+            let longest = depth as usize >= self.longest_line(player_idx)
+                && first.scoreless(&self.game_config) != Some(false);
+            first.valued = FirstValued {
+                value: Some(value),
+                depth,
+                exact: complete || longest,
+            };
+        });
+        self.first = Some(first);
+        found
+    }
+
+    // the move searched first, after a solve that was exact, searched alone
+    // deeper than its last depth, one depth at a time, till its value is exact
+    // too or a limit stops it (keeping its value at the deepest depth
+    // finished)
+    fn value_first_to_the_end(
+        &mut self,
+        player_idx: u8,
+        limited: bool,
+        last: i8,
+    ) -> error::Returns<()> {
+        for depth in last.saturating_add(1)..COMPLETE {
+            if (self.first.as_ref()).is_none_or(|first| first.valued.exact)
+                || (limited && self.past_a_limit())
+            {
+                break;
+            }
+            let work_buffer = &mut self.work_buffer;
+            work_buffer.check_limits = limited;
+            work_buffer.nodes = 0;
+            work_buffer.next_look = work_buffer.cadence;
+            work_buffer.cut_short = false;
+            match self.value_first_at(player_idx, depth) {
+                Ok(()) => {}
+                Err(_) if self.work_buffer.cut_short => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    // the value for player_idx of the move searched first, at depth, and
+    // whether no line after it was cut short there: its reply searched with
+    // the whole window, to the same depth after a forced pass, as the root
+    // searches its pass; a play out, or a turn that ends the game, valued at
+    // once. A limit stops it as it stops a pass
+    fn first_value(
+        &mut self,
+        player_idx: u8,
+        depth: i8,
+        first: &RootFirst,
+    ) -> error::Returns<(equity::Equity, bool)> {
+        self.work_buffer.root_seat = player_idx;
+        self.reset_position();
+        self.generate_root(player_idx, false)?;
+        if self.work_buffer.movegen_cut {
+            self.work_buffer.cut_short = true;
+            return Err(Box::new(LimitStopped));
+        }
+        let scoreless = self.entering();
+        let (placed, credit, after, child_depth) = match first.scoreless(&self.game_config) {
+            Some(pass) => {
+                // a pass, or a play challenged off counted as GameState's
+                // challenged_off counts it: the zeros, not the passes
+                let after = if pass {
+                    if self.pass_ends_the_line(scoreless.clone()) {
+                        return Ok((self.both_pass_value(player_idx), true));
+                    }
+                    self.after_pass(scoreless)
+                } else {
+                    let zeros = self.scoreless[1].saturating_add(1);
+                    let board = Some(&self.work_buffer.board_tiles[..]);
+                    if scoreless_turns_end(&self.game_config, board, 0, zeros) {
+                        return Ok((self.both_pass_value(player_idx), true));
+                    }
+                    Scoreless::Counted { passes: 0, zeros }
+                };
+                let forced = self.work_buffer.lists[0].is_empty();
+                let child_depth = if forced { depth } else { depth - 1 };
+                (None, equity::Equity::ZERO, after, child_depth)
+            }
+            None => {
+                let found = match first.found_in(&self.work_buffer.lists[0]) {
+                    Some(found) => found,
+                    None => self.list_first(player_idx, &first.play)?,
+                };
+                let candidate = &self.work_buffer.lists[0][found];
+                if candidate.plays_out {
+                    return Ok((self.out_value(player_idx, candidate), true));
+                }
+                let (play, credit) = (candidate.play.clone(), Self::credit(candidate.valuation));
+                self.place(player_idx, &play);
+                let after = Scoreless::Counted {
+                    passes: 0,
+                    zeros: 0,
+                };
+                (Some(play), credit, after, depth - 1)
+            }
+        };
+        self.work_buffer.at_root = false;
+        let searched = self.negamax_eval(
+            1,
+            self.next_seat(player_idx),
+            child_depth,
+            equity::Equity::NEG_INFINITY,
+            equity::Equity::INFINITY,
+            after,
+        );
+        if let Some(play) = &placed {
+            self.unplace(player_idx, play);
+        }
+        let searched = searched?;
+        let value = self.after_reply(player_idx, credit, searched.value);
+        Ok((value, searched.complete))
+    }
+
+    // a placement the root's list does not hold (one whose words stood
+    // unchecked) added to it, taken as given (its squares on the board and
+    // empty, its tiles on player_idx's rack); its place in the list
+    fn list_first(&mut self, player_idx: u8, play: &movegen::Play) -> error::Returns<usize> {
+        let movegen::Play::Place { word, .. } = play else {
+            return Err("the move searched first places no tiles".into());
+        };
+        let work_buffer = &mut self.work_buffer;
+        let rack = seat_of::<TWO_SEATS, _>(&work_buffer.racks, &work_buffer.seat_racks, player_idx);
+        let placed = word.iter().filter(|&&tile| tile != 0).count();
+        let rack_len = rack.len();
+        let bonus = out_bonus::<TWO_SEATS>(
+            &work_buffer.rack_scores,
+            &work_buffer.seat_scores,
+            player_idx,
+        );
+        let (list, ordered) = (&mut work_buffer.lists[0], &mut work_buffer.orders[0]);
+        add_placement(list, ordered, play, 0, placed, rack_len, bonus)?;
+        Ok(list.len() - 1)
     }
 
     pub fn solve_with_aspiration_window_points(
@@ -5923,6 +6206,13 @@ impl<
         }
         let table_first =
             table_play < PASS_PLAY && (table_play as usize) < self.work_buffer.orders[ply].len();
+        // the move a solve searches first (solve_within_first), where it is
+        // one of the root's placements: all of them sorted, it put first
+        let first = if root {
+            (self.first.as_ref()).and_then(|first| first.found_in(&self.work_buffer.lists[ply]))
+        } else {
+            None
+        };
         let work_buffer = &mut self.work_buffer;
         let refuting = if TWO_SEATS && !root && work_buffer.in_bag.is_none() && ply > 0 {
             work_buffer
@@ -5941,6 +6231,15 @@ impl<
                     candidate.plays_out && candidate.valuation >= beta && reply.is(&candidate.play)
                 })
             }) {
+                order(list, ordered, 0, table_play);
+                if let Some(at) = ordered
+                    .iter()
+                    .position(|&key| ordered_play_index(key) == found)
+                {
+                    ordered[..=at].rotate_right(1);
+                }
+                prioritized = true;
+            } else if let Some(found) = first {
                 order(list, ordered, 0, table_play);
                 if let Some(at) = ordered
                     .iter()
@@ -15510,6 +15809,97 @@ mod tests {
         assert_eq!(selected[0].value, pass.value);
         assert!(full.give_table(restricted.take_table()).is_ok());
         assert_eq!(full.solve(0, &mut None).unwrap(), best);
+    }
+
+    #[test]
+    fn a_move_searched_first_is_valued_as_a_solve_of_it_alone() {
+        // a solve with a move searched first finds the value and the best line
+        // a plain solve finds, and the move's value exact, as a solve kept to
+        // it (RootMoves) finds it: every first move, the pass too, cold and on
+        // a table warm from the solves before it; a play challenged off, as a
+        // solve of the other to move after it finds it
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&tables)));
+        let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
+        let mut scorer = crate::play_scorer::PlayScorer::new();
+        let mut checked = 0usize;
+        for (name, pos) in all_positions()
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| [15, 95, 195].contains(i))
+            .map(|(_, named)| named)
+        {
+            let racks = [&pos.racks[0][..], &pos.racks[1][..]];
+            let make = |passes, zeros| {
+                let mut solver =
+                    EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+                solver.init_after_scoreless_turns(&pos.board, racks, passes, zeros);
+                solver
+            };
+            let mut state = crate::game_state::GameState::new(&gc);
+            state.bag.set_from_iter([]);
+            state.board_tiles.copy_from_slice(&pos.board);
+            state.players[0].rack.extend_from_slice(&pos.racks[0]);
+            state.players[1].rack.extend_from_slice(&pos.racks[1]);
+            for mover in 0..2u8 {
+                state.turn = mover;
+                let snapshot =
+                    movegen::BoardSnapshot::new(&state.board_tiles, &gc, &vocab_view, &klv);
+                let mut plain = make(0, 0);
+                let best = plain.solve(mover, &mut None).unwrap();
+                let plays = plain.root_plays(mover, &mut None).unwrap().unwrap();
+                let alone = (plays.iter())
+                    .map(|play| {
+                        let root = super::RootMoves::checked(
+                            &snapshot,
+                            &state,
+                            vec![play.clone()],
+                            &mut scorer,
+                        );
+                        make(0, 0).solve(mover, &mut Some(root.unwrap())).unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                let mut warm = make(0, 0);
+                for (play, &its) in plays.iter().zip(&alone) {
+                    let mut cold = make(0, 0);
+                    for solver in [&mut cold, &mut warm] {
+                        let (solved, first) = solver
+                            .solve_within_first(
+                                mover,
+                                &super::Limits::NONE,
+                                &mut None,
+                                (play, false),
+                            )
+                            .unwrap();
+                        assert!(solved.exact, "[{name}] mover {mover}");
+                        assert_eq!(solved.value, Some(best), "[{name}] mover {mover}");
+                        assert!(first.exact, "[{name}] mover {mover}");
+                        assert_eq!(first.value, Some(its), "[{name}] mover {mover}");
+                        // the line starts with a move worth the best
+                        let mut line = Vec::new();
+                        solver.collect_pv(mover, &mut line, &mut None).unwrap();
+                        let (value, start) = line.first().unwrap();
+                        assert_eq!(*value, best, "[{name}] mover {mover}");
+                        let at = plays.iter().position(|play| play == start).unwrap();
+                        assert_eq!(alone[at], best, "[{name}] mover {mover}");
+                    }
+                    checked += 1;
+                }
+                let after = make(0, 1).solve(mover ^ 1, &mut None).unwrap();
+                let (_, off) = make(0, 0)
+                    .solve_within_first(mover, &super::Limits::NONE, &mut None, (&plays[0], true))
+                    .unwrap();
+                assert!(off.exact, "[{name}] mover {mover}");
+                assert_eq!(off.value, Some(-after), "[{name}] mover {mover}");
+            }
+        }
+        assert!(checked > 0);
     }
 
     #[test]
