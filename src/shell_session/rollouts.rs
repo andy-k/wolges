@@ -478,7 +478,7 @@ impl Session {
             } else {
                 ""
             };
-            let text = best.play.fmt(&snapshot)?.to_string();
+            let text = coordinates::written(best.play.fmt(&snapshot)?.to_string());
             let text = coordinates::shown_text(text, flipped, dim);
             write!(found, ", best {text}{withdrawn}")?;
         }
@@ -511,7 +511,11 @@ impl Session {
                 out,
                 "{:>3}. {}{} [{}{}] n {}: win% {}, equity {} (spread {}, leaves {}), objective {}, static {:.3}",
                 rank + 1,
-                coordinates::shown_text(c.play.fmt(&snapshot)?.to_string(), flipped, dim),
+                coordinates::shown_text(
+                    coordinates::written(c.play.fmt(&snapshot)?.to_string()),
+                    flipped,
+                    dim
+                ),
                 if c.challenged_off { " withdrawn" } else { "" },
                 c.state.name(),
                 if c.pinned { ", pinned" } else { "" },
@@ -555,7 +559,7 @@ impl Session {
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
         let shown = |play: &movegen::Play| -> error::Returns<String> {
-            let text = play.fmt(&snapshot)?.to_string();
+            let text = coordinates::written(play.fmt(&snapshot)?.to_string());
             Ok(coordinates::shown_text(text, flipped, dim))
         };
         let texts = (shell_sim.sim.candidates())

@@ -805,8 +805,56 @@ impl Readers {
         }
     }
 
-    // tiles typed as a rack (rack, known, unseen, kept), read into v: letters
-    // of either case real tiles, ? or / a blank
+    // a place move's word as typed, in the form the plays reader reads (a real
+    // tile in capitals, a blank small): a tile after / or ? is a blank; the
+    // other letters are real tiles where none of them is a capital, else as
+    // typed (a small one a blank)
+    fn typed_word(&self, word: &str) -> String {
+        // each piece of the word, and whether it is a blank marked so
+        let mut pieces = Vec::<(&str, bool)>::new();
+        let mut rest = word;
+        while let Some(c) = rest.chars().next() {
+            let after = &rest[c.len_utf8()..];
+            if matches!(c, '/' | '?') && !after.is_empty() {
+                // the tile marked, as long as the reader reads it
+                let upper = after.to_uppercase();
+                let chars = (self.plays.next_tile(upper.as_bytes(), 0))
+                    .map_or(1, |(_, end)| upper[..end].chars().count());
+                let end = (after.char_indices().nth(chars)).map_or(after.len(), |(at, _)| at);
+                pieces.push((&after[..end], true));
+                rest = &after[end..];
+            } else {
+                pieces.push((&rest[..c.len_utf8()], false));
+                rest = after;
+            }
+        }
+        let capitals =
+            (pieces.iter()).any(|(text, blank)| !blank && text.chars().any(char::is_uppercase));
+        (pieces.iter())
+            .map(|&(text, blank)| match (blank, capitals) {
+                (true, _) => text.to_lowercase(),
+                (false, true) => text.to_string(),
+                (false, false) => text.to_uppercase(),
+            })
+            .collect()
+    }
+
+    // a place move's word as typed, read into v as read_place_word reads it
+    fn place_word(
+        &self,
+        board_tiles: &[u8],
+        dim: &wolges::matrix::Dim,
+        coord: &notation::Coord,
+        word: &str,
+        v: &mut Vec<u8>,
+    ) -> error::Returns<()> {
+        let word = self.typed_word(word);
+        notation::read_place_word(&self.plays, board_tiles, dim, coord, &word, v)?;
+        Ok(())
+    }
+
+    // tiles typed as a rack (rack, known, unseen, kept) or an exchange, read
+    // into v: letters of either case real tiles, ? or / a blank
     fn typed_tiles(&self, tiles: &str, v: &mut Vec<u8>) -> error::Returns<()> {
         self.racks
             .set_word(&tiles.replace('/', "?").to_uppercase(), v)
@@ -1171,13 +1219,16 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "play 8D WORD",
-                "the side to move plays WORD across from 8D (D8 for down)",
+                "the side to move plays WORD across from 8D (D8 for down), in either case: a tile after / or ? a blank, and the other letters real tiles if none is a capital, else each small one a blank (8g at, 8G aT, 8G ?a?t); every move is written so, a blank small and a word of blanks only each with a ? before it",
             ),
             (
                 "play WORD [SCORE]",
                 "the side to move plays WORD where it goes (scoring SCORE), else lists the places",
             ),
-            ("play exch TILES", "the side to move exchanges these tiles"),
+            (
+                "play exch TILES",
+                "the side to move exchanges these tiles, in either case, ? or / a blank",
+            ),
             ("play pass", "the side to move passes"),
             (
                 "play N",
@@ -2622,7 +2673,7 @@ impl Session {
             let name = |play: &movegen::Play| -> error::Returns<String> {
                 let board_snapshot =
                     movegen::BoardSnapshot::new(&state.board_tiles, game_config, walk, klv);
-                let text = play.fmt(&board_snapshot)?.to_string();
+                let text = coordinates::written(play.fmt(&board_snapshot)?.to_string());
                 let dim = game_config.board_layout().dim();
                 Ok(coordinates::shown_text(text, flipped, dim))
             };
@@ -4470,7 +4521,7 @@ impl Session {
         let name = |play: &movegen::Play| -> error::Returns<String> {
             let board_snapshot =
                 movegen::BoardSnapshot::new(&state.board_tiles, game_config, walk, klv);
-            let text = play.fmt(&board_snapshot)?.to_string();
+            let text = coordinates::written(play.fmt(&board_snapshot)?.to_string());
             let dim = game_config.board_layout().dim();
             Ok(coordinates::shown_text(text, flipped, dim))
         };
@@ -4597,7 +4648,7 @@ impl Session {
                     Some(play) => {
                         let board_snapshot =
                             movegen::BoardSnapshot::new(&board_tiles, &game_config, &walk, &klv);
-                        let text = play.fmt(&board_snapshot)?.to_string();
+                        let text = coordinates::written(play.fmt(&board_snapshot)?.to_string());
                         let dim = game_config.board_layout().dim();
                         coordinates::shown_text(text, flipped, dim)
                     }
@@ -4742,8 +4793,7 @@ impl Session {
         }
         let given = matches!(self.seats[self.state.turn as usize], Seat::Given);
         let walk = &self.walk_vocab()?;
-        let alphabet = self.game_config.alphabet();
-        let reader = alphabet::AlphabetReader::new_for_plays(alphabet);
+        let typed = self.readers.typed_word(word);
         let mut places = Vec::new();
         let mut tiles = Vec::new();
         for down in [false, true] {
@@ -4751,11 +4801,11 @@ impl Session {
                 for idx in 0..if down { dim.rows } else { dim.cols } {
                     let coord = notation::Coord { down, lane, idx };
                     if notation::read_place_word(
-                        &reader,
+                        &self.readers.plays,
                         &self.state.board_tiles,
                         dim,
                         &coord,
-                        word,
+                        &typed,
                         &mut tiles,
                     )
                     .is_err()
@@ -4848,14 +4898,11 @@ impl Session {
                 args[1] = alphabet.fmt_rack(&tiles).to_string();
                 hidden = true;
             }
-            [exch, text] if exch == "exch" => {
-                alphabet::AlphabetReader::new_for_racks(alphabet).set_word(text, &mut tiles)?;
-            }
+            [exch, text] if exch == "exch" => self.readers.typed_tiles(text, &mut tiles)?,
             [coord, word] if coord != "exch" => {
                 let dim = self.game_config.board_layout().dim();
                 let coord = notation::parse_coord(coord, dim).ok_or("no such coordinate")?;
-                notation::read_place_word(
-                    &alphabet::AlphabetReader::new_for_plays(alphabet),
+                (self.readers).place_word(
                     &self.state.board_tiles,
                     dim,
                     &coord,
@@ -5021,7 +5068,7 @@ impl Session {
                 },
                 [exch, tiles] if exch == "exch" => {
                     let (readers, v) = (&self.readers, &mut self.play_tiles);
-                    readers.racks.set_word(tiles, v)?;
+                    readers.typed_tiles(tiles, v)?;
                     movegen::Play::Exchange {
                         tiles: v[..].into(),
                     }
@@ -5030,14 +5077,7 @@ impl Session {
                     let dim = self.game_config.board_layout().dim();
                     let coord = notation::parse_coord(coord, dim).ok_or("no such coordinate")?;
                     let v = &mut self.play_tiles;
-                    notation::read_place_word(
-                        &self.readers.plays,
-                        &self.state.board_tiles,
-                        dim,
-                        &coord,
-                        word,
-                        v,
-                    )?;
+                    (self.readers).place_word(&self.state.board_tiles, dim, &coord, word, v)?;
                     movegen::Play::Place {
                         down: coord.down,
                         lane: coord.lane,
@@ -5945,7 +5985,7 @@ impl Session {
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
         for (i, valued) in self.move_generator.plays.iter().enumerate() {
             let equity = valued.equity.as_f64();
-            let shown = valued.play.fmt(board_snapshot)?.to_string();
+            let shown = coordinates::written(valued.play.fmt(board_snapshot)?.to_string());
             let shown = coordinates::shown_text(shown, flipped, dim);
             match infer::reply_to(
                 tables,
@@ -7335,16 +7375,15 @@ impl Session {
             }
             movegen::Play::Place { .. } => {
                 let at = text.len();
-                write!(
-                    text,
-                    "{}",
+                text.push_str(&coordinates::written(
                     play.fmt(&movegen::BoardSnapshot::new(
                         &self.state.board_tiles,
                         &self.game_config,
                         &self.walk_vocab()?,
-                        &self.klv
+                        &self.klv,
                     ))?
-                )?;
+                    .to_string(),
+                ));
                 if let Some(space) = text[at..].rfind(' ') {
                     text.truncate(at + space);
                 }
@@ -14623,6 +14662,92 @@ pub(crate) mod tests {
             run(&mut second, line).unwrap();
         }
         assert_eq!(second.kibitz, Some(3));
+    }
+
+    // a move's word typed: a tile after / or ? a blank, an all small word no
+    // blanks, a word with a capital its small letters blanks; an exchange's
+    // tiles in either case, a blank / or ?; a coordinate in either case
+    #[test]
+    fn a_move_is_typed_in_either_case() {
+        let mut session = session();
+        for line in ["player 1 given", "player 2 given", "new 7", "r AT??BCE"] {
+            run(&mut session, line).unwrap();
+        }
+        for (typed, read) in [
+            ("at", "AT"),
+            ("AT", "AT"),
+            ("aT", "aT"),
+            ("?at", "aT"),
+            ("/a/t", "at"),
+            ("?a?t", "at"),
+            ("a?t", "At"),
+            ("?A", "a"),
+            ("(A)t", "(A)t"),
+            ("a?", "A?"),
+        ] {
+            assert_eq!(session.readers.typed_word(typed), read, "{typed}");
+        }
+        let words = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+        let play = |session: &mut Session, line: &str| session.read_play(&words(line)).unwrap();
+        let at = play(&mut session, "8G AT");
+        assert!(same_move(&play(&mut session, "8g at"), &at));
+        assert!(same_move(
+            &play(&mut session, "h7 at"),
+            &play(&mut session, "H7 AT")
+        ));
+        let blank_a = play(&mut session, "8G aT");
+        assert!(same_move(&play(&mut session, "8g /at"), &blank_a));
+        assert!(same_move(&play(&mut session, "8G ?aT"), &blank_a));
+        assert!(!same_move(&blank_a, &at));
+        let exchanged = play(&mut session, "exch ?A");
+        assert!(same_move(&play(&mut session, "exch /a"), &exchanged));
+        assert!(same_move(
+            &play(&mut session, "exch abc"),
+            &play(&mut session, "exch ABC")
+        ));
+    }
+
+    // every move a list holds, written as play takes it and read back, is the
+    // same move: blanks anywhere, words of blanks only, exchanges with blanks,
+    // and tiles played through
+    #[test]
+    fn every_move_written_reads_back_as_itself() {
+        let mut session = session();
+        for line in [
+            "player 1 given",
+            "player 2 given",
+            "new 7",
+            "r AETAETE",
+            "p 8G AT",
+            "r ??AET",
+            "k 1000000",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        let listed = session.listed_moves.clone();
+        let texts = (listed.iter())
+            .map(|(play, _)| session.play_text(play).unwrap())
+            .collect::<Vec<_>>();
+        let has = |what: &dyn Fn(&str) -> bool| texts.iter().any(|text| what(text));
+        assert!(
+            has(&|text| !text.starts_with("exch") && text.contains('?')),
+            "{texts:?}"
+        );
+        assert!(
+            has(&|text| text.starts_with("exch") && text.contains('?')),
+            "{texts:?}"
+        );
+        assert!(
+            has(&|text| text.contains('(') || text.contains('.')),
+            "{texts:?}"
+        );
+        for ((play, _), text) in listed.iter().zip(&texts) {
+            let words = text.split(' ').map(String::from).collect::<Vec<_>>();
+            assert!(
+                same_move(&session.read_play(&words).unwrap(), play),
+                "{text}"
+            );
+        }
     }
 
     #[test]

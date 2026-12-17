@@ -51,21 +51,15 @@ impl Session {
                 tiles: [][..].into(),
             },
             [exch, tiles] if exch == "exch" => {
-                self.readers.racks.set_word(tiles, &mut self.play_tiles)?;
+                self.readers.typed_tiles(tiles, &mut self.play_tiles)?;
                 movegen::Play::Exchange {
                     tiles: self.play_tiles[..].into(),
                 }
             }
             [coord, word] => {
                 let coord = notation::parse_coord(coord, dim).ok_or("no such coordinate")?;
-                notation::read_place_word(
-                    &self.readers.plays,
-                    &self.state.board_tiles,
-                    dim,
-                    &coord,
-                    word,
-                    &mut self.play_tiles,
-                )?;
+                let (readers, v) = (&self.readers, &mut self.play_tiles);
+                readers.place_word(&self.state.board_tiles, dim, &coord, word, v)?;
                 movegen::Play::Place {
                     down: coord.down,
                     lane: coord.lane,
@@ -114,7 +108,11 @@ impl Session {
             out,
             "{:>8.3} {}",
             equity::Equity::new(equity).as_f64(),
-            coordinates::shown_text(play.fmt(board_snapshot)?.to_string(), flipped, dim)
+            coordinates::shown_text(
+                coordinates::written(play.fmt(board_snapshot)?.to_string()),
+                flipped,
+                dim
+            )
         )?;
         if !canonical {
             write!(out, ", typed ")?;
