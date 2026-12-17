@@ -74,6 +74,7 @@ pub(crate) enum Command {
         rule: ChallengeRule,
     },
     Nonstandard {
+        #[arg(value_name = "on|off")]
         on: OnOff,
     },
     Player {
@@ -101,6 +102,7 @@ pub(crate) enum Command {
     },
     Play {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(value_name = "MOVE")]
         play: Vec<String>,
     },
     // bot takes a bot's picker and settings, as player N bot does
@@ -108,6 +110,7 @@ pub(crate) enum Command {
     Bot(Bot),
     Challenge {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(value_name = "WORD")]
         words: Vec<String>,
     },
     Withdraw,
@@ -147,6 +150,7 @@ pub(crate) enum Command {
     },
     Goto {
         #[arg(value_parser = upto)]
+        #[arg(value_name = "N|end")]
         n: Upto,
     },
     Undo,
@@ -163,6 +167,7 @@ pub(crate) enum Command {
     },
     Show,
     Coordinates {
+        #[arg(value_name = "standard|flipped")]
         which: Option<Coordinates>,
     },
     Gen {
@@ -170,6 +175,7 @@ pub(crate) enum Command {
     },
     Kibitz {
         #[arg(value_parser = kibitz)]
+        #[arg(value_name = "N|off")]
         n: Kibitz,
     },
     Reply {
@@ -179,10 +185,12 @@ pub(crate) enum Command {
     },
     Score {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(value_name = "MOVE")]
         moves: Vec<String>,
     },
     Check {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(value_name = "WORD")]
         words: Vec<String>,
     },
     Value {
@@ -221,6 +229,7 @@ pub(crate) enum Command {
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Sim {
         #[arg(required = true)]
+        #[arg(value_name = "ITERS")]
         iterations: Option<u64>,
         #[command(subcommand)]
         what: Option<Sim>,
@@ -228,6 +237,7 @@ pub(crate) enum Command {
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Infer {
         #[arg(required = true)]
+        #[arg(value_name = "mover|public")]
         view: Option<View>,
         #[command(subcommand)]
         what: Option<Infer>,
@@ -236,6 +246,7 @@ pub(crate) enum Command {
     Endgame(Endgame),
     Pause,
     Progress {
+        #[arg(value_name = "on|off")]
         on: OnOff,
     },
     Ps,
@@ -245,6 +256,7 @@ pub(crate) enum Command {
     Bg,
     Kill {
         #[arg(value_parser = killed)]
+        #[arg(value_name = "N|done")]
         n: Killed,
     },
     Wait {
@@ -289,6 +301,7 @@ pub(crate) enum Command {
     },
     Help {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(value_name = "WORD")]
         words: Vec<String>,
     },
     Size,
@@ -500,6 +513,7 @@ pub(crate) enum Sim {
         off: Option<Off>,
     },
     Exact {
+        #[arg(value_name = "on|off")]
         on: OnOff,
     },
 }
@@ -800,11 +814,13 @@ pub(crate) enum ChallengeRule {
     Bonus {
         #[arg(allow_negative_numbers = true)]
         points: i32,
+        #[arg(value_name = "word|turn")]
         per: Option<Per>,
     },
     Minus {
         #[arg(allow_negative_numbers = true)]
         points: i32,
+        #[arg(value_name = "word|turn")]
         per: Option<Per>,
     },
 }
@@ -842,6 +858,7 @@ pub(crate) enum Infer {
         fuzz: f64,
     },
     Passes {
+        #[arg(value_name = "on|off")]
         on: OnOff,
     },
 }
