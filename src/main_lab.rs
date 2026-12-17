@@ -1506,8 +1506,8 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             game_config.take_rack(&mut pool, &game_state.players[1].rack)?;
                             let (exchanged, move_value) =
                                 move_tiles_and_value(&board_snapshot, play, &mut placed)?;
-                            let can_exchange = game_state.bag.len()
-                                >= game_config.exchange_tile_limit() as usize;
+                            let can_exchange =
+                                game_config.bag_allows_exchange(game_state.bag.len());
                             infer_sheet_for(
                                 &mut move_generator,
                                 &game_state.board_tiles,

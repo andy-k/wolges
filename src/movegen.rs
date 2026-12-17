@@ -14739,7 +14739,7 @@ fn sure_floor<N: kwg::Node, L: kwg::Node, G: LaneBits, const BAG_TERM: bool, S: 
     let game_config = params.board_snapshot.game_config;
     let mut sure = std::mem::take(&mut working_buffer.sure_plays);
     sure.clear();
-    if working_buffer.num_tiles_in_bag >= i32::from(game_config.exchange_tile_limit())
+    if game_config.bag_allows_exchange(working_buffer.num_tiles_in_bag)
         && params.num_exchanges_by_this_player < game_config.exchanges_allowed_per_player()
     {
         let most = (working_buffer.best_leave_values.len() - 1)
@@ -14834,8 +14834,7 @@ fn kurnia_gen_exchange_moves<
     num_exchanges_by_this_player: i16,
     found_exchange_move: FoundExchangeMove,
 ) {
-    if working_buffer.num_tiles_in_bag
-        >= i32::from(board_snapshot.game_config.exchange_tile_limit())
+    if (board_snapshot.game_config).bag_allows_exchange(working_buffer.num_tiles_in_bag)
         && num_exchanges_by_this_player < board_snapshot.game_config.exchanges_allowed_per_player()
     {
         let remaining = working_buffer.num_tiles_in_bag.max(0).cast_unsigned() as usize;

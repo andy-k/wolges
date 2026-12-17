@@ -247,8 +247,7 @@ pub fn exact_openness<N: kwg::Node, L: kwg::Node>(
     let num_letters = lat.num_letters();
     let rack_size = lat.rack_size();
     let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
-    let can_exchange =
-        bag_size(board_tiles, game_config) >= i64::from(game_config.exchange_tile_limit());
+    let can_exchange = game_config.bag_allows_exchange(bag_size(board_tiles, game_config));
     let OpennessScratch {
         movegen_rack,
         blank_deltas,

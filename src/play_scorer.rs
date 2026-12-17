@@ -57,8 +57,7 @@ impl PlayScorer {
             movegen::Play::Exchange { tiles } => {
                 if tiles.is_empty() {
                     return Ok(None);
-                } else if game_state.bag.len() < usize::try_from(game_config.exchange_tile_limit())?
-                {
+                } else if !game_config.bag_allows_exchange(game_state.bag.len()) {
                     return_error!("not enough tiles to allow exchanges".into());
                 } else if tiles.len() > game_state.bag.len() {
                     // the tiles thrown back are drawn for first, so the bag

@@ -6525,8 +6525,7 @@ fn census_one_board<N: kwg::Node, L: kwg::Node>(
     let unseen: usize = unseen_tally.iter().map(|&c| c as usize).sum();
     census::check_letters(num_letters)?;
     let lat = census::MultisetLattice::new(num_letters, rack_size)?;
-    let can_exchange =
-        bag_size(&board_tiles, &game_config) >= i64::from(game_config.exchange_tile_limit());
+    let can_exchange = game_config.bag_allows_exchange(bag_size(&board_tiles, &game_config));
     let sheet_floor = if can_exchange { 0 } else { i32::MIN / 4 };
     let mut sheet = lat.dense(sheet_floor)?;
     let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
@@ -6941,7 +6940,7 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
     let mut leave = lat.dense(0i32)?;
     census::fill_lattice_klv_leaves(&lat, &mut leave, &klv);
     let ln_binom = LnBinom::new(pool_size);
-    let can_exchange = bag >= i64::from(game_config.exchange_tile_limit());
+    let can_exchange = game_config.bag_allows_exchange(bag);
     if exchanged.is_some() && !can_exchange {
         wolges::return_error!(format!("{bag} in the bag is too few to exchange"));
     }
