@@ -37,6 +37,14 @@ macro_rules! twins_help {
 // the line that ends the help of every command with a switch
 pub const TWINS_HELP: &str = twins_help!();
 
+// whether a switch (its id given, and its twin's) is on, where it or its twin
+// was given on the line, the later of them winning; none where neither was, so
+// that one declaration tells on, off, and not given apart
+pub fn switch_given(matches: &clap::ArgMatches, (id, twin): (&str, &str)) -> Option<bool> {
+    let given = |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+    (given(id) || given(twin)).then(|| matches.get_flag(id))
+}
+
 #[cfg(test)]
 mod tests {
     use clap::Parser as _;

@@ -392,9 +392,9 @@ mod tests {
         assert_eq!(offered("gcg load old\\ fi"), None);
     }
 
-    // a command's subcommands, flags (the endgame settings' --no- forms too),
-    // and the values they name; files only where a file goes, none where a
-    // move, a number, or the like does
+    // a command's subcommands, flags (each switch's --no- twin too), and the
+    // values they name; files only where a file goes, none where a move, a
+    // number, or the like does
     #[test]
     fn tab_completes_subcommands_flags_and_values() {
         let none = |at: usize| Some((at, Vec::new(), false));
@@ -412,8 +412,9 @@ mod tests {
             Some((6, words(&["--url", "--woogles", "--xt"]), false))
         );
         assert_eq!(offered("gs x --s"), Some((5, words(&["--shown"]), false)));
+        assert_eq!(offered("l --no-"), Some((2, words(&["--no-sheet"]), false)));
         let twins = offered("endgame --no-").unwrap().1;
-        for word in ["--no-cuts", "--no-estimates"] {
+        for word in ["--no-cuts", "--no-estimates", "--no-withdraw"] {
             assert!(twins.iter().any(|twin| twin == word), "{twins:?}");
         }
         assert_eq!(

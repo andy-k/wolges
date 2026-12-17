@@ -43,8 +43,10 @@ pub(crate) enum Command {
     // preset's words are read by its own flags, as the programs read them
     Preset(Rest),
     Position(Position),
+    #[command(arg(wolges::twin!(same, "no-same")))]
     New {
         #[arg(long)]
+        #[arg(overrides_with = "same_twin")]
         same: bool,
         seed: Option<u64>,
     },
@@ -60,8 +62,10 @@ pub(crate) enum Command {
         #[command(subcommand)]
         kind: SeatKind,
     },
+    #[command(arg(wolges::twin!(default, "no-default")))]
     Nick {
         #[arg(long)]
+        #[arg(overrides_with = "default_twin")]
         default: bool,
         n: usize,
         #[arg(required_unless_present = "nick")]
@@ -131,8 +135,10 @@ pub(crate) enum Command {
         k: usize,
     },
     Board,
+    #[command(arg(wolges::twin!(sheet, "no-sheet")))]
     List {
         #[arg(short = 's', long)]
+        #[arg(overrides_with = "sheet_twin")]
         sheet: bool,
     },
     Show,
@@ -163,8 +169,10 @@ pub(crate) enum Command {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         tiles: Vec<String>,
     },
+    #[command(arg(wolges::twin!(grid, "no-grid")))]
     Hooks {
         #[arg(long)]
+        #[arg(overrides_with = "grid_twin")]
         grid: bool,
     },
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
@@ -176,6 +184,7 @@ pub(crate) enum Command {
         endgame: Option<Option<f64>>,
     },
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    #[command(arg(wolges::twin!(replace, "no-replace")))]
     Prune {
         #[arg(
             required = true,
@@ -184,6 +193,7 @@ pub(crate) enum Command {
         )]
         file: Option<std::path::PathBuf>,
         #[arg(long)]
+        #[arg(overrides_with = "replace_twin")]
         replace: bool,
         #[command(subcommand)]
         pays: Option<Pays>,
@@ -237,10 +247,12 @@ pub(crate) enum Command {
         what: Evict,
     },
     Log,
+    #[command(arg(wolges::twin!(replace, "no-replace")))]
     Save {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: Option<std::path::PathBuf>,
         #[arg(long)]
+        #[arg(overrides_with = "replace_twin")]
         replace: bool,
     },
     Source {
@@ -319,12 +331,16 @@ pub(crate) struct Threats {
 // each square some play reaches, and the board with each empty square's chance
 // of any play there
 #[derive(Clone, PartialEq, clap::Args)]
+#[command(arg(wolges::twin!(squares, "no-squares")))]
+#[command(arg(wolges::twin!(grid, "no-grid")))]
 pub(crate) struct Shown {
     #[arg(long, value_name = "SQUARE")]
     pub(crate) square: Option<String>,
     #[arg(long)]
+    #[arg(overrides_with = "squares_twin")]
     pub(crate) squares: bool,
     #[arg(long)]
+    #[arg(overrides_with = "grid_twin")]
     pub(crate) grid: bool,
 }
 
@@ -360,12 +376,14 @@ pub(crate) struct Position {
 
 // a move as a sim takes it, with a bonus or taken back
 #[derive(Clone, clap::Args)]
+#[command(arg(wolges::twin!(withdraw, "no-withdraw")))]
 pub(crate) struct Held {
     #[arg(num_args = 1..=2, required = true, value_name = "MOVE")]
     pub(crate) play: Vec<String>,
     #[arg(long, value_name = "POINTS", conflicts_with = "withdraw")]
     pub(crate) bonus: Option<i32>,
     #[arg(long)]
+    #[arg(overrides_with = "withdraw_twin")]
     pub(crate) withdraw: bool,
 }
 
@@ -386,6 +404,7 @@ fn plies(word: &str) -> Result<Plies, std::num::ParseIntError> {
 
 // how sim new starts a sim
 #[derive(Clone, clap::Args)]
+#[command(arg(wolges::twin!(pass, "no-pass")))]
 pub(crate) struct SimNew {
     #[arg(long, value_name = "N|end", value_parser = plies)]
     pub(crate) plies: Option<Plies>,
@@ -394,6 +413,7 @@ pub(crate) struct SimNew {
     #[arg(long, num_args = 2, value_names = ["K", "N"])]
     pub(crate) part: Option<Vec<u64>>,
     #[arg(long)]
+    #[arg(overrides_with = "pass_twin")]
     pub(crate) pass: bool,
     #[command(flatten)]
     pub(crate) told: Told,
@@ -474,6 +494,7 @@ pub(crate) enum Off {
 // settings it changes for itself and the endgames after it, the first moves it
 // steers, or one of its lists
 #[derive(Clone, clap::Args)]
+#[command(arg(wolges::twin!(withdraw, "no-withdraw")))]
 pub(crate) struct Endgame {
     #[arg(num_args = 0..=2, value_name = "MOVE")]
     pub(crate) play: Vec<String>,
@@ -485,6 +506,7 @@ pub(crate) struct Endgame {
     )]
     pub(crate) bonus: Option<i32>,
     #[arg(long, requires = "play")]
+    #[arg(overrides_with = "withdraw_twin")]
     pub(crate) withdraw: bool,
     #[command(flatten)]
     pub(crate) settings: EndgameSettings,
@@ -502,22 +524,59 @@ impl Endgame {
 }
 
 // the settings of an endgame's search with tiles in the bag, each given kept
-// for the endgames after it, the others as they were: each of the two switches
-// with its --no- form, so that turning it off is a setting given
-#[derive(Clone, clap::Args)]
+// for the endgames after it, the others as they were: a switch given, or its
+// twin, is a setting given (on, or off), read from where clap says each came
+// from
+#[derive(Clone)]
 pub(crate) struct EndgameSettings {
-    #[arg(long, value_enum)]
     pub(crate) model: Option<Model>,
-    #[arg(long, num_args = 2, value_names = ["K", "N"])]
     pub(crate) part: Option<Vec<usize>>,
-    #[arg(long, overrides_with = "no_estimates")]
+    estimates: Option<bool>,
+    cuts: Option<bool>,
+}
+
+// the settings' flags, as clap reads them
+#[derive(clap::Args)]
+#[command(arg(wolges::twin!(estimates, "no-estimates")))]
+#[command(arg(wolges::twin!(cuts, "no-cuts")))]
+struct EndgameFlags {
+    #[arg(long, value_enum)]
+    model: Option<Model>,
+    #[arg(long, num_args = 2, value_names = ["K", "N"])]
+    part: Option<Vec<usize>>,
+    #[arg(long)]
+    #[arg(overrides_with = "estimates_twin")]
     estimates: bool,
-    #[arg(long, overrides_with = "estimates")]
-    no_estimates: bool,
-    #[arg(long, overrides_with = "no_cuts")]
+    #[arg(long)]
+    #[arg(overrides_with = "cuts_twin")]
     cuts: bool,
-    #[arg(long, overrides_with = "cuts")]
-    no_cuts: bool,
+}
+
+impl clap::FromArgMatches for EndgameSettings {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        let flags = EndgameFlags::from_arg_matches(matches)?;
+        Ok(Self {
+            model: flags.model,
+            part: flags.part,
+            estimates: wolges::flags::switch_given(matches, ("estimates", "estimates_twin")),
+            cuts: wolges::flags::switch_given(matches, ("cuts", "cuts_twin")),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for EndgameSettings {
+    fn augment_args(command: clap::Command) -> clap::Command {
+        EndgameFlags::augment_args(command)
+    }
+
+    fn augment_args_for_update(command: clap::Command) -> clap::Command {
+        EndgameFlags::augment_args_for_update(command)
+    }
 }
 
 impl EndgameSettings {
@@ -531,13 +590,13 @@ impl EndgameSettings {
 
     // whether the early passes estimate, if given
     pub(crate) fn estimates(&self) -> Option<bool> {
-        (self.estimates || self.no_estimates).then_some(self.estimates)
+        self.estimates
     }
 
     // whether a move that cannot win as often as the best stops being valued,
     // if given
     pub(crate) fn cuts(&self) -> Option<bool> {
-        (self.cuts || self.no_cuts).then_some(self.cuts)
+        self.cuts
     }
 }
 
@@ -666,19 +725,25 @@ pub(crate) enum View {
 
 #[derive(Clone, clap::Subcommand)]
 pub(crate) enum Gcg {
+    #[command(arg(wolges::twin!(shown, "no-shown")))]
+    #[command(arg(wolges::twin!(replace, "no-replace")))]
     Save {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: Option<std::path::PathBuf>,
         #[arg(short = 's', long)]
+        #[arg(overrides_with = "shown_twin")]
         shown: bool,
         #[arg(long)]
+        #[arg(overrides_with = "replace_twin")]
         replace: bool,
     },
     Load(GcgLoad),
+    #[command(arg(wolges::twin!(replace, "no-replace")))]
     Words {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         out: std::path::PathBuf,
         #[arg(long)]
+        #[arg(overrides_with = "replace_twin")]
         replace: bool,
         #[arg(
             required = true,
@@ -740,10 +805,12 @@ pub(crate) enum Infer {
     Show {
         n: usize,
     },
+    #[command(arg(wolges::twin!(replace, "no-replace")))]
     Export {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
         #[arg(long)]
+        #[arg(overrides_with = "replace_twin")]
         replace: bool,
     },
     Import {
