@@ -1593,16 +1593,16 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "run the commands in FILE as a job, a line at a time, each to its end unless it ends with &, the lines typed running between them (a file sourced while one runs waits for it; Ctrl-C stops it)",
             ),
             (
-                "gcg save FILE [shown]",
-                "write the whole game to FILE, a new GCG file or the game's own (without the bag order or seed), wherever it is shown, FILE then being the game's file; with shown, only the moves up to the one shown",
+                "gcg save FILE [--shown]",
+                "write the whole game to FILE, a new GCG file or the game's own (without the bag order or seed), wherever it is shown, FILE then being the game's file; with --shown, only the moves up to the one shown",
             ),
             (
-                "gcg save FILE [shown] replace",
-                "the same, written over any file FILE (replace and shown in either order)",
+                "gcg save [FILE] [--shown] --replace",
+                "the same, written over any file FILE (--replace and --shown in either order)",
             ),
             (
-                "gcg save",
-                "write the whole game again to its file, the one gcg load read or gcg save last wrote (new, position, cgp load, and preset start a game with none)",
+                "gcg save [--shown]",
+                "write the whole game again to its file, the one gcg load read or gcg save last wrote (new, position, cgp load, and preset start a game with none); with --shown, only the moves up to the one shown",
             ),
             (
                 "gcg load FILE",
@@ -1629,7 +1629,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "write to OUT, a new file, a line for each word each move of the GCG files (or a directory's .gcg files) formed",
             ),
             (
-                "gcg words OUT replace PATH...",
+                "gcg words OUT --replace PATH...",
                 "the same, written over any file OUT",
             ),
             (
@@ -1692,7 +1692,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ("<, >, g", "short for back, forward, and goto"),
             ("adj", "short for adjust"),
             (". FILE", "short for source FILE"),
-            ("list -s", "short for list --sheet"),
+            (
+                "list -s, gcg save -s",
+                "short for list --sheet and gcg save --shown",
+            ),
             (
                 "+N",
                 "short for bonus POINTS: +5 twice gives the last move's player 10 more points",
@@ -2313,12 +2316,12 @@ impl Session {
         typed: bool,
     ) -> error::Returns<Option<usize>> {
         if self.printer.is_some()
-            && let Command::Gcg(rest) = command
-            && let [load, named @ ..] = &rest.words[..]
-            && load == "load"
-            && gcg_source(named).is_some_and(|source| !matches!(source, GcgSource::File(_)))
+            && let Command::Gcg {
+                what: commands::Gcg::Load(rest),
+            } = command
+            && gcg_source(&rest.words).is_some_and(|source| !matches!(source, GcgSource::File(_)))
         {
-            return self.start_gcg_load(line, command, named).map(Some);
+            return self.start_gcg_load(line, command, &rest.words).map(Some);
         }
         self.run(line, command, typed)
     }
@@ -4104,13 +4107,15 @@ impl Session {
                 self.mark_saved();
                 return Ok(());
             }
-            Command::Gcg(rest) => {
-                return match &rest.words[..] {
-                    [save, words @ ..]
-                        if save == "save" && let Some((path, shown, replace)) = gcg_save_words(words) =>
-                    {
-                        // the whole game wherever it is shown; with shown, the
-                        // moves up to the one shown
+            Command::Gcg { what } => {
+                return match what {
+                    commands::Gcg::Save {
+                        file,
+                        shown,
+                        replace,
+                    } => {
+                        // the whole game wherever it is shown; with --shown,
+                        // the moves up to the one shown
                         let back =
                             (self.game.as_ref()).is_some_and(|game| game.at < game.turns.len());
                         let text = if back && !shown {
@@ -4119,12 +4124,12 @@ impl Session {
                             self.gcg_text()?
                         };
                         // the game's own file is written over, as is any file
-                        // with replace; another file is written only if new
+                        // with --replace; another file is written only if new
                         let own = self.game.as_ref().and_then(|game| game.file.clone());
-                        let (path, replace) = match path {
+                        let (path, replace) = match file {
                             Some(path) => (
                                 std::path::PathBuf::from(path),
-                                replace || own.is_some() && file_named(path) == own,
+                                *replace || own.is_some() && file_named(path) == own,
                             ),
                             None => (own.ok_or("gcg save FILE: this game has no file yet")?, true),
                         };
@@ -4139,7 +4144,9 @@ impl Session {
                         self.mark_saved();
                         Ok(())
                     }
-                    [load, named @ ..] if load == "load" && let Some(source) = gcg_source(named) => {
+                    commands::Gcg::Load(rest) => {
+                        let source = gcg_source(&rest.words)
+                            .ok_or("gcg load FILE|URL, gcg load woogles ID, or gcg load xt N")?;
                         // a gcg load job's session only fetches the file: the
                         // shell loads it once the job ends (join_job)
                         if self.job_number.is_some() {
@@ -4157,16 +4164,11 @@ impl Session {
                         }
                         Ok(())
                     }
-                    [words, out, replace, paths @ ..]
-                        if words == "words" && replace == "replace" && !paths.is_empty() =>
-                    {
-                        self.gcg_words(out, true, paths)
-                    }
-                    [words, out, paths @ ..] if words == "words" && !paths.is_empty() => {
-                        self.gcg_words(out, false, paths)
-                    }
-                    _ => Err("gcg save [FILE [shown] [replace]], gcg load FILE|URL, gcg load woogles ID, gcg load xt N, or gcg words OUT [replace] PATH..."
-                            .into()),
+                    commands::Gcg::Words {
+                        out,
+                        replace,
+                        paths,
+                    } => self.gcg_words(out, *replace, paths),
                 };
             }
             Command::Cgp { what } => return self.cgp_command(what),
@@ -7952,27 +7954,6 @@ fn unescaped(part: &str, plus: bool) -> Option<String> {
         .ok()?;
     Some(text.into_owned())
 }
-
-// gcg save's words after save: the file, if one is given, and whether shown
-// and replace follow it, in either order, each at most once
-fn gcg_save_words(words: &[String]) -> Option<(Option<&str>, bool, bool)> {
-    let Some((path, flags)) = words.split_first() else {
-        return Some((None, false, false));
-    };
-    let (mut shown, mut replace) = (false, false);
-    for flag in flags {
-        let seen = match flag.as_str() {
-            "shown" => &mut shown,
-            "replace" => &mut replace,
-            _ => return None,
-        };
-        if std::mem::replace(seen, true) {
-            return None;
-        }
-    }
-    Some((Some(path), shown, replace))
-}
-
 // the file a path names, its whole path with links followed, to tell whether
 // two paths name the same file; none while there is no such file
 fn file_named(path: &str) -> Option<std::path::PathBuf> {
@@ -15276,8 +15257,8 @@ pub(crate) mod tests {
 
     // a game remembers the file gcg load read or gcg save last wrote, and gcg
     // save alone writes it again; another file that is there is written over
-    // only with replace, and becomes the game's; a game started otherwise has
-    // no file
+    // only with --replace, and becomes the game's; a game started otherwise
+    // has no file
     #[test]
     fn gcg_save_writes_again_to_the_games_file() {
         let dir = format!(
@@ -15306,17 +15287,19 @@ pub(crate) mod tests {
         run(&mut played, &format!("gcg save {first}")).unwrap();
         let whole = played.gcg_text().unwrap();
         assert_eq!(std::fs::read_to_string(&first).unwrap(), whole);
-        // another file there is refused, and with replace written over, in
-        // either order with shown
+        // another file there is refused, and with --replace written over, in
+        // either order with --shown
         std::fs::write(&second, "other").unwrap();
         assert!(run(&mut played, &format!("gcg save {second}")).is_err());
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "other");
-        assert!(run(&mut played, &format!("gcg save {second} replace replace")).is_err());
         run(&mut played, "goto 1").unwrap();
-        run(&mut played, &format!("gcg save {second} replace shown")).unwrap();
+        run(&mut played, &format!("gcg save {second} --replace --shown")).unwrap();
         let shown = played.gcg_text().unwrap();
         assert_eq!(std::fs::read_to_string(&second).unwrap(), shown);
-        run(&mut played, &format!("gcg save {second} shown replace")).unwrap();
+        run(&mut played, &format!("gcg save -s {second} --replace")).unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), shown);
+        // its own file, with --shown, only the moves shown
+        run(&mut played, "gcg save --shown").unwrap();
         assert_eq!(std::fs::read_to_string(&second).unwrap(), shown);
         // the file replaced is now the game's, and the first is not
         run(&mut played, "gcg save").unwrap();
