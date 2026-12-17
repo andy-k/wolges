@@ -3837,13 +3837,12 @@ impl Session {
                 let [path] = args else {
                     return Err("save FILE".into());
                 };
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)?;
-                for line in self.log.lines() {
-                    writeln!(file, "{line}")?;
-                }
+                wolges::whole_file::write_whole(path, false, |file| {
+                    for line in self.log.lines() {
+                        writeln!(file, "{line}")?;
+                    }
+                    Ok(())
+                })?;
                 self.mark_saved();
                 return Ok(());
             }
@@ -3861,11 +3860,9 @@ impl Session {
                         } else {
                             self.gcg_text()?
                         };
-                        let mut file = std::fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(path)?;
-                        file.write_all(text.as_bytes())?;
+                        wolges::whole_file::write_whole(path, false, |file| {
+                            Ok(file.write_all(text.as_bytes())?)
+                        })?;
                         self.mark_saved();
                         Ok(())
                     }
@@ -6754,19 +6751,17 @@ impl Session {
                 files.push(std::path::PathBuf::from(path));
             }
         }
-        let mut written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(out)?;
-        let mut stdout = self.out();
-        for (k, file) in (1..).zip(&files) {
-            let name = file.display().to_string();
-            writeln!(stdout, "file {k} of {}: {name}", files.len())?;
-            if let Err(e) = self.words_of_gcg(&name, std::fs::read(file), &mut written)? {
-                writeln!(stdout, "{name}: {e}; the moves before kept")?;
+        wolges::whole_file::write_whole(out, false, |written| {
+            let mut stdout = self.out();
+            for (k, file) in (1..).zip(&files) {
+                let name = file.display().to_string();
+                writeln!(stdout, "file {k} of {}: {name}", files.len())?;
+                if let Err(e) = self.words_of_gcg(&name, std::fs::read(file), written)? {
+                    writeln!(stdout, "{name}: {e}; the moves before kept")?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     // the words of the game of a GCG file (its bytes, or what stopped their

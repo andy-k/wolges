@@ -23,11 +23,7 @@ impl Session {
             }
             [save, path] if save == "save" => {
                 let text = self.cgp_text()?;
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)?;
-                writeln!(file, "{text}")?;
+                wolges::whole_file::write_whole(path, false, |file| Ok(writeln!(file, "{text}")?))?;
                 self.mark_saved();
                 Ok(())
             }
