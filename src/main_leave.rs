@@ -55,7 +55,7 @@ fn read_klv_pair(
     Ok((klv0, klv1))
 }
 
-// as read_klv_pair, and with a rack table (a .krt the racks task wrote) for
+// as read_klv_pair, and with a rack table (a .krt the racks command wrote) for
 // each seat that names one, racks0 seat 0's and racks1 seat 1's. Seats that
 // read the same leaves with the same table (or none) share them, as
 // read_klv_pair shares leaves
@@ -112,7 +112,7 @@ struct SelfPlay {
     #[arg(
         long,
         default_value_t = 0,
-        help = "keep playing until every rack has this many samples (summarizing tasks only)"
+        help = "keep playing until every rack has this many samples (summarizing commands only)"
     )]
     min_samples: u64,
     #[arg(long, help = "prints the one it picks if omitted")]
@@ -120,7 +120,7 @@ struct SelfPlay {
     #[arg(
         long,
         value_name = "SUMMARY",
-        help = "start from this summary's samples, which count toward min_samples and are written out with the new ones; give the run a seed of its own (summarizing tasks only)"
+        help = "start from this summary's samples, which count toward min_samples and are written out with the new ones; give the run a seed of its own (summarizing commands only)"
     )]
     resume: Option<String>,
     #[arg(long, help = "generate with the lean arm")]
@@ -300,19 +300,19 @@ struct Compare {
     #[arg(
         long = "krt",
         value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks task wrote from the players' leaves: both players'"
+        help = "read a full rack's subracks' order from this .krt the racks command wrote from the players' leaves: both players'"
     )]
     racks: Option<String>,
     #[arg(
         long = "p1-krt",
         value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks task wrote from the players' leaves: player 1's"
+        help = "read a full rack's subracks' order from this .krt the racks command wrote from the players' leaves: player 1's"
     )]
     racks0: Option<String>,
     #[arg(
         long = "p2-krt",
         value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks task wrote from the players' leaves: player 2's"
+        help = "read a full rack's subracks' order from this .krt the racks command wrote from the players' leaves: player 2's"
     )]
     racks1: Option<String>,
     #[arg(
@@ -559,7 +559,7 @@ struct HarvestBoards {
     #[arg(
         long = "krt",
         value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks task wrote from the leaves"
+        help = "read a full rack's subracks' order from this .krt the racks command wrote from the leaves"
     )]
     racks: Option<String>,
     #[arg(
@@ -1318,7 +1318,7 @@ fn main() -> error::Returns<()> {
     let t0 = std::time::Instant::now();
     let game_config = cli.game.make_game_config()?;
     if cli.task.needs_two_players() && game_config.num_players() != 2 {
-        wolges::return_error!("this task needs exactly 2 players".to_string());
+        wolges::return_error!("this command needs exactly 2 players".to_string());
     }
     let threads = cli
         .threads

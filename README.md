@@ -63,7 +63,7 @@ Two klvs played against each other:
 cargo run --release --bin leave -- compare CSW24.kwg a.klv2 b.klv2 1000000
 ```
 
-Every binary and every task takes --help; lab/*.txt explains the methods.
+Every binary and every command takes --help; lab/*.txt explains the methods.
 
 ## Details
 
