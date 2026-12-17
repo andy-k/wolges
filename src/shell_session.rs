@@ -8892,18 +8892,38 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn session() -> Session {
-        session_printing_to(None)
+        session_printing_to(game_config::make_english_game_config(), None)
     }
 
-    // a session of the tiny lexicon, with the printer given, if any
-    fn session_printing_to(printer: Option<Printer>) -> Session {
-        let mut session = Session::new(
-            true,
-            None,
-            std::sync::Arc::new(game_config::make_english_game_config()),
-            printer,
-        )
-        .unwrap();
+    // the english rules with a bag of only the tiles the tiny lexicon spells
+    // and the blanks, 29 tiles: a question that deals the opponent each rack
+    // the tiles unseen make (threats, infer) deals some dozens of racks, not
+    // the millions a whole bag deals
+    fn small_bag_rules() -> game_config::GameConfig {
+        let mut text = String::new();
+        for line in include_str!("alphabets/english.txt").lines() {
+            let mut fields = line.split_whitespace().collect::<Vec<_>>();
+            if !["?", "A", "E", "T"].contains(&fields[0]) {
+                fields[2] = "0";
+            }
+            text.push_str(&fields.join(" "));
+            text.push('\n');
+        }
+        let mut rules = game_config::make_english_game_config();
+        let game_config::GameConfig::Static(rules_of) = &mut rules;
+        rules_of.alphabet = alphabet::Alphabet::new_static_from_text(&text).unwrap();
+        rules
+    }
+
+    // a session as session makes it, its bag the small bag's
+    pub(super) fn small_bag_session() -> Session {
+        session_printing_to(small_bag_rules(), None)
+    }
+
+    // a session of the tiny lexicon under these rules, with the printer given,
+    // if any
+    fn session_printing_to(rules: game_config::GameConfig, printer: Option<Printer>) -> Session {
+        let mut session = Session::new(true, None, std::sync::Arc::new(rules), printer).unwrap();
         session
             .use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
             .unwrap();
@@ -12078,12 +12098,7 @@ pub(crate) mod tests {
     fn session_of(change: impl FnOnce(&mut game_config::StaticGameConfig)) -> Session {
         let game_config::GameConfig::Static(mut rules) = game_config::make_english_game_config();
         change(&mut rules);
-        let rules = game_config::GameConfig::Static(rules);
-        let mut session = Session::new(true, None, std::sync::Arc::new(rules), None).unwrap();
-        session
-            .use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
-            .unwrap();
-        session
+        session_printing_to(game_config::GameConfig::Static(rules), None)
     }
 
     // the A, E, and T standing alone on a small endgame's board
@@ -12962,13 +12977,20 @@ pub(crate) mod tests {
     // a sim or an endgame typed runs in the background, and what the printer
     // says
     pub(super) fn printing() -> (Session, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        printing_of(game_config::make_english_game_config())
+    }
+
+    // a session as printing makes it, under these rules
+    fn printing_of(
+        rules: game_config::GameConfig,
+    ) -> (Session, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let saying = said.clone();
         let printer: Printer = std::sync::Arc::new(std::sync::Mutex::new(move |text| {
             saying.lock().unwrap().push(text);
             Ok(())
         }));
-        (session_printing_to(Some(printer)), said)
+        (session_printing_to(rules, Some(printer)), said)
     }
 
     // a line as typed, at a terminal: the job it started or went on with
