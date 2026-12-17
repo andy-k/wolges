@@ -3442,6 +3442,75 @@ pub struct EndgameSolver<
     kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
     kept_peg: Option<Box<PegBagProgress<LEAN>>>, // solve_peg's, for the next
     kept_reply: Option<Box<Self>>,               // check_out_skip's
+    their_words: Option<Box<TheirWords<N>>>,     // set_their_words's
+}
+
+// a seat whose moves form only words of its own lexicon (set_their_words),
+// with the scratch its moves' words are read into
+struct TheirWords<N: kwg::Node> {
+    seat: u8,
+    words: movegen::Vocab<N>,
+    rules: game_config::GameRules,
+    checker: crate::move_filter::LimitedVocabChecker,
+    set: bool, // whether the player is set, the box kept for the next when not
+}
+
+impl<N: kwg::Node> TheirWords<N> {
+    // whether every word play forms on the board (its main word and each word
+    // across) is in the seat's lexicon, as the rules read a word
+    fn knows<L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        play: &movegen::Play,
+    ) -> bool {
+        let movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word,
+            ..
+        } = play
+        else {
+            return true;
+        };
+        let (words, rules) = (self.words.words(), &self.rules);
+        self.checker
+            .words_placed_are_ok(board_snapshot, *down, *lane, *idx, word, |formed| {
+                // each word read as the play scorer reads it under the rules
+                match rules {
+                    game_config::GameRules::Classic => {
+                        let mut p = 0;
+                        for &tile in formed {
+                            p = words.seek(p, tile);
+                            if p <= 0 {
+                                return false;
+                            }
+                        }
+                        words.node_in_run(p).accepts()
+                    }
+                    game_config::GameRules::Woadwage => crate::woadwage::accepts(words, formed),
+                    game_config::GameRules::JumbledWoadwage => {
+                        crate::jumbled_woadwage::accepts(words, formed)
+                    }
+                    game_config::GameRules::Jumbled => {
+                        let mut p = 0;
+                        let mut least = formed.iter().min();
+                        while let Some(&current) = least {
+                            for &tile in formed {
+                                if tile == current {
+                                    p = words.seek(p, tile);
+                                    if p <= 0 {
+                                        return false;
+                                    }
+                                }
+                            }
+                            least = formed.iter().filter(|&&tile| tile > current).min();
+                        }
+                        words.node_in_run(p).accepts()
+                    }
+                }
+            })
+    }
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_SEATS: bool>
@@ -3537,6 +3606,7 @@ where
             kept_mg: None,
             kept_peg: None,
             kept_reply: None,
+            their_words: None,
         })
     }
 
@@ -3659,6 +3729,7 @@ where
             kept_mg: helper.kept_mg,
             kept_peg: None,
             kept_reply: None,
+            their_words: None,
         };
         own.renew();
         Ok(own)
@@ -3774,6 +3845,33 @@ where
                 self.keep_sub(sub);
                 Err(e)
             }
+        }
+    }
+
+    // the seat whose moves form only words of words (its own lexicon, as a
+    // graph without the words it does not know), or none: every seat plays the
+    // solver's graph. Its table's values hold only for the setting they were
+    // found with, so a table is kept for one setting
+    pub fn set_their_words(&mut self, their: Option<(u8, &movegen::Vocab<N>)>) {
+        let rules = self.game_config.game_rules().clone();
+        match (their, &mut self.their_words) {
+            (Some((seat, words)), Some(kept)) => {
+                kept.seat = seat;
+                kept.words.clone_from(words);
+                kept.rules = rules;
+                kept.set = true;
+            }
+            (Some((seat, words)), None) => {
+                self.their_words = Some(Box::new(TheirWords {
+                    seat,
+                    words: words.clone(),
+                    rules,
+                    checker: crate::move_filter::LimitedVocabChecker::new(),
+                    set: true,
+                }));
+            }
+            (None, Some(kept)) => kept.set = false,
+            (None, None) => {}
         }
     }
 
@@ -4949,8 +5047,23 @@ where
         let siblings = &mut work_buffer.siblings[ply];
         list.clear();
         ordered.clear();
+        // a seat that knows only its own lexicon's words lists no other move:
+        // push answers whether it listed the move
+        let board_snapshot = &movegen::BoardSnapshot::new(
+            &work_buffer.board_tiles,
+            &self.game_config,
+            &self.graphs,
+            &self.klv,
+        );
+        let mut their_words =
+            (self.their_words.as_deref_mut()).filter(|their| their.set && their.seat == player_idx);
         let mut push = |play: &movegen::Play, uses: u32, placed: usize| {
-            add_placement(list, ordered, play, uses, placed, rack.len(), out_bonus)
+            if let Some(their) = their_words.as_deref_mut()
+                && !their.knows(board_snapshot, play)
+            {
+                return Ok(false);
+            }
+            add_placement(list, ordered, play, uses, placed, rack.len(), out_bonus).map(|()| true)
         };
         // the lanes walked that only the move two plies up changed are kept
         // for the later replies to the same list
@@ -5019,8 +5132,7 @@ where
                             };
                             let uses =
                                 (slots.as_ref()).map_or(0, |slots| slots.places(word, false));
-                            push(play, uses, *placed as usize)?;
-                            if keep {
+                            if push(play, uses, *placed as usize)? && keep {
                                 siblings.moves.push((play.clone(), *placed));
                             }
                             #[cfg(debug_assertions)]
@@ -5038,23 +5150,22 @@ where
                 {
                     // a move's rack places are a bit a tile it places, so with
                     // them its tiles are counted without a second pass
-                    let placed = match &slots {
+                    let (placed, listed) = match &slots {
                         Some(slots) => {
                             let uses = slots.places(word, false);
                             debug_assert_eq!(
                                 uses.count_ones() as usize,
                                 word.iter().filter(|&&t| t != 0).count()
                             );
-                            push(&valued.play, uses, uses.count_ones() as usize)?;
-                            uses.count_ones() as u8
+                            let listed = push(&valued.play, uses, uses.count_ones() as usize)?;
+                            (uses.count_ones() as u8, listed)
                         }
                         None => {
                             let placed = word.iter().filter(|&&t| t != 0).count();
-                            push(&valued.play, 0, placed)?;
-                            placed as u8
+                            (placed as u8, push(&valued.play, 0, placed)?)
                         }
                     };
-                    if (if *down { keep_cols } else { keep_rows }) >> lane & 1 != 0 {
+                    if listed && (if *down { keep_cols } else { keep_rows }) >> lane & 1 != 0 {
                         siblings.moves.push((valued.play.clone(), placed));
                     }
                     #[cfg(debug_assertions)]

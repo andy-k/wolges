@@ -141,6 +141,10 @@ type Theirs<'v, 'g, N, G, const JUMPS: bool, const ANY_SIDE: bool> = Option<(
     &'g mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
 )>;
 
+// the lexicons an endgame search in a rollout plays by: the mover's, and the
+// seat and lexicon of the other where it is its own
+type Searched<'v, N> = (&'v movegen::Vocab<N>, Option<(u8, &'v movegen::Vocab<N>)>);
+
 // the generator a simmer draws with unless it is given another.
 pub type DefaultRng = rand_xoshiro::Xoshiro256PlusPlus;
 
@@ -432,12 +436,13 @@ where
             Option<endgame::MemoryLimit>,
         ),
         (board_tiles, racks, seat, [passes, zeros]): (&[u8], [&[u8]; 2], u8, [u16; 2]),
-        plies: std::num::NonZeroU8,
+        (plies, their): (std::num::NonZeroU8, Option<(u8, &movegen::Vocab<N>)>),
     ) -> error::Returns<equity::Equity>
     where
         endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
     {
         let solved = self.with_solver::<LEAN, N, _>((game_config, graphs), |solver| {
+            solver.set_their_words(their);
             solver.init_after_scoreless_turns(board_tiles, racks, passes, zeros);
             solver.solve_within_to_depth(
                 seat,
@@ -1493,9 +1498,8 @@ where
     // without the words it is taken not to know, so that no move of it forms
     // one, as its main word or across), by its own move generator (one kept
     // for that lexicon alone, as a generator's cross checks are its graph's),
-    // the mover on graphs. A rollout's emptying search weighs both sides on
-    // the lexicon of the seat on turn, its endgame search on graphs, and a
-    // census is not taken
+    // the mover on graphs. A rollout's endgame and emptying searches play the
+    // other seats by theirs too, and a census is not taken
     #[inline(always)]
     pub fn simulate_lean_knowing<N: kwg::Node, L: kwg::Node>(
         &mut self,
@@ -1676,6 +1680,10 @@ where
         let census = held.as_deref().and_then(Option::as_ref);
         // the lanes this rollout's plays have touched since the start board
         let mut touched = (0u128, 0u128);
+        // the seat whose lexicon is theirs, in the two-seat searches, and the
+        // mover's lexicon
+        let other_seat = self.initial_game_state.turn ^ 1;
+        let mine = graphs;
         let emptying = (self.emptying_search.as_ref()).map(|search| (search.moves, search.plies));
         while (ply <= self.num_sim_plies
             || self.game_state.bag.is_empty()
@@ -1687,7 +1695,8 @@ where
                 && ply > 0
                 && self.game_state.bag.is_empty()
             {
-                return self.search_to_the_end::<LEAN, _>(game_config, graphs, plies);
+                let their = theirs.as_ref().map(|(theirs, _)| (other_seat, *theirs));
+                return self.search_to_the_end::<LEAN, _>(game_config, (graphs, their), plies);
             }
             // the lexicon of the seat on turn, and its generator
             let their_turn = self.game_state.turn != self.initial_game_state.turn;
@@ -1715,9 +1724,10 @@ where
             } else if let Some(search) = emptying
                 && (1..=game_config.rack_size() as usize).contains(&self.game_state.bag.len())
             {
+                let their = theirs.as_ref().map(|(theirs, _)| (other_seat, *theirs));
                 let picked = self.pick_by_emptying_search::<LEAN, _, _, _>(
                     game_config,
-                    graphs,
+                    (graphs, (mine, their)),
                     klv,
                     (ply, term, search),
                     &mut next_play,
@@ -1869,7 +1879,7 @@ where
     fn search_to_the_end<const LEAN: bool, N: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<N>,
+        (graphs, their): (&'_ movegen::Vocab<N>, Option<(u8, &'_ movegen::Vocab<N>)>),
         plies: std::num::NonZeroU8,
     ) -> error::Returns<bool>
     where
@@ -1884,7 +1894,7 @@ where
                 state.turn,
                 [state.pass_turns, state.zero_turns],
             ),
-            plies,
+            (plies, their),
         )?;
         let player = &mut self.game_state.players[usize::from(self.game_state.turn)];
         player.score = (player.score).checked_add(value).ok_or("score overflow")?;
@@ -1898,10 +1908,12 @@ where
     // draw taken from the unseen tiles, sorted and shuffled by a copy of the
     // rollout's generator; any other, its equity. The first worth the most is
     // picked; its equity is returned
+    // graphs: the lexicon of the player on turn; searched, the mover's and the
+    // other seats' where it is their own, which the search plays by
     fn pick_by_emptying_search<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
-        graphs: &'_ movegen::Vocab<N>,
+        (graphs, searched): (&'_ movegen::Vocab<N>, Searched<'_, N>),
         klv: &klv::Klv<L>,
         (ply, term, (moves, plies)): (usize, &T, (std::num::NonZeroUsize, std::num::NonZeroU8)),
         next_play: &mut movegen::Play,
@@ -1984,9 +1996,9 @@ where
                         after[mover] = &rack[..];
                         after[usize::from(other)] = theirs;
                         let value = self.searcher.value::<LEAN, N>(
-                            (game_config, graphs, self.room.memory.clone()),
+                            (game_config, searched.0, self.room.memory.clone()),
                             (&board[..], after, other, [0, 0]),
-                            plies,
+                            (plies, searched.1),
                         )?;
                         i64::from(score.raw()) - i64::from(value.raw())
                     }
@@ -4783,6 +4795,45 @@ pub(crate) mod tests {
         assert!(placed > 0, "{placed}");
     }
 
+    // an endgame searched in a rollout plays the other seat by its own
+    // lexicon: one of every word plays as the solver's own graph does, and one
+    // of no word leaves it passing, so the mover gains at least as much
+    #[test]
+    fn a_rollouts_endgame_search_plays_the_other_seat_by_its_lexicon() {
+        let game_config = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(kwg_of_every_tile(&game_config));
+        let nothing = std::sync::Arc::new(kwg_of(&[]));
+        let graphs = crate::movegen::Vocab::bare(&kwg);
+        let no_words = crate::movegen::Vocab::bare(&nothing);
+        let plies = std::num::NonZeroU8::new(6).unwrap();
+        for seed in 1..=4 {
+            // racks of three tiles, so that each search is a small one
+            let state = near_the_end(&game_config, seed, ([3, 3], 0));
+            let racks = [&state.players[0].rack[..], &state.players[1].rack[..]];
+            let position = (&state.board_tiles[..], racks, 0, [0, 0]);
+            // a searcher a setting, as a table holds one setting's values
+            let value = |their: Option<(u8, &crate::movegen::Vocab<kwg::Node24>)>| {
+                let mut simmer = Simmer::new(
+                    &game_config,
+                    RolloutPolicy {
+                        positional: None,
+                        endgame_search: None,
+                        emptying_search: None,
+                        exact_emptying: false,
+                    },
+                )
+                .unwrap();
+                simmer
+                    .searcher
+                    .value::<true, _>((&game_config, &graphs, None), position, (plies, their))
+                    .unwrap()
+            };
+            let plain = value(None);
+            assert_eq!(value(Some((1, &graphs))), plain, "{seed}");
+            assert!(value(Some((1, &no_words))) >= plain, "{seed}");
+        }
+    }
+
     // a seat that knows no word holding an A never makes one in a rollout: the
     // opponent's reply, the one ply rolled out after a pass, never puts an A
     // on the board (a blank as an A neither), as every tile placed is in a
@@ -5301,7 +5352,7 @@ pub(crate) mod tests {
         if lean {
             simmer.pick_by_emptying_search::<true, _, _, _>(
                 game_config,
-                graphs,
+                (graphs, (graphs, None)),
                 klv,
                 (1, &(), search),
                 picked,
@@ -5309,7 +5360,7 @@ pub(crate) mod tests {
         } else {
             simmer.pick_by_emptying_search::<false, _, _, _>(
                 game_config,
-                graphs,
+                (graphs, (graphs, None)),
                 klv,
                 (1, &(), search),
                 picked,
