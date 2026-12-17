@@ -465,6 +465,34 @@ pub fn make_alphabet_by_name(name: &str) -> Option<Alphabet> {
         .map(|(_, make)| make())
 }
 
+// bundled tiles by their name, never read as a file.
+#[inline]
+pub fn make_alphabet_named(name: &str) -> error::Returns<Alphabet> {
+    make_alphabet_by_name(name).ok_or_else(|| {
+        error::new(format!(
+            "{name:?} is not bundled tiles ({})",
+            ALPHABETS
+                .iter()
+                .map(|&(name, _)| name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .into()
+    })
+}
+
+// the alphabet of the text read_file returns for path, never taken as the name
+// of bundled tiles.
+#[inline]
+pub fn make_alphabet_from_file(
+    path: &str,
+    read_file: &impl Fn(&str) -> error::Returns<String>,
+) -> error::Returns<Alphabet> {
+    let text =
+        read_file(path).map_err(|e| error::new(format!("{path:?} is not a readable file: {e}")))?;
+    Ok(Alphabet::new_static_from_text(&text).map_err(|e| error::new(format!("{path}: {e}")))?)
+}
+
 // a bundled alphabet by its name, else the text read_file returns for it.
 #[inline]
 pub fn make_alphabet_from(

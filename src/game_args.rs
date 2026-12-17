@@ -24,16 +24,30 @@ pub struct GameArgs {
     preset_file: Option<String>,
     #[arg(
         long,
-        value_name = "NAME|FILE",
-        help = "the tiles, instead of the preset's"
+        value_name = "NAME",
+        help = "bundled tiles, by their name, instead of the preset's"
     )]
     tiles: Option<String>,
     #[arg(
         long,
-        value_name = "NAME|FILE",
-        help = "the board, instead of the preset's"
+        value_name = "FILE",
+        conflicts_with = "tiles",
+        help = "a tiles file, instead of the preset's tiles"
+    )]
+    tiles_file: Option<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "a bundled board, by its name, instead of the preset's"
     )]
     board: Option<String>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "board",
+        help = "a board file, instead of the preset's board"
+    )]
+    board_file: Option<String>,
     #[arg(long, help = "the rack size, instead of the preset's")]
     rack_size: Option<u8>,
     #[arg(long, help = "jumbled rules; the word graph is then a .kad")]
@@ -74,6 +88,15 @@ pub struct GameArgs {
     exchanges: Option<String>,
 }
 
+// a part given by its file, else by its name.
+#[inline]
+fn source<'a>(name: Option<&'a str>, file: Option<&'a str>) -> Option<game_config::Source<'a>> {
+    match file {
+        Some(file) => Some(game_config::Source::File(file)),
+        None => name.map(game_config::Source::Name),
+    }
+}
+
 impl GameArgs {
     // a preset file and the files the options give are read from disk.
     #[inline]
@@ -83,8 +106,8 @@ impl GameArgs {
                 Some(file) => game_config::Source::File(file),
                 None => game_config::Source::Name(&self.preset),
             },
-            tiles: self.tiles.as_deref(),
-            board: self.board.as_deref(),
+            tiles: source(self.tiles.as_deref(), self.tiles_file.as_deref()),
+            board: source(self.board.as_deref(), self.board_file.as_deref()),
             rack_size: self.rack_size,
             jumbled: self.jumbled,
             woadwage: self.woadwage,
