@@ -45,17 +45,17 @@ file.
 
 GENERATING A TABLE BY SELF-PLAY
 
-wolges builds a leave table by playing games against itself and learning from
-the racks it held. The tools are rudimentary but produce usable tables; run the
-two binaries with no arguments to see every option:
+wolges builds its leaves by playing games against itself and learning from the
+racks it held. The tools are rudimentary but produce usable tables; run the two
+binaries with no arguments to see every option:
 
   cargo run --release --bin leave
   cargo run --release --bin buildlex
 
 The first step plays games and logs what happened. Each run writes a batch of
-games to a randomly named log file such as log-60abcdef; the name carries a
-run stamp, and two runs never overwrite each other's logs. This plays with no
-leave table on either side:
+games to a randomly named log file such as log-60abcdef; the name carries a run
+stamp, and two runs never overwrite each other's logs. This plays with no
+leaves on either side:
 
   cargo run --release --bin leave -- autoplay CSW24.kwg - - 1000000
 
@@ -93,12 +93,12 @@ With bash, several logs combine in one pass:
 
   cargo run --release --bin leave -- summarize <(cat log-*) summary.csv
 
-The third step turns that tally into a leave table, valuing each leave from the
-racks that hold it. Each leave's value is the average of the best-play values
-of the fuller racks that contain it, where a rack counts more the more often it
-came up and the more ways its extra tiles could have been drawn from the bag.
-The whole table is then shifted so the empty leave is worth zero. Leaves too
-thinly sampled to trust borrow their value from their neighbors on the way out
+The third step turns that tally into leaves, valuing each leave from the racks
+that hold it. Each leave's value is the average of the best-play values of the
+fuller racks that contain it, where a rack counts more the more often it came
+up and the more ways its extra tiles could have been drawn from the bag. The
+whole table is then shifted so the empty leave is worth zero. Leaves too thinly
+sampled to trust borrow their value from their neighbors on the way out
 (discussed below):
 
   cargo run --release --bin leave -- \
@@ -114,7 +114,7 @@ first step lets each generation improve on the last:
   cargo run --release --bin leave -- \
     autoplay CSW24.kwg leaves.klv2 leaves.klv2
 
-With bash, {,} repeats an argument so both seats share one table without
+With bash, {,} repeats an argument so both players share one table without
 retyping it:
 
   cargo run --release --bin leave -- autoplay CSW24.kwg leaves.klv2{,}
@@ -127,19 +127,19 @@ config, the config for the leave set, and one game count per generation.
 
 HOW LEAVE QUALITY IS MEASURED
 
-Two leave tables are compared by having them play each other. The
-leave compare command runs self-play games in which player 1 uses the first
-table and player 2 uses the second, everything else identical, and reports
-player 1's share of the games:
+Two sets of leaves are compared by having them play each other. The leave
+compare command runs self-play games in which player 1 uses the first table and
+player 2 uses the second, everything else identical, and reports player 1's
+share of the games:
 
   cargo run --release --bin leave -- \
     compare CSW24.kwg a.klv2 b.klv2 1000000
 
 The last number is how many game pairs to play. Games are run in mirrored
-pairs: the same deal is played twice, once with each table in each seat, so the
-luck of the draw and the first-move advantage cancel between the two halves and
-only the tables' own skill is left to separate them. Passing "-" in place of a
-table file means the null table, described next.
+pairs: the same deal is played twice, once with each table for each player, so
+the luck of the draw and the first-move advantage cancel between the two halves
+and only the tables' own skill is left to separate them. Passing "-" in place
+of a table file means the null table, described next.
 
 Player 1's win share is its fraction of all the games, counting a draw as half
 a game to each side. 50 percent is a tie; above 50 means the first table won
@@ -186,11 +186,11 @@ THE NULL REFERENCE
 The simplest possible table gives every leave a value of zero. Call it the null
 table (leave compare takes it by passing "-" instead of a file). It never
 changes, so every other table can be measured against the same far-away
-yardstick and all the results sit on one scale. Any real leave table beats null
-by a wide margin -- knowing that keeping ING beats keeping QVX is most of the
-battle -- so null loses heavily, winning only about 37.5 percent of its games
-against a self-play table (confidence 100), and null against null is 50.00 by
-symmetry.
+yardstick and all the results sit on one scale. Any real set of leaves beats
+null by a wide margin -- knowing that keeping ING beats keeping QVX is most of
+the battle -- so null loses heavily, winning only about 37.5 percent of its
+games against a self-play table (confidence 100), and null against null is
+50.00 by symmetry.
 
 
 SMOOTHING
@@ -238,13 +238,13 @@ change only how fast a run goes, never the table it produces.
 BOARD-SAMPLING LEAVES
 
 The board-sampling method, published by GillesB, manufactures racks instead of
-waiting for self-play to draw them. leave gilles plays greedy games and,
-every few turns while a game is in its middle, takes a snapshot of the board.
+waiting for self-play to draw them. leave gilles plays greedy games and, every
+few turns while a game is in its middle, takes a snapshot of the board.
 "Middle" means the number of tiles not yet on the board is between a quarter
 and three-quarters of the full set -- for the classic English game, between 25
 and 75 of the 100 tiles -- never the empty opening board, and never the endgame
-once the bag is empty (with an empty bag no tiles are drawn, so the leave table
-is not consulted there).
+once the bag is empty (with an empty bag no tiles are drawn, so the leaves are
+not consulted there).
 
 At each snapshot it draws several random groups of tiles -- from the whole
 starting bag -- keeps the least likely group, meaning the rarest,
@@ -418,8 +418,8 @@ finds for one played group, only the best score is kept in the sheet.
 Second, from the sheet it works out the best any full rack can do. The best a
 rack can do is the best over every way to divide it into tiles you play and
 tiles you keep: the play's score from the sheet, plus the value of the keep
-from the leave table currently in hand. This is computed for every full rack in
-the catalog at once. A slow, obviously-correct reference -- literally try every
+from the leaves currently in hand. This is computed for every full rack in the
+catalog at once. A slow, obviously-correct reference -- literally try every
 play-and-keep split -- pins down what the answer must be, and the fast version
 that fills the whole catalog is checked against that reference in the tests, so
 the fast path is proven right before it is trusted.
@@ -543,10 +543,10 @@ same seed produce identical output.
 
 Because the sheet is enumerative, the census studies only late-midgame boards
 by default -- boards full enough that the unseen pool is small, but with the
-bag not yet empty (once the bag is empty no tiles are drawn and the leave table
-is not consulted). Covering wide-open early boards the same exact way would
-need a play-value sheet that does not enumerate every play, which does not
-exist here yet.
+bag not yet empty (once the bag is empty no tiles are drawn and the leaves are
+not consulted). Covering wide-open early boards the same exact way would need a
+play-value sheet that does not enumerate every play, which does not exist here
+yet.
 
 
 HOW THE CENSUS COMPARES
@@ -556,8 +556,8 @@ strength. It computes the exact one-move worth of every full rack on a board
 and, with the passes above, does so fast enough to run across hundreds of
 boards on an ordinary many-core machine -- where board sampling and the
 autoplay baseline have to average over many manufactured or observed racks to
-get the same coverage. Like every real leave table, it beats the null table by
-a wide margin. Whether its exact per-board values play stronger than board
+get the same coverage. Like every real set of leaves, it beats the null table
+by a wide margin. Whether its exact per-board values play stronger than board
 sampling or the autoplay baseline, and by how much, is not something a fresh
 head-to-head settles at this point; the honest claim is the runtime one.
 
@@ -766,9 +766,9 @@ derived from the game configuration rather than hand-picked for the English
 game, so they carry over to any tile-set. The low end is the endgame floor
 established earlier: one more than the tiles both players hold at once, the
 smallest pool that still leaves a non-empty bag (below it the bag is empty and
-the leave table is not consulted). The high end is the tile count minus the
-tiles both players hold (boards with at least that many tiles already played).
-For the classic two-player English game this widens the default window from an
+the leaves are not consulted). The high end is the tile count minus the tiles
+both players hold (boards with at least that many tiles already played). For
+the classic two-player English game this widens the default window from an
 unseen pool of 21 to 28 tiles out to 15 to 86. The method actually supports
 every board but the all-empty one; the default stops short of the near-empty
 opening boards because the value of leaves there is unsettled.
@@ -828,12 +828,12 @@ Two command-line tools build and check the table.
   cargo run --release --bin leave -- \
     winpct CSW24.kwg leave.klv2 win_pct.csv 1000000
 
-plays that many greedy self-play games with the given leave table ("-" for the
-null table) and writes the raw win% table to win_pct.csv. At every turn it
-snapshots the mover's view -- bag size, both rack sizes, and the lead in whole
-points -- and after the game folds each snapshot's eventual swing into the
-tally. Games are seeded by game number, so the same seed and game count
-reproduce the same table no matter how many threads run it.
+plays that many greedy self-play games with the given leaves ("-" for the null
+table) and writes the raw win% table to win_pct.csv. At every turn it snapshots
+the mover's view -- bag size, both rack sizes, and the lead in whole points --
+and after the game folds each snapshot's eventual swing into the tally. Games
+are seeded by game number, so the same seed and game count reproduce the same
+table no matter how many threads run it.
 
   cargo run --release --bin leave -- \
     winpct-eval CSW24.kwg leave.klv2 table.csv 1000000
@@ -902,21 +902,21 @@ for the least return -- skipping them removes the bulk of the work. A kept
 subrack with nothing left to complete it (the pool cannot fill the rack) simply
 keeps its static value.
 
-The reweight overwrites the move generator's leave table in place, so it is
-paid once per move and every reader downstream is pool-aware for free: each
-place, exchange, and pass value, and the shadow-play bound that prunes the
-search, all read the reweighted number. Only the midgame pays -- once the bag
-is empty the endgame keeps its own leftover-penalty leaves untouched. And the
-reweight always completes the leave to a full seven-tile rack, so it needs a
-full-length table -- one with a value for every whole rack, not just the six or
-fewer tiles an ordinary leave keeps -- the kind leave generate writes with
-full racks turned on.
+The reweight overwrites the move generator's leaves in place, so it is paid
+once per move and every reader downstream is pool-aware for free: each place,
+exchange, and pass value, and the shadow-play bound that prunes the search, all
+read the reweighted number. Only the midgame pays -- once the bag is empty the
+endgame keeps its own leftover-penalty leaves untouched. And the reweight
+always completes the leave to a full seven-tile rack, so it needs a full-length
+table -- one with a value for every whole rack, not just the six or fewer tiles
+an ordinary leave keeps -- the kind leave generate writes with full racks
+turned on.
 
 A pair of players isolated the effect: leave compare, given the same
-full-length table to both seats, with the reweight on for player 1 only. Player
-1 valued its midgame leaves against the live pool; player 2 read the static
-table. The two tables were identical, so the win rate measured one thing --
-whether pool-aware leaves play stronger than the very same leaves read flat.
+full-length table to both players, with the reweight on for player 1 only.
+Player 1 valued its midgame leaves against the live pool; player 2 read the
+static table. The two tables were identical, so the win rate measured one thing
+-- whether pool-aware leaves play stronger than the very same leaves read flat.
 
 
 THE VERDICT: POOL-AWARE LEAVES BEAT STATIC ONES
@@ -1070,7 +1070,7 @@ just built):
 
 The game is given the way leave takes it: --preset english (the default),
 --preset norwegian, --preset super-english, and any of leave's other game
-options such as --tiles or --rules. The leave table is compiled with --tiles
+options such as --tiles or --rules. The klv is compiled with --tiles
 or --tiles-file if given, else the preset's tiles. Each trailing number is one
 generation's game count, so three numbers means three generations; append :N to
 a count to have autoplay gather N samples of every rack that generation. Run
@@ -1100,7 +1100,7 @@ Options, each written before the counts:
   --no-forcing  turn off autoplay's full-rack forcing, reverting to plain
                 natural sampling (ignored under --gilles and --census)
   --full        also write the full-length leaves (what dynamic leaves read)
-  --klv-format N  the leave table written: 2 (klv2, the default), 1, or 16
+  --klv-format N  the klv written: 2 (klv2, the default), 1, or 16
 
 RUNNING GENBLEND.SH
 

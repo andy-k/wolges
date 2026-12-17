@@ -129,19 +129,19 @@ struct SelfPlay {
     #[arg(
         long = "krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --p1-krt or --p2-krt names its own"
+        help = "the rack table the players' leaves make (leave racks), read for each full rack in place of walking the leaves: both players', each but where --p1-krt or --p2-krt names its own"
     )]
     racks: Option<String>,
     #[arg(
         long = "p1-krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: player 1's"
+        help = "the rack table the players' leaves make (leave racks), read for each full rack in place of walking the leaves: player 1's"
     )]
     racks0: Option<String>,
     #[arg(
         long = "p2-krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: player 2's"
+        help = "the rack table the players' leaves make (leave racks), read for each full rack in place of walking the leaves: player 2's"
     )]
     racks1: Option<String>,
     #[arg(long, help = "print no progress")]
@@ -189,19 +189,19 @@ struct Gilles {
     #[arg(
         long = "krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: both seats', each but where --p1-krt or --p2-krt names its own"
+        help = "the rack table the players' leaves make (leave racks), read for each full rack in place of walking the leaves: both players', each but where --p1-krt or --p2-krt names its own"
     )]
     racks: Option<String>,
     #[arg(
         long = "p1-krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: player 1's"
+        help = "the rack table the players' leaves make (leave racks), read for each full rack in place of walking the leaves: player 1's"
     )]
     racks0: Option<String>,
     #[arg(
         long = "p2-krt",
         value_name = "FILE",
-        help = "the rack table the seats' leaves make (leave racks), read for each full rack in place of walking the leaves: player 2's"
+        help = "the rack table the players' leaves make (leave racks), read for each full rack in place of walking the leaves: player 2's"
     )]
     racks1: Option<String>,
     #[arg(long, help = "print no progress")]
@@ -297,19 +297,19 @@ struct Compare {
     #[arg(
         long = "krt",
         value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: both seats'"
+        help = "read a full rack's subracks' order from this .krt the racks task wrote from the players' leaves: both players'"
     )]
     racks: Option<String>,
     #[arg(
         long = "p1-krt",
         value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: player 1's"
+        help = "read a full rack's subracks' order from this .krt the racks task wrote from the players' leaves: player 1's"
     )]
     racks0: Option<String>,
     #[arg(
         long = "p2-krt",
         value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks task wrote from the seats' leaves: player 2's"
+        help = "read a full rack's subracks' order from this .krt the racks task wrote from the players' leaves: player 2's"
     )]
     racks1: Option<String>,
     #[arg(
@@ -482,7 +482,7 @@ struct Compare {
         help = "player 2's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
     )]
     p1_tilt: Option<i8>,
-    #[arg(long, default_value = "1", help = "rollout threads a seat")]
+    #[arg(long, default_value = "1", help = "rollout threads a player")]
     sim_threads: std::num::NonZeroUsize,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
@@ -610,7 +610,7 @@ struct Infer {
 
 #[derive(clap::Args)]
 struct Dynaleaves {
-    #[arg(help = "a --full leave table")]
+    #[arg(help = "a --full klv")]
     klv: String,
     #[arg(help = "the rack, such as AEINRST")]
     rack: String,
@@ -789,7 +789,7 @@ enum Task {
     Gilles(Gilles),
     #[command(about = "census leave generation")]
     Census(Census),
-    #[command(about = "play game pairs between two seats, each with its own leaves and picker")]
+    #[command(about = "play game pairs between two players, each with its own leaves and picker")]
     Compare(Compare),
     #[command(
         about = "write every full rack's subracks' order from these leaves as a .krt, which compare and harvest-boards read with --krt and these leaves"
@@ -6555,9 +6555,8 @@ fn census_one_board<N: kwg::Node, L: kwg::Node>(
         match phase {
             BoardPhase::Opening =>
                 "a vowel on a danger star costs the opening penalty; leaves from the table",
-            BoardPhase::Midgame => "score plus the leave table",
-            BoardPhase::Endgame =>
-                "no leave table: going out is worth twice what the opponent holds",
+            BoardPhase::Midgame => "score plus the leaves",
+            BoardPhase::Endgame => "no leaves: going out is worth twice what the opponent holds",
         },
     )?;
     let rack_reader = alphabet::AlphabetReader::new_for_racks(alphabet);

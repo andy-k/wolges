@@ -153,7 +153,7 @@ fn leave_value(leave: &str, value: &str) -> error::Returns<f32> {
     if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&milli) {
         Ok(v)
     } else {
-        Err(format!("{leave:?} has the value {value:?}, which a leave table cannot hold").into())
+        Err(format!("{leave:?} has the value {value:?}, which a klv cannot hold").into())
     }
 }
 
@@ -517,7 +517,7 @@ struct Kwg {
 struct Klv {
     #[arg(help = "the leaves and their values, leave,value a line")]
     leaves: String,
-    #[arg(help = "the leave table to write")]
+    #[arg(help = "the klv to write")]
     out: String,
     #[arg(
         long = "klv-format",
@@ -533,9 +533,9 @@ struct Klv {
 
 #[derive(clap::Args)]
 struct Blend {
-    #[arg(help = "the first leave table")]
+    #[arg(help = "the first klv")]
     a: String,
-    #[arg(help = "the second leave table")]
+    #[arg(help = "the second klv")]
     b: String,
     #[arg(
         allow_negative_numbers = true,
@@ -642,10 +642,10 @@ enum Task {
     Auto,
     #[command(about = "generate a word graph from a word list")]
     Kwg(Kwg),
-    #[command(about = "generate a leave table from a csv")]
+    #[command(about = "generate a klv from a csv")]
     Klv(Klv),
     #[command(
-        about = "blend two leave tables into one klv2; a leave only one table lists keeps that table's value"
+        about = "blend two klvs into one klv2; a leave only one klv lists keeps that klv's value"
     )]
     Blend(Blend),
     #[command(about = "read a word graph, save macondo dawg and gaddag with the lexicon name")]
@@ -665,7 +665,7 @@ enum Task {
 
 #[derive(clap::Parser)]
 #[command(
-    about = "build word graphs and leave tables",
+    about = "build word graphs and klvs",
     version = wolges::VERSION,
     arg_required_else_help = true,
     after_help = concat!(

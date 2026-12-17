@@ -33,8 +33,8 @@ bash allows this syntax:
 options (each switch, a flag with no value, also takes its twin: --no-full for
 --full, --forcing for --no-forcing; the later of the two wins):
   --full        generate full-rack leaves
-  --klv-format N  the leave table buildlex writes: 2 (klv2, default), 1 (klv,
-                not recommended), or 16 (klv16)
+  --klv-format N  the klv buildlex writes: 2 (klv2, default), 1 (klv, not
+                recommended), or 16 (klv16)
   --logs        log complete games (not recommended if not needed)
   --no-forcing  disable full-rack forcing (on by default for autoplay). by
                 default the autoplay path forces each undersampled full rack to

@@ -369,7 +369,7 @@ if [ ! -e census.klv2 ]; then
     "$census_subcommand" ${lean_mode:+--lean} "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+--seed "$census_seed"}
   census_file="$(ls -1td census-leaves-*.klv2 2>/dev/null | head -1)"
   if [ ! "$census_file" ]; then
-    echo "the census wrote no leave table" >&2
+    echo "the census wrote no klv" >&2
     exit 1
   fi
   echo "$census_file"
@@ -382,7 +382,7 @@ if [ "$census_blend" ]; then
       "$census_subcommand" ${lean_mode:+--lean} --completion-weights "${census_options[@]}" "$kwg" - - "$recipe" ${census_seed:+--seed "$census_seed"}
     census_file="$(ls -1td census-leaves-*.klv2 2>/dev/null | head -1)"
     if [ ! "$census_file" ]; then
-      echo "the census wrote no leave table" >&2
+      echo "the census wrote no klv" >&2
       exit 1
     fi
     echo "$census_file"
