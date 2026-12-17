@@ -3064,7 +3064,7 @@ impl Session {
                 let on = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                     ["on"] => true,
                     ["off"] => false,
-                    _ => return Err("nonstandard on, or nonstandard off".into()),
+                    _ => return Err("nonstandard on|off".into()),
                 };
                 self.change(|game| {
                     game.as_mut().ok_or("no game: new first")?.nonstandard = on;
@@ -3732,7 +3732,7 @@ impl Session {
                 return self.infer_import(path, &mut out);
             }
             "infer" => {
-                const USAGE: &str = "infer mover, or infer public";
+                const USAGE: &str = "infer mover|public";
                 self.public_view = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                     ["mover"] => false,
                     ["public"] => true,
@@ -3744,7 +3744,7 @@ impl Session {
                 self.quiet = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                     ["on"] => false,
                     ["off"] => true,
-                    _ => return Err("progress on, or progress off".into()),
+                    _ => return Err("progress on|off".into()),
                 };
                 return Ok(());
             }
@@ -3801,12 +3801,12 @@ impl Session {
             }
             "goto" => {
                 let [n] = args else {
-                    return Err("goto N, or goto end".into());
+                    return Err("goto N|end".into());
                 };
                 // the end of move N, the start of move N + 1; end, the last
                 let n = match n.as_str() {
                     "end" => None,
-                    n => Some(n.parse::<usize>().map_err(|_| "goto N, or goto end")?),
+                    n => Some(n.parse::<usize>().map_err(|_| "goto N|end")?),
                 };
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
@@ -3976,7 +3976,7 @@ impl Session {
                 return self.best_moves(n.parse::<usize>()?);
             }
             "kibitz" => {
-                const USAGE: &str = "kibitz N, or kibitz off";
+                const USAGE: &str = "kibitz N|off";
                 self.kibitz = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                     ["off"] => None,
                     [n] => Some(n.parse().map_err(|_| USAGE)?),
@@ -4106,7 +4106,7 @@ impl Session {
             }
             "cgp" => return self.cgp_command(args),
             "sim" if args.first().is_some_and(|word| word == "endgame") => {
-                const USAGE: &str = "sim endgame PLIES [BAG], or sim endgame off";
+                const USAGE: &str = "sim endgame PLIES [BAG] | off";
                 self.sim_endgame = match &args[1..] {
                     [off] if off == "off" => None,
                     [plies, bag @ ..] if bag.len() <= 1 => Some(simmer::EndgameSearch {
@@ -4123,7 +4123,7 @@ impl Session {
                 String::new()
             }
             "sim" if args.first().is_some_and(|word| word == "emptying") => {
-                const USAGE: &str = "sim emptying MOVES PLIES, or sim emptying off";
+                const USAGE: &str = "sim emptying MOVES PLIES | off";
                 self.sim_emptying = match &args[1..] {
                     [off] if off == "off" => None,
                     [moves, plies] => Some(simmer::EmptyingSearch {
