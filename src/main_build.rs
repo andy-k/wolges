@@ -604,9 +604,9 @@ struct Trim {
     input: String,
     #[arg(help = "the words or records kept, in their order")]
     out: String,
-    #[arg(long, help = "keep at least this many tiles")]
+    #[arg(long, help = "keep at least this many tiles (absent, no least)")]
     min_len: Option<usize>,
-    #[arg(long, help = "keep at most this many tiles")]
+    #[arg(long, help = "keep at most this many tiles (absent, no most)")]
     max_len: Option<usize>,
     #[arg(
         long,
@@ -651,8 +651,7 @@ enum Task {
     #[command(about = "rewrite leave,value lines, sorted")]
     SortLeaves(SortLeaves),
     #[command(
-        about = "keep the words, or the csv records, whose tiles number from --min-len to --max-len",
-        group(clap::ArgGroup::new("lengths").args(["min_len", "max_len"]).required(true).multiple(true))
+        about = "keep the words, or the csv records, whose tiles number from --min-len to --max-len"
     )]
     Trim(Trim),
 }
