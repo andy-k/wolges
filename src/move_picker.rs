@@ -8396,4 +8396,243 @@ mod tests {
         }
         assert!(changed > 0, "the term changed no pick");
     }
+
+    // every rack of size tiles that can be drawn from tally (a count a
+    // letter), as a count a letter, with its chance when every draw of size
+    // tiles is alike, in the order of the counts
+    #[inline]
+    fn every_rack(tally: &[u8], size: u8) -> Vec<(Vec<u8>, f64)> {
+        let ways = |n: u8, k: u8| (0..k).fold(1.0, |a, i| a * f64::from(n - i) / f64::from(i + 1));
+        let mut racks = vec![(Vec::new(), 1.0)];
+        for &copies in tally {
+            racks = (racks.into_iter())
+                .flat_map(|(rack, chance): (Vec<u8>, f64)| {
+                    let held = rack.iter().sum::<u8>();
+                    (0..=copies.min(size - held)).map(move |k| {
+                        let mut rack = rack.clone();
+                        rack.push(k);
+                        (rack, chance * ways(copies, k))
+                    })
+                })
+                .collect();
+        }
+        racks.retain(|(rack, _)| rack.iter().sum::<u8>() == size);
+        let all = ways(tally.iter().sum(), size);
+        racks.iter_mut().for_each(|(_, chance)| *chance /= all);
+        racks.sort_by(|a, b| a.0.cmp(&b.0));
+        racks
+    }
+
+    #[test]
+    #[inline]
+    fn a_bag_emptying_candidate_is_worth_its_rollouts_over_every_rack() {
+        // with one tile in the bag, then two, and the mover's rack known: a
+        // candidate emptying the bag, valued over every deal, is worth the
+        // mean of one rollout on each rack the opponent can hold, weighed by
+        // its chance, each rack dealt here as a leave of the whole rack kept
+        // for the opponent's seat, apart from the deals the exact path makes
+        let game_config = game_config::make_english_game_config();
+        let alphabet = game_config.alphabet();
+        let dim = game_config.board_layout().dim();
+        let cols = dim.cols as usize;
+        // every word of two or three letters, so that a play fits between two
+        // full rows, across or down
+        let mut words = Vec::new();
+        for a in 1..=26u8 {
+            for b in 1..=26u8 {
+                words.push([a, b][..].into());
+                for c in 1..=26u8 {
+                    words.push([a, b, c][..].into());
+                }
+            }
+        }
+        words.sort_unstable();
+        let bytes = build::build(
+            build::BuildContent::Gaddawg,
+            build::BuildLayout::Wolges,
+            build::BuildOrder::Sorted,
+            &words,
+        )
+        .unwrap();
+        let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(bytes.to_vec(), false).unwrap());
+        let arm_tables =
+            std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game_config, false).unwrap());
+        let graphs = movegen::Vocab::bare(&kwg).with_tables(Some(arm_tables));
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let rows_of = RowsOf {
+            game_config: &game_config,
+            graphs: &graphs,
+            klv: &klv,
+            win_pct_table: None,
+            decision_seed: 0,
+            late_graph: None,
+            memory: None,
+            plies: usize::MAX,
+            part: (0, 1),
+        };
+        let policy = |exact_emptying| simmer::RolloutPolicy {
+            positional: None,
+            endgame_search: None,
+            emptying_search: None,
+            exact_emptying,
+        };
+        fn choices(kept_leaves: &[(Vec<u8>, f64)]) -> simmer::SimChoices<'_> {
+            simmer::SimChoices {
+                num_sim_plies: 2,
+                report_win_prob: true,
+                kept_leaves,
+                packed: &[],
+                opponents_pass: false,
+            }
+        }
+        // the mover holds A E I O R S T; C D E E G L N N U are unseen, the
+        // last eight of them where the bag holds one tile
+        let mover = [1u8, 5, 9, 15, 18, 19, 20];
+        let all_unseen = [3u8, 4, 5, 5, 7, 12, 14, 14, 21];
+        let mut varied = 0;
+        for bag_len in 1..=2 {
+            let unseen = &all_unseen[all_unseen.len() - 7 - bag_len..];
+            let mut game_state = game_state::GameState::new(&game_config);
+            game_state.players[0].rack.extend_from_slice(&mover);
+            game_state.players[1].rack.extend_from_slice(&unseen[..7]);
+            game_state.bag.set_from_iter(unseen[7..].iter().copied());
+            // the mover 10 points behind, so that neither side's chance to win
+            // is near certain
+            game_state.players[0].score = equity::Equity::new(300 * equity::SCALE);
+            game_state.players[1].score = equity::Equity::new(310 * equity::SCALE);
+            let mut tally = (0..alphabet.len())
+                .map(|tile| alphabet.freq(tile))
+                .collect::<Vec<_>>();
+            let mut unseen_tally = vec![0u8; tally.len()];
+            for &tile in unseen {
+                unseen_tally[usize::from(tile)] += 1;
+            }
+            for &tile in mover.iter().chain(unseen) {
+                tally[usize::from(tile)] -= 1;
+            }
+            // every other tile on every other row, the blanks as A
+            let mut squares = (0..dim.rows as usize)
+                .step_by(2)
+                .flat_map(|row| row * cols..(row + 1) * cols);
+            for (tile, &count) in (0u8..).zip(tally.iter()) {
+                for _ in 0..count {
+                    game_state.board_tiles[squares.next().unwrap()] =
+                        if tile == 0 { 0x81 } else { tile };
+                }
+            }
+            assert_eq!(
+                infer::bag_size(&game_state.board_tiles, &game_config),
+                bag_len as i64
+            );
+            let mut generator = movegen::KurniaMoveGenerator::new(&game_config);
+            generator
+                .gen_moves_unfiltered(&movegen::GenMovesParams {
+                    board_snapshot: &movegen::BoardSnapshot::new(
+                        &game_state.board_tiles,
+                        &game_config,
+                        &graphs,
+                        &klv,
+                    ),
+                    rack: &mover,
+                    max_gen: usize::MAX,
+                    num_exchanges_by_this_player: 0,
+                    pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                    dynamic_leaves: None,
+                })
+                .unwrap();
+            let candidates = (generator.plays.iter())
+                .map(|valued| valued.play.clone())
+                .filter(|play| simmer::may_empty(&game_state, play))
+                .take(3)
+                .collect::<Vec<_>>();
+            assert_eq!(candidates.len(), 3, "{bag_len}");
+            let racks = every_rack(&unseen_tally, 7);
+            let mut exact = simmer::Simmer::with_rng(
+                &game_config,
+                simmer::DefaultRng::seed_from_u64(1),
+                policy(true),
+            );
+            exact
+                .prepare(&game_config, &game_state, &choices(&[]))
+                .unwrap();
+            let pristine = exact.prepared_state().clone();
+            for play in &candidates {
+                // the deals are those racks, by those chances (to within the
+                // rounding of sums of a few dozen terms, far under 1e-12)
+                let deals = exact.emptying_deals(&game_config, play).unwrap();
+                assert_eq!(deals.len(), racks.len(), "{bag_len}");
+                for ((rack, chance), (want, want_chance)) in deals.iter().zip(&racks) {
+                    assert_eq!(rack, want, "{bag_len}");
+                    assert!((chance - want_chance).abs() < 1e-12, "{bag_len}");
+                }
+                let total = deals.iter().map(|(_, chance)| chance).sum::<f64>();
+                assert!((total - 1.0).abs() < 1e-12, "{bag_len} {total}");
+                (rows_of.value_every_deal::<false, _>(&mut exact, &pristine, play, None)).unwrap();
+                let row = exact.exact_row(play).unwrap().unwrap();
+                let mut want = [0.0f64; 5];
+                let mut objectives = Vec::new();
+                for (counts, chance) in &racks {
+                    let rack = (0u8..)
+                        .zip(counts)
+                        .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize))
+                        .collect::<Vec<_>>();
+                    let mut dealt = game_state.clone();
+                    dealt.bag.return_tiles(&dealt.players[1].rack);
+                    for &tile in &rack {
+                        dealt.bag.remove_tile(tile).unwrap();
+                    }
+                    dealt.players[1].rack.clone_from(&rack);
+                    let mut one = simmer::Simmer::with_rng(
+                        &game_config,
+                        simmer::DefaultRng::seed_from_u64(2),
+                        policy(false),
+                    );
+                    let kept = [(rack.clone(), 1.0)];
+                    one.prepare(&game_config, &dealt, &choices(&kept)).unwrap();
+                    one.prepare_iteration(None).unwrap();
+                    let mut held = one.prepared_state().players[1].rack.clone();
+                    held.sort_unstable();
+                    assert_eq!(held, rack, "{bag_len}");
+                    let (value, sim_spread, win_prob) = rollout_objective::<false, _, _, _>(
+                        &mut one,
+                        &game_config,
+                        &graphs,
+                        &klv,
+                        (play, false),
+                        None,
+                    )
+                    .unwrap();
+                    let (points, leaves) = one.final_spread_and_leaves().unwrap();
+                    let points = points - one.initial_score_spread;
+                    for (sum, part) in want.iter_mut().zip([
+                        value,
+                        simmer::spread_points(sim_spread),
+                        win_prob,
+                        simmer::spread_points(points),
+                        simmer::spread_points(leaves),
+                    ]) {
+                        *sum += chance * part;
+                    }
+                    objectives.push(value);
+                }
+                let got = [
+                    row.objective,
+                    row.equity,
+                    row.win_rate,
+                    row.points,
+                    row.leaves,
+                ];
+                // the same terms summed in another order, so equal but for
+                // rounding, far under a billionth of the value
+                for (got, want) in got.into_iter().zip(want) {
+                    assert!(
+                        (got - want).abs() <= 1e-9 * want.abs().max(1.0),
+                        "{bag_len}: {got} against {want}"
+                    );
+                }
+                varied += objectives.iter().any(|&value| value != objectives[0]) as usize;
+            }
+        }
+        assert!(varied > 0, "no candidate's value varied by the rack");
+    }
 }
