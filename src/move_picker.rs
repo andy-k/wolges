@@ -4591,22 +4591,27 @@ pub fn picker_name(picker: SeatPicker) -> &'static str {
     }
 }
 
-// how a seat picks its moves once the bag is empty, when not as its own picker
+// how a seat picks its moves once the bag is empty, when not as its own
+// picker: solve solves the position, a winning move first (best_move_to_win),
+// which its caller does
 #[derive(Clone, clap::ValueEnum)]
 pub enum EndPicker {
     Hasty,
     Deft,
+    Solve,
 }
 
-// the picker a seat hands over to once the bag is empty, deft within window
+// the picker a seat hands over to once the bag is empty, deft within window;
+// none for a solve, which is its caller's
 #[inline]
 pub fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
     endgame: EndPicker,
     window: i32,
-) -> MovePicker<'a, N, L> {
+) -> Option<MovePicker<'a, N, L>> {
     match endgame {
-        EndPicker::Hasty => MovePicker::Hasty,
-        EndPicker::Deft => MovePicker::Deft(Deft::new(window, None)),
+        EndPicker::Hasty => Some(MovePicker::Hasty),
+        EndPicker::Deft => Some(MovePicker::Deft(Deft::new(window, None))),
+        EndPicker::Solve => None,
     }
 }
 
@@ -4716,7 +4721,7 @@ pub struct BotArgs {
     pub iters: u64,
     #[arg(
         long,
-        help = "the time the seat's simmer may take for each move it picks, in ms"
+        help = "the time the seat's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
     )]
     pub time_ms: Option<std::num::NonZeroU64>,
     #[arg(
@@ -4755,7 +4760,7 @@ pub struct BotArgs {
         long,
         value_enum,
         value_name = "PICKER",
-        help = "the seat picks its moves as this picker would once the bag is empty [default: as its own]"
+        help = "the seat picks its moves as this picker would once the bag is empty (solve: the solved position's move, a winning move first, within --time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
     )]
     pub endgame: Option<EndPicker>,
     // the lowest level move_filter::Tilt::tilt_by_rng draws a tilt for: below
@@ -4843,9 +4848,10 @@ impl BotArgs {
         Ok(mode)
     }
 
+    // the time the seat's simmer, and its solve, may take for each move
     pub fn turn_time(&self) -> error::Returns<Option<std::time::Duration>> {
-        if self.time_ms.is_some() && !self.simmer() {
-            return Err("a decision time budget requires a simmer picker".into());
+        if self.time_ms.is_some() && !self.simmer() && !self.solves() {
+            return Err("a decision time budget requires a simmer picker or a solve".into());
         }
         Ok(self
             .time_ms
@@ -4940,7 +4946,13 @@ impl BotArgs {
         Ok(self
             .endgame
             .clone()
-            .map(|endgame| end_picker(endgame, window)))
+            .and_then(|endgame| end_picker(endgame, window)))
+    }
+
+    // whether the seat solves the position once the bag is empty
+    #[inline(always)]
+    pub fn solves(&self) -> bool {
+        matches!(self.endgame, Some(EndPicker::Solve))
     }
 }
 
@@ -5022,6 +5034,13 @@ mod tests {
                 .turn_time()
                 .is_err()
         );
+        assert_eq!(
+            bot(&["deft", "--endgame", "solve", "--time-ms", "5"])
+                .unwrap()
+                .turn_time()
+                .unwrap(),
+            Some(std::time::Duration::from_millis(5))
+        );
         assert!(
             bot(&["hasty", "--fuzz-by-bag"])
                 .unwrap()
@@ -5034,6 +5053,17 @@ mod tests {
                 .check_simmer_settings()
                 .is_err()
         );
+        // any picker solves once the bag is empty when told to, and hands over
+        // to no picker for it
+        let solving = bot(&["simmer", "--endgame", "solve"]).unwrap();
+        assert!(solving.solves() && !solving.ever_deft() && !solving.hasty_throughout());
+        assert!(
+            solving
+                .end_picker::<kwg::Node24, kwg::Node24>()
+                .unwrap()
+                .is_none()
+        );
+        assert!(!bot(&["hasty", "--endgame", "deft"]).unwrap().solves());
     }
 
     #[test]
