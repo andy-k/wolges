@@ -485,8 +485,8 @@ pub(crate) struct ThroughputArgs {
     games: std::num::NonZeroUsize,
     #[arg(long, help = "prints the one it picks if omitted")]
     seed: Option<u64>,
-    #[arg(long)]
-    threads: std::num::NonZeroUsize,
+    #[arg(long, help = "worker threads [default: every core]")]
+    threads: Option<std::num::NonZeroUsize>,
 }
 
 pub(crate) fn throughput(
@@ -518,7 +518,9 @@ fn throughput_using<S: movegen::BoardStore>(
     writeln!(std::io::stdout(), "seed: {seed}")?;
     let begun = Instant::now();
     let games = args.games.get();
-    let threads = args.threads.get().min(games);
+    let threads = (args.threads)
+        .map_or_else(wolges::parallelism::available, std::num::NonZeroUsize::get)
+        .min(games);
     let next_game = AtomicUsize::new(0);
     let turns = std::thread::scope(|scope| -> error::Returns<u64> {
         let workers = (0..threads)
