@@ -120,6 +120,7 @@ fn main() -> error::Returns<()> {
         std::sync::Arc::new(cli.game.make_game_config()?),
         printer,
     )?;
+    session.name_parts(&cli.game)?;
     // Ctrl-C never ends the shell (ctrl_c): it stops the command of a line
     // typed that runs here, a wait or a sleep typed, and a file sourced with
     // the command of it that runs; at any other time it does nothing

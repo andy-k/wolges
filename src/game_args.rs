@@ -13,7 +13,7 @@ pub struct GameArgs {
         value_name = "NAME",
         help = "a bundled preset, by its name (english if no --preset-file)"
     )]
-    preset: Option<String>,
+    pub(crate) preset: Option<String>,
     #[arg(
         long,
         value_name = "FILE",
@@ -21,13 +21,13 @@ pub struct GameArgs {
         conflicts_with = "preset",
         help = "a preset file, instead of a bundled preset"
     )]
-    preset_file: Option<std::path::PathBuf>,
+    pub(crate) preset_file: Option<std::path::PathBuf>,
     #[arg(
         long = game_config::TILES_KEY,
         value_name = "NAME",
         help = "bundled tiles, by their name, instead of the preset's"
     )]
-    tiles: Option<String>,
+    pub(crate) tiles: Option<String>,
     #[arg(
         long = game_config::TILES_FILE_KEY,
         value_name = "FILE",
@@ -35,13 +35,13 @@ pub struct GameArgs {
         conflicts_with = "tiles",
         help = "a tiles file, instead of the preset's tiles"
     )]
-    tiles_file: Option<std::path::PathBuf>,
+    pub(crate) tiles_file: Option<std::path::PathBuf>,
     #[arg(
         long = game_config::BOARD_KEY,
         value_name = "NAME",
         help = "a bundled board, by its name, instead of the preset's"
     )]
-    board: Option<String>,
+    pub(crate) board: Option<String>,
     #[arg(
         long = game_config::BOARD_FILE_KEY,
         value_name = "FILE",
@@ -49,7 +49,7 @@ pub struct GameArgs {
         conflicts_with = "board",
         help = "a board file, instead of the preset's board"
     )]
-    board_file: Option<std::path::PathBuf>,
+    pub(crate) board_file: Option<std::path::PathBuf>,
     #[command(flatten)]
     rules: RulesArgs,
 }

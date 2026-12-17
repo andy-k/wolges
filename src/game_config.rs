@@ -820,6 +820,105 @@ fn parse_exchanges(value: &str) -> error::Returns<i16> {
     }
 }
 
+// a game as the text of a preset file (new_static_from_text reads it back as
+// the same game), written to out: its tiles and its board from these sources,
+// by name or by file (a file's path as it is given), then each key of
+// RULES_KEYS, in its order, with the game's value
+#[inline]
+pub fn write_preset_text(
+    (tiles, board): (Source<'_>, Source<'_>),
+    gc: &GameConfig,
+    out: &mut impl std::fmt::Write,
+) -> std::fmt::Result {
+    for (source, name_key, file_key) in [
+        (tiles, TILES_KEY, TILES_FILE_KEY),
+        (board, BOARD_KEY, BOARD_FILE_KEY),
+    ] {
+        match source {
+            Source::Name(name) => writeln!(out, "{name_key} {name}")?,
+            Source::File(file) => writeln!(out, "{file_key} {}", file.display())?,
+        }
+    }
+    for rules_key in RULES_KEYS {
+        write!(out, "{} ", rules_key.key)?;
+        (rules_key.write)(gc, out)?;
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
+// the tiles and the board a bundled preset is made of, by their names: the
+// tiles named as the preset, less a woadwage or jumbled woadwage prefix, on
+// the super board for a super preset and the standard one for the rest
+#[inline]
+pub fn bundled_parts(preset: &str) -> (&str, &'static str) {
+    let tiles = (preset.strip_prefix("jumbled-woadwage-"))
+        .or_else(|| preset.strip_prefix("woadwage-"))
+        .unwrap_or(preset);
+    let board = if preset.starts_with("super-") {
+        "super"
+    } else {
+        "standard"
+    };
+    (tiles, board)
+}
+
+// a part of a game as an option or a preset file gives it, kept past the line
+// that read it: bundled by its name, or a file (its path as read, a preset
+// file's made next to it)
+#[derive(Clone)]
+pub enum PartSource {
+    Name(String),
+    File(std::path::PathBuf),
+}
+
+impl PartSource {
+    #[inline]
+    pub fn source(&self) -> Source<'_> {
+        match self {
+            Self::Name(name) => Source::Name(name),
+            Self::File(file) => Source::File(file),
+        }
+    }
+}
+
+// the tiles and the board of a preset file's text, as it names them, a file
+// next to the preset file
+#[inline]
+pub fn preset_file_parts(
+    file: &std::path::Path,
+    text: &str,
+) -> error::Returns<(PartSource, PartSource)> {
+    let (mut tiles, mut board) = (None, None);
+    for line in text::lines(text) {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.trim_end().split_once(' ') else {
+            return_error!(format!("{line:?} is not a key and a value"));
+        };
+        let value = value.trim_start();
+        let part = match key {
+            TILES_KEY | TILES_FILE_KEY => &mut tiles,
+            BOARD_KEY | BOARD_FILE_KEY => &mut board,
+            _ => continue,
+        };
+        *part = Some(match key {
+            TILES_FILE_KEY | BOARD_FILE_KEY => {
+                PartSource::File(next_to(file, std::path::Path::new(value)))
+            }
+            _ => PartSource::Name(value.to_owned()),
+        });
+    }
+    match (tiles, board) {
+        (Some(tiles), Some(board)) => Ok((tiles, board)),
+        _ => return_error!(format!(
+            "{}: its tiles or its board is missing",
+            file.display()
+        )),
+    }
+}
+
 // a path in a preset file is relative to the preset file.
 #[inline]
 fn next_to(file: &std::path::Path, path: &std::path::Path) -> std::path::PathBuf {
@@ -877,6 +976,13 @@ pub struct RulesKey {
     pub values: &'static str,
     pub about: &'static str,
     set: fn(&mut StaticGameConfig, &str) -> error::Returns<()>,
+    write: fn(&GameConfig, &mut dyn std::fmt::Write) -> std::fmt::Result,
+}
+
+// a switch's value as a preset file gives it
+#[inline]
+fn yes_no_text(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
 }
 
 pub const RULES_KEYS: &[RulesKey] = &[
@@ -896,6 +1002,14 @@ pub const RULES_KEYS: &[RulesKey] = &[
             };
             Ok(())
         },
+        write: |gc, out| {
+            out.write_str(match gc.game_rules() {
+                GameRules::Classic => "classic",
+                GameRules::Jumbled => "jumbled",
+                GameRules::Woadwage => "woadwage",
+                GameRules::JumbledWoadwage => "jumbled-woadwage",
+            })
+        },
     },
     RulesKey {
         key: "rack-size",
@@ -905,6 +1019,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.rack_size = number("rack-size", value)?;
             Ok(())
         },
+        write: |gc, out| write!(out, "{}", gc.rack_size()),
     },
     RulesKey {
         key: "players",
@@ -914,6 +1029,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.num_players = number("players", value)?;
             Ok(())
         },
+        write: |gc, out| write!(out, "{}", gc.num_players()),
     },
     RulesKey {
         key: "played-bonus",
@@ -925,6 +1041,20 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.num_played_bonus = parse_num_played_bonus(value)?;
             Ok(())
         },
+        write: |gc, out| {
+            // an entry at each count whose bonus differs from the count's
+            // before, none for no bonus
+            let bonus = |n| gc.num_played_bonus(n);
+            let mut entries = (1..=u8::MAX).filter(|&n| bonus(n) != bonus(n - 1));
+            let Some(first) = entries.next() else {
+                return out.write_str("none");
+            };
+            write!(out, "{first}:{}", bonus(first))?;
+            for n in entries {
+                write!(out, ",{n}:{}", bonus(n))?;
+            }
+            Ok(())
+        },
     },
     RulesKey {
         key: "zeros-to-end",
@@ -934,6 +1064,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.num_zeros_to_end = number("zeros-to-end", value)?;
             Ok(())
         },
+        write: |gc, out| write!(out, "{}", gc.num_zeros_to_end()),
     },
     RulesKey {
         key: "passes-to-end",
@@ -943,6 +1074,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.num_passes_to_end = number("passes-to-end", value)?;
             Ok(())
         },
+        write: |gc, out| write!(out, "{}", gc.num_passes_to_end()),
     },
     RulesKey {
         key: "zeros-can-end-empty-board",
@@ -952,6 +1084,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.zeros_can_end_empty_board = yes_no(value)?;
             Ok(())
         },
+        write: |gc, out| out.write_str(yes_no_text(gc.zeros_can_end_empty_board())),
     },
     RulesKey {
         key: "challenges-are-passes",
@@ -961,6 +1094,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.challenges_are_passes = yes_no(value)?;
             Ok(())
         },
+        write: |gc, out| out.write_str(yes_no_text(gc.challenges_are_passes())),
     },
     RulesKey {
         key: "exchanges-are-zeros",
@@ -970,6 +1104,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.exchanges_are_zeros = yes_no(value)?;
             Ok(())
         },
+        write: |gc, out| out.write_str(yes_no_text(gc.exchanges_are_zeros())),
     },
     RulesKey {
         key: "exchanges",
@@ -978,6 +1113,10 @@ pub const RULES_KEYS: &[RulesKey] = &[
         set: |config, value| {
             config.exchanges_allowed_per_player = parse_exchanges(value)?;
             Ok(())
+        },
+        write: |gc, out| match gc.exchanges_allowed_per_player() {
+            i16::MAX => out.write_str("unlimited"),
+            exchanges => write!(out, "{exchanges}"),
         },
     },
     RulesKey {
@@ -988,6 +1127,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.exchange_tile_limit = number("exchange-limit", value)?;
             Ok(())
         },
+        write: |gc, out| write!(out, "{}", gc.exchange_tile_limit()),
     },
     RulesKey {
         key: "going-out-doubles",
@@ -997,6 +1137,7 @@ pub const RULES_KEYS: &[RulesKey] = &[
             config.going_out_doubles = yes_no(value)?;
             Ok(())
         },
+        write: |gc, out| out.write_str(yes_no_text(gc.going_out_doubles())),
     },
 ];
 
@@ -1473,58 +1614,12 @@ mod tests {
         assert_eq!((past.rack_size(), past.num_played_bonus(7)), (7, 0));
     }
 
-    // a bonus table as the text parse_num_played_bonus reads: an entry at each
-    // count whose bonus differs from the count's before
-    #[inline]
-    fn bonus_text_of(gc: &GameConfig) -> String {
-        let bonus = |n| gc.num_played_bonus(n);
-        let entries = (1..=u8::MAX)
-            .filter(|&n| bonus(n) != bonus(n - 1))
-            .map(|n| format!("{n}:{}", bonus(n)))
-            .collect::<Vec<_>>();
-        if entries.is_empty() {
-            "none".to_owned()
-        } else {
-            entries.join(",")
-        }
-    }
-
+    // the text write_preset_text writes, under a comment
     #[inline]
     fn preset_text_of(tiles: Source<'_>, board: Source<'_>, gc: &GameConfig) -> String {
-        let part = |source, name_key, file_key| match source {
-            Source::Name(name) => format!("{name_key} {name}"),
-            Source::File(file) => format!("{file_key} {}", file.display()),
-        };
-        let tiles = part(tiles, TILES_KEY, TILES_FILE_KEY);
-        let board = part(board, BOARD_KEY, BOARD_FILE_KEY);
-        let yes_no = |b| if b { "yes" } else { "no" };
-        format!(
-            "# written by the test\n\n{tiles}\n{board}\nrules {}\nrack-size {}\n\
-             played-bonus {}\nplayers {}\npasses-to-end {}\nchallenges-are-passes {}\n\
-             zeros-to-end {}\nzeros-can-end-empty-board {}\nexchanges-are-zeros {}\n\
-             exchanges {}\nexchange-limit {}\ngoing-out-doubles {}\n",
-            match gc.game_rules() {
-                GameRules::Classic => "classic",
-                GameRules::Jumbled => "jumbled",
-                GameRules::JumbledWoadwage => "jumbled-woadwage",
-                GameRules::Woadwage => "woadwage",
-            },
-            gc.rack_size(),
-            bonus_text_of(gc),
-            gc.num_players(),
-            gc.num_passes_to_end(),
-            yes_no(gc.challenges_are_passes()),
-            gc.num_zeros_to_end(),
-            yes_no(gc.zeros_can_end_empty_board()),
-            yes_no(gc.exchanges_are_zeros()),
-            if gc.exchanges_allowed_per_player() == i16::MAX {
-                "unlimited".to_string()
-            } else {
-                gc.exchanges_allowed_per_player().to_string()
-            },
-            gc.exchange_tile_limit(),
-            yes_no(gc.going_out_doubles()),
-        )
+        let mut text = String::from("# written by the test\n\n");
+        write_preset_text((tiles, board), gc, &mut text).unwrap();
+        text
     }
 
     #[inline]
@@ -1601,15 +1696,8 @@ mod tests {
     #[inline]
     fn every_bundled_game_reads_back_from_its_text() {
         for (name, make) in GAME_CONFIGS {
-            let board = if name.starts_with("super-") {
-                "super"
-            } else {
-                "standard"
-            };
             let gc = make();
-            let tiles = (name.strip_prefix("jumbled-woadwage-"))
-                .or_else(|| name.strip_prefix("woadwage-"))
-                .unwrap_or(name);
+            let (tiles, board) = bundled_parts(name);
             let text = preset_text_of(Source::Name(tiles), Source::Name(board), &gc);
             let read = GameConfig::new_static_from_text(&text, &no_files).unwrap();
             assert!(same_game_config(&read, &gc), "{name}");
@@ -1635,15 +1723,8 @@ mod tests {
     #[inline]
     fn every_rules_key_sets_as_an_option_what_it_sets_in_a_file() {
         for (name, make) in GAME_CONFIGS {
-            let board = if name.starts_with("super-") {
-                "super"
-            } else {
-                "standard"
-            };
             let gc = make();
-            let tiles = (name.strip_prefix("jumbled-woadwage-"))
-                .or_else(|| name.strip_prefix("woadwage-"))
-                .unwrap_or(name);
+            let (tiles, board) = bundled_parts(name);
             let text = preset_text_of(Source::Name(tiles), Source::Name(board), &gc);
             let keys = (text.lines())
                 .filter(|line| !line.is_empty() && !line.starts_with('#'))

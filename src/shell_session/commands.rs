@@ -20,11 +20,28 @@ struct Typed {
     command: Command,
 }
 
-// the programs' game options, as preset takes them
+// the programs' game options, as preset takes them, or the rules played by
+// written as a preset file
 #[derive(Clone, clap::Args)]
 pub(crate) struct Preset {
+    #[command(subcommand)]
+    pub(crate) written: Option<PresetText>,
     #[command(flatten)]
     pub(crate) game: crate::game_args::GameArgs,
+}
+
+// the rules played by as a preset file reads them: shown, or saved to a file
+#[derive(Clone, clap::Subcommand)]
+pub(crate) enum PresetText {
+    Show,
+    #[command(arg(wolges::twin!(replace, "no-replace")))]
+    Save {
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        #[arg(overrides_with = "replace_twin")]
+        replace: bool,
+    },
 }
 
 // a bot's picker and settings, as the leave program's compare task takes them
