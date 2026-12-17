@@ -1507,7 +1507,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "fg N",
-                "make job N the current one, which sim and endgame commands act on",
+                "make job N the current one, which sim and endgame commands act on, and wait for its end (Ctrl-C stops it)",
             ),
             (
                 "bg",
