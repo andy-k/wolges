@@ -381,8 +381,9 @@ fn run_line(
                     writeln!(out, "{row}")?;
                 }
             }
+            "kill" if strings.len() == 2 && strings[1] == "done" => session.kill_done_jobs()?,
             "kill" => {
-                let n = job_number(&strings, "kill N")?;
+                let n = job_number(&strings, "kill N, or kill done")?;
                 match shell.files.iter().position(|file| file.number == n) {
                     Some(at) => {
                         if let Some(file) = shell.files.remove(at)
