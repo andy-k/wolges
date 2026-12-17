@@ -5651,8 +5651,13 @@ where
 
     #[inline(always)]
     fn start_clock(&mut self, limits: &Limits) {
+        self.start_clock_at(limits, Started::now(limits.clock));
+    }
+
+    #[inline(always)]
+    fn start_clock_at(&mut self, limits: &Limits, t0: Started) {
         self.work_buffer.clock = limits.clock;
-        self.work_buffer.t0 = Some(Started::now(limits.clock));
+        self.work_buffer.t0 = Some(t0);
         self.work_buffer.dur_movegen = Default::default();
     }
 
@@ -5709,8 +5714,21 @@ where
         limits: &Limits,
         root_moves: &mut Option<RootMoves>,
     ) -> error::Returns<Solved> {
+        let t0 = Started::now(limits.clock);
+        self.solve_within_since(player_idx, limits, t0, root_moves)
+    }
+
+    // solve_within, its time limit counted from t0
+    #[inline(always)]
+    fn solve_within_since(
+        &mut self,
+        player_idx: u8,
+        limits: &Limits,
+        t0: Started,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<Solved> {
         self.rooted(root_moves, |solver| {
-            solver.start_clock(limits);
+            solver.start_clock_at(limits, t0);
             solver.run_id_loop(
                 player_idx,
                 false,
@@ -16442,7 +16460,10 @@ where
                 u16::from(pos.passes),
                 u16::from(pos.zeros),
             );
-            let solved = self.sub.solve_within(pos.mover, limits, &mut None)?;
+            let t0 = self.limits.t0.clone();
+            let solved = self
+                .sub
+                .solve_within_since(pos.mover, limits, t0, &mut None)?;
             if !solved.exact {
                 return Err("a line: a limit stopped the endgame's solve".into());
             }
@@ -23940,6 +23961,74 @@ mod tests {
                         valued.win_pct
                     );
                 }
+            }
+        }
+    }
+
+    // on a clock moving LOOK_EVERY at each read, a timed walk of a move's bag
+    // orders reads it no more once a read finds its limit passed, the lines'
+    // endgames solved on the walk's clock: at each limit up to the one it
+    // finishes within, the call's own first read and the read after it aside
+    #[test]
+    fn a_timed_walk_of_bag_orders_stops_at_its_limit() {
+        static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fn ticking() -> std::time::Duration {
+            let reads = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            super::LOOK_EVERY * reads as u32
+        }
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0; gc.alphabet().len() as usize];
+        for tile in [5, 8, 19, 20, 1] {
+            unseen_tally[tile] += 1;
+        }
+        let mut position =
+            bag_position(&board, &[5, 1, 20], &unseen_tally, 3, equity::Equity::ZERO);
+        position.model = super::PegModel::InfoSets;
+        let choices = super::PegBagChoices {
+            part: (0, 1),
+            estimates: false,
+            cuts: false,
+            mover_unknown: 0,
+            roots: super::PegBagRoots::Every,
+        };
+        let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+        let result = (egs.resume_peg(&mut progress, &super::Limits::NONE, 1, &[]))
+            .unwrap()
+            .unwrap();
+        for valued in &result.moves {
+            let mut time = super::LOOK_EVERY;
+            loop {
+                let limits = super::Limits {
+                    time: Some(time),
+                    states: None,
+                    memory: None,
+                    clock: Some(ticking),
+                    stop: None,
+                };
+                let mut results = super::PegOrderResults::NONE;
+                let start = ticking();
+                let done = egs.peg_orders(
+                    &mut progress,
+                    &valued.play,
+                    0..usize::MAX,
+                    &limits,
+                    &mut results,
+                );
+                let took = ticking() - start;
+                assert!(took <= time + 2 * super::LOOK_EVERY, "{took:?} {time:?}");
+                if matches!(done, Ok(true)) {
+                    break;
+                }
+                time += super::LOOK_EVERY;
             }
         }
     }
