@@ -44,8 +44,9 @@ enum Graded {
 
 impl Session {
     // review: the game shown walked from its first move to its last on a spare
-    // session, the game shown here unmoved, each move whose rack is known
-    // graded (review_move), a line each; then each player's total
+    // session, the game shown here unmoved, each move given a line
+    // (review_move): a graded one its rank, an ungraded one why; then each
+    // player's total
     pub(super) fn review(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
         let mut options = ReviewOptions {
             sim: None,
@@ -145,14 +146,15 @@ impl Session {
         !turn.hidden && (self.rack_known() || (turn.rack.is_some() && whole))
     }
 
-    // the move at (the position shown is the one before it), if its rack is
-    // known, graded and said in a line: its number, its player, the move as
-    // played with its score (a move taken back is ranked as the pass it left),
-    // its rank by equity among its rack's moves, its gap to the best, and the
-    // best with its leave; then with sim, its rank and gap in a sim against
-    // the field the shell's sim starts with; and with endgame, if the bag is
-    // empty, what it gains against the best by the endgame's one solve. The
-    // gap it is graded by and what graded it, or none
+    // the move at (the position shown is the one before it) said in a line:
+    // its number, its player, and the move as played with its score (a move
+    // taken back is ranked as the pass it left); if its rack is known whole
+    // and its play can be valued from it, graded too: its rank by equity among
+    // its rack's moves, its gap to the best, and the best with its leave; then
+    // with sim, its rank and gap in a sim against the field the shell's sim
+    // starts with; and with endgame, if the bag is empty, what it gains
+    // against the best by the endgame's one solve; else why it is not graded.
+    // The gap it is graded by and what graded it, or none
     fn review_move(
         &mut self,
         at: usize,
@@ -160,14 +162,7 @@ impl Session {
         options: &ReviewOptions,
         out: &mut impl Write,
     ) -> error::Returns<Option<(f64, Graded)>> {
-        if !self.review_rack_known(turn) {
-            return Ok(None);
-        }
         let withdrawn = turn.withdrawn();
-        let played = turn.played().into_owned();
-        let Some(ranked) = self.ranked(&played)? else {
-            return Ok(None);
-        };
         let mover = self.state.turn as usize;
         let (nickname, _) = self.gcg_name(mover);
         let walk = self.walk_vocab()?;
@@ -179,6 +174,29 @@ impl Session {
         );
         let as_played = self.shown_play(&turn.play, board_snapshot)?;
         let withdrawn_text = if withdrawn { " withdrawn" } else { "" };
+        // a move whose rack is not known whole is not graded, and its line
+        // says so (an exchange no one saw with its tiles hidden, as list shows
+        // it)
+        if !self.review_rack_known(turn) {
+            let as_played = self.exchange_shown(mover, turn).unwrap_or(as_played);
+            writeln!(
+                out,
+                "{:>3}. {nickname} {as_played}{withdrawn_text}: not graded, its rack not known whole",
+                at + 1,
+            )?;
+            return Ok(None);
+        }
+        let played = turn.played().into_owned();
+        // nor is one whose play its rack cannot value (ranked finds no equity
+        // for it), and its line says so
+        let Some(ranked) = self.ranked(&played)? else {
+            writeln!(
+                out,
+                "{:>3}. {nickname} {as_played}{withdrawn_text}: not graded, its move not valued from its rack",
+                at + 1,
+            )?;
+            return Ok(None);
+        };
         let Ranked { rank, of, gap, .. } = ranked;
         let of = of.map_or_else(String::new, |of| format!(" of {of}"));
         writeln!(

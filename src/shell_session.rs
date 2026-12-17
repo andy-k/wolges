@@ -1141,7 +1141,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "review [sim N] [endgame]",
-        "grade each move of the game whose whole rack is known (dealt, typed in, or read from a GCG file), a line each: its rank by equity among that rack's moves, its gap to the best, and the best with its leave; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first",
+        "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with sim N, each move also simmed N iterations against the moves sim ITERATIONS would sim, and graded so; with endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first",
     ),
     (
         "kibitz N|off",
@@ -12950,7 +12950,8 @@ mod tests {
             second[at].2,
         );
         run(&mut session, &format!("play {}", second[at].1)).unwrap();
-        // the first player's rack is known now only in part: no grade
+        // the first player's rack is known now only in part: no grade, and its
+        // line says so
         run(&mut session, "play pass").unwrap();
         run(&mut session, "goto 1").unwrap();
         let mut out = Vec::new();
@@ -12969,6 +12970,7 @@ mod tests {
             [
                 best_line,
                 worse_line,
+                "  3. p1 Pass: not graded, its rack not known whole".to_string(),
                 "p1: 1 move graded, 0.000 below the best in all".to_string(),
                 format!("p2: 1 move graded, {gap:.3} below the best in all"),
             ],
