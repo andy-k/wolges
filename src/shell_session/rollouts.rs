@@ -4,7 +4,7 @@ use super::opponent_rack::{TOLD, Told};
 use super::{GameRng, Session, coordinates, say_on};
 use rand::{Rng as _, SeedableRng as _};
 use std::io::Write;
-use wolges::{equity, error, kwg, move_filter, move_picker, movegen, parallelism, sim, simmer};
+use wolges::{equity, error, kwg, move_filter, move_picker, movegen, sim, simmer};
 
 // the sim of the position shown, as sim::Sim runs one: the sim, and how its
 // steps prune: by the move picker's budget, until one candidate is left (one
@@ -12,14 +12,17 @@ use wolges::{equity, error, kwg, move_filter, move_picker, movegen, parallelism,
 // as sim prune sets, if at all (one sim new starts, of the caller's plays
 // alone)
 pub(super) struct ShellSim {
-    pub(super) sim: sim::Sim<'static, kwg::Node24, kwg::Node24>,
-    budget: bool,
-    pruning: Option<sim::Pruning>,
+    pub(super) sim: SimBox,
+    pub(super) budget: bool,
+    pub(super) pruning: Option<sim::Pruning>,
 }
 
 // an ended sim, kept for the next on the same tables, which it names by
 // address: the rules, the lexicon, its anagram tables, and the leaves
-pub(super) type KeptSim = ([usize; 4], sim::Sim<'static, kwg::Node24, kwg::Node24>);
+pub(super) type KeptSim = ([usize; 4], SimBox);
+
+// a sim, boxed: tens of kilobytes held by the session, never on the stack
+pub(super) type SimBox = Box<sim::Sim<'static, kwg::Node24, kwg::Node24>>;
 
 type Opponent = (
     Vec<u8>,
@@ -66,10 +69,7 @@ impl Session {
     }
 
     // the ended sim kept for the next, if it was on these tables, else none
-    fn kept_sim(
-        &mut self,
-        made_for: [usize; 4],
-    ) -> Option<sim::Sim<'static, kwg::Node24, kwg::Node24>> {
+    fn kept_sim(&mut self, made_for: [usize; 4]) -> Option<SimBox> {
         match self.sim_kept.take() {
             Some((was_for, sim)) if was_for == made_for => Some(sim),
             _ => None,
@@ -97,7 +97,7 @@ impl Session {
         opponent: sim::OpponentTiles<'_>,
         (plies, opponents_pass, seed): (Option<usize>, bool, u64),
         (part, parts): (u64, std::num::NonZeroU64),
-    ) -> error::Returns<sim::Sim<'static, kwg::Node24, kwg::Node24>> {
+    ) -> error::Returns<SimBox> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -148,11 +148,12 @@ impl Session {
                         game_config,
                         vocab: &vocab,
                         klv: &klv,
-                        threads: parallelism::available(),
+                        threads: self.threads,
                         policy,
                     },
                     params,
                 )
+                .map(Box::new)
             }
         };
         self.sim_made_for = made_for;
@@ -164,6 +165,17 @@ impl Session {
     // draws it, and the position's own seed, so that a sim of it repeats;
     // pruned by the budget
     pub(super) fn sim_started(&mut self) -> error::Returns<&mut ShellSim> {
+        let plies = Some(move_picker::DEFAULT_NUM_SIM_PLIES);
+        self.sim_started_with((plies, self.position_seed()), move_picker::SIMMER_FIELD)
+    }
+
+    // sim_started, its rollouts playing plies after a candidate (none: to the
+    // game's end), drawn from seed, its field of this shape
+    pub(super) fn sim_started_with(
+        &mut self,
+        (plies, seed): (Option<usize>, u64),
+        shape: move_picker::FieldShape,
+    ) -> error::Returns<&mut ShellSim> {
         if self.sim.is_none() {
             if self.final_scores.is_some() {
                 return Err("the game is over".into());
@@ -181,11 +193,7 @@ impl Session {
                 kept,
                 inferred,
             };
-            let rolled = (
-                Some(move_picker::DEFAULT_NUM_SIM_PLIES),
-                false,
-                self.position_seed(),
-            );
+            let rolled = (plies, false, seed);
             let mut made = self.begin_sim(opponent, rolled, (0, std::num::NonZeroU64::MIN))?;
             let (vocab, klv) = (self.vocab()?, self.klv.clone());
             let mut field = (self.sim_generator.take())
@@ -201,7 +209,7 @@ impl Session {
                 ),
                 &self.state.current_player().rack,
                 self.state.current_player().num_exchanges,
-                move_picker::SIMMER_FIELD,
+                shape,
                 &mut Vec::new(),
             );
             if made_field.is_ok() {
@@ -222,7 +230,7 @@ impl Session {
         Ok(self.sim.as_mut().ok_or("no sim: sim first")?)
     }
 
-    fn sim_mut(&mut self) -> error::Returns<&mut ShellSim> {
+    pub(super) fn sim_mut(&mut self) -> error::Returns<&mut ShellSim> {
         Ok(self.sim.as_mut().ok_or("no sim: sim first")?)
     }
 
@@ -258,7 +266,7 @@ impl Session {
     // passing in them if pass is given, and the opponent holding what is told
     // (with nothing told, a whole rack drawn from the tiles unseen); pruned by
     // none until sim prune
-    fn sim_new(&mut self, mut args: &[String]) -> error::Returns<()> {
+    pub(super) fn sim_new(&mut self, mut args: &[String]) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -356,7 +364,7 @@ impl Session {
     // dropped (held out, its rollouts kept, unpinned), removed (its rollouts
     // forgotten), paused (held out, its rollouts kept), or resumed, said with
     // where it stood
-    fn sim_change(&mut self, verb: &str, args: &[String]) -> error::Returns<()> {
+    pub(super) fn sim_change(&mut self, verb: &str, args: &[String]) -> error::Returns<()> {
         if matches!(verb, "add" | "pin") {
             self.sim_started()?;
         }

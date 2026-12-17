@@ -25,6 +25,8 @@ mod prune;
 mod review;
 mod rollouts;
 mod score;
+// the SIU engine's use of a session (shell --siu)
+pub mod siu;
 mod threats;
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
@@ -700,6 +702,7 @@ pub struct Session {
     listed_moves: Vec<(movegen::Play, bool)>, // as sim add holds each
     words_session: Option<Box<Session>>, // gcg words' own, kept for the next
     flipped: std::sync::Arc<std::sync::atomic::AtomicBool>, // jobs share it
+    threads: usize, // what a sim, an inference, and a pre-endgame run on
 }
 
 // what a move keeps of the rack (- for nothing), in the rack's order, and that
@@ -1431,6 +1434,7 @@ impl Session {
             listed_moves: Vec::new(),
             words_session: None,
             flipped: Default::default(),
+            threads: parallelism::available(),
         })
     }
 
@@ -2067,7 +2071,7 @@ impl Session {
             let solved = (searches.iter_mut())
                 .map(|(valuing, search)| {
                     let passes = valuing.is_none().then_some((t0, &name as _, &*how_far));
-                    let quiet = (self.quiet, printer);
+                    let quiet = (self.quiet, printer, self.threads);
                     solve_pre_endgame(&mut solver, search, &limits, quiet, (passes, first))
                 })
                 .collect::<error::Returns<Vec<_>>>();
@@ -5118,7 +5122,7 @@ impl Session {
                 rack,
                 kept,
                 &valued.play,
-                parallelism::available(),
+                self.threads,
             )? {
                 Some(reply) => writeln!(
                     out,
@@ -5224,7 +5228,7 @@ impl Session {
             move_picker::SimmerParams {
                 num_sim_iters: iterations,
                 num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
-                sim_threads: parallelism::available(),
+                sim_threads: self.threads,
                 win_pct_table: None,
                 quiet: true, // the shell prints its own lines
                 memory: self.sim_memory.clone(),
@@ -5489,7 +5493,7 @@ impl Session {
                 (play, held),
                 infer::InferOptions {
                     fuzz: self.infer_fuzz,
-                    threads: parallelism::available(),
+                    threads: self.threads,
                     weigh_passes: self.weigh_passes,
                 },
                 (&mut *leaves, Some(&mut next)),
@@ -6688,10 +6692,9 @@ fn solve_pre_endgame(
     solver: &mut endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>,
     progress: &mut endgame::PegBagProgress,
     limits: &endgame::Limits,
-    (quiet, printer): (bool, Option<&Printer>),
+    (quiet, printer, threads): (bool, Option<&Printer>, usize),
     (passes, first): (Option<Passes<'_>>, &[movegen::Play]),
 ) -> error::Returns<PreEndgame> {
-    let threads = parallelism::available();
     // a pass's line: its depth (i8::MAX: to the end), its best move, its
     // value, and how many moves it valued
     let say_pass = |depth: i8,
@@ -10104,7 +10107,7 @@ mod tests {
                 &mut solver,
                 &mut progress,
                 &limits,
-                (true, None),
+                (true, None, parallelism::available()),
                 (None, &[]),
             )
             .unwrap();
@@ -10261,7 +10264,7 @@ mod tests {
             &mut solver,
             progress,
             &endgame::Limits::NONE,
-            (true, None),
+            (true, None, parallelism::available()),
             (None, &[]),
         );
         session.keep_endgame_solver(solver).unwrap();
