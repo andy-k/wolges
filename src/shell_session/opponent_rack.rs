@@ -134,7 +134,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::super::commands::{Command, Refused, parse};
-    use super::super::tests::{run, session};
+    use super::super::tests::{run, small_bag_session};
 
     // the leaves reply weighs for what it is told of the opponent's rack, its
     // flags as reply takes them
@@ -157,7 +157,7 @@ mod tests {
     }
 
     fn played(first: &str) -> super::Session {
-        let mut session = session();
+        let mut session = small_bag_session();
         for line in [first, "new 7", "rack AETAETE", "play 8G AT"] {
             run(&mut session, line).unwrap();
         }
