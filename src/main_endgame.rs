@@ -611,11 +611,7 @@ struct Cli {
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
-    #[arg(
-        long,
-        help = "worker threads [default: every core]. An empty-bag search under a time limit \
-                uses one thread. A state limit does the same."
-    )]
+    #[arg(long, help = "worker threads [default: every core]")]
     threads: Option<std::num::NonZeroUsize>,
     #[arg(
         long,
