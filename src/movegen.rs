@@ -1366,8 +1366,11 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
             }
         }
 
+        // a paired walk reads both tables' leaves, so a rack table (one klv's
+        // own leaves, gathered in its order) sets up only an unpaired walk
         let setup = if self.num_tiles_in_bag > 0
             && dynamic_leaves.is_none()
+            && other_leaves.is_none()
             && matches!(adjust_leave_value, klv::AdjustLeave::Identity)
         {
             board_snapshot
@@ -14217,8 +14220,6 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             || 1u32
                 .checked_shl(params.rack.len() as u32)
                 .is_none_or(|limit| limit > self.working_buffer.multi_leaves.dense_most())
-            || board.klv.racks().is_some()
-            || other_klv.racks().is_some()
         {
             let mut best = [None, None];
             for (out, klv) in best.iter_mut().zip([board.klv, other_klv]) {
