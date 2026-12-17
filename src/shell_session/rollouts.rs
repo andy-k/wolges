@@ -80,7 +80,7 @@ impl Session {
     // lexicon, its anagram tables, and the leaves
     fn sim_tables(&self) -> error::Returns<[usize; 4]> {
         Ok([
-            std::ptr::from_ref(self.game_config).addr(),
+            std::sync::Arc::as_ptr(&self.game_config).addr(),
             std::sync::Arc::as_ptr(self.kwg()?).addr(),
             self.vocab()?.tables_addr(),
             std::sync::Arc::as_ptr(&self.klv).addr(),
@@ -122,7 +122,7 @@ impl Session {
             part,
             parts,
         };
-        let game_config = self.game_config;
+        let game_config = &self.game_config.clone();
         let made = match kept {
             Some(mut kept) => kept.again(game_config, params).map(|()| kept),
             None => {
@@ -188,13 +188,13 @@ impl Session {
             let mut made = self.begin_sim(opponent, rolled, (0, std::num::NonZeroU64::MIN))?;
             let (vocab, klv) = (self.vocab()?, self.klv.clone());
             let mut field = (self.sim_generator.take())
-                .unwrap_or_else(|| movegen::KurniaMoveGenerator::new(self.game_config));
+                .unwrap_or_else(|| movegen::KurniaMoveGenerator::new(&self.game_config));
             let made_field = move_picker::gen_simmer_candidates(
                 &mut move_filter::GenMoves::Unfiltered,
                 &mut field,
                 &movegen::BoardSnapshot::new(
                     &self.state.board_tiles,
-                    self.game_config,
+                    &self.game_config,
                     &vocab,
                     &klv,
                 ),
@@ -331,7 +331,7 @@ impl Session {
                 let board = self.play_scorer.compute_score(
                     &movegen::BoardSnapshot::new(
                         &self.state.board_tiles,
-                        self.game_config,
+                        &self.game_config,
                         &self.walk_vocab()?,
                         &self.klv,
                     ),
@@ -341,7 +341,11 @@ impl Session {
             }
             _ => 0,
         };
-        let (game_config, graphs, klv) = (self.game_config, self.walk_vocab()?, self.klv.clone());
+        let (game_config, graphs, klv) = (
+            &self.game_config.clone(),
+            self.walk_vocab()?,
+            self.klv.clone(),
+        );
         let sim = &mut self.sim_mut()?.sim;
         sim.held(game_config, &graphs, &klv, (&play, bonus, withdrawn))
     }
@@ -451,7 +455,7 @@ impl Session {
         let walk = self.walk_vocab()?;
         let snapshot = movegen::BoardSnapshot::new(
             &self.state.board_tiles,
-            self.game_config,
+            &self.game_config,
             &walk,
             &self.klv,
         );
@@ -479,7 +483,7 @@ impl Session {
         let state = self.state.clone();
         let walk = self.walk_vocab()?;
         let snapshot =
-            movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
+            movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
         let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
         writeln!(out, "{} iterations", shell_sim.sim.iterations())?;
         let plies = shell_sim.sim.listed_plies();
@@ -533,7 +537,7 @@ impl Session {
         let state = self.state.clone();
         let walk = self.walk_vocab()?;
         let snapshot =
-            movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
+            movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
         let mut out = self.out();
         let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
         let texts = (shell_sim.sim.candidates())
@@ -600,7 +604,7 @@ impl Session {
     // sim set plies N|end, or what the opponent holds, as sim new takes it,
     // the results so far kept
     fn sim_set(&mut self, args: &[String]) -> error::Returns<()> {
-        let game_config = self.game_config;
+        let game_config = &self.game_config.clone();
         match args {
             [word, n] if word == "plies" => {
                 let plies = match n.as_str() {

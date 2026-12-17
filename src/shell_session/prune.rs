@@ -19,14 +19,14 @@ impl Session {
         match args {
             [pays, uses] if pays == "pays" => {
                 let uses = uses.parse::<usize>().map_err(|_| USAGE)?;
-                let pays = prune::pays(self.game_config, &self.state.board_tiles, uses);
+                let pays = prune::pays(&self.game_config, &self.state.board_tiles, uses);
                 writeln!(out, "{}", if pays { "pays" } else { "does not pay" })?;
             }
             [path] => {
                 let held_walk = self.walk_vocab()?;
                 let board_snapshot = &movegen::BoardSnapshot::new(
                     &self.state.board_tiles,
-                    self.game_config,
+                    &self.game_config,
                     &held_walk,
                     &self.klvs_read["-"],
                 );
@@ -91,12 +91,12 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
         let plays = |vocab: &movegen::Vocab<kwg::Node24>| {
-            let mut move_generator = movegen::KurniaMoveGenerator::new(session.game_config);
+            let mut move_generator = movegen::KurniaMoveGenerator::new(&session.game_config);
             move_generator
                 .gen_moves_unfiltered(&movegen::GenMovesParams {
                     board_snapshot: &movegen::BoardSnapshot::new(
                         &session.state.board_tiles,
-                        session.game_config,
+                        &session.game_config,
                         vocab,
                         &session.klv,
                     ),

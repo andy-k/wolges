@@ -86,7 +86,7 @@ fn main() -> error::Returns<()> {
     let mut session = shell_session::Session::new(
         cli.quiet,
         endgame_watch::memory_limit(cli.max_memory)?,
-        Box::leak(Box::new(std::sync::Arc::new(cli.game.make_game_config()?))),
+        std::sync::Arc::new(cli.game.make_game_config()?),
         printer,
     )?;
     // Ctrl-C never ends the shell (ctrl_c): it stops a wait or a sleep typed,

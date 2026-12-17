@@ -369,7 +369,7 @@ pub struct SimRun<'a, 'v, N: kwg::Node, L: kwg::Node> {
 
 impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static> Sim<'a, N, L> {
     // a sim of the position, run as given, with no candidates
-    pub fn new(run: SimRun<'a, '_, N, L>, params: SimParams<'_>) -> error::Returns<Self> {
+    pub fn new(run: SimRun<'_, '_, N, L>, params: SimParams<'_>) -> error::Returns<Self> {
         let SimRun {
             game_config,
             vocab,

@@ -1691,7 +1691,7 @@ mod tests {
                 _ => no_files(path),
             }
         };
-        let from_file = Options {
+        let from_file = || Options {
             preset: "spanish-ish.txt",
             tiles: None,
             board: None,
@@ -1705,7 +1705,7 @@ mod tests {
             exchange_limit: None,
             exchanges: Some("unlimited"),
         };
-        let gc = from_file.make_game_config(&files).unwrap();
+        let gc = from_file().make_game_config(&files).unwrap();
         assert_eq!(gc.exchange_tile_limit(), 1);
         assert_eq!(gc.exchanges_allowed_per_player(), i16::MAX);
         assert!(gc.challenges_are_passes());

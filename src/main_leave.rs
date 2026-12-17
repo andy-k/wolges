@@ -1546,7 +1546,7 @@ fn generate_autoplay_logs<
                                             &mut thread_full_rack_map,
                                             &mut mutex_guard.full_rack_map,
                                         );
-                                        let deficit = i64::try_from(deficit.map_err(&fail)?).map_err(|e| fail(e.into()))?;
+                                        let deficit = i64::try_from(deficit.map_err(fail)?).map_err(|e| fail(e.into()))?;
                                         mutex_guard.undersampled_generation = 0;
                                         mutex_guard.undersampling_comment.clear();
                                         if deficit != 0 {
@@ -1616,7 +1616,7 @@ fn generate_autoplay_logs<
                                     &mut thread_full_rack_map,
                                     &mut mutex_guard.full_rack_map,
                                 );
-                                let deficit = i64::try_from(deficit.map_err(&fail)?).map_err(|e| fail(e.into()))?;
+                                let deficit = i64::try_from(deficit.map_err(fail)?).map_err(|e| fail(e.into()))?;
                                 mutex_guard.undersampled_generation = current_generation;
                                 mutex_guard.undersampling_comment.clear();
                                 if deficit != 0 {

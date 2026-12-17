@@ -610,7 +610,7 @@ impl Readers {
 type Vocabs = (movegen::Vocab<kwg::Node24>, movegen::Vocab<kwg::Node24>);
 
 pub struct Session {
-    game_config: &'static std::sync::Arc<game_config::GameConfig>,
+    game_config: std::sync::Arc<game_config::GameConfig>,
     spare_state: std::cell::Cell<Option<game_state::GameState>>, // next deal's
     played_line: String,       // the command line a computer's play is run as
     played_words: Vec<String>, // that command's words, kept from play to play
@@ -627,7 +627,6 @@ pub struct Session {
     vocabs_built: std::cell::RefCell<fash::MyHashMap<(String, usize), Vocabs>>,
     endgame_solvers: fash::MyHashMap<String, ShellSolver>, // by lexicon path
     seats_endgame_solvers: fash::MyHashMap<String, AnySolver<false>>,
-    rules_made: fash::MyHashMap<(String, bool), &'static std::sync::Arc<game_config::GameConfig>>,
     infer_tables: Option<([usize; 2], infer::InferTables)>, // built when used
     game: Option<Game>,
     state: game_state::GameState,
@@ -1098,15 +1097,16 @@ impl Session {
     pub fn new(
         quiet: bool,
         memory: Option<endgame::MemoryLimit>,
-        game_config: &'static std::sync::Arc<game_config::GameConfig>,
+        game_config: std::sync::Arc<game_config::GameConfig>,
         printer: Option<Printer>,
     ) -> error::Returns<Self> {
+        let game_config = &game_config;
         // no leave values, made once: "leaves -" and rules they do not fit
         // both come back to this one
         let none = std::sync::Arc::new(klv::Klv::<kwg::Node24>::empty()?);
         let (events, inbox) = std::sync::mpsc::channel();
         Ok(Self {
-            game_config,
+            game_config: std::sync::Arc::clone(game_config),
             spare_state: Default::default(),
             played_line: String::new(),
             played_words: Vec::new(),
@@ -1123,7 +1123,6 @@ impl Session {
             vocabs_built: Default::default(),
             endgame_solvers: Default::default(),
             seats_endgame_solvers: Default::default(),
-            rules_made: Default::default(),
             infer_tables: None,
             game: None,
             state: game_state::GameState::new(game_config),
@@ -1374,7 +1373,7 @@ impl Session {
             None => Box::new(Session::new(
                 self.quiet,
                 self.memory.clone(),
-                self.game_config,
+                std::sync::Arc::clone(&self.game_config),
                 self.printer.clone(),
             )?),
         };
@@ -1414,11 +1413,15 @@ impl Session {
     // this session made one of other's position, to analyze it apart: its
     // rules, lexicon, leaves, game and the state shown, seats, and settings
     fn take_position_of(&mut self, other: &Self) -> error::Returns<()> {
-        if !std::ptr::eq(self.game_config, other.game_config) {
-            self.game_config = other.game_config;
-            self.readers = Readers::new(other.game_config);
-            self.move_generator = movegen::KurniaMoveGenerator::new(other.game_config);
-            self.infer_generator = movegen::KurniaMoveGenerator::new(other.game_config);
+        if !std::sync::Arc::ptr_eq(&self.game_config, &other.game_config) {
+            self.game_config = std::sync::Arc::clone(&other.game_config);
+            self.readers = Readers::new(&other.game_config);
+            self.move_generator = movegen::KurniaMoveGenerator::new(&other.game_config);
+            self.infer_generator = movegen::KurniaMoveGenerator::new(&other.game_config);
+            // what was made for the rules gone, known by their address, which
+            // rules made later may come to have
+            self.infer_tables = None;
+            self.listed = None;
             self.sim_generator = None;
             self.sim_kept = None;
             self.endgame_solvers.clear();
@@ -1730,7 +1733,7 @@ impl Session {
                 let held_walk = self.walk_vocab()?;
                 let board_snapshot = &movegen::BoardSnapshot::new(
                     &state.board_tiles,
-                    self.game_config,
+                    &self.game_config,
                     &held_walk,
                     &self.klv,
                 );
@@ -1766,15 +1769,18 @@ impl Session {
                     }
                 };
                 let search = pre_endgame_progress(
-                    self.game_config,
+                    &self.game_config,
                     (&state, &rack, &opponent_known),
                     (bag_size, unknown),
                     (roots, &self.peg),
                 )?;
                 searches.push((valuing, search));
             }
-            let (game_config, walk, klv) =
-                (self.game_config, &self.walk_vocab()?, &self.klv.clone());
+            let (game_config, walk, klv) = (
+                &self.game_config.clone(),
+                &self.walk_vocab()?,
+                &self.klv.clone(),
+            );
             let name = |play: &movegen::Play| -> error::Returns<String> {
                 let board_snapshot =
                     movegen::BoardSnapshot::new(&state.board_tiles, game_config, walk, klv);
@@ -1820,7 +1826,7 @@ impl Session {
                 Some(play) => play
                     .fmt(&movegen::BoardSnapshot::new(
                         &state.board_tiles,
-                        self.game_config,
+                        &self.game_config,
                         &self.walk_vocab()?,
                         &self.klv,
                     ))?
@@ -1910,7 +1916,7 @@ impl Session {
         let state = self.endgame_state();
         let walk = self.walk_vocab()?;
         let snapshot =
-            movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
+            movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
         let mut out = self.out();
         writeln!(
             out,
@@ -1987,7 +1993,7 @@ impl Session {
         })();
         let walk = self.walk_vocab()?;
         let snapshot =
-            movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
+            movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
         let mut out = self.out();
         let rows = &kept.first_moves.rows;
         for (at, row) in rows.iter().take(count).enumerate() {
@@ -2291,32 +2297,24 @@ impl Session {
                     [name, jumbled] if jumbled == "jumbled" => (name, true),
                     _ => return Err("rules NAME|FILE [jumbled]".into()),
                 };
-                let key = (name.clone(), jumbled);
-                let game_config = match self.rules_made.get(&key) {
-                    Some(&game_config) => game_config,
-                    None => {
-                        let game_config = game_config::Options {
-                            preset: name,
-                            tiles: None,
-                            board: None,
-                            rack_size: None,
-                            jumbled,
-                            woadwage: false,
-                            players: None,
-                            bingo_bonus: None,
-                            zeros_to_end: None,
-                            passes_to_end: None,
-                            exchange_limit: None,
-                            exchanges: None,
-                        }
-                        .make_game_config(&|path| Ok(std::fs::read_to_string(path)?))?;
-                        let game_config: &'static _ =
-                            Box::leak(Box::new(std::sync::Arc::new(game_config)));
-                        self.rules_made.insert(key, game_config);
-                        game_config
-                    }
-                };
-                self.use_rules(game_config)?;
+                // made from what the line gives each time it runs, a file read
+                // as it is now
+                let game_config = game_config::Options {
+                    preset: name,
+                    tiles: None,
+                    board: None,
+                    rack_size: None,
+                    jumbled,
+                    woadwage: false,
+                    players: None,
+                    bingo_bonus: None,
+                    zeros_to_end: None,
+                    passes_to_end: None,
+                    exchange_limit: None,
+                    exchanges: None,
+                }
+                .make_game_config(&|path| Ok(std::fs::read_to_string(path)?))?;
+                self.use_rules(std::sync::Arc::new(game_config))?;
                 String::new()
             }
             "position" => self.position_command(args)?,
@@ -2486,7 +2484,7 @@ impl Session {
                     let forbidden = (self.play_scorer.validate_play(
                         &movegen::BoardSnapshot::new(
                             &before.board_tiles,
-                            self.game_config,
+                            &self.game_config,
                             &self.walk_vocab()?,
                             &self.klv,
                         ),
@@ -2502,7 +2500,7 @@ impl Session {
                     let held_walk = self.walk_vocab()?;
                     let board_snapshot = &movegen::BoardSnapshot::new(
                         board_before,
-                        self.game_config,
+                        &self.game_config,
                         &held_walk,
                         &self.klv,
                     );
@@ -3286,22 +3284,28 @@ impl Session {
     // lexicon or leaves with tiles or values the new rules cannot hold go too
     fn use_rules(
         &mut self,
-        game_config: &'static std::sync::Arc<game_config::GameConfig>,
+        game_config: std::sync::Arc<game_config::GameConfig>,
     ) -> error::Returns<()> {
-        if !std::ptr::eq(game_config, self.game_config) {
+        if !std::sync::Arc::ptr_eq(&game_config, &self.game_config) {
             self.endgame_solvers.clear();
             self.seats_endgame_solvers.clear();
+            // what was made for the rules gone, known by their address, which
+            // rules made later may come to have
+            self.vocabs_built.get_mut().clear();
+            self.infer_tables = None;
+            self.listed = None;
         }
         self.game_config = game_config;
-        self.readers = Readers::new(game_config);
+        let game_config = std::sync::Arc::clone(&self.game_config);
+        self.readers = Readers::new(&game_config);
         self.spare_state.take();
         self.change(|game| {
             *game = None;
             Ok(())
         })?;
-        self.state = game_state::GameState::new(game_config);
-        self.move_generator = movegen::KurniaMoveGenerator::new(game_config);
-        self.infer_generator = movegen::KurniaMoveGenerator::new(game_config);
+        self.state = game_state::GameState::new(&game_config);
+        self.move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        self.infer_generator = movegen::KurniaMoveGenerator::new(&game_config);
         self.sim = None;
         self.sim_generator = None;
         self.sim_kept = None;
@@ -3399,11 +3403,11 @@ impl Session {
             }
             None => {
                 self.game_config.supports(game_config::Op::Endgame)?;
-                endgame::EndgameSolver::with_generator(
-                    self.game_config,
+                endgame::EndgameSolver::with_generator_shared(
+                    &self.game_config,
                     vocab,
                     self.run_letters()?.of(vocab.words())?,
-                    movegen::KurniaMoveGenerator::new(self.game_config),
+                    movegen::KurniaMoveGenerator::new(&self.game_config),
                 )?
             }
         };
@@ -3441,7 +3445,11 @@ impl Session {
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
         use std::fmt::Write as _;
-        let (game_config, walk, klv) = (self.game_config, &self.walk_vocab()?, &self.klv.clone());
+        let (game_config, walk, klv) = (
+            &self.game_config.clone(),
+            &self.walk_vocab()?,
+            &self.klv.clone(),
+        );
         let name = |play: &movegen::Play| -> error::Returns<String> {
             let board_snapshot =
                 movegen::BoardSnapshot::new(&state.board_tiles, game_config, walk, klv);
@@ -3509,7 +3517,7 @@ impl Session {
     ) -> error::Returns<endgame::RootMoves> {
         let walk = self.walk_vocab()?;
         let snapshot =
-            movegen::BoardSnapshot::new(&state.board_tiles, self.game_config, &walk, &self.klv);
+            movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &walk, &self.klv);
         endgame::RootMoves::checked(&snapshot, state, plays.to_vec(), &mut self.play_scorer)
     }
 
@@ -3532,7 +3540,7 @@ impl Session {
         if state.players.len() != 2 {
             return Err("a move played is valued with two players".into());
         }
-        let game_config = self.game_config;
+        let game_config = &self.game_config.clone();
         let mover = state.turn as usize;
         let mut after = state.clone();
         if *withdrawn {
@@ -3591,12 +3599,15 @@ impl Session {
 
     fn vocabs(&self) -> error::Returns<Vocabs> {
         let (path, kwg) = self.kwg.as_ref().ok_or("no lexicon: lexicon FILE first")?;
-        let key = (path.clone(), std::ptr::from_ref(self.game_config).addr());
+        let key = (
+            path.clone(),
+            std::sync::Arc::as_ptr(&self.game_config).addr(),
+        );
         let mut vocabs_built = self.vocabs_built.borrow_mut();
         Ok(match vocabs_built.get(&key) {
             Some((vocab, walk)) => (vocab.clone(), walk.clone()),
             None => {
-                let vocab = movegen::Vocab::new(self.game_config, kwg, movegen::Tables::Anagrams)?;
+                let vocab = movegen::Vocab::new(&self.game_config, kwg, movegen::Tables::Anagrams)?;
                 let walk = vocab.without_tables();
                 vocabs_built.insert(key, (vocab.clone(), walk.clone()));
                 (vocab, walk)
@@ -3753,7 +3764,7 @@ impl Session {
                     }
                     let board_snapshot = &movegen::BoardSnapshot::new(
                         &self.state.board_tiles,
-                        self.game_config,
+                        &self.game_config,
                         walk,
                         &self.klv,
                     );
@@ -3852,10 +3863,10 @@ impl Session {
     fn dealt(&self, game: &Game) -> error::Returns<(Replay, GameRng)> {
         let mut rng = GameRng::seed_from_u64(game.seed);
         let mut state = (self.spare_state.take())
-            .unwrap_or_else(|| game_state::GameState::new(self.game_config));
+            .unwrap_or_else(|| game_state::GameState::new(&self.game_config));
         match &game.position {
-            Some(position) => position.deal(self.game_config, &mut state, &mut rng)?,
-            None => state.reset_and_draw_tiles_double_ended(self.game_config, &mut rng),
+            Some(position) => position.deal(&self.game_config, &mut state, &mut rng)?,
+            None => state.reset_and_draw_tiles_double_ended(&self.game_config, &mut rng),
         }
         let (seats, first) = (self.seats.len(), game.first_turn());
         let mut given = [false; 2];
@@ -3886,12 +3897,12 @@ impl Session {
         let last = game.at.checked_sub(1).ok_or("no move before")?;
         let (mut replay, mut rng) = self.dealt(game)?;
         for turn in &game.turns[..last] {
-            let held = replay.ready_rack(self.game_config, turn)?;
-            replay.play_turn(self.game_config, &mut rng, turn)?;
-            replay.end_of_turn(self.game_config, turn, held)?;
+            let held = replay.ready_rack(&self.game_config, turn)?;
+            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            replay.end_of_turn(&self.game_config, turn, held)?;
             replay.state.next_turn()?;
         }
-        replay.ready_rack(self.game_config, &game.turns[last])?;
+        replay.ready_rack(&self.game_config, &game.turns[last])?;
         Ok(replay.state)
     }
 
@@ -3912,7 +3923,7 @@ impl Session {
             if final_scores.is_some() {
                 return Err("the game is over".into());
             }
-            let held = replay.ready_rack(self.game_config, turn)?;
+            let held = replay.ready_rack(&self.game_config, turn)?;
             let play = turn.played();
             let players = &replay.state.players;
             if let Some(shown) = moves_shown.get_mut(at) {
@@ -3934,8 +3945,8 @@ impl Session {
                     hidden: turn.hidden,
                 });
             }
-            replay.play_turn(self.game_config, &mut rng, turn)?;
-            final_scores = replay.end_of_turn(self.game_config, turn, held)?;
+            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
             loser = turn.loser();
             if final_scores.is_none() {
                 replay.state.next_turn()?;
@@ -3951,7 +3962,7 @@ impl Session {
             replay.given[to_move] = given;
             match (&game.rack, game.next_rack()) {
                 (Some(rack), _) | (None, Some(rack)) => replay.give_rack(rack)?,
-                (None, None) if !given => top_up(self.game_config, &mut replay.state, to_move),
+                (None, None) if !given => top_up(&self.game_config, &mut replay.state, to_move),
                 (None, None) => {}
             }
         } else if game.rack.is_some() {
@@ -4020,7 +4031,7 @@ impl Session {
         let nonstandard = self.game.as_ref().is_some_and(|game| game.nonstandard);
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
-            self.game_config,
+            &self.game_config,
             walk,
             &self.klv,
         );
@@ -4188,7 +4199,7 @@ impl Session {
             let walk = &self.walk_vocab()?;
             let mut phonies = String::new();
             for (i, turn) in game.turns.iter().enumerate() {
-                let held = replay.ready_rack(self.game_config, turn)?;
+                let held = replay.ready_rack(&self.game_config, turn)?;
                 let board = &mut replay.state;
                 let mover = board.turn as usize;
                 write!(
@@ -4206,7 +4217,7 @@ impl Session {
                         "{}",
                         turn.play.fmt(&movegen::BoardSnapshot::new(
                             &board.board_tiles,
-                            self.game_config,
+                            &self.game_config,
                             walk,
                             &self.klv
                         ))?
@@ -4231,15 +4242,15 @@ impl Session {
                     &mut self.play_scorer,
                     &movegen::BoardSnapshot::new(
                         &replay.state.board_tiles,
-                        self.game_config,
+                        &self.game_config,
                         walk,
                         &self.klv,
                     ),
                     &turn.play,
                     &mut phonies,
                 );
-                replay.play_turn(self.game_config, &mut rng, turn)?;
-                replay.end_of_turn(self.game_config, turn, held)?;
+                replay.play_turn(&self.game_config, &mut rng, turn)?;
+                replay.end_of_turn(&self.game_config, turn, held)?;
                 writeln!(
                     out,
                     " (total {})",
@@ -4340,7 +4351,7 @@ impl Session {
         let vocab = &self.vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
-            self.game_config,
+            &self.game_config,
             vocab,
             &self.klv,
         );
@@ -4415,7 +4426,7 @@ impl Session {
         let held_vocab = self.vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
-            self.game_config,
+            &self.game_config,
             &held_vocab,
             &self.klv,
         );
@@ -4477,7 +4488,7 @@ impl Session {
     // the rules, the lexicon, and the leaves played with, by address
     fn tables(&self) -> [usize; 3] {
         [
-            std::ptr::from_ref(self.game_config).addr(),
+            std::sync::Arc::as_ptr(&self.game_config).addr(),
             (self.kwg.as_ref()).map_or(0, |(_, kwg)| std::sync::Arc::as_ptr(kwg).addr()),
             std::sync::Arc::as_ptr(&self.klv).addr(),
         ]
@@ -4546,7 +4557,7 @@ impl Session {
                 let board = self.play_scorer.compute_score(
                     &movegen::BoardSnapshot::new(
                         &self.state.board_tiles,
-                        self.game_config,
+                        &self.game_config,
                         &self.walk_vocab()?,
                         &self.klv,
                     ),
@@ -4632,7 +4643,7 @@ impl Session {
         let vocab = &self.vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
-            self.game_config,
+            &self.game_config,
             vocab,
             &self.klv,
         );
@@ -4647,7 +4658,7 @@ impl Session {
                 dynamic_leaves: None,
             })?;
         let mut out = self.out();
-        let tables = infer_tables_for(&mut self.infer_tables, self.game_config, &self.klv)?;
+        let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
         for (i, valued) in self.move_generator.plays.iter().enumerate() {
             let equity = valued.equity.as_f64();
             let shown = valued.play.fmt(board_snapshot)?.to_string();
@@ -4731,7 +4742,7 @@ impl Session {
         let held_vocab = self.vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
-            self.game_config,
+            &self.game_config,
             &held_vocab,
             &self.klv,
         );
@@ -4758,7 +4769,7 @@ impl Session {
         )?;
         let t0 = std::time::Instant::now();
         let mut simmer = move_picker::Simmer::<_, _, false>::new(
-            self.game_config,
+            &self.game_config,
             &self.vocab()?,
             &self.klv,
             move_picker::SimmerParams {
@@ -4812,7 +4823,7 @@ impl Session {
         let to_move = state.turn as usize;
         for seat in 0..self.seats.len() {
             if seat != to_move || self.racks_given[seat] {
-                top_up(self.game_config, &mut state, seat);
+                top_up(&self.game_config, &mut state, seat);
             }
         }
         state
@@ -4829,7 +4840,7 @@ impl Session {
             .filter(|&seat| given[seat])
             .collect::<Vec<_>>()[..]
         {
-            top_up(self.game_config, &mut state, seat);
+            top_up(&self.game_config, &mut state, seat);
         }
         state
     }
@@ -4866,7 +4877,7 @@ impl Session {
             .map(|(_, kwg)| std::sync::Arc::as_ptr(kwg));
         EndgameOf {
             tables: [
-                std::ptr::from_ref(self.game_config).addr(),
+                std::sync::Arc::as_ptr(&self.game_config).addr(),
                 lexicon.map_or(0, |kwg| kwg.addr()),
             ],
             board: state.board_tiles.to_vec(),
@@ -4907,7 +4918,7 @@ impl Session {
         // after an exchange, the whole racks its mover may hold now in place
         // of the keeps (the draw came before the tiles thrown back went in),
         // so that what deals from them deals no tile thrown back
-        let tables = infer_tables_for(&mut self.infer_tables, self.game_config, &self.klv)?;
+        let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
         infer::exchange_racks_into(tables, &carried, &mut leaves)?;
         Ok((0..leaves.len())
             .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
@@ -4922,7 +4933,7 @@ impl Session {
         let Some((mover, carried)) = self.infer_last_into(&mut leaves)? else {
             return Ok(Vec::new());
         };
-        let tables = infer_tables_for(&mut self.infer_tables, self.game_config, &self.klv)?;
+        let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
         Ok(vec![simmer::KeptLeaves {
             seat: mover as u8,
             leaves: std::sync::Arc::new(leaves),
@@ -4986,7 +4997,7 @@ impl Session {
         // the move taken back at a place of the moves shown, if it was
         let turns = self.game.as_ref().map_or(&[][..], |game| &game.turns[..]);
         let withdrawn = |at: usize| turns.get(at).filter(|turn| turn.withdrawn());
-        let tables = infer_tables_for(&mut self.infer_tables, self.game_config, &self.klv)?;
+        let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
         let (mut carried, mut next) = (infer::Carried::default(), infer::Carried::default());
         // the tiles the watcher has put back in the bag since the mover's last
         // move, and whether they are known (an exchange no one saw is not)
@@ -5020,7 +5031,7 @@ impl Session {
                 &mut self.infer_generator,
                 &movegen::BoardSnapshot::new(
                     &shown.board_before,
-                    self.game_config,
+                    &self.game_config,
                     walk,
                     &self.klv,
                 ),
@@ -5369,7 +5380,7 @@ impl Session {
         let mut text = String::from("#character-encoding UTF-8\n");
         // GCG has no board to start from: a position's, as notes
         if let Some(position) = &game.position {
-            position.write_notes(self.game_config, &mut text)?;
+            position.write_notes(&self.game_config, &mut text)?;
         }
         let mut nicknames = Vec::<String>::new();
         for seat in 0..self.seats.len() {
@@ -5388,7 +5399,7 @@ impl Session {
         let (mut replay, mut rng) = self.dealt(game)?;
         let mut final_scores = None;
         for (at, turn) in game.turns[..game.at].iter().enumerate() {
-            let held = replay.ready_rack(self.game_config, turn)?;
+            let held = replay.ready_rack(&self.game_config, turn)?;
             let board = &mut replay.state;
             let mover = board.turn as usize;
             let (play, score) = match &turn.play {
@@ -5427,7 +5438,7 @@ impl Session {
             } else {
                 &held_tiles[..]
             };
-            let rack = rack_text(self.game_config, turn.given, known, held_tiles);
+            let rack = rack_text(&self.game_config, turn.given, known, held_tiles);
             let before = board.players[mover].score.descaled().raw();
             let mut other = board.players[1 - mover].score.descaled().raw();
             // a misscore: the move as scored, then the board's score in a note
@@ -5452,11 +5463,11 @@ impl Session {
                 let placed = placed.map(|&tile| if tile & 0x80 != 0 { 0 } else { tile });
                 game_state::use_tiles(&mut left, placed)?;
             }
-            replay.play_turn(self.game_config, &mut rng, turn)?;
-            final_scores = replay.end_of_turn(self.game_config, turn, held)?;
+            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
             let after_rack = &replay.state.players[mover].rack;
-            let after_rack = rack_text(self.game_config, turn.given, after_rack, after_rack);
-            let left = rack_text(self.game_config, turn.given, &left, &left);
+            let after_rack = rack_text(&self.game_config, turn.given, after_rack, after_rack);
+            let left = rack_text(&self.game_config, turn.given, &left, &left);
             let taken_back = turn.after.len() - turn.since_withdrawn().len();
             let mut total = before + scored;
             for (k, after) in turn.after.iter().enumerate() {
@@ -5503,7 +5514,7 @@ impl Session {
                             Some(given) if *seat != mover => given,
                             _ => &replay.state.players[*seat].rack,
                         };
-                        let held = rack_text(self.game_config, replay.given[*seat], held, held);
+                        let held = rack_text(&self.game_config, replay.given[*seat], held, held);
                         text.push_str(&format!(
                             ">{}: {} (penalty) {:+} {}\n",
                             nicknames[*seat], held, -points, *left_to
@@ -5525,7 +5536,7 @@ impl Session {
                 for (seat, player) in self.state.players.iter().enumerate() {
                     if !player.rack.is_empty() {
                         let (given, rack) = (self.racks_given[seat], &player.rack);
-                        let rack = rack_text(self.game_config, given, rack, rack);
+                        let rack = rack_text(&self.game_config, given, rack, rack);
                         text.push_str(&format!("#rack{} {rack}\n", seat + 1));
                     }
                 }
@@ -5581,7 +5592,7 @@ impl Session {
                 None => {
                     let (given, held) = (self.racks_given[seat], &self.state.players[seat].rack);
                     (
-                        rack_text(self.game_config, given, held, held).to_string(),
+                        rack_text(&self.game_config, given, held, held).to_string(),
                         self.state.players[seat].score.descaled().raw() - spent,
                     )
                 }
@@ -5623,12 +5634,12 @@ impl Session {
                 self.rack_text(mover, &state.players[mover].rack),
                 play.fmt(&movegen::BoardSnapshot::new(
                     &state.board_tiles,
-                    self.game_config,
+                    &self.game_config,
                     walk,
                     &self.klv
                 ))?
             ));
-            state.play(self.game_config, &mut rng, play)?;
+            state.play(&self.game_config, &mut rng, play)?;
             state.next_turn()?;
         }
         Ok(text)
@@ -5700,10 +5711,17 @@ impl Session {
         out: &mut impl Write,
     ) -> error::Returns<error::Returns<()>> {
         let mut session = match self.words_session.take() {
-            Some(session) if std::ptr::eq(session.game_config, self.game_config) => session,
+            Some(session) if std::sync::Arc::ptr_eq(&session.game_config, &self.game_config) => {
+                session
+            }
             _ => {
                 let memory = self.memory.clone();
-                let mut session = Box::new(Session::new(true, memory, self.game_config, None)?);
+                let mut session = Box::new(Session::new(
+                    true,
+                    memory,
+                    std::sync::Arc::clone(&self.game_config),
+                    None,
+                )?);
                 session.printing = false;
                 session
             }
@@ -5746,7 +5764,7 @@ impl Session {
         let (mut replay, mut rng) = self.dealt(game)?;
         let walk = &self.walk_vocab()?;
         for (number, turn) in (1..).zip(&game.turns[..game.at]) {
-            let held = replay.ready_rack(self.game_config, turn)?;
+            let held = replay.ready_rack(&self.game_config, turn)?;
             let (nickname, _) = self.gcg_name(replay.state.turn as usize);
             let taken_back = if turn.withdrawn() { "\ttaken back" } else { "" };
             let mut kind = "main";
@@ -5754,7 +5772,7 @@ impl Session {
             self.play_scorer.words_all(
                 &movegen::BoardSnapshot::new(
                     &replay.state.board_tiles,
-                    self.game_config,
+                    &self.game_config,
                     walk,
                     &self.klv,
                 ),
@@ -5775,8 +5793,8 @@ impl Session {
                 },
             );
             written?;
-            replay.play_turn(self.game_config, &mut rng, turn)?;
-            if replay.end_of_turn(self.game_config, turn, held)?.is_some() {
+            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            if replay.end_of_turn(&self.game_config, turn, held)?.is_some() {
                 break;
             }
             replay.state.next_turn()?;
@@ -5808,7 +5826,7 @@ impl Session {
                     "{}",
                     play.fmt(&movegen::BoardSnapshot::new(
                         &self.state.board_tiles,
-                        self.game_config,
+                        &self.game_config,
                         &self.walk_vocab()?,
                         &self.klv
                     ))?
@@ -5824,11 +5842,11 @@ impl Session {
 
 fn infer_tables_for<'a>(
     kept: &'a mut Option<([usize; 2], infer::InferTables)>,
-    game_config: &'static std::sync::Arc<game_config::GameConfig>,
+    game_config: &std::sync::Arc<game_config::GameConfig>,
     klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
 ) -> error::Returns<&'a mut infer::InferTables> {
     let made_for = [
-        std::ptr::from_ref(game_config).addr(),
+        std::sync::Arc::as_ptr(game_config).addr(),
         std::sync::Arc::as_ptr(klv).addr(),
     ];
     if kept
@@ -6865,9 +6883,7 @@ mod tests {
         let mut session = Session::new(
             true,
             None,
-            Box::leak(Box::new(std::sync::Arc::new(
-                game_config::make_english_game_config(),
-            ))),
+            std::sync::Arc::new(game_config::make_english_game_config()),
             printer,
         )
         .unwrap();
@@ -6893,46 +6909,48 @@ mod tests {
         session.run(line, &words, false).map(|_| ())
     }
 
-    // rules named again are the ones made before, so a long session switching
-    // back and forth holds each once
+    // a rules line makes its rules each time it runs, and the session holds
+    // only the rules it plays by, those it played by before let go
     #[test]
-    #[inline]
-    fn rules_named_again_are_the_ones_made_before() {
+    fn rules_are_made_each_time_and_the_old_let_go() {
         let mut session = session();
         run(&mut session, "rules english").unwrap();
-        let english = session.game_config;
+        let english = std::sync::Arc::downgrade(&session.game_config);
         run(&mut session, "rules french").unwrap();
-        assert!(!std::ptr::eq(session.game_config, english));
+        assert!(english.upgrade().is_none());
         run(&mut session, "rules english").unwrap();
-        assert!(std::ptr::eq(session.game_config, english));
-        assert_eq!(session.rules_made.len(), 2);
+        let again = std::sync::Arc::downgrade(&session.game_config);
+        run(&mut session, "rules english").unwrap();
+        assert!(again.upgrade().is_none());
     }
 
     // english jumbled: the english tiles and board under the jumbled rules, a
-    // set apart from english's, named again the one made before
+    // set apart from english's
     #[test]
     fn rules_jumbled_are_their_presets_under_the_jumbled_rules() {
         let mut session = session();
         run(&mut session, "rules english").unwrap();
-        let english = session.game_config;
+        let english = session.game_config.clone();
         run(&mut session, "rules english jumbled").unwrap();
-        let jumbled = session.game_config;
-        assert!(!std::ptr::eq(jumbled, english));
+        let jumbled = session.game_config.clone();
+        assert!(matches!(
+            english.game_rules(),
+            game_config::GameRules::Classic
+        ));
         assert!(matches!(
             jumbled.game_rules(),
             game_config::GameRules::Jumbled
         ));
-        let dims = [jumbled, english].map(|rules| rules.board_layout().dim());
+        let dims = [&jumbled, &english].map(|rules| rules.board_layout().dim());
         assert_eq!(dims.map(|dim| (dim.rows, dim.cols)), [(15, 15); 2]);
-        run(&mut session, "rules english").unwrap();
-        run(&mut session, "rules english jumbled").unwrap();
-        assert!(std::ptr::eq(session.game_config, jumbled));
         assert!(run(&mut session, "rules english mixed").is_err());
     }
 
+    // the tables built for rules are let go when the rules change, those built
+    // again after the rules come back holding what tables built fresh do
     #[test]
     #[inline]
-    fn tables_kept_over_a_rules_change_are_as_built_fresh() {
+    fn tables_built_again_over_a_rules_change_are_as_built_fresh() {
         let mut session = session();
         run(&mut session, "rules english").unwrap();
         let ran = |session: &mut Session| {
@@ -6943,32 +6961,26 @@ mod tests {
         ran(&mut session);
         let vocab = session.vocab().unwrap();
         let kept = session.kept_leaves().unwrap();
-        let infer_at = std::ptr::from_ref(&session.infer_tables.as_ref().unwrap().1).addr();
         run(&mut session, "rules french").unwrap();
         run(&mut session, "rules english").unwrap();
         ran(&mut session);
         let again = session.vocab().unwrap();
-        assert_eq!(again.tables_addr(), vocab.tables_addr());
         assert_eq!(session.kept_leaves().unwrap(), kept);
-        assert_eq!(
-            std::ptr::from_ref(&session.infer_tables.as_ref().unwrap().1).addr(),
-            infer_at
-        );
         let mut fresh = self::session();
-        fresh.use_rules(session.game_config).unwrap();
+        fresh.use_rules(session.game_config.clone()).unwrap();
         ran(&mut fresh);
         assert_eq!(fresh.kept_leaves().unwrap(), kept);
         let kwg = session.kwg().unwrap();
         let built =
-            movegen::Vocab::new(session.game_config, kwg, movegen::Tables::Anagrams).unwrap();
+            movegen::Vocab::new(&session.game_config, kwg, movegen::Tables::Anagrams).unwrap();
         let rack = session.state.current_player().rack.clone();
         let plays = |vocab: &movegen::Vocab<kwg::Node24>| {
-            let mut move_generator = movegen::KurniaMoveGenerator::new(session.game_config);
+            let mut move_generator = movegen::KurniaMoveGenerator::new(&session.game_config);
             move_generator
                 .gen_moves_unfiltered(&movegen::GenMovesParams {
                     board_snapshot: &movegen::BoardSnapshot::new(
                         &session.state.board_tiles,
-                        session.game_config,
+                        &session.game_config,
                         vocab,
                         &session.klv,
                     ),
@@ -6983,9 +6995,10 @@ mod tests {
                 .map(|valued| (valued.play.clone(), valued.equity))
                 .collect::<Vec<_>>()
         };
-        let cached = plays(&vocab);
-        assert!(!cached.is_empty());
-        assert!(cached == plays(&built));
+        let first = plays(&vocab);
+        assert!(!first.is_empty());
+        assert!(first == plays(&built));
+        assert!(plays(&again) == plays(&built));
     }
 
     // no leave values asked for are the session's one empty leaves
@@ -7104,7 +7117,7 @@ mod tests {
         }
         // after six scoreless turns, each rack left counts against its player,
         // player 2's being the EE they were given
-        let alphabet = first.game_config.alphabet();
+        let alphabet = &first.game_config.alphabet().clone();
         let counted = |session: &Session| {
             let players = session.state.players.iter();
             players
@@ -7142,13 +7155,7 @@ mod tests {
             going_out_doubles: false,
             ..english
         });
-        let mut session = Session::new(
-            true,
-            None,
-            Box::leak(Box::new(std::sync::Arc::new(rules))),
-            None,
-        )
-        .unwrap();
+        let mut session = Session::new(true, None, std::sync::Arc::new(rules), None).unwrap();
         session.use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()));
         session
     }
@@ -7210,7 +7217,7 @@ mod tests {
         assert!(run(&mut first, "end").is_err());
         // player 1's dealt rack counts against them; player 2's, with nothing
         // known, counts nothing
-        let alphabet = first.game_config.alphabet();
+        let alphabet = &first.game_config.alphabet().clone();
         let left = alphabet
             .scaled_rack_score(&first.state.players[0].rack)
             .raw();
@@ -7265,7 +7272,7 @@ mod tests {
         run(&mut first, "new 7").unwrap();
         // player 1 takes every copy of a tile player 2 was dealt: player 2's
         // copies are taken, and they draw again
-        let alphabet = first.game_config.alphabet();
+        let alphabet = &first.game_config.alphabet().clone();
         let tile = first.state.players[1].rack[0];
         let copies = vec![tile; alphabet.freq(tile) as usize];
         run(&mut first, &format!("rack {}", alphabet.fmt_rack(&copies))).unwrap();
@@ -7285,7 +7292,7 @@ mod tests {
         assert!(run(&mut second, "rack E").is_ok());
         // with the bag empty, a drawn tile is still taken, leaving its rack
         // one short
-        let game_config = second.game_config;
+        let game_config = &second.game_config.clone();
         let mut state = game_state::GameState::new(game_config);
         state.bag.set_from_iter(std::iter::empty());
         state.players[0].rack = vec![17, 1];
@@ -7357,7 +7364,7 @@ mod tests {
         ] {
             run(&mut fifth, line).unwrap();
         }
-        let alphabet = fifth.game_config.alphabet();
+        let alphabet = &fifth.game_config.alphabet().clone();
         let player = &fifth.state.players[0];
         let left = alphabet.scaled_rack_score(&player.rack).raw();
         assert_eq!(fifth.final_scores, Some(vec![player.score.raw() - left, 0]));
@@ -7651,7 +7658,7 @@ mod tests {
             }
         };
         six(&mut session);
-        let alphabet = session.game_config.alphabet();
+        let alphabet = &session.game_config.alphabet().clone();
         let rack = session.state.current_player().rack.clone();
         let one = alphabet.fmt_rack(&rack[..1]).to_string();
         let all = alphabet.fmt_rack(&rack).to_string();
@@ -7736,7 +7743,7 @@ mod tests {
         // withdraw takes an exchange back only in a nonstandard game, as it
         // does a placement; the turn is gone; the rack and the bag are as
         // before it
-        let alphabet = session.game_config.alphabet();
+        let alphabet = &session.game_config.alphabet().clone();
         let rack = session.state.current_player().rack.clone();
         let one = alphabet.fmt_rack(&rack[..1]).to_string();
         let before = snapshot(&session);
@@ -7922,11 +7929,11 @@ mod tests {
         // candidate
         run(&mut session, &format!("sim add {other_text}")).unwrap();
         run(&mut session, &format!("sim add {other_text}")).unwrap();
-        let mut all = movegen::KurniaMoveGenerator::new(session.game_config);
+        let mut all = movegen::KurniaMoveGenerator::new(&session.game_config);
         all.gen_moves_unfiltered(&movegen::GenMovesParams {
             board_snapshot: &movegen::BoardSnapshot::new(
                 &session.state.board_tiles,
-                session.game_config,
+                &session.game_config,
                 &movegen::Vocab::bare(session.kwg().unwrap()),
                 &session.klv,
             ),
@@ -8297,7 +8304,7 @@ mod tests {
         assert!(!kept.is_empty());
         assert!(kept.iter().all(|(leave, _)| holds_known(leave, &[5, 5, 5])));
         let mut simmer = simmer::Simmer::new(
-            session.game_config,
+            &session.game_config,
             simmer::RolloutPolicy {
                 positional: None,
                 endgame_search: None,
@@ -8306,7 +8313,7 @@ mod tests {
         )
         .unwrap();
         (simmer.prepare(
-            session.game_config,
+            &session.game_config,
             &session.filled_state(),
             &simmer::SimChoices {
                 num_sim_plies: 2,
@@ -8347,7 +8354,7 @@ mod tests {
         let (kept, packed) = session.sim_leaves().unwrap();
         assert!(packed.iter().any(|kept| kept.seat == 0));
         let mut simmer = simmer::Simmer::new(
-            session.game_config,
+            &session.game_config,
             simmer::RolloutPolicy {
                 positional: None,
                 endgame_search: None,
@@ -8362,7 +8369,7 @@ mod tests {
             packed: &packed,
             opponents_pass: false,
         };
-        (simmer.prepare(session.game_config, &filled, &choices)).unwrap();
+        (simmer.prepare(&session.game_config, &filled, &choices)).unwrap();
         let pristine = simmer.prepared_state().clone();
         let mut dealt = Vec::new();
         for iteration in 1..=20 {
@@ -8616,7 +8623,7 @@ mod tests {
             run(&mut first, "play pass").unwrap();
         }
         let text = first.gcg_text().unwrap();
-        let alphabet = first.game_config.alphabet();
+        let alphabet = &first.game_config.alphabet().clone();
         for (seat, player) in first.state.players.iter().enumerate() {
             let rack = alphabet.fmt_rack(&player.rack).to_string();
             assert!(
@@ -8640,13 +8647,7 @@ mod tests {
             num_zeros_to_end: 0,
             ..english
         });
-        let mut session = Session::new(
-            true,
-            None,
-            Box::leak(Box::new(std::sync::Arc::new(rules))),
-            None,
-        )
-        .unwrap();
+        let mut session = Session::new(true, None, std::sync::Arc::new(rules), None).unwrap();
         session.use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()));
         session
     }
@@ -8728,7 +8729,7 @@ mod tests {
         second.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(second.final_scores, first.final_scores);
         // once shown, it has its line, read back as the rack shown
-        let alphabet = first.game_config.alphabet();
+        let alphabet = &first.game_config.alphabet().clone();
         let shown = alphabet
             .fmt_rack(&first.state.bag.as_slice()[..7])
             .to_string();
@@ -8765,7 +8766,7 @@ mod tests {
         }
         // player 1's rack counts against them; player 2's, with nothing known,
         // counts nothing
-        let alphabet = first.game_config.alphabet();
+        let alphabet = &first.game_config.alphabet().clone();
         let rack = alphabet.fmt_rack(&first.state.players[0].rack).to_string();
         let cost = alphabet.rack_score(&first.state.players[0].rack).raw();
         let total = equity::Equity::new(first.final_scores.as_ref().unwrap()[0]).descaled();
@@ -9296,7 +9297,7 @@ mod tests {
         assert_eq!(first.final_scores.as_ref(), Some(&after));
         // its player's last rack, (time), the points, and the final score
         let text = first.gcg_text().unwrap();
-        let alphabet = first.game_config.alphabet();
+        let alphabet = &first.game_config.alphabet().clone();
         let rack = alphabet.fmt_rack(&first.state.players[1].rack).to_string();
         let total = equity::Equity::new(after[1]).descaled();
         assert!(
@@ -9363,7 +9364,7 @@ mod tests {
     fn a_pre_endgame_is_solved_with_tiles_in_the_bag() {
         let mut session = session();
         run(&mut session, "new 7").unwrap();
-        let game_config = session.game_config;
+        let game_config = &session.game_config.clone();
         let alphabet = game_config.alphabet();
         let mut tiles = Vec::new();
         for tile in 0..alphabet.len() {
@@ -9421,13 +9422,7 @@ mod tests {
         let game_config::GameConfig::Static(mut rules) = game_config::make_english_game_config();
         change(&mut rules);
         let rules = game_config::GameConfig::Static(rules);
-        let mut session = Session::new(
-            true,
-            None,
-            Box::leak(Box::new(std::sync::Arc::new(rules))),
-            None,
-        )
-        .unwrap();
+        let mut session = Session::new(true, None, std::sync::Arc::new(rules), None).unwrap();
         session.use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()));
         session
     }
@@ -9475,7 +9470,7 @@ mod tests {
         model: endgame::PegModel,
         roots: endgame::PegBagRoots,
     ) -> endgame::PegBagProgress {
-        let game_config = session.game_config;
+        let game_config = &session.game_config.clone();
         let mut unseen = game_config.tiles_off_board(board).unwrap();
         game_config.take_rack(&mut unseen, rack).unwrap();
         let position = endgame::PegBagPosition {
@@ -9528,7 +9523,7 @@ mod tests {
         scoreless: [u16; 2],
         only: Option<&[movegen::Play]>,
     ) -> Vec<(movegen::Play, f64, equity::Equity)> {
-        let game_config = session.game_config;
+        let game_config = &session.game_config.clone();
         let model = endgame::PegModel::InfoSets;
         let mut roots = endgame::PegBagRoots::Every;
         if let Some(only) = only {
@@ -9614,7 +9609,7 @@ mod tests {
         // an exchange, each that ends the game too
         for exchange_tile_limit in [7, 1] {
             let mut session = session_of(|rules| rules.exchange_tile_limit = exchange_tile_limit);
-            let board = small_endgame_board(session.game_config, &[1, 1, 5, 20]);
+            let board = small_endgame_board(&session.game_config, &[1, 1, 5, 20]);
             for scoreless in [[0, 0], [1, 1], [0, 5]] {
                 let dealt = peg_values(&mut session, &board, (&[1], 2, 1), scoreless, None);
                 let plays = dealt
@@ -9664,8 +9659,8 @@ mod tests {
         for line in ["player 1 given", "new 7"] {
             run(&mut session, line).unwrap();
         }
-        let board = small_endgame_board(session.game_config, &[1, 1, 5, 20]);
-        let mut state = game_state::GameState::new(session.game_config);
+        let board = small_endgame_board(&session.game_config, &[1, 1, 5, 20]);
+        let mut state = game_state::GameState::new(&session.game_config);
         state.board_tiles.copy_from_slice(&board);
         state.bag.set_from_iter([1, 20]);
         state.players[0].rack = vec![1];
@@ -9681,7 +9676,7 @@ mod tests {
         let parts = (&filled, &[1][..], &[][..]);
         let every = endgame::PegBagRoots::Every;
         let progress =
-            pre_endgame_progress(session.game_config, parts, (2, 1), (every, &session.peg));
+            pre_endgame_progress(&session.game_config, parts, (2, 1), (every, &session.peg));
         let mut progress = progress.unwrap();
         let solved = pre_endgame_solved(&mut session, &mut progress);
         assert!(solved.best_move.as_ref() == Some(&dealt[0].0));
@@ -9707,7 +9702,7 @@ mod tests {
         // either model, each move the search makes is worth as played what the
         // search finds it worth
         let mut session = session_of(|_| {});
-        let board = small_endgame_board(session.game_config, &[1, 1, 5, 20]);
+        let board = small_endgame_board(&session.game_config, &[1, 1, 5, 20]);
         let at = (&[1u8, 5][..], 1);
         let models = [endgame::PegModel::InfoSets, endgame::PegModel::RandomDraws];
         for model in models.clone() {
@@ -9762,7 +9757,7 @@ mod tests {
             word: [0, 1, 5, 0][..].into(),
             score: equity::Points::new(9).scaled(),
         };
-        let mut after = game_state::GameState::new(session.game_config);
+        let mut after = game_state::GameState::new(&session.game_config);
         after.board_tiles.copy_from_slice(&board);
         after.board_tiles[12 * 15 + 1] = 1;
         after.board_tiles[12 * 15 + 2] = 5;
@@ -9843,8 +9838,8 @@ mod tests {
     // the small board with the bag empty, player 1 to move holding A, T, and
     // E, player 2 an A, after these scoreless turns
     fn small_endgame(session: &mut Session, (passes, zeros): (u16, u16)) -> game_state::GameState {
-        let mut state = game_state::GameState::new(session.game_config);
-        let board = small_endgame_board(session.game_config, &[1, 20, 5, 1]);
+        let mut state = game_state::GameState::new(&session.game_config);
+        let board = small_endgame_board(&session.game_config, &[1, 20, 5, 1]);
         state.board_tiles.copy_from_slice(&board);
         state.bag.set_from_iter(std::iter::empty());
         state.players[0].rack = vec![1, 20, 5];
@@ -9946,8 +9941,8 @@ mod tests {
     fn small_pre_endgame() -> Session {
         let mut session = session_of(|_| {});
         run(&mut session, "new 7").unwrap();
-        let board = small_endgame_board(session.game_config, &[1, 1, 5, 20]);
-        let mut state = game_state::GameState::new(session.game_config);
+        let board = small_endgame_board(&session.game_config, &[1, 1, 5, 20]);
+        let mut state = game_state::GameState::new(&session.game_config);
         state.board_tiles.copy_from_slice(&board);
         state.bag.set_from_iter([20]);
         state.players[0].rack = vec![1, 5];
@@ -9978,7 +9973,7 @@ mod tests {
             let parts = (&state, &[1, 5][..], &[][..]);
             let roots = played_roots((play, withdrawn));
             let progress =
-                pre_endgame_progress(session.game_config, parts, (1, 0), (roots, &session.peg));
+                pre_endgame_progress(&session.game_config, parts, (1, 0), (roots, &session.peg));
             let mut progress = progress.unwrap();
             let solved = pre_endgame_solved(&mut session, &mut progress);
             let model = endgame::PegModel::InfoSets;
@@ -10348,7 +10343,7 @@ mod tests {
         let walk = session.walk_vocab().unwrap();
         let snapshot = movegen::BoardSnapshot::new(
             &session.state.board_tiles,
-            session.game_config,
+            &session.game_config,
             &walk,
             &session.klv,
         );
@@ -10369,7 +10364,7 @@ mod tests {
         let walk = session.walk_vocab().unwrap();
         let snapshot = movegen::BoardSnapshot::new(
             &session.state.board_tiles,
-            session.game_config,
+            &session.game_config,
             &walk,
             &session.klv,
         );
@@ -10555,7 +10550,7 @@ mod tests {
         let walk = session.walk_vocab().unwrap();
         let snapshot = movegen::BoardSnapshot::new(
             &state.board_tiles,
-            session.game_config,
+            &session.game_config,
             &walk,
             &session.klv,
         );
@@ -10568,7 +10563,8 @@ mod tests {
         assert!(run(&mut session, "endgame").is_err());
         run(&mut session, &format!("endgame resume {best}")).unwrap();
         run(&mut session, "endgame").unwrap();
-        let mut others = super::Session::new(true, None, session.game_config, None).unwrap();
+        let mut others =
+            super::Session::new(true, None, session.game_config.clone(), None).unwrap();
         others.use_kwg("tiny", session.kwg.as_ref().unwrap().1.clone());
         run(&mut others, "new 7").unwrap();
         small_endgame(&mut others, (0, 0));
@@ -10588,7 +10584,7 @@ mod tests {
         };
         let walk = pre.walk_vocab().unwrap();
         let snapshot =
-            movegen::BoardSnapshot::new(&pre.state.board_tiles, pre.game_config, &walk, &pre.klv);
+            movegen::BoardSnapshot::new(&pre.state.board_tiles, &pre.game_config, &walk, &pre.klv);
         let text = best.fmt(&snapshot).unwrap().to_string();
         let text = text.rsplit_once(' ').unwrap().0.to_string();
         run(&mut pre, &format!("endgame remove {text}")).unwrap();
@@ -10643,7 +10639,7 @@ mod tests {
         // the bag is empty: every tile but AT (the side to move's) and E is on
         // the board, in rows from the top, so that neither rack can make a
         // word on it
-        let game_config = session.game_config;
+        let game_config = &session.game_config.clone();
         let alphabet = game_config.alphabet();
         let mut tiles = Vec::new();
         for tile in 0..alphabet.len() {
@@ -10723,7 +10719,7 @@ mod tests {
         // and E; an inference would read that pass
         let mut session = session();
         run(&mut session, "new 7").unwrap();
-        let game_config = session.game_config;
+        let game_config = &session.game_config.clone();
         let alphabet = game_config.alphabet();
         let mut tiles = Vec::new();
         for tile in 0..alphabet.len() {
@@ -10814,7 +10810,7 @@ mod tests {
         // the watcher: player 2 placed a Y, player 1 passed, and player 2
         // placed a T. The leaves are the T's, inferred from what the Y kept,
         // the watcher holding what they held at each move
-        let game_config = session.game_config;
+        let game_config = &session.game_config.clone();
         let alphabet = game_config.alphabet();
         let mut board = vec![0u8; 15 * 15];
         let mut square = 0;
@@ -10949,7 +10945,7 @@ mod tests {
         let mut session = session();
         assert!(run(&mut session, "reply").is_err());
         run(&mut session, "new 7").unwrap();
-        let game_config = session.game_config;
+        let game_config = &session.game_config.clone();
         let alphabet = game_config.alphabet();
         let mut tiles = Vec::new();
         for tile in 0..alphabet.len() {
@@ -11041,9 +11037,7 @@ mod tests {
         let mut second = Session::new(
             true,
             None,
-            Box::leak(Box::new(std::sync::Arc::new(
-                game_config::make_english_game_config(),
-            ))),
+            std::sync::Arc::new(game_config::make_english_game_config()),
             None,
         )
         .unwrap();
@@ -11059,9 +11053,7 @@ mod tests {
         let mut third = Session::new(
             true,
             None,
-            Box::leak(Box::new(std::sync::Arc::new(
-                game_config::make_english_game_config(),
-            ))),
+            std::sync::Arc::new(game_config::make_english_game_config()),
             None,
         )
         .unwrap();
@@ -11546,7 +11538,7 @@ mod tests {
         let vocab = movegen::Vocab::bare(session.kwg().unwrap());
         let board_snapshot = &movegen::BoardSnapshot::new(
             &session.state.board_tiles,
-            session.game_config,
+            &session.game_config,
             &vocab,
             &session.klv,
         );
@@ -11633,7 +11625,7 @@ mod tests {
         let vocab = movegen::Vocab::bare(endgame.kwg().unwrap());
         let board_snapshot = &movegen::BoardSnapshot::new(
             &endgame.state.board_tiles,
-            endgame.game_config,
+            &endgame.game_config,
             &vocab,
             &endgame.klv,
         );
@@ -11696,7 +11688,7 @@ mod tests {
             .gen_moves_unfiltered(&movegen::GenMovesParams {
                 board_snapshot: &movegen::BoardSnapshot::new(
                     &session.state.board_tiles,
-                    session.game_config,
+                    &session.game_config,
                     &vocab,
                     &session.klv,
                 ),
@@ -11752,7 +11744,7 @@ mod tests {
         let score = first.play_scorer.compute_score(
             &movegen::BoardSnapshot::new(
                 &first.state.board_tiles,
-                first.game_config,
+                &first.game_config,
                 &movegen::Vocab::bare(first.kwg().unwrap()),
                 &first.klv,
             ),
