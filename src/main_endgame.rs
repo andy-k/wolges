@@ -1928,7 +1928,8 @@ fn solve_position<N: kwg::Node>(
                             began.elapsed(),
                             named(&pass.leader.play)?,
                             pass.leader.win_pct * 100.0,
-                            pass.leader.expected_margin.unwrap_or(equity::Equity::ZERO),
+                            (pass.leader.expected_margin)
+                                .map_or_else(|| "-".to_string(), |margin| margin.to_string()),
                             if pass.leader.exact { "" } else { " (provisional)" },
                         )?;
                         Ok(())
