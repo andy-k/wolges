@@ -342,8 +342,9 @@ impl Told {
 }
 
 // a threats question: after the move given, if any, the plays to list, how
-// they are shown, the tiles unseen if given, and what is told of the
-// opponent's rack; or threats show, the last question listed again
+// they are shown, the tiles unseen if given, the seed of the racks drawn when
+// a step's time runs out if given, and what is told of the opponent's rack; or
+// threats show, the last question listed again
 #[derive(Clone, PartialEq, clap::Args)]
 pub(crate) struct Threats {
     #[arg(num_args = 0..=2, value_name = "MOVE")]
@@ -354,6 +355,8 @@ pub(crate) struct Threats {
     pub(crate) shown: Shown,
     #[arg(long, value_name = "TILES")]
     pub(crate) unseen: Option<String>,
+    #[arg(long, value_name = "S")]
+    pub(crate) seed: Option<u64>,
     #[command(flatten)]
     pub(crate) told: Told,
     #[command(subcommand)]
@@ -1201,11 +1204,10 @@ mod tests {
         }
     }
 
-    // reply takes its options as flags, in any order
+    // reply takes a number below 0 among the values of a flag
     #[test]
     fn threats_and_reply_take_flags() {
-        let typed = "reply 3 --kept A -1 --inferred 2 --known E";
-        assert!(read(typed).is_ok());
+        assert!(read("reply 3 --kept A -1 --inferred 2 --known E").is_ok());
     }
 
     // sim add's --bonus and sim prune's z take a number below 0, sim new and
