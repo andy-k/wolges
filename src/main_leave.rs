@@ -556,10 +556,10 @@ struct HarvestBoards {
     seed: Option<u64>,
     #[arg(
         long,
-        default_value_t = 0,
-        help = "also write every kth ply's board (0: each finished board only)"
+        value_name = "K",
+        help = "also write every kth ply's board (each finished board only if omitted)"
     )]
-    stride: u32,
+    stride: Option<std::num::NonZeroU32>,
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
@@ -7721,7 +7721,7 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
 struct HarvestParams {
     num_games: u64,
     seed: Option<u64>,
-    stride: u32,
+    stride: Option<std::num::NonZeroU32>,
     lean: bool,
     digest: bool,
     quiet: bool,
@@ -7828,7 +7828,7 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
             ))?;
             game_state.play(&game_config, &mut rng, play)?;
             ply += 1;
-            if stride > 0 && ply.is_multiple_of(stride) {
+            if stride.is_some_and(|stride| ply.is_multiple_of(stride.get())) {
                 fen(&mut out, &game_state.board_tiles)?;
             }
             match game_state.check_game_ended(&game_config, &mut final_scores)? {
@@ -9880,7 +9880,7 @@ WCMP_P2_SCORE 402.000000
                     HarvestParams {
                         num_games: 4,
                         seed: Some(1),
-                        stride: 1,
+                        stride: std::num::NonZeroU32::new(1),
                         lean,
                         digest: false,
                         quiet: true,
@@ -9900,7 +9900,7 @@ WCMP_P2_SCORE 402.000000
                 HarvestParams {
                     num_games: 4,
                     seed: Some(1),
-                    stride: 1,
+                    stride: std::num::NonZeroU32::new(1),
                     lean,
                     digest: true,
                     quiet: true,
@@ -9985,7 +9985,7 @@ WCMP_P2_SCORE 402.000000
                 HarvestParams {
                     num_games: 4,
                     seed: Some(1),
-                    stride: 1,
+                    stride: std::num::NonZeroU32::new(1),
                     lean,
                     digest,
                     quiet: true,
