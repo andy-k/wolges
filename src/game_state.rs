@@ -505,6 +505,28 @@ mod tests {
         assert!(game_state.next_turn().is_err());
     }
 
+    // a placement scoring nothing still ends a run of scoreless turns, which
+    // are exchanges, passes, and moves challenged off, never placements
+    #[test]
+    fn a_placement_scoring_nothing_ends_a_scoreless_run() {
+        let game_config = game_config::make_english_game_config();
+        let mut game_state = GameState::new(&game_config);
+        game_state.players[0].rack.extend_from_slice(&[1, 2]);
+        game_state.zero_turns = 5;
+        game_state.pass_turns = 5;
+        let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(0);
+        let play = movegen::Play::Place {
+            down: false,
+            lane: 7,
+            idx: 7,
+            word: [1][..].into(),
+            score: equity::Equity::ZERO,
+        };
+        game_state.play(&game_config, &mut rng, &play).unwrap();
+        assert_eq!((game_state.zero_turns, game_state.pass_turns), (0, 0));
+        assert!(!game_state.scoreless_turns_ended(&game_config));
+    }
+
     // a whole success takes tiles off exactly as swap_remove did
     #[test]
     fn use_tiles_keeps_swap_removes_order() {
