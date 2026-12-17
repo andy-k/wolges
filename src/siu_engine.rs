@@ -405,7 +405,9 @@ mod tests {
         let mut session =
             Box::new(shell_session::Session::new(true, None, game_config, Some(printer)).unwrap());
         session.prompt_shown(true);
-        session.siu_use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()));
+        session
+            .siu_use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
+            .unwrap();
         Engine::new(session)
     }
 

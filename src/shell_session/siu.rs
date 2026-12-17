@@ -186,8 +186,8 @@ impl Session {
         &mut self,
         name: &str,
         kwg: std::sync::Arc<wolges::kwg::Kwg<wolges::kwg::Node24>>,
-    ) {
-        self.use_kwg(name, kwg);
+    ) -> error::Returns<()> {
+        self.use_kwg(name, kwg)
     }
 
     // the challenge rule as the ChallengeRule option names it, if it does

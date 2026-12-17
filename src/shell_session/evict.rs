@@ -27,26 +27,33 @@ impl Session {
 
     fn evict_lexicon(&mut self, path: &str) -> error::Returns<()> {
         let kwg = (self.kwgs_read.remove(path)).ok_or_else(|| format!("{path} was not read"))?;
-        if self.kwg.as_ref().is_some_and(|(using, _)| using == path) {
+        if self.kwg.as_ref().is_some_and(|(using, _, _)| using == path) {
             return Ok(());
         }
-        let addr = std::sync::Arc::as_ptr(&kwg).addr();
         self.endgame_solvers.remove(path);
         self.seats_endgame_solvers.remove(path);
-        if (self.sim_kept)
-            .as_ref()
-            .is_some_and(|(made_for, _)| made_for[1] == addr)
-        {
-            self.sim_kept = None;
-        }
-        if (self.kept_endgame.as_ref()).is_some_and(|kept| kept.of.tables[1] == addr) {
-            self.kept_endgame = None;
-        }
-        if (self.threats.as_ref()).is_some_and(|held| held.walks_graph(addr)) {
-            self.threats = None;
-        }
         (self.vocabs_built.get_mut()).retain(|(built_of, _), _| built_of != path);
-        self.run_letters_found.remove(&addr);
+        // the graph read, and those made of it for rules that needed another
+        // kind (use_kwg)
+        let made = [false, true]
+            .map(|alphagrams| self.graphs_made.remove(&(path.to_string(), alphagrams)));
+        let made = made.iter().flatten().map(|(_, kwg)| kwg);
+        for graph in std::iter::once(&kwg).chain(made) {
+            let addr = std::sync::Arc::as_ptr(graph).addr();
+            if (self.sim_kept)
+                .as_ref()
+                .is_some_and(|(made_for, _)| made_for[1] == addr)
+            {
+                self.sim_kept = None;
+            }
+            if (self.kept_endgame.as_ref()).is_some_and(|kept| kept.of.tables[1] == addr) {
+                self.kept_endgame = None;
+            }
+            if (self.threats.as_ref()).is_some_and(|held| held.walks_graph(addr)) {
+                self.threats = None;
+            }
+            self.run_letters_found.remove(&addr);
+        }
         Ok(())
     }
 
@@ -85,7 +92,7 @@ mod tests {
     #[test]
     fn evict_forgets_a_lexicon_or_leaves_and_gives_back_their_memory() {
         let mut session = session();
-        let (tiny, in_use) = session.kwg.clone().unwrap();
+        let (tiny, _, in_use) = session.kwg.clone().unwrap();
         assert!(run(&mut session, "evict lexicon nowhere").is_err());
         assert!(run(&mut session, "evict leaves nowhere").is_err());
         assert!(run(&mut session, "evict nothing").is_err());
@@ -94,11 +101,11 @@ mod tests {
         let other = std::sync::Arc::new(super::super::tests::tiny_lexicon());
         let other_gone = std::sync::Arc::downgrade(&other);
         session.kwgs_read.insert("other".into(), other.clone());
-        session.use_kwg("other", other);
+        session.use_kwg("other", other).unwrap();
         for line in ["new 7", "rack AETAETE", "play 8G AT", "threats count 1"] {
             run(&mut session, line).unwrap();
         }
-        session.use_kwg(&tiny, in_use.clone());
+        session.use_kwg(&tiny, in_use.clone()).unwrap();
         let kept = session.kept_leaves().unwrap();
         assert!(session.threats.is_some());
         run(&mut session, "evict lexicon other").unwrap();

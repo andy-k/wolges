@@ -697,7 +697,7 @@ mod tests {
             let mut session = session();
             run(&mut session, rules).unwrap();
             let kwg = std::sync::Arc::new(super::super::tests::tiny_lexicon());
-            session.use_kwg("tiny", kwg);
+            session.use_kwg("tiny", kwg).unwrap();
             for line in ["new 7", "rack AETAETE", "play 8G AT"] {
                 run(&mut session, line).unwrap();
             }
