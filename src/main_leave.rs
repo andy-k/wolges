@@ -6442,7 +6442,10 @@ fn solved_move<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool>(
     (game_config, vocab): (&'a game_config::GameConfig, &movegen::Vocab<N>),
     state: &game_state::GameState,
     time: Option<std::time::Duration>,
-) -> error::Returns<Option<movegen::Play>> {
+) -> error::Returns<Option<movegen::Play>>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     let solver = match solver {
         Some(solver) => {
             solver.renew_for_another_solve(0);
@@ -8176,7 +8179,10 @@ fn compare_seats<
         positional,
         quiet,
     }: CompareParams,
-) -> error::Returns<()> {
+) -> error::Returns<()>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     let [p0, p1] = &bots;
     let turn_times = [p0.turn_time()?, p1.turn_time()?];
     // each seat's simmer uses infer::fitted_fuzz

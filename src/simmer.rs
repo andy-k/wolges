@@ -255,29 +255,121 @@ impl EmptyingSearch {
     }
 }
 
-// what a simmer's rollouts search endgames with: the solver kept between
-// searches apart from the tables it borrows, with those tables (by address);
+// what a simmer's rollouts search endgames with: the solver of each arm kept
+// between searches apart from the tables it borrows, with those tables (by
+// address), the default arm's on a simmer not LEAN_ONLY alone (DefaultSlot);
 // the run letters of the graph it last searched on, where its tables hold
 // none; and whether a search was refused memory since the simmer began within
 // its limit
-struct Searcher<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
-    kept: Option<(
-        [usize; 3],
-        endgame::KeptSolver<kwg::Node24, G, JUMPS, ANY_SIDE>,
-    )>,
+struct Searcher<
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+    const LEAN_ONLY: bool,
+> where
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+{
+    kept: <endgame::Arm<LEAN_ONLY> as DefaultSlot<G, JUMPS, ANY_SIDE>>::Slot,
+    kept_lean: Option<KeptFor<G, JUMPS, ANY_SIDE, true>>,
     run_bits: Option<kwg::RunBits>,
     out_of_memory: bool,
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Searcher<G, JUMPS, ANY_SIDE> {
+// a solver kept apart from the tables it was made for (by address)
+type KeptFor<G, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool> = (
+    [usize; 3],
+    endgame::KeptSolver<kwg::Node24, G, JUMPS, ANY_SIDE, LEAN>,
+);
+
+// where a simmer keeps the default arm's solver, by whether it is LEAN_ONLY
+// (endgame::Arm<LEAN_ONLY>): a slot, or none on a simmer that runs the lean
+// arm alone (the wasm's), so that it holds none of that arm's solver; a search
+// of the default arm there makes its own, as a first search does
+pub trait DefaultSlot<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
+    type Slot: Default;
+
+    fn slot(slot: &mut Self::Slot) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, false>>>;
+}
+
+impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> DefaultSlot<G, JUMPS, ANY_SIDE>
+    for endgame::Arm<false>
+{
+    type Slot = Option<KeptFor<G, JUMPS, ANY_SIDE, false>>;
+
+    #[inline(always)]
+    fn slot(slot: &mut Self::Slot) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, false>>> {
+        Some(slot)
+    }
+}
+
+impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> DefaultSlot<G, JUMPS, ANY_SIDE>
+    for endgame::Arm<true>
+{
+    type Slot = ();
+
+    #[inline(always)]
+    fn slot(_: &mut ()) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, false>>> {
+        None
+    }
+}
+
+// the searcher's kept solver of an arm (endgame::Arm), if it keeps one
+trait KeptSolverOf<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool>:
+    endgame::ArmPool
+{
+    fn kept<const LEAN_ONLY: bool>(
+        searcher: &mut Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+    ) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, LEAN>>>
+    where
+        endgame::Arm<LEAN>: endgame::ArmPool,
+        endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>;
+}
+
+impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
+    KeptSolverOf<G, JUMPS, ANY_SIDE, false> for endgame::Arm<false>
+{
+    #[inline(always)]
+    fn kept<const LEAN_ONLY: bool>(
+        searcher: &mut Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+    ) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, false>>>
+    where
+        endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+    {
+        <endgame::Arm<LEAN_ONLY> as DefaultSlot<G, JUMPS, ANY_SIDE>>::slot(&mut searcher.kept)
+    }
+}
+
+impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
+    KeptSolverOf<G, JUMPS, ANY_SIDE, true> for endgame::Arm<true>
+{
+    #[inline(always)]
+    fn kept<const LEAN_ONLY: bool>(
+        searcher: &mut Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+    ) -> Option<&mut Option<KeptFor<G, JUMPS, ANY_SIDE, true>>>
+    where
+        endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+    {
+        Some(&mut searcher.kept_lean)
+    }
+}
+
+impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN_ONLY: bool>
+    Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>
+where
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+{
     // f's answer on the solver kept for these tables, or one made for them,
-    // its table emptied first; the solver kept again after
+    // its table emptied first; the solver kept again after, where the searcher
+    // keeps one of its arm
     #[inline(always)]
     fn with_solver<'a, const LEAN: bool, N: kwg::Node, T>(
         &mut self,
         (game_config, graphs): (&'a game_config::GameConfig, &'a movegen::Vocab<N>),
         f: impl FnOnce(&mut endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, G, JUMPS, ANY_SIDE>) -> T,
-    ) -> error::Returns<T> {
+    ) -> error::Returns<T>
+    where
+        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+    {
         let words = graphs.words();
         let run_letters = match graphs.rack_lengths() {
             Some(rack_lengths) => rack_lengths.run_letters().of(words)?,
@@ -297,7 +389,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Searcher<G, 
             graphs.tables_addr(),
         ];
         let mut solver: endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, G, JUMPS, ANY_SIDE> =
-            match self.kept.take() {
+            match endgame::Arm::<LEAN>::kept(self).and_then(Option::take) {
                 Some((was_for, kept)) if was_for == made_for => {
                     endgame::EndgameSolver::with_kept(game_config, graphs, run_letters, kept)?
                 }
@@ -310,7 +402,9 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Searcher<G, 
             };
         solver.renew_for_another_solve(0);
         let answer = f(&mut solver);
-        self.kept = Some((made_for, solver.into_kept()));
+        if let Some(kept) = endgame::Arm::<LEAN>::kept(self) {
+            *kept = Some((made_for, solver.into_kept()));
+        }
         Ok(answer)
     }
 
@@ -327,7 +421,10 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Searcher<G, 
         ),
         (board_tiles, racks, seat, [passes, zeros]): (&[u8], [&[u8]; 2], u8, [u16; 2]),
         plies: std::num::NonZeroU8,
-    ) -> error::Returns<equity::Equity> {
+    ) -> error::Returns<equity::Equity>
+    where
+        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+    {
         let solved = self.with_solver::<LEAN, N, _>((game_config, graphs), |solver| {
             solver.init_after_scoreless_turns(board_tiles, racks, passes, zeros);
             solver.solve_within_to_depth(
@@ -419,12 +516,17 @@ impl RolloutTerm for PositionalTerm {
 // Simmer can only be reused for the same game_config and kwg.
 // (Refer to note at KurniaMoveGenerator.)
 // This is not enforced.
+// One LEAN_ONLY (the wasm's, which simulates by the lean arm alone) keeps no
+// solver of the default arm's endgame searches (DefaultSlot).
 pub struct Simmer<
     R = DefaultRng,
     G: movegen::LaneBits = u128,
     const JUMPS: bool = true,
     const ANY_SIDE: bool = true,
-> {
+    const LEAN_ONLY: bool = false,
+> where
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
+{
     initial_game_state: game_state::GameState,
     pub initial_score_spread: i32,
     num_sim_plies: usize,
@@ -451,7 +553,7 @@ pub struct Simmer<
     exact_rows: Vec<(movegen::Play, Option<std::sync::Arc<ExactRow>>)>,
     deals: DealList, // the last emptying_deals, and its room
     endgame_plies: Option<std::num::NonZeroU8>, // the decision's search plies
-    searcher: Searcher<G, JUMPS, ANY_SIDE>,
+    searcher: Searcher<G, JUMPS, ANY_SIDE, LEAN_ONLY>,
     search_scratch: (Vec<u8>, Vec<u8>), // a board and a rack after a move
     unseen: Vec<u8>,                    // the tiles a search draws from
 
@@ -555,8 +657,10 @@ impl<R: rand::Rng + SeedableRng + CopyState> Simmer<R> {
     }
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
-    Simmer<DefaultRng, G, JUMPS, ANY_SIDE>
+impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN_ONLY: bool>
+    Simmer<DefaultRng, G, JUMPS, ANY_SIDE, LEAN_ONLY>
+where
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
 {
     // as new, generating by the caller's move generator (the wasm's, in u32)
     pub fn with_generator(
@@ -578,7 +682,10 @@ impl<
     G: movegen::LaneBits,
     const JUMPS: bool,
     const ANY_SIDE: bool,
-> Simmer<R, G, JUMPS, ANY_SIDE>
+    const LEAN_ONLY: bool,
+> Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>
+where
+    endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
 {
     fn with_rng_and_generator(
         game_config: &game_config::GameConfig,
@@ -621,7 +728,8 @@ impl<
             deals: DealList::empty(),
             endgame_plies: None,
             searcher: Searcher {
-                kept: None,
+                kept: Default::default(),
+                kept_lean: None,
                 run_bits: None,
                 out_of_memory: false,
             },
@@ -680,7 +788,8 @@ impl<
     #[inline(always)]
     pub fn reset_for_another_kwg(&mut self) {
         self.move_generator.reset_for_another_kwg();
-        self.searcher.kept = None;
+        self.searcher.kept = Default::default();
+        self.searcher.kept_lean = None;
         self.searcher.run_bits = None;
     }
 
@@ -1356,7 +1465,10 @@ impl<
         klv: &klv::Klv<L>,
         candidate_play: &movegen::Play,
         challenged_off: bool,
-    ) -> error::Returns<bool> {
+    ) -> error::Returns<bool>
+    where
+        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+    {
         let positional = self.positional.take();
         let rolled = match &positional {
             None => self.roll_out::<LEAN, _, _, _>(
@@ -1386,7 +1498,10 @@ impl<
         klv: &klv::Klv<L>,
         (candidate_play, challenged_off): (&movegen::Play, bool),
         term: &T,
-    ) -> error::Returns<bool> {
+    ) -> error::Returns<bool>
+    where
+        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+    {
         self.game_state.clone_from(&self.initial_game_state);
         // the generator starts from its state on the start board, kept the
         // first time it generated there, so it brings up only the lanes this
@@ -1627,7 +1742,10 @@ impl<
         game_config: &game_config::GameConfig,
         graphs: &'_ movegen::Vocab<N>,
         plies: std::num::NonZeroU8,
-    ) -> error::Returns<bool> {
+    ) -> error::Returns<bool>
+    where
+        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+    {
         let state = &self.game_state;
         let value = self.searcher.value::<LEAN, N>(
             (game_config, graphs, self.room.memory.clone()),
@@ -1658,7 +1776,10 @@ impl<
         klv: &klv::Klv<L>,
         (ply, term, (moves, plies)): (usize, &T, (std::num::NonZeroUsize, std::num::NonZeroU8)),
         next_play: &mut movegen::Play,
-    ) -> error::Returns<equity::Equity> {
+    ) -> error::Returns<equity::Equity>
+    where
+        endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
+    {
         let moves = moves.get();
         let params = &movegen::GenMovesParams {
             board_snapshot: &movegen::BoardSnapshot::of_arm::<LEAN>(
