@@ -15,7 +15,7 @@ impl Session {
     // memory limit
     pub(super) fn prune(
         &mut self,
-        (path, replace): (Option<&str>, bool),
+        (path, replace): (Option<&std::path::Path>, bool),
         uses: Option<usize>,
         out: &mut impl Write,
     ) -> error::Returns<()> {
@@ -33,7 +33,7 @@ impl Session {
                     &self.state.board_tiles,
                     &self.game_config,
                     &held_walk,
-                    &self.klvs_read["-"],
+                    &self.klvs_read[&super::no_leaves()],
                 );
                 let (words, builder) = &mut self.pruning;
                 let bytes = prune::pruned_bytes(
@@ -77,17 +77,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = format!("{dir}/pruned.kbwg");
         session
-            .prune((Some(&path), false), None, &mut Vec::new())
+            .prune((Some(path.as_ref()), false), None, &mut Vec::new())
             .unwrap();
         // a second write is refused: the file is new or nothing
         assert!(
             session
-                .prune((Some(&path), false), None, &mut Vec::new())
+                .prune((Some(path.as_ref()), false), None, &mut Vec::new())
                 .is_err()
         );
         // with replace, written over
         session
-            .prune((Some(&path), true), None, &mut Vec::new())
+            .prune((Some(path.as_ref()), true), None, &mut Vec::new())
             .unwrap();
         let pruned = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(std::fs::read(&path).unwrap(), true).unwrap(),

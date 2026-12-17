@@ -409,14 +409,10 @@ fn run_line(
                     (columns, rows) => writeln!(out, "{columns} columns, {rows} rows")?,
                 }
             }
-            Command::Source { file: name } => {
-                // a file named from ~ or ~user is read from that home
-                // directory
-                let path = shell_session::home_path(name)
-                    .unwrap_or_else(|| std::path::PathBuf::from(name));
+            Command::Source { file: path } => {
+                let name = path.display().to_string();
                 // the error names the file it could not read
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|err| format!("{}: {err}", path.display()))?;
+                let text = std::fs::read_to_string(path).map_err(|err| format!("{name}: {err}"))?;
                 let mut lines = (text::lines(&text).enumerate())
                     .map(|(at, line)| (line.to_string(), name.clone(), at + 1))
                     .collect::<Vec<_>>();
@@ -718,7 +714,7 @@ fn bang(command: &str) -> error::Returns<std::process::ExitStatus> {
     std::io::stdout().flush()?;
     let status = run
         .status()
-        .map_err(|err| format!("{}: {err}", shell.to_string_lossy()))?;
+        .map_err(|err| format!("{}: {err}", std::path::Path::new(&shell).display()))?;
     Ok(status)
 }
 

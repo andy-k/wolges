@@ -195,7 +195,7 @@ impl Session {
         };
         let rules = std::sync::Arc::clone(&self.game_config);
         let vocab = self.walk_vocab()?;
-        let no_leaves = self.klvs_read["-"].clone();
+        let no_leaves = self.klvs_read[&super::no_leaves()].clone();
         let mut room = (self.threats_room.take()).unwrap_or_else(|| Room::new(None));
         let made = Question::new(
             &rules,

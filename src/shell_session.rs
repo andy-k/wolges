@@ -537,7 +537,7 @@ type ShellSolver = endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>;
 type AnySolver<const TWO_SEATS: bool> =
     endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24, false, u128, true, true, TWO_SEATS>;
 
-type KeptBy<T> = fash::MyHashMap<String, T>;
+type KeptBy<T> = fash::MyHashMap<std::path::PathBuf, T>;
 
 trait KeptSolvers: Sized {
     fn kept<'k>(
@@ -864,6 +864,14 @@ impl Readers {
 type Vocabs = (movegen::Vocab<kwg::Node24>, movegen::Vocab<kwg::Node24>);
 type Graph = std::sync::Arc<kwg::Kwg<kwg::Node24>>;
 
+// leaves as klv read them: their file, and the rack table's read with them
+type KlvRead = (std::path::PathBuf, Option<std::path::PathBuf>);
+
+// the leaves of none (klv -), read from no file
+fn no_leaves() -> KlvRead {
+    ("-".into(), None)
+}
+
 pub struct Session {
     game_config: std::sync::Arc<game_config::GameConfig>,
     spare_state: std::cell::Cell<Option<game_state::GameState>>, // next deal's
@@ -874,15 +882,15 @@ pub struct Session {
     spare_shown: Vec<ShownMove>, // the boards and racks for the next rebuild
     readers: Readers,          // the rules' alphabet's, made with the rules
     play_tiles: Vec<u8>,       // a play's tiles as read, for the next
-    kwg: Option<(String, Graph, Graph)>, // path, graph played, graph read
+    kwg: Option<(std::path::PathBuf, Graph, Graph)>, // path, played, read
     klv: std::sync::Arc<klv::Klv<kwg::Node24>>,
-    kwgs_read: fash::MyHashMap<String, std::sync::Arc<kwg::Kwg<kwg::Node24>>>,
-    graphs_made: fash::MyHashMap<(String, bool), (Graph, Graph)>,
+    kwgs_read: fash::MyHashMap<std::path::PathBuf, std::sync::Arc<kwg::Kwg<kwg::Node24>>>,
+    graphs_made: fash::MyHashMap<(std::path::PathBuf, bool), (Graph, Graph)>,
     run_letters_found: fash::MyHashMap<usize, kwg::RunBits>, // by kwg address
-    klvs_read: fash::MyHashMap<String, std::sync::Arc<klv::Klv<kwg::Node24>>>,
-    vocabs_built: std::cell::RefCell<fash::MyHashMap<(String, usize), Vocabs>>,
-    endgame_solvers: fash::MyHashMap<String, ShellSolver>, // by lexicon path
-    seats_endgame_solvers: fash::MyHashMap<String, AnySolver<false>>,
+    klvs_read: fash::MyHashMap<KlvRead, std::sync::Arc<klv::Klv<kwg::Node24>>>,
+    vocabs_built: std::cell::RefCell<fash::MyHashMap<(std::path::PathBuf, usize), Vocabs>>,
+    endgame_solvers: KeptBy<ShellSolver>, // by lexicon path
+    seats_endgame_solvers: KeptBy<AnySolver<false>>,
     infer_tables: Option<([usize; 2], infer::InferTables)>, // built when used
     bot_leaves: Option<KeptBotLeaves>,                      // built when used
     game: Option<Game>,
@@ -1025,9 +1033,26 @@ const PRESET_USAGE: &str =
 // the words after preset, parsed by the flags of the programs' game options
 // (game_args::GameArgs, preset_command): a bundled preset's name first, or
 // --file and a preset file, in place of --preset and --preset-file, or
-// neither; and whether they name a preset (a name or a file). An error is
-// clap's, help (--help) among them
+// neither; and whether they name a preset (a name or a file); a file named
+// from ~ or ~user is found in that home directory, its bytes kept as they are,
+// after --file, --tiles-file, or --board-file, or joined to one by =. An error
+// is clap's, help (--help) among them
 fn preset_args(words: &[String]) -> Result<(game_args::GameArgs, bool), clap::Error> {
+    const FILE_FLAGS: &[&str] = &["--file", "--tiles-file", "--board-file"];
+    let words = words.iter().enumerate().map(|(at, word)| {
+        let home = match word.split_once('=') {
+            _ if at > 0 && FILE_FLAGS.contains(&words[at - 1].as_str()) => {
+                home_path(word).map(std::path::PathBuf::into_os_string)
+            }
+            Some((flag, file)) if FILE_FLAGS.contains(&flag) => home_path(file).map(|path| {
+                let mut joined = std::ffi::OsString::from(format!("{flag}="));
+                joined.push(path);
+                joined
+            }),
+            _ => None,
+        };
+        home.unwrap_or_else(|| word.into())
+    });
     let matches = preset_command().try_get_matches_from(words)?;
     let named = ["preset", "preset_file"]
         .iter()
@@ -1058,17 +1083,17 @@ pub(crate) fn preset_command() -> clap::Command {
 // separator and the rest, from the home directory; ~user the same, from that
 // user's. None for every other name, and for a home not found (an unknown
 // user, or any ~user on Windows), the name then left as typed
-pub fn home_path(name: &str) -> Option<std::path::PathBuf> {
-    let rest = name.strip_prefix('~')?;
-    let (user, rest) = match rest.find(std::path::is_separator) {
-        Some(at) => (&rest[..at], &rest[at + 1..]),
-        None => (rest, ""),
+pub fn home_path(name: impl AsRef<std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    let mut parts = std::path::Path::new(name.as_ref()).components();
+    let std::path::Component::Normal(first) = parts.next()? else {
+        return None;
     };
-    let home = match user {
+    let home = match first.to_str()?.strip_prefix('~')? {
         "" => std::env::home_dir()?,
         user => user_home(user)?,
     };
-    Some(if rest.is_empty() {
+    let rest = parts.as_path();
+    Some(if rest.as_os_str().is_empty() {
         home
     } else {
         home.join(rest)
@@ -1792,7 +1817,7 @@ impl Session {
             kwgs_read: Default::default(),
             graphs_made: Default::default(),
             run_letters_found: Default::default(),
-            klvs_read: [("-".to_string(), none)].into_iter().collect(),
+            klvs_read: [(no_leaves(), none)].into_iter().collect(),
             vocabs_built: Default::default(),
             endgame_solvers: Default::default(),
             seats_endgame_solvers: Default::default(),
@@ -1880,11 +1905,7 @@ impl Session {
     // line it is logged as: a coordinate typed flipped made standard (a file's
     // are standard already), the moves named by their numbers in the last list
     // shown written out, and a short command written as its long form (+N as
-    // bonus N); a file (or the directory of cd) named from ~ or ~user is found
-    // in that home directory, the line logged as typed (none of these commands
-    // takes another word starting with ~), preset naming a file only after
-    // --file, --tiles-file, or --board-file, or joined to one by =. None where
-    // the words ask for clap's help for a command, shown
+    // bonus N). None where the words ask for clap's help for a command, shown
     pub fn read(
         &mut self,
         line: &str,
@@ -1903,37 +1924,6 @@ impl Session {
         let words = long.as_deref().unwrap_or(words);
         let joined = long.as_deref().map(line_of);
         let line = joined.as_deref().unwrap_or(line);
-        const NAMES_FILES: &[&str] = &[
-            "cd", "cgp", "evict", "gcg", "infer", "klv", "kwg", "prune", "save",
-        ];
-        const PRESET_FILE_FLAGS: &[&str] = &["--file", "--tiles-file", "--board-file"];
-        let home = |at: usize, word: &str| -> Option<String> {
-            let path = |word| home_path(word).map(|path| path.to_string_lossy().into_owned());
-            if at == 0 {
-                None
-            } else if NAMES_FILES.contains(&words[0].as_str()) {
-                path(word)
-            } else if words[0] != "preset" {
-                None
-            } else if PRESET_FILE_FLAGS.contains(&words[at - 1].as_str()) {
-                path(word)
-            } else {
-                let (flag, file) = word.split_once('=')?;
-                (PRESET_FILE_FLAGS.contains(&flag))
-                    .then(|| path(file))
-                    .flatten()
-                    .map(|file| format!("{flag}={file}"))
-            }
-        };
-        let from_home;
-        let words = if (words.iter().enumerate()).any(|(at, word)| home(at, word).is_some()) {
-            from_home = (words.iter().enumerate())
-                .map(|(at, word)| home(at, word).unwrap_or_else(|| word.clone()))
-                .collect::<Vec<_>>();
-            &from_home[..]
-        } else {
-            words
-        };
         Ok(self
             .parsed(words)?
             .map(|command| (line.to_string(), command)))
@@ -2389,7 +2379,9 @@ impl Session {
                 } => format!("--woogles {id}"),
                 commands::GcgLoad { xt: Some(n), .. } => format!("--xt {n}"),
                 commands::GcgLoad { url: Some(url), .. } => format!("--url {url}"),
-                commands::GcgLoad { file, .. } => file.clone().unwrap_or_default(),
+                commands::GcgLoad { file, .. } => {
+                    file.iter().map(|file| file.display().to_string()).collect()
+                }
             };
             return self.start_gcg_load(line, command, &at).map(Some);
         }
@@ -3164,7 +3156,7 @@ impl Session {
                         // is repacked into it as it loads
                         let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
                             run_line::read_input(path)?,
-                            path.ends_with(".kbwg"),
+                            path.as_os_str().as_encoded_bytes().ends_with(b".kbwg"),
                         )?);
                         self.kwgs_read.insert(path.clone(), kwg.clone());
                         writeln!(
@@ -3177,6 +3169,7 @@ impl Session {
                 };
                 let alphabet_len = self.game_config.alphabet().len();
                 if !kwg.fits_alphabet(alphabet_len) {
+                    let path = path.display();
                     return Err(format!("{path} has tiles past these rules' {alphabet_len}").into());
                 }
                 self.use_kwg(path, kwg)?;
@@ -3185,14 +3178,11 @@ impl Session {
             Command::Klv { file: path, racks } => {
                 // a rack table is read with its leaves, so it can only ever
                 // serve the leaves it came in with
-                let read_as = match racks {
-                    None => path.clone(),
-                    Some(racks) => format!("{path}\n{racks}"),
-                };
+                let read_as = (path.clone(), racks.clone());
                 let klv = match self.klvs_read.get(&read_as) {
                     Some(klv) => klv.clone(),
                     None => {
-                        let klv = if path == "-" {
+                        let klv = if read_as.0 == no_leaves().0 {
                             klv::Klv::<kwg::Node24>::empty()?
                         } else {
                             klv::kbwg_from_bytes_alloc(run_line::read_input(path)?)?
@@ -4157,7 +4147,7 @@ impl Session {
                 let (path, replace) = match file {
                     None => (own.ok_or("save FILE: the commands have no file yet")?, true),
                     Some(path) => (
-                        std::path::PathBuf::from(path),
+                        path.clone(),
                         *replace || own.is_some() && file_named(path) == own,
                     ),
                 };
@@ -4193,7 +4183,7 @@ impl Session {
                         let own = self.game.as_ref().and_then(|game| game.file.clone());
                         let (path, replace) = match file {
                             Some(path) => (
-                                std::path::PathBuf::from(path),
+                                path.clone(),
                                 *replace || own.is_some() && file_named(path) == own,
                             ),
                             None => (own.ok_or("gcg save FILE: this game has no file yet")?, true),
@@ -4310,12 +4300,13 @@ impl Session {
     // given the graph they need (movegen::graph_for_rules), found the first
     // time for the graph and kept in graphs_made by its path and whether the
     // rules need alphagrams, with the graph it was found for
-    fn use_kwg(&mut self, path: &str, read: Graph) -> error::Returns<()> {
+    fn use_kwg(&mut self, path: impl AsRef<std::path::Path>, read: Graph) -> error::Returns<()> {
+        let path = path.as_ref();
         let alphagrams = match self.game_config.game_rules() {
             game_config::GameRules::Classic | game_config::GameRules::Woadwage => false,
             game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => true,
         };
-        let key = (path.to_string(), alphagrams);
+        let key = (path.to_path_buf(), alphagrams);
         let kwg = match self.graphs_made.get(&key) {
             Some((of, kwg)) if std::sync::Arc::ptr_eq(of, &read) => kwg.clone(),
             _ => {
@@ -4327,7 +4318,7 @@ impl Session {
         (self.run_letters_found)
             .entry(std::sync::Arc::as_ptr(&kwg).addr())
             .or_insert_with(|| kwg.run_bits_if(|_| true));
-        self.kwg = Some((path.to_string(), kwg, read));
+        self.kwg = Some((path.to_path_buf(), kwg, read));
         self.move_generator.reset_for_another_kwg();
         self.infer_generator.reset_for_another_kwg();
         self.end_sim();
@@ -4393,7 +4384,7 @@ impl Session {
             self.use_kwg(&path, read)?;
         }
         if game_config.check_klv(&self.klv).is_err() {
-            self.klv = self.klvs_read["-"].clone();
+            self.klv = self.klvs_read[&no_leaves()].clone();
             writeln!(
                 self.out(),
                 "the leave values do not fit these rules: none now (klv FILE for others)"
@@ -7212,7 +7203,7 @@ impl Session {
     // the lexicon's name, from its file's name: CSW24 for CSW24.kwg
     fn lexicon_name(&self) -> Option<&str> {
         let (path, _, _) = self.kwg.as_ref()?;
-        std::path::Path::new(path).file_stem()?.to_str()
+        path.file_stem()?.to_str()
     }
 
     // write the words each move of GCG files formed (paths, each a file or a
@@ -7221,7 +7212,12 @@ impl Session {
     // read as words_of_gcg reads one, leaving this game untouched, and its
     // name is printed; a file that does not load prints where it stopped,
     // keeps the words of the moves before, and the next file goes on
-    fn gcg_words(&mut self, out: &str, replace: bool, paths: &[String]) -> error::Returns<()> {
+    fn gcg_words(
+        &mut self,
+        out: &std::path::Path,
+        replace: bool,
+        paths: &[std::path::PathBuf],
+    ) -> error::Returns<()> {
         let mut files = Vec::new();
         for path in paths {
             if std::fs::metadata(path)?.is_dir() {
@@ -7235,7 +7231,7 @@ impl Session {
                 found.sort_unstable();
                 files.extend(found);
             } else {
-                files.push(std::path::PathBuf::from(path));
+                files.push(path.clone());
             }
         }
         let out = path_to_write(out.into(), replace);
@@ -7924,7 +7920,7 @@ struct GcgMove {
 // where gcg load reads a game from: a file, a Woogles game (its JSON reply
 // holds the GCG text), or a web page that is the GCG text itself
 enum GcgSource {
-    File(String),
+    File(std::path::PathBuf),
     Woogles(String),
     Web(String),
 }
@@ -7963,7 +7959,7 @@ fn gcg_source_of(name: &str) -> GcgSource {
         })
         .map(|(_, rest)| rest)
     else {
-        return GcgSource::File(name.to_string());
+        return GcgSource::File(name.into());
     };
     let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = rest[..split].to_ascii_lowercase();
@@ -8025,7 +8021,7 @@ fn unescaped(part: &str, plus: bool) -> Option<String> {
 }
 // the file a path names, its whole path with links followed, to tell whether
 // two paths name the same file; none while there is no such file
-fn file_named(path: &str) -> Option<std::path::PathBuf> {
+fn file_named(path: &std::path::Path) -> Option<std::path::PathBuf> {
     std::fs::canonicalize(path).ok()
 }
 
@@ -10957,7 +10953,7 @@ pub(crate) mod tests {
         let mut session = session();
         session
             .kwgs_read
-            .insert("tiny".to_string(), session.kwg().unwrap().clone());
+            .insert("tiny".into(), session.kwg().unwrap().clone());
         for line in &GAME[..2] {
             run(&mut session, line).unwrap();
         }
@@ -15234,7 +15230,7 @@ pub(crate) mod tests {
         let sep = std::path::MAIN_SEPARATOR;
         let home = std::env::home_dir().unwrap();
         assert_eq!(home_path("~"), Some(home.clone()));
-        assert_eq!(home_path(&format!("~{sep}a")), Some(home.join("a")));
+        assert_eq!(home_path(format!("~{sep}a")), Some(home.join("a")));
         assert_eq!(home_path("a~"), None);
         assert_eq!(home_path("a"), None);
     }
@@ -15261,17 +15257,17 @@ pub(crate) mod tests {
         let sep = std::path::MAIN_SEPARATOR;
         if cfg!(unix)
             && let Ok(user) = std::env::var("USER")
-            && let Some(home) = home_path(&format!("~{user}"))
+            && let Some(home) = home_path(format!("~{user}"))
         {
             assert!(home.is_absolute(), "{}", home.display());
             assert_eq!(
-                home_path(&format!("~{user}{sep}a{sep}b")),
+                home_path(format!("~{user}{sep}a{sep}b")),
                 Some(home.join("a").join("b"))
             );
         }
         let unknown = "no-such-user-of-wolges";
-        assert_eq!(home_path(&format!("~{unknown}")), None);
-        assert_eq!(home_path(&format!("~{unknown}{sep}a")), None);
+        assert_eq!(home_path(format!("~{unknown}")), None);
+        assert_eq!(home_path(format!("~{unknown}{sep}a")), None);
     }
 
     // gcg save writes the whole game wherever it is shown, the players named

@@ -41,9 +41,9 @@ enum Next {
 struct Engine {
     session: Option<Box<shell_session::Session>>,
     data_path: Vec<String>,
-    lexicon: Option<(String, String)>,
+    lexicon: Option<(String, std::path::PathBuf)>,
     leaves: String,
-    read_lexicon: Option<String>,
+    read_lexicon: Option<std::path::PathBuf>,
     positioned: bool,
 }
 
@@ -156,10 +156,10 @@ impl Engine {
             }
             "leaves" => {
                 let (id, path) = match value.as_str() {
-                    "" | "-" | "none" => ("none".to_string(), "-".to_string()),
+                    "" | "-" | "none" => ("none".to_string(), "-".into()),
                     _ => (value.clone(), self.data_file(&value, &["klv2", "klv"])?),
                 };
-                let line = format!("klv {path}");
+                let line = format!("klv {}", path.display());
                 let command = Command::Klv {
                     file: path,
                     racks: None,
@@ -198,15 +198,15 @@ impl Engine {
 
     // a data file named: as it is, where it names a file, else the name with
     // each extension in each directory of the data path, in order
-    fn data_file(&self, name: &str, extensions: &[&str]) -> Result<String, String> {
+    fn data_file(&self, name: &str, extensions: &[&str]) -> Result<std::path::PathBuf, String> {
         if std::path::Path::new(name).is_file() {
-            return Ok(name.to_string());
+            return Ok(name.into());
         }
         for dir in &self.data_path {
             for extension in extensions {
                 let path = std::path::Path::new(dir).join(format!("{name}.{extension}"));
                 if path.is_file() {
-                    return Ok(path.to_string_lossy().into_owned());
+                    return Ok(path);
                 }
             }
         }
@@ -214,14 +214,15 @@ impl Engine {
     }
 
     // the lexicon in this file used from here on, read once
-    fn use_lexicon(&mut self, path: &str) -> Result<(), String> {
+    fn use_lexicon(&mut self, path: &std::path::Path) -> Result<(), String> {
         if self.read_lexicon.as_deref() != Some(path) {
             let command = Command::Kwg {
-                file: path.to_string(),
+                file: path.to_path_buf(),
             };
-            self.run(&format!("kwg {path}"), &command)
-                .map_err(|e| format!("data-not-found {path} {e}"))?;
-            self.read_lexicon = Some(path.to_string());
+            let shown = path.display();
+            self.run(&format!("kwg {shown}"), &command)
+                .map_err(|e| format!("data-not-found {shown} {e}"))?;
+            self.read_lexicon = Some(path.to_path_buf());
         }
         Ok(())
     }

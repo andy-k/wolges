@@ -31,13 +31,14 @@ pub(crate) struct Rest {
 #[derive(Clone, clap::Subcommand)]
 pub(crate) enum Command {
     Kwg {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: String,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: std::path::PathBuf,
     },
     Klv {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: String,
-        racks: Option<String>,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: std::path::PathBuf,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        racks: Option<std::path::PathBuf>,
     },
     // preset's words are read by its own flags, as the programs read them
     Preset(Rest),
@@ -176,8 +177,12 @@ pub(crate) enum Command {
     },
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Prune {
-        #[arg(required = true, value_hint = clap::ValueHint::FilePath)]
-        file: Option<String>,
+        #[arg(
+            required = true,
+            value_parser = path(),
+            value_hint = clap::ValueHint::FilePath
+        )]
+        file: Option<std::path::PathBuf>,
         #[arg(long)]
         replace: bool,
         #[command(subcommand)]
@@ -233,14 +238,14 @@ pub(crate) enum Command {
     },
     Log,
     Save {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: Option<String>,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: Option<std::path::PathBuf>,
         #[arg(long)]
         replace: bool,
     },
     Source {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: String,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: std::path::PathBuf,
     },
     Gcg {
         #[command(subcommand)]
@@ -261,8 +266,8 @@ pub(crate) enum Command {
     },
     Pwd,
     Cd {
-        #[arg(value_hint = clap::ValueHint::DirPath)]
-        dir: Option<String>,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::DirPath)]
+        dir: Option<std::path::PathBuf>,
     },
     Exit,
 }
@@ -662,8 +667,8 @@ pub(crate) enum View {
 #[derive(Clone, clap::Subcommand)]
 pub(crate) enum Gcg {
     Save {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: Option<String>,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: Option<std::path::PathBuf>,
         #[arg(short = 's', long)]
         shown: bool,
         #[arg(long)]
@@ -671,12 +676,17 @@ pub(crate) enum Gcg {
     },
     Load(GcgLoad),
     Words {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        out: String,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        out: std::path::PathBuf,
         #[arg(long)]
         replace: bool,
-        #[arg(required = true, value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
-        paths: Vec<String>,
+        #[arg(
+            required = true,
+            value_name = "PATH",
+            value_parser = path(),
+            value_hint = clap::ValueHint::FilePath
+        )]
+        paths: Vec<std::path::PathBuf>,
     },
 }
 
@@ -686,8 +696,8 @@ pub(crate) enum Gcg {
 #[derive(Clone, clap::Args)]
 #[group(required = true, multiple = false)]
 pub(crate) struct GcgLoad {
-    #[arg(value_hint = clap::ValueHint::FilePath)]
-    pub(crate) file: Option<String>,
+    #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+    pub(crate) file: Option<std::path::PathBuf>,
     #[arg(short = 'w', long, value_name = "ID")]
     pub(crate) woogles: Option<String>,
     #[arg(short = 'x', long, value_name = "N")]
@@ -731,14 +741,14 @@ pub(crate) enum Infer {
         n: usize,
     },
     Export {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: String,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: std::path::PathBuf,
         #[arg(long)]
         replace: bool,
     },
     Import {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: String,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: std::path::PathBuf,
     },
     Fuzz {
         fuzz: f64,
@@ -758,13 +768,14 @@ pub(crate) enum Memory {
 #[derive(Clone, clap::Subcommand)]
 pub(crate) enum Evict {
     Kwg {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: String,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: std::path::PathBuf,
     },
     Klv {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: String,
-        racks: Option<String>,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: std::path::PathBuf,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        racks: Option<std::path::PathBuf>,
     },
 }
 
@@ -775,8 +786,8 @@ pub(crate) enum Cgp {
         cgp: Vec<String>,
     },
     Save {
-        #[arg(value_hint = clap::ValueHint::FilePath)]
-        file: Option<String>,
+        #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
+        file: Option<std::path::PathBuf>,
     },
 }
 
@@ -1016,6 +1027,15 @@ pub(crate) fn move_runs(words: &[String]) -> Vec<(usize, usize, bool)> {
     runs
 }
 
+// a file or directory named, as clap reads it: one from ~ or ~user found in
+// that home directory, its bytes kept as they are
+fn path() -> impl clap::builder::TypedValueParser<Value = std::path::PathBuf> {
+    let names = clap::builder::OsStringValueParser::new();
+    clap::builder::TypedValueParser::map(names, |name| {
+        super::home_path(&name).unwrap_or_else(|| name.into())
+    })
+}
+
 // the commands whose words are read by their own flags
 const OWN_FLAGS: &[&str] = &["preset", "bot", "player bot"];
 
@@ -1051,6 +1071,23 @@ mod tests {
         assert!(matches!(super::kibitz("off"), Ok(super::Kibitz::Off)));
         assert!(matches!(super::killed("done"), Ok(super::Killed::Done)));
         assert!(matches!(super::killed("2"), Ok(super::Killed::Job(2))));
+    }
+
+    // a file or directory named from ~ is found in the home directory, as clap
+    // reads it; another name is as typed
+    #[test]
+    fn a_path_from_home_is_found_there() {
+        let home = std::env::home_dir().unwrap();
+        let path = |line: &str| {
+            let words = line.split(' ').map(String::from).collect::<Vec<_>>();
+            match parse(&words) {
+                Ok(super::Command::Kwg { file }) => file,
+                _ => panic!("not kwg: {line}"),
+            }
+        };
+        assert_eq!(path("kwg ~"), home);
+        assert_eq!(path("kwg ~/a.kwg"), home.join("a.kwg"));
+        assert_eq!(path("kwg a~"), std::path::Path::new("a~"));
     }
 
     // a line that is no command's form is refused with clap's error, the usage
