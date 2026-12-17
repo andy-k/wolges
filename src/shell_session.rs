@@ -575,12 +575,13 @@ type Inferences =
     std::sync::Arc<std::sync::Mutex<fash::MyHashMap<usize, wolges::inferred::Inferred>>>;
 
 // what a job does: a sim, an endgame (with tiles in the bag, a pre-endgame), a
-// threats question, or an inference, as ps names it
+// threats question, an inference, or a gcg load from the web, as ps names it
 pub enum Work {
     Sim,
     Endgame,
     Threats,
     Infer,
+    GcgLoad,
 }
 
 impl Work {
@@ -590,6 +591,7 @@ impl Work {
             Work::Endgame => "endgame",
             Work::Threats => "threats",
             Work::Infer => "infer",
+            Work::GcgLoad => "gcg load",
         }
     }
 }
@@ -812,6 +814,7 @@ pub struct Session {
     live: bool, // whether the prompt shows, so that lines go above it
     how_far: std::sync::Arc<std::sync::Mutex<String>>, // a job's, ps reads it
     imported: Option<wolges::inferred::Inferred>, // infer import's last
+    fetched: Option<Vec<u8>>, // the GCG file a gcg load job fetched, to load
     job_number: Option<usize>, // the job this session runs, if it runs one
     inferences: Inferences, // each inference job's, shared by every job
     hush: std::sync::Arc<std::sync::atomic::AtomicBool>, // a stop says nothing
@@ -1489,6 +1492,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "the same from the cross-tables annotated game with this number",
             ),
             (
+                "gcg load URL &",
+                "the same as a job (and so with woogles ID or xt N): the prompt free while the site answers, ps listing it and kill N stopping it, the game loaded once it comes; without &, Ctrl-C stops it, the game left as it was; a newer gcg load stops one that runs",
+            ),
+            (
                 "gcg words OUT PATH...",
                 "write to OUT, a new file, a line for each word each move of the GCG files (or a directory's .gcg files) formed",
             ),
@@ -1656,6 +1663,7 @@ impl Session {
             live: false,
             how_far: Default::default(),
             imported: None,
+            fetched: None,
             job_number: None,
             inferences: Default::default(),
             hush: Default::default(),
@@ -2045,11 +2053,80 @@ impl Session {
                 return Ok(());
             }
         };
-        let (session, failed) = thread.join().map_err(|_| format!("job {n} failed"))?;
+        let (mut session, failed) = thread.join().map_err(|_| format!("job {n} failed"))?;
+        // what a gcg load job fetched is loaded here, unless it was stopped
+        let fetched = session.fetched.take().filter(|_| !slot.stopped);
         slot.run = Some(JobRun::Held(session));
         if let Some(failed) = failed {
             writeln!(self.out(), "job {n}: error: {failed}")?;
         }
+        if let Some(fetched) = fetched
+            && let Err(failed) = self.load_gcg_bytes(&fetched)
+        {
+            writeln!(self.out(), "job {n}: error: {failed}")?;
+        }
+        Ok(())
+    }
+
+    // a line that ends with &: at a terminal, a gcg load from the web runs as
+    // a job (start_gcg_load); any other line, and one where no printer is,
+    // runs as run runs it
+    pub fn run_in_background(
+        &mut self,
+        line: &str,
+        words: &[String],
+        typed: bool,
+    ) -> error::Returns<Option<usize>> {
+        if self.printer.is_some()
+            && let [gcg, load, named @ ..] = words
+            && gcg == "gcg"
+            && load == "load"
+            && gcg_source(named).is_some_and(|source| !matches!(source, GcgSource::File(_)))
+        {
+            return self.start_gcg_load(line, words).map(Some);
+        }
+        self.run(line, words, typed)
+    }
+
+    // a gcg load from the web started as a job, the prompt free while the site
+    // answers, the game it gives loaded once it ends: the job of the gcg load
+    // before it, stopped first if it runs, else a new one, which leaves the
+    // current job as it was. Its number
+    fn start_gcg_load(&mut self, line: &str, words: &[String]) -> error::Returns<usize> {
+        self.stop_gcg_loads()?;
+        let kind = Work::GcgLoad.kind();
+        let n = match self.jobs.iter().find(|job| job.kind == kind) {
+            Some(job) => job.number,
+            None => {
+                let current = self.current;
+                let n = self.new_job(&Work::GcgLoad)?;
+                self.current = current;
+                n
+            }
+        };
+        self.job_slot(n)?.at = words[2..].join(" ");
+        self.spawn_job(n, line, words)?;
+        Ok(n)
+    }
+
+    // every gcg load job that runs stopped, so that the last gcg load wins
+    fn stop_gcg_loads(&mut self) -> error::Returns<()> {
+        let kind = Work::GcgLoad.kind();
+        let running = (self.jobs.iter())
+            .filter(|job| job.kind == kind && matches!(job.run, Some(JobRun::Running(_))))
+            .map(|job| job.number)
+            .collect::<Vec<_>>();
+        for n in running {
+            self.stop_job(n)?;
+        }
+        Ok(())
+    }
+
+    // a new game from a GCG file's bytes, as gcg load starts it
+    fn load_gcg_bytes(&mut self, bytes: &[u8]) -> error::Returns<()> {
+        let moves = gcg_moves(&gcg_decode(bytes)?)?;
+        self.load_moves(&moves)?;
+        self.mark_saved();
         Ok(())
     }
 
@@ -2067,7 +2144,7 @@ impl Session {
     pub fn stop_job(&mut self, n: usize) -> error::Returns<()> {
         let slot = self.job_slot(n)?;
         if matches!(slot.run, Some(JobRun::Running(_))) {
-            slot.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            raise(slot.stop);
             slot.stopped = true;
         }
         let stop = slot.stop;
@@ -3913,15 +3990,21 @@ impl Session {
                         Ok(())
                     }
                     [load, named @ ..] if load == "load" && let Some(source) = gcg_source(named) => {
-                        let moves = gcg_moves(&gcg_decode(&gcg_bytes(&source)?)?)?;
-                        self.load_moves(&moves)?;
+                        // a gcg load job's session only fetches the file: the
+                        // shell loads it once the job ends (join_job)
+                        if self.job_number.is_some() {
+                            self.fetched = Some(gcg_bytes(&source, self.pause)?);
+                            return Ok(());
+                        }
+                        // the last gcg load wins: one still fetching stops
+                        self.stop_gcg_loads()?;
+                        self.load_gcg_bytes(&gcg_bytes(&source, self.pause)?)?;
                         // a game read from a file has it as its own
                         if let GcgSource::File(path) = &source
                             && let Some(game) = &mut self.game
                         {
                             game.file = file_named(path);
                         }
-                        self.mark_saved();
                         Ok(())
                     }
                     [words, out, paths @ ..] if words == "words" && !paths.is_empty() => {
@@ -7600,8 +7683,9 @@ fn path_to_write(path: std::path::PathBuf, replace: bool) -> std::path::PathBuf 
     }
 }
 
-// the GCG file's bytes, read or fetched; a fetch failing is an error line
-fn gcg_bytes(source: &GcgSource) -> error::Returns<Vec<u8>> {
+// the GCG file's bytes, read or fetched; a fetch failing is an error line, and
+// so is stop raised before the site answers (fetched_unless)
+fn gcg_bytes(source: &GcgSource, stop: &std::sync::atomic::AtomicBool) -> error::Returns<Vec<u8>> {
     // a generic name, and no limit on the time a site takes: a fetch waits as
     // long as it does; Woogles says why it gives no game in the reply of a
     // failing status, so that status is read as a reply there
@@ -7614,16 +7698,23 @@ fn gcg_bytes(source: &GcgSource) -> error::Returns<Vec<u8>> {
     };
     match source {
         GcgSource::File(path) => Ok(std::fs::read(path)?),
-        GcgSource::Web(url) => (agent(true).get(url).call())
-            .and_then(|mut reply| reply.body_mut().read_to_vec())
-            .map_err(|err| format!("{url}: {err}").into()),
+        GcgSource::Web(url) => {
+            let fetching = url.clone();
+            fetched_unless(stop, url, move || {
+                (agent(true).get(&fetching).call())
+                    .and_then(|mut reply| reply.body_mut().read_to_vec())
+            })?
+            .map_err(|err| format!("{url}: {err}").into())
+        }
         GcgSource::Woogles(id) => {
             let body = serde_json::json!({ "gameId": id }).to_string();
-            let (status, reply) = (agent(false).post(WOOGLES_GCG_URL))
-                .header("Content-Type", "application/json")
-                .send(body)
-                .and_then(|mut reply| Ok((reply.status(), reply.body_mut().read_to_string()?)))
-                .map_err(|err| format!("woogles {id}: {err}"))?;
+            let (status, reply) = fetched_unless(stop, &format!("woogles {id}"), move || {
+                (agent(false).post(WOOGLES_GCG_URL))
+                    .header("Content-Type", "application/json")
+                    .send(body)
+                    .and_then(|mut reply| Ok((reply.status(), reply.body_mut().read_to_string()?)))
+            })?
+            .map_err(|err| format!("woogles {id}: {err}"))?;
             let json = serde_json::from_str::<serde_json::Value>(&reply).unwrap_or_default();
             match (json["gcg"].as_str(), json["message"].as_str()) {
                 (Some(gcg), _) => Ok(gcg.as_bytes().to_vec()),
@@ -7631,6 +7722,76 @@ fn gcg_bytes(source: &GcgSource) -> error::Returns<Vec<u8>> {
                 (None, None) => Err(format!("woogles {id}: {status}, {}", reply.trim()).into()),
             }
         }
+    }
+}
+
+// the wakers of the waits on a stop flag, each kept under its flag's address
+// while it waits: raising a flag through raise wakes its waits at once
+type Wakers = std::sync::Mutex<Vec<(usize, Box<dyn Fn() + Send>)>>;
+static WAKERS: Wakers = std::sync::Mutex::new(Vec::new());
+
+// raise a stop flag and wake whatever waits on it
+pub fn raise(stop: &std::sync::atomic::AtomicBool) {
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let at = std::ptr::from_ref(stop).addr();
+    if let Ok(wakers) = WAKERS.lock() {
+        for (_, wake) in wakers.iter().filter(|(of, _)| *of == at) {
+            wake();
+        }
+    }
+}
+
+// what a fetch's wait hears: the fetch's answer, or its stop flag raised
+enum Heard<T> {
+    Fetched(T),
+    Stopped,
+}
+
+// fetch on a thread of its own and wait for its answer, unless stop is raised
+// first (by raise): then say so and leave the fetch to end with its socket
+fn fetched_unless<T: Send + 'static>(
+    stop: &std::sync::atomic::AtomicBool,
+    what: &str,
+    fetch: impl FnOnce() -> T + Send + 'static,
+) -> error::Returns<T> {
+    let (sent, heard) = std::sync::mpsc::channel();
+    let at = std::ptr::from_ref(stop).addr();
+    let waker = sent.clone();
+    WAKERS
+        .lock()
+        .map_err(|_| "the stop wakers are poisoned")?
+        .push((
+            at,
+            Box::new(move || {
+                // the wait may have ended already
+                waker.send(Heard::Stopped).ok();
+            }),
+        ));
+    let forget = || {
+        if let Ok(mut wakers) = WAKERS.lock()
+            && let Some(i) = wakers.iter().position(|(of, _)| *of == at)
+        {
+            drop(wakers.swap_remove(i));
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().spawn(move || {
+        // with the line stopped, no one waits to hear it
+        sent.send(Heard::Fetched(fetch())).ok();
+    }) {
+        forget();
+        return Err(e.into());
+    }
+    // a flag raised before the waker was kept is seen here
+    let heard = if stop.load(std::sync::atomic::Ordering::SeqCst) {
+        Ok(Heard::Stopped)
+    } else {
+        heard.recv()
+    };
+    forget();
+    match heard {
+        Ok(Heard::Fetched(fetched)) => Ok(fetched),
+        Ok(Heard::Stopped) => Err(format!("{what}: stopped before the site answered").into()),
+        Err(_) => Err(format!("{what}: the fetch failed").into()),
     }
 }
 
@@ -14179,6 +14340,117 @@ pub(crate) mod tests {
         let mut again = session();
         again.load_moves(&gcg_moves(&whole).unwrap()).unwrap();
         assert_eq!(again.gcg_text().unwrap(), whole);
+    }
+
+    // a site on this machine that takes a connection and never answers, and
+    // the URL of a GCG file there; it is there while it is held
+    fn silent_site() -> (std::net::TcpListener, String) {
+        let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/game.gcg", site.local_addr().unwrap());
+        (site, url)
+    }
+
+    // a site on this machine that answers one request with text, and the URL
+    // of a GCG file there
+    fn answering_site(text: String) -> String {
+        let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/game.gcg", site.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = site.accept().unwrap();
+            let (mut asked, mut byte) = (Vec::new(), [0u8]);
+            while !asked.ends_with(b"\r\n\r\n")
+                && std::io::Read::read(&mut stream, &mut byte).unwrap() == 1
+            {
+                asked.push(byte[0]);
+            }
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            );
+            std::io::Write::write_all(&mut stream, reply.as_bytes()).unwrap();
+        });
+        url
+    }
+
+    // a game of one move, as gcg save writes it
+    fn a_gcg_of_one_move() -> String {
+        let mut played = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AET"] {
+            run(&mut played, line).unwrap();
+        }
+        played.gcg_text().unwrap()
+    }
+
+    // the number of moves of a session's game
+    fn moves_of(session: &Session) -> usize {
+        session.game.as_ref().map_or(0, |game| game.turns.len())
+    }
+
+    // a gcg load from the web stops once pause is raised (as Ctrl-C raises
+    // it), before the site answers, the game left as it was; one the site
+    // answers loads the game
+    #[test]
+    fn a_gcg_load_from_the_web_stops_at_ctrl_c() {
+        let seq_cst = std::sync::atomic::Ordering::SeqCst;
+        let (_site, silent) = silent_site();
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        let pause = session.pause();
+        let raising = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            super::raise(pause);
+        });
+        let e = run(&mut session, &format!("gcg load {silent}")).unwrap_err();
+        raising.join().unwrap();
+        session.pause().store(false, seq_cst);
+        assert_eq!(
+            e.to_string(),
+            format!("{silent}: stopped before the site answered")
+        );
+        assert_eq!(moves_of(&session), 0);
+        let answering = answering_site(a_gcg_of_one_move());
+        run(&mut session, &format!("gcg load {answering}")).unwrap();
+        assert_eq!(moves_of(&session), 1);
+    }
+
+    // with & at a terminal, a gcg load from the web runs as a job, ps listing
+    // it, the game loaded only once the site answers; kill N stops it, the
+    // game left as it was; and a newer gcg load stops one that runs, its job
+    // going on with the newer one, the last one winning
+    #[test]
+    fn a_gcg_load_from_the_web_with_ampersand_runs_as_a_job() {
+        let background = |session: &mut Session, line: &str| {
+            let words = line
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            session.run_in_background(line, &words, true).unwrap()
+        };
+        let (_site, silent) = silent_site();
+        let (mut typed, _said) = printing();
+        run(&mut typed, "new 7").unwrap();
+        let n = background(&mut typed, &format!("gcg load {silent}")).unwrap();
+        let rows = typed.job_rows().unwrap();
+        assert!(
+            (rows.iter()).any(|(m, row)| *m == n
+                && row.contains(" gcg load ")
+                && row.contains(&silent)
+                && row.contains("  running  ")),
+            "{rows:?}"
+        );
+        assert_eq!(typed.current, None);
+        typed.kill_job(n).unwrap();
+        assert!(!typed.has_job(n));
+        assert_eq!(moves_of(&typed), 0);
+        let n = background(&mut typed, &format!("gcg load {silent}")).unwrap();
+        let answering = answering_site(a_gcg_of_one_move());
+        assert_eq!(
+            background(&mut typed, &format!("gcg load {answering}")),
+            Some(n)
+        );
+        assert_eq!(moves_of(&typed), 0);
+        typed.join_job(n, true).unwrap();
+        assert_eq!(moves_of(&typed), 1);
     }
 
     // a game remembers the file gcg load read or gcg save last wrote, and gcg
