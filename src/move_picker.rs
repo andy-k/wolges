@@ -583,6 +583,16 @@ type SimWorker<R> = (
     std::sync::Arc<std::sync::RwLock<Option<LateGraph>>>,
 );
 
+// a separate worker's room for a sim's block_rows, kept from block to block: a
+// simmer prepared as the sim's, its state as prepared, the block's plays, and
+// its rows
+pub struct BlockWorker<R> {
+    simmer: simmer::Simmer<R>,
+    pristine: game_state::GameState,
+    plays: Vec<(movegen::Play, bool)>,
+    rows: SimRows,
+}
+
 // a block's rows, by iteration and then by play: the objectives, and when
 // observing, the equities and win rates, the equities' parts in points and in
 // leaves, and the plies each rollout played (as many as num_plies says)
@@ -3248,30 +3258,51 @@ impl<
         })
     }
 
+    // a separate worker's room for block_rows, kept from block to block
+    #[inline]
+    pub fn block_worker(&self) -> error::Returns<BlockWorker<R>> {
+        let simmer = self.simmer.prepared_clone(&self.game_config)?;
+        let pristine = simmer.prepared_state().clone();
+        Ok(BlockWorker {
+            simmer,
+            pristine,
+            plays: Vec::new(),
+            rows: SimRows::new(),
+        })
+    }
+
     // compute the rows of the iterations after lo up to hi for plays, on a
-    // thread or a separate worker: each iteration is seeded by its index
-    // alone, so the rows are the same however a block is split. Each play is
-    // rolled out as its candidate is, so a separate worker's simmer holds the
+    // thread or a separate worker, in the worker's room: each iteration is
+    // seeded by its index alone, so the rows are the same however a block is
+    // split. Each play is rolled out as its candidate is, so a separate
+    // worker's simmer, prepared as the sim's for each block, holds the
     // candidates too
     #[inline]
-    pub fn block_rows(
+    pub fn block_rows<'w>(
         &self,
+        worker: &'w mut BlockWorker<R>,
         move_generator: &movegen::KurniaMoveGenerator,
         lo: u64,
         hi: u64,
         plays: &[usize],
-    ) -> error::Returns<SimRows> {
-        let mut simmer = self.simmer.prepared_clone(&self.game_config)?;
-        let pristine = simmer.prepared_state().clone();
-        let mut rows = SimRows::new();
-        let plays = self.block_plays(move_generator, plays).collect::<Vec<_>>();
+    ) -> error::Returns<&'w SimRows> {
+        let BlockWorker {
+            simmer,
+            pristine,
+            plays: block_plays,
+            rows,
+        } = worker;
+        simmer.prepare_as(&self.game_config, &self.simmer)?;
+        pristine.clone_from(simmer.prepared_state());
+        block_plays.clear();
+        block_plays.extend(self.block_plays(move_generator, plays));
         (self.rows_of(self.late_graph.as_ref())).push_rows::<OBSERVE, false, R>(
-            &mut simmer,
-            &pristine,
+            simmer,
+            pristine,
             lo,
             hi,
-            &plays,
-            &mut rows,
+            block_plays,
+            rows,
         )?;
         Ok(rows)
     }
@@ -5764,14 +5795,15 @@ mod tests {
             .begin_decision(&move_generator, &game_state, 0, &[])
             .unwrap();
         let mut stale = None;
+        let mut worker = blocked.block_worker().unwrap();
         while let Some(block) = blocked.next_block(64) {
             let a = block.lo + (block.hi - block.lo) / 3;
             let b = a + (block.hi - a) / 2;
             let mut rows = SimRows::new();
             for (lo, hi) in [(block.lo, a), (a, b), (b, block.hi)] {
-                rows.extend(
+                rows.extend_from(
                     blocked
-                        .block_rows(&move_generator, lo, hi, &block.plays)
+                        .block_rows(&mut worker, &move_generator, lo, hi, &block.plays)
                         .unwrap(),
                 );
             }
@@ -6143,13 +6175,14 @@ mod tests {
         sequential.resume(&move_generator, 16).unwrap();
         threaded.resume(&move_generator, 16).unwrap();
         // each block split in two, as two workers would roll it out
+        let mut worker = blocked.block_worker().unwrap();
         while let Some(block) = blocked.next_block(16) {
             let mid = block.lo + (block.hi - block.lo) / 2;
-            let mut rows =
-                (blocked.block_rows(&move_generator, block.lo, mid, &block.plays)).unwrap();
-            rows.extend(
-                (blocked.block_rows(&move_generator, mid, block.hi, &block.plays)).unwrap(),
-            );
+            let mut rows = SimRows::new();
+            for (lo, hi) in [(block.lo, mid), (mid, block.hi)] {
+                let half = blocked.block_rows(&mut worker, &move_generator, lo, hi, &block.plays);
+                rows.extend_from(half.unwrap());
+            }
             blocked.absorb_block(&block, &rows).unwrap();
         }
         for (run, (simmer, off)) in sims.iter().zip(streams).enumerate() {
@@ -6242,13 +6275,14 @@ mod tests {
         blocked
             .begin_decision(&move_generator, &game_state, 0, &[])
             .unwrap();
+        let mut worker = blocked.block_worker().unwrap();
         while let Some(block) = blocked.next_block(32) {
             let mid = block.lo + (block.hi - block.lo) / 2;
-            let mut rows =
-                (blocked.block_rows(&move_generator, block.lo, mid, &block.plays)).unwrap();
-            rows.extend(
-                (blocked.block_rows(&move_generator, mid, block.hi, &block.plays)).unwrap(),
-            );
+            let mut rows = SimRows::new();
+            for (lo, hi) in [(block.lo, mid), (mid, block.hi)] {
+                let half = blocked.block_rows(&mut worker, &move_generator, lo, hi, &block.plays);
+                rows.extend_from(half.unwrap());
+            }
             blocked.absorb_block(&block, &rows).unwrap();
         }
         assert_eq!(
