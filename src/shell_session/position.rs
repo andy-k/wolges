@@ -187,6 +187,7 @@ impl Session {
                 lines: Vec::new(),
                 nonstandard: false,
                 position: Some(position),
+                file: None,
             });
             Ok(())
         })?;

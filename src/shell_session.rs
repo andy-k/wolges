@@ -342,7 +342,8 @@ fn last_each(racks: Vec<(usize, Vec<u8>)>) -> Vec<(usize, Vec<u8>)> {
 // the order set, each seat's last one counting), its moves, how many of them
 // the board shows, a rack given to the side to move who has not played yet,
 // the lines what-ifs cut away, whether it takes what the rules forbid
-// (nonstandard on), and the position typed in whole it starts from, if any
+// (nonstandard on), the position typed in whole it starts from, if any, and
+// the file gcg load read it from or gcg save last wrote it to, if any
 struct Game {
     seed: u64,
     start: Vec<(usize, Vec<u8>)>,
@@ -352,6 +353,7 @@ struct Game {
     lines: Vec<Line>, // the games what-ifs cut away, each whole
     nonstandard: bool,
     position: Option<position::Position>,
+    file: Option<std::path::PathBuf>,
 }
 
 // a copy made over another is made in its memory
@@ -367,6 +369,7 @@ impl Clone for Game {
             lines: self.lines.clone(),
             nonstandard: self.nonstandard,
             position: self.position.clone(),
+            file: self.file.clone(),
         }
     }
 
@@ -380,6 +383,7 @@ impl Clone for Game {
         self.lines.clone_from(&source.lines);
         self.nonstandard = source.nonstandard;
         self.position.clone_from(&source.position);
+        self.file.clone_from(&source.file);
     }
 }
 
@@ -1451,7 +1455,15 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "gcg save FILE [shown]",
-                "write the whole game to FILE, a new GCG file (without the bag order or seed), wherever it is shown; with shown, only the moves up to the one shown",
+                "write the whole game to FILE, a new GCG file or the game's own (without the bag order or seed), wherever it is shown, FILE then being the game's file; with shown, only the moves up to the one shown",
+            ),
+            (
+                "gcg save FILE [shown] replace",
+                "the same, written over any file FILE (replace and shown in either order)",
+            ),
+            (
+                "gcg save",
+                "write the whole game again to its file, the one gcg load read or gcg save last wrote (new, position, cgp load, and rules start a game with none)",
             ),
             (
                 "gcg load FILE",
@@ -2853,6 +2865,7 @@ impl Session {
                         lines: Vec::new(),
                         nonstandard: false,
                         position: None,
+                        file: None,
                     });
                     Ok(())
                 }) {
@@ -3848,34 +3861,55 @@ impl Session {
             }
             "gcg" => {
                 return match args {
-                    [save, path, shown @ ..]
-                        if save == "save" && (shown.is_empty() || shown == ["shown"]) =>
+                    [save, words @ ..]
+                        if save == "save" && let Some((path, shown, replace)) = gcg_save_words(words) =>
                     {
                         // the whole game wherever it is shown; with shown, the
                         // moves up to the one shown
                         let back =
                             (self.game.as_ref()).is_some_and(|game| game.at < game.turns.len());
-                        let text = if back && shown.is_empty() {
+                        let text = if back && !shown {
                             self.whole_gcg_text()?
                         } else {
                             self.gcg_text()?
                         };
-                        wolges::whole_file::write_whole(path, false, |file| {
+                        // the game's own file is written over, as is any file
+                        // with replace; another file is written only if new
+                        let own = self.game.as_ref().and_then(|game| game.file.clone());
+                        let (path, replace) = match path {
+                            Some(path) => (
+                                std::path::PathBuf::from(path),
+                                replace || own.is_some() && file_named(path) == own,
+                            ),
+                            None => (own.ok_or("gcg save FILE: this game has no file yet")?, true),
+                        };
+                        let path = path_to_write(path, replace);
+                        wolges::whole_file::write_whole(&path, replace, |file| {
                             Ok(file.write_all(text.as_bytes())?)
                         })?;
+                        let named = std::fs::canonicalize(&path)?;
+                        if let Some(game) = &mut self.game {
+                            game.file = Some(named);
+                        }
                         self.mark_saved();
                         Ok(())
                     }
                     [load, named @ ..] if load == "load" && let Some(source) = gcg_source(named) => {
                         let moves = gcg_moves(&gcg_decode(&gcg_bytes(&source)?)?)?;
                         self.load_moves(&moves)?;
+                        // a game read from a file has it as its own
+                        if let GcgSource::File(path) = &source
+                            && let Some(game) = &mut self.game
+                        {
+                            game.file = file_named(path);
+                        }
                         self.mark_saved();
                         Ok(())
                     }
                     [words, out, paths @ ..] if words == "words" && !paths.is_empty() => {
                         self.gcg_words(out, paths)
                     }
-                    _ => Err("gcg save FILE, gcg load FILE|URL, gcg load woogles ID, gcg load xt N, or gcg words OUT PATH..."
+                    _ => Err("gcg save [FILE [shown] [replace]], gcg load FILE|URL, gcg load woogles ID, gcg load xt N, or gcg words OUT PATH..."
                             .into()),
                 };
             }
@@ -7510,6 +7544,42 @@ fn unescaped(part: &str, plus: bool) -> Option<String> {
         .decode_utf8()
         .ok()?;
     Some(text.into_owned())
+}
+
+// gcg save's words after save: the file, if one is given, and whether shown
+// and replace follow it, in either order, each at most once
+fn gcg_save_words(words: &[String]) -> Option<(Option<&str>, bool, bool)> {
+    let Some((path, flags)) = words.split_first() else {
+        return Some((None, false, false));
+    };
+    let (mut shown, mut replace) = (false, false);
+    for flag in flags {
+        let seen = match flag.as_str() {
+            "shown" => &mut shown,
+            "replace" => &mut replace,
+            _ => return None,
+        };
+        if std::mem::replace(seen, true) {
+            return None;
+        }
+    }
+    Some((Some(path), shown, replace))
+}
+
+// the file a path names, its whole path with links followed, to tell whether
+// two paths name the same file; none while there is no such file
+fn file_named(path: &str) -> Option<std::path::PathBuf> {
+    std::fs::canonicalize(path).ok()
+}
+
+// the path a file is written at, whole (whole_file::write_whole): with
+// replace, the file its links lead to, so that a link written over still names
+// the file written; else the path itself, a new file
+fn path_to_write(path: std::path::PathBuf, replace: bool) -> std::path::PathBuf {
+    match replace {
+        true => std::fs::canonicalize(&path).unwrap_or(path),
+        false => path,
+    }
 }
 
 // the GCG file's bytes, read or fetched; a fetch failing is an error line
@@ -14091,6 +14161,81 @@ pub(crate) mod tests {
         let mut again = session();
         again.load_moves(&gcg_moves(&whole).unwrap()).unwrap();
         assert_eq!(again.gcg_text().unwrap(), whole);
+    }
+
+    // a game remembers the file gcg load read or gcg save last wrote, and gcg
+    // save alone writes it again; another file that is there is written over
+    // only with replace, and becomes the game's; a game started otherwise has
+    // no file
+    #[test]
+    fn gcg_save_writes_again_to_the_games_file() {
+        let dir = format!(
+            "{}/target/shell-gcg-save-{}",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = (format!("{dir}/first.gcg"), format!("{dir}/second.gcg"));
+        let no_file = |session: &mut Session| {
+            let e = run(session, "gcg save").unwrap_err();
+            assert_eq!(e.to_string(), "gcg save FILE: this game has no file yet");
+        };
+        let mut played = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AET"] {
+            run(&mut played, line).unwrap();
+        }
+        no_file(&mut played);
+        run(&mut played, &format!("gcg save {first}")).unwrap();
+        run(&mut played, "play pass").unwrap();
+        run(&mut played, "gcg save").unwrap();
+        let whole = played.gcg_text().unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), whole);
+        // the game's file named again is its own, written over
+        run(&mut played, "play pass").unwrap();
+        run(&mut played, &format!("gcg save {first}")).unwrap();
+        let whole = played.gcg_text().unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), whole);
+        // another file there is refused, and with replace written over, in
+        // either order with shown
+        std::fs::write(&second, "other").unwrap();
+        assert!(run(&mut played, &format!("gcg save {second}")).is_err());
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "other");
+        assert!(run(&mut played, &format!("gcg save {second} replace replace")).is_err());
+        run(&mut played, "goto 1").unwrap();
+        run(&mut played, &format!("gcg save {second} replace shown")).unwrap();
+        let shown = played.gcg_text().unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), shown);
+        run(&mut played, &format!("gcg save {second} shown replace")).unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), shown);
+        // the file replaced is now the game's, and the first is not
+        run(&mut played, "gcg save").unwrap();
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), whole);
+        assert!(run(&mut played, &format!("gcg save {first}")).is_err());
+        // a game loaded has the file it was read from
+        let mut loaded = session();
+        run(&mut loaded, &format!("gcg load {first}")).unwrap();
+        run(&mut loaded, "goto end").unwrap();
+        run(&mut loaded, "play pass").unwrap();
+        run(&mut loaded, "gcg save").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&first).unwrap(),
+            loaded.gcg_text().unwrap()
+        );
+        // a new game, a position, and a rules change start with no file
+        run(&mut loaded, "new 7").unwrap();
+        no_file(&mut loaded);
+        run(&mut loaded, &format!("gcg load {first}")).unwrap();
+        let line =
+            "15/15/15/15/15/15/15/7T7/7A7/15/15/15/15/15/15 AET/EE 12/3 0 -lex tiny -lm H8.(T)A 2";
+        run(&mut loaded, &format!("cgp load {line}")).unwrap();
+        no_file(&mut loaded);
+        run(&mut loaded, &format!("gcg load {first}")).unwrap();
+        run(&mut loaded, "rules english").unwrap();
+        run(&mut loaded, "new 7").unwrap();
+        no_file(&mut loaded);
+        std::fs::remove_file(&first).unwrap();
+        std::fs::remove_file(&second).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     // a game's moves are unsaved from when they change till they are written
