@@ -4690,7 +4690,7 @@ impl Session {
         )?;
         let turn = self.state.turn as usize;
         for (i, player) in self.state.players.iter().enumerate() {
-            write!(out, "player {} (", i + 1)?;
+            write!(out, "player {} {} (", i + 1, self.nickname(i))?;
             match self.seats[i] {
                 Seat::Human => write!(out, "human")?,
                 Seat::Given => write!(out, "given")?,
@@ -6310,6 +6310,11 @@ impl Session {
             state.next_turn()?;
         }
         Ok(text)
+    }
+
+    // a seat's nickname
+    fn nickname(&self, seat: usize) -> &str {
+        &self.names[seat].0
     }
 
     // a seat's names in GCG: its nickname and full name
@@ -10316,6 +10321,42 @@ pub(crate) mod tests {
             run(&mut session, &start).unwrap();
             assert_eq!(names(&session), ["ZedExample", "oppo"], "{start}");
         }
+    }
+
+    #[test]
+    #[inline]
+    fn the_score_lines_name_the_players_as_the_game_names_them() {
+        // the score lines under the board of a game loaded from text
+        let score_lines = |text: &str| {
+            let (mut session, said) = printing();
+            session.load_moves(&gcg_moves(text).unwrap()).unwrap();
+            said.lock().unwrap().clear();
+            session.live = true;
+            session.board_rows().unwrap();
+            let said = said.lock().unwrap().concat();
+            said.lines()
+                .filter(|line| line.starts_with("player "))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        // saved with the names every seat has at first, p1 and p2, which load
+        // back as they are
+        let mut first = session();
+        for line in GAME {
+            run(&mut first, line).unwrap();
+        }
+        let text = first.gcg_text().unwrap();
+        assert!(text.contains("\n#player1 p1 player 1\n"), "{text}");
+        let lines = score_lines(&text);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("player 1 p1 ("), "{lines:?}");
+        assert!(lines[1].starts_with("player 2 p2 ("), "{lines:?}");
+        // saved with names, they load back and show
+        run_split(&mut first, r#"nick 1 "Ann Example" --nick ann"#).unwrap();
+        run(&mut first, "nick 2 bob").unwrap();
+        let lines = score_lines(&first.gcg_text().unwrap());
+        assert!(lines[0].starts_with("player 1 ann ("), "{lines:?}");
+        assert!(lines[1].starts_with("player 2 bob ("), "{lines:?}");
     }
 
     #[test]
