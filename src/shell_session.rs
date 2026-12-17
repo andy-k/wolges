@@ -1036,11 +1036,11 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "Game and rules",
         &[
             (
-                "lexicon FILE",
-                "use the lexicon in FILE (a kwg or a kad, for any rules)",
+                "kwg FILE",
+                "use the word graph in FILE (a kwg or a kad, for any rules)",
             ),
             (
-                "leaves FILE [RACKS]",
+                "klv FILE [RACKS]",
                 "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks)",
             ),
             (
@@ -1299,7 +1299,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "prune FILE",
-                "write that graph, the lexicon's words the board shown can still take whatever the racks, to FILE, a new .kbwg file for lexicon to read",
+                "write that graph, the lexicon's words the board shown can still take whatever the racks, to FILE, a new .kbwg file for kwg to read",
             ),
         ],
     ),
@@ -1500,11 +1500,11 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "cap a sim's memory at GB gigabytes (0 for no cap, as at first), a sim under way starting again",
             ),
             (
-                "evict lexicon FILE",
-                "forget a lexicon read before, with what was built of it, its memory given back once nothing uses it (the one in use once another is)",
+                "evict kwg FILE",
+                "forget a word graph read before, with what was built of it, its memory given back once nothing uses it (the one in use once another is)",
             ),
             (
-                "evict leaves FILE [RACKS]",
+                "evict klv FILE [RACKS]",
                 "forget leaves read so before, the same",
             ),
         ],
@@ -1638,7 +1638,7 @@ impl Session {
         printer: Option<Printer>,
     ) -> error::Returns<Self> {
         let game_config = &game_config;
-        // no leave values, made once: "leaves -" and rules they do not fit
+        // no leave values, made once: "klv -" and rules they do not fit
         // both come back to this one
         let none = std::sync::Arc::new(klv::Klv::<kwg::Node24>::empty()?);
         let (events, inbox) = std::sync::mpsc::channel();
@@ -2872,7 +2872,7 @@ impl Session {
         // only after --file, --tiles-file, or --board-file, or joined to one
         // by =
         const NAMES_FILES: &[&str] = &[
-            "cd", "cgp", "evict", "gcg", "infer", "leaves", "lexicon", "prune", "save",
+            "cd", "cgp", "evict", "gcg", "infer", "klv", "kwg", "prune", "save",
         ];
         const PRESET_FILE_FLAGS: &[&str] = &["--file", "--tiles-file", "--board-file"];
         let home = |at: usize, word: &str| -> Option<String> {
@@ -2905,9 +2905,9 @@ impl Session {
         let args = &words[1..];
         // what is logged: an empty String logs the line as it was typed
         let logged = match words[0].as_str() {
-            "lexicon" => {
+            "kwg" => {
                 let [path] = args else {
-                    return Err("lexicon FILE".into());
+                    return Err("kwg FILE".into());
                 };
                 let kwg = match self.kwgs_read.get(path) {
                     Some(kwg) => kwg.clone(),
@@ -2934,11 +2934,11 @@ impl Session {
                 self.use_kwg(path, kwg)?;
                 String::new()
             }
-            "leaves" => {
+            "klv" => {
                 let (path, racks) = match args {
                     [path] => (path, None),
                     [path, racks] => (path, Some(racks)),
-                    _ => return Err("leaves FILE [RACKS], or - for none".into()),
+                    _ => return Err("klv FILE [RACKS], or - for none".into()),
                 };
                 // a rack table is read with its leaves, so it can only ever
                 // serve the leaves it came in with
@@ -4222,9 +4222,9 @@ impl Session {
 
     // play by these rules from here on: the game ends (its tiles were the old
     // rules'), the endgame solvers built for other rules go while the tables
-    // built for any rules stay, kept by them (the lexicon stays, read
-    // again by the next lexicon command if it is another alphabet's), and a
-    // lexicon or leaves with tiles or values the new rules cannot hold go too
+    // built for any rules stay, kept by them (the lexicon stays, read again by
+    // the next kwg command if it is another alphabet's), and a lexicon or
+    // leaves with tiles or values the new rules cannot hold go too
     fn use_rules(
         &mut self,
         game_config: std::sync::Arc<game_config::GameConfig>,
@@ -4267,7 +4267,7 @@ impl Session {
             self.kwg = None;
             writeln!(
                 self.out(),
-                "the lexicon has tiles these rules do not: none now (lexicon FILE for another)"
+                "the lexicon has tiles these rules do not: none now (kwg FILE for another)"
             )?;
         }
         // the lexicon kept, as the graph these rules need
@@ -4278,7 +4278,7 @@ impl Session {
             self.klv = self.klvs_read["-"].clone();
             writeln!(
                 self.out(),
-                "the leave values do not fit these rules: none now (leaves FILE for others)"
+                "the leave values do not fit these rules: none now (klv FILE for others)"
             )?;
         }
         Ok(())
@@ -4286,7 +4286,7 @@ impl Session {
 
     // the word graph, or an error saying to read one
     fn kwg(&self) -> error::Returns<&std::sync::Arc<kwg::Kwg<kwg::Node24>>> {
-        Ok(&self.kwg.as_ref().ok_or("no lexicon: lexicon FILE first")?.1)
+        Ok(&self.kwg.as_ref().ok_or("no kwg: kwg FILE first")?.1)
     }
 
     // the word graph's run letters, found as it was first used, held apart
@@ -4334,7 +4334,7 @@ impl Session {
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
         let vocab = &self.vocab()?;
-        let path = &self.kwg.as_ref().ok_or("no lexicon: lexicon FILE first")?.0;
+        let path = &self.kwg.as_ref().ok_or("no kwg: kwg FILE first")?.0;
         let kept = AnySolver::<TWO_SEATS>::kept(
             &mut self.endgame_solvers,
             &mut self.seats_endgame_solvers,
@@ -4375,7 +4375,7 @@ impl Session {
     where
         AnySolver<TWO_SEATS>: KeptSolvers,
     {
-        let path = &self.kwg.as_ref().ok_or("no lexicon: lexicon FILE first")?.0;
+        let path = &self.kwg.as_ref().ok_or("no kwg: kwg FILE first")?.0;
         AnySolver::<TWO_SEATS>::kept(&mut self.endgame_solvers, &mut self.seats_endgame_solvers)
             .insert(path.clone(), solver);
         Ok(())
@@ -4597,7 +4597,7 @@ impl Session {
     }
 
     fn vocabs(&self) -> error::Returns<Vocabs> {
-        let (path, kwg, _) = self.kwg.as_ref().ok_or("no lexicon: lexicon FILE first")?;
+        let (path, kwg, _) = self.kwg.as_ref().ok_or("no kwg: kwg FILE first")?;
         let key = (
             path.clone(),
             std::sync::Arc::as_ptr(&self.game_config).addr(),
@@ -8800,7 +8800,7 @@ pub(crate) mod tests {
         let other = std::sync::Arc::new(tiny_lexicon());
         session.kwgs_read.insert("other".into(), other.clone());
         session.use_kwg("other", other).unwrap();
-        run(&mut session, "evict lexicon tiny").unwrap();
+        run(&mut session, "evict kwg tiny").unwrap();
         assert!(made_gone.upgrade().is_none());
     }
 
@@ -9158,7 +9158,7 @@ pub(crate) mod tests {
     fn no_leaves_asked_for_are_the_sessions_one() {
         let mut session = session();
         let none = session.klv.clone();
-        run(&mut session, "leaves -").unwrap();
+        run(&mut session, "klv -").unwrap();
         assert!(std::sync::Arc::ptr_eq(&session.klv, &none));
     }
 
@@ -10813,7 +10813,7 @@ pub(crate) mod tests {
             run(&mut session, line).unwrap();
         }
         let text = session.gcg_text().unwrap();
-        for line in ["new 7", "lexicon tiny", "leaves -"] {
+        for line in ["new 7", "kwg tiny", "klv -"] {
             run(&mut session, "rack AETAETE").unwrap();
             run(&mut session, "sim 1").unwrap();
             assert!(session.sim.is_some(), "{line}");

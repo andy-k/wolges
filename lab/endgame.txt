@@ -60,12 +60,12 @@ catch an accidental value change in one pass. Without it, the existing
 hardcoded demo positions run exactly as before. Both commands play the game
 their options give (the options lab/leavegen.txt lists), auto with the word
 graph and the leaves as --kwg and --klv, and the batch mode with the word graph
-as --kwg-file, so a harvest of any two-player game is solved in that game:
+as --kwg too, so a harvest of any two-player game is solved in that game:
 
   cargo run --release --bin auto -- \
     --harvest endgames.txt --kwg CSW24.kwg --klv CSW24.klv2
   cargo run --release --bin endgame -- \
-    --batch endgames.txt --kwg-file CSW24.kwg
+    --batch endgames.txt --kwg CSW24.kwg
 
 
 TWO SEARCH SPEEDUPS
@@ -131,7 +131,7 @@ racks after the first move. They average unseen draws as they arise.
 SOLVING A REAL POSITION FROM THE COMMAND LINE
 
   cargo run --release --bin endgame -- \
-    --kwg-file CSW24.kwg --fen FEN --rack ADENOOO
+    --kwg CSW24.kwg --fen FEN --rack ADENOOO
 
 Give the board in FEN notation and the mover's rack. The solver fills the
 opponent's rack from the unseen tiles and treats the rest as the bag. It

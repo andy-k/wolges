@@ -103,9 +103,9 @@ fn read_klv_with_racks(
 struct SelfPlay {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(help = "player 1's leaves (- for none)")]
+    #[arg(value_name = "KLV1", help = "player 1's leaves (- for none)")]
     leave0: String,
-    #[arg(help = "player 2's leaves (- for none)")]
+    #[arg(value_name = "KLV2", help = "player 2's leaves (- for none)")]
     leave1: String,
     #[arg(help = "the games to play")]
     games: u64,
@@ -162,9 +162,9 @@ struct SelfPlay {
 struct Gilles {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(help = "player 1's leaves (- for none)")]
+    #[arg(value_name = "KLV1", help = "player 1's leaves (- for none)")]
     leave0: String,
-    #[arg(help = "player 2's leaves (- for none)")]
+    #[arg(value_name = "KLV2", help = "player 2's leaves (- for none)")]
     leave1: String,
     #[arg(help = "the games to play")]
     games: u64,
@@ -219,9 +219,9 @@ struct Gilles {
 struct Census {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(help = "player 1's leaves (- for none)")]
+    #[arg(value_name = "KLV1", help = "player 1's leaves (- for none)")]
     leave0: String,
-    #[arg(help = "player 2's leaves (- for none)")]
+    #[arg(value_name = "KLV2", help = "player 2's leaves (- for none)")]
     leave1: String,
     #[arg(help = "boards per generation, such as 3x256,2048")]
     boards: String,
@@ -536,7 +536,7 @@ impl Compare {
 struct HarvestBoards {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(help = "the leaves (- for none)")]
+    #[arg(value_name = "KLV", help = "the leaves (- for none)")]
     leave: String,
     #[arg(help = "the fen file to write")]
     out: String,
@@ -676,7 +676,7 @@ struct Position {
 struct Winpct {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(help = "the leaves both players use (- for none)")]
+    #[arg(value_name = "KLV", help = "the leaves both players use (- for none)")]
     leave: String,
     #[arg(help = "the raw sparse csv to write (- for stdout)")]
     out: String,
@@ -699,7 +699,7 @@ struct Winpct {
 struct WinpctEval {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(help = "the leaves both players use (- for none)")]
+    #[arg(value_name = "KLV", help = "the leaves both players use (- for none)")]
     leave: String,
     #[arg(help = "the win% table to score")]
     table: String,
@@ -763,7 +763,7 @@ struct Generate {
 struct Playability {
     #[arg(help = "the word graph (- for stdin)")]
     kwg: String,
-    #[arg(help = "the leaves (- for none)")]
+    #[arg(value_name = "KLV", help = "the leaves (- for none)")]
     leave: String,
     #[arg(help = "the games to play")]
     games: u64,

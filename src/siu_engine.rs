@@ -158,7 +158,7 @@ impl Engine {
                     "" | "-" | "none" => ("none".to_string(), "-".to_string()),
                     _ => (value.clone(), self.data_file(&value, &["klv2", "klv"])?),
                 };
-                self.run(&["leaves", &path])
+                self.run(&["klv", &path])
                     .map_err(|e| format!("data-not-found {value} {e}"))?;
                 self.leaves = id;
             }
@@ -207,7 +207,7 @@ impl Engine {
     // the lexicon in this file used from here on, read once
     fn use_lexicon(&mut self, path: &str) -> Result<(), String> {
         if self.read_lexicon.as_deref() != Some(path) {
-            self.run(&["lexicon", path])
+            self.run(&["kwg", path])
                 .map_err(|e| format!("data-not-found {path} {e}"))?;
             self.read_lexicon = Some(path.to_string());
         }
