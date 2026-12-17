@@ -1784,6 +1784,9 @@ fn generate_autoplay_logs<
                     game_id.push(BASE62[(num_prior_games / 62 % 62) as usize] as char);
                     game_id.push(BASE62[(num_prior_games % 62) as usize] as char);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
+                    // who goes first is drawn, as the tiles are
+                    let went_first = rng.random_range(0..game_config.num_players());
+                    game_state.turn = went_first;
                     let ended = loop {
                         let old_bag_len = game_state.bag.len();
                         if !WRITE_LOGS && old_bag_len == 0 {
@@ -2042,7 +2045,7 @@ fn generate_autoplay_logs<
                                 &final_scores_pts,
                                 &num_bingos,
                                 &num_turns,
-                                &player_aliases[0],
+                                &player_aliases[went_first as usize],
                             ))
                             .unwrap();
                     }
