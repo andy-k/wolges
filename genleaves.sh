@@ -45,7 +45,7 @@ options (each switch, a flag with no value, also takes its twin: --no-full for
   --threads N   worker threads for every leave run (default: every core)
   --seed SEED   fix each generation's seed: SEED for the first, one more for
                 each after it (default: each picks one and prints it)
-  --gilles      collect samples via gillesb board-sampling instead
+  --gilles      collect samples via GillesB board sampling instead
                 of autoplay. each count is a number of games.
   --census      collect samples via census board sampling instead of
                 autoplay: a board from each game, every full rack drawable
