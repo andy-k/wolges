@@ -8,10 +8,10 @@ impl Session {
     // shares of what was built of it: its vocabs, its endgame solvers, its
     // letters' runs, an ended sim's driver, the last threats question that
     // walks it, and the last endgame of it; its memory goes once nothing holds
-    // a share, the one in use going when another is read. evict klv FILE
-    // [RACKS]: leaves read so before the same, with an ended sim's driver and
-    // the inference tables weighed by them; none (-) stays, as the rules fall
-    // back to it. Read again, either is as if never read
+    // a share, the one in use going when another is read. evict klv of a file
+    // (and its racks file, if given): leaves read so before the same, with an
+    // ended sim's driver; none (-) stays, as the rules fall back to it. Read
+    // again, either is as if never read
     pub(super) fn evict_command(&mut self, what: &commands::Evict) -> error::Returns<()> {
         match what {
             commands::Evict::Kwg { file } => self.evict_lexicon(file),
@@ -70,12 +70,6 @@ impl Session {
         {
             self.sim_kept = None;
         }
-        if (self.infer_tables.as_ref()).is_some_and(|(made_for, _)| made_for[1] == addr) {
-            self.infer_tables = None;
-        }
-        if (self.bot_leaves.as_ref()).is_some_and(|(made_for, _)| made_for[1] == addr) {
-            self.bot_leaves = None;
-        }
         Ok(())
     }
 }
@@ -127,9 +121,9 @@ mod tests {
         session
             .klvs_read
             .insert(("held".into(), None), read.clone());
-        session.klv = read;
+        session.use_klv(read);
         session.kept_leaves().unwrap();
-        session.klv = session.klvs_read[&super::no_leaves()].clone();
+        session.use_klv(session.klvs_read[&super::no_leaves()].clone());
         run(&mut session, "evict klv held").unwrap();
         assert!(!session.klvs_read.contains_key(&("held".into(), None)));
         session.kept_leaves().unwrap();
