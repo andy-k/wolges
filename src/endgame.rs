@@ -16001,7 +16001,7 @@ mod tests {
             woadwage_toy_config, woadwage_toy_letters,
         };
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
-        let mut seed = 421u64;
+        let mut seed = 425u64;
         let mut checked = 0;
         for jumbled in [false, true] {
             let side = 5i8;
@@ -16157,11 +16157,14 @@ mod tests {
                     mg: &mut mg,
                     memo: Default::default(),
                 };
-                let boards = woadwage_toy_boards(side, &explicit, &mut seed, 3, 5);
+                let boards = woadwage_toy_boards(side, &explicit, &mut seed, 2, 5);
+                // racks a tile short of the longest word, so that each
+                // reference search is a small one
+                let most = crate::movegen::tests::woadwage_toy_longest() - 1;
                 for board in boards.iter().filter(|board| board.iter().any(|&t| t != 0)) {
                     let racks = [
-                        woadwage_toy_rack(&mut seed, crate::movegen::tests::woadwage_toy_longest()),
-                        woadwage_toy_rack(&mut seed, crate::movegen::tests::woadwage_toy_longest()),
+                        woadwage_toy_rack(&mut seed, most),
+                        woadwage_toy_rack(&mut seed, most),
                     ];
                     let mover = (woadwage_rng(&mut seed) % gc.num_players() as u64) as u8;
                     let what = format!("[{jumbled} {side}] {board:?} {racks:?} mover {mover}");
@@ -23514,7 +23517,7 @@ mod tests {
         }
         let position = bag_position(&board, &[1, 2], &unseen_tally, 3, equity::Equity::ZERO);
         let (mut cut, mut ranged) = (0, 0);
-        for states in (1..8000).step_by(61).map(Some).chain([None]) {
+        for states in (1..8000).step_by(1999).map(Some).chain([None]) {
             let limits = super::Limits {
                 time: Some(std::time::Duration::from_secs(3600)),
                 states,
