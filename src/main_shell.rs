@@ -9,6 +9,7 @@ mod shell_session;
 mod siu_engine;
 
 use rustyline::ExternalPrinter as _;
+use shell_session::commands::{Command, Killed};
 use std::io::{IsTerminal, Write};
 
 // --help says what the shell takes, --version which commit it was built from
@@ -355,31 +356,40 @@ fn run_line(
         }
     };
     let ran = (|| -> error::Returns<bool> {
-        match strings[0].as_str() {
-            "help" => {
+        // the line read as its command, once: clap's help for it shown as
+        // asked, and a line that is no command refused
+        let Some((line, command)) = session.read(line, &strings, typed)? else {
+            return Ok(true);
+        };
+        match &command {
+            Command::Help { words } => {
                 let size = TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
-                let word = (strings.len() > 1).then(|| strings[1..].join(" "));
+                let word = (!words.is_empty()).then(|| words.join(" "));
+                let width = usize::try_from(size >> 32).unwrap_or(0);
+                // help alone says first what holds for every command
+                if word.is_none() {
+                    let twins = wolges::flags::TWINS_HELP.replace("SWITCH", "cuts");
+                    write_wrapped(&mut session.out(), &twins, width)?;
+                    writeln!(session.out())?;
+                }
                 write_help(
                     &mut session.out(),
                     shell_session::COMMANDS,
                     word.as_deref(),
-                    usize::try_from(size >> 32).unwrap_or(0),
+                    width,
                 )?;
             }
             // typed at a terminal, it asks before leaving moves not saved;
             // from a file or a pipe it leaves as it is told
-            "exit" if typed && shell.terminal && !asked && session.unsaved() => {
+            Command::Exit if typed && shell.terminal && !asked && session.unsaved() => {
                 writeln!(
                     session.out(),
                     "the game has changes not saved; exit again to leave"
                 )?;
                 shell.asked = true;
             }
-            "exit" => return Ok(false),
-            "size" => {
-                if strings.len() != 1 {
-                    return Err("size takes nothing more".into());
-                }
+            Command::Exit => return Ok(false),
+            Command::Size => {
                 let size = TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
                 let mut out = session.out();
                 match (size >> 32, size & u64::from(u32::MAX)) {
@@ -387,10 +397,7 @@ fn run_line(
                     (columns, rows) => writeln!(out, "{columns} columns, {rows} rows")?,
                 }
             }
-            "source" | "." => {
-                let [_, name] = &strings[..] else {
-                    return Err("source FILE, or . FILE".into());
-                };
+            Command::Source { file: name } => {
                 // a file named from ~ or ~user is read from that home
                 // directory
                 let path = shell_session::home_path(name)
@@ -425,7 +432,7 @@ fn run_line(
                     }
                 }
             }
-            "ps" => {
+            Command::Ps => {
                 let mut rows = session.job_rows()?;
                 for (at, file) in shell.files.iter().enumerate() {
                     let state = if at == 0 { "running" } else { "waiting" };
@@ -443,9 +450,9 @@ fn run_line(
                     writeln!(out, "{row}")?;
                 }
             }
-            "kill" if strings.len() == 2 && strings[1] == "done" => session.kill_done_jobs()?,
-            "kill" => {
-                let n = job_number(&strings, "kill N|done")?;
+            Command::Kill { n: Killed::Done } => session.kill_done_jobs()?,
+            Command::Kill { n: Killed::Job(n) } => {
+                let n = *n;
                 match shell.files.iter().position(|file| file.number == n) {
                     Some(at) => {
                         if let Some(file) = shell.files.remove(at)
@@ -461,8 +468,8 @@ fn run_line(
             // as a terminal's shell brings a job to the foreground: the
             // current job, and the lines after wait for its end, Ctrl-C
             // stopping it
-            "fg" => {
-                let n = job_number(&strings, "fg N")?;
+            Command::Fg { n } => {
+                let n = *n;
                 session.fg_job(n)?;
                 if session.job_running(n) {
                     match (typed, shell.files.front_mut()) {
@@ -471,7 +478,7 @@ fn run_line(
                     }
                 }
             }
-            "bg" => {
+            Command::Bg => {
                 let file = shell.files.front_mut();
                 let job = file.and_then(|file| match file.waiting.take() {
                     Some(Waiting::Job(n)) => Some(n),
@@ -483,45 +490,38 @@ fn run_line(
                 let n = job.ok_or("no line of a file runs to send to the background")?;
                 writeln!(session.out(), "job {n} runs in the background")?;
             }
-            "wait" => {
-                let waiting = match &strings[1..] {
-                    [] => Waiting::Jobs,
-                    [_] => {
-                        let n = job_number(&strings, "wait [N]")?;
+            Command::Wait { n } => {
+                let waiting = match *n {
+                    None => Waiting::Jobs,
+                    Some(n) => {
                         if !session.has_job(n) && !shell.files.iter().any(|file| file.number == n) {
                             return Err(format!("no job {n}").into());
                         }
                         Waiting::Job(n)
                     }
-                    _ => return Err("wait [N]".into()),
                 };
                 match (typed, shell.files.front_mut()) {
                     (false, Some(file)) => file.waiting = Some(waiting),
                     _ => shell.waiting = Some(waiting),
                 }
             }
-            "sleep" => {
-                let [_, seconds] = &strings[..] else {
-                    return Err("sleep SECONDS".into());
-                };
-                let seconds = seconds_of(seconds).map_err(|_| "sleep SECONDS")?;
+            Command::Sleep { seconds } => {
+                let seconds = seconds_of(*seconds).map_err(|_| "sleep SECONDS")?;
                 let until = Waiting::Until(std::time::Instant::now() + seconds);
                 match (typed, shell.files.front_mut()) {
                     (false, Some(file)) => file.waiting = Some(until),
                     _ => shell.waiting = Some(until),
                 }
             }
-            "timeout" => {
-                let [_, seconds, command @ ..] = &strings[..] else {
-                    return Err("timeout SECONDS COMMAND".into());
-                };
-                let after = seconds_of(seconds).map_err(|_| "timeout SECONDS COMMAND")?;
-                if command.is_empty() {
-                    return Err("timeout SECONDS COMMAND".into());
-                }
+            Command::Timeout { seconds, command } => {
+                let after = seconds_of(*seconds).map_err(|_| "timeout SECONDS COMMAND")?;
                 // its words quoted as typed, so that the line logged splits
                 // back into them
-                let line = shell_words::join(command);
+                let Some((line, command)) =
+                    session.read(&shell_words::join(command), command, typed)?
+                else {
+                    return Ok(true);
+                };
                 // a command that runs here, not as a job (any command with no
                 // terminal), is stopped once the time has passed, as Ctrl-C
                 // stops it
@@ -534,7 +534,7 @@ fn run_line(
                         shell_session::raise(stop);
                     }
                 });
-                let started = session.run(&line, command, typed);
+                let started = session.run(&line, &command, typed);
                 drop(ended);
                 watch.join().map_err(|_| "timeout's clock failed")?;
                 stop.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -547,8 +547,8 @@ fn run_line(
             }
             _ => {
                 let started = match in_background {
-                    true => session.run_in_background(line, &strings, typed)?,
-                    false => session.run(line, &strings, typed)?,
+                    true => session.run_in_background(&line, &command, typed)?,
+                    false => session.run(&line, &command, typed)?,
                 };
                 if let Some(n) = started {
                     wait_for(shell, n);
@@ -598,38 +598,45 @@ fn write_help(
                 headed = true;
             }
             found = true;
-            let row = format!("{command}  {what}");
-            if width == 0 {
-                writeln!(out, "{row}")?;
-                continue;
-            }
-            // the columns the line holds so far, whether the row has no word
-            // yet, and the spaces before the next word
-            let (mut used, mut bare, mut spaces) = (0, true, 0);
-            for piece in row.split(' ') {
-                if piece.is_empty() {
-                    spaces += 1;
-                    continue;
-                }
-                let length = piece.chars().count();
-                if bare {
-                    write!(out, "{piece}")?;
-                    used += length;
-                } else if used + spaces + 1 + length <= width {
-                    write!(out, "{:spaces$} {piece}", "")?;
-                    used += spaces + 1 + length;
-                } else {
-                    write!(out, "\n  {piece}")?;
-                    used = 2 + length;
-                }
-                (bare, spaces) = (false, 0);
-            }
-            writeln!(out)?;
+            write_wrapped(out, &format!("{command}  {what}"), width)?;
         }
     }
     if let (Some(word), false) = (word, found) {
         writeln!(out, "no command names {word}")?;
     }
+    Ok(())
+}
+
+// a line of help wrapped at its spaces to width columns, its later lines
+// indented two, a word longer than a line on a line of its own; unwrapped
+// where the width is zero (not a terminal)
+fn write_wrapped(out: &mut impl Write, row: &str, width: usize) -> error::Returns<()> {
+    if width == 0 {
+        writeln!(out, "{row}")?;
+        return Ok(());
+    }
+    // the columns the line holds so far, whether the row has no word yet, and
+    // the spaces before the next word
+    let (mut used, mut bare, mut spaces) = (0, true, 0);
+    for piece in row.split(' ') {
+        if piece.is_empty() {
+            spaces += 1;
+            continue;
+        }
+        let length = piece.chars().count();
+        if bare {
+            write!(out, "{piece}")?;
+            used += length;
+        } else if used + spaces + 1 + length <= width {
+            write!(out, "{:spaces$} {piece}", "")?;
+            used += spaces + 1 + length;
+        } else {
+            write!(out, "\n  {piece}")?;
+            used = 2 + length;
+        }
+        (bare, spaces) = (false, 0);
+    }
+    writeln!(out)?;
     Ok(())
 }
 
@@ -654,14 +661,6 @@ fn in_background(line: &str) -> Option<&str> {
     };
     // not && (before itself ending so), and some command before the &
     (ended && !shorter.is_empty() && in_background(before).is_none()).then_some(before)
-}
-
-// the job number a command gives, N of its usage
-fn job_number(strings: &[String], usage: &str) -> error::Returns<usize> {
-    match strings {
-        [_, n] => Ok(n.parse::<usize>().map_err(|_| usage.to_string())?),
-        _ => Err(usage.into()),
-    }
 }
 
 // run a line of ! (the command after it, empty for a bare !) through the
@@ -697,10 +696,8 @@ fn bang(command: &str) -> error::Returns<std::process::ExitStatus> {
 }
 
 // a time given in seconds, as a sleep or a timeout takes it
-fn seconds_of(seconds: &str) -> error::Returns<std::time::Duration> {
-    Ok(std::time::Duration::try_from_secs_f64(
-        seconds.parse::<f64>()?,
-    )?)
+fn seconds_of(seconds: f64) -> error::Returns<std::time::Duration> {
+    Ok(std::time::Duration::try_from_secs_f64(seconds)?)
 }
 
 // what Ctrl-C does (main's handler): while a line typed runs here (typing), it

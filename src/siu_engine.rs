@@ -10,6 +10,7 @@ use std::io::{BufRead as _, Write as _};
 use wolges::error;
 
 use super::shell_session;
+use shell_session::commands::{ChallengeRule, Command, Per};
 use shell_session::siu;
 
 // the options it takes: each one's name and its line in the handshake, where
@@ -158,21 +159,29 @@ impl Engine {
                     "" | "-" | "none" => ("none".to_string(), "-".to_string()),
                     _ => (value.clone(), self.data_file(&value, &["klv2", "klv"])?),
                 };
-                self.run(&["klv", &path])
+                let line = format!("klv {path}");
+                let command = Command::Klv {
+                    file: path,
+                    racks: None,
+                };
+                self.run(&line, &command)
                     .map_err(|e| format!("data-not-found {value} {e}"))?;
                 self.leaves = id;
             }
             "challengerule" => {
-                let rule = match value.to_ascii_lowercase().as_str() {
-                    "single" => "single",
-                    "double" => "double",
-                    "triple" => "triple",
-                    "five_point" => "bonus 5 word",
-                    "ten_point" => "bonus 10 word",
+                let bonus = |points| ChallengeRule::Bonus {
+                    points,
+                    per: Some(Per::Word),
+                };
+                let (rule, said) = match value.to_ascii_lowercase().as_str() {
+                    "single" => (ChallengeRule::Single, "single"),
+                    "double" => (ChallengeRule::Double, "double"),
+                    "triple" => (ChallengeRule::Triple, "triple"),
+                    "five_point" => (bonus(5), "bonus 5 word"),
+                    "ten_point" => (bonus(10), "bonus 10 word"),
                     _ => return Err(format!("bad-option ChallengeRule {value}")),
                 };
-                let words = std::iter::once("challenges").chain(rule.split(' '));
-                self.run(&words.collect::<Vec<_>>())
+                self.run(&format!("challenges {said}"), &Command::Challenges { rule })
                     .map_err(|e| format!("bad-option {e}"))?;
             }
             "threads" => {
@@ -207,20 +216,19 @@ impl Engine {
     // the lexicon in this file used from here on, read once
     fn use_lexicon(&mut self, path: &str) -> Result<(), String> {
         if self.read_lexicon.as_deref() != Some(path) {
-            self.run(&["kwg", path])
+            let command = Command::Kwg {
+                file: path.to_string(),
+            };
+            self.run(&format!("kwg {path}"), &command)
                 .map_err(|e| format!("data-not-found {path} {e}"))?;
             self.read_lexicon = Some(path.to_string());
         }
         Ok(())
     }
 
-    // a command of the session, as if from a file
-    fn run(&mut self, words: &[&str]) -> error::Returns<()> {
-        let words = words
-            .iter()
-            .map(|word| word.to_string())
-            .collect::<Vec<_>>();
-        self.session().run(&words.join(" "), &words, false)?;
+    // a command of the session, logged as line, as if from a file
+    fn run(&mut self, line: &str, command: &Command) -> error::Returns<()> {
+        self.session().run(line, command, false)?;
         Ok(())
     }
 

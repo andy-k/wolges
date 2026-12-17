@@ -63,6 +63,7 @@ impl Session {
                     2
                 }
                 [word, seconds, ..] if word == "endgame" && seconds.parse::<f64>().is_ok() => {
+                    let seconds = seconds.parse::<f64>().map_err(|_| USAGE)?;
                     options.endgame = true;
                     options.endgame_time = Some(crate::seconds_of(seconds).map_err(|_| USAGE)?);
                     2

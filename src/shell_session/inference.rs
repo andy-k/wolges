@@ -56,15 +56,7 @@ impl Session {
     // tiles unseen alone, the tiles unseen being those its watcher cannot see:
     // not on the board, nor, but for an annotator's (infer public), on the
     // side to move's rack
-    pub(super) fn infer_show(
-        &mut self,
-        args: &[String],
-        out: &mut impl Write,
-    ) -> error::Returns<()> {
-        let [_, n] = args else {
-            return Err("infer show N".into());
-        };
-        let n = n.parse::<usize>().map_err(|_| "infer show N")?;
+    pub(super) fn infer_show(&mut self, n: usize, out: &mut impl Write) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -188,25 +180,9 @@ impl Session {
     // infer fuzz FUZZ: how fast, in points of equity, a rack that could have
     // made a move grows less likely as its best play beats the move by more
     // (infer::FUZZ at first)
-    pub(super) fn infer_fuzz_setting(&mut self, args: &[String]) -> error::Returns<()> {
-        const USAGE: &str = "infer fuzz FUZZ, FUZZ 0 or more";
-        let [_, fuzz] = args else {
-            return Err(USAGE.into());
-        };
-        let fuzz = fuzz.parse::<f64>().map_err(|_| USAGE)?;
+    pub(super) fn infer_fuzz_setting(&mut self, fuzz: f64) -> error::Returns<()> {
         infer::equity_fuzz(fuzz)?;
         self.infer_fuzz = fuzz;
-        Ok(())
-    }
-
-    // infer passes on|off: whether a pass weighs the racks too, as a placement
-    // or an exchange does (off at first)
-    pub(super) fn infer_passes_setting(&mut self, args: &[String]) -> error::Returns<()> {
-        self.weigh_passes = match args {
-            [_, on] if on == "on" => true,
-            [_, off] if off == "off" => false,
-            _ => return Err("infer passes on|off".into()),
-        };
         Ok(())
     }
 }
@@ -243,7 +219,6 @@ mod tests {
         assert!(!session.kept_leaves().unwrap().is_empty());
         run(&mut session, "infer passes off").unwrap();
         assert!(session.kept_leaves().unwrap().is_empty());
-        assert!(run(&mut session, "infer passes maybe").is_err());
     }
 
     // AT taken back: inferred as the play it placed, each leave holding its A
@@ -271,8 +246,7 @@ mod tests {
             run(&mut session, line).unwrap();
         }
         let mut out = Vec::new();
-        let args = ["show".to_string(), "2".to_string()];
-        session.infer_show(&args, &mut out).unwrap();
+        session.infer_show(2, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let lines = text.lines().collect::<Vec<_>>();
         let count = session.inferred().unwrap().unwrap().1.leaves.len();
@@ -285,8 +259,6 @@ mod tests {
             lines.iter().any(|line| line.starts_with("   A held")),
             "{text}"
         );
-        assert!(run(&mut session, "infer show x").is_err());
-        assert!(run(&mut session, "infer show").is_err());
     }
 
     // AT's inference exported, then imported: the same leaves, with the same
