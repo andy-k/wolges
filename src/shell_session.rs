@@ -4597,17 +4597,32 @@ impl Session {
         self.move_rows(&mut self.out())
     }
 
+    // the main word of the last play of tiles before the position shown, to be
+    // marked on the board: a pass, an exchange, or a challenge since leaves it
+    // marked, and a phony taken back marks the play before it
+    fn last_play(&self) -> Option<display::LastPlay> {
+        let game = self.game.as_ref()?;
+        let turns = game.turns.get(..game.at)?.iter().rev();
+        let play = turns
+            .map(|turn| turn.played())
+            .find(|play| matches!(**play, movegen::Play::Place { .. }))?;
+        let layout = self.game_config.board_layout();
+        display::LastPlay::of(layout, &self.state.board_tiles, &play)
+    }
+
     // the board, then a row a player (its seat, score, and rack), and the
     // tiles the side to move has not seen
     fn board_rows(&self) -> error::Returns<()> {
         let mut out = self.out();
         let alphabet = self.game_config.alphabet();
+        let layout = self.game_config.board_layout();
         display::write_board_labeled(
             &mut std::io::stdout(),
             alphabet,
-            self.game_config.board_layout(),
+            layout,
             &self.state.board_tiles,
             self.flipped(),
+            self.last_play(),
         )?;
         let turn = self.state.turn as usize;
         for (i, player) in self.state.players.iter().enumerate() {
@@ -12700,6 +12715,102 @@ pub(crate) mod tests {
         let mut third = session();
         third.load_moves(&gcg_moves(&text).unwrap()).unwrap();
         assert_eq!(snapshot(&third), snapshot(&first));
+    }
+
+    // the board marks the last play of tiles before the position shown: a pass
+    // and an exchange since leave it marked, a phony taken back marks the play
+    // before it, and going back and forth moves the mark along
+    #[test]
+    fn the_board_marks_the_last_play() {
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            None
+        );
+        let across = Some((false, 7, 6, 8));
+        run(&mut session, "rack AETAETE").unwrap();
+        run(&mut session, "play 8G AET").unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            across
+        );
+        run(&mut session, "play pass").unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            across
+        );
+        let alphabet = &session.game_config.alphabet().clone();
+        let rack = session.state.current_player().rack.clone();
+        let one = alphabet.fmt_rack(&rack[..1]).to_string();
+        run(&mut session, &format!("play exch {one}")).unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            across
+        );
+        // down through the A of 8G, its squares above and below it
+        run(&mut session, "nonstandard on").unwrap();
+        run(&mut session, "rack TEAAEEE").unwrap();
+        run(&mut session, "play G7 TAE").unwrap();
+        let down = Some((true, 6, 6, 8));
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            down
+        );
+        run(&mut session, "withdraw").unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            across
+        );
+        run(&mut session, "goto 0").unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            None
+        );
+        run(&mut session, "goto 1").unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            across
+        );
+        run(&mut session, "goto end").unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            across
+        );
+        run(&mut session, "rack TEAAEEE").unwrap();
+        run(&mut session, "play G7 TAE").unwrap();
+        run(&mut session, "back").unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            across
+        );
+        run(&mut session, "forward").unwrap();
+        assert_eq!(
+            session
+                .last_play()
+                .map(|l| (l.down, l.lane, l.first, l.last)),
+            down
+        );
     }
 
     // goto end shows the last move
