@@ -1034,6 +1034,8 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
     let mut game_state = game_state::GameState::new(game_config);
     game_state.reset_and_draw_tiles(game_config, &mut rng);
+    // who goes first, drawn from the game's own stream, as autoplay draws it
+    game_state.turn = rng.random_range(0..game_config.num_players());
     let mut tally = Vec::new();
     let mut final_scores = vec![0i32; game_config.num_players() as usize];
     // the reference's driver and the decision's, made once
@@ -1121,7 +1123,12 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
         game_state.play(game_config, &mut rng, &static_best)?;
         match game_state.check_game_ended(game_config, &mut final_scores)? {
             game_state::CheckGameEnded::NotEnded => game_state.next_turn()?,
-            _ => game_state.reset_and_draw_tiles(game_config, &mut rng),
+            _ => {
+                game_state.reset_and_draw_tiles(game_config, &mut rng);
+                // who goes first, drawn from the game's own stream, as
+                // autoplay draws it
+                game_state.turn = rng.random_range(0..game_config.num_players());
+            }
         }
     }
     Ok(tally)
@@ -1424,6 +1431,9 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                     }
                     let mut rng = GameRng::from_stream(seed, game_idx);
                     game_state.reset_and_draw_tiles(game_config, &mut rng);
+                    // who goes first, drawn from the game's own stream, as
+                    // autoplay draws it
+                    game_state.turn = rng.random_range(0..game_config.num_players());
                     let mut num_turns = 0u32;
                     loop {
                         let is_mover = game_state.turn == 0;
@@ -1786,6 +1796,9 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     }
                     let mut rng = GameRng::from_stream(seed, game_idx);
                     game_state.reset_and_draw_tiles(game_config, &mut rng);
+                    // who goes first, drawn from the game's own stream, as
+                    // autoplay draws it
+                    game_state.turn = rng.random_range(0..game_config.num_players());
                     let mut num_turns = 0u32;
                     loop {
                         let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, klv);
@@ -2466,6 +2479,9 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     let (seed_at, game) = (job / num_games, job % num_games);
                     let mut rng = GameRng::from_stream(seed.wrapping_add(seed_at), game);
                     game_state.reset_and_draw_tiles_double_ended(game_config, &mut rng);
+                    // who goes first, drawn from the game's own stream, as
+                    // autoplay draws it
+                    game_state.turn = rng.random_range(0..game_config.num_players());
                     loop {
                         let bag = game_state.bag.len();
                         let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, klv);
