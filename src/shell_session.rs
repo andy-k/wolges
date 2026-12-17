@@ -1416,6 +1416,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "write the inference infer show shows to FILE, a new file, for infer import to read",
             ),
             (
+                "infer export FILE replace",
+                "the same, written over any file FILE",
+            ),
+            (
                 "infer import FILE",
                 "read an inference infer export wrote, and say how many leaves it holds",
             ),
@@ -1596,6 +1600,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (
                 "gcg words OUT PATH...",
                 "write to OUT, a new file, a line for each word each move of the GCG files (or a directory's .gcg files) formed",
+            ),
+            (
+                "gcg words OUT replace PATH...",
+                "the same, written over any file OUT",
             ),
             (
                 "cgp load CGP",
@@ -3792,10 +3800,12 @@ impl Session {
                 return self.infer_show(args, &mut out);
             }
             "infer" if args.first().is_some_and(|word| word == "export") => {
-                let [_, path] = args else {
-                    return Err("infer export FILE".into());
+                let (path, replace) = match args {
+                    [_, path] => (path, false),
+                    [_, path, replace] if replace == "replace" => (path, true),
+                    _ => return Err("infer export FILE [replace]".into()),
                 };
-                return self.infer_export(path);
+                return self.infer_export(path, replace);
             }
             "infer" if args.first().is_some_and(|word| word == "import") => {
                 let [_, path] = args else {
@@ -4170,10 +4180,15 @@ impl Session {
                         }
                         Ok(())
                     }
-                    [words, out, paths @ ..] if words == "words" && !paths.is_empty() => {
-                        self.gcg_words(out, paths)
+                    [words, out, replace, paths @ ..]
+                        if words == "words" && replace == "replace" && !paths.is_empty() =>
+                    {
+                        self.gcg_words(out, true, paths)
                     }
-                    _ => Err("gcg save [FILE [shown] [replace]], gcg load FILE|URL, gcg load woogles ID, gcg load xt N, or gcg words OUT PATH..."
+                    [words, out, paths @ ..] if words == "words" && !paths.is_empty() => {
+                        self.gcg_words(out, false, paths)
+                    }
+                    _ => Err("gcg save [FILE [shown] [replace]], gcg load FILE|URL, gcg load woogles ID, gcg load xt N, or gcg words OUT [replace] PATH..."
                             .into()),
                 };
             }
@@ -7198,12 +7213,12 @@ impl Session {
     }
 
     // write the words each move of GCG files formed (paths, each a file or a
-    // directory whose .gcg files are read in name order) to out, a new file, a
-    // line a word as write_words writes them. Each file is read as
-    // words_of_gcg reads one, leaving this game untouched, and its name is
-    // printed; a file that does not load prints where it stopped, keeps the
-    // words of the moves before, and the next file goes on
-    fn gcg_words(&mut self, out: &str, paths: &[String]) -> error::Returns<()> {
+    // directory whose .gcg files are read in name order) to out, a new file
+    // unless replace, a line a word as write_words writes them. Each file is
+    // read as words_of_gcg reads one, leaving this game untouched, and its
+    // name is printed; a file that does not load prints where it stopped,
+    // keeps the words of the moves before, and the next file goes on
+    fn gcg_words(&mut self, out: &str, replace: bool, paths: &[String]) -> error::Returns<()> {
         let mut files = Vec::new();
         for path in paths {
             if std::fs::metadata(path)?.is_dir() {
@@ -7220,7 +7235,8 @@ impl Session {
                 files.push(std::path::PathBuf::from(path));
             }
         }
-        wolges::whole_file::write_whole(out, false, |written| {
+        let out = path_to_write(out.into(), replace);
+        wolges::whole_file::write_whole(out, replace, |written| {
             let mut stdout = self.out();
             for (k, file) in (1..).zip(&files) {
                 let name = file.display().to_string();
