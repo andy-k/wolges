@@ -1116,7 +1116,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "start a new game as new does, its players keeping this game's names",
             ),
             (
-                "position FEN scores POINTS POINTS turn N zeros ZEROS passes PASSES exchanges EXCHANGES EXCHANGES [seed SEED]",
+                "position FEN --scores POINTS POINTS --turn N --zeros ZEROS --passes PASSES --exchanges EXCHANGES EXCHANGES [--seed SEED]",
                 "start a new game from a position typed in whole: FEN its rows top to bottom, a / between rows, each its tiles (a blank in lowercase) and a number for each run of empty squares; each player's score; player N to move; the scoreless turns and the passes in a row so far; and the exchanges each player has made; its racks dealt from a bag shuffled from SEED (a random one if not given), rack setting them as at any game's start",
             ),
             (
@@ -3189,7 +3189,7 @@ impl Session {
                 self.use_rules(std::sync::Arc::new(game_config))?;
                 String::new()
             }
-            Command::Position(rest) => self.position_command(&rest.words)?,
+            Command::Position(typed) => self.position_command(typed)?,
             Command::New { same, seed } => {
                 // with --same, the players keep this game's names; else they
                 // take their default names
@@ -6569,7 +6569,7 @@ impl Session {
         let loaded = (|| -> error::Returns<()> {
             match (&start, taken.first()) {
                 (Some(command), Some(&(at, _))) => {
-                    (self.run_line(&format!("{command} seed {seed}")))
+                    (self.run_line(&format!("{command} --seed {seed}")))
                         .map_err(|e| on_line(moves[at].line_number, &e))?;
                 }
                 _ => self.run_line(&format!("new {seed}"))?,
@@ -11800,8 +11800,9 @@ pub(crate) mod tests {
         // a position typed in, a CGP line, and other rules each start a new
         // game, named as new names it
         let board = "15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15";
-        let line =
-            format!("position {board} scores 0 0 turn 1 zeros 0 passes 0 exchanges 0 0 seed 7");
+        let line = format!(
+            "position {board} --scores 0 0 --turn 1 --zeros 0 --passes 0 --exchanges 0 0 --seed 7"
+        );
         for start in [
             line,
             format!("cgp load {board} / 0/0 0"),

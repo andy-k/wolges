@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{Game, GameRng, Session};
+use super::{Game, GameRng, Session, commands};
 use rand::{Rng, SeedableRng};
 use std::fmt::Write as _;
 use wolges::{display, equity, error, game_config, game_state};
@@ -38,7 +38,7 @@ impl Position {
 
     // the position as GCG notes, each a line: the board as position types it,
     // then the scores, the seat to move, the scoreless turns and the passes in
-    // a row, and the exchanges each player made
+    // a row, and the exchanges each player made, as position's flags give them
     pub(super) fn write_notes(
         &self,
         game_config: &game_config::GameConfig,
@@ -54,7 +54,7 @@ impl Position {
         let [exchanges0, exchanges1] = self.exchanges;
         writeln!(
             text,
-            "#note {NOTE}scores {score0} {score1} turn {} zeros {} passes {} exchanges {exchanges0} {exchanges1}",
+            "#note {NOTE}--scores {score0} {score1} --turn {} --zeros {} --passes {} --exchanges {exchanges0} {exchanges1}",
             self.turn + 1,
             self.zero_turns,
             self.pass_turns
@@ -109,55 +109,35 @@ pub(super) fn command_of_notes(notes: &[&str]) -> Option<String> {
     };
     let board = board.strip_prefix(NOTE)?;
     let rest = rest.strip_prefix(NOTE)?;
-    (!board.contains(char::is_whitespace) && rest.starts_with("scores "))
+    (!board.contains(char::is_whitespace) && rest.starts_with("--scores "))
         .then(|| format!("position {board} {rest}"))
 }
 
-const USAGE: &str = "position FEN scores POINTS POINTS turn N zeros ZEROS passes PASSES exchanges EXCHANGES EXCHANGES [seed SEED]";
+const USAGE: &str = "position FEN --scores POINTS POINTS --turn N --zeros ZEROS --passes PASSES --exchanges EXCHANGES EXCHANGES [--seed SEED]";
 
 impl Session {
-    // position FEN scores POINTS POINTS turn N zeros ZEROS passes PASSES
-    // exchanges EXCHANGES EXCHANGES [seed SEED]: a new game from a position
-    // typed in whole, its racks dealt from a bag shuffled from SEED (a random
-    // one if not given); the line it is logged as, with its seed
-    pub(super) fn position_command(&mut self, args: &[String]) -> error::Returns<String> {
-        let [
-            board_text,
-            scores,
-            score0,
-            score1,
-            turn,
-            n,
-            zeros,
-            zero_turns,
-            passes,
-            pass_turns,
-            exchanges,
-            exchanges0,
-            exchanges1,
-            rest @ ..,
-        ] = args
-        else {
-            return Err(USAGE.into());
-        };
-        let words = [scores, turn, zeros, passes, exchanges];
-        if words.map(String::as_str) != ["scores", "turn", "zeros", "passes", "exchanges"] {
-            return Err(USAGE.into());
-        }
-        let seed = match rest {
-            [] => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
-            [seed, value] if seed == "seed" => value.parse::<u64>().map_err(|_| USAGE)?,
-            _ => return Err(USAGE.into()),
+    // position FEN --scores POINTS POINTS --turn N --zeros ZEROS --passes
+    // PASSES --exchanges EXCHANGES EXCHANGES [--seed SEED]: a new game from a
+    // position typed in whole, its racks dealt from a bag shuffled from SEED
+    // (a random one if not given); the line it is logged as, with its seed
+    pub(super) fn position_command(
+        &mut self,
+        typed: &commands::Position,
+    ) -> error::Returns<String> {
+        let board_text = &typed.fen;
+        let ([score0, score1], [exchanges0, exchanges1]) = (
+            <[i32; 2]>::try_from(&typed.scores[..]).map_err(|_| USAGE)?,
+            <[i16; 2]>::try_from(&typed.exchanges[..]).map_err(|_| USAGE)?,
+        );
+        let (n, zero_turns, pass_turns) = (typed.turn, typed.zeros, typed.passes);
+        let seed = match typed.seed {
+            None => GameRng::try_from_rng(&mut rand::rngs::SysRng)?.next_u64(),
+            Some(seed) => seed,
         };
         let seats = self.seats.len();
-        let n = n.parse::<usize>().map_err(|_| USAGE)?;
         if !(1..=seats).contains(&n) {
             return Err(format!("turn 1 to {seats}").into());
         }
-        let exchanges = [exchanges0, exchanges1].map(|made| made.parse::<i16>());
-        let [Ok(exchanges0), Ok(exchanges1)] = exchanges else {
-            return Err(USAGE.into());
-        };
         if exchanges0 < 0 || exchanges1 < 0 {
             return Err("exchanges are 0 or more".into());
         }
@@ -167,13 +147,10 @@ impl Session {
         );
         let position = Position {
             board: parser.parse(board_text)?.into(),
-            scores: [
-                score0.parse().map_err(|_| USAGE)?,
-                score1.parse().map_err(|_| USAGE)?,
-            ],
+            scores: [score0, score1],
             turn: (n - 1) as u8,
-            zero_turns: zero_turns.parse().map_err(|_| USAGE)?,
-            pass_turns: pass_turns.parse().map_err(|_| USAGE)?,
+            zero_turns,
+            pass_turns,
             exchanges: [exchanges0, exchanges1],
         };
         self.change(|game| {
@@ -196,7 +173,7 @@ impl Session {
         self.listed = None;
         self.board()?;
         Ok(format!(
-            "position {board_text} scores {score0} {score1} turn {n} zeros {zero_turns} passes {pass_turns} exchanges {exchanges0} {exchanges1} seed {seed}"
+            "position {board_text} --scores {score0} {score1} --turn {n} --zeros {zero_turns} --passes {pass_turns} --exchanges {exchanges0} {exchanges1} --seed {seed}"
         ))
     }
 }
@@ -215,8 +192,9 @@ mod tests {
     fn a_position_typed_in_whole_starts_a_game() {
         let mut session = session();
         let board = "15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15";
-        let line =
-            format!("position {board} scores 120 98 turn 2 zeros 1 passes 0 exchanges 1 0 seed 7");
+        let line = format!(
+            "position {board} --scores 120 98 --turn 2 --zeros 1 --passes 0 --exchanges 1 0 --seed 7"
+        );
         run(&mut session, &line).unwrap();
         let state = &session.state;
         assert_eq!(state.turn, 1);
@@ -242,18 +220,18 @@ mod tests {
         assert!(
             run(
                 &mut again,
-                "position 15 scores 0 0 turn 1 zeros 0 passes 0 exchanges 0 0"
+                "position 15 --scores 0 0 --turn 1 --zeros 0 --passes 0 --exchanges 0 0"
             )
             .is_err()
         );
-        assert!(run(&mut again, &line.replace("turn 2", "turn 3")).is_err());
+        assert!(run(&mut again, &line.replace("--turn 2", "--turn 3")).is_err());
         // GCG writes the moves after the position, given as notes
         let gcg = session.gcg_text().unwrap();
         assert!(
             gcg.contains(&format!("#note starting position: {board}\n")),
             "{gcg}"
         );
-        let told = "#note starting position: scores 120 98 turn 2 zeros 1 passes 0 exchanges 1 0\n";
+        let told = "#note starting position: --scores 120 98 --turn 2 --zeros 1 --passes 0 --exchanges 1 0\n";
         assert!(gcg.contains(told), "{gcg}");
         assert!(gcg.contains(" 9F TEA "), "{gcg}");
     }
@@ -264,8 +242,9 @@ mod tests {
     fn a_gcg_of_a_position_loads_from_it() {
         let mut first = session();
         let board = "15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15";
-        let line =
-            format!("position {board} scores 120 98 turn 2 zeros 1 passes 0 exchanges 1 0 seed 7");
+        let line = format!(
+            "position {board} --scores 120 98 --turn 2 --zeros 1 --passes 0 --exchanges 1 0 --seed 7"
+        );
         for line in [line.as_str(), "rack TEA", "play 9F TEA"] {
             run(&mut first, line).unwrap();
         }
@@ -288,7 +267,7 @@ mod tests {
         let text = concat!(
             "#character-encoding UTF-8\n",
             "#note starting position: 15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15\n",
-            "#note starting position: scores 272 444 turn 1 zeros 0 passes 0 exchanges 0 0\n",
+            "#note starting position: --scores 272 444 --turn 1 --zeros 0 --passes 0 --exchanges 0 0\n",
             "#player1 p1 player 1\n",
             "#player2 p2 player 2\n",
             "#lexicon tiny\n",
@@ -316,7 +295,7 @@ mod tests {
         // the pair, then another note: the position, and the note kept
         let notes = concat!(
             "#note starting position: 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15\n",
-            "#note starting position: scores 0 0 turn 1 zeros 0 passes 0 exchanges 0 0\n",
+            "#note starting position: --scores 0 0 --turn 1 --zeros 0 --passes 0 --exchanges 0 0\n",
             "#note before any move\n",
         );
         let text = format!("{notes}>p1: AETAETE 8G AT +4 4\n");
@@ -334,7 +313,8 @@ mod tests {
             "note starting position: 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15",
         )
         .unwrap();
-        let pair = "note starting position: scores 0 0 turn 1 zeros 0 passes 0 exchanges 0 0";
+        let pair =
+            "note starting position: --scores 0 0 --turn 1 --zeros 0 --passes 0 --exchanges 0 0";
         assert!(run(&mut sixth, pair).is_err());
     }
 

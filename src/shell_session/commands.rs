@@ -39,7 +39,7 @@ pub(crate) enum Command {
     },
     // preset's words are read by its own flags, as the programs read them
     Preset(Rest),
-    Position(Rest),
+    Position(Position),
     New {
         #[arg(long)]
         same: bool,
@@ -319,6 +319,26 @@ pub(crate) enum ThreatsShow {
         #[command(flatten)]
         shown: Shown,
     },
+}
+
+// a position typed in whole: its board's rows, each player's score, the player
+// to move, the scoreless turns and the passes in a row, each player's
+// exchanges, and the seed its bag is shuffled from
+#[derive(Clone, clap::Args)]
+pub(crate) struct Position {
+    pub(crate) fen: String,
+    #[arg(long, num_args = 2, required = true, value_names = ["POINTS", "POINTS"])]
+    pub(crate) scores: Vec<i32>,
+    #[arg(long, value_name = "N")]
+    pub(crate) turn: usize,
+    #[arg(long, value_name = "ZEROS")]
+    pub(crate) zeros: u16,
+    #[arg(long, value_name = "PASSES")]
+    pub(crate) passes: u16,
+    #[arg(long, num_args = 2, required = true, value_names = ["EXCHANGES", "EXCHANGES"])]
+    pub(crate) exchanges: Vec<i16>,
+    #[arg(long, value_name = "SEED")]
+    pub(crate) seed: Option<u64>,
 }
 
 // a move as a sim takes it, with a bonus or taken back
@@ -987,6 +1007,16 @@ mod tests {
         ] {
             assert!(read(typed).is_ok(), "{typed}");
         }
+    }
+
+    // position takes its values as flags, a score below 0 among them, and its
+    // seed
+    #[test]
+    fn position_takes_its_values_as_flags() {
+        let board = "15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15";
+        assert!(read(&format!(
+                "position {board} --turn 2 --scores -5 98 --zeros 1 --passes 0 --exchanges 1 0 --seed 7"
+            )).is_ok());
     }
 
     // l -s, list written short, takes its switch
