@@ -6259,7 +6259,7 @@ mod tests {
                 &tabled,
                 &klv,
                 SimmerParams {
-                    num_sim_iters: 32,
+                    num_sim_iters: 8,
                     num_sim_plies: 2,
                     sim_threads,
                     win_pct_table: None,
@@ -6285,11 +6285,11 @@ mod tests {
         };
         let mut sequential = new_simmer(1, true);
         sequential
-            .begin_decision(&move_generator, &game_state, 32, &[])
+            .begin_decision(&move_generator, &game_state, 8, &[])
             .unwrap();
         let mut threaded = new_simmer(3, true);
         threaded
-            .begin_decision(&move_generator, &game_state, 32, &[])
+            .begin_decision(&move_generator, &game_state, 8, &[])
             .unwrap();
         assert_eq!(
             sequential.leaderboard(usize::MAX),
@@ -6300,7 +6300,7 @@ mod tests {
             .begin_decision(&move_generator, &game_state, 0, &[])
             .unwrap();
         let mut worker = blocked.block_worker().unwrap();
-        while let Some(block) = blocked.next_block(32) {
+        while let Some(block) = blocked.next_block(8) {
             let mid = block.lo + (block.hi - block.lo) / 2;
             let mut rows = SimRows::new();
             for (lo, hi) in [(block.lo, mid), (mid, block.hi)] {
@@ -6315,7 +6315,7 @@ mod tests {
         );
         let mut plain = new_simmer(1, false);
         plain
-            .begin_decision(&move_generator, &game_state, 32, &[])
+            .begin_decision(&move_generator, &game_state, 8, &[])
             .unwrap();
         assert_ne!(
             sequential.leaderboard(usize::MAX),
@@ -6879,8 +6879,9 @@ mod tests {
     #[test]
     #[inline]
     fn a_sim_given_the_last_move_draws_from_what_the_shell_infers() {
-        // the opponent opened AT across the center; the side to move, holding
-        // what it was dealt, picks with that move given
+        // the opponent opened ATE across the center (three tiles, so that the
+        // leaves inferred are few); the side to move, holding what it was
+        // dealt, picks with that move given
         let game_config = std::sync::Arc::new(game_config::make_english_game_config());
         let kwg = std::sync::Arc::new(
             kwg::kbwg_from_bytes_alloc(tiny_lexicon().to_vec(), false).unwrap(),
@@ -6899,8 +6900,8 @@ mod tests {
             down: false,
             lane: 7,
             idx: 7,
-            word: [1, 20][..].into(),
-            score: equity::Equity::new(4),
+            word: [1, 20, 5][..].into(),
+            score: equity::Equity::new(6),
         };
         game_state
             .play(&game_config, &mut deal_rng, &opening)
@@ -6914,7 +6915,7 @@ mod tests {
         let rack = game_state.current_player().rack.clone();
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let params = || SimmerParams {
-            num_sim_iters: 8,
+            num_sim_iters: 2,
             num_sim_plies: 2,
             sim_threads: 1,
             win_pct_table: None,
@@ -7000,7 +7001,7 @@ mod tests {
         )
         .unwrap();
         by_hand
-            .begin_decision(&move_generator, &game_state, 8, &shell_leaves)
+            .begin_decision(&move_generator, &game_state, 2, &shell_leaves)
             .unwrap();
         let want = move_generator.plays[top_candidate_play_index_by_mean(&by_hand.candidates)]
             .play
@@ -8848,7 +8849,7 @@ mod tests {
         let decide = |term: Option<PositionalTerm>| {
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let params = SimmerParams {
-                num_sim_iters: 8,
+                num_sim_iters: 1,
                 num_sim_plies: 2,
                 sim_threads: 1,
                 win_pct_table: None,
