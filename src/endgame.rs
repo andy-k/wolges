@@ -1210,7 +1210,7 @@ impl KeyTable {
 
     #[inline(always)]
     fn insert(&mut self, key: u128, value: u32) -> bool {
-        if 2 * (self.held + 1) > self.keys.len() && !self.grow() {
+        if !self.reserve(1) {
             return false;
         }
         let mask = self.keys.len() - 1;
@@ -1224,8 +1224,15 @@ impl KeyTable {
         true
     }
 
-    fn grow(&mut self) -> bool {
-        let size = (2 * self.keys.len()).max(1 << 10);
+    // room for more keys, kept under half full; false where the allocator
+    // refuses it
+    #[inline(always)]
+    fn reserve(&mut self, more: usize) -> bool {
+        2 * (self.held + more) <= self.keys.len() || self.grow(more)
+    }
+
+    fn grow(&mut self, more: usize) -> bool {
+        let size = (2 * (self.held + more)).next_power_of_two();
         let (mut keys, mut values) = (Vec::new(), Vec::new());
         if keys.try_reserve_exact(size).is_err() || values.try_reserve_exact(size).is_err() {
             return false;
@@ -1683,7 +1690,9 @@ impl LanePool {
         by_slot.clear();
         hashes.clear();
         sorting.clear();
-        if moves.try_reserve(plays.len()).is_err()
+        if !keys.reserve(fresh.len())
+            || !contents.reserve(fresh.len())
+            || moves.try_reserve(plays.len()).is_err()
             || needs.try_reserve(plays.len()).is_err()
             || ends.try_reserve(plays.len()).is_err()
             || entries.try_reserve(plays.len()).is_err()
@@ -1736,6 +1745,9 @@ impl LanePool {
             let list = match contents.get(key) {
                 Some(list) => list,
                 None => {
+                    if !known[slot].reserve(end - begin) {
+                        return false;
+                    }
                     sorting.clear();
                     for (k, &i) in by_slot[begin..end].iter().enumerate() {
                         if let movegen::Play::Place { word, .. } = &plays[i as usize].play {
