@@ -1327,7 +1327,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
             board_layout.dim()
         };
         let area = (dim.rows as isize * dim.cols as isize) as usize;
-        let was_empty = self.num_tiles_on_board == 0;
+        let was_empty = self.prev_tile_count == 0;
 
         let premiums = board_layout.premiums();
         let transposed_premiums = board_layout.transposed_premiums();
@@ -4447,7 +4447,7 @@ fn leave_value_of<const BAG_TERM: bool, L: kwg::Node>(
             -equity::ENDGAME_PENALTY_BASE - 2 * residual * equity::SCALE
         }
     } else {
-        let leave_value = klv.leave_value_from_tally(rack_tally).raw();
+        let leave_value = multi_leaves.adjusted(klv.leave_value_from_tally(rack_tally).raw());
         if BAG_TERM {
             leave_value + multi_leaves.bag_term_of_kept(rack_tally)
         } else {
@@ -12843,15 +12843,15 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                 &mut equity_predicate,
                 &threshold,
                 max_gen,
-                equity::Equity::new(if multi_leaves.is_dense() {
-                    multi_leaves.pass_leave_value().raw()
-                } else {
-                    params
-                        .board_snapshot
-                        .klv
-                        .leave_value_from_tally(&working_buffer.rack_tally)
-                        .raw()
-                }),
+                equity::Equity::new(leave_value_of::<BAG_TERM, _>(
+                    &multi_leaves,
+                    params.board_snapshot.klv,
+                    &working_buffer.rack_tally,
+                    multi_leaves.pass_leave_idx(),
+                    working_buffer.num_tiles_in_bag,
+                    working_buffer.play_out_bonus,
+                    params.board_snapshot.game_config.alphabet(),
+                )),
                 || Play::Exchange {
                     tiles: (&working_buffer.exchange_buffer[..]).into(),
                 },
@@ -14918,11 +14918,15 @@ impl<K: Kept> CappedMoves<'_, '_, K> {
             .as_ref()
             .map_or_else(|| self.kept.is_empty(), |pair| pair.best[0].is_none());
         if params.pass_policy.emits_unconditionally() || empty {
-            let leave = if leaves.is_dense() {
-                leaves.pass_leave_value()
-            } else {
-                board.klv.leave_value_from_tally(&buffer.rack_tally)
-            };
+            let leave = equity::Equity::new(leave_value_of::<BAG_TERM, _>(
+                leaves,
+                board.klv,
+                &buffer.rack_tally,
+                leaves.pass_leave_idx(),
+                buffer.num_tiles_in_bag,
+                buffer.play_out_bonus,
+                board.game_config.alphabet(),
+            ));
             self.offer(
                 leaves,
                 equity::Equity::new(0),
@@ -14980,15 +14984,15 @@ fn sure_floor<N: kwg::Node, L: kwg::Node, G: LaneBits, const BAG_TERM: bool, S: 
         }
     }
     if params.pass_policy.emits_unconditionally() {
-        sure.push(equity::Equity::new(if multi_leaves.is_dense() {
-            multi_leaves.pass_leave_value().raw()
-        } else {
-            params
-                .board_snapshot
-                .klv
-                .leave_value_from_tally(&working_buffer.rack_tally)
-                .raw()
-        }));
+        sure.push(equity::Equity::new(leave_value_of::<BAG_TERM, _>(
+            multi_leaves,
+            params.board_snapshot.klv,
+            &working_buffer.rack_tally,
+            multi_leaves.pass_leave_idx(),
+            working_buffer.num_tiles_in_bag,
+            working_buffer.play_out_bonus,
+            game_config.alphabet(),
+        )));
     }
     let floor = (max_gen != 0 && max_gen <= sure.len()).then(|| {
         sure.select_nth_unstable_by(max_gen - 1, |a, b| b.cmp(a));
@@ -15084,9 +15088,15 @@ fn kurnia_gen_exchange_moves<
                 remaining,
             );
         } else {
+            let mut found_exchange_move = found_exchange_move;
             klv::MultiLeaves::gen_exchange_moves_via_klv_of_len(
                 board_snapshot.klv,
-                found_exchange_move,
+                |exchanged_tiles: &[u8], leave_value: equity::Equity| {
+                    found_exchange_move(
+                        exchanged_tiles,
+                        equity::Equity::new(multi_leaves.adjusted(leave_value.raw())),
+                    )
+                },
                 &mut working_buffer.rack_tally,
                 board_snapshot.game_config.alphabet().len(),
                 &mut working_buffer.exchange_buffer,
@@ -26736,6 +26746,10 @@ pub(crate) mod tests {
         const BAG_TERM_FEN: &str = "15/15/15/15/15/15/15/6SEAT5/15/15/15/15/15/15/15";
         const BAG_TERM_BAG: i16 = 100 - 4 - 2 * 7;
 
+        const EMPTY_FEN: &str = "15/15/15/15/15/15/15/15/15/15/15/15/15/15/15";
+        const EMPTY_BAG_FEN: &str = "15/15/15/15/15/15/15/6SEAT5/15/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAA5";
+        const EMPTY_BAG: i16 = 100 - 89 - 2 * 7;
+
         // every play of the rack on the SEAT board, by its text, with its
         // equity; dense or not, and by the walk or the lean arm
         fn bag_term_plays(
@@ -26777,6 +26791,36 @@ pub(crate) mod tests {
             valued: bool,
         }
 
+        // the rules' game and graph: the kwg, or the kad for a jumbled rule
+        fn arm_graph(
+            rules: &GameRules,
+        ) -> (
+            game_config::GameConfig,
+            std::sync::Arc<kwg::Kwg<kwg::Node24>>,
+        ) {
+            let gc = match rules {
+                GameRules::Classic => game_config::make_english_game_config(),
+                GameRules::Jumbled => game_config::make_jumbled_english_game_config(),
+                GameRules::Woadwage => game_config::make_woadwage_english_game_config(),
+                GameRules::JumbledWoadwage => {
+                    game_config::make_jumbled_woadwage_english_game_config()
+                }
+            };
+            let kwg = std::sync::Arc::new(match rules {
+                GameRules::Classic | GameRules::Woadwage => test_kwg(&gc),
+                GameRules::Jumbled | GameRules::JumbledWoadwage => test_kad(&gc, TEST_WORDS),
+            });
+            (gc, kwg)
+        }
+
+        fn held_tables(tables: &Held) -> Tables {
+            match tables {
+                Held::None => Tables::None,
+                Held::Anagrams => Tables::Anagrams,
+                Held::RackLengths => Tables::RackLengths,
+            }
+        }
+
         // as bag_term_plays, on the board given (its bag counted by the
         // caller), by the rules given, with the tables given in the vocab, and
         // with every leave 0 or valued (valued_klv_bytes); the async lean
@@ -26795,33 +26839,17 @@ pub(crate) mod tests {
             dense: bool,
             lean: bool,
         ) -> Vec<(String, i32, Option<u8>)> {
-            let gc = match rules {
-                GameRules::Classic => game_config::make_english_game_config(),
-                GameRules::Jumbled => game_config::make_jumbled_english_game_config(),
-                GameRules::Woadwage => game_config::make_woadwage_english_game_config(),
-                GameRules::JumbledWoadwage => {
-                    game_config::make_jumbled_woadwage_english_game_config()
-                }
-            };
-            let kwg = std::sync::Arc::new(match rules {
-                GameRules::Classic | GameRules::Woadwage => test_kwg(&gc),
-                GameRules::Jumbled | GameRules::JumbledWoadwage => test_kad(&gc, TEST_WORDS),
-            });
+            let (gc, kwg) = arm_graph(rules);
             let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
             let board = fen_parser.parse(fen).unwrap().to_vec();
             let rack = parse_test_rack(gc.alphabet(), rack);
             let klv = klv::kbwg_from_bytes_alloc(if valued {
-                valued_klv_bytes(&rack)
+                valued_klv_bytes(&rack, |_| true)
             } else {
                 klv::EMPTY_KLV_BYTES.to_vec()
             })
             .unwrap();
-            let tables = match tables {
-                Held::None => Tables::None,
-                Held::Anagrams => Tables::Anagrams,
-                Held::RackLengths => Tables::RackLengths,
-            };
-            let vocab_view = crate::movegen::Vocab::new(&gc, &kwg, tables).unwrap();
+            let vocab_view = crate::movegen::Vocab::new(&gc, &kwg, held_tables(tables)).unwrap();
             let snapshot = BoardSnapshot::new(&board, &gc, &vocab_view, &klv);
             fn generate<const BAG_TERM: bool>(
                 mut move_generator: KurniaMoveGenerator<u128, true, true, BAG_TERM>,
@@ -26902,8 +26930,8 @@ pub(crate) mod tests {
 
         // each leave of the rack but the whole rack and none, valued by its
         // tiles from -10 to 14 points (those two read 0): no two are 25 points
-        // apart
-        fn valued_klv_bytes(rack: &[u8]) -> Vec<u8> {
+        // apart; of those, the ones whose place in the sorted list keep takes
+        fn valued_klv_bytes(rack: &[u8], keep: impl Fn(usize) -> bool) -> Vec<u8> {
             let mut leaves = (1..(1u32 << rack.len()) - 1)
                 .map(|mask| {
                     let mut leave = (0..rack.len())
@@ -26916,9 +26944,9 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>();
             leaves.sort_unstable();
             leaves.dedup();
-            let valued = leaves
-                .iter()
-                .map(|leave| {
+            let valued = (leaves.iter().enumerate())
+                .filter(|&(i, _)| keep(i))
+                .map(|(_, leave)| {
                     let v = leave
                         .iter()
                         .fold(7i32, |a, &t| (a * 31 + i32::from(t)) % 97);
@@ -26983,7 +27011,6 @@ pub(crate) mod tests {
             // the empty board's walk, one tile's plays, the jumbled walk, and
             // the classic: each placement gets its term, each exchange none,
             // and the best few are the best few of every play
-            const EMPTY_FEN: &str = "15/15/15/15/15/15/15/15/15/15/15/15/15/15/15";
             for (jumbled, fen, bag, rack) in [
                 (false, EMPTY_FEN, 100 - 2 * 7, "AAEESTT"),
                 (false, BAG_TERM_FEN, BAG_TERM_BAG, "A"),
@@ -27177,8 +27204,6 @@ pub(crate) mod tests {
         fn a_bag_term_adds_nothing_once_the_bag_is_empty() {
             // 89 tiles on the board: the bag is empty; a term for every bag a
             // play can leave, either way, moves no play on any arm at any cap
-            const EMPTY_BAG_FEN: &str = "15/15/15/15/15/15/15/6SEAT5/15/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAA5";
-            const EMPTY_BAG: i16 = 100 - 89 - 2 * 7;
             for (arm, (rules, tables, lean, rack)) in EVERY_ARM.into_iter().enumerate() {
                 for dense in [true, false] {
                     for max_gen in [1, 3, usize::MAX] {
@@ -27239,6 +27264,126 @@ pub(crate) mod tests {
             assert!(KurniaMoveGenerator::with_bag_term(&gc, wide, &klv).is_ok());
             let past = BagTerm::parse("1 2147483\n").unwrap();
             assert!(KurniaMoveGenerator::with_bag_term(&gc, past, &klv).is_err());
+        }
+
+        // each move a generation keeps and each bound it read from the leaves
+        fn moves_and_bounds<const BAG_TERM: bool>(
+            generator: &mut KurniaMoveGenerator<u128, true, true, BAG_TERM>,
+            params: &GenMovesParams<'_, kwg::Node24, kwg::Node24>,
+            adjust: klv::AdjustLeave,
+            lean: bool,
+        ) -> (Vec<(String, i32)>, Vec<i32>) {
+            if lean {
+                generator.gen_moves_filtered_lean(
+                    params,
+                    PlacePredicate::AcceptAll,
+                    adjust,
+                    EquityPredicate::AcceptAll,
+                )
+            } else {
+                generator.gen_moves_filtered(
+                    params,
+                    PlacePredicate::AcceptAll,
+                    adjust,
+                    EquityPredicate::AcceptAll,
+                )
+            }
+            .unwrap();
+            let moves = (generator.plays.iter())
+                .map(|p| {
+                    let text = p.play.fmt(params.board_snapshot).unwrap().to_string();
+                    (text, p.equity.raw())
+                })
+                .collect();
+            (moves, generator.working_buffer.best_leave_values.clone())
+        }
+
+        // a generator keeping its rack's leaves as a table and one walking
+        // them from the klv, each kept from board to board: the empty board,
+        // the SEAT board off the star, the SEAT board, and the full board,
+        // each scaled or not, with the pass a candidate or not, at a cap of
+        // one and of all; the klv holds every leave, or every other one
+        fn walked_moves_agree<const BAG_TERM: bool>(
+            (rules, tables, lean, rack): &(GameRules, Held, bool, &str),
+            sparse: bool,
+            make: impl Fn(
+                &game_config::GameConfig,
+                u32,
+            ) -> KurniaMoveGenerator<u128, true, true, BAG_TERM>,
+            why: &str,
+        ) {
+            const OFF_STAR_FEN: &str = "15/15/15/15/15/15/15/15/15/15/15/SEAT11/15/15/15";
+            let (gc, kwg) = arm_graph(rules);
+            let rack = parse_test_rack(gc.alphabet(), rack);
+            let klv_bytes = valued_klv_bytes(&rack, |i| !sparse || i % 2 == 0);
+            let klv = klv::kbwg_from_bytes_alloc(klv_bytes).unwrap();
+            let vocab_view = crate::movegen::Vocab::new(&gc, &kwg, held_tables(tables)).unwrap();
+            let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
+            let mut generators =
+                [klv::DENSE_LEAVES_MOST, 0].map(|dense_most| make(&gc, dense_most));
+            for fen in [EMPTY_FEN, OFF_STAR_FEN, BAG_TERM_FEN, EMPTY_BAG_FEN] {
+                let board = fen_parser.parse(fen).unwrap().to_vec();
+                let snapshot = BoardSnapshot::new(&board, &gc, &vocab_view, &klv);
+                for scale in [None, Some(3)] {
+                    let adjust = scale.map_or(klv::AdjustLeave::Identity, |scale| {
+                        klv::AdjustLeave::Scaled { scale, denom: 2 }
+                    });
+                    for candidate in [false, true] {
+                        for max_gen in [1, usize::MAX] {
+                            let params = GenMovesParams {
+                                board_snapshot: &snapshot,
+                                rack: &rack,
+                                max_gen,
+                                num_exchanges_by_this_player: 0,
+                                pass_policy: if candidate {
+                                    PassPolicy::AsACandidate
+                                } else {
+                                    PassPolicy::OnlyWhenForced
+                                },
+                                dynamic_leaves: None,
+                            };
+                            let [table, walked] = generators
+                                .each_mut()
+                                .map(|g| moves_and_bounds(g, &params, adjust.clone(), *lean));
+                            let dense = generators
+                                .each_ref()
+                                .map(|g| g.working_buffer.multi_leaves.is_dense());
+                            let why = format!("{why}, {fen} {scale:?} {candidate} {max_gen}");
+                            assert_eq!(dense, [true, false], "{why}");
+                            assert!(!table.0.is_empty(), "{why}");
+                            assert_eq!(walked, table, "{why}");
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        #[inline]
+        fn a_walked_rack_moves_as_its_table_does() {
+            for (arm, every) in EVERY_ARM.iter().enumerate() {
+                for sparse in [false, true] {
+                    let why = format!("arm {arm}, sparse {sparse}");
+                    walked_moves_agree(
+                        every,
+                        sparse,
+                        KurniaMoveGenerator::<u128, true, true, false>::new_in_dense,
+                        &why,
+                    );
+                    walked_moves_agree(
+                        every,
+                        sparse,
+                        |gc, dense_most| {
+                            KurniaMoveGenerator::<u128, true, true, true>::with_bag_term_in(
+                                gc,
+                                every_bag_term(),
+                                dense_most,
+                            )
+                        },
+                        &format!("{why}, a term"),
+                    );
+                }
+            }
         }
     }
 }
