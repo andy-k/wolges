@@ -44,6 +44,10 @@ pub(crate) type GameSeed = wolges::streams::Seed<GameRng>;
 // a given mover's own, sim_leaves)
 type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
 
+// how often a long job says how far it has got: the SIU spec's info progress,
+// about once a second
+const REPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
 // the end of a refusal that a nonstandard game would not make
 const NONSTANDARD: &str = "(nonstandard on takes it)";
 
