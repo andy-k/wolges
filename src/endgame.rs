@@ -1521,9 +1521,12 @@ impl LanePool {
         let Some(limit) = memory_limit else {
             return Ok(Reserved::NONE);
         };
+        // a table that grows holds its old slots and its new ones at once
         let table = |table: &KeyTable, more: usize| {
             if 2 * (table.held + more) > table.keys.len() {
-                3 * table.bytes().max(1 << 14)
+                table.bytes()
+                    + (2 * (table.held + more)).next_power_of_two()
+                        * (std::mem::size_of::<u128>() + std::mem::size_of::<u32>())
             } else {
                 0
             }
