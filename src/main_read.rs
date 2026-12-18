@@ -2,6 +2,7 @@
 
 use wolges::{
     alphabet, alphagram, bites, error, fash, klv, kwg, movegen, prob, racks, stats, text, woadwage,
+    word_anagrams,
 };
 
 use kwg::{read_le_u16, read_le_u32};
@@ -692,118 +693,29 @@ fn write_joined(
     Ok(())
 }
 
-enum AnagramMode {
-    Sub,
-    Exact,
-    Super,
-}
-
-#[inline]
-fn do_wg_anagram(
-    kwg_bytes: &[u8],
-    out: &str,
-    rack_str: &str,
-    alphabet: &alphabet::Alphabet,
-    mode: AnagramMode,
-) -> error::Returns<()> {
-    let alphabet_reader = &alphabet::AlphabetReader::new_for_racks(alphabet);
-    let reader = &KbwgReader {};
-    let mut rack = vec![0; alphabet.len().into()];
-    let mut given_num_tiles = 0usize;
-    let sb = &rack_str.as_bytes();
-    let mut ix = 0;
-    while ix < sb.len() {
-        if let Some((tile, end_ix)) = alphabet_reader.next_tile(sb, ix) {
-            rack[tile as usize] += 1;
-            given_num_tiles += 1;
-            ix = end_ix;
-        } else {
-            return Err("invalid tile".into());
-        }
-    }
-    let rack_cell = std::cell::RefCell::new(rack);
-    let num_tiles = std::sync::atomic::AtomicUsize::new(0);
-    let mut ret = String::new();
-    iter_dawg(
-        DawgSource {
-            a: &WolgesAlphabetLabel { alphabet },
-            r: reader,
-            b: kwg_bytes,
-            initial_idx: reader.arc_index(kwg_bytes, 0),
-            blank_str: None,
-        },
-        &mut |s: &str| {
-            let dominated = match mode {
-                AnagramMode::Sub => false,
-                AnagramMode::Exact | AnagramMode::Super => {
-                    num_tiles.load(std::sync::atomic::Ordering::Relaxed) != given_num_tiles
-                }
-            };
-            if !dominated {
-                ret.push_str(s);
-                ret.push('\n');
-            }
-            Ok(())
-        },
-        &mut |b: u8| {
-            let mut rack = rack_cell.borrow_mut();
-            if rack[b as usize] > 0 {
-                rack[b as usize] -= 1;
-                if !matches!(mode, AnagramMode::Sub) {
-                    num_tiles.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                Ok(Some(b))
-            } else if rack[0] > 0 {
-                rack[0] -= 1;
-                if !matches!(mode, AnagramMode::Sub) {
-                    num_tiles.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                Ok(Some(0))
-            } else {
-                match mode {
-                    AnagramMode::Sub | AnagramMode::Exact => Ok(None),
-                    AnagramMode::Super => Ok(Some(0xff)),
-                }
-            }
-        },
-        &mut |b: u8| {
-            match mode {
-                AnagramMode::Sub => {
-                    rack_cell.borrow_mut()[b as usize] += 1;
-                }
-                AnagramMode::Exact => {
-                    rack_cell.borrow_mut()[b as usize] += 1;
-                    num_tiles.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                AnagramMode::Super => {
-                    if b != 0xff {
-                        rack_cell.borrow_mut()[b as usize] += 1;
-                        num_tiles.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-            }
-            Ok(())
-        },
-    )?;
-    write_out(out, ret.as_bytes())?;
-    Ok(())
-}
-
 #[inline]
 fn wg_anagram(
     graph_file: &WordGraph,
     out: &str,
     rack_str: &str,
     alphabet: &alphabet::Alphabet,
-    mode: AnagramMode,
+    mode: word_anagrams::Mode,
 ) -> error::Returns<()> {
-    do_wg_anagram(
-        &graph_file.load(Some(alphabet))?,
-        out,
-        rack_str,
-        alphabet,
-        mode,
-    )
+    let (_, kwg) = graph_file.load_with_graph(Some(alphabet))?;
+    let mut rack = Vec::new();
+    alphabet::AlphabetReader::new_for_racks(alphabet)
+        .set_word(rack_str, &mut rack)
+        .map_err(|_| "invalid tile")?;
+    let mut ret = String::new();
+    word_anagrams::Walker::empty().walk(&kwg, &rack, &mode, &mut |word| {
+        for &tile in word {
+            ret.push_str(alphabet.of_board(tile).ok_or("invalid tile")?);
+        }
+        ret.push('\n');
+        Ok(())
+    })?;
+    write_out(out, ret.as_bytes())?;
+    Ok(())
 }
 
 #[inline]
@@ -842,7 +754,7 @@ fn do_klv_anagram(
     out: &str,
     rack_str: &str,
     alphabet: &alphabet::Alphabet,
-    mode: AnagramMode,
+    mode: word_anagrams::Mode,
 ) -> error::Returns<()> {
     let alphabet_reader = &alphabet::AlphabetReader::new_for_racks(alphabet);
     let klv_bytes = &check_klv(&read_to_end(&mut make_reader(klv_path)?)?, Some(alphabet))?;
@@ -880,12 +792,14 @@ fn do_klv_anagram(
         &mut |s: &str| {
             let leave_value = read_leave_value(klv_bytes, &mut r, is_klv2)?;
             let dominated = match mode {
-                AnagramMode::Sub => num_unspecified.load(std::sync::atomic::Ordering::Relaxed) != 0,
-                AnagramMode::Exact => {
+                word_anagrams::Mode::Sub => {
+                    num_unspecified.load(std::sync::atomic::Ordering::Relaxed) != 0
+                }
+                word_anagrams::Mode::Exact => {
                     num_tiles.load(std::sync::atomic::Ordering::Relaxed) != given_num_tiles
                         || num_unspecified.load(std::sync::atomic::Ordering::Relaxed) != 0
                 }
-                AnagramMode::Super => {
+                word_anagrams::Mode::Super => {
                     num_tiles.load(std::sync::atomic::Ordering::Relaxed) != given_num_tiles
                 }
             };
@@ -899,12 +813,12 @@ fn do_klv_anagram(
             let mut rack = rack_cell.borrow_mut();
             if rack[b as usize] > 0 {
                 rack[b as usize] -= 1;
-                if !matches!(mode, AnagramMode::Sub) {
+                if !matches!(mode, word_anagrams::Mode::Sub) {
                     num_tiles.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 Ok(Some(b))
             } else {
-                if !matches!(mode, AnagramMode::Super) {
+                if !matches!(mode, word_anagrams::Mode::Super) {
                     num_unspecified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 Ok(Some(0xff))
@@ -914,10 +828,10 @@ fn do_klv_anagram(
             if b != 0xff {
                 let mut rack = rack_cell.borrow_mut();
                 rack[b as usize] += 1;
-                if !matches!(mode, AnagramMode::Sub) {
+                if !matches!(mode, word_anagrams::Mode::Sub) {
                     num_tiles.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 }
-            } else if !matches!(mode, AnagramMode::Super) {
+            } else if !matches!(mode, word_anagrams::Mode::Super) {
                 num_unspecified.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             }
             Ok(())
@@ -1955,15 +1869,27 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             }
             Ok(())
         }
-        Task::KlvAnagramSub { leaves, out, rack } => {
-            do_klv_anagram(&leaves, &out, &rack, &make_alphabet()?, AnagramMode::Sub)
-        }
-        Task::KlvAnagram { leaves, out, rack } => {
-            do_klv_anagram(&leaves, &out, &rack, &make_alphabet()?, AnagramMode::Exact)
-        }
-        Task::KlvAnagramSuper { leaves, out, rack } => {
-            do_klv_anagram(&leaves, &out, &rack, &make_alphabet()?, AnagramMode::Super)
-        }
+        Task::KlvAnagramSub { leaves, out, rack } => do_klv_anagram(
+            &leaves,
+            &out,
+            &rack,
+            &make_alphabet()?,
+            word_anagrams::Mode::Sub,
+        ),
+        Task::KlvAnagram { leaves, out, rack } => do_klv_anagram(
+            &leaves,
+            &out,
+            &rack,
+            &make_alphabet()?,
+            word_anagrams::Mode::Exact,
+        ),
+        Task::KlvAnagramSuper { leaves, out, rack } => do_klv_anagram(
+            &leaves,
+            &out,
+            &rack,
+            &make_alphabet()?,
+            word_anagrams::Mode::Super,
+        ),
         Task::KwgAnagramSub {
             graph_file,
             out,
@@ -1973,7 +1899,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             &out,
             &rack,
             &make_alphabet()?,
-            AnagramMode::Sub,
+            word_anagrams::Mode::Sub,
         ),
         Task::KwgAnagram {
             graph_file,
@@ -1984,7 +1910,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             &out,
             &rack,
             &make_alphabet()?,
-            AnagramMode::Exact,
+            word_anagrams::Mode::Exact,
         ),
         Task::KwgAnagramSuper {
             graph_file,
@@ -1995,7 +1921,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             &out,
             &rack,
             &make_alphabet()?,
-            AnagramMode::Super,
+            word_anagrams::Mode::Super,
         ),
         Task::WoadwageAnagram {
             graph_file,
