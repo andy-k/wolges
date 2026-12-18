@@ -14181,6 +14181,16 @@ where
         self.limits.stop_if_passed(&self.sub.work_buffer.table)
     }
 
+    // stop_at_a_limit at the at-th of a run of like steps, read every
+    // LIMIT_CADENCE of them
+    #[inline(always)]
+    fn stop_at_a_limit_at(&self, at: usize) -> error::Returns<()> {
+        if (at as u64).is_multiple_of(LIMIT_CADENCE) {
+            return self.stop_at_a_limit();
+        }
+        Ok(())
+    }
+
     // whether a move made at the position valued, its line leaving tiles in
     // the bag, is valued by its equity (estimate): the passes estimating, one
     // at its depth in the plies before the bag empties, the move the last of
@@ -15881,6 +15891,7 @@ where
         let (start, end) = (heads[heads_at + u], heads[heads_at + u + 1]);
         let held = &holders[holders_at + start..holders_at + end];
         for j in 0..n {
+            self.stop_at_a_limit_at(j)?;
             let s = places[places_at + j];
             if let Ok(h) = held.binary_search_by_key(&s, |&(s, _)| s) {
                 sub.push((j, held[h].1));
@@ -15947,6 +15958,7 @@ where
         r.reply_places.clear();
         r.rack_places.clear();
         for j in 0..n {
+            self.stop_at_a_limit_at(j)?;
             let i = r.at[a + j];
             let ReplyRoom {
                 items,
@@ -16214,15 +16226,24 @@ where
                 let placed = word.iter().filter(|&&tile| tile != 0).count();
                 let k = root.map_or(placed.min(bag_len), |(k, _)| k);
                 gained[player] += score.raw();
+                let mut made = 0;
+                let mut found = Ok([0, 0]);
                 for j in 0..n {
+                    if let Err(e) = self.stop_at_a_limit_at(j) {
+                        found = Err(e);
+                        break;
+                    }
                     let i = r.at[a + j];
                     let turn = r.items[i].pos.place(self.gc, play);
                     r.turns.push(turn);
                     draw(r, i, k);
                     r.items[i].pos.next_turn();
+                    made += 1;
                 }
-                let found = self.reply_after(r, (d, gained), (a, b, out), tallies_at, (walk, asks));
-                for j in 0..n {
+                if found.is_ok() {
+                    found = self.reply_after(r, (d, gained), (a, b, out), tallies_at, (walk, asks));
+                }
+                for j in 0..made {
                     let i = r.at[a + j];
                     let ReplyRoom {
                         items,
@@ -16242,9 +16263,16 @@ where
                 // the root's pass draws the mover's unknown tiles first
                 let k = root.map_or(0, |(k, _)| k);
                 let off = root.is_some_and(|(_, off)| off);
+                let mut drawn = 0;
+                let mut found = Ok([0, 0]);
                 for j in 0..n {
+                    if let Err(e) = self.stop_at_a_limit_at(j) {
+                        found = Err(e);
+                        break;
+                    }
                     let i = r.at[a + j];
                     draw(r, i, k);
+                    drawn += 1;
                 }
                 let pos = &r.items[r.at[a]].pos;
                 let ends = if off {
@@ -16252,10 +16280,15 @@ where
                 } else {
                     pos.a_pass_ends(self.gc)
                 };
-                let found = if ends {
-                    self.reply_end(r, (d + 1, gained), (a, b, out), (walk, asks), true)
-                } else {
+                if found.is_ok() && ends {
+                    found = self.reply_end(r, (d + 1, gained), (a, b, out), (walk, asks), true);
+                } else if found.is_ok() {
+                    let mut made = 0;
                     for j in 0..n {
+                        if let Err(e) = self.stop_at_a_limit_at(j) {
+                            found = Err(e);
+                            break;
+                        }
                         let pos = &mut r.items[r.at[a + j]].pos;
                         let turn = if off {
                             pos.challenged_off(self.gc)
@@ -16264,18 +16297,20 @@ where
                         };
                         pos.next_turn();
                         r.turns.push(turn);
+                        made += 1;
                     }
-                    let found =
-                        self.reply_after(r, (d, gained), (a, b, out), tallies_at, (walk, asks));
-                    for j in 0..n {
+                    if found.is_ok() {
+                        found =
+                            self.reply_after(r, (d, gained), (a, b, out), tallies_at, (walk, asks));
+                    }
+                    for j in 0..made {
                         let turn = r.turns[turns_at + j].again();
                         let pos = &mut r.items[r.at[a + j]].pos;
                         pos.next_turn();
                         pos.set_turn(turn);
                     }
-                    found
-                };
-                for j in 0..n {
+                }
+                for j in 0..drawn {
                     let ReplyRoom {
                         items, tallies, at, ..
                     } = &mut *r;
@@ -16295,6 +16330,11 @@ where
                     scoreless_turns_end(self.gc, Some(&r.items[r.at[a]].pos.board), 0, zeros);
                 // the orders' draws first, the tiles thrown back after them
                 for j in 0..n {
+                    if let Err(e) = self.stop_at_a_limit_at(j) {
+                        r.tallies.truncate(tallies_at);
+                        r.turns.truncate(turns_at);
+                        return Err(e);
+                    }
                     let i = r.at[a + j];
                     let ReplyRoom { items, tallies, .. } = &mut *r;
                     let i_at = tallies.len();
@@ -16308,7 +16348,13 @@ where
                 for &tile in thrown.iter() {
                     r.tallies[put + tile as usize] += 1;
                 }
+                let mut made = 0;
+                let mut found = Ok([0, 0]);
                 for j in 0..n {
+                    if let Err(e) = self.stop_at_a_limit_at(j) {
+                        found = Err(e);
+                        break;
+                    }
                     let ReplyRoom {
                         items,
                         tallies,
@@ -16323,21 +16369,29 @@ where
                         &tallies[put..put + tiles],
                         zeros,
                     ));
+                    made += 1;
                 }
-                let found = if ends {
-                    self.reply_end(r, (d + 1, gained), (a, b, out), (walk, asks), true)
-                } else {
+                if found.is_ok() && ends {
+                    found = self.reply_end(r, (d + 1, gained), (a, b, out), (walk, asks), true);
+                } else if found.is_ok() {
+                    let mut turned = 0;
                     for j in 0..n {
+                        if let Err(e) = self.stop_at_a_limit_at(j) {
+                            found = Err(e);
+                            break;
+                        }
+                        r.items[r.at[a + j]].pos.next_turn();
+                        turned += 1;
+                    }
+                    if found.is_ok() {
+                        found =
+                            self.reply_after(r, (d, gained), (a, b, out), tallies_at, (walk, asks));
+                    }
+                    for j in 0..turned {
                         r.items[r.at[a + j]].pos.next_turn();
                     }
-                    let found =
-                        self.reply_after(r, (d, gained), (a, b, out), tallies_at, (walk, asks));
-                    for j in 0..n {
-                        r.items[r.at[a + j]].pos.next_turn();
-                    }
-                    found
-                };
-                for j in 0..n {
+                }
+                for j in 0..made {
                     let ReplyRoom {
                         items,
                         tallies,
@@ -16385,6 +16439,7 @@ where
             // each order's kind of draw: the first order drawing alike
             self.limits.room(&mut r.sub, n)?;
             for j in 0..n {
+                self.stop_at_a_limit_at(j)?;
                 let mine = drawn + j * tiles;
                 let kind = (kinds_at..r.places.len()).find(|&kind| {
                     let theirs = drawn + r.places[kind] * tiles;
@@ -16405,6 +16460,7 @@ where
                 let part_at = r.at.len();
                 self.limits.room(&mut r.at, n)?;
                 for j in 0..n {
+                    self.stop_at_a_limit_at(j)?;
                     if r.sub[sub_at + j].0 == kind {
                         let i = r.at[a + j];
                         r.at.push(i);
@@ -16455,6 +16511,7 @@ where
         }
         let mut gains = [0, 0];
         for j in 0..b - a {
+            self.stop_at_a_limit_at(j)?;
             let i = r.at[a + j];
             let lead = if counted {
                 let end = counted_at_end(self.gc, gained, &r.items[i].pos.racks, None);
