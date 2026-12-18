@@ -8,7 +8,6 @@ use wolges::{
 
 mod endgame_watch;
 mod game_args;
-mod run_line;
 
 static USED_STDOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -633,8 +632,6 @@ fn run_batch<N: kwg::Node>(
 #[command(arg(wolges::twin!(no_peg_cuts, "peg-cuts")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
-    #[command(flatten)]
-    digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
     #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
@@ -809,7 +806,6 @@ fn bound_pct(pct: f64) -> String {
 
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
-    cli.digest.apply();
     let game_config = cli.game.make_game_config()?;
     if let Some(out_path) = &cli.prune_words {
         let (Some(kwg_path), Some(fen)) = (&cli.kwg, &cli.fen) else {
@@ -854,15 +850,10 @@ fn main() -> error::MainReturns {
     };
     match (cli.batch, cli.kwg, cli.fen, cli.rack) {
         (Some(batch_path), Some(kwg_path), None, None) => {
-            let kwg = kwg::kbwg_from_bytes_alloc(run_line::read_input(&kwg_path)?, cli.kbwg)?;
+            let kwg =
+                kwg::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(&kwg_path)?, cli.kbwg)?;
             refuse_a_wider_graph(&kwg, &game_config, &kwg_path)?;
             let kwg = movegen::into_graph_for_rules(&game_config, kwg)?;
-            // stdout, or stderr while the answers take stdout
-            writeln!(
-                stdout_unless_dash(&cli.out),
-                "{}",
-                run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-            )?;
             return Ok(run_batch(
                 game_config,
                 kwg,
@@ -1617,16 +1608,11 @@ fn run_cli(
 ) -> error::Returns<()> {
     let question = Question::from_fen(game_config, kwg_path, fen, rack)?;
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-        run_line::read_input(kwg_path)?,
+        wolges::whole_file::read_whole(kwg_path)?,
         kbwg,
     )?);
     refuse_a_wider_graph(&kwg, game_config, kwg_path)?;
     let kwg = movegen::graph_for_rules(game_config, &kwg)?;
-    writeln!(
-        std::io::stdout(),
-        "{}",
-        run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-    )?;
     solve_position(game_config, &kwg, &question, score_diff, solving)
 }
 
@@ -1642,7 +1628,7 @@ fn prune_words(
     out_path: &str,
 ) -> error::Returns<()> {
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-        run_line::read_input(kwg_path)?,
+        wolges::whole_file::read_whole(kwg_path)?,
         kbwg,
     )?);
     refuse_a_wider_graph(&kwg, game_config, kwg_path)?;
@@ -1756,16 +1742,11 @@ fn solve_question(
     // of course this should be cached
     let kwg_path = lexicon_kwg_path(&question.lexicon);
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-        run_line::read_input(&kwg_path)?,
+        wolges::whole_file::read_whole(&kwg_path)?,
         false,
     )?);
     refuse_a_wider_graph(&kwg, game_config, &kwg_path)?;
     let kwg = movegen::graph_for_rules(game_config, &kwg)?;
-    writeln!(
-        std::io::stdout(),
-        "{}",
-        run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-    )?;
 
     solve_position(game_config, &kwg, question, score_diff, solving)
 }
