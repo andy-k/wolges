@@ -350,6 +350,7 @@ impl Session {
             let step = wolges::threats::ThreatsStep {
                 half: deadline,
                 deadline,
+                stop: None,
                 weigh: true,
                 count: None,
                 square: None,
@@ -393,6 +394,7 @@ fn write_answer(
     let step = wolges::threats::ThreatsStep {
         half: None,
         deadline: None,
+        stop: None,
         weigh: false,
         count: listing.count,
         square: listing.square,
