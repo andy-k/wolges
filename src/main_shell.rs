@@ -1061,10 +1061,11 @@ mod tests {
             assert_eq!(in_background(line), before, "{line}");
         }
         // an & quoted or escaped is the file name's, and gcg save writes that
-        // file
+        // file; the directory with / for \ (Windows takes either), since the
+        // line is split as sh splits it and would read a \ as an escape
         let dir = format!(
             "{}/target/shell-ampersand-{}",
-            env!("CARGO_MANIFEST_DIR"),
+            env!("CARGO_MANIFEST_DIR").replace('\\', "/"),
             std::process::id()
         );
         std::fs::create_dir_all(&dir).unwrap();
