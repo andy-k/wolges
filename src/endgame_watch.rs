@@ -108,26 +108,17 @@ pub fn memory_limit(gb: f64) -> error::Returns<Option<endgame::MemoryLimit>> {
     }
 }
 
-// how many nodes a printing listener hears between looks at its clock
-const CLOCK_CADENCE: u64 = 1024;
-
 // a listener that prints a solve's progress with print: each finished depth,
 // and the counts once a second, as a sim's progress is said, with the time
-// since it began on the clock it keeps, which it reads once every
-// CLOCK_CADENCE nodes
+// since it began on the clock it keeps
 #[inline(always)]
 pub fn ticking(
     mut print: impl FnMut(&endgame::Progress, std::time::Duration) -> error::Returns<()> + 'static,
 ) -> impl FnMut(&endgame::Progress) -> error::Returns<()> + 'static {
     let t0 = std::time::Instant::now();
-    let mut nodes = 0u64;
     let mut tick_periods = 0u64;
     move |progress: &endgame::Progress| {
         if progress.value.is_none() {
-            nodes += 1;
-            if !nodes.is_multiple_of(CLOCK_CADENCE) {
-                return Ok(());
-            }
             let periods = t0.elapsed().as_secs();
             if periods == tick_periods {
                 return Ok(());
