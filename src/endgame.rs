@@ -2999,6 +2999,16 @@ impl BagLimits {
         self.memory_stopped.set(self.memory_stopped.get() | memory);
         memory
     }
+
+    // once it may stop, an error, with stopped set, where a limit has passed
+    #[inline(always)]
+    fn stop_if_passed(&self, table: &Table) -> error::Returns<()> {
+        if self.may_stop.get() && self.passed(table) {
+            self.stopped.set(true);
+            return Err(Box::new(LimitStopped));
+        }
+        Ok(())
+    }
 }
 
 // the limits, the clock they run on, and the pass's depth, as a search with
@@ -10544,6 +10554,7 @@ fn value_root_split<
 where
     Arm<LEAN>: ArmPool,
 {
+    search.stop_at_a_limit()?;
     // the split's position, and what the mover knows there, in the arena's
     // room for the root
     let mut pos = std::mem::take(&mut search.arena.root);
@@ -10596,6 +10607,7 @@ where
                     left.extend(rest.iter().zip(group.iter()).map(|(&r, &g)| r - g));
                     first_order(left, tail);
                     loop {
+                        search.stop_at_a_limit()?;
                         first_order(group, order);
                         order.extend_from_slice(tail);
                         at(search.limits, opp_rack, bag, &mut pos)?;
@@ -11607,7 +11619,7 @@ fn outcome_worth(outcome: u8) -> u8 {
 // and its weight
 fn reply_items(
     r: &mut ReplyRoom,
-    limits: &BagLimits,
+    (limits, table): (&BagLimits, &Table),
     splits: &[(Vec<u8>, Vec<u8>, u64)],
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     class: usize,
@@ -11635,6 +11647,7 @@ fn reply_items(
             left.extend(bag.iter().zip(group.iter()).map(|(&b, &g)| b - g));
             first_order(left, tail);
             loop {
+                limits.stop_if_passed(table)?;
                 first_order(group, order);
                 order.extend_from_slice(tail);
                 if *count == items.len() {
@@ -14029,11 +14042,7 @@ where
     // An error, with stopped set
     #[inline(always)]
     fn stop_at_a_limit(&self) -> error::Returns<()> {
-        if self.limits.may_stop.get() && self.limits.passed(&self.sub.work_buffer.table) {
-            self.limits.stopped.set(true);
-            return Err(Box::new(LimitStopped));
-        }
-        Ok(())
+        self.limits.stop_if_passed(&self.sub.work_buffer.table)
     }
 
     // whether a move made at the position valued, its line leaving tiles in
@@ -15426,7 +15435,8 @@ where
         (lead, asks, root): (i32, ReplyAsks, (usize, bool)),
         traced: Option<(usize, usize, &Limits)>,
     ) -> error::Returns<[i32; 2]> {
-        reply_items(r, self.limits, splits, at, root.0)?;
+        let table = &self.sub.work_buffer.table;
+        reply_items(r, (self.limits, table), splits, at, root.0)?;
         r.at.clear();
         r.res.clear();
         r.tallies.clear();
@@ -24042,6 +24052,69 @@ mod tests {
                 }
                 time += super::LOOK_EVERY;
             }
+        }
+    }
+
+    // on a clock moving LOOK_EVERY at each read, a step whose first pass values
+    // moves by their equity alone, no move emptying the bag, stops at the
+    // first look past its limit: at one tick before any split is valued or
+    // any reply model's order laid out, and under Determinized at two ticks
+    // before the first split's orders are all valued
+    #[test]
+    fn a_step_stops_at_its_limit_before_a_split_or_an_order() {
+        static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fn ticking() -> std::time::Duration {
+            let reads = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            super::LOOK_EVERY * reads as u32
+        }
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0; gc.alphabet().len() as usize];
+        for tile in [1, 5, 8, 9, 15, 19, 20] {
+            unseen_tally[tile] += 1;
+        }
+        let models = [
+            (super::PegModel::Determinized, 1),
+            (super::PegModel::Determinized, 2),
+            (super::PegModel::RandomDraws, 1),
+            (super::PegModel::Adversarial, 1),
+            (super::PegModel::Cooperative, 1),
+        ];
+        for (model, ticks) in models {
+            let mut position =
+                bag_position(&board, &[5, 1, 20], &unseen_tally, 4, equity::Equity::ZERO);
+            position.model = model;
+            let choices = super::PegBagChoices {
+                part: (0, 1),
+                estimates: true,
+                cuts: false,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Every,
+            };
+            let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+            READS.store(0, std::sync::atomic::Ordering::Relaxed);
+            let limits = super::Limits {
+                time: Some(super::LOOK_EVERY * ticks),
+                states: None,
+                memory: None,
+                clock: Some(ticking),
+                stop: None,
+            };
+            let result = (egs.resume_peg_best(&mut progress, &limits, 1, &[]))
+                .unwrap()
+                .unwrap();
+            assert!(result.best_move.is_none() && !result.exact);
+            let kept = &progress.state.kept_splits;
+            assert!(kept.iter().flatten().all(Option::is_none));
+            assert_eq!(progress.arenas[0].walk.replies.count, 0);
         }
     }
 
