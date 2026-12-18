@@ -3,7 +3,6 @@
 use wolges::{alphabet, display, error, fash, game_config, klv, kwg, movegen, return_error};
 
 mod game_args;
-mod movegen_replay;
 mod run_line;
 
 const LEXICON_LINES: usize = 2;
@@ -315,9 +314,6 @@ enum Task {
         about = "generate every case's moves on every arm, every way, and write them as the baseline"
     )]
     Write(Files),
-    Replay(movegen_replay::ReplayArgs),
-    Capture(movegen_replay::CaptureArgs),
-    Throughput(movegen_replay::ThroughputArgs),
 }
 
 #[derive(clap::Parser)]
@@ -345,11 +341,6 @@ fn main() -> error::MainReturns {
     let (check_mode, files) = match &cli.task {
         Task::Check(files) => (true, files),
         Task::Write(files) => (false, files),
-        Task::Replay(args) => return Ok(movegen_replay::replay(&cli.game, cli.kbwg, args)?),
-        Task::Capture(args) => return Ok(movegen_replay::capture(&cli.game, cli.kbwg, args)?),
-        Task::Throughput(args) => {
-            return Ok(movegen_replay::throughput(&cli.game, cli.kbwg, args)?);
-        }
     };
     let kwg_bytes = run_line::read_input(&files.kwg)?;
     let klv_bytes = run_line::read_input(&files.klv)?;
