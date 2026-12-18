@@ -1408,7 +1408,7 @@ impl GameConfig {
         let rack_face =
             i128::from(self.rack_size()) * (0..alphabet.len()).map(score).max().unwrap_or(0);
         let play_out = 2 * scale * total_face;
-        let penalty = i128::from(equity::ENDGAME_PENALTY_BASE) + 2 * scale * rack_face;
+        let penalty = i128::from(10 * equity::SCALE) + 2 * scale * rack_face;
         if most + i128::from(max_leave).max(play_out) > i128::from(i32::MAX)
             || -most + i128::from(min_leave).min(-penalty) < i128::from(i32::MIN)
         {

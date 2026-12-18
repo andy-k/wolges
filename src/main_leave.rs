@@ -3161,7 +3161,7 @@ fn endgame_leave_value(game_config: &game_config::GameConfig, tally: &[u8]) -> i
         .enumerate()
         .map(|(t, &n)| i32::from(n) * i32::from(alphabet.score(t as u8)))
         .sum();
-    -equity::ENDGAME_PENALTY_BASE - 2 * held * equity::SCALE
+    -10 * equity::SCALE - 2 * held * equity::SCALE
 }
 
 #[inline]

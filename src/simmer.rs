@@ -2162,8 +2162,7 @@ where
                 .iter_mut()
                 .zip(self.game_state.players.iter())
             {
-                *value = -equity::ENDGAME_PENALTY_BASE
-                    - 2 * alphabet.scaled_rack_score(&player.rack).raw();
+                *value = -10 * equity::SCALE - 2 * alphabet.scaled_rack_score(&player.rack).raw();
             }
         }
         Ok(false)

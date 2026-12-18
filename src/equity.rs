@@ -7,8 +7,6 @@ pub const SCALE: i32 = 1000;
 
 pub const OPENING_HOTSPOT_PENALTY: i32 = 700; // 0.7 * SCALE
 
-pub const ENDGAME_PENALTY_BASE: i32 = 10_000; // 10 * SCALE
-
 impl Equity {
     pub const NEG_INFINITY: Self = Self(i32::MIN);
     pub const INFINITY: Self = Self(i32::MAX);

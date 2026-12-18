@@ -1500,7 +1500,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
             let mut unplayed = 0i32;
             for i in (0..self.num_tiles_on_rack).rev() {
                 unplayed += self.descending_scores[i as usize];
-                self.best_leave_values[i as usize] = -equity::ENDGAME_PENALTY_BASE - 2 * unplayed;
+                self.best_leave_values[i as usize] = -10 * equity::SCALE - 2 * unplayed;
             }
             self.best_leave_values[self.num_tiles_on_rack as usize] = play_out_bonus;
         } else {
@@ -4444,7 +4444,7 @@ fn leave_value_of<const BAG_TERM: bool, L: kwg::Node>(
                 .zip(rack_tally.iter().take(alphabet.len() as usize))
                 .map(|(tile, &count)| i32::from(count) * i32::from(alphabet.score(tile)))
                 .sum();
-            -equity::ENDGAME_PENALTY_BASE - 2 * residual * equity::SCALE
+            -10 * equity::SCALE - 2 * residual * equity::SCALE
         }
     } else {
         let leave_value = multi_leaves.adjusted(klv.leave_value_from_tally(rack_tally).raw());
