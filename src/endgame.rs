@@ -8004,6 +8004,7 @@ where
         };
         let valued = (state.moves.iter().zip(values.iter()))
             .any(|(other, value)| other == play && value.is_some());
+        let first = rows.start;
         let Some(splits) = progress.splits.get(rows).filter(|_| valued) else {
             return Ok(Err(PegBagRowsMissing::Unvalued));
         };
@@ -8070,10 +8071,17 @@ where
                 shown: &progress.shown,
             };
             let mut found = PegBagRows::default();
-            for split in splits {
+            for (s, split) in (first..).zip(splits) {
                 let mut draws = Vec::new();
-                let (value, win) =
-                    value_root_split(&mut search, split, &at, play, score_diff, Some(&mut draws))?;
+                let split_at = (split, s);
+                let (value, win) = value_root_split(
+                    &mut search,
+                    split_at,
+                    &at,
+                    play,
+                    score_diff,
+                    Some(&mut draws),
+                )?;
                 let (_, bag, ways) = split;
                 limits.room(&mut found.hypotheses, 1)?;
                 limits.room(&mut found.wins, 1)?;
@@ -9038,7 +9046,8 @@ where
                     handing.fetch_add(1, Relaxed);
                     search.hand_over = Some(task);
                 }
-                let valued = value_root_split(search, &splits[s], at, play, score_diff, None);
+                let split = (&splits[s], s);
+                let valued = value_root_split(search, split, at, play, score_diff, None);
                 if hands_over {
                     search.hand_over = None;
                     handing.fetch_sub(1, Relaxed);
@@ -9685,6 +9694,10 @@ where
         let tiles = game_config.alphabet().len() as usize;
         if arenas.first().is_some_and(|arena| arena.tiles != tiles) {
             arenas.clear();
+        }
+        // the reply items laid out are the old position's
+        for arena in arenas.iter_mut() {
+            arena.walk.replies.laid = None;
         }
         *was_position = position;
         (*was_part, *was_estimates, *was_cuts) = (part, estimates, cuts);
@@ -10432,12 +10445,13 @@ where
             }
             Some(saved) => {
                 search.exact = true;
-                let (value, chance) = value_root_split(search, split, at, play, score_diff, None)?;
+                let (value, chance) =
+                    value_root_split(search, (split, s), at, play, score_diff, None)?;
                 *saved = Some((value, chance, search.exact));
                 search.exact &= prior_exact;
                 (value, chance)
             }
-            None => value_root_split(search, split, at, play, score_diff, None)?,
+            None => value_root_split(search, (split, s), at, play, score_diff, None)?,
         };
         found[s] = (value, chance);
         let ways = split.2;
@@ -10545,7 +10559,7 @@ fn value_root_split<
     const ANY_SIDE: bool,
 >(
     search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
-    (opp_rack, bag, _): &(Vec<u8>, Vec<u8>, u64),
+    ((opp_rack, bag, _), s): (&(Vec<u8>, Vec<u8>, u64), usize),
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
     score_diff: f64,
@@ -10575,7 +10589,9 @@ where
         // order of the rest, known to both after the move: the tiles the
         // move's draw takes one group (whatever their order), then the rest in
         // an order, alike tiles not told apart, each walked once and weighed
-        // by the orders it stands for
+        // by the orders it stands for. A walk a limit stopped is paused at
+        // the order it stopped at, and goes on from there when the split is
+        // valued again in the same pass
         let unknown = search.mover_unknown;
         let mut room = std::mem::replace(&mut search.arena.root_room, RootRoom::new());
         let RootRoom {
@@ -10589,23 +10605,55 @@ where
         drawn.clear();
         drawn.resize(bag.len(), 0);
         search.mover_unknown = 0; // drawn here, before the move
+        let mut sums = SplitSums {
+            value: 0.0,
+            win: 0.0,
+            total: 0,
+            v: 0.0,
+            w: 0.0,
+            orders: 0,
+        };
+        // whether what was valued before the order under way was exact
+        let mut exact = search.exact;
+        let mut slot = None;
         let found = (|| {
-            let (mut value, mut win, mut total) = (0.0, 0.0, 0u64);
-            let mut more = first_draw(bag, unknown, drawn);
+            let is = |(paused, at): &(movegen::Play, usize)| *at == s && paused == play;
+            let (taken, paused) = search.valued.split_pauses.start_where(is, search.limits)?;
+            slot = taken;
+            // the walk's cursor: where it was paused, or at its start
+            let mut fresh = true;
+            let mut more = match paused {
+                Some(walked) => {
+                    drawn.clone_from(&walked.drawn);
+                    group.clone_from(&walked.group);
+                    tail.clone_from(&walked.tail);
+                    sums = walked.sums;
+                    search.exact &= walked.exact;
+                    exact = search.exact;
+                    fresh = false;
+                    true
+                }
+                None => first_draw(bag, unknown, drawn),
+            };
             while more {
                 let ways = draw_ways(bag, drawn);
                 rest.clear();
                 rest.extend(bag.iter().zip(drawn.iter()).map(|(&b, &d)| b - d));
                 let n = draw_size(play, 0, bag_len_of(rest));
-                let (mut v, mut w, mut orders) = (0.0, 0.0, 0usize);
-                let mut grouped = first_group(rest, n, group);
+                if fresh {
+                    (sums.v, sums.w, sums.orders) = (0.0, 0.0, 0);
+                }
+                let mut grouped = !fresh || first_group(rest, n, group);
                 while grouped {
                     // the orders of the rest the group stands for: those of
                     // its own tiles
                     let stands = orders_of(group);
                     left.clear();
                     left.extend(rest.iter().zip(group.iter()).map(|(&r, &g)| r - g));
-                    first_order(left, tail);
+                    if fresh {
+                        first_order(left, tail);
+                    }
+                    fresh = true;
                     loop {
                         search.stop_at_a_limit()?;
                         first_order(group, order);
@@ -10615,23 +10663,38 @@ where
                         pos.know_order(search.limits, order)?;
                         let (value, win) =
                             value_root_draws(search, &mut pos, play, score_diff, None)?;
-                        v += stands as f64 * value;
-                        w += stands as f64 * win;
-                        orders += stands;
+                        sums.v += stands as f64 * value;
+                        sums.w += stands as f64 * win;
+                        sums.orders += stands;
+                        exact = search.exact;
                         if !next_order(tail) {
                             break;
                         }
                     }
                     grouped = next_group(rest, group);
                 }
-                let n = orders as f64;
-                value += ways as f64 * v / n;
-                win += ways as f64 * w / n;
-                total += ways;
+                let n = sums.orders as f64;
+                sums.value += ways as f64 * sums.v / n;
+                sums.win += ways as f64 * sums.w / n;
+                sums.total += ways;
                 more = next_draw(bag, drawn);
             }
-            Ok((value / total as f64, win / total as f64))
+            Ok((sums.value / sums.total as f64, sums.win / sums.total as f64))
         })();
+        let paused = match &found {
+            Err(_) if search.limits.stopped.get() => Some((
+                (play.clone(), s),
+                SplitWalked {
+                    drawn: drawn.clone(),
+                    group: group.clone(),
+                    tail: tail.clone(),
+                    sums,
+                    exact,
+                },
+            )),
+            _ => None,
+        };
+        search.valued.split_pauses.finish_paused(slot, paused);
         search.mover_unknown = unknown;
         search.arena.root_room = room;
         search.arena.root = pos;
@@ -10697,8 +10760,8 @@ where
     }
     found.clear();
     search.limits.room(found, splits.len())?;
-    for split in splits {
-        let (value, chance) = value_root_split(search, split, at, play, score_diff, None)?;
+    for (s, split) in splits.iter().enumerate() {
+        let (value, chance) = value_root_split(search, (split, s), at, play, score_diff, None)?;
         found.push((value, chance));
         win += split.2 as f64 * chance;
         marg += split.2 as f64 * value;
@@ -11455,10 +11518,13 @@ struct ReplyItem {
 // of its first order), each order's reply so far under each model, each move's
 // wins under each model, and the orders a reply is walked on), each depth's
 // moves and the line kept of the order traced, an endgame's position and line,
-// and reply_items's scratch
+// and reply_items's scratch; how far reply_items has laid the items out (the
+// class, the next split, and whether that split's orders are under way, at
+// the cursor its scratch holds), none where they are to be laid out afresh
 struct ReplyRoom {
     items: Vec<ReplyItem>,
     count: usize,
+    laid: Option<(usize, usize, bool)>,
     at: Vec<usize>,
     res: Vec<[(u8, i32); REPLY_MODELS]>,
     tallies: Vec<u8>,
@@ -11491,6 +11557,7 @@ impl ReplyRoom {
         Self {
             items: Vec::new(),
             count: 0,
+            laid: None,
             at: Vec::new(),
             res: Vec::new(),
             tallies: Vec::new(),
@@ -11627,25 +11694,49 @@ fn reply_items(
     let ReplyRoom {
         items,
         count,
+        laid,
         group,
         left,
         tail,
         order,
         ..
     } = r;
-    *count = 0;
-    for (opp_rack, bag, deals) in splits {
+    // laid out afresh for another class, the items' room taken for them all
+    // at once (a growing list copies what it holds), counted only until the
+    // memory limit could not hold them, else on from where it was left
+    let (mut s, mut under_way) = match *laid {
+        Some((laid_class, s, under_way)) if laid_class == class => (s, under_way),
+        _ => {
+            *count = 0;
+            let size = std::mem::size_of::<ReplyItem>();
+            let fits = (limits.memory.as_ref()).map_or(usize::MAX, |memory| memory.room() / size);
+            let mut all = 0usize;
+            for (_, bag, _) in splits {
+                limits.stop_if_passed(table)?;
+                all = all.saturating_add(class_count_of(bag, class, group));
+                if all.saturating_sub(items.len()) > fits {
+                    break;
+                }
+            }
+            limits.room(items, all.saturating_sub(items.len()))?;
+            (0, false)
+        }
+    };
+    while let Some((opp_rack, bag, deals)) = splits.get(s) {
         // every tile told apart: each tile's alike ones in every order
         let apart = (bag.iter()).fold(1u64, |told, &n| {
             (1..=u64::from(n)).fold(told, u64::saturating_mul)
         });
-        let mut more = first_group(bag, class.min(bag_len_of(bag)), group);
+        let mut more = under_way || first_group(bag, class.min(bag_len_of(bag)), group);
         while more {
             let told = (orders_of(group) as u64).saturating_mul(apart);
             let weight = told as f64 * *deals as f64;
             left.clear();
             left.extend(bag.iter().zip(group.iter()).map(|(&b, &g)| b - g));
-            first_order(left, tail);
+            if !under_way {
+                first_order(left, tail);
+            }
+            *laid = Some((class, s, true));
             loop {
                 limits.stop_if_passed(table)?;
                 first_order(group, order);
@@ -11666,9 +11757,12 @@ fn reply_items(
                     break;
                 }
             }
+            under_way = false;
             more = next_group(bag, group);
         }
+        s += 1;
     }
+    *laid = Some((class, s, false));
     Ok(())
 }
 
@@ -13370,6 +13464,31 @@ struct BagValued {
     under: Box<[std::sync::Arc<BagShard>]>,
     pauses: BagWork<BagDepth, Stopped>,
     heap_pauses: BagWork<BagNeed, BagHeap>,
+    split_pauses: BagWork<(movegen::Play, usize), SplitWalked>, // by move, split
+}
+
+// where a root split's walk of its grouped orders stopped (Determinized,
+// value_root_split), to go on from there: the draw of the root mover's
+// unknown tiles, the first group, and the order of the rest then, with the
+// sums of what it valued before them and whether all of that was exact
+struct SplitWalked {
+    drawn: Vec<u8>,
+    group: Vec<u8>,
+    tail: Vec<u8>,
+    sums: SplitSums,
+    exact: bool,
+}
+
+// a root split's sums as value_root_split walks its grouped orders: the value,
+// the chance to win, and the deals, over the draws walked; and the value,
+// the chance, and the orders, over the orders walked in the draw under way
+struct SplitSums {
+    value: f64,
+    win: f64,
+    total: u64,
+    v: f64,
+    w: f64,
+    orders: usize,
 }
 
 type BagDepth = (u64, i8, equity::Equity);
@@ -13395,7 +13514,17 @@ impl<K, T> Default for BagWork<K, T> {
 }
 
 impl<K: PartialEq, T> BagWork<K, T> {
+    #[inline(always)]
     fn start(&self, key: &K, limits: &BagLimits) -> error::Returns<(Option<usize>, Option<T>)> {
+        self.start_where(|at| at == key, limits)
+    }
+
+    // start, taking the work paused under the first key is accepts
+    fn start_where(
+        &self,
+        is: impl Fn(&K) -> bool,
+        limits: &BagLimits,
+    ) -> error::Returns<(Option<usize>, Option<T>)> {
         use std::sync::atomic::Ordering::Relaxed;
         let may_stop = limits.may_stop.get();
         if !may_stop && !self.has_pauses.load(Relaxed) {
@@ -13404,7 +13533,7 @@ impl<K: PartialEq, T> BagWork<K, T> {
         let mut slots = self.slots.lock().unwrap();
         if let Some(i) = slots
             .iter()
-            .position(|slot| matches!(slot, BagWorkSlot::Paused(at, _) if at == key))
+            .position(|slot| matches!(slot, BagWorkSlot::Paused(at, _) if is(at)))
         {
             let BagWorkSlot::Paused(_, work) =
                 std::mem::replace(&mut slots[i], BagWorkSlot::Running)
@@ -13435,11 +13564,17 @@ impl<K: PartialEq, T> BagWork<K, T> {
         Ok((Some(i), None))
     }
 
+    #[inline(always)]
     fn finish(&self, slot: Option<usize>, key: K, work: Option<T>) {
+        self.finish_paused(slot, work.map(|work| (key, work)));
+    }
+
+    // finish, the work paused under its key where given
+    fn finish_paused(&self, slot: Option<usize>, paused: Option<(K, T)>) {
         use std::sync::atomic::Ordering::Relaxed;
         if let Some(i) = slot {
             let mut slots = self.slots.lock().unwrap();
-            slots[i] = if let Some(work) = work {
+            slots[i] = if let Some((key, work)) = paused {
                 self.has_pauses.store(true, Relaxed);
                 BagWorkSlot::Paused(key, work)
             } else {
@@ -13729,6 +13864,7 @@ impl BagValued {
     fn clear_pauses(&mut self) {
         self.pauses.clear();
         self.heap_pauses.clear();
+        self.split_pauses.clear();
     }
 
     // nothing valued, as new makes it, each shard emptied in place where no
@@ -24115,6 +24251,111 @@ mod tests {
             let kept = &progress.state.kept_splits;
             assert!(kept.iter().flatten().all(Option::is_none));
             assert_eq!(progress.arenas[0].walk.replies.count, 0);
+        }
+    }
+
+    // on a clock moving LOOK_EVERY at each read, steps each given half the
+    // looks of the whole search, each going on from where the one before
+    // stopped, value the moves as one search with no limit does, under every
+    // model but InfoSets: a Determinized split's walk paused within it, and a
+    // reply model's orders kept laid out for the step after
+    #[test]
+    fn steps_going_on_where_they_stopped_add_up_to_an_unbroken_search() {
+        static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fn ticking() -> std::time::Duration {
+            let reads = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            super::LOOK_EVERY * reads as u32
+        }
+        let reads = || READS.load(std::sync::atomic::Ordering::Relaxed);
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0; gc.alphabet().len() as usize];
+        for tile in [5, 8, 19, 20, 1] {
+            unseen_tally[tile] += 1;
+        }
+        let models = [
+            super::PegModel::Determinized,
+            super::PegModel::RandomDraws,
+            super::PegModel::Adversarial,
+            super::PegModel::Cooperative,
+        ];
+        for model in models {
+            let mut position =
+                bag_position(&board, &[5, 1, 20], &unseen_tally, 3, equity::Equity::ZERO);
+            position.model = model.clone();
+            position.opponent_known = vec![8, 19]; // HS
+            let search = || {
+                let choices = super::PegBagChoices {
+                    part: (0, 1),
+                    estimates: false,
+                    cuts: false,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                };
+                let progress = super::PegBagProgress::new(&gc, position.clone(), choices);
+                let egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled);
+                (progress.unwrap(), egs.unwrap())
+            };
+            let (mut progress, mut egs) = search();
+            let whole = (egs.resume_peg_best(&mut progress, &super::Limits::NONE, 1, &[]))
+                .unwrap()
+                .unwrap();
+            assert!(whole.exact);
+            let whole = progress.answer_moves(0..usize::MAX);
+            // the looks an unbroken timed search makes: no step that gets on
+            // takes more of them
+            let (mut progress, mut egs) = search();
+            READS.store(0, std::sync::atomic::Ordering::Relaxed);
+            let timed = super::Limits {
+                time: Some(std::time::Duration::MAX),
+                states: None,
+                memory: None,
+                clock: Some(ticking),
+                stop: None,
+            };
+            let done = (egs.resume_peg_best(&mut progress, &timed, 1, &[])).unwrap();
+            assert!(done.unwrap().exact);
+            let looks = reads();
+            let (mut progress, mut egs) = search();
+            let limits = super::Limits {
+                time: Some(super::LOOK_EVERY * u32::try_from(looks / 2).unwrap()),
+                states: None,
+                memory: None,
+                clock: Some(ticking),
+                stop: None,
+            };
+            let (mut steps, mut resumed, mut done) = (0, false, false);
+            while !done && steps <= looks {
+                READS.store(0, std::sync::atomic::Ordering::Relaxed);
+                let step = egs.resume_peg_best(&mut progress, &limits, 1, &[]);
+                done = step.unwrap().unwrap().exact;
+                steps += 1;
+                let walk = &progress.arenas[0].walk.replies;
+                let slots = progress.state.searched.split_pauses.slots.lock().unwrap();
+                let paused = slots
+                    .iter()
+                    .any(|slot| matches!(slot, super::BagWorkSlot::Paused(..)));
+                resumed |= paused || (!done && walk.laid.is_some());
+            }
+            assert!(done && steps > 1);
+            if model != super::PegModel::RandomDraws {
+                assert!(resumed);
+            }
+            let stepped = progress.answer_moves(0..usize::MAX);
+            assert_eq!(stepped.len(), whole.len());
+            assert!(stepped.iter().zip(&whole).all(|(x, y)| {
+                x.play == y.play
+                    && x.win_pct == y.win_pct
+                    && x.expected_margin == y.expected_margin
+                    && x.exact == y.exact
+            }));
         }
     }
 
