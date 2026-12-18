@@ -1059,9 +1059,6 @@ struct Siblings {
     moves: Vec<(movegen::Play, u8)>, // each with the tiles it places
 }
 
-// the plays out a ply keeps of the opponent's (OutReplies)
-const OUT_SLOTS: usize = 4;
-
 // a play out by the opponent of a ply's mover, legal on that ply's position:
 // its score, its zone there (zone::footprint), and where it lies, to tell it
 // from another
@@ -1083,8 +1080,7 @@ struct Out {
 struct OutReplies {
     of: u64,
     floor: u64,
-    len: usize,
-    slots: [Out; OUT_SLOTS],
+    slots: Vec<Out>,
 }
 
 impl Default for OutReplies {
@@ -1092,16 +1088,7 @@ impl Default for OutReplies {
         Self {
             of: 0,
             floor: u64::MAX,
-            len: 0,
-            slots: [const {
-                Out {
-                    score: equity::Equity::new(0),
-                    zone: zone::Squares::NONE,
-                    down: false,
-                    lane: 0,
-                    idx: 0,
-                }
-            }; OUT_SLOTS],
+            slots: Vec::new(),
         }
     }
 }
@@ -4585,14 +4572,14 @@ where
         let outs = &mut work_buffer.outs[ply];
         if outs.of != work_buffer.serials[ply] {
             outs.of = work_buffer.serials[ply];
-            outs.len = 0;
+            outs.slots.clear();
         }
         outs.floor = work_buffer.generated;
     }
 
     // the move ply's node searched below it taken back: the opponent's plays
-    // out in the reply's list, when the reply generated one, kept among the
-    // node's highest-scoring few when each is a play out on the node's own
+    // out in the reply's list, when the reply generated one, kept, highest
+    // score first, when each is a play out on the node's own
     // position too, at the same score: the move filled no square of its zone
     // there, nor any square it plays through
     #[inline]
@@ -4627,12 +4614,12 @@ where
             else {
                 continue;
             };
-            if outs.len == OUT_SLOTS && outs.slots[OUT_SLOTS - 1].score >= *score {
-                continue;
-            }
-            if (outs.slots[..outs.len]).iter().any(|out| {
-                out.down == *down && out.lane == *lane && out.idx == *idx && out.score == *score
-            }) {
+            let above = outs.slots.partition_point(|out| out.score > *score);
+            let at = above + outs.slots[above..].partition_point(|out| out.score == *score);
+            if (outs.slots[above..at])
+                .iter()
+                .any(|out| out.down == *down && out.lane == *lane && out.idx == *idx)
+            {
                 continue;
             }
             let strider = dim.lane(*down, *lane);
@@ -4646,17 +4633,16 @@ where
             if zone.meets(&fills) {
                 continue;
             }
-            let at = (outs.slots[..outs.len]).partition_point(|out| out.score >= *score);
-            let end = outs.len.min(OUT_SLOTS - 1);
-            outs.slots[at..=end].rotate_right(1);
-            outs.slots[at] = Out {
-                score: *score,
-                zone,
-                down: *down,
-                lane: *lane,
-                idx: *idx,
-            };
-            outs.len = (outs.len + 1).min(OUT_SLOTS);
+            outs.slots.insert(
+                at,
+                Out {
+                    score: *score,
+                    zone,
+                    down: *down,
+                    lane: *lane,
+                    idx: *idx,
+                },
+            );
         }
     }
 
@@ -4679,9 +4665,7 @@ where
         if outs.of != work_buffer.serials[ply] {
             return None;
         }
-        let k = (outs.slots[..outs.len])
-            .iter()
-            .position(|out| !out.zone.meets(fills))?;
+        let k = outs.slots.iter().position(|out| !out.zone.meets(fills))?;
         let movegen::Play::Place { word, .. } = play else {
             return None;
         };
