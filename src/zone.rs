@@ -5,7 +5,7 @@
 use super::{error, matrix, movegen};
 
 // the words a set of squares holds in place: a cache line of them
-const INLINE_WORDS: usize = 64 / std::mem::size_of::<u64>();
+const INLINE_WORDS: usize = crate::CACHE_LINE_BYTES / size_of::<u64>();
 
 // a board's squares as bits, of a board of any size: the first words in place,
 // and the rest, for a bigger board, in a vector grown as its squares are set
