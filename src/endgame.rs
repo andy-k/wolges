@@ -16,11 +16,6 @@ use std::{
 // for their limits, at most
 const LIMIT_CADENCE: u64 = 64;
 
-// the time a timed search's nodes may take between looks at the clock: past
-// it, it looks twice as often, down to every node, and else half as often, up
-// to LIMIT_CADENCE
-const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(1);
-
 // splitmix64's increment: https://prng.di.unimi.it/splitmix64.c
 const SPLITMIX64_GAMMA: u64 = 0x9e3779b97f4a7c15;
 
@@ -2192,9 +2187,7 @@ where
     line: Option<Box<Line>>, // the line collect_pv read last
     refutations: Vec<Option<RefutingPlacement>>,
     two_tile_plays: Vec<movegen::ValuedMove>,
-    cadence: u64,   // the nodes between looks at the clock, 1 to LIMIT_CADENCE
     next_look: u64, // the nodes this pass searches before the next look
-    last_look: std::time::Duration, // time of the last look, from the start
     threads: usize, // the solve's threads, one lane each (1: the plain search)
     deepest: i8,    // where a solve stops deepening, short of the end
     verdicts: Vec<Option<(equity::Equity, bool)>>, // bounds on failing moves
@@ -2275,9 +2268,7 @@ where
             line: None,
             refutations: Vec::new(),
             two_tile_plays: Vec::new(),
-            cadence: 1,
             next_look: 1,
-            last_look: std::time::Duration::ZERO,
             threads: 1,
             deepest: COMPLETE,
             verdicts: Vec::new(),
@@ -2345,9 +2336,7 @@ where
             line,
             refutations,
             two_tile_plays,
-            cadence,
             next_look,
-            last_look,
             threads,
             verdicts,
             helper_tables,
@@ -2388,9 +2377,7 @@ where
         *line = None;
         refutations.clear();
         two_tile_plays.clear();
-        *cadence = 1;
         *next_look = 1;
-        *last_look = std::time::Duration::ZERO;
         *threads = 1;
         verdicts.clear();
         helper_tables.clear();
@@ -2498,9 +2485,8 @@ where
     }
 
     // whether the time or the memory limit has passed, or the stop is set,
-    // looked at once the pass has searched next_look nodes; how many nodes on
-    // the next look comes is set by how long the nodes since the last took
-    // (LOOK_EVERY)
+    // looked at once the pass has searched next_look nodes: at every node of a
+    // timed search, else every LIMIT_CADENCE nodes
     fn time_or_memory_passed(&mut self) -> bool {
         if (self.stop_limit.as_ref())
             .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
@@ -2509,18 +2495,10 @@ where
         }
         let mut cadence = LIMIT_CADENCE;
         if let (Some(limit), Some(t0)) = (self.time_limit, self.t0.clone()) {
-            let now = t0.elapsed();
-            if now >= limit {
+            if t0.elapsed() >= limit {
                 return true;
             }
-            let took = now.saturating_sub(self.last_look);
-            self.last_look = now;
-            if took > LOOK_EVERY {
-                self.cadence = (self.cadence / 2).max(1);
-            } else {
-                self.cadence = (self.cadence * 2).min(LIMIT_CADENCE);
-            }
-            cadence = self.cadence;
+            cadence = 1;
         }
         self.next_look = self.nodes + cadence;
         self.memory_cut = self.memory_passed();
@@ -3317,7 +3295,6 @@ pub struct KeptTable {
     made_with: [usize; 3],
     stopped: Option<Box<Stopped>>, // a pass a limit stopped, for the next step
     line: Option<Box<Line>>,       // the line its solver read last
-    cadence: u64,                  // nodes between looks at the clock
 }
 
 impl KeptTable {
@@ -5323,7 +5300,6 @@ where
         work_buffer.root_best = NO_PLAY;
         work_buffer.answer = None;
         work_buffer.table.generation += 1;
-        work_buffer.last_look = std::time::Duration::ZERO;
     }
 
     #[inline]
@@ -5396,7 +5372,7 @@ where
             // value
             self.work_buffer.check_limits = max_depth > 1 && limited;
             self.work_buffer.nodes = 0;
-            self.work_buffer.next_look = self.work_buffer.cadence;
+            self.work_buffer.next_look = 1;
             self.work_buffer.cut_short = false;
             // a stopped pass resumed keeps the move it proved
             if !(self.work_buffer.resumable
@@ -5862,7 +5838,7 @@ where
             let work_buffer = &mut self.work_buffer;
             work_buffer.check_limits = limited;
             work_buffer.nodes = 0;
-            work_buffer.next_look = work_buffer.cadence;
+            work_buffer.next_look = 1;
             work_buffer.cut_short = false;
             match self.value_first_at(player_idx, depth) {
                 Ok(()) => {}
@@ -6861,7 +6837,7 @@ where
             own.work_buffer.t0.clone_from(t0);
             own.work_buffer.check_limits = check_limits;
             own.work_buffer.nodes = 0;
-            own.work_buffer.next_look = own.work_buffer.cadence;
+            own.work_buffer.next_look = 1;
             own.reset_position();
             own.generate(0, player_idx, false)?;
             for (i, at, score) in split.iter().skip(lane).step_by(threads) {
@@ -7621,7 +7597,6 @@ where
         std::mem::swap(&mut self.work_buffer.table, &mut *table);
         self.work_buffer.spare_table = Some(table);
         self.work_buffer.line = kept.line;
-        self.work_buffer.cadence = kept.cadence;
         self.restore_paused_depth(kept.stopped.map(|stopped| *stopped));
         Ok(())
     }
@@ -7642,7 +7617,6 @@ where
             table,
             made_with: self.made_with(),
             line: self.work_buffer.line.take(),
-            cadence: self.work_buffer.cadence,
         }
     }
 
@@ -7737,7 +7711,7 @@ where
         work_buffer.check_limits = may_stop;
         work_buffer.max_depth = depth;
         work_buffer.nodes = 0;
-        work_buffer.next_look = work_buffer.cadence;
+        work_buffer.next_look = 1;
         work_buffer.cut_short = false;
         self.progress = limits.progress.take();
         let searched = self.root_search(player_idx, depth, equity::Equity::NEG_INFINITY, beta);
@@ -17496,6 +17470,8 @@ mod tests {
     use super::{EndgameSolver, ordered_play_index, splitmix64};
     use crate::{alphabet, anagrams, bites, build, equity, fash, game_config, klv, kwg, movegen};
 
+    const TICK: std::time::Duration = std::time::Duration::from_millis(1);
+
     #[inline]
     fn tiny_word_list() -> Vec<bites::Bites> {
         let gc = game_config::make_english_game_config();
@@ -19441,15 +19417,14 @@ mod tests {
     #[test]
     #[inline]
     fn a_timed_solve_on_a_slow_clock_looks_at_every_node() {
-        // a clock moving twice LOOK_EVERY at each read: each look finds more
-        // than LOOK_EVERY gone, so the looks come twice as often each time,
-        // and the next step's solver, given the table, looks from its first
-        // node on and stops a few nodes in, past its limit of sixteen
-        // LOOK_EVERY (a look every LIMIT_CADENCE nodes would search 64 first)
+        // a clock moving two TICKs at each read: a timed solve looks at every
+        // node, so the next step's solver, given the table, stops a few nodes
+        // in, past its limit of sixteen TICKs (a look every LIMIT_CADENCE
+        // nodes would search 64 first)
         static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         fn slow() -> std::time::Duration {
             let reads = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            super::LOOK_EVERY * 2 * reads as u32
+            TICK * 2 * reads as u32
         }
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
@@ -19457,7 +19432,7 @@ mod tests {
             std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap());
         let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
         let limits = super::Limits {
-            time: Some(super::LOOK_EVERY * 16),
+            time: Some(TICK * 16),
             clock: Some(slow),
             states: None,
             memory: None,
@@ -24184,7 +24159,7 @@ mod tests {
         }
     }
 
-    // on a clock moving LOOK_EVERY at each read, a timed walk of a move's bag
+    // on a clock moving a TICK at each read, a timed walk of a move's bag
     // orders reads it no more once a read finds its limit passed, the lines'
     // endgames solved on the walk's clock: at each limit up to the one it
     // finishes within, the call's own first read and the read after it aside
@@ -24193,7 +24168,7 @@ mod tests {
         static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         fn ticking() -> std::time::Duration {
             let reads = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            super::LOOK_EVERY * reads as u32
+            TICK * reads as u32
         }
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
@@ -24224,7 +24199,7 @@ mod tests {
             .unwrap()
             .unwrap();
         for valued in &result.moves {
-            let mut time = super::LOOK_EVERY;
+            let mut time = TICK;
             loop {
                 let limits = super::Limits {
                     time: Some(time),
@@ -24243,16 +24218,16 @@ mod tests {
                     &mut results,
                 );
                 let took = ticking() - start;
-                assert!(took <= time + 2 * super::LOOK_EVERY, "{took:?} {time:?}");
+                assert!(took <= time + 2 * TICK, "{took:?} {time:?}");
                 if matches!(done, Ok(true)) {
                     break;
                 }
-                time += super::LOOK_EVERY;
+                time += TICK;
             }
         }
     }
 
-    // on a clock moving LOOK_EVERY at each read, a step whose first pass values
+    // on a clock moving a TICK at each read, a step whose first pass values
     // moves by their equity alone, no move emptying the bag, stops at the
     // first look past its limit: at one tick before any split is valued or
     // any reply model's order laid out, and under Determinized at two ticks
@@ -24262,7 +24237,7 @@ mod tests {
         static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         fn ticking() -> std::time::Duration {
             let reads = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            super::LOOK_EVERY * reads as u32
+            TICK * reads as u32
         }
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
@@ -24299,7 +24274,7 @@ mod tests {
             let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
             READS.store(0, std::sync::atomic::Ordering::Relaxed);
             let limits = super::Limits {
-                time: Some(super::LOOK_EVERY * ticks),
+                time: Some(TICK * ticks),
                 states: None,
                 memory: None,
                 clock: Some(ticking),
@@ -24315,7 +24290,7 @@ mod tests {
         }
     }
 
-    // on a clock moving LOOK_EVERY at each read, steps each given half the
+    // on a clock moving a TICK at each read, steps each given half the
     // looks of the whole search, each going on from where the one before
     // stopped, value the moves as one search with no limit does, under every
     // model but InfoSets: a Determinized split's walk paused within it, and a
@@ -24325,7 +24300,7 @@ mod tests {
         static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         fn ticking() -> std::time::Duration {
             let reads = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            super::LOOK_EVERY * reads as u32
+            TICK * reads as u32
         }
         let reads = || READS.load(std::sync::atomic::Ordering::Relaxed);
         let gc = game_config::make_english_game_config();
@@ -24386,7 +24361,7 @@ mod tests {
             let looks = reads();
             let (mut progress, mut egs) = search();
             let limits = super::Limits {
-                time: Some(super::LOOK_EVERY * u32::try_from(looks / 2).unwrap()),
+                time: Some(TICK * u32::try_from(looks / 2).unwrap()),
                 states: None,
                 memory: None,
                 clock: Some(ticking),
