@@ -675,7 +675,10 @@ impl BagTerm {
             }
             let mut it = line.split_whitespace();
             let (Some(b), Some(v), None) = (it.next(), it.next(), it.next()) else {
-                return_error!(format!("a bag term line is \"b value\", not {line:?}"));
+                return_error!(format!(
+                    "a bag term line is \"b value\", not {line}",
+                    line = error::Quoted(&line)
+                ));
             };
             let b: i16 = b.parse()?;
             let v: f64 = v.parse()?;

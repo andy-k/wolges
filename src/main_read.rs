@@ -471,7 +471,11 @@ fn read_machine_words_sorted_by_length(
             } else if ix > 0 && sb[ix] <= b' ' {
                 break;
             } else {
-                wolges::return_error!(format!("invalid tile after {v:?} in {s:?}"));
+                wolges::return_error!(format!(
+                    "invalid tile after {} in {s}",
+                    error::Quoted(&s[..ix]),
+                    s = error::Quoted(&s)
+                ));
             }
         }
         machine_words.push(v[..].into());
@@ -2225,7 +2229,8 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                             if t & 1 == 0 {
                                 if bits[bit_idx] & 0xf == 0xf {
                                     return Err(format!(
-                                        "word {this_word:?} has too many tile {t}"
+                                        "word [{}] has too many tile {t}",
+                                        error::Joined(this_word.iter(), ", ")
                                     )
                                     .into());
                                 }
@@ -2233,14 +2238,19 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                             } else {
                                 if bits[bit_idx] & 0xf0 == 0xf0 {
                                     return Err(format!(
-                                        "word {this_word:?} has too many tile {t}"
+                                        "word [{}] has too many tile {t}",
+                                        error::Joined(this_word.iter(), ", ")
                                     )
                                     .into());
                                 }
                                 bits[bit_idx] += 0x10;
                             }
                         } else {
-                            return Err(format!("word {this_word:?} has tile {t}").into());
+                            return Err(format!(
+                                "word [{}] has tile {t}",
+                                error::Joined(this_word.iter(), ", ")
+                            )
+                            .into());
                         }
                     }
                     b0_vec.push((bits, this_word.clone()));
@@ -2768,7 +2778,11 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
                     let float_leave = read_leave_value(klv_bytes, &mut r, is_klv2)?;
                     let rounded_leave = (float_leave * 256.0).round();
                     if !(f32::from(i16::MIN)..=f32::from(i16::MAX)).contains(&rounded_leave) {
-                        return Err(format!("leave for {s:?} does not fit in i16").into());
+                        return Err(format!(
+                            "leave for {s} does not fit in i16",
+                            s = error::Quoted(&s)
+                        )
+                        .into());
                     }
                     let int_leave = (rounded_leave as i16) ^ 0x8000u16 as i16;
                     let slen = s.len();
@@ -3485,7 +3499,7 @@ struct Cli {
     task: Task,
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     let t0 = std::time::Instant::now();
     do_task(cli.task, || {

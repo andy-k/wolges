@@ -3154,18 +3154,7 @@ impl Session {
         self.kept_endgame = Some(kept);
         let rows = match rows? {
             Ok(rows) => rows,
-            Err(missing) => {
-                let why = match missing {
-                    endgame::PegBagRowsMissing::Unvalued => {
-                        "the last pre-endgame valued no such move"
-                    }
-                    endgame::PegBagRowsMissing::Stopped {
-                        out_of_memory: true,
-                    } => "their search stopped at the memory cap",
-                    endgame::PegBagRowsMissing::Stopped { .. } => "their search was stopped",
-                };
-                return Err(format!("no rows of that move: {why}").into());
-            }
+            Err(missing) => return Err(format!("no rows of that move: {missing}").into()),
         };
         let mover = self.state.turn as usize;
         let mut out = self.out();
@@ -8579,8 +8568,12 @@ fn preset_parts_on(
     let named = |name: &str| game_config::PartSource::Name(name.to_owned());
     let (mut tiles, mut board) = match (&game.preset_file, &game.preset) {
         (Some(file), _) => {
-            let text = std::fs::read_to_string(file)
-                .map_err(|e| error::new(format!("{file:?} is not a readable file: {e}")))?;
+            let text = std::fs::read_to_string(file).map_err(|e| {
+                error::new(format!(
+                    "{} is not a readable file: {e}",
+                    error::Quoted(file.to_string_lossy())
+                ))
+            })?;
             game_config::preset_file_parts(file, &text)?
         }
         (None, Some(name)) => {
@@ -8763,7 +8756,12 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
     let mut nicknames = vec![None, None];
     let mut note_open = false;
     for (line_number, line) in (1..).zip(text::lines(text)) {
-        let fail = |what: &str| format!("line {line_number}: {what}: {line:?}");
+        let fail = |what: &str| {
+            format!(
+                "line {line_number}: {what}: {line}",
+                line = error::Quoted(&line)
+            )
+        };
         if line.starts_with('#') {
             note_open = false;
             let pragma = line.trim_end();
@@ -9801,8 +9799,8 @@ pub(crate) mod tests {
             let unread = failed(&mut session, &line);
             assert!(
                 unread.starts_with(&format!(
-                    "{:?} is not a readable file",
-                    at.to_string_lossy()
+                    "{} is not a readable file",
+                    error::Quoted(at.to_string_lossy())
                 )),
                 "{line}: {unread}"
             );

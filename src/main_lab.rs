@@ -476,7 +476,7 @@ fn run(
     }
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let args = std::env::args_os().collect::<Vec<_>>();
     let cli: Cli = clap::Parser::parse_from(&args);
     cli.digest.apply();

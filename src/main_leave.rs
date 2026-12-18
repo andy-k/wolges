@@ -1327,7 +1327,7 @@ fn run(
     }
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let args = std::env::args_os().collect::<Vec<_>>();
     let cli: Cli = clap::Parser::parse_from(&args);
     cli.digest.apply();
@@ -2141,8 +2141,8 @@ fn generate_autoplay_logs<
         for thread in threads {
             match thread.join() {
                 Ok(done) => done?,
-                Err(e) => {
-                    writeln!(boxed_stdout_or_stderr(), "{e:?}").ok();
+                Err(_) => {
+                    writeln!(boxed_stdout_or_stderr(), "a thread panicked").ok();
                 }
             }
         }
@@ -2549,8 +2549,8 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
             for thread in threads {
                 match thread.join() {
                     Ok(done) => done?,
-                    Err(e) => {
-                        writeln!(boxed_stdout_or_stderr(), "{e:?}").ok();
+                    Err(_) => {
+                        writeln!(boxed_stdout_or_stderr(), "a thread panicked").ok();
                     }
                 }
             }
@@ -2665,7 +2665,11 @@ fn summary_millipoints(field: &str) -> error::Returns<i64> {
     if (least..-least).contains(&value) {
         Ok(value as i64)
     } else {
-        Err(format!("{field:?} does not fit in i64 millipoints").into())
+        Err(format!(
+            "{field} does not fit in i64 millipoints",
+            field = error::Quoted(&field)
+        )
+        .into())
     }
 }
 
@@ -2863,10 +2867,9 @@ fn generate_summary<Readable: std::io::Read, W: std::io::Write>(
         })() {
             writeln!(
                 stdout_or_stderr,
-                "parsing {}: {:?}: {:?}",
+                "parsing {}: {}: {e}",
                 record_num + 1,
-                record,
-                e
+                error::Joined(record.iter().map(error::Quoted), ","),
             )?;
         }
     }
@@ -4342,7 +4345,8 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
     let num_threads = threads.max(1).min(usize::try_from(max_boards)?);
     writeln!(
         boxed_stdout_or_stderr(),
-        "census: {num_threads} threads over {board_counts:?} boards/gen"
+        "census: {num_threads} threads over [{}] boards/gen",
+        error::Joined(&board_counts, ", ")
     )?;
 
     // every multiset the tiles hold, and a generation's table's klv2 but its
@@ -4909,7 +4913,8 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                     } else if written.is_ok() {
                         written = writeln!(
                             stdout_or_stderr,
-                            "not enough samples to derive {rack_bytes:?}"
+                            "not enough samples to derive {}",
+                            game_config.alphabet().fmt_rack(rack_bytes)
                         );
                     }
                 }
@@ -5564,8 +5569,8 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         for thread in threads {
             match thread.join() {
                 Ok(done) => done?,
-                Err(e) => {
-                    writeln!(boxed_stdout_or_stderr(), "{e:?}").ok();
+                Err(_) => {
+                    writeln!(boxed_stdout_or_stderr(), "a thread panicked").ok();
                 }
             }
         }
@@ -6756,16 +6761,22 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
     let first = tokens.next().ok_or("the move is empty")?;
     let second = tokens.next();
     if tokens.next().is_some() {
-        wolges::return_error!(format!("{s:?}: a move is two words at most"));
+        wolges::return_error!(format!(
+            "{s}: a move is two words at most",
+            s = error::Quoted(&s)
+        ));
     }
     match (first, second) {
         ("pass", None) => Ok(movegen::Play::Exchange {
             tiles: [][..].into(),
         }),
         ("exch", Some(n)) => {
-            let n = usize::from_str(n).map_err(|e| format!("{s:?}: {e}"))?;
+            let n = usize::from_str(n).map_err(|e| format!("{s}: {e}", s = error::Quoted(&s)))?;
             if !(1..=game_config.rack_size() as usize).contains(&n) {
-                wolges::return_error!(format!("{s:?}: cannot exchange {n} tiles"));
+                wolges::return_error!(format!(
+                    "{s}: cannot exchange {n} tiles",
+                    s = error::Quoted(&s)
+                ));
             }
             Ok(movegen::Play::Exchange {
                 tiles: vec![0u8; n][..].into(),
@@ -6787,11 +6798,11 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
                 .flatten()
                 .filter(|r| (1..=dim.rows).contains(r))
                 .map(|r| r - 1)
-                .ok_or_else(|| format!("{coord:?} is not a square"))?;
+                .ok_or_else(|| format!("{coord} is not a square", coord = error::Quoted(&coord)))?;
             let col = display::str_to_column_usize_ignore_case(col_str.as_bytes())
                 .and_then(|c| i8::try_from(c).ok())
                 .filter(|c| (0..dim.cols).contains(c))
-                .ok_or_else(|| format!("{coord:?} is not a square"))?;
+                .ok_or_else(|| format!("{coord} is not a square", coord = error::Quoted(&coord)))?;
             let (lane, idx) = if down { (col, row) } else { (row, col) };
             let reader = alphabet::AlphabetReader::new_for_plays(game_config.alphabet());
             let wb = word_str.as_bytes();
@@ -6801,7 +6812,7 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
             while ix < wb.len() {
                 let at = idx as isize + word.len() as isize;
                 if at >= lane_len {
-                    wolges::return_error!(format!("{s:?} runs off the board"));
+                    wolges::return_error!(format!("{s} runs off the board", s = error::Quoted(&s)));
                 }
                 let (r, c) = if down {
                     (at as i8, lane)
@@ -6812,8 +6823,9 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
                 if wb[ix] == b'.' {
                     if on_board == 0 {
                         wolges::return_error!(format!(
-                            "{s:?}: no tile under its . at {}",
-                            word.len() + 1
+                            "{s}: no tile under its . at {}",
+                            word.len() + 1,
+                            s = error::Quoted(&s)
                         ));
                     }
                     word.push(0);
@@ -6822,28 +6834,30 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
                 }
                 let (tile, end) = reader
                     .next_tile(wb, ix)
-                    .ok_or_else(|| format!("{s:?}: no tile at {ix}"))?;
+                    .ok_or_else(|| format!("{s}: no tile at {ix}", s = error::Quoted(&s)))?;
                 if on_board == 0 {
                     word.push(tile);
                 } else if on_board == tile {
                     word.push(0);
                 } else {
                     wolges::return_error!(format!(
-                        "{s:?} crosses another tile at {}",
-                        word.len() + 1
+                        "{s} crosses another tile at {}",
+                        word.len() + 1,
+                        s = error::Quoted(&s)
                     ));
                 }
                 ix = end;
             }
             if word.iter().all(|&t| t == 0) {
-                wolges::return_error!(format!("{s:?} places no tile"));
+                wolges::return_error!(format!("{s} places no tile", s = error::Quoted(&s)));
             }
             // the word as written must be the whole word: one tile alone is
             // its word only the other way, and a tile just before or after it
             // would be part of it, so either would score the move wrong
             if word.len() < 2 {
                 wolges::return_error!(format!(
-                    "{s:?}: write a one-tile move along the word it makes"
+                    "{s}: write a one-tile move along the word it makes",
+                    s = error::Quoted(&s)
                 ));
             }
             let square = |at: isize| -> error::Returns<u8> {
@@ -6858,7 +6872,10 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
             let before = idx as isize - 1;
             let after = idx as isize + word.len() as isize;
             if (before >= 0 && square(before)? != 0) || (after < lane_len && square(after)? != 0) {
-                wolges::return_error!(format!("{s:?} leaves out a tile its word runs into"));
+                wolges::return_error!(format!(
+                    "{s} leaves out a tile its word runs into",
+                    s = error::Quoted(&s)
+                ));
             }
             let mut play = movegen::Play::Place {
                 down,
@@ -6874,7 +6891,8 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
             Ok(play)
         }
         _ => wolges::return_error!(format!(
-            "{s:?} is not a move: a coordinate and a word, exch <n>, or pass"
+            "{s} is not a move: a coordinate and a word, exch <n>, or pass",
+            s = error::Quoted(&s)
         )),
     }
 }
@@ -6925,14 +6943,14 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
     let num_placed: usize = placed.iter().map(|&c| c as usize).sum();
     if num_placed > rack_size {
         wolges::return_error!(format!(
-            "{:?} places {num_placed} tiles, more than a rack holds",
-            params.play
+            "{} places {num_placed} tiles, more than a rack holds",
+            error::Quoted(&params.play)
         ));
     }
     if placed.iter().zip(&pool).any(|(&p, &u)| p > u) {
         wolges::return_error!(format!(
-            "{:?} places tiles the pool does not hold",
-            params.play
+            "{} places tiles the pool does not hold",
+            error::Quoted(&params.play)
         ));
     }
     census::check_letters(num_letters)?;

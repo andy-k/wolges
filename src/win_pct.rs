@@ -71,6 +71,7 @@ impl WinPctAccumulator {
     #[inline(always)]
     pub fn merge(&mut self, other: &WinPctAccumulator) -> crate::error::Returns<()> {
         for (key, hist) in other.rows() {
+            let (bag, my, opp) = key;
             let from = self.cells.partition_point(|&(k, _, _)| k < key);
             let to = self.cells.partition_point(|&(k, _, _)| k <= key);
             let mine = &self.cells[from..to];
@@ -80,7 +81,7 @@ impl WinPctAccumulator {
                 .try_fold(0u64, |sum, &(_, _, count)| sum.checked_add(count))
                 .is_none()
             {
-                return_error!(format!("win_pct: key {key:?} count overflows"));
+                return_error!(format!("win_pct: key ({bag},{my},{opp}) count overflows"));
             }
         }
         for &(key, delta, count) in &other.cells {
@@ -130,9 +131,12 @@ impl WinPctAccumulator {
             let total: u64 = field.next().unwrap_or("").parse()?;
             let mut sum = 0u64;
             for pair in field {
-                let (d, c) = pair
-                    .split_once(':')
-                    .ok_or_else(|| format!("win_pct: bad pair {pair:?}"))?;
+                let (d, c) = pair.split_once(':').ok_or_else(|| {
+                    format!(
+                        "win_pct: bad pair {pair}",
+                        pair = crate::error::Quoted(&pair)
+                    )
+                })?;
                 let delta: i32 = d.parse()?;
                 let count: u64 = c.parse()?;
                 let cell = acc.cell((bag, my, opp), delta);
@@ -158,11 +162,12 @@ impl WinPctAccumulator {
         let mut rows = crate::fash::MyHashMap::default();
         rows.try_reserve(self.rows().count())?;
         for (key, hist) in self.rows() {
+            let (bag, my, opp) = key;
             let mut cap = None;
             for &(_, delta, _) in hist {
                 let Some(neg) = delta.checked_neg() else {
                     return_error!(format!(
-                        "win_pct: key {key:?} delta {delta} has no negation"
+                        "win_pct: key ({bag},{my},{opp}) delta {delta} has no negation"
                     ));
                 };
                 cap = cap.max(Some(delta.max(neg)));
@@ -171,7 +176,9 @@ impl WinPctAccumulator {
                 continue;
             };
             let Some(width) = cap.checked_mul(2).and_then(|w| w.checked_add(1)) else {
-                return_error!(format!("win_pct: key {key:?} cap {cap} cannot fit a row"));
+                return_error!(format!(
+                    "win_pct: key ({bag},{my},{opp}) cap {cap} cannot fit a row"
+                ));
             };
             let width = width as usize;
             let mut sym = Vec::new();
@@ -181,7 +188,7 @@ impl WinPctAccumulator {
                 for i in [delta + cap, -delta + cap] {
                     let cell = &mut sym[i as usize];
                     let Some(sum) = cell.checked_add(count) else {
-                        return_error!(format!("win_pct: key {key:?} count overflows"));
+                        return_error!(format!("win_pct: key ({bag},{my},{opp}) count overflows"));
                     };
                     *cell = sum;
                 }
@@ -189,7 +196,7 @@ impl WinPctAccumulator {
             let mut total = 0u64;
             for &h in &sym {
                 let Some(sum) = total.checked_add(h) else {
-                    return_error!(format!("win_pct: key {key:?} total overflows"));
+                    return_error!(format!("win_pct: key ({bag},{my},{opp}) total overflows"));
                 };
                 total = sum;
             }

@@ -26,7 +26,11 @@ fn parse_machine_words(
             } else if ix > 0 && sb[ix] <= b' ' {
                 break;
             } else {
-                wolges::return_error!(format!("invalid tile after {v:?} in {s:?}"));
+                wolges::return_error!(format!(
+                    "invalid tile after {} in {s}",
+                    error::Quoted(&s[..ix]),
+                    s = error::Quoted(&s)
+                ));
             }
         }
         machine_words.push(v[..].into());
@@ -60,7 +64,11 @@ fn trim_words(
             } else if ix > 0 && sb[ix] <= b' ' {
                 break;
             } else {
-                wolges::return_error!(format!("invalid tile after {v:?} in {s:?}"));
+                wolges::return_error!(format!(
+                    "invalid tile after {} in {s}",
+                    error::Quoted(&s[..ix]),
+                    s = error::Quoted(&s)
+                ));
             }
         }
         if (min_len..=max_len).contains(&v.len()) {
@@ -153,7 +161,12 @@ fn leave_value(leave: &str, value: &str) -> error::Returns<f32> {
     if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&milli) {
         Ok(v)
     } else {
-        Err(format!("{leave:?} has the value {value:?}, which a klv cannot hold").into())
+        Err(format!(
+            "{leave} has the value {value}, which a klv cannot hold",
+            leave = error::Quoted(&leave),
+            value = error::Quoted(&value)
+        )
+        .into())
     }
 }
 
@@ -222,8 +235,8 @@ fn read_leave_records<T>(
             }
             if record.len() < 2 {
                 wolges::return_error!(format!(
-                    "{:?} is not a leave and a value",
-                    record.as_slice()
+                    "{} is not a leave and a value",
+                    error::Joined(record.iter().map(error::Quoted), ",")
                 ));
             }
             alphabet_reader.set_word(&record[0], &mut v)?;
@@ -966,10 +979,10 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
     }
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     if let Task::Auto = cli.task {
-        return old_main();
+        return Ok(old_main()?);
     }
     let t0 = std::time::Instant::now();
     do_task(&cli.task, || {

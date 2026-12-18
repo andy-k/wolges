@@ -70,7 +70,11 @@ fn parse_embedded_words_board(
                 v.push(0);
                 ix += 1;
             } else {
-                wolges::return_error!(format!("invalid tile after {v:?} in {s:?}"));
+                wolges::return_error!(format!(
+                    "invalid tile after {} in {s}",
+                    error::Quoted(&s[..ix]),
+                    s = error::Quoted(&s)
+                ));
             }
         }
     }
@@ -361,14 +365,14 @@ struct Cli {
     kwg2: String,
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     let alphabet = alphabet::make_alphabet_named_or_from_file(
         Some(&cli.tiles),
         cli.tiles_file.as_deref().map(std::path::Path::new),
         &|path| Ok(std::fs::read_to_string(path)?),
     )?;
-    find_words(&alphabet, &cli.kwg, &cli.kwg2, cli.kbwg)
+    Ok(find_words(&alphabet, &cli.kwg, &cli.kwg2, cli.kbwg)?)
 }
 
 #[inline]

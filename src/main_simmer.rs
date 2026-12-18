@@ -59,7 +59,12 @@ impl Question {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        parse_rack(&mut v, rack).map_err(|e| error::new(format!("invalid rack {rack:?}: {e}")))?;
+        parse_rack(&mut v, rack).map_err(|e| {
+            error::new(format!(
+                "invalid rack {rack}: {e}",
+                rack = error::Quoted(&rack)
+            ))
+        })?;
         Ok(Question {
             rack: v,
             board_tiles,
@@ -153,7 +158,7 @@ struct Cli {
     game: game_args::GameArgs,
 }
 
-fn main() -> error::Returns<()> {
+fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     cli.digest.apply();
     let game_config = std::sync::Arc::new(cli.game.make_game_config()?);
@@ -183,7 +188,7 @@ fn main() -> error::Returns<()> {
         "{}",
         run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
     )?;
-    simulate(
+    Ok(simulate(
         &kwg,
         &klv,
         &game_config,
@@ -198,7 +203,7 @@ fn main() -> error::Returns<()> {
             (cli.emptying_moves.zip(cli.emptying_plies))
                 .map(|(moves, plies)| simmer::EmptyingSearch { moves, plies }),
         ),
-    )
+    )?)
 }
 
 #[inline]
