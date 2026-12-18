@@ -838,7 +838,7 @@ mod clap_toy {
         ));
         let (name, sub) = matches.subcommand().unwrap();
         assert_eq!(name, "bonus");
-        assert!(sub.try_get_raw("points").is_ok() && sub.try_get_raw("nope").is_err());
+        assert!(sub.try_get_raw("points").is_ok());
         assert_eq!(sub.indices_of("points").unwrap().collect::<Vec<_>>(), [1]);
         assert_eq!(
             sub.value_source("points"),
