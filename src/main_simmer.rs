@@ -10,7 +10,6 @@ use wolges::{
 #[allow(dead_code)]
 mod endgame_watch;
 mod game_args;
-mod run_line;
 
 // most of this is copied from main_endgame.
 // parsing board into Vec<Vec<i8>> then back into Vec<u8> does not make sense,
@@ -81,8 +80,6 @@ impl Question {
 #[command(arg(wolges::twin!(lean, "no-lean")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
-    #[command(flatten)]
-    digest: run_line::DigestArgs,
     #[arg(
         long,
         value_name = "GB",
@@ -160,34 +157,28 @@ struct Cli {
 
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
-    cli.digest.apply();
     let game_config = std::sync::Arc::new(cli.game.make_game_config()?);
     // of course this should be cached
     let klv = if cli.klv == "-" {
         klv::Klv::<kwg::Node24>::empty()?
     } else {
-        klv::kbwg_from_bytes_alloc(run_line::read_input(&cli.klv)?)?
+        klv::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(&cli.klv)?)?
     };
     let klv = std::sync::Arc::new(match &cli.racks {
         None => klv,
         Some(path) => {
-            let table = racks::RackTable::from_krt(&klv, &run_line::read_input(path)?);
+            let table = racks::RackTable::from_krt(&klv, &wolges::whole_file::read_whole(path)?);
             klv.with_racks(table)
         }
     });
     game_config.check_klv(&klv)?;
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-        run_line::read_input(&cli.kwg)?,
+        wolges::whole_file::read_whole(&cli.kwg)?,
         cli.kbwg,
     )?);
     refuse_a_wider_graph(&kwg, &game_config, &cli.kwg)?;
     // the graph these rules generate on, made of it if it is of another kind
     let kwg = movegen::graph_for_rules(&game_config, &kwg)?;
-    writeln!(
-        std::io::stdout(),
-        "{}",
-        run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-    )?;
     Ok(simulate(
         &kwg,
         &klv,
