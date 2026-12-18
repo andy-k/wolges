@@ -531,6 +531,12 @@ impl<L: kwg::Node> Klv<L> {
         self.kwg.node(i).copied()
     }
 
+    // the leaves' graph, and its word counts by node
+    #[inline(always)]
+    pub(crate) fn graph(&self) -> (&kwg::Kwg<L>, &[u32]) {
+        (&self.kwg, &self.counts)
+    }
+
     #[inline(always)]
     pub fn leave_value_from_tally(&self, rack_tally: &[u8]) -> equity::Equity {
         let leave_idx = self.kwg.get_word_index_of_counted(

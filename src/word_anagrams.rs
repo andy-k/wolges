@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{error, kwg};
+use super::{error, klv, kwg};
 
 // the words of a rack a walk gives: those of some of its tiles (Sub), of all
 // of them (Exact), or of all of them and more (Super)
@@ -26,6 +26,17 @@ struct Walk<'a, F: FnMut(&[u8]) -> error::Returns<()>> {
     taken: usize,
     needed: usize, // the rack's tiles a word takes before it is given
     on_word: &'a mut F,
+}
+
+// a leave walk's state, apart from the graph it walks
+struct LeaveWalk<'a, F: FnMut(&[u8], u32) -> error::Returns<()>> {
+    tally: &'a mut [usize; 1 << u8::BITS],
+    word: &'a mut Vec<u8>,
+    counts: &'a [u32],
+    mode: &'a Mode,
+    taken: usize,
+    needed: usize,
+    on_leave: &'a mut F,
 }
 
 impl Walker {
@@ -85,6 +96,111 @@ impl Walker {
         }
         walked
     }
+
+    // each leave of klv that mode takes of the rack's tiles given to on_leave
+    // with its index in klv, its tiles the graph's, in the order of the
+    // graph's tiles; a blank is a tile of its own
+    pub fn walk_leaves<N: kwg::Node, F: FnMut(&[u8], u32) -> error::Returns<()>>(
+        &mut self,
+        klv: &klv::Klv<N>,
+        rack: &[u8],
+        mode: &Mode,
+        on_leave: &mut F,
+    ) -> error::Returns<()> {
+        for &tile in rack {
+            self.tally[tile as usize] += 1;
+        }
+        self.word.clear();
+        let (kwg, counts) = klv.graph();
+        let initial_idx = kwg.0[0].arc_index() as usize;
+        let walked = match initial_idx {
+            0 => Ok(()),
+            _ => walk_leaves_from(
+                kwg,
+                &mut LeaveWalk {
+                    tally: &mut self.tally,
+                    word: &mut self.word,
+                    counts,
+                    mode,
+                    taken: 0,
+                    needed: match mode {
+                        Mode::Sub => 0,
+                        Mode::Exact | Mode::Super => rack.len(),
+                    },
+                    on_leave,
+                },
+                initial_idx,
+                0,
+            ),
+        };
+        if walked.is_err() {
+            self.tally.fill(0);
+        } else {
+            for &tile in rack {
+                self.tally[tile as usize] = 0;
+            }
+        }
+        walked
+    }
+}
+
+// the leaves of the run at first_p on, the first of them leave index base,
+// each run's tiles taken in ascending order
+fn walk_leaves_from<N: kwg::Node, F: FnMut(&[u8], u32) -> error::Returns<()>>(
+    kwg: &kwg::Kwg<N>,
+    walk: &mut LeaveWalk<'_, F>,
+    first_p: usize,
+    base: u32,
+) -> error::Returns<()> {
+    let mut prev_tile = 0u8;
+    let mut took_any = false;
+    loop {
+        let mut p = first_p;
+        let mut next_p = !0usize;
+        loop {
+            let t = kwg.0[p].tile();
+            let after_prev = !took_any || t > prev_tile;
+            if after_prev && (next_p == !0 || t < kwg.0[next_p].tile()) {
+                next_p = p;
+            }
+            if kwg.0[p].is_end() {
+                break;
+            }
+            p += 1;
+        }
+        if next_p == !0 {
+            break;
+        }
+        let node = kwg.0[next_p];
+        let t = node.tile();
+        prev_tile = t;
+        took_any = true;
+        // the leaves of the run before this node, then this node's own
+        let idx = base + walk.counts[first_p] - walk.counts[next_p];
+        let taken = walk.tally[t as usize] > 0;
+        match (taken, walk.mode) {
+            (true, _) => {
+                walk.tally[t as usize] -= 1;
+                walk.taken += 1;
+            }
+            (false, Mode::Super) => {}
+            (false, Mode::Sub | Mode::Exact) => continue,
+        }
+        walk.word.push(t);
+        if node.accepts() && walk.taken >= walk.needed {
+            (walk.on_leave)(walk.word, idx)?;
+        }
+        if node.arc_index() != 0 {
+            let after = idx + u32::from(node.accepts());
+            walk_leaves_from(kwg, walk, node.arc_index() as usize, after)?;
+        }
+        walk.word.pop();
+        if taken {
+            walk.tally[t as usize] += 1;
+            walk.taken -= 1;
+        }
+    }
+    Ok(())
 }
 
 // the words of the run at first_p on, each run's tiles taken in ascending
@@ -216,6 +332,55 @@ mod tests {
         assert_eq!(
             walked(&mut walker, &kwg, &[5, 20], &Mode::Super),
             "AET ATE EAT EET ET ETA ETE ETT TAE TE TEA TEE TET TTE "
+        );
+    }
+
+    use std::fmt::Write as _;
+
+    // every leave of up to two of ?, A, and E, each valued at its index
+    fn walked_leaves(walker: &mut Walker, rack: &[u8], mode: &Mode) -> String {
+        let leaves: [&[u8]; 9] = [
+            &[0],
+            &[0, 0],
+            &[0, 1],
+            &[0, 5],
+            &[1],
+            &[1, 1],
+            &[1, 5],
+            &[5],
+            &[5, 5],
+        ];
+        let valued = (0..).zip(leaves).map(|(i, leave)| (leave, i as f32));
+        let bytes = klv::make_klv2(&valued.collect::<Vec<_>>());
+        let klv = klv::kbwg_from_bytes_alloc(bytes).unwrap();
+        let mut found = String::new();
+        walker
+            .walk_leaves(&klv, rack, mode, &mut |leave, idx| {
+                for &tile in leave {
+                    found.push(if tile == 0 {
+                        '?'
+                    } else {
+                        (b'@' + tile) as char
+                    });
+                }
+                write!(found, "={} ", klv.leave(idx))?;
+                Ok(())
+            })
+            .unwrap();
+        found
+    }
+
+    #[test]
+    fn walks_leaves_exact_sub_and_super_with_a_blank() {
+        let mut walker = Walker::empty();
+        assert_eq!(walked_leaves(&mut walker, &[1, 0], &Mode::Exact), "?A=2 ");
+        assert_eq!(
+            walked_leaves(&mut walker, &[5, 1], &Mode::Sub),
+            "A=4 AE=6 E=7 "
+        );
+        assert_eq!(
+            walked_leaves(&mut walker, &[0], &Mode::Super),
+            "?=0 ??=1 ?A=2 ?E=3 "
         );
     }
 }

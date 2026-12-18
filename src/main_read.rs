@@ -596,6 +596,15 @@ fn parse_klv(klv_bytes: &[u8]) -> error::Returns<KlvParts<'_>> {
 // read walks
 #[inline(always)]
 fn check_klv(klv_bytes: &[u8], alphabet: Option<&alphabet::Alphabet>) -> error::Returns<Vec<u8>> {
+    Ok(load_klv(klv_bytes, alphabet)?.0)
+}
+
+// the same, with the leaves the library loaded
+#[inline(always)]
+fn load_klv(
+    klv_bytes: &[u8],
+    alphabet: Option<&alphabet::Alphabet>,
+) -> error::Returns<(Vec<u8>, klv::Klv<kwg::Node24>)> {
     let mut repacked = klv_bytes.to_vec();
     klv::repack_in_place::<kwg::Node22, kwg::Node24>(&mut repacked)?;
     let klv = klv::Klv::<kwg::Node24>::from_bytes_alloc(&repacked)?;
@@ -604,7 +613,7 @@ fn check_klv(klv_bytes: &[u8], alphabet: Option<&alphabet::Alphabet>) -> error::
     {
         return Err(format!("the leaves have tiles past these tiles' {}", alphabet.len()).into());
     }
-    Ok(repacked)
+    Ok((repacked, klv))
 }
 
 #[inline(always)]
@@ -756,90 +765,33 @@ fn do_klv_anagram(
     alphabet: &alphabet::Alphabet,
     mode: word_anagrams::Mode,
 ) -> error::Returns<()> {
-    let alphabet_reader = &alphabet::AlphabetReader::new_for_racks(alphabet);
-    let klv_bytes = &check_klv(&read_to_end(&mut make_reader(klv_path)?)?, Some(alphabet))?;
-    let reader = &KbwgReader {};
+    let (klv_bytes, klv) = &load_klv(&read_to_end(&mut make_reader(klv_path)?)?, Some(alphabet))?;
     let parts = parse_klv(klv_bytes)?;
-    let kwg_bytes = parts.kwg_bytes;
-    let mut r = parts.r;
-    let is_klv2 = parts.is_klv2;
-    let mut rack = vec![0; alphabet.len().into()];
-    let mut given_num_tiles = 0usize;
-    let sb = &rack_str.as_bytes();
-    let mut ix = 0;
-    while ix < sb.len() {
-        if let Some((tile, end_ix)) = alphabet_reader.next_tile(sb, ix) {
-            rack[tile as usize] += 1;
-            given_num_tiles += 1;
-            ix = end_ix;
-        } else {
-            return Err("invalid tile".into());
-        }
-    }
-    let rack_cell = std::cell::RefCell::new(rack);
-    let num_tiles = std::sync::atomic::AtomicUsize::new(0);
-    let num_unspecified = std::sync::atomic::AtomicUsize::new(0);
+    let mut rack = Vec::new();
+    alphabet::AlphabetReader::new_for_racks(alphabet)
+        .set_word(rack_str, &mut rack)
+        .map_err(|_| "invalid tile")?;
     let mut csv_out = csv::Writer::from_writer(make_writer(out)?);
+    let mut leave = String::new();
     let mut value_text = String::new();
-    iter_dawg(
-        DawgSource {
-            a: &WolgesAlphabetLabel { alphabet },
-            r: reader,
-            b: kwg_bytes,
-            initial_idx: reader.arc_index(kwg_bytes, 0),
-            blank_str: alphabet.of_rack(0),
-        },
-        &mut |s: &str| {
-            let leave_value = read_leave_value(klv_bytes, &mut r, is_klv2)?;
-            let dominated = match mode {
-                word_anagrams::Mode::Sub => {
-                    num_unspecified.load(std::sync::atomic::Ordering::Relaxed) != 0
+    let value_len = if parts.is_klv2 { 4 } else { 2 };
+    word_anagrams::Walker::empty().walk_leaves(klv, &rack, &mode, &mut |tiles, idx| {
+        leave.clear();
+        for &tile in tiles {
+            leave.push_str(
+                match tile {
+                    0 => alphabet.of_rack(0),
+                    _ => alphabet.of_board(tile),
                 }
-                word_anagrams::Mode::Exact => {
-                    num_tiles.load(std::sync::atomic::Ordering::Relaxed) != given_num_tiles
-                        || num_unspecified.load(std::sync::atomic::Ordering::Relaxed) != 0
-                }
-                word_anagrams::Mode::Super => {
-                    num_tiles.load(std::sync::atomic::Ordering::Relaxed) != given_num_tiles
-                }
-            };
-            if !dominated {
-                klv::value_text_into(leave_value, &mut value_text);
-                csv_out.serialize((s, &value_text))?;
-            }
-            Ok(())
-        },
-        &mut |b: u8| {
-            let mut rack = rack_cell.borrow_mut();
-            if rack[b as usize] > 0 {
-                rack[b as usize] -= 1;
-                if !matches!(mode, word_anagrams::Mode::Sub) {
-                    num_tiles.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                Ok(Some(b))
-            } else {
-                if !matches!(mode, word_anagrams::Mode::Super) {
-                    num_unspecified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                Ok(Some(0xff))
-            }
-        },
-        &mut |b: u8| {
-            if b != 0xff {
-                let mut rack = rack_cell.borrow_mut();
-                rack[b as usize] += 1;
-                if !matches!(mode, word_anagrams::Mode::Sub) {
-                    num_tiles.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-                }
-            } else if !matches!(mode, word_anagrams::Mode::Super) {
-                num_unspecified.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            Ok(())
-        },
-    )?;
-    if r != klv_bytes.len() {
-        return Err("too many leaves".into());
-    }
+                .ok_or("invalid tile")?,
+            );
+        }
+        let mut r = parts.r + idx as usize * value_len;
+        let leave_value = read_leave_value(klv_bytes, &mut r, parts.is_klv2)?;
+        klv::value_text_into(leave_value, &mut value_text);
+        csv_out.serialize((&leave, &value_text))?;
+        Ok(())
+    })?;
     csv_out.into_inner().map_err(|e| e.into_error())?.done()?;
     Ok(())
 }
