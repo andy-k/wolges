@@ -12,10 +12,6 @@ use std::{
     num::{NonZeroU8, NonZeroU32},
 };
 
-// how many nodes the search visits between looks at the clock and the memory,
-// for their limits, at most
-const LIMIT_CADENCE: u64 = 64;
-
 // splitmix64's increment: https://prng.di.unimi.it/splitmix64.c
 const SPLITMIX64_GAMMA: u64 = 0x9e3779b97f4a7c15;
 
@@ -2189,7 +2185,6 @@ where
     line: Option<Box<Line>>, // the line collect_pv read last
     refutations: Vec<Option<RefutingPlacement>>,
     two_tile_plays: Vec<movegen::ValuedMove>,
-    next_look: u64, // the nodes this pass searches before the next look
     threads: usize, // the solve's threads, one lane each (1: the plain search)
     deepest: i8,    // where a solve stops deepening, short of the end
     verdicts: Vec<Option<(equity::Equity, bool)>>, // bounds on failing moves
@@ -2270,7 +2265,6 @@ where
             line: None,
             refutations: Vec::new(),
             two_tile_plays: Vec::new(),
-            next_look: 1,
             threads: 1,
             deepest: COMPLETE,
             verdicts: Vec::new(),
@@ -2338,7 +2332,6 @@ where
             line,
             refutations,
             two_tile_plays,
-            next_look,
             threads,
             verdicts,
             helper_tables,
@@ -2379,7 +2372,6 @@ where
         *line = None;
         refutations.clear();
         two_tile_plays.clear();
-        *next_look = 1;
         *threads = 1;
         verdicts.clear();
         helper_tables.clear();
@@ -2487,22 +2479,18 @@ where
     }
 
     // whether the time or the memory limit has passed, or the stop is set,
-    // looked at once the pass has searched next_look nodes: at every node of a
-    // timed search, else every LIMIT_CADENCE nodes
+    // looked at every node
     fn time_or_memory_passed(&mut self) -> bool {
         if (self.stop_limit.as_ref())
             .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
         {
             return true;
         }
-        let mut cadence = LIMIT_CADENCE;
-        if let (Some(limit), Some(t0)) = (self.time_limit, self.t0.clone()) {
-            if t0.elapsed() >= limit {
-                return true;
-            }
-            cadence = 1;
+        if let (Some(limit), Some(t0)) = (self.time_limit, self.t0.clone())
+            && t0.elapsed() >= limit
+        {
+            return true;
         }
-        self.next_look = self.nodes + cadence;
         self.memory_cut = self.memory_passed();
         self.memory_cut
     }
@@ -5371,7 +5359,6 @@ where
             // value
             self.work_buffer.check_limits = max_depth > 1 && limited;
             self.work_buffer.nodes = 0;
-            self.work_buffer.next_look = 1;
             self.work_buffer.cut_short = false;
             // a stopped pass resumed keeps the move it proved
             if !(self.work_buffer.resumable
@@ -5837,7 +5824,6 @@ where
             let work_buffer = &mut self.work_buffer;
             work_buffer.check_limits = limited;
             work_buffer.nodes = 0;
-            work_buffer.next_look = 1;
             work_buffer.cut_short = false;
             match self.value_first_at(player_idx, depth) {
                 Ok(()) => {}
@@ -6316,16 +6302,14 @@ where
         }
         self.work_buffer.searched += 1;
 
-        // the table is looked at every node, the clock and the memory every
-        // few nodes, the fewer the slower they come (time_or_memory_passed)
+        // the table, the clock, and the memory are looked at every node
         if self.work_buffer.check_limits {
             let work_buffer = &mut self.work_buffer;
             work_buffer.nodes += 1;
             if work_buffer
                 .state_limit
                 .is_some_and(|limit| work_buffer.table.held >= limit)
-                || (work_buffer.nodes >= work_buffer.next_look
-                    && work_buffer.time_or_memory_passed())
+                || work_buffer.time_or_memory_passed()
             {
                 work_buffer.cut_short = true;
                 work_buffer.pending = Some((node, root));
@@ -6836,7 +6820,6 @@ where
             own.work_buffer.t0.clone_from(t0);
             own.work_buffer.check_limits = check_limits;
             own.work_buffer.nodes = 0;
-            own.work_buffer.next_look = 1;
             own.reset_position();
             own.generate(0, player_idx, false)?;
             for (i, at, score) in split.iter().skip(lane).step_by(threads) {
@@ -7710,7 +7693,6 @@ where
         work_buffer.check_limits = may_stop;
         work_buffer.max_depth = depth;
         work_buffer.nodes = 0;
-        work_buffer.next_look = 1;
         work_buffer.cut_short = false;
         self.progress = limits.progress.take();
         let searched = self.root_search(player_idx, depth, equity::Equity::NEG_INFINITY, beta);
@@ -14206,16 +14188,6 @@ where
         self.limits.stop_if_passed(&self.sub.work_buffer.table)
     }
 
-    // stop_at_a_limit at the at-th of a run of like steps, read every
-    // LIMIT_CADENCE of them
-    #[inline(always)]
-    fn stop_at_a_limit_at(&self, at: usize) -> error::Returns<()> {
-        if (at as u64).is_multiple_of(LIMIT_CADENCE) {
-            return self.stop_at_a_limit();
-        }
-        Ok(())
-    }
-
     // whether a move made at the position valued, its line leaving tiles in
     // the bag, is valued by its equity (estimate): the passes estimating, one
     // at its depth in the plies before the bag empties, the move the last of
@@ -15916,7 +15888,7 @@ where
         let (start, end) = (heads[heads_at + u], heads[heads_at + u + 1]);
         let held = &holders[holders_at + start..holders_at + end];
         for j in 0..n {
-            self.stop_at_a_limit_at(j)?;
+            self.stop_at_a_limit()?;
             let s = places[places_at + j];
             if let Ok(h) = held.binary_search_by_key(&s, |&(s, _)| s) {
                 sub.push((j, held[h].1));
@@ -15983,7 +15955,7 @@ where
         r.reply_places.clear();
         r.rack_places.clear();
         for j in 0..n {
-            self.stop_at_a_limit_at(j)?;
+            self.stop_at_a_limit()?;
             let i = r.at[a + j];
             let ReplyRoom {
                 items,
@@ -16254,7 +16226,7 @@ where
                 let mut made = 0;
                 let mut found = Ok([0, 0]);
                 for j in 0..n {
-                    if let Err(e) = self.stop_at_a_limit_at(j) {
+                    if let Err(e) = self.stop_at_a_limit() {
                         found = Err(e);
                         break;
                     }
@@ -16291,7 +16263,7 @@ where
                 let mut drawn = 0;
                 let mut found = Ok([0, 0]);
                 for j in 0..n {
-                    if let Err(e) = self.stop_at_a_limit_at(j) {
+                    if let Err(e) = self.stop_at_a_limit() {
                         found = Err(e);
                         break;
                     }
@@ -16310,7 +16282,7 @@ where
                 } else if found.is_ok() {
                     let mut made = 0;
                     for j in 0..n {
-                        if let Err(e) = self.stop_at_a_limit_at(j) {
+                        if let Err(e) = self.stop_at_a_limit() {
                             found = Err(e);
                             break;
                         }
@@ -16355,7 +16327,7 @@ where
                     scoreless_turns_end(self.gc, Some(&r.items[r.at[a]].pos.board), 0, zeros);
                 // the orders' draws first, the tiles thrown back after them
                 for j in 0..n {
-                    if let Err(e) = self.stop_at_a_limit_at(j) {
+                    if let Err(e) = self.stop_at_a_limit() {
                         r.tallies.truncate(tallies_at);
                         r.turns.truncate(turns_at);
                         return Err(e);
@@ -16376,7 +16348,7 @@ where
                 let mut made = 0;
                 let mut found = Ok([0, 0]);
                 for j in 0..n {
-                    if let Err(e) = self.stop_at_a_limit_at(j) {
+                    if let Err(e) = self.stop_at_a_limit() {
                         found = Err(e);
                         break;
                     }
@@ -16401,7 +16373,7 @@ where
                 } else if found.is_ok() {
                     let mut turned = 0;
                     for j in 0..n {
-                        if let Err(e) = self.stop_at_a_limit_at(j) {
+                        if let Err(e) = self.stop_at_a_limit() {
                             found = Err(e);
                             break;
                         }
@@ -16464,7 +16436,7 @@ where
             // each order's kind of draw: the first order drawing alike
             self.limits.room(&mut r.sub, n)?;
             for j in 0..n {
-                self.stop_at_a_limit_at(j)?;
+                self.stop_at_a_limit()?;
                 let mine = drawn + j * tiles;
                 let kind = (kinds_at..r.places.len()).find(|&kind| {
                     let theirs = drawn + r.places[kind] * tiles;
@@ -16485,7 +16457,7 @@ where
                 let part_at = r.at.len();
                 self.limits.room(&mut r.at, n)?;
                 for j in 0..n {
-                    self.stop_at_a_limit_at(j)?;
+                    self.stop_at_a_limit()?;
                     if r.sub[sub_at + j].0 == kind {
                         let i = r.at[a + j];
                         r.at.push(i);
@@ -16536,7 +16508,7 @@ where
         }
         let mut gains = [0, 0];
         for j in 0..b - a {
-            self.stop_at_a_limit_at(j)?;
+            self.stop_at_a_limit()?;
             let i = r.at[a + j];
             let lead = if counted {
                 let end = counted_at_end(self.gc, gained, &r.items[i].pos.racks, None);
@@ -19466,8 +19438,7 @@ mod tests {
     fn a_timed_solve_on_a_slow_clock_looks_at_every_node() {
         // a clock moving two TICKs at each read: a timed solve looks at every
         // node, so the next step's solver, given the table, stops a few nodes
-        // in, past its limit of sixteen TICKs (a look every LIMIT_CADENCE
-        // nodes would search 64 first)
+        // in, past its limit of sixteen TICKs
         static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         fn slow() -> std::time::Duration {
             let reads = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -23272,15 +23243,35 @@ mod tests {
         };
         // five-tile racks of a few letters (A B H S T), so passes last long
         // enough to be stopped within: from the first look, in a generation;
-        // from the 64th, past the second depth
+        // from the look the second depth finished at, past it
         let mut board = empty_board();
         put_word(&mut board, 7, 6, &[1, 20]);
         let racks = [vec![1u8, 1, 2, 8, 20], vec![1u8, 2, 8, 19, 20]];
         let mut stopped_late = 0usize;
-        for from in [1usize, 64] {
+        for late in [false, true] {
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
-            let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+            let solver = || EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+            let from = if late {
+                let mut egs = solver();
+                let second = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let at = second.clone();
+                let listener = move |p: &super::Progress| {
+                    if p.value.is_some() && p.depth == 2 {
+                        at.store(LOOKS.load(Relaxed), Relaxed);
+                    }
+                    Ok(())
+                };
+                egs.init(&board, [&racks[0][..], &racks[1][..]]);
+                LOOKS.store(0, Relaxed);
+                FROM.store(usize::MAX, Relaxed);
+                egs.listening(listener, |egs| egs.solve_within(0, &limits, &mut None))
+                    .unwrap();
+                second.load(Relaxed)
+            } else {
+                1
+            };
+            let mut egs = solver();
             let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let finished = heard.clone();
             let listener = move |p: &super::Progress| {
