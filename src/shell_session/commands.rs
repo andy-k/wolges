@@ -250,6 +250,23 @@ pub(crate) enum ViewCommand {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         tiles: Vec<String>,
     },
+    Anagram {
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(value_name = "RACK")]
+        racks: Vec<String>,
+    },
+    #[command(name = "anagram-")]
+    AnagramSub {
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(value_name = "RACK")]
+        racks: Vec<String>,
+    },
+    #[command(name = "anagram+")]
+    AnagramSuper {
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(value_name = "RACK")]
+        racks: Vec<String>,
+    },
     #[command(arg(wolges::twin!(grid, "no-grid")))]
     Hooks {
         #[arg(long)]

@@ -11,7 +11,7 @@ use wolges::streams::Streams as _;
 use wolges::{
     alphabet, census, display, endgame, equity, error, fash, game_config, game_state, infer, klv,
     kwg, move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer,
-    text, win_pct,
+    text, win_pct, word_anagrams,
 };
 
 mod cgp_line;
@@ -1055,6 +1055,7 @@ pub struct Session {
     line_words: [LineWords; 2], // read's words as it rewrites them
     line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
     play_text: String, // a play's text, kept for the next
+    anagram_kept: (Vec<u8>, word_anagrams::Walker), // anagram's rack and walk
 }
 
 // what a move keeps of the rack (- for nothing), in the rack's order, and that
@@ -1455,6 +1456,18 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (
                 "value TILES...",
                 "say each leave's value in the leave values read",
+            ),
+            (
+                "anagram RACK...",
+                "list the lexicon's words using all of each rack's tiles (? a blank), a line a rack, none if there are none; under jumbled rules, their alphagrams",
+            ),
+            (
+                "anagram- RACK...",
+                "list the lexicon's words using some of each rack's tiles, as anagram lists them",
+            ),
+            (
+                "anagram+ RACK...",
+                "list the lexicon's words using all of each rack's tiles and more, as anagram lists them",
             ),
             (
                 "hooks",
@@ -2003,6 +2016,7 @@ impl Session {
             line_words: std::array::from_fn(|_| LineWords::empty()),
             line_runs: Vec::new(),
             play_text: String::new(),
+            anagram_kept: (Vec::new(), word_anagrams::Walker::empty()),
         })
     }
 
@@ -4428,6 +4442,18 @@ impl Session {
             }
             Command::View(commands::ViewCommand::Value { tiles }) => {
                 return self.value(tiles, &mut std::io::stdout());
+            }
+            Command::View(commands::ViewCommand::Anagram { racks }) => {
+                let mode = &word_anagrams::Mode::Exact;
+                return self.anagram(racks, mode, &mut std::io::stdout());
+            }
+            Command::View(commands::ViewCommand::AnagramSub { racks }) => {
+                let mode = &word_anagrams::Mode::Sub;
+                return self.anagram(racks, mode, &mut std::io::stdout());
+            }
+            Command::View(commands::ViewCommand::AnagramSuper { racks }) => {
+                let mode = &word_anagrams::Mode::Super;
+                return self.anagram(racks, mode, &mut std::io::stdout());
             }
             Command::View(commands::ViewCommand::Score { moves }) => {
                 return self.score(moves, &mut std::io::stdout());
