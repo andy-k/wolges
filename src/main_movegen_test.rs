@@ -295,13 +295,6 @@ struct Files {
     klv: String,
     #[arg(help = "the baseline")]
     baseline: String,
-    #[arg(
-        long = "repeats",
-        value_name = "N",
-        default_value_t = 1,
-        help = "how many timed repeats each arm makes alone, after its warming one"
-    )]
-    passes: usize,
 }
 
 #[derive(clap::Subcommand)]
@@ -400,7 +393,6 @@ fn run(
     let mut output = String::new();
     writeln!(output, "{}", lexicon_line("kwg", kwg_bytes)).unwrap();
     writeln!(output, "{}", lexicon_line("klv", klv_bytes)).unwrap();
-    let mut total_elapsed = std::time::Duration::ZERO;
     let mut total_moves = 0usize;
 
     let anagrams = wolges::anagrams::Anagrams::build_for_config(kwg, game_config)?
@@ -445,14 +437,11 @@ fn run(
                 dynamic_leaves: None,
             };
 
-            let t0 = std::time::Instant::now();
             if table.is_some() {
                 move_generator.gen_moves_unfiltered(&params)?;
             } else {
                 move_generator.gen_moves_unfiltered_lean(&params)?;
             }
-            let elapsed = t0.elapsed();
-            total_elapsed += elapsed;
 
             let mut list = String::new();
             for play in move_generator.plays.iter() {
@@ -466,7 +455,7 @@ fn run(
             }
             writeln!(
                 boxed_stdout_or_stderr(),
-                "Case {case_idx}{arm}: {} moves, {elapsed:?}",
+                "Case {case_idx}{arm}: {} moves",
                 move_generator.plays.len()
             )?;
             total_moves += move_generator.plays.len();
@@ -591,52 +580,7 @@ fn run(
         output.push_str(&lean);
     }
 
-    writeln!(
-        boxed_stdout_or_stderr(),
-        "Total: {total_moves} moves, {total_elapsed:?}"
-    )?;
-
-    // each arm timed alone, the production table arm (detected) among them:
-    // its own generator, warmed by an untimed pass over every case, then a
-    // timed pass; the tables were built above, outside every timer
-    let mut cases = Vec::with_capacity(TEST_CASES.len());
-    for case in TEST_CASES.iter() {
-        let board_tiles = fen_parser.parse(case.fen)?.to_vec();
-        cases.push((case, board_tiles, parse_rack(alphabet, case.rack)?));
-    }
-    for &(arm, vocab, tables) in &every_arm {
-        let mut generator = movegen::KurniaMoveGenerator::new(game_config);
-        let mut timed = std::time::Duration::ZERO;
-        for pass in 0..=files.passes {
-            let warm = pass == 0;
-            for (case, board_tiles, rack) in &cases {
-                let board_snapshot =
-                    movegen::BoardSnapshot::new(board_tiles, game_config, vocab, klv);
-                let params = movegen::GenMovesParams {
-                    board_snapshot: &board_snapshot,
-                    rack,
-                    max_gen: case.max_gen,
-                    num_exchanges_by_this_player: case.num_exchanges_by_this_player,
-                    pass_policy: case.pass_policy.clone(),
-                    dynamic_leaves: None,
-                };
-                let t0 = std::time::Instant::now();
-                if tables {
-                    generator.gen_moves_unfiltered(&params)?;
-                } else {
-                    generator.gen_moves_unfiltered_lean(&params)?;
-                }
-                if !warm {
-                    timed += t0.elapsed();
-                }
-            }
-        }
-        writeln!(
-            boxed_stdout_or_stderr(),
-            "Timed alone, {arm}: {timed:?} over {} repeats",
-            files.passes
-        )?;
-    }
+    writeln!(boxed_stdout_or_stderr(), "Total: {total_moves} moves")?;
 
     if disagreements != 0 {
         return_error!(format!("the arms disagree on {disagreements} cases"));
