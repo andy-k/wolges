@@ -8,7 +8,6 @@ use wolges::{
 };
 
 mod game_args;
-mod run_line;
 
 // tile numbering follows alphabet order (not necessarily unicode order).
 // rack: array of numbers. 0 for blank, 1 for A.
@@ -36,8 +35,6 @@ struct Question {
 #[command(arg(wolges::twin!(lean, "no-lean")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
-    #[command(flatten)]
-    digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
     #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
@@ -58,27 +55,21 @@ struct Cli {
 
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
-    cli.digest.apply();
     let game_config = std::sync::Arc::new(cli.game.make_game_config()?);
     // of course this should be cached
     let klv = std::sync::Arc::new(if cli.klv == "-" {
         klv::Klv::<kwg::Node24>::empty()?
     } else {
-        klv::kbwg_from_bytes_alloc(run_line::read_input(&cli.klv)?)?
+        klv::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(&cli.klv)?)?
     });
     game_config.check_klv(&klv)?;
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-        run_line::read_input(&cli.kwg)?,
+        wolges::whole_file::read_whole(&cli.kwg)?,
         cli.kbwg,
     )?);
     refuse_a_wider_graph(&kwg, &game_config, &cli.kwg)?;
     // the graph these rules generate on, made of it if it is of another kind
     let kwg = movegen::graph_for_rules(&game_config, &kwg)?;
-    writeln!(
-        std::io::stdout(),
-        "{}",
-        run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-    )?;
     Ok(answer(&kwg, &klv, &game_config, cli.lean)?)
 }
 
