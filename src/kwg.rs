@@ -146,10 +146,6 @@ pub fn kbwg_from_bytes_alloc(buf: Vec<u8>, is_kbwg: bool) -> error::Returns<Kwg<
     }
 }
 
-// the bytes of a file a graph or leave table is read from at a time, a whole
-// number of nodes, so that the file is never held whole beside what it makes
-pub(crate) const READ_PIECE: usize = 1 << 16;
-
 #[inline(always)]
 pub fn read_le_u16(bytes: &[u8], p: usize) -> u16 {
     u16::from(bytes[p]) | (u16::from(bytes[p + 1]) << 8)
@@ -340,16 +336,15 @@ impl<N: Node> Kwg<N> {
         })
     }
 
-    // a graph read from a file of len bytes whose nodes are in Old's layout, a
-    // piece at a time, each node put in this layout as it comes, so that the
-    // file's bytes are never held whole beside the nodes: read(at, piece)
-    // fills piece with the file's bytes from at on
+    // a graph read from a file of len bytes whose nodes are in Old's layout,
+    // whole, each node put in this layout: read(at, piece) fills piece with
+    // the file's bytes from at on
     #[inline]
     pub fn from_reader<Old: Node>(
         len: usize,
         mut read: impl FnMut(usize, &mut [u8]),
     ) -> error::Returns<Self> {
-        Self::from_pieces::<Old>(0, len, READ_PIECE, &mut read)
+        Self::from_pieces::<Old>(0, len, len, &mut read)
     }
 
     // the same from the len bytes at base on, in pieces of piece_len, a whole
@@ -1112,7 +1107,7 @@ mod tests {
         let mut repacked = bytes.clone();
         repack_in_place::<Node22, Node24>(&mut repacked).unwrap();
         let whole = Kwg::<Node24>::from_bytes_alloc(&repacked).unwrap();
-        for piece_len in [4, 8, 12, bytes.len(), READ_PIECE] {
+        for piece_len in [4, 8, 12, bytes.len()] {
             let mut reads = Vec::new();
             let pieces = Kwg::<Node24>::from_pieces::<Node22>(
                 0,
