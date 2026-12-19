@@ -6943,7 +6943,7 @@ impl Session {
             }
         });
         Ok(Some(infer::ExchangeRacks::from_weights(
-            unseen.clone(),
+            unseen,
             racks.rack_size(),
             weights,
         )?))
