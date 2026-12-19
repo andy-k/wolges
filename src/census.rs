@@ -174,42 +174,6 @@ impl MultisetLattice {
     }
 
     #[inline(always)]
-    pub fn rank_sparse(&self, s: usize, items: &[(u8, u8)]) -> error::Returns<u32> {
-        self.rank_sparse_iter(s, items.iter().copied())
-    }
-
-    #[inline]
-    pub fn rank_sparse_iter(
-        &self,
-        s: usize,
-        items: impl Iterator<Item = (u8, u8)>,
-    ) -> error::Returns<u32> {
-        if s > self.rack_size() {
-            return Ok(!0);
-        }
-        let mut previous = None;
-        let mut remaining = s;
-        let mut counts = [(0, 0); MAX_LETTERS];
-        let mut len = 0;
-        for (letter, count) in items {
-            if usize::from(letter) >= self.num_letters || previous.is_some_and(|p| p >= letter) {
-                crate::return_error!(
-                    "sparse tally letters are out of order or outside the alphabet".to_string()
-                );
-            }
-            remaining = remaining
-                .checked_sub(usize::from(count))
-                .ok_or("sparse tally exceeds its total")?;
-            counts[len] = (letter, count);
-            len += 1;
-            previous = Some(letter);
-        }
-        Ok(u32::try_from(
-            self.rank_sparse_wide(s, counts.into_iter().take(len)),
-        )?)
-    }
-
-    #[inline(always)]
     pub(crate) fn rank_sparse_in_lattice(
         &self,
         s: usize,
@@ -2348,7 +2312,6 @@ mod tests {
         assert!(MultisetLattice::new(1, usize::from(u8::MAX) + 1).is_err());
         let lat = MultisetLattice::new(3, 2).unwrap();
         assert!(lat.rank(&[0, 0, 0, 1]).is_err());
-        assert!(lat.rank_sparse(1, &[(0, 2)]).is_err());
         assert!(lat.unrank_into(lat.len(), &mut [0; 3]).is_err());
     }
 
@@ -2362,34 +2325,6 @@ mod tests {
             lat.unrank_into(idx, &mut buf).unwrap();
             assert_eq!(lat.rank(&buf).unwrap(), idx as u32, "roundtrip idx {idx}");
         }
-    }
-
-    #[test]
-    #[inline]
-    fn rank_sparse_matches_rank() {
-        let lat = MultisetLattice::new(27, 7).unwrap();
-        let mut buf = vec![0u8; 27];
-        for idx in (0..lat.len()).step_by(733) {
-            lat.unrank_into(idx, &mut buf).unwrap();
-            let mut items = Vec::new();
-            let mut s = 0usize;
-            for (t, &c) in buf.iter().enumerate() {
-                if c > 0 {
-                    items.push((t as u8, c));
-                    s += c as usize;
-                }
-            }
-            assert_eq!(
-                lat.rank_sparse(s, &items).unwrap(),
-                idx as u32,
-                "sparse idx {idx}"
-            );
-        }
-
-        assert_eq!(
-            lat.rank_sparse(0, &[]).unwrap(),
-            lat.rank(&[0u8; 27]).unwrap()
-        );
     }
 
     #[test]
