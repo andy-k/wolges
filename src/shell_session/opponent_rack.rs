@@ -78,7 +78,7 @@ impl Session {
     // them), and the leaves they may have kept (as told, else the inference of
     // their last moves): the leaves holding the known tiles, else the known
     // tiles alone; with nothing told and no tiles known, the inference's
-    // leaves as they are
+    // leaves as they are (faced_listed's)
     pub(super) fn reply_leaves(&mut self, told: Told) -> error::Returns<Vec<(Vec<u8>, f64)>> {
         let next = (self.state.turn as usize + 1) % self.players.len();
         let known = match told.known {
@@ -107,8 +107,14 @@ impl Session {
         }
         let kept = match told.kept {
             Some(kept) => kept,
-            None if known.is_empty() => return self.kept_leaves(),
-            None => self.kept_leaves()?,
+            None => {
+                let mut kept = self.kept_leaves()?;
+                self.faced_listed(&mut kept)?;
+                if known.is_empty() {
+                    return Ok(kept);
+                }
+                kept
+            }
         };
         let unseen = &mut self.infer_scratch.unseen;
         (self.game_config).tiles_off_board_into(&self.state.board_tiles, unseen)?;
@@ -238,5 +244,22 @@ mod tests {
         assert!(leaves(&mut typed, "--inferred 99").is_err());
         typed.kill_job(m).unwrap();
         assert!(leaves(&mut typed, &format!("--inferred {m}")).is_err());
+    }
+
+    #[test]
+    fn reply_to_a_public_inference_weighs_only_leaves_the_mover_can_face() {
+        let mut session = played("player 1 human");
+        for line in [
+            "rack ??EEEEE",
+            "infer public",
+            "reply 1",
+            "reply 1 --known E",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        let blank = 0u8;
+        for (leave, _) in leaves(&mut session, "").unwrap() {
+            assert!(!leave.contains(&blank), "{leave:?}");
+        }
     }
 }
