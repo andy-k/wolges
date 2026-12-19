@@ -1675,11 +1675,15 @@ fn tick(
             match budget {
                 Some(budget) => writeln!(
                     out,
-                    "After {secs} seconds, doing iteration {sim_iter} of {budget} with {num_candidates} candidates"
+                    "After {secs} {}, doing iteration {sim_iter} of {budget} with {num_candidates} {}",
+                    crate::text::plural(secs, "second", "seconds"),
+                    crate::text::plural(num_candidates, "candidate", "candidates")
                 ),
                 None => writeln!(
                     out,
-                    "After {secs} seconds, doing iteration {sim_iter} with {num_candidates} candidates"
+                    "After {secs} {}, doing iteration {sim_iter} with {num_candidates} {}",
+                    crate::text::plural(secs, "second", "seconds"),
+                    crate::text::plural(num_candidates, "candidate", "candidates")
                 ),
             }
             .ok();

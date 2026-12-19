@@ -3141,19 +3141,33 @@ impl std::fmt::Display for ProgressLine<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let p = self.progress;
         if let Some(endgames) = p.endgames {
-            write!(f, "{endgames} endgames searched, now ")?;
+            write!(
+                f,
+                "{endgames} {} searched, now ",
+                crate::text::plural(endgames, "endgame", "endgames")
+            )?;
         }
         match p.value {
             Some(value) => write!(f, "depth {} is {}", p.depth, value)?,
             None => write!(f, "depth {}", p.depth)?,
         }
         if let Some((valued, of)) = p.moves {
-            write!(f, ", {valued} of {of} moves valued")?;
+            write!(
+                f,
+                ", {valued} of {of} {} valued",
+                crate::text::plural(of, "move", "moves")
+            )?;
         }
         write!(
             f,
-            ": after {:?} ({:?} on movegen), {} nodes, the table holds {} positions of {}",
-            self.elapsed, p.movegen, p.nodes, p.held, p.room,
+            ": after {:?} ({:?} on movegen), {} {}, the table holds {} {} of {}",
+            self.elapsed,
+            p.movegen,
+            p.nodes,
+            crate::text::plural(p.nodes, "node", "nodes"),
+            p.held,
+            crate::text::plural(p.held, "position", "positions"),
+            p.room,
         )
     }
 }
@@ -9712,7 +9726,8 @@ where
             .sum::<usize>();
         if position.bag_size > unseen {
             return Err(format!(
-                "bag_size: at most the {unseen} tiles the mover cannot see, found {}",
+                "bag_size: at most the {unseen} {} the mover cannot see, found {}",
+                crate::text::plural(unseen, "tile", "tiles"),
                 position.bag_size
             )
             .into());
@@ -9722,8 +9737,9 @@ where
         }
         if unknown > position.bag_size {
             return Err(format!(
-                "mover_unknown: at most the {} tiles off the opponent's rack, found {unknown}",
-                position.bag_size
+                "mover_unknown: at most the {} {} off the opponent's rack, found {unknown}",
+                position.bag_size,
+                crate::text::plural(position.bag_size, "tile", "tiles")
             )
             .into());
         }

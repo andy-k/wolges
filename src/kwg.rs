@@ -361,7 +361,11 @@ impl<N: Node> Kwg<N> {
     ) -> error::Returns<Self> {
         let kwg_len = len / 4;
         if kwg_len == 0 || !len.is_multiple_of(4) {
-            return Err(format!("a word graph of {len} bytes is not whole nodes").into());
+            return Err(format!(
+                "a word graph of {len} {} is not whole nodes",
+                crate::text::plural(len, "byte", "bytes")
+            )
+            .into());
         }
         let mut elts = Vec::with_capacity(kwg_len.max(2));
         let mut buf = vec![0u8; piece_len.min(len)];
@@ -387,7 +391,8 @@ impl<N: Node> Kwg<N> {
         let max_arc_index = elts.iter().fold(0, |m, node| m.max(node.arc_index()));
         if max_arc_index as usize >= kwg_len {
             return Err(format!(
-                "the word graph points to node {max_arc_index}, past its {kwg_len} nodes"
+                "the word graph points to node {max_arc_index}, past its {kwg_len} {}",
+                crate::text::plural(kwg_len, "node", "nodes")
             )
             .into());
         }
@@ -419,7 +424,11 @@ impl<N: Node> Kwg<N> {
         elts.clear();
         let len = buf.len();
         if len == 0 || !len.is_multiple_of(4) {
-            return Err(format!("a word graph of {len} bytes is not whole nodes").into());
+            return Err(format!(
+                "a word graph of {len} {} is not whole nodes",
+                crate::text::plural(len, "byte", "bytes")
+            )
+            .into());
         }
         // as from_pieces, room for an empty lexicon's copied node
         elts.reserve((len / 4).max(2));

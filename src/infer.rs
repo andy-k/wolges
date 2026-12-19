@@ -1501,8 +1501,9 @@ impl ExchangeRacks {
         let want = lat.size_start(rack_size + 1) - lat.size_start(rack_size);
         if weights.len() != want {
             return_error!(format!(
-                "an exchange's racks: {} weights, not {want}",
-                weights.len()
+                "an exchange's racks: {} {}, not {want}",
+                weights.len(),
+                crate::text::plural(weights.len(), "weight", "weights")
             ));
         }
         if !weights.iter().all(|weight| weight.is_finite())
@@ -3072,8 +3073,9 @@ pub fn reply_to<
         let deals = binom(pool_size - n, rack_size - n);
         if sums.deals != deals {
             return_error!(format!(
-                "the racks were dealt {} ways, not the pool's {deals}",
-                sums.deals
+                "the racks were dealt {} {}, not the pool's {deals}",
+                sums.deals,
+                crate::text::plural(sums.deals, "way", "ways")
             ));
         }
         Ok(sums.reply(deals))
