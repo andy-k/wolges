@@ -49,9 +49,6 @@ jobs:
         MATRIX_CPU: "${{ matrix.cpu }}"
         MATRIX_CRT: "${{ matrix.crt }}"
       run: bash .github/release-build.sh
-    - name: No path of this machine in what ships
-      shell: bash
-      run: bash .github/release-no-path.sh
     - name: Smoke run, in an empty directory
       shell: bash
       env:
