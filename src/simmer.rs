@@ -1183,7 +1183,7 @@ where
         self.kept.retain(|other| other.player != kept.player);
         if kept.leaves.total() > 0.0 {
             self.kept.push(kept);
-            self.kept.sort_by_key(|kept| kept.player);
+            self.kept.sort_unstable_by_key(|kept| kept.player);
         }
     }
 

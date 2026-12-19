@@ -274,15 +274,14 @@ impl Session {
         let found = stepped.and_then(|_| {
             // each candidate with its mean equity and whether it rolled out at
             // all: one that did not (no iteration ran, or the sim stopped
-            // before its first) has a mean of nothing, so it goes last, in the
-            // order the candidates joined
+            // before its first) has a mean of nothing, so it goes last
             let mut candidates = (made.candidates())
                 .map(|c| {
                     let rolled = c.equity.count() > 0.0;
                     (c.play, c.challenged_off, c.equity.mean(), rolled)
                 })
                 .collect::<Vec<_>>();
-            candidates.sort_by(|a, b| b.3.cmp(&a.3).then(b.2.total_cmp(&a.2)));
+            candidates.sort_unstable_by(|a, b| b.3.cmp(&a.3).then(b.2.total_cmp(&a.2)));
             let at = candidates.iter().position(|(its, its_withdrawn, ..)| {
                 *its_withdrawn == withdrawn && same_move(its, play)
             });

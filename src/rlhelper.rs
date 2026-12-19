@@ -275,7 +275,7 @@ fn offer(
         }
         (start, values == 0 && arg.is_some_and(names_files))
     };
-    offered.sort_by(|a, b| a.replacement.cmp(&b.replacement));
+    offered.sort_unstable_by(|a, b| a.replacement.cmp(&b.replacement));
     offered.dedup_by(|a, b| a.replacement == b.replacement);
     Some(found)
 }

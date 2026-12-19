@@ -8736,7 +8736,7 @@ where
                                     let order = &mut state.split_order;
                                     if refill(limits, order, splits.len()).is_ok() {
                                         order.extend(0..splits.len());
-                                        order.sort_by(|&a, &b| {
+                                        order.sort_unstable_by(|&a, &b| {
                                             found[a].1.total_cmp(&found[b].1).then(a.cmp(&b))
                                         });
                                     }
@@ -8924,7 +8924,7 @@ where
             let i = state.order[base + task / num_splits];
             kept[i][task % num_splits].is_none()
         });
-        taking.sort_by_key(|&task| {
+        taking.sort_unstable_by_key(|&task| {
             let i = state.order[base + task / num_splits];
             std::cmp::Reverse(state.took[i * num_splits + task % num_splits])
         });
@@ -11153,10 +11153,15 @@ impl<P> PegBagState<P> {
         };
         self.ranked.clear();
         (self.ranked).extend((0..valued.len()).filter(|&i| valued[i].is_some()));
-        (self.ranked).sort_unstable_by(|&a, &b| peg_bag_ranks(valued, a, b));
-        if !self.standing.is_empty() {
+        if self.standing.is_empty() {
+            (self.ranked).sort_unstable_by(|&a, &b| peg_bag_ranks(valued, a, b));
+        } else {
             let standing = &self.standing;
-            (self.ranked).sort_by_key(|&i| standing[i] & 3 != 0);
+            (self.ranked).sort_unstable_by(|&a, &b| {
+                (standing[a] & 3 != 0)
+                    .cmp(&(standing[b] & 3 != 0))
+                    .then_with(|| peg_bag_ranks(valued, a, b))
+            });
         }
         self.places.clear();
         self.places.resize(valued.len(), 0);
@@ -25234,8 +25239,8 @@ mod tests {
                 let mut want = (own.hypotheses.iter().cloned())
                     .zip(own.wins.iter().copied())
                     .collect::<Vec<_>>();
-                merged.sort_by(|a, b| a.0.cmp(&b.0));
-                want.sort_by(|a, b| a.0.cmp(&b.0));
+                merged.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                want.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 assert_eq!(merged.len(), want.len(), "{n} parts");
                 let (mut deals, mut won, mut margin) = (0u64, 0.0f64, 0.0f64);
                 for ((row, win), (want_row, want_win)) in merged.iter().zip(&want) {

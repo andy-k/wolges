@@ -9184,7 +9184,7 @@ WCMP_P2_SCORE 402.000000
             let order = BoardOrder::new(from, to, span);
             let got = (0..to - from).map(|k| order.board(k)).collect::<Vec<_>>();
             let mut want = (from..to).collect::<Vec<_>>();
-            want.sort_by_key(|&b| (b % span, b));
+            want.sort_unstable_by_key(|&b| (b % span, b));
             assert_eq!(got, want, "{from}..{to} span {span}");
         }
     }

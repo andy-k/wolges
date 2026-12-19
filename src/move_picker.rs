@@ -8976,7 +8976,7 @@ mod tests {
         racks.retain(|(rack, _)| rack.iter().sum::<u8>() == size);
         let all = ways(tally.iter().sum(), size);
         racks.iter_mut().for_each(|(_, chance)| *chance /= all);
-        racks.sort_by(|a, b| a.0.cmp(&b.0));
+        racks.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         racks
     }
 

@@ -424,7 +424,9 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
         } else {
             best = Some((i128::from(first.equity.raw()), 0));
         }
-        order.sort_by_key(|candidate| (std::cmp::Reverse(candidate.draw_upper), candidate.index));
+        order.sort_unstable_by_key(|candidate| {
+            (std::cmp::Reverse(candidate.draw_upper), candidate.index)
+        });
         Ok(Self {
             before: movegen::BoardSnapshot::new(
                 snap.board_tiles,
@@ -792,7 +794,7 @@ mod tests {
             assert_eq!(ways, choose(10, u16::from(k)), "k {k}");
             assert!(out.iter().all(|(d, _)| d.len() == k as usize));
             let mut tiles = out.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>();
-            tiles.sort();
+            tiles.sort_unstable();
             tiles.dedup();
             assert_eq!(tiles.len(), out.len(), "k {k}");
         }
@@ -809,7 +811,7 @@ mod tests {
     impl Fixture {
         fn new(gc: game_config::GameConfig, words: &[&[u8]]) -> Self {
             let mut words: Vec<bites::Bites> = words.iter().map(|&w| w.into()).collect();
-            words.sort();
+            words.sort_unstable();
             let kwg = std::sync::Arc::new(
                 kwg::Kwg::<kwg::Node24>::from_bytes_alloc(
                     &build::build_for_game(&gc, &words).unwrap(),

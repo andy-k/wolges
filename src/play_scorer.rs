@@ -991,8 +991,8 @@ mod tests {
                     if !explicit.contains(&cross[..]) {
                         expected.push(cross.to_vec());
                     }
-                    invalid.sort();
-                    expected.sort();
+                    invalid.sort_unstable();
+                    expected.sort_unstable();
                     assert_eq!(invalid, expected, "{word:?}");
                     assert_eq!(
                         play_scorer.words_are_valid(&board_snapshot, &play),
@@ -1103,8 +1103,8 @@ mod tests {
                     if !explicit.contains(&cross[..]) {
                         expected.push(cross.to_vec());
                     }
-                    invalid.sort();
-                    expected.sort();
+                    invalid.sort_unstable();
+                    expected.sort_unstable();
                     assert_eq!(invalid, expected, "{word:?}");
                     assert_eq!(
                         play_scorer.words_are_valid(&board_snapshot, &play),
