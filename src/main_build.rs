@@ -372,7 +372,8 @@ fn refuse_a_wider_graph<N: kwg::Node>(
         return Ok(());
     }
     wolges::return_error!(format!(
-        "{kwg_path} has tiles past these {alphabet_len} {}",
+        "{} has tiles past these {alphabet_len} {}",
+        error::ShellWord(kwg_path),
         text::plural(alphabet_len, "tile", "tiles"),
     ));
 }

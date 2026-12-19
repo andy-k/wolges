@@ -2371,7 +2371,7 @@ mod tests {
         // cargo runs each test from its package's root
         let dir = std::path::Path::new("src").join("alphabets");
         let mut on_disk = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", crate::error::ShellWord(&dir)))
             .map(|entry| {
                 entry
                     .unwrap()

@@ -75,7 +75,9 @@ fn write_whole_claimed_by(
                 if n != 0 {
                     writeln!(
                         boxed_stdout_or_stderr(),
-                        "warning: {desired} already exists; writing {path} instead"
+                        "warning: {} already exists; writing {} instead",
+                        error::ShellWord(desired),
+                        error::ShellWord(&path)
                     )?;
                 }
                 return Ok(path);
@@ -132,7 +134,9 @@ pub fn claim_output_path(desired: &str) -> std::io::Result<String> {
                 if n != 0 {
                     writeln!(
                         boxed_stdout_or_stderr(),
-                        "warning: {desired} already exists; writing {path} instead"
+                        "warning: {} already exists; writing {} instead",
+                        error::ShellWord(desired),
+                        error::ShellWord(&path)
                     )?;
                 }
                 return Ok(path);
@@ -182,7 +186,8 @@ fn refuse_a_wider_graph<N: kwg::Node>(
         return Ok(());
     }
     wolges::return_error!(format!(
-        "{kwg_path} has tiles past this game's {alphabet_len}",
+        "{} has tiles past this game's {alphabet_len}",
+        error::ShellWord(kwg_path),
     ));
 }
 

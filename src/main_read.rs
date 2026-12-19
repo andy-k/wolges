@@ -3122,7 +3122,7 @@ impl WordGraph {
         {
             return Err(format!(
                 "{} has tiles past these tiles' {}",
-                self.kwg,
+                wolges::error::ShellWord(&self.kwg),
                 alphabet.len()
             )
             .into());

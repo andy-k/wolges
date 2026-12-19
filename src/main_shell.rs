@@ -417,7 +417,7 @@ fn run_line(
                 }
             }
             Command::Shell(shell_session::commands::ShellCommand::Source { file: path }) => {
-                let name = path.display().to_string();
+                let name = error::ShellWord(path).to_string();
                 // the error names the file it could not read
                 let text = std::fs::read_to_string(path).map_err(|err| format!("{name}: {err}"))?;
                 let mut lines = (text::lines(&text).enumerate())
@@ -725,7 +725,7 @@ fn bang(command: &str) -> error::Returns<std::process::ExitStatus> {
     std::io::stdout().flush()?;
     let status = run
         .status()
-        .map_err(|err| format!("{}: {err}", std::path::Path::new(&shell).display()))?;
+        .map_err(|err| format!("{}: {err}", error::ShellWord(&shell)))?;
     Ok(status)
 }
 

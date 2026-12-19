@@ -492,11 +492,11 @@ pub fn make_alphabet_from_file(
     let text = read_file(path).map_err(|e| {
         error::new(format!(
             "{} is not a readable file: {e}",
-            error::Quoted(path.to_string_lossy())
+            error::ShellWord(path)
         ))
     })?;
     Ok(Alphabet::new_static_from_text(&text)
-        .map_err(|e| error::new(format!("{}: {e}", path.display())))?)
+        .map_err(|e| error::new(format!("{}: {e}", error::ShellWord(path))))?)
 }
 
 // the tiles a program's --tiles and --tiles-file give: the file, if given,
@@ -804,7 +804,7 @@ mod tests {
             match path.to_str().unwrap_or_default() {
                 "few.txt" => Ok(tiles_text(5, 3)),
                 "dear.txt" => Ok("?\t?\t2\t0\t0\t0\t0\nA\ta\t1\t128\t0\t0\t0\n".to_string()),
-                _ => Err(format!("no file {}", path.display()).into()),
+                _ => Err(format!("no file {}", error::ShellWord(path)).into()),
             }
         };
         let english = make_alphabet_named("english").unwrap();
@@ -825,7 +825,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("\"english\" is not a readable file"),
+            unread.starts_with("english is not a readable file"),
             "{unread}"
         );
         let unparsed = (make_alphabet_from_file(std::path::Path::new("dear.txt"), &read_file))

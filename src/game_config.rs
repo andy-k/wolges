@@ -928,7 +928,7 @@ pub fn preset_file_parts(
         (Some(tiles), Some(board)) => Ok((tiles, board)),
         _ => return_error!(format!(
             "{}: its tiles or its board is missing",
-            file.display()
+            error::ShellWord(file)
         )),
     }
 }
@@ -1187,11 +1187,11 @@ impl<V: AsRef<str>> Options<'_, V> {
                 let text = read_file(file).map_err(|e| {
                     error::new(format!(
                         "{} is not a readable file: {e}",
-                        error::Quoted(file.to_string_lossy())
+                        error::ShellWord(file)
                     ))
                 })?;
                 GameConfig::new_static_from_text(&text, &|path| read_file(&next_to(file, path)))
-                    .map_err(|e| error::new(format!("{}: {e}", file.display())))?
+                    .map_err(|e| error::new(format!("{}: {e}", error::ShellWord(file))))?
             }
         };
         self.applied_to(preset, read_file)
@@ -1693,7 +1693,7 @@ mod tests {
 
     #[inline]
     fn no_files(path: &std::path::Path) -> error::Returns<String> {
-        Err(format!("no file {}", path.display()).into())
+        Err(format!("no file {}", error::ShellWord(path)).into())
     }
 
     #[test]
@@ -1923,12 +1923,12 @@ mod tests {
             (
                 "tiles-file tiles.txt\n",
                 "tiles-file english\n",
-                "\"english\" is not a readable file",
+                "english is not a readable file",
             ),
             (
                 "board-file board.txt\n",
                 "board-file standard\n",
-                "\"standard\" is not a readable file",
+                "standard is not a readable file",
             ),
             (
                 "tiles-file tiles.txt\n",
@@ -2168,7 +2168,7 @@ mod tests {
         .unwrap()
         .to_string();
         assert!(
-            unread.starts_with("\"english\" is not a readable file"),
+            unread.starts_with("english is not a readable file"),
             "{unread}"
         );
         let unread = Options {
@@ -2192,7 +2192,7 @@ mod tests {
         .unwrap()
         .to_string();
         assert!(
-            unread.starts_with("\"english\" is not a readable file"),
+            unread.starts_with("english is not a readable file"),
             "{unread}"
         );
     }
@@ -2249,7 +2249,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("\"board.txt\" is not a readable file"),
+            unread.starts_with("board.txt is not a readable file"),
             "{unread}"
         );
         let unread = board_named_here(Source::Name("games/board.txt"))
@@ -2271,7 +2271,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("\"standard\" is not a readable file"),
+            unread.starts_with("standard is not a readable file"),
             "{unread}"
         );
         let broken = Options {
@@ -2281,9 +2281,9 @@ mod tests {
             keys: &[] as &[(&str, &str)],
         };
         let unread = broken.make_game_config(&files).err().unwrap().to_string();
-        assert!(unread.starts_with("games/broken.txt: \""), "{unread}");
+        assert!(unread.starts_with("games/broken.txt: "), "{unread}");
         assert!(
-            unread.contains("nowhere.txt\" is not a readable file"),
+            unread.contains("nowhere.txt is not a readable file"),
             "{unread}"
         );
     }

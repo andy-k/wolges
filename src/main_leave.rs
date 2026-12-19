@@ -1458,7 +1458,8 @@ fn generate_autoplay_logs<
         )?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "resuming from {path}: {records} {}, {racks} {}",
+            "resuming from {}: {records} {}, {racks} {}",
+            error::ShellWord(path),
             text::plural(records, "record", "records"),
             text::plural(racks, "rack", "racks")
         )?;
@@ -2223,7 +2224,8 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         )?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "resuming from {path}: {records} {}, {racks} {}",
+            "resuming from {}: {records} {}, {racks} {}",
+            error::ShellWord(path),
             text::plural(records, "record", "records"),
             text::plural(racks, "rack", "racks")
         )?;
@@ -4509,12 +4511,14 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         )?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "census: gen {}/{gens} done ({}s), seed {gen_seed}, {boards} {}: {num_leaves} {} to {table_name} (smoothed {smoothed}, filled in {filled}), {num_rows} {} summarized to {summary_name}",
+            "census: gen {}/{gens} done ({}s), seed {gen_seed}, {boards} {}: {num_leaves} {} to {} (smoothed {smoothed}, filled in {filled}), {num_rows} {} summarized to {}",
             g + 1,
             t0.elapsed().as_secs(),
             text::plural(boards, "board", "boards"),
             text::plural(num_leaves, "leave", "leaves"),
+            error::ShellWord(&table_name),
             text::plural(num_rows as u64, "row", "rows"),
+            error::ShellWord(&summary_name),
         )?;
 
         if g + 1 < gens {
@@ -4533,8 +4537,9 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         let csv_name = write_whole(&format!("census-leaves-{run_epoch}.csv"), &leaves_csv)?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "census: wrote {num_rows} {} to {csv_name} in {}s",
+            "census: wrote {num_rows} {} to {} in {}s",
             text::plural(num_rows, "leave", "leaves"),
+            error::ShellWord(&csv_name),
             t0.elapsed().as_secs(),
         )?;
         let (bin, num_leaves) = if max_keep == rack_size {
@@ -4546,7 +4551,8 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         let klv_name = write_whole(&format!("census-leaves-{run_epoch}.klv2"), &bin)?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "census: wrote klv2 to {klv_name} ({num_leaves} {})",
+            "census: wrote klv2 to {} ({num_leaves} {})",
+            error::ShellWord(&klv_name),
             text::plural(num_leaves, "leave", "leaves")
         )?;
     }
@@ -7794,7 +7800,8 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
         let path = write_whole(path, &bin)?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "dynamic leaves: wrote {written} to {path}, keeping nothing worth {:.3}",
+            "dynamic leaves: wrote {written} to {}, keeping nothing worth {:.3}",
+            error::ShellWord(&path),
             baseline / f64::from(equity::SCALE)
         )?;
     }
@@ -8379,7 +8386,10 @@ where
                 picker_name(picker),
                 text::plural(iters, "rollout", "rollouts"),
                 text::plural(plies, "ply", "plies"),
-                win_pct.unwrap_or("sigmoid"),
+                win_pct.map_or_else(
+                    || "sigmoid".to_string(),
+                    |path| error::ShellWord(path).to_string()
+                ),
             ),
             PlayerPicker::Deft => format!(
                 "{} (of its moves within {} of its best equity, the one leaving the fewest bingo lanes; with the bag empty, the first that goes out and wins, else out in two; with two to a rack's worth in the bag, one leaving exactly one there)",
@@ -8390,6 +8400,7 @@ where
         };
         let line = match positional {
             Some(path) => {
+                let path = error::ShellWord(path);
                 format!("{line}; each move's equity with the positional term of {path} added")
             }
             None => line,
@@ -9024,7 +9035,7 @@ WCMP_P2_SCORE 402.000000
             board: None,
             keys: &[("rack-size", "4"), ("played-bonus", "4:50")],
         }
-        .make_game_config(&|path| Err(format!("no {} to read", path.display()).into()))
+        .make_game_config(&|path| Err(format!("no {} to read", error::ShellWord(path)).into()))
         .unwrap()
     }
 

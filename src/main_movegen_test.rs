@@ -363,7 +363,7 @@ fn run(
     if !kwg.fits_alphabet(alphabet_len) {
         return_error!(format!(
             "{} has tiles past this game's {alphabet_len}",
-            files.kwg
+            wolges::error::ShellWord(&files.kwg)
         ));
     }
     // the graph these rules generate on, made of it if it is of another kind
