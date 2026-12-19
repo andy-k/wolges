@@ -2,7 +2,7 @@
 
 use super::{ChallengeRule, PlayerKind, Session, commands};
 use std::io::Write;
-use wolges::{cgp, display, equity, error, movegen};
+use wolges::{cgp, display, equity, error, movegen, text};
 
 impl Session {
     // cgp load CGP (the rest of the line), cgp save, and cgp save FILE
@@ -43,8 +43,9 @@ impl Session {
         let players = self.players.len();
         if read.racks.len() != players {
             return Err(format!(
-                "the position has {} players, the shell {players}",
-                read.racks.len()
+                "the position has {} {}, the shell {players}",
+                read.racks.len(),
+                text::plural(read.racks.len(), "player", "players")
             )
             .into());
         }

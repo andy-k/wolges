@@ -2,7 +2,7 @@
 
 use super::{Session, infer_tables_for};
 use std::io::Write;
-use wolges::{error, infer, inferred};
+use wolges::{error, infer, inferred, text};
 
 // what inferring and showing an inference take, kept from one to the next: the
 // leaves of a move taken back with its tiles, the tiles it placed, a leave's
@@ -69,10 +69,11 @@ impl Session {
         let leaves = &made.leaves;
         write!(
             out,
-            "player {}'s move {}: {} leaves",
+            "player {}'s move {}: {} {}",
             player + 1,
             at + 1,
-            leaves.len()
+            leaves.len(),
+            text::plural(leaves.len(), "leave", "leaves")
         )?;
         if made.racks.is_some() {
             write!(out, ", and the whole racks they may hold after it")?;
@@ -176,7 +177,13 @@ impl Session {
         out: &mut impl Write,
     ) -> error::Returns<()> {
         let made = inferred::Inferred::from_bytes(&std::fs::read(path)?)?;
-        write!(out, "{}: {} leaves", path.display(), made.leaves.len())?;
+        write!(
+            out,
+            "{}: {} {}",
+            path.display(),
+            made.leaves.len(),
+            text::plural(made.leaves.len(), "leave", "leaves")
+        )?;
         if made.racks.is_some() {
             write!(out, ", and the whole racks they may hold after it")?;
         }

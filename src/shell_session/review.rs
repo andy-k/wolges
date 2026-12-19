@@ -2,7 +2,7 @@
 
 use super::{Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move};
 use std::io::Write;
-use wolges::{endgame, error, move_picker, movegen, sim};
+use wolges::{endgame, error, move_picker, movegen, sim, text};
 
 const USAGE: &str = "review [--sim N] [--endgame [SECONDS]]";
 
@@ -114,7 +114,7 @@ impl Session {
         }
         for (player, total) in totals.iter().enumerate() {
             let (nickname, _) = self.gcg_name(player);
-            let moves = if total.graded == 1 { "move" } else { "moves" };
+            let moves = text::plural(total.graded, "move", "moves");
             write!(
                 out,
                 "{nickname}: {} {moves} graded, {:.3} below the best in all",

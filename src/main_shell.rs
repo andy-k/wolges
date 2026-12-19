@@ -408,7 +408,12 @@ fn run_line(
                 let mut out = session.out();
                 match (size >> 32, size & u64::from(u32::MAX)) {
                     (0, _) | (_, 0) => writeln!(out, "not a terminal")?,
-                    (columns, rows) => writeln!(out, "{columns} columns, {rows} rows")?,
+                    (columns, rows) => writeln!(
+                        out,
+                        "{columns} {}, {rows} {}",
+                        text::plural(columns, "column", "columns"),
+                        text::plural(rows, "row", "rows")
+                    )?,
                 }
             }
             Command::Shell(shell_session::commands::ShellCommand::Source { file: path }) => {
