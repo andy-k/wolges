@@ -2550,8 +2550,8 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
             writeln!(
                 boxed_stdout_or_stderr(),
                 "gilles: every full rack has {min_samples} {} or more after {round} forcing {}",
-                plural(min_samples, "sample", "samples"),
-                plural(round, "round", "rounds")
+                text::plural(min_samples, "sample", "samples"),
+                text::plural(round, "round", "rounds")
             )?;
             break;
         }
@@ -2567,9 +2567,9 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
             "gilles: forcing round {}: {} {} short of {min_samples} {} by {deficit} in all, {passes} {} over them",
             round + 1,
             forced.len(),
-            plural(forced.len() as u64, "rack", "racks"),
-            plural(min_samples, "sample", "samples"),
-            plural(passes, "pass", "passes")
+            text::plural(forced.len() as u64, "rack", "racks"),
+            text::plural(min_samples, "sample", "samples"),
+            text::plural(passes, "pass", "passes")
         )?;
     }
 
@@ -4420,14 +4420,14 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
                         writeln!(
                             boxed_stdout_or_stderr(),
                             "census: the least-covered full rack is valued on {least} of {min_boards} {} after {boards}: {more} {} more",
-                            plural(min_boards, "board", "boards"),
-                            plural(more, "board", "boards"),
+                            text::plural(min_boards, "board", "boards"),
+                            text::plural(more, "board", "boards"),
                         )?;
                     } else {
                         writeln!(
                             boxed_stdout_or_stderr(),
                             "census: every full rack drawable from the tiles is valued on {min_boards} {} or more ({least} the fewest) after {boards}",
-                            plural(min_boards, "board", "boards"),
+                            text::plural(min_boards, "board", "boards"),
                         )?;
                     }
                     more
@@ -4473,8 +4473,8 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
             "census: gen {}/{gens} done ({}s), seed {gen_seed}, {boards} {}: {num_leaves} leaves to {table_name} (smoothed {smoothed}, filled in {filled}), {num_rows} {} summarized to {summary_name}",
             g + 1,
             t0.elapsed().as_secs(),
-            plural(boards, "board", "boards"),
-            plural(num_rows as u64, "row", "rows"),
+            text::plural(boards, "board", "boards"),
+            text::plural(num_rows as u64, "row", "rows"),
         )?;
 
         if g + 1 < gens {
@@ -5632,11 +5632,6 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     Ok(())
 }
 
-#[inline]
-fn plural<'a>(n: u64, singular: &'a str, plural: &'a str) -> &'a str {
-    if n == 1 { singular } else { plural }
-}
-
 struct GameStats {
     p0_wins: u64,
     p0_losses: u64,
@@ -5975,7 +5970,7 @@ impl CompareTotals {
             total,
             total / 2,
             self.reports,
-            plural(self.reports, "report", "reports")
+            text::plural(self.reports, "report", "reports")
         )?;
         writeln!(
             std::io::stdout(),
@@ -6055,16 +6050,16 @@ impl GamePairStats {
         let all_pairs = all_total / 2;
         self.all.print(&format!(
             "{all_total} {} ({all_pairs} {}):",
-            plural(all_total, "game", "games"),
-            plural(all_pairs, "pair", "pairs"),
+            text::plural(all_total, "game", "games"),
+            text::plural(all_pairs, "pair", "pairs"),
         ))?;
         let div_total = self.divergent.total_games();
         if div_total > 0 && div_total < all_total {
             let div_pairs = div_total / 2;
             self.divergent.print(&format!(
                 "\n{div_total} divergent {} ({div_pairs} {} = {:.2}%):",
-                plural(div_total, "game", "games"),
-                plural(div_pairs, "pair", "pairs"),
+                text::plural(div_total, "game", "games"),
+                text::plural(div_pairs, "pair", "pairs"),
                 div_pairs as f64 / all_pairs as f64 * 100.0,
             ))?;
         }
