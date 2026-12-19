@@ -4529,7 +4529,7 @@ impl Session {
             }
             Command::Shell(commands::ShellCommand::Pwd) => {
                 let dir = std::env::current_dir()?;
-                writeln!(self.out(), "{}", dir.display())?;
+                writeln!(self.out(), "{}", error::ShellWord(&dir))?;
                 return Ok(());
             }
             Command::Shell(commands::ShellCommand::Cd { dir }) => {
@@ -16403,9 +16403,11 @@ pub(crate) mod tests {
     // here changes the directory, which every test running shares)
     #[test]
     fn pwd_and_cd_take_their_words() {
-        let mut session = session();
+        let (mut session, said) = printing();
         let here = std::env::current_dir().unwrap();
-        assert!(run(&mut session, "pwd").is_ok());
+        assert!(run_here(&mut session, "pwd").is_ok());
+        let said = said.lock().unwrap().concat();
+        assert_eq!(shell_words::split(&said).unwrap(), [here.to_str().unwrap()]);
         assert!(run(&mut session, "cd no-such-directory-of-wolges").is_err());
         assert!(run(&mut session, "cd ~no-such-user-of-wolges").is_err());
         assert_eq!(std::env::current_dir().unwrap(), here);

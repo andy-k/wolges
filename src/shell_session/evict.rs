@@ -112,7 +112,11 @@ mod tests {
         assert_eq!(session.kept_leaves().unwrap(), kept);
         // the one in use, held while it is
         session.kwgs_read.insert(tiny.clone(), in_use);
-        run(&mut session, &format!("evict kwg {}", tiny.display())).unwrap();
+        run(
+            &mut session,
+            &format!("evict kwg {}", tiny.to_str().unwrap()),
+        )
+        .unwrap();
         assert!(!session.kwgs_read.contains_key(&tiny));
         assert_eq!(session.kept_leaves().unwrap(), kept);
         let none = wolges::klv::Klv::<wolges::kwg::Node24>::empty().unwrap();
