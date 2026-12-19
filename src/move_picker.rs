@@ -1585,13 +1585,6 @@ impl<
         )
     }
 
-    #[inline(always)]
-    pub fn pinned_stream_ids(&self) -> impl Iterator<Item = u64> + '_ {
-        (self.candidates.iter())
-            .filter(|candidate| candidate.pinned)
-            .map(|candidate| candidate.stream_id)
-    }
-
     #[inline]
     pub fn retire_stream(&mut self, stream_id: u64) -> bool {
         if let Some(pos) = self
