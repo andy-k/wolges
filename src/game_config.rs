@@ -847,7 +847,7 @@ pub fn write_preset_text(
     ] {
         match source {
             Source::Name(name) => writeln!(out, "{name_key} {name}")?,
-            Source::File(file) => writeln!(out, "{file_key} {}", file.display())?,
+            Source::File(file) => writeln!(out, "{file_key} {}", error::ShellWord(file))?,
         }
     }
     for rules_key in RULES_KEYS {
@@ -911,7 +911,7 @@ pub fn preset_file_parts(
                 line = error::Quoted(&line)
             ));
         };
-        let value = value.trim_start();
+        let value = preset_value(value.trim_start());
         let part = match key {
             TILES_KEY | TILES_FILE_KEY => &mut tiles,
             BOARD_KEY | BOARD_FILE_KEY => &mut board,
@@ -919,9 +919,9 @@ pub fn preset_file_parts(
         };
         *part = Some(match key {
             TILES_FILE_KEY | BOARD_FILE_KEY => {
-                PartSource::File(next_to(file, std::path::Path::new(value)))
+                PartSource::File(next_to(file, std::path::Path::new(value.as_ref())))
             }
-            _ => PartSource::Name(value.to_owned()),
+            _ => PartSource::Name(value.into_owned()),
         });
     }
     match (tiles, board) {
@@ -931,6 +931,20 @@ pub fn preset_file_parts(
             error::ShellWord(file)
         )),
     }
+}
+
+// a value as a preset file holds it: one word as the shell's line splitting
+// reads it where it holds a quote or a backslash (as write_preset_text writes
+// a file's name), else as written
+#[inline]
+fn preset_value(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.contains(['\'', '"', '\\'])
+        && let Ok(mut words) = shell_words::split(value)
+        && let [word] = &mut words[..]
+    {
+        return std::mem::take(word).into();
+    }
+    value.into()
 }
 
 // a path in a preset file is relative to the preset file.
@@ -1244,7 +1258,7 @@ impl GameConfig {
         s: &str,
         read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
     ) -> error::Returns<Self> {
-        let mut values = std::collections::BTreeMap::new();
+        let (mut keys, mut read) = (std::collections::BTreeSet::new(), Vec::new());
         for line in text::lines(s) {
             if line.trim().is_empty() || line.starts_with('#') {
                 continue;
@@ -1255,10 +1269,14 @@ impl GameConfig {
                     line = error::Quoted(&line)
                 ));
             };
-            if values.insert(key, value.trim_start()).is_some() {
+            if !keys.insert(key) {
                 return_error!(format!("{key} is given twice"));
             }
+            read.push((key, preset_value(value.trim_start())));
         }
+        let mut values = (read.iter())
+            .map(|(key, value)| (*key, value.as_ref()))
+            .collect::<std::collections::BTreeMap<_, _>>();
         // the rules fields start at nothing, each set from its key below
         let mut config = StaticGameConfig {
             alphabet: take_part(&mut values, TILES_KEY, TILES_FILE_KEY)?
@@ -1638,6 +1656,43 @@ mod tests {
         .make_game_config(&no_files)
         .unwrap();
         assert_eq!((past.rack_size(), past.num_played_bonus(7)), (7, 0));
+    }
+
+    // a file's name a preset file holds reads back as it was written, by the
+    // preset's parts and as a game; a value with no quote and no backslash
+    // reads as written
+    #[test]
+    fn a_preset_names_a_file_as_the_shell_reads_it() {
+        let gc = make_english_game_config();
+        let file_of = |text: &str| match preset_file_parts(std::path::Path::new("p.txt"), text) {
+            Ok((PartSource::File(read), _)) => read,
+            _ => panic!("{text}"),
+        };
+        for name in [
+            "plain.txt",
+            "in tiles.txt",
+            " lead.txt",
+            "trail.txt ",
+            "it's \"a\" $b\\c.txt",
+            "#x&~",
+        ] {
+            let tiles = std::path::Path::new(name);
+            let text = preset_text_of(Source::File(tiles), Source::Name("standard"), &gc);
+            assert_eq!(file_of(&text), tiles, "{text}");
+            let read_file = |path: &std::path::Path| -> error::Returns<String> {
+                if path == tiles {
+                    Ok(include_str!("alphabets/english.txt").to_string())
+                } else {
+                    Err("no such file".into())
+                }
+            };
+            let read = GameConfig::new_static_from_text(&text, &read_file).unwrap();
+            assert!(same_game_config(&read, &gc), "{text}");
+        }
+        for (value, name) in [("in  tiles.txt", "in  tiles.txt"), ("a#b $c", "a#b $c")] {
+            let text = format!("tiles-file {value}\nboard standard\n");
+            assert_eq!(file_of(&text), std::path::Path::new(name));
+        }
     }
 
     // the text write_preset_text writes, under a comment
