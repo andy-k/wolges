@@ -20634,6 +20634,91 @@ pub(crate) mod tests {
         }
     }
 
+    // two tables of the same leaves, valued apart, so that they share one
+    // walk, and the same two walked when the rack's leaves pass dense_most
+    #[test]
+    fn two_leave_tables_of_one_graph_choose_as_their_separate_walks_do() {
+        let game = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(test_kwg_of(
+            &game,
+            &["AT", "CAT", "COAT", "COT", "TA", "TO"],
+        ));
+        let leaves: [&[u8]; 4] = [&[1, 3], &[15], &[17], &[26]];
+        let [first, second] = [[80.0, 0.0, 50.0, -3.0], [-9.0, 80.0, 0.5, 50.0]].map(|values| {
+            let valued = leaves.iter().copied().zip(values).collect::<Vec<_>>();
+            klv::kbwg_from_bytes_alloc(klv::make_klv2(&valued)).unwrap()
+        });
+        let mut board = vec![0; 225];
+        let mut paired = PairedHasty::default();
+        let mut chose_apart = false;
+        for lean in [false, true] {
+            let tables =
+                std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &game, lean).unwrap());
+            for dense_most in [klv::DENSE_LEAVES_MOST, 1] {
+                let mut shared =
+                    KurniaMoveGenerator::<u128, true, true, false>::new_in_dense(&game, dense_most);
+                let mut separate = KurniaMoveGenerator::new(&game);
+                for (i, (rack, exchanges)) in [
+                    (&[1, 3, 15, 20][..], 0),
+                    (&[17, 26][..], 0),
+                    (&[17, 26][..], i16::MAX),
+                    (&[0, 1, 3, 15, 20][..], 0),
+                    (&[15][..], 0),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    board.fill(0);
+                    if i == 4 {
+                        board[112..114].copy_from_slice(&[1, 20]);
+                    }
+                    let vocab_view = crate::movegen::Vocab::bare(&kwg)
+                        .with_tables(Some(std::sync::Arc::clone(&tables)));
+                    let board_snapshot = BoardSnapshot::new(&board, &game, &vocab_view, &first);
+                    let params = GenMovesParams {
+                        board_snapshot: &board_snapshot,
+                        rack,
+                        max_gen: 1,
+                        num_exchanges_by_this_player: exchanges,
+                        pass_policy: PassPolicy::OnlyWhenForced,
+                        dynamic_leaves: None,
+                    };
+                    let actual = shared
+                        .gen_best_moves_for_two_leaves(
+                            &params,
+                            klv::LeavePair::new([&first, &second]),
+                            &mut paired,
+                            lean,
+                        )
+                        .unwrap();
+                    chose_apart |= actual[0] != actual[1];
+                    for (actual, klv) in actual.iter().zip([&first, &second]) {
+                        let snapshot = BoardSnapshot::new(&board, &game, &vocab_view, klv);
+                        let params = GenMovesParams {
+                            board_snapshot: &snapshot,
+                            pass_policy: params.pass_policy.clone(),
+                            dynamic_leaves: None,
+                            ..params
+                        };
+                        if lean {
+                            separate.gen_moves_unfiltered_lean(&params).unwrap();
+                        } else {
+                            separate.gen_moves_unfiltered(&params).unwrap();
+                        }
+                        let expected = &separate.plays[0].play;
+                        assert!(
+                            actual == expected,
+                            "lean={lean}, dense_most={dense_most}, rack={rack:?}: {} vs {}",
+                            actual.fmt(&snapshot).unwrap(),
+                            expected.fmt(&snapshot).unwrap()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(chose_apart);
+    }
+
     #[inline]
     pub(super) fn test_kad(
         gc: &game_config::GameConfig,
