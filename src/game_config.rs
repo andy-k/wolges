@@ -1969,32 +1969,32 @@ mod tests {
         // a file only, and each part is given by one of its two keys
         for (old, new, error) in [
             (
-                "tiles-file tiles.txt\n",
+                "tiles-file \"tiles.txt\"\n",
                 "tiles tiles.txt\n",
                 "\"tiles.txt\" is not bundled tiles (",
             ),
             (
-                "board-file board.txt\n",
+                "board-file \"board.txt\"\n",
                 "board board.txt\n",
                 "\"board.txt\" is not a bundled board (",
             ),
             (
-                "tiles-file tiles.txt\n",
+                "tiles-file \"tiles.txt\"\n",
                 "tiles-file english\n",
-                "english is not a readable file",
+                "\"english\" is not a readable file",
             ),
             (
-                "board-file board.txt\n",
+                "board-file \"board.txt\"\n",
                 "board-file standard\n",
-                "standard is not a readable file",
+                "\"standard\" is not a readable file",
             ),
             (
-                "tiles-file tiles.txt\n",
+                "tiles-file \"tiles.txt\"\n",
                 "tiles-file tiles.txt\ntiles english\n",
                 "tiles and tiles-file are both given",
             ),
             (
-                "board-file board.txt\n",
+                "board-file \"board.txt\"\n",
                 "",
                 "board or board-file is missing",
             ),
@@ -2226,7 +2226,7 @@ mod tests {
         .unwrap()
         .to_string();
         assert!(
-            unread.starts_with("english is not a readable file"),
+            unread.starts_with("\"english\" is not a readable file"),
             "{unread}"
         );
         let unread = Options {
@@ -2250,7 +2250,7 @@ mod tests {
         .unwrap()
         .to_string();
         assert!(
-            unread.starts_with("english is not a readable file"),
+            unread.starts_with("\"english\" is not a readable file"),
             "{unread}"
         );
     }
@@ -2307,7 +2307,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("board.txt is not a readable file"),
+            unread.starts_with("\"board.txt\" is not a readable file"),
             "{unread}"
         );
         let unread = board_named_here(Source::Name("games/board.txt"))
@@ -2329,7 +2329,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("standard is not a readable file"),
+            unread.starts_with("\"standard\" is not a readable file"),
             "{unread}"
         );
         let broken = Options {
@@ -2339,9 +2339,9 @@ mod tests {
             keys: &[] as &[(&str, &str)],
         };
         let unread = broken.make_game_config(&files).err().unwrap().to_string();
-        assert!(unread.starts_with("games/broken.txt: "), "{unread}");
+        assert!(unread.starts_with("\"games/broken.txt\": "), "{unread}");
         assert!(
-            unread.contains("nowhere.txt is not a readable file"),
+            unread.contains("nowhere.txt\" is not a readable file"),
             "{unread}"
         );
     }

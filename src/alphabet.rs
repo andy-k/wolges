@@ -825,13 +825,13 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("english is not a readable file"),
+            unread.starts_with("\"english\" is not a readable file"),
             "{unread}"
         );
         let unparsed = (make_alphabet_from_file(std::path::Path::new("dear.txt"), &read_file))
             .err()
             .unwrap()
             .to_string();
-        assert!(unparsed.starts_with("dear.txt: "), "{unparsed}");
+        assert!(unparsed.starts_with("\"dear.txt\": "), "{unparsed}");
     }
 }
