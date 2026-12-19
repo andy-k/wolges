@@ -9131,8 +9131,12 @@ WCMP_P2_SCORE 402.000000
                 );
             }
             let mut rows = 0;
-            for line in text.lines() {
-                let (leave, v) = line.split_once(',').unwrap();
+            let mut csv_reader = csv::ReaderBuilder::new()
+                .has_headers(false)
+                .from_reader(text.as_bytes());
+            let mut record = csv::StringRecord::new();
+            while csv_reader.read_record(&mut record).unwrap() {
+                let (leave, v) = (&record[0], &record[1]);
                 parse_rack(&reader, leave, &mut rack).unwrap();
                 tally.fill(0);
                 rack.iter().for_each(|&t| tally[t as usize] += 1);
