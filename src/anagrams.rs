@@ -17,7 +17,7 @@ const BLANK_FILTER_BITS: usize = 16;
 // A key fixes its length, so the length takes no part. KEY_MUL is
 // MurmurHash3's two 64-bit finalizer constants side by side, public domain:
 // https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp
-const KEY_MUL: u128 = 0xff51_afd7_ed55_8ccd_c4ce_b9fe_1a85_ec53;
+const KEY_MUL: u128 = 0xff51afd7ed558ccdc4ceb9fe1a85ec53;
 
 // a key's part: the filters hash it, and the part of a sum of keys is the sum
 // of their parts (mod 2^128), so a caller adding keys may add their parts

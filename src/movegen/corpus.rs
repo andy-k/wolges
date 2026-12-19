@@ -342,10 +342,10 @@ fn check_arm<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, N: kwg::Node,
 // https://datatracker.ietf.org/doc/html/draft-eastlake-fnv
 #[inline]
 fn hash_of(list: &[Listed]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut hash = 0xcbf29ce484222325u64;
     for l in list {
         for &b in l.line.as_bytes().iter().chain(b"\n") {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100000001b3);
         }
     }
     hash

@@ -7820,8 +7820,8 @@ struct HarvestParams {
 // FNV-1a 64, its offset basis and prime the published ones:
 // https://datatracker.ietf.org/doc/html/draft-eastlake-fnv
 // http://www.isthe.com/chongo/tech/comp/fnv/
-const FNV1A64_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV1A64_PRIME: u64 = 0x0000_0100_0000_01b3;
+const FNV1A64_OFFSET: u64 = 0xcbf29ce484222325;
+const FNV1A64_PRIME: u64 = 0x00000100000001b3;
 
 #[inline]
 fn fnv1a64(mut hash: u64, bytes: &[u8]) -> u64 {

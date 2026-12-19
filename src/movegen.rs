@@ -18635,7 +18635,7 @@ impl FoundWords {
     // Fibonacci hashing's multiplier, 2^64 divided by the golden ratio
     // (https://en.wikipedia.org/wiki/Hash_function#Fibonacci_hashing), as the
     // graph builder's table takes it
-    const MULTIPLIER: u64 = 0x9e37_79b9_7f4a_7c15;
+    const MULTIPLIER: u64 = 0x9e3779b97f4a7c15;
     // the most of its slots it fills
     const LOAD: (usize, usize) = (3, 4);
 
