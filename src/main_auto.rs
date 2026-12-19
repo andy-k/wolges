@@ -98,7 +98,7 @@ fn main() -> error::MainReturns {
         }
         writeln!(std::io::stdout())?;
         for _ in 0..5 {
-            let (seed, stream, word_pos) = v.pop().unwrap();
+            let (seed, stream, word_pos) = v.pop().ok_or("no seed left to replay")?;
             bag = bag::Bag::new(&alphabet);
             rng = rand::rngs::ChaCha20Rng::from_seed(seed);
             rng.set_stream(stream);
@@ -722,7 +722,8 @@ fn do_it(
                 && game_state.bag.is_empty()
             {
                 let alphabet = game_config.alphabet();
-                let mut writer = harvest.lock().unwrap();
+                let mut writer =
+                    (harvest.lock()).map_err(|_| "the harvest file's lock is poisoned")?;
                 write!(
                     writer,
                     "{}",
