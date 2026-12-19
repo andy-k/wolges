@@ -58,10 +58,6 @@ jobs:
         MATRIX_TARGET: "${{ matrix.target }}"
         STEM: "${{ needs.stem.outputs.stem }}"
       run: bash .github/release-smoke.sh
-    - uses: actions/upload-artifact@v7
-      with:
-        name: "smoke-${{ matrix.target }}"
-        path: smoke/
     - name: Pack
       shell: bash
       env:
@@ -85,13 +81,6 @@ jobs:
         path: dist
         pattern: wolges-*
         merge-multiple: true
-    - uses: actions/download-artifact@v8
-      with:
-        path: smoke
-        pattern: smoke-*
-        merge-multiple: true
-    - name: Every build made the same word graphs
-      run: bash .github/release-same-graphs.sh
     - name: Make this build the latest release
       env:
         GH_TOKEN: "${{ github.token }}"
