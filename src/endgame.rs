@@ -24008,6 +24008,58 @@ mod tests {
         }
     }
 
+    // the default arm, the lean arm, and the search for any number of players
+    // value each first move of a two-player endgame alike
+    #[test]
+    fn every_arm_values_each_first_move_alike() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let limits = &super::Limits::NONE;
+        for (lean, arm_tables) in both_arms(&kwg, &gc) {
+            let vocab = crate::movegen::Vocab::bare(&kwg);
+            let tabled = vocab.with_tables(Some(arm_tables));
+            let mut plain = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+            let mut thin =
+                EndgameSolver::<kwg::Node24, kwg::Node24, true>::new(&gc, &tabled).unwrap();
+            let mut any =
+                EndgameSolver::<kwg::Node24, kwg::Node24, false, u128, true, true, false>::new(
+                    &gc, &tabled,
+                )
+                .unwrap();
+            for (name, pos) in all_positions() {
+                let racks = [&pos.racks[0][..], &pos.racks[1][..]];
+                for scoreless in [0u16, 1] {
+                    let what = format!("{name} lean {lean} scoreless {scoreless}");
+                    plain.init_after_scoreless_turns(&pos.board, racks, scoreless, scoreless);
+                    thin.init_after_scoreless_turns(&pos.board, racks, scoreless, scoreless);
+                    any.init_players_after_scoreless_turns(
+                        &pos.board,
+                        racks.into_iter(),
+                        scoreless,
+                        scoreless,
+                    );
+                    let value = plain.solve(0, &mut None).unwrap();
+                    assert_eq!(thin.solve(0, &mut None).unwrap(), value, "{what}");
+                    assert_eq!(any.solve(0, &mut None).unwrap(), value, "{what}");
+                    let want = (plain.value_first_moves(0, limits, &mut None, &[])).unwrap();
+                    for firsts in [
+                        thin.value_first_moves(0, limits, &mut None, &[]),
+                        any.value_first_moves(0, limits, &mut None, &[]),
+                    ] {
+                        let got = firsts.unwrap();
+                        assert_eq!(got.len(), want.len(), "{what}");
+                        for first in &got {
+                            let found = want.iter().find(|w| w.play == first.play);
+                            assert!(found.is_some_and(|w| w.value == first.value), "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_bag_search_over_one_split_answers_the_same_with_cuts() {
         let gc = game_config::make_english_game_config();
