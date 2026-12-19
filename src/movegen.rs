@@ -20544,6 +20544,96 @@ pub(crate) mod tests {
         }
     }
 
+    // a rack's leaves set up from a rack table, by the tables' walk and by the
+    // lean arm, give every move and bound the klv's walk gives; for leaves
+    // whose runs ascend, so that the table ranks them, and the racks of 8
+    #[test]
+    fn a_rack_tables_setup_moves_as_the_klvs_walk_does() {
+        let alphabet = alphabet::Alphabet::new_static_from_text(concat!(
+            "? ? 2 0 0 0 0\nA A 2 1 1 0 0\nB B 2 3 0 0 0\nC C 2 3 0 0 0\nD D 2 2 0 0 0\n",
+            "E E 0 1 1 0 0\nF F 2 4 0 0 0\nG G 2 2 0 0 0\nH H 2 4 0 0 0\nI I 3 1 1 0 0\n",
+        ))
+        .unwrap();
+        let game_config::GameConfig::Static(english) = game_config::make_english_game_config();
+        let gc = game_config::GameConfig::Static(game_config::StaticGameConfig {
+            alphabet,
+            rack_size: 8,
+            ..english
+        });
+        let kwg = std::sync::Arc::new(test_kwg_of(
+            &gc,
+            &[
+                "AB", "AD", "AG", "AH", "BAD", "CAB", "DIG", "HAD", "FAB", "BIG", "AID", "CHI",
+            ],
+        ));
+        let mut leaves = Vec::new();
+        for code in 0..4u32.pow(10) {
+            let word = (0..10u8)
+                .flat_map(|t| std::iter::repeat_n(t, (code >> (2 * t)) as usize & 3))
+                .collect::<Vec<_>>();
+            if (1..=2).contains(&word.len()) || ((3..=7).contains(&word.len()) && code % 5 == 0) {
+                leaves.push(word);
+            }
+        }
+        leaves.sort_unstable();
+        let valued = (leaves.iter())
+            .map(|word| {
+                let hash = word.iter().fold(7u32, |a, &t| (a * 31 + u32::from(t)) % 97);
+                (&word[..], (hash % 9) as f32 - 4.0)
+            })
+            .collect::<Vec<_>>();
+        let bytes = klv::make_klv2(&valued);
+        let walked = klv::kbwg_from_bytes_alloc(bytes.clone()).unwrap();
+        let mut krt = Vec::new();
+        crate::racks::RackTable::write_krt(&walked, &gc, &mut krt).unwrap();
+        let tabled = klv::kbwg_from_bytes_alloc(bytes).unwrap();
+        let racked = tabled.with_racks(crate::racks::RackTable::from_krt(&walked, &krt));
+        let mut boards = vec![vec![0u8; 225]];
+        let mut board = vec![0u8; 225];
+        board[112..114].copy_from_slice(&[1, 2]);
+        boards.push(board);
+        let mut generators = [KurniaMoveGenerator::new(&gc), KurniaMoveGenerator::new(&gc)];
+        for lean in [false, true] {
+            let vocab_view = crate::movegen::Vocab::new(&gc, &kwg, Tables::Anagrams).unwrap();
+            for board in &boards {
+                for rack in ["?ABCDFGI", "AABBCCDD", "??AFGHII", "ABCDFGHI"] {
+                    let rack = parse_test_rack(gc.alphabet(), rack);
+                    let mut tally = [0u8; 10];
+                    for &tile in &rack {
+                        tally[usize::from(tile)] += 1;
+                    }
+                    assert!(racked.racks().unwrap().get(&tally).is_some());
+                    for max_gen in [1, usize::MAX] {
+                        let [with, without] = [&racked, &walked]
+                            .map(|klv| BoardSnapshot::new(board, &gc, &vocab_view, klv));
+                        let [got, want] = [(0, &with), (1, &without)].map(|(i, snapshot)| {
+                            let params = GenMovesParams {
+                                board_snapshot: snapshot,
+                                rack: &rack,
+                                max_gen,
+                                num_exchanges_by_this_player: 0,
+                                pass_policy: PassPolicy::OnlyWhenForced,
+                                dynamic_leaves: None,
+                            };
+                            let generator = &mut generators[i];
+                            if lean {
+                                generator.gen_moves_unfiltered_lean(&params).unwrap();
+                            } else {
+                                generator.gen_moves_unfiltered(&params).unwrap();
+                            }
+                            let moves = (generator.plays.iter())
+                                .map(|p| (p.play.fmt(snapshot).unwrap().to_string(), p.equity))
+                                .collect::<Vec<_>>();
+                            (moves, generator.working_buffer.best_leave_values.clone())
+                        });
+                        assert!(!want.0.is_empty());
+                        assert_eq!(got, want, "lean {lean} rack {rack:?} cap {max_gen}");
+                    }
+                }
+            }
+        }
+    }
+
     #[inline]
     pub(super) fn test_kad(
         gc: &game_config::GameConfig,
