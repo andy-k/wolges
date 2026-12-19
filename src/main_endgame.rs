@@ -1681,10 +1681,11 @@ fn prune_words(
     // stdout, or stderr while the word graph takes stdout
     writeln!(
         stdout_unless_dash(out_path),
-        "{} {} the board can still take, {} bytes",
+        "{} {} the board can still take, {} {}",
         words.len(),
         text::plural(words.len(), "word", "words"),
-        bytes.len()
+        bytes.len(),
+        text::plural(bytes.len(), "byte", "bytes")
     )?;
     Ok(())
 }
@@ -1780,8 +1781,9 @@ fn solve_position<N: kwg::Node>(
 
     if question.rack.len() > game_config.rack_size() as usize {
         wolges::return_error!(format!(
-            "rack has {} tiles, a rack holds {}",
+            "rack has {} {}, a rack holds {}",
             question.rack.len(),
+            text::plural(question.rack.len(), "tile", "tiles"),
             game_config.rack_size(),
         ));
     }
@@ -1902,8 +1904,9 @@ fn solve_position<N: kwg::Node>(
     let smaller_kwg_bytes = build::build_for_game(game_config, &vec_of_words)?;
     writeln!(
         std::io::stdout(),
-        "word_prune: {} bytes kwg",
-        smaller_kwg_bytes.len()
+        "word_prune: {} {} kwg",
+        smaller_kwg_bytes.len(),
+        text::plural(smaller_kwg_bytes.len(), "byte", "bytes")
     )?;
     let smaller_kwg = std::sync::Arc::new(kwg::Kwg::<kwg::Node24>::from_bytes_alloc(
         &smaller_kwg_bytes,
