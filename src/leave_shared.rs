@@ -379,9 +379,13 @@ mod tests {
             .unwrap(),
         );
         let klv = klv::Klv::<kwg::Node24>::empty().unwrap();
-        for lean in [false, true] {
+        for (game_config, lean) in [
+            (&game_config, false),
+            (&game_config, true),
+            (&game_config::make_super_english_game_config(), false),
+        ] {
             let graphs = wolges::movegen::Vocab::new(
-                &game_config,
+                game_config,
                 &kwg,
                 if lean {
                     wolges::movegen::Tables::RackLengths
@@ -390,19 +394,21 @@ mod tests {
                 },
             )
             .unwrap();
-            let mut bulk = BulkGenerator::new(&game_config, lean);
-            assert_eq!(bulk.inline_15.is_some(), !lean);
-            let mut general = movegen::KurniaMoveGenerator::new(&game_config);
+            let mut bulk = BulkGenerator::new(game_config, lean);
+            let inline = [bulk.inline_15.is_some(), bulk.inline_21.is_some()];
+            let squares = game_config.board_layout().dim().rows == 15;
+            assert_eq!(inline, [!lean && squares, !lean && !squares]);
+            let mut general = movegen::KurniaMoveGenerator::new(game_config);
             let mut turns = 0;
             for seed in 0..3u64 {
                 let mut rng = GameRng::seed_from_u64(seed);
-                let mut game_state = game_state::GameState::new(&game_config);
-                game_state.reset_and_draw_tiles(&game_config, &mut rng);
+                let mut game_state = game_state::GameState::new(game_config);
+                game_state.reset_and_draw_tiles(game_config, &mut rng);
                 let mut final_scores = vec![0; 2];
                 loop {
                     let board_snapshot = movegen::BoardSnapshot::new(
                         &game_state.board_tiles,
-                        &game_config,
+                        game_config,
                         &graphs,
                         &klv,
                     );
@@ -423,9 +429,9 @@ mod tests {
                         "{lean} {seed} {turns}"
                     );
                     turns += 1;
-                    game_state.play(&game_config, &mut rng, &play).unwrap();
+                    game_state.play(game_config, &mut rng, &play).unwrap();
                     match game_state
-                        .check_game_ended(&game_config, &mut final_scores)
+                        .check_game_ended(game_config, &mut final_scores)
                         .unwrap()
                     {
                         game_state::CheckGameEnded::NotEnded => game_state.next_turn().unwrap(),
