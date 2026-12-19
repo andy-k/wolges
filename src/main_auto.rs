@@ -182,6 +182,7 @@ fn do_it(
     let mut fen_parser =
         display::BoardFenParser::new(game_config.alphabet(), game_config.board_layout());
     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
+    let mut ps = play_scorer::PlayScorer::new();
     let vocab = movegen::Vocab::new(
         game_config,
         kwg,
@@ -582,7 +583,6 @@ fn do_it(
                     text::plural(plays.len(), "move", "moves")
                 )?;
                 let mut issues = 0;
-                let mut ps = play_scorer::PlayScorer::new();
                 for play in plays.iter() {
                     match ps.validate_play(board_snapshot, &game_state, &play.play) {
                         Err(err) => {

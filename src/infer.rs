@@ -761,6 +761,7 @@ pub fn infer_sheet_for<
 // opening's adjustment
 #[inline]
 pub fn move_tiles_and_value<N: kwg::Node, L: kwg::Node>(
+    scorer: &mut play_scorer::PlayScorer,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     play: &movegen::Play,
     placed: &mut [u8],
@@ -786,7 +787,7 @@ pub fn move_tiles_and_value<N: kwg::Node, L: kwg::Node>(
             let phase = BoardPhase::of_board(board_snapshot.board_tiles, game_config);
             (
                 None,
-                play_scorer::PlayScorer::new().compute_score(board_snapshot, play)
+                scorer.compute_score(board_snapshot, play)
                     + opening_adjustment(phase, game_config, *down, *idx, word)?,
             )
         }
@@ -975,6 +976,7 @@ pub struct InferTables {
     keeps: KeepScratch,
     held: HeldScratch,
     carry: CarryScratch,
+    scorer: play_scorer::PlayScorer,
 }
 
 // the scratch an exchange's keeps are summed in: a rack, a keep, the tiles
@@ -1020,6 +1022,7 @@ impl InferTables {
             keeps: KeepScratch::default(),
             held: HeldScratch::default(),
             carry: CarryScratch::default(),
+            scorer: play_scorer::PlayScorer::new(),
         })
     }
 }
@@ -2574,6 +2577,7 @@ fn kept_leaves_packed_impl<
         keeps,
         held: held_scratch,
         carry: carry_scratch,
+        scorer,
         ..
     } = tables;
     game_config.tiles_off_board_into(board_tiles, pool)?;
@@ -2585,7 +2589,7 @@ fn kept_leaves_packed_impl<
     let bag = pool_size - rack_size;
     placed.clear();
     placed.resize(num_letters, 0);
-    let (exchanged, move_value) = move_tiles_and_value(board_snapshot, play, placed)?;
+    let (exchanged, move_value) = move_tiles_and_value(scorer, board_snapshot, play, placed)?;
     if placed.iter().zip(pool.iter()).any(|(&p, &u)| p > u) {
         return_error!("the move places tiles the watcher holds or the board has".into());
     }
@@ -3954,7 +3958,9 @@ mod tests {
             _ => top.equity.raw(),
         };
         let mut placed = vec![0u8; rack.len()];
-        let (exchanged, value) = move_tiles_and_value(&board_snapshot, play, &mut placed).unwrap();
+        let (exchanged, value) =
+            move_tiles_and_value(&mut tiny.tables.scorer, &board_snapshot, play, &mut placed)
+                .unwrap();
         let worth = |kept: &[u8]| leave[lat.rank(kept).unwrap() as usize];
         match exchanged {
             Some(n) => tallies_of(rack, rack_tiles.len() - n)
@@ -5498,6 +5504,7 @@ mod tests {
         let mut seed = 407u64;
         let (mut racks_checked, mut played, mut inferred) = (0usize, 0usize, 0usize);
         let mut two_blank_plays = 0usize;
+        let mut scorer = play_scorer::PlayScorer::new();
         for jumbled in [false, true] {
             for side in [5i8, 7] {
                 let WoadwageToyRules(mut gc, kwg, explicit) = woadwage_toy_rules(side, jumbled);
@@ -5505,7 +5512,6 @@ mod tests {
                 rules.rack_size = 3;
                 let gc = gc;
                 let lat = census::MultisetLattice::new(27, 3).unwrap();
-                let mut scorer = play_scorer::PlayScorer::new();
                 let mut move_generator = movegen::KurniaMoveGenerator::new(&gc);
                 for board_tiles in woadwage_toy_boards(side, &explicit, &mut seed, 2, 4) {
                     let mut pool = vec![0u8; 27];
@@ -5686,6 +5692,7 @@ mod tests {
         let lat = &tables.lat;
         let num_letters = game_config.alphabet().len() as usize;
         let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        let mut scorer = play_scorer::PlayScorer::new();
         let empty = vec![0u8; 15 * 15];
         let mid = mid_board(&game_config, 79);
         let mut pool = game_config.tiles_off_board(&mid).unwrap();
@@ -5730,9 +5737,13 @@ mod tests {
                     }
                     for valued in &move_generator.plays {
                         let mut placed = vec![0u8; num_letters];
-                        let (exchanged, value) =
-                            move_tiles_and_value(&board_snapshot, &valued.play, &mut placed)
-                                .unwrap();
+                        let (exchanged, value) = move_tiles_and_value(
+                            &mut scorer,
+                            &board_snapshot,
+                            &valued.play,
+                            &mut placed,
+                        )
+                        .unwrap();
                         let kept = match (&valued.play, exchanged) {
                             (movegen::Play::Exchange { tiles }, Some(_)) => {
                                 exchanges += 1;
@@ -5762,6 +5773,7 @@ mod tests {
         let game_config = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(tiny_kwg());
         let klv = valued_klv();
+        let mut scorer = play_scorer::PlayScorer::new();
         let mid = mid_board(&game_config, 79);
         let wide = mid_board(&game_config, 74);
         let ta = movegen::Play::Place {
@@ -5787,6 +5799,7 @@ mod tests {
             game_config.take_rack(&mut pool, watcher).unwrap();
             let mut placed = vec![0u8; pool.len()];
             let (exchanged, _) = move_tiles_and_value(
+                &mut scorer,
                 &movegen::BoardSnapshot::new(
                     board_tiles,
                     &game_config,

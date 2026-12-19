@@ -18324,6 +18324,7 @@ mod tests {
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
         let tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
         let mut split = [false; 2];
+        let mut scorer = crate::play_scorer::PlayScorer::new();
         for (name, pos) in all_positions().into_iter().take(40) {
             let mut state = crate::game_state::GameState::new(&gc);
             state.bag.set_from_iter([]);
@@ -18345,7 +18346,6 @@ mod tests {
             let pass = movegen::Play::Exchange {
                 tiles: [][..].into(),
             };
-            let mut scorer = crate::play_scorer::PlayScorer::new();
             for (kind, play) in [Some(pass), place].into_iter().enumerate() {
                 let Some(play) = play else { continue };
                 let checked = super::RootMoves::checked(&snapshot, &state, vec![play], &mut scorer);
@@ -24878,7 +24878,8 @@ mod tests {
         let klv = crate::klv::Klv::<kwg::Node24>::empty().unwrap();
         let bare = crate::movegen::Vocab::bare(&kwg).with_tables(None);
         let snapshot = movegen::BoardSnapshot::new(&board, &gc, &bare, &klv);
-        let scored = crate::play_scorer::PlayScorer::new().compute_score(&snapshot, &play);
+        let mut scorer = crate::play_scorer::PlayScorer::new();
+        let scored = scorer.compute_score(&snapshot, &play);
         if let movegen::Play::Place { score, .. } = &mut play {
             *score = equity::Equity::new(scored);
         }
@@ -24895,7 +24896,6 @@ mod tests {
         let mut state = crate::game_state::GameState::new(&gc);
         state.board_tiles.copy_from_slice(&board);
         state.players[0].rack.extend_from_slice(&[2, 1, 20]);
-        let mut scorer = crate::play_scorer::PlayScorer::new();
         assert!(scorer.validate_play(&snapshot, &state, &play).is_ok());
         put_word(&mut board, 8, 4, &[2, 1, 20]);
         let snapshot = movegen::BoardSnapshot::new(&board, &gc, &bare, &klv);
@@ -27704,6 +27704,7 @@ mod tests {
         let mut solver = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
         let mut endless_solver =
             EndgameSolver::<kwg::Node24, kwg::Node24>::new(&endless, &tabled).unwrap();
+        let mut scorer = crate::play_scorer::PlayScorer::new();
         for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             let mut position = bag_position(
                 &state.board_tiles,
@@ -27735,7 +27736,7 @@ mod tests {
                 &movegen::BoardSnapshot::new(&state.board_tiles, &gc, &vocab, &klv),
                 &state,
                 vec![exchange.clone()],
-                &mut crate::play_scorer::PlayScorer::new(),
+                &mut scorer,
             )
             .unwrap();
             let choices = super::PegBagChoices {
