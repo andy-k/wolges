@@ -1590,20 +1590,27 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
                         }
                     }
                 }
+                let mut live_pool = [0u8; MAX_ALPHABET_LEN];
+                let dynamic = dynamic_leaves.map(|dyn_ref| {
+                    let n = dyn_ref.lat.num_letters();
+                    fill_live_pool(
+                        &mut live_pool[..n],
+                        alphabet,
+                        board_snapshot.board_tiles,
+                        &self.rack_tally,
+                    );
+                    (
+                        dyn_ref,
+                        &live_pool[..n],
+                        self.num_tiles_in_bag.max(0) as usize,
+                    )
+                });
                 if self.multi_leaves.is_dense() {
-                    if let Some(dyn_ref) = dynamic_leaves {
-                        let n = dyn_ref.lat.num_letters();
-                        let mut live_pool = [0u8; MAX_ALPHABET_LEN];
-                        fill_live_pool(
-                            &mut live_pool[..n],
-                            alphabet,
-                            board_snapshot.board_tiles,
-                            &self.rack_tally,
-                        );
+                    if let Some((dyn_ref, live_pool, bag)) = dynamic {
                         self.multi_leaves.apply_dynamic_leaves_kept(
                             &dyn_ref,
-                            &live_pool[..n],
-                            self.num_tiles_in_bag.max(0) as usize,
+                            live_pool,
+                            bag,
                             &mut self.dynamic_kept,
                         );
                     }
@@ -1615,13 +1622,23 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
                     self.multi_leaves
                         .extract_raw_best_leave_values(&mut self.best_leave_values);
                 } else {
-                    klv::MultiLeaves::extract_best_validated(
-                        &mut self.rack_tally,
-                        board_snapshot.klv,
-                        self.num_tiles_on_rack,
-                        adjust_leave_value,
-                        &mut self.best_leave_values,
-                    );
+                    match dynamic {
+                        Some((dyn_ref, live_pool, bag)) => self.multi_leaves.walk_dynamic_leaves(
+                            board_snapshot.klv,
+                            &dyn_ref,
+                            live_pool,
+                            bag,
+                            &self.rack_tally,
+                            &mut self.best_leave_values,
+                        ),
+                        None => klv::MultiLeaves::extract_best_validated(
+                            &mut self.rack_tally,
+                            board_snapshot.klv,
+                            self.num_tiles_on_rack,
+                            adjust_leave_value,
+                            &mut self.best_leave_values,
+                        ),
+                    }
                     if BAG_TERM {
                         for (num_played, v) in self.best_leave_values.iter_mut().enumerate() {
                             *v += self.multi_leaves.bag_term(num_played);
@@ -4447,7 +4464,7 @@ fn leave_value_of<const BAG_TERM: bool, L: kwg::Node>(
             -10 * equity::SCALE - 2 * residual * equity::SCALE
         }
     } else {
-        let leave_value = multi_leaves.adjusted(klv.leave_value_from_tally(rack_tally).raw());
+        let leave_value = multi_leaves.walked_value(klv, rack_tally);
         if BAG_TERM {
             leave_value + multi_leaves.bag_term_of_kept(rack_tally)
         } else {
@@ -15094,15 +15111,9 @@ fn kurnia_gen_exchange_moves<
                 remaining,
             );
         } else {
-            let mut found_exchange_move = found_exchange_move;
-            klv::MultiLeaves::gen_exchange_moves_via_klv_of_len(
-                board_snapshot.klv,
-                |exchanged_tiles: &[u8], leave_value: equity::Equity| {
-                    found_exchange_move(
-                        exchanged_tiles,
-                        equity::Equity::new(multi_leaves.adjusted(leave_value.raw())),
-                    )
-                },
+            klv::MultiLeaves::gen_exchange_moves_of_len(
+                |kept| equity::Equity::new(multi_leaves.walked_value(board_snapshot.klv, kept)),
+                found_exchange_move,
                 &mut working_buffer.rack_tally,
                 board_snapshot.game_config.alphabet().len(),
                 &mut working_buffer.exchange_buffer,
@@ -27712,6 +27723,188 @@ pub(crate) mod tests {
                     );
                 }
             }
+        }
+
+        // a lattice, its full racks' values, and the tiles a leave keeps at
+        // least to be dynamic
+        type Lattice = (
+            crate::census::MultisetLattice,
+            crate::census::AddTable,
+            Vec<i32>,
+            usize,
+        );
+
+        // a game and its graph
+        type Game<'a> = (
+            &'a game_config::GameConfig,
+            &'a std::sync::Arc<kwg::Kwg<kwg::Node24>>,
+        );
+
+        // a generator keeping its rack's leaves as a table and one walking
+        // them from the klv, each kept from board to board: the empty board,
+        // the SEAT board off the star, the SEAT board, the board leaving 4 in
+        // the bag and 1, and the full board, each scaled or not, with the pass
+        // a candidate or not, at a cap of one and of all. The klv holds no
+        // leave, the rack alone, or every leave of it; the leaves are not
+        // dynamic, or are by each lattice given
+        fn dynamic_walked_moves_agree<const BAG_TERM: bool>(
+            (game, tables, lean, rack): (Game<'_>, &Held, bool, &str),
+            lattices: &[Option<Lattice>],
+            make: impl Fn(
+                &game_config::GameConfig,
+                u32,
+            ) -> KurniaMoveGenerator<u128, true, true, BAG_TERM>,
+            why: &str,
+        ) {
+            const OFF_STAR_FEN: &str = "15/15/15/15/15/15/15/15/15/15/15/SEAT11/15/15/15";
+            const FOUR_LEFT_FEN: &str = "15/15/15/15/15/15/15/6SEAT5/15/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAA12";
+            const ONE_LEFT_FEN: &str = "15/15/15/15/15/15/15/6SEAT5/15/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAAAAAAAAAAA/AAAAAA9";
+            let (gc, kwg) = game;
+            let rack = parse_test_rack(gc.alphabet(), rack);
+            let mut leave = rack.clone();
+            leave.sort_unstable();
+            let alone = [(&leave[..], 69.0)];
+            let vocab_view = crate::movegen::Vocab::new(gc, kwg, held_tables(tables)).unwrap();
+            let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
+            for (lattice, dynamic) in lattices.iter().enumerate() {
+                for (family, klv_bytes) in [
+                    klv::make_klv2(&[]),
+                    klv::make_klv2(&alone),
+                    valued_klv_bytes(&rack, |_| true),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let klv = klv::kbwg_from_bytes_alloc(klv_bytes).unwrap();
+                    let mut generators =
+                        [klv::DENSE_LEAVES_MOST, 0].map(|dense_most| make(gc, dense_most));
+                    for fen in [
+                        EMPTY_FEN,
+                        OFF_STAR_FEN,
+                        BAG_TERM_FEN,
+                        FOUR_LEFT_FEN,
+                        ONE_LEFT_FEN,
+                        EMPTY_BAG_FEN,
+                    ] {
+                        let board = fen_parser.parse(fen).unwrap().to_vec();
+                        let snapshot = BoardSnapshot::new(&board, gc, &vocab_view, &klv);
+                        for scale in [None, Some(3)] {
+                            let adjust = scale.map_or(klv::AdjustLeave::Identity, |scale| {
+                                klv::AdjustLeave::Scaled { scale, denom: 2 }
+                            });
+                            for candidate in [false, true] {
+                                for max_gen in [1, usize::MAX] {
+                                    let [table, walked] = generators.each_mut().map(|g| {
+                                        let params = GenMovesParams {
+                                            board_snapshot: &snapshot,
+                                            rack: &rack,
+                                            max_gen,
+                                            num_exchanges_by_this_player: 0,
+                                            pass_policy: if candidate {
+                                                PassPolicy::AsACandidate
+                                            } else {
+                                                PassPolicy::OnlyWhenForced
+                                            },
+                                            dynamic_leaves: dynamic.as_ref().map(
+                                                |(lat, add, full_v, min_keep)| {
+                                                    klv::DynamicLeavesRef {
+                                                        lat,
+                                                        add,
+                                                        full_v,
+                                                        min_keep: *min_keep,
+                                                        take_kept: true,
+                                                    }
+                                                },
+                                            ),
+                                        };
+                                        moves_and_bounds(g, &params, adjust.clone(), lean)
+                                    });
+                                    let dense = generators
+                                        .each_ref()
+                                        .map(|g| g.working_buffer.multi_leaves.is_dense());
+                                    let why = format!(
+                                        "{why}, lattice {lattice} klv {family}, {fen} {scale:?} \
+                                         {candidate} {max_gen}"
+                                    );
+                                    assert_eq!(dense, [true, false], "{why}");
+                                    assert!(!table.0.is_empty(), "{why}");
+                                    assert_eq!(walked, table, "{why}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        #[inline]
+        fn a_walked_rack_moves_as_its_table_does_with_dynamic_leaves() {
+            // none; every letter of AEINRST for racks of 3 tiles from none
+            // kept, and for racks of 7 from 4 kept; the letters up to E alone
+            let english = game_config::make_english_game_config();
+            let past = |letters: &str| {
+                usize::from(
+                    *parse_test_rack(english.alphabet(), letters)
+                        .iter()
+                        .max()
+                        .unwrap(),
+                ) + 1
+            };
+            let (rack, e) = (past("AEINRST"), past("E"));
+            let lattices = [
+                None,
+                Some((rack, 3, 0)),
+                Some((rack, 7, 4)),
+                Some((e, 3, 0)),
+            ]
+            .map(|lattice| {
+                lattice.map(|(num_letters, rack_size, min_keep)| {
+                    let lat = crate::census::MultisetLattice::new(num_letters, rack_size).unwrap();
+                    let add = crate::census::AddTable::new(&lat, false);
+                    let full_v = (0..lat.len() as i32)
+                        .map(|idx| idx.wrapping_mul(-1_640_531_535).rem_euclid(20_000) - 5_000)
+                        .collect::<Vec<_>>();
+                    (lat, add, full_v, min_keep)
+                })
+            });
+            let both = |game: Game<'_>, tables: &Held, lean: bool, rack: &str, why: &str| {
+                dynamic_walked_moves_agree(
+                    (game, tables, lean, rack),
+                    &lattices,
+                    KurniaMoveGenerator::<u128, true, true, false>::new_in_dense,
+                    why,
+                );
+                dynamic_walked_moves_agree(
+                    (game, tables, lean, rack),
+                    &lattices,
+                    |gc, dense_most| {
+                        KurniaMoveGenerator::<u128, true, true, true>::with_bag_term_in(
+                            gc,
+                            every_bag_term(),
+                            dense_most,
+                        )
+                    },
+                    &format!("{why}, a term"),
+                );
+            };
+            // AEINRST, or AEINRS? where the arm's own rack has a blank, on
+            // each arm but jumbled woadwage, which takes its own
+            for (arm, (rules, tables, lean, rack)) in EVERY_ARM.iter().enumerate() {
+                let rack = if matches!(rules, GameRules::JumbledWoadwage) {
+                    rack
+                } else if rack.contains('?') {
+                    "AEINRS?"
+                } else {
+                    "AEINRST"
+                };
+                let (gc, kwg) = arm_graph(rules);
+                both((&gc, &kwg), tables, *lean, rack, &format!("arm {arm}"));
+            }
+            // and a game exchanging with as few tiles in the bag as it has
+            let gc = game_config::make_exchange_test_game_config();
+            let kwg = std::sync::Arc::new(test_kwg(&gc));
+            both((&gc, &kwg), &Held::Anagrams, false, "AEINRST", "exchanges");
         }
     }
 }
