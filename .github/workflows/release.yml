@@ -90,6 +90,7 @@ jobs:
     permissions:
       contents: write
     steps:
+    - uses: actions/checkout@v7
     - uses: actions/download-artifact@v8
       with:
         path: dist
@@ -101,10 +102,7 @@ jobs:
         pattern: smoke-*
         merge-multiple: true
     - name: Every build made the same word graphs
-      run: |
-        head smoke/*
-        [ "$(ls smoke | wc -l)" = "$(ls dist | wc -l)" ]
-        [ "$(sha256sum smoke/* | cut -d ' ' -f 1 | sort -u | wc -l)" = 1 ]
+      run: bash .github/release-same-graphs.sh
     - name: Make this build the latest release
       env:
         GH_TOKEN: "${{ github.token }}"
