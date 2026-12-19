@@ -341,7 +341,7 @@ fn run_line(
     if let Some(text) = shell_session::quote_text(line) {
         match text {
             "" => writeln!(session.out(), "error: quote TEXT")?,
-            text => writeln!(session.out(), "{}", wolges::move_picker::shell_word(text))?,
+            text => writeln!(session.out(), "{}", wolges::error::ShellWord(text))?,
         }
         return Ok(true);
     }

@@ -4998,7 +4998,7 @@ impl BotArgs {
 
     // the bot as words its parse takes again: its picker, then each setting
     // not at its default, a file's name as a word the shell's line splitting
-    // reads back whole (shell_word)
+    // reads back whole (error::ShellWord)
     pub fn words(&self) -> String {
         let mut words = picker_name(self.picker.clone()).to_string();
         let default = Self::hasty();
@@ -5011,7 +5011,7 @@ impl BotArgs {
             }
         };
         if let Some(path) = &self.win_pct {
-            add("winpct", Some(shell_word(&path.to_string_lossy())));
+            add("winpct", Some(error::ShellWord(path).to_string()));
         }
         if self.plies != default.plies {
             add("plies", Some(self.plies.to_string()));
@@ -5035,7 +5035,7 @@ impl BotArgs {
             add("window", Some(window.to_string()));
         }
         if let Some(path) = &self.positional {
-            add("positional", Some(shell_word(&path.to_string_lossy())));
+            add("positional", Some(error::ShellWord(path).to_string()));
         }
         if let Some(endgame) = &self.endgame {
             add(
@@ -5054,35 +5054,6 @@ impl BotArgs {
             add("tilt", Some(level.to_string()));
         }
         words
-    }
-}
-
-// a word as the shell's line splitting (the way a Unix shell splits words)
-// reads it back whole: a backslash before each whitespace, backslash, and
-// quote, before a # that starts it (else a comment) or a ~ that starts it
-// (else a home directory), and before an & that ends it (else the line runs in
-// the background); '' for no word at all
-pub fn shell_word(word: &str) -> String {
-    let mut quoted = String::with_capacity(word.len());
-    write_shell_word(word, &mut quoted);
-    quoted
-}
-
-// the same, written to out
-pub fn write_shell_word(word: &str, out: &mut String) {
-    if word.is_empty() {
-        out.push_str("''");
-        return;
-    }
-    for (at, c) in word.char_indices() {
-        if c.is_whitespace()
-            || matches!(c, '\\' | '\'' | '"')
-            || (at == 0 && matches!(c, '#' | '~'))
-            || (at + c.len_utf8() == word.len() && c == '&')
-        {
-            out.push('\\');
-        }
-        out.push(c);
     }
 }
 
@@ -5236,11 +5207,11 @@ mod tests {
             "simmer"
         );
         // a file's name with a space, a backslash, or a quote in it is written
-        // with a backslash before each
+        // in double quotes, a backslash before each backslash and quote
         let spaced = bot(&["hasty", "--positional", "player values's \\ \"x\".txt"]).unwrap();
         assert_eq!(
             spaced.words(),
-            "hasty --positional player\\ values\\'s\\ \\\\\\ \\\"x\\\".txt"
+            r#"hasty --positional "player values's \\ \"x\".txt""#
         );
     }
 

@@ -1867,7 +1867,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "quote TEXT",
-                "print TEXT, the rest of the line as typed, as one word the shell reads back whole, to copy into a command: a backslash before each whitespace, backslash, and quote, before a # or ~ that starts it, and before an & that ends it (quote C:\\some dir\\r1.gcg prints C:\\\\some\\ dir\\\\r1.gcg)",
+                "print TEXT, the rest of the line as typed, as one word the shell (and sh) reads back whole, to copy into a command: as it is if every character is a letter, a digit, or one of _-./,:+@%=, else in double quotes with a backslash before each \\, \", $, and ` (quote C:\\some dir\\r1.gcg prints \"C:\\\\some dir\\\\r1.gcg\")",
             ),
             ("pwd", "say the shell's current directory"),
             (
@@ -4658,7 +4658,7 @@ impl Session {
             Command::Shell(commands::ShellCommand::Quote { text }) => {
                 let text = (quote_text(line).filter(|text| !text.is_empty()))
                     .map_or_else(|| text.join(" "), String::from);
-                writeln!(self.out(), "{}", move_picker::shell_word(&text))?;
+                writeln!(self.out(), "{}", error::ShellWord(&text))?;
                 return Ok(());
             }
             Command::Shell(commands::ShellCommand::Help { .. })
@@ -7132,7 +7132,7 @@ impl Session {
     fn run_nick(&mut self, player: usize, nickname: &str, full: &str) -> error::Returns<()> {
         let n = player + 1;
         if full.is_empty() {
-            let line = format!("nick {n} --nick {}", move_picker::shell_word(nickname));
+            let line = format!("nick {n} --nick {}", error::ShellWord(nickname));
             let command = Command::Setup(commands::SetupCommand::Nick {
                 default: false,
                 n,
@@ -7143,8 +7143,8 @@ impl Session {
         }
         let line = format!(
             "nick {n} {} --nick {}",
-            move_picker::shell_word(full),
-            move_picker::shell_word(nickname)
+            error::ShellWord(full),
+            error::ShellWord(nickname)
         );
         let command = Command::Setup(commands::SetupCommand::Nick {
             default: false,
@@ -9066,14 +9066,15 @@ pub fn quote_text(line: &str) -> Option<&str> {
 }
 
 // words as a line holds them for the shell to split back into them, each
-// quoted as move_picker::shell_word quotes it, a space between them
+// quoted as error::ShellWord quotes it, a space between them
 pub(crate) fn line_of(words: &[String]) -> String {
+    use std::fmt::Write as _;
     let mut line = String::new();
     for word in words {
         if !line.is_empty() {
             line.push(' ');
         }
-        move_picker::write_shell_word(word, &mut line);
+        write!(line, "{}", error::ShellWord(word)).ok();
     }
     line
 }
@@ -9779,21 +9780,16 @@ pub(crate) mod tests {
             "~x",
             "a~",
         ] {
-            let line = format!("nick 1 {}", move_picker::shell_word(word));
+            let line = format!("nick 1 {}", error::ShellWord(word));
             let words = shell_words::split(&line).unwrap();
             assert_eq!(words, ["nick", "1", word], "{line}");
             let words = [word.to_string(), "x".to_string()];
             assert_eq!(shell_words::split(&line_of(&words)).unwrap(), words);
         }
-        assert_eq!(move_picker::shell_word("ann"), "ann");
-        assert_eq!(move_picker::shell_word("Ann Lee"), "Ann\\ Lee");
-        assert_eq!(move_picker::shell_word("#c&"), "\\#c\\&");
-        assert_eq!(move_picker::shell_word(""), "''");
-        assert_eq!(move_picker::shell_word("~x"), "\\~x");
-        assert_eq!(move_picker::shell_word("a~"), "a~");
+        assert_eq!(error::ShellWord("Ann Lee").to_string(), r#""Ann Lee""#);
         assert_eq!(
-            move_picker::shell_word("C:\\some dir\\r1.gcg"),
-            "C:\\\\some\\ dir\\\\r1.gcg"
+            error::ShellWord(r"C:\some dir\r1.gcg").to_string(),
+            r#""C:\\some dir\\r1.gcg""#
         );
     }
 
@@ -12362,7 +12358,10 @@ pub(crate) mod tests {
         assert!(log_of(&second)[0].starts_with("new "));
         assert_eq!(
             log_of(&second)[1..3],
-            [r"nick 1 player\ 1 --nick p1", r"nick 2 player\ 2 --nick p2"]
+            [
+                r#"nick 1 "player 1" --nick p1"#,
+                r#"nick 2 "player 2" --nick p2"#
+            ]
         );
         assert_eq!(log_of(&second).len(), 3 + 2 * 5 + 2);
         assert_eq!(log_of(&second)[3..5], ["rack AETAETE", "play 8G AT"]);
