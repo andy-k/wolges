@@ -23,6 +23,7 @@ type AutoSeed = wolges::streams::Seed<GameRng>;
 #[command(version = wolges::VERSION)]
 #[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
 #[command(arg(wolges::twin!(lean, "no-lean")))]
+#[command(arg(wolges::twin!(quiet, "no-quiet")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
     #[arg(
@@ -65,6 +66,9 @@ struct Cli {
         help = "the rack table the leaves make (leave racks), read for each full rack in place of walking the leaves"
     )]
     racks: Option<String>,
+    #[arg(long, help = "print no progress")]
+    #[arg(overrides_with = "quiet_twin")]
+    quiet: bool,
     #[command(flatten)]
     game: game_args::GameArgs,
 }
@@ -149,7 +153,11 @@ fn main() -> error::MainReturns {
         &game_config,
         harvest,
         (cli.games, &seed),
-        (cli.lean, endgame_watch::memory_limit(cli.max_memory)?),
+        (
+            cli.lean,
+            cli.quiet,
+            endgame_watch::memory_limit(cli.max_memory)?,
+        ),
         &mut std::io::stdout(),
     )?)
 }
@@ -177,7 +185,7 @@ fn do_it(
     game_config: &std::sync::Arc<game_config::GameConfig>,
     harvest: Option<HarvestWriter>,
     (games, seed): (Option<u64>, &AutoSeed),
-    (lean, memory): (bool, Option<wolges::endgame::MemoryLimit>),
+    (lean, quiet, memory): (bool, bool, Option<wolges::endgame::MemoryLimit>),
     out: &mut impl Write,
 ) -> error::Returns<()> {
     let mut fen_parser =
@@ -213,7 +221,7 @@ fn do_it(
             num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
             sim_threads: 1,
             win_pct_table: None,
-            quiet: false,
+            quiet,
             memory,
             positional: None,
             dynamic_root: None,
@@ -851,7 +859,7 @@ mod tests {
                 &game_config,
                 None,
                 games,
-                (false, None),
+                (false, false, None),
                 &mut out,
             )
             .unwrap();
