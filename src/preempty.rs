@@ -178,14 +178,210 @@ impl Threats {
     }
 }
 
+// an integer as wide as it needs to be: small while it fits an i128 (limbs
+// empty), else two's complement in u64 limbs, the least first, with no top
+// limb that only repeats the sign of the one below (small then 0)
+#[derive(PartialEq, Eq)]
+pub struct BigInt {
+    small: i128,
+    limbs: Vec<u64>,
+}
+
+impl Clone for BigInt {
+    fn clone(&self) -> Self {
+        Self {
+            small: self.small,
+            limbs: self.limbs.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.small = source.small;
+        self.limbs.clone_from(&source.limbs);
+    }
+}
+
+impl From<i128> for BigInt {
+    fn from(small: i128) -> Self {
+        Self {
+            small,
+            limbs: Vec::new(),
+        }
+    }
+}
+
+impl Ord for BigInt {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering::{Greater, Less};
+        match (self.limbs.is_empty(), other.limbs.is_empty()) {
+            (true, true) => self.small.cmp(&other.small),
+            (true, false) => [Less, Greater][(other.sign() & 1) as usize],
+            (false, true) => [Greater, Less][(self.sign() & 1) as usize],
+            (false, false) => {
+                let negative = self.sign();
+                let by_len = self.limbs.len().cmp(&other.limbs.len());
+                (other.sign().cmp(&negative))
+                    .then(if negative == 0 {
+                        by_len
+                    } else {
+                        by_len.reverse()
+                    })
+                    .then_with(|| self.limbs.iter().rev().cmp(other.limbs.iter().rev()))
+            }
+        }
+    }
+}
+
+impl PartialOrd for BigInt {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+// every bit set where limbs end negative, else none
+#[inline(always)]
+fn sign_of(limbs: &[u64]) -> u64 {
+    limbs.last().map_or(0, |&top| ((top as i64) >> 63) as u64)
+}
+
+impl BigInt {
+    fn zero() -> Self {
+        0.into()
+    }
+
+    // a times m
+    fn product(a: &Self, m: i128) -> Self {
+        let mut big = Self::zero();
+        big.add_product(a, m);
+        big
+    }
+
+    #[inline(always)]
+    fn sign(&self) -> u64 {
+        sign_of(&self.limbs)
+    }
+
+    // small moved into limbs, where it is not there already
+    fn spill(&mut self) {
+        if self.limbs.is_empty() {
+            let small = std::mem::take(&mut self.small);
+            self.limbs.extend([small as u64, (small >> 64) as u64]);
+        }
+    }
+
+    // the limbs with no top limb that repeats the sign below, back in small
+    // where they fit it
+    fn trim(&mut self) {
+        while let Some(&top) = self.limbs.last() {
+            let len = self.limbs.len();
+            if top != sign_of(&self.limbs[..len - 1]) {
+                break;
+            }
+            self.limbs.pop();
+        }
+        if self.limbs.len() <= 2 {
+            let high = self.limbs.get(1).map_or(self.sign(), |&high| high);
+            let low = self.limbs.first().map_or(0, |&low| low);
+            self.small = i128::from(high as i64) << 64 | i128::from(low);
+            self.limbs.clear();
+        }
+    }
+
+    // self plus a times m: in small while the checked product and sum fit,
+    // else in as many limbs as the sum can need, a part subtracted added as
+    // its complement plus one
+    fn add_product(&mut self, a: &Self, m: i128) {
+        if self.limbs.is_empty()
+            && a.limbs.is_empty()
+            && let Some(sum) = (a.small.checked_mul(m)).and_then(|p| self.small.checked_add(p))
+        {
+            self.small = sum;
+            return;
+        }
+        self.spill();
+        let a_small = [a.small as u64, (a.small >> 64) as u64];
+        let a_limbs = if a.limbs.is_empty() {
+            &a_small[..]
+        } else {
+            &a.limbs[..]
+        };
+        let len = self.limbs.len().max(a_limbs.len() + 2) + 1;
+        self.limbs.resize(len, self.sign());
+        let a_sign = sign_of(a_limbs);
+        let negative = m < 0;
+        let flip = 0u64.wrapping_sub(u64::from(negative));
+        let m = m.unsigned_abs();
+        for (shift, factor) in [(0, m as u64), (1, (m >> 64) as u64)] {
+            if factor == 0 {
+                continue;
+            }
+            let (mut carry, mut sum_carry) = (0u64, negative);
+            let from_a = a_limbs.iter().copied().chain(std::iter::repeat(a_sign));
+            for (to, limb) in self.limbs[shift..].iter_mut().zip(from_a) {
+                let wide = u128::from(limb) * u128::from(factor) + u128::from(carry);
+                carry = (wide >> 64) as u64;
+                let (sum, over) = to.overflowing_add(wide as u64 ^ flip);
+                let (sum, over_again) = sum.overflowing_add(u64::from(sum_carry));
+                *to = sum;
+                sum_carry = over | over_again;
+            }
+        }
+        self.trim();
+    }
+}
+
+// a draw's ways (never negative) times n choose k, as ways times n choose i
+// becomes ways times n choose i + 1 by times n - i, then over i + 1 (exact):
+// in small while the checked product fits, else in limbs
+impl crate::simmer::DrawWays for BigInt {
+    fn times_choose(mut self, n: u8, k: u8) -> Self {
+        let k = u64::from(k.min(n - k));
+        let mut i = 0;
+        while i < k && self.limbs.is_empty() {
+            match self.small.checked_mul(i128::from(u64::from(n) - i)) {
+                Some(product) => {
+                    self.small = product / i128::from(i + 1);
+                    i += 1;
+                }
+                None => self.spill(),
+            }
+        }
+        for i in i..k {
+            let mut carry = 0u64;
+            for limb in &mut self.limbs {
+                let wide = u128::from(*limb) * u128::from(u64::from(n) - i) + u128::from(carry);
+                *limb = wide as u64;
+                carry = (wide >> 64) as u64;
+            }
+            self.limbs.extend([carry, 0]);
+            let mut rest = 0u128;
+            for limb in self.limbs.iter_mut().rev() {
+                let wide = rest << 64 | u128::from(*limb);
+                *limb = (wide / u128::from(i + 1)) as u64;
+                rest = wide % u128::from(i + 1);
+            }
+            while self.limbs.len() > 2
+                && self.limbs.last() == Some(&0)
+                && self.limbs[self.limbs.len() - 2] >> 63 == 0
+            {
+                self.limbs.pop();
+            }
+        }
+        if !self.limbs.is_empty() {
+            self.trim();
+        }
+        self
+    }
+}
+
 // each draw of k tiles from tally (each_draw_with), with its ways, in out
 fn each_draw(
     tally: &[u8],
     k: u8,
     at: usize,
     cur: &mut Vec<u8>,
-    w: u128,
-    out: &mut Vec<(Vec<u8>, u128)>,
+    w: BigInt,
+    out: &mut Vec<(Vec<u8>, BigInt)>,
 ) {
     each_draw_with(tally, k, at, cur, w, &mut |cur, w| {
         out.push((cur.to_vec(), w))
@@ -193,16 +389,20 @@ fn each_draw(
 }
 
 struct Draws {
-    each: Vec<(Vec<u8>, u128)>, // a draw's tiles and its ways
-    theirs: Vec<Vec<u8>>,       // by draw, the opponent's rack
-    ways: u128,
+    each: Vec<(Vec<u8>, BigInt)>, // a draw's tiles and its ways
+    theirs: Vec<Vec<u8>>,         // by draw, the opponent's rack
+    ways: BigInt,
     scores: Vec<i128>,
 }
 
 impl Draws {
     fn new(alphabet: &crate::alphabet::Alphabet, unseen: &[u8], bag_size: u8) -> Self {
         let mut each = Vec::new();
-        each_draw(unseen, bag_size, 0, &mut Vec::new(), 1, &mut each);
+        each_draw(unseen, bag_size, 0, &mut Vec::new(), 1.into(), &mut each);
+        let mut ways = BigInt::zero();
+        for (_, w) in &each {
+            ways.add_product(w, 1);
+        }
         let mut tally = unseen.to_vec();
         let theirs = each
             .iter()
@@ -219,7 +419,6 @@ impl Draws {
                 rack
             })
             .collect();
-        let ways = each.iter().map(|&(_, w)| w).sum();
         let scores = each
             .iter()
             .map(|(draw, _)| i128::from(alphabet.scaled_rack_score(draw).raw()))
@@ -239,6 +438,8 @@ struct Candidate {
     leave_score: i128,
     draw_lower: i128,
     draw_upper: i128,
+    lower: BigInt, // draw_lower times every draw's ways
+    upper: BigInt, // draw_upper times every draw's ways
 }
 
 impl Candidate {
@@ -247,10 +448,21 @@ impl Candidate {
     }
 }
 
+// whether x falls short of what a play at index needs to be the best: below
+// the best's value, or not above it where the play comes after the best's
+fn short(best: Option<&(BigInt, usize)>, x: &BigInt, index: usize) -> bool {
+    best.is_some_and(
+        |(value, best)| {
+            if index > *best { x <= value } else { x < value }
+        },
+    )
+}
+
 struct Worker {
     base: movegen::KurniaMoveGenerator,
     after: movegen::KurniaMoveGenerator,
     found: Vec<Option<i128>>, // its share of a batch's draws, valued
+    most: BigInt,
 }
 
 impl Worker {
@@ -259,6 +471,7 @@ impl Worker {
             base: movegen::KurniaMoveGenerator::new(gc),
             after: movegen::KurniaMoveGenerator::new(gc),
             found: Vec::new(),
+            most: BigInt::zero(),
         }
     }
 
@@ -270,9 +483,9 @@ impl Worker {
         job: &Job<'_, N, L>,
         draw: usize,
         threat: &mut Option<Threats>,
-        upper: i128,
+        upper: &BigInt,
     ) -> Option<i128> {
-        let weight = job.draws.each[draw].1 as i128;
+        let weight = &job.draws.each[draw].1;
         let rack = &job.draws.theirs[draw];
         let score = job.draws.scores[draw];
         let mut out = if job.lanes == (!0, !0) {
@@ -282,14 +495,15 @@ impl Worker {
                 .get_or_insert_with(|| Threats::new(&mut self.base, job.before, rack, job.pool))
                 .outside(job.lanes)
         };
-        if let Some(known) = out
-            && upper
-                - (job.candidate.draw_upper
-                    - job.candidate.out_value(score, i128::from(known.raw())))
-                    * weight
-                < job.target
-        {
-            return None;
+        if let Some(known) = out {
+            self.most.clone_from(upper);
+            self.most.add_product(
+                weight,
+                job.candidate.out_value(score, i128::from(known.raw())) - job.candidate.draw_upper,
+            );
+            if short(job.best, &self.most, job.candidate.index) {
+                return None;
+            }
         }
         self.after
             .gen_outs(&job.after, rack, job.lanes, |_, _, score| {
@@ -309,29 +523,29 @@ struct Job<'a, N: kwg::Node, L: kwg::Node> {
     lanes: (u128, u128),
     draws: &'a Draws,
     pool: Option<&'a ReplyPool>,
-    target: i128,
+    best: Option<&'a (BigInt, usize)>,
 }
 
 struct Active {
     lanes: (u128, u128),
     next_draw: usize,
-    lower: i128,
-    upper: i128,
+    lower: BigInt,
+    upper: BigInt,
 }
 
 impl Active {
-    fn add(&mut self, candidate: &Candidate, weight: i128, value: i128) {
-        self.lower += (value - candidate.draw_lower) * weight;
-        self.upper -= (candidate.draw_upper - value) * weight;
+    fn add(&mut self, candidate: &Candidate, weight: &BigInt, value: i128) {
+        self.lower.add_product(weight, value - candidate.draw_lower);
+        self.upper.add_product(weight, value - candidate.draw_upper);
     }
 }
 
 pub struct Best<'a> {
     pub play: &'a movegen::Play,
-    pub play_lower: i128,
-    pub play_upper: i128,
-    pub best_upper: i128,
-    pub ways: u128,
+    pub play_lower: &'a BigInt,
+    pub play_upper: &'a BigInt,
+    pub best_upper: &'a BigInt,
+    pub ways: &'a BigInt,
     pub exact: bool,
 }
 
@@ -347,7 +561,8 @@ pub struct Progress<'a, N: kwg::Node, L: kwg::Node> {
     order: Vec<Candidate>,
     next: usize,
     active: Option<Active>,
-    best: Option<(i128, usize)>,
+    spare: Option<Active>, // a finished candidate's, its buffers kept
+    best: Option<(BigInt, usize)>,
     searched: usize,
     workers: Vec<Worker>,
 }
@@ -382,14 +597,14 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
             Draws {
                 each: Vec::new(),
                 theirs: Vec::new(),
-                ways: 1,
+                ways: 1.into(),
                 scores: Vec::new(),
             }
         };
-        if draws.ways == 0 {
+        if draws.ways == BigInt::zero() {
             return Err("the bag holds more tiles than are unseen".into());
         }
-        let ways = draws.ways as i128;
+        let ways = &draws.ways;
         let min_out = min_out_score(gc, &draws);
         let min_draw = draws.scores.iter().min().copied().unwrap_or_default();
         let max_draw = draws.scores.iter().max().copied().unwrap_or_default();
@@ -413,16 +628,20 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
                         leave_score,
                         draw_lower: 0,
                         draw_upper: 0,
+                        lower: BigInt::zero(),
+                        upper: BigInt::zero(),
                     };
                     candidate.draw_lower = static_value.min(candidate.out_value(max_draw, max_out));
                     candidate.draw_upper = static_value.max(candidate.out_value(min_draw, min_out));
+                    candidate.lower = BigInt::product(ways, candidate.draw_lower);
+                    candidate.upper = BigInt::product(ways, candidate.draw_upper);
                     order.push(candidate);
                 } else if best.is_none() {
-                    best = Some((static_value * ways, index));
+                    best = Some((BigInt::product(ways, static_value), index));
                 }
             }
         } else {
-            best = Some((i128::from(first.equity.raw()), 0));
+            best = Some((i128::from(first.equity.raw()).into(), 0));
         }
         order.sort_unstable_by_key(|candidate| {
             (std::cmp::Reverse(candidate.draw_upper), candidate.index)
@@ -444,30 +663,21 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
             order,
             next: 0,
             active: None,
+            spare: None,
             best,
             searched: 0,
             workers: Vec::new(),
         })
     }
 
-    fn target(&self, index: usize) -> i128 {
-        self.best
-            .map_or(i128::MIN, |(value, best)| value + i128::from(index > best))
-    }
-
     pub fn best(&self) -> error::Returns<Best<'_>> {
-        let ways = self.draws.ways;
         let pending = self.order.get(self.next);
         let active = self.active.as_ref();
-        let mut found = self.best.map(|(value, index)| (value, index, value));
+        let mut found = (self.best.as_ref()).map(|(value, index)| (value, *index, value));
         if let Some(candidate) = pending {
-            let (lower, upper) = active.map_or(
-                (
-                    candidate.draw_lower * ways as i128,
-                    candidate.draw_upper * ways as i128,
-                ),
-                |active| (active.lower, active.upper),
-            );
+            let (lower, upper) = active.map_or((&candidate.lower, &candidate.upper), |active| {
+                (&active.lower, &active.upper)
+            });
             if found.is_none_or(|(value, index, _)| {
                 (lower, std::cmp::Reverse(candidate.index)) > (value, std::cmp::Reverse(index))
             }) {
@@ -479,15 +689,13 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
         let best_upper = self
             .order
             .get(self.next + usize::from(active.is_some()))
-            .map_or(upper, |candidate| {
-                upper.max(candidate.draw_upper * ways as i128)
-            });
+            .map_or(upper, |candidate| upper.max(&candidate.upper));
         Ok(Best {
             play,
             play_lower: lower,
             play_upper: upper,
-            best_upper: active.map_or(best_upper, |active| active.upper.max(best_upper)),
-            ways,
+            best_upper: active.map_or(best_upper, |active| (&active.upper).max(best_upper)),
+            ways: &self.draws.ways,
             exact: pending.is_none(),
         })
     }
@@ -519,9 +727,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
         let Some(candidate) = self.order.get(self.next) else {
             return Ok(None);
         };
-        let ways = self.draws.ways as i128;
-        let upper = candidate.draw_upper * ways;
-        if upper < self.target(candidate.index) {
+        if short(self.best.as_ref(), &candidate.upper, candidate.index) {
             self.next = self.order.len();
             return Ok(None);
         }
@@ -543,16 +749,22 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
                 self.board[strider.at_in_lane(at)] = tile;
             }
         }
-        Ok(Some(Active {
-            lanes: if self.opening {
-                (!0, !0)
-            } else {
-                zone::place_lanes(dim, self.before.board_tiles, (*down, *lane, *idx, word))
-            },
+        let lanes = if self.opening {
+            (!0, !0)
+        } else {
+            zone::place_lanes(dim, self.before.board_tiles, (*down, *lane, *idx, word))
+        };
+        let mut active = self.spare.take().unwrap_or_else(|| Active {
+            lanes,
             next_draw: 0,
-            lower: candidate.draw_lower * ways,
-            upper,
-        }))
+            lower: BigInt::zero(),
+            upper: BigInt::zero(),
+        });
+        active.lanes = lanes;
+        active.next_draw = 0;
+        active.lower.clone_from(&candidate.lower);
+        active.upper.clone_from(&candidate.upper);
+        Ok(Some(active))
     }
 
     fn advance(&mut self, mut budget: usize, threads: usize) -> error::Returns<()> {
@@ -563,7 +775,6 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
             let Some(candidate) = self.order.get(self.next) else {
                 break;
             };
-            let target = self.target(candidate.index);
             let active = self
                 .active
                 .as_mut()
@@ -606,7 +817,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
                 lanes: active.lanes,
                 draws: &self.draws,
                 pool: self.pool.as_ref().and_then(Option::as_ref),
-                target,
+                best: self.best.as_ref(),
             };
             let threads = threads.min(count);
             if self.workers.len() < threads {
@@ -618,7 +829,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
             if threads > 1 {
                 let first = active.next_draw;
                 let shares = count.div_ceil(threads);
-                let upper = active.upper;
+                let upper = &active.upper;
                 let threats = &mut self.threats[first..first + count];
                 let workers = &mut self.workers;
                 let batches = std::thread::scope(|scope| {
@@ -664,11 +875,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
                 let found = self.workers[..batches.len()].iter();
                 for &value in found.flat_map(|worker| &worker.found) {
                     if let Some(value) = value {
-                        active.add(
-                            candidate,
-                            self.draws.each[active.next_draw].1 as i128,
-                            value,
-                        );
+                        active.add(candidate, &self.draws.each[active.next_draw].1, value);
                     } else {
                         ruled_out = true;
                     }
@@ -683,24 +890,32 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
                     self.searched += 1;
                     budget -= 1;
                     let Some(value) =
-                        self.workers[0].value(&job, draw, &mut self.threats[draw], active.upper)
+                        self.workers[0].value(&job, draw, &mut self.threats[draw], &active.upper)
                     else {
                         ruled_out = true;
                         break;
                     };
-                    active.add(candidate, self.draws.each[draw].1 as i128, value);
+                    active.add(candidate, &self.draws.each[draw].1, value);
                     active.next_draw += 1;
-                    if active.upper < target {
+                    if short(job.best, &active.upper, candidate.index) {
                         ruled_out = true;
                         break;
                     }
                 }
             }
-            if !ruled_out && active.upper >= target && active.next_draw == self.draws.each.len() {
-                self.best = Some((active.upper, candidate.index));
+            let short = short(self.best.as_ref(), &active.upper, candidate.index);
+            let done = active.next_draw == self.draws.each.len();
+            if !ruled_out && !short && done {
+                match &mut self.best {
+                    Some((value, index)) => {
+                        value.clone_from(&active.upper);
+                        *index = candidate.index;
+                    }
+                    None => self.best = Some((active.upper.clone(), candidate.index)),
+                }
             }
-            if ruled_out || active.upper < target || active.next_draw == self.draws.each.len() {
-                self.active = None;
+            if ruled_out || short || done {
+                self.spare = self.active.take();
                 self.next += 1;
             }
         }
@@ -781,24 +996,98 @@ pub fn best_play<N: kwg::Node, L: kwg::Node>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::simmer::choose;
     use crate::{bites, build, game_config, klv};
 
     #[test]
     fn each_draw_counts_every_way() {
         let tally = [1u8, 3, 0, 2, 4];
-        for k in 0..=6u8 {
+        for (k, want) in (0..).zip([1, 10, 45, 120, 210, 252, 210]) {
             let mut out = Vec::new();
-            each_draw(&tally, k, 0, &mut Vec::new(), 1, &mut out);
-            let ways: u128 = out.iter().map(|(_, w)| w).sum();
-            assert_eq!(ways, choose(10, u16::from(k)), "k {k}");
+            each_draw(&tally, k, 0, &mut Vec::new(), 1.into(), &mut out);
+            let mut ways = BigInt::zero();
+            for (_, w) in &out {
+                ways.add_product(w, 1);
+            }
+            assert!(ways == want.into(), "k {k}");
             assert!(out.iter().all(|(d, _)| d.len() == k as usize));
             let mut tiles = out.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>();
             tiles.sort_unstable();
             tiles.dedup();
             assert_eq!(tiles.len(), out.len(), "k {k}");
         }
-        assert_eq!(choose(10, 3), 120);
+    }
+
+    #[test]
+    fn a_big_int_sums_as_i128_does() {
+        let edges = [
+            0,
+            1,
+            -1,
+            i128::from(u64::MAX),
+            -i128::from(u64::MAX),
+            1 << 64,
+        ];
+        let values = edges
+            .iter()
+            .flat_map(|&e| [e, e + 1, e - 1, i128::MAX - e.abs(), i128::MIN + e.abs()]);
+        let small = [0, 1, -1, 2, -2, i128::from(u32::MAX), -(1 << 63), 1 << 63];
+        for a in values.clone() {
+            for b in values.clone() {
+                assert!(BigInt::from(a).cmp(&b.into()) == a.cmp(&b), "{a} {b}");
+                for m in small {
+                    if let Some(want) = a.checked_mul(m).and_then(|p| p.checked_add(b)) {
+                        let mut got = BigInt::from(b);
+                        got.add_product(&a.into(), m);
+                        assert!(got == want.into(), "{a} {b} {m}");
+                    }
+                }
+            }
+        }
+        let mut wide = BigInt::from(i128::MAX);
+        wide.add_product(&i128::MAX.into(), i128::MAX);
+        let mut back = wide.clone();
+        back.add_product(&i128::MAX.into(), -i128::MAX);
+        assert!(wide > i128::MAX.into() && back == i128::MAX.into());
+        back.add_product(&wide, -1);
+        assert!(back < i128::MIN.into() && back == BigInt::product(&i128::MAX.into(), -i128::MAX));
+    }
+
+    #[test]
+    fn draws_with_ways_past_any_i128_are_valued_exactly() {
+        let game_config::GameConfig::Static(mut gc) = game_config::make_english_game_config();
+        gc.alphabet = crate::alphabet::Alphabet::new_static_from_text(
+            "? ? 0 0 0 0 0\nA a 100 1 1 0 0\nB b 100 3 0 0 0\n",
+        )
+        .unwrap();
+        gc.rack_size = 40;
+        let f = Fixture::new(game_config::GameConfig::Static(gc), &[&[1, 2]]);
+        let vocab = f.vocab();
+        let snap = f.snap(&vocab);
+        let mut mg = movegen::KurniaMoveGenerator::new(&f.gc);
+        let rack = [1, 2];
+        gen_all(&mut mg, &snap, &rack, 0).unwrap();
+        mg.plays.sort_by_key(|vm| std::cmp::Reverse(vm.equity));
+        let top = mg.plays[0].clone();
+        // C(198, 30) and C(198, 40)
+        for (bag, ways) in [
+            (30, "295732547368988214410597869953443688"),
+            (40, "1310452748689751459855329996165765300140168"),
+        ] {
+            let picked = best_play(&mut mg, &snap, &rack, 0, &[0, 99, 99], bag).unwrap();
+            assert!(picked == top.play, "bag {bag}");
+            let mut progress =
+                Progress::from_plays(&mut mg.plays, &snap, &rack, &[0, 99, 99], bag).unwrap();
+            let best = progress.step(usize::MAX).unwrap();
+            let ways = ways.bytes().fold(BigInt::zero(), |sum, digit| {
+                let mut sum = BigInt::product(&sum, 10);
+                sum.add_product(&1.into(), (digit - b'0').into());
+                sum
+            });
+            let value = BigInt::product(&ways, top.equity.raw().into());
+            assert!(best.exact && best.play == &top.play);
+            assert!(best.ways == &ways && value > i128::MAX.into());
+            assert!([best.play_lower, best.play_upper, best.best_upper] == [&value; 3]);
+        }
     }
 
     struct Fixture {
@@ -856,7 +1145,7 @@ mod tests {
         rack: &[u8],
         unseen: &[u8],
         bag_size: usize,
-    ) -> (movegen::Play, Vec<i128>) {
+    ) -> (movegen::Play, Vec<BigInt>) {
         let vocab = f.vocab();
         let snap = f.snap(&vocab);
         let mut mg = movegen::KurniaMoveGenerator::new(&f.gc);
@@ -864,8 +1153,18 @@ mod tests {
         let mut plays = std::mem::take(&mut mg.plays);
         plays.sort_by_key(|vm| std::cmp::Reverse(vm.equity));
         let mut each = Vec::new();
-        each_draw(unseen, bag_size as u8, 0, &mut Vec::new(), 1, &mut each);
-        let ways: u128 = each.iter().map(|&(_, w)| w).sum();
+        each_draw(
+            unseen,
+            bag_size as u8,
+            0,
+            &mut Vec::new(),
+            1.into(),
+            &mut each,
+        );
+        let mut ways = BigInt::zero();
+        for (_, w) in &each {
+            ways.add_product(w, 1);
+        }
         let alphabet = f.gc.alphabet();
         let mut values = Vec::new();
         for vm in &plays {
@@ -877,11 +1176,11 @@ mod tests {
                 score,
             } = &vm.play
             else {
-                values.push(i128::from(vm.equity.raw()) * ways as i128);
+                values.push(BigInt::product(&ways, vm.equity.raw().into()));
                 continue;
             };
             if placed(word).count() < bag_size {
-                values.push(i128::from(vm.equity.raw()) * ways as i128);
+                values.push(BigInt::product(&ways, vm.equity.raw().into()));
                 continue;
             }
             let mut board = f.board.clone();
@@ -892,7 +1191,7 @@ mod tests {
                 }
             }
             let after = movegen::BoardSnapshot::new(&board, snap.game_config, snap.vocab, snap.klv);
-            let mut sum = 0i128;
+            let mut sum = BigInt::zero();
             for (d, w) in &each {
                 let mut tally = unseen.to_vec();
                 for &t in d {
@@ -925,13 +1224,13 @@ mod tests {
                     }
                     None => i128::from(vm.equity.raw()),
                 };
-                sum += value * *w as i128;
+                sum.add_product(w, value);
             }
             values.push(sum);
         }
         let mut at = 0;
-        for (i, &v) in values.iter().enumerate() {
-            if v > values[at] {
+        for (i, v) in values.iter().enumerate() {
+            if v > &values[at] {
                 at = i;
             }
         }
@@ -982,7 +1281,7 @@ mod tests {
         let unseen = f.tally(&[1, 20, 20]);
         let bag = 1;
         let draws = Draws::new(f.gc.alphabet(), &unseen, bag as u8);
-        assert_eq!(draws.ways, 3);
+        assert!(draws.ways == 3.into());
         let (_, want) = every_play_valued(&f, &rack, &unseen, bag);
         gen_all(&mut mg, &snap, &rack, 0).unwrap();
         let mut plays = std::mem::take(&mut mg.plays);
@@ -1016,6 +1315,8 @@ mod tests {
                 leave_score: i128::from(f.gc.alphabet().scaled_rack_score(&leave).raw()),
                 draw_lower: i128::MIN,
                 draw_upper: i128::MAX,
+                lower: BigInt::zero(),
+                upper: BigInt::zero(),
             };
             let job = Job {
                 before: &snap,
@@ -1025,18 +1326,15 @@ mod tests {
                 lanes: (!0, !0),
                 draws: &draws,
                 pool: None,
-                target: i128::MIN,
+                best: None,
             };
-            let got = draws
-                .each
-                .iter()
-                .enumerate()
-                .map(|(i, &(_, ways))| {
-                    worker.value(&job, i, &mut None, i128::MAX).unwrap() * ways as i128
-                })
-                .sum::<i128>();
-            assert_eq!(got, want);
-            if got != i128::from(vm.equity.raw()) * draws.ways as i128 {
+            let mut got = BigInt::zero();
+            for (i, (_, ways)) in draws.each.iter().enumerate() {
+                let value = worker.value(&job, i, &mut None, &BigInt::zero()).unwrap();
+                got.add_product(ways, value);
+            }
+            assert!(got == want);
+            if got != BigInt::product(&draws.ways, vm.equity.raw().into()) {
                 charged += 1;
             }
         }
@@ -1177,13 +1475,10 @@ mod tests {
 
         let mut progress = Progress::from_plays(&mut mg.plays, &snap, &rack, &unseen, bag).unwrap();
         let best = progress.step(usize::MAX).unwrap();
-        let value = i128::from(static_best.equity.raw()) * best.ways as i128;
+        let value = BigInt::product(best.ways, static_best.equity.raw().into());
         assert!(best.exact);
         assert!(best.play == &static_best.play);
-        assert_eq!(
-            (best.play_lower, best.play_upper, best.best_upper),
-            (value, value, value)
-        );
+        assert!([best.play_lower, best.play_upper, best.best_upper] == [&value; 3]);
         assert_eq!(progress.searched(), 0);
     }
 
@@ -1209,14 +1504,14 @@ mod tests {
         let unseen = f.tally(&[1, 20, 20, 5]);
         let bag = 1;
         let (winner, values) = every_play_valued(&f, &rack, &unseen, bag);
-        let optimum = *values.iter().max().unwrap();
+        let optimum = values.iter().max().unwrap();
         let mut mg = movegen::KurniaMoveGenerator::new(&f.gc);
         for parallel in [false, cfg!(not(target_family = "wasm"))] {
             let vocab = f.vocab();
             let mut progress =
                 Progress::new(&mut mg, &f.snap(&vocab), &rack, 0, &unseen, bag).unwrap();
-            let mut previous_upper = progress.best().unwrap().best_upper;
-            let mut previous_lower = progress.best().unwrap().play_lower;
+            let mut previous_upper = progress.best().unwrap().best_upper.clone();
+            let mut previous_lower = progress.best().unwrap().play_lower.clone();
             assert!(!progress.step(0).unwrap().exact);
             assert_eq!(progress.searched(), 0);
             let budget = if parallel {
@@ -1243,19 +1538,18 @@ mod tests {
                     .iter()
                     .position(|vm| &vm.play == current.play)
                     .unwrap();
-                assert!(current.play_lower <= values[i] && values[i] <= current.play_upper);
-                assert!(current.play_lower >= previous_lower);
+                assert!(current.play_lower <= &values[i] && &values[i] <= current.play_upper);
+                assert!(current.play_lower >= &previous_lower);
                 assert!(current.best_upper >= optimum);
-                assert!(current.best_upper <= previous_upper);
+                assert!(current.best_upper <= &previous_upper);
                 if current.exact {
                     assert!(current.play == &winner);
-                    assert_eq!(current.play_lower, optimum);
-                    assert_eq!(current.play_upper, optimum);
-                    assert_eq!(current.best_upper, optimum);
+                    let bounds = [current.play_lower, current.play_upper, current.best_upper];
+                    assert!(bounds == [optimum; 3]);
                     break;
                 }
-                previous_upper = current.best_upper;
-                previous_lower = current.play_lower;
+                previous_upper.clone_from(current.best_upper);
+                previous_lower.clone_from(current.play_lower);
             }
         }
     }
@@ -1295,9 +1589,9 @@ mod tests {
             )));
             let mut progress =
                 Progress::from_plays(&mut generator.plays, &snap, &rack, &unseen, 1).unwrap();
-            values.push(progress.step(usize::MAX).unwrap().play_lower);
+            values.push(progress.step(usize::MAX).unwrap().play_lower.clone());
         }
-        assert!(values[0] < values[1], "{values:?}");
+        assert!(values[0] < values[1]);
 
         let vocab = full.vocab();
         let snap = full.snap(&vocab);
@@ -1468,10 +1762,7 @@ mod tests {
             assert!(pick.exact);
             assert!(pick.play == want);
             if matches!(pick.play, movegen::Play::Exchange { .. }) {
-                assert_eq!(
-                    pick.play_lower,
-                    i128::from(pass_equity.raw()) * pick.ways as i128
-                );
+                assert!(pick.play_lower == &BigInt::product(pick.ways, pass_equity.raw().into()));
             }
         }
     }
@@ -1666,12 +1957,12 @@ mod tests {
         let vocab = f.vocab();
         let p = best_play(&mut mg, &f.snap(&vocab), &rack, 0, &unseen, 1).unwrap();
         assert!(p == plays[0].play);
-        let ways = choose(8, 1) as i128;
+        let ways = BigInt::from(8);
         assert!(
             values
                 .iter()
                 .zip(&plays)
-                .all(|(&v, vm)| v == i128::from(vm.equity.raw()) * ways)
+                .all(|(v, vm)| v == &BigInt::product(&ways, vm.equity.raw().into()))
         );
     }
 }
