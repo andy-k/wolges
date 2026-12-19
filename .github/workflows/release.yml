@@ -40,9 +40,7 @@ jobs:
     runs-on: "${{ matrix.os }}"
     steps:
     - uses: actions/checkout@v7
-    - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable, 2026-10-09
-      with:
-        toolchain: stable
+    - uses: dtolnay/rust-toolchain@stable
     - name: Stable Rust version
       run: cargo version
     - name: The toolchain builds for this row's target
