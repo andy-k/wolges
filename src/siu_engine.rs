@@ -175,7 +175,7 @@ impl Engine {
                     "" | "-" | "none" => ("none".to_string(), "-".into()),
                     _ => (value.clone(), self.data_file(&value, &["klv2", "klv"])?),
                 };
-                let line = format!("klv {}", path.display());
+                let line = format!("klv {}", error::ShellWord(&path));
                 let command = Command::Setup(shell_session::commands::SetupCommand::Klv {
                     file: path,
                     racks: None,
@@ -238,8 +238,9 @@ impl Engine {
             let command = Command::Setup(shell_session::commands::SetupCommand::Kwg {
                 file: path.to_path_buf(),
             });
+            let line = format!("kwg {}", error::ShellWord(path));
             let shown = path.display();
-            self.run(&format!("kwg {shown}"), &command)
+            self.run(&line, &command)
                 .map_err(|e| format!("data-not-found {shown} {e}"))?;
             self.read_lexicon = Some(path.to_path_buf());
         }
@@ -399,10 +400,10 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wolges::{build, game_config, kwg};
+    use wolges::{bites, build, game_config, kwg};
 
     // every two- and three-letter word of A, E, and T
-    fn tiny_lexicon() -> kwg::Kwg<kwg::Node24> {
+    fn tiny_lexicon_bytes() -> bites::Bites {
         const LETTERS: [u8; 3] = [1, 5, 20];
         let mut words = Vec::new();
         for &a in &LETTERS {
@@ -414,14 +415,17 @@ mod tests {
             }
         }
         words.sort_unstable();
-        let bytes = build::build_big(
+        build::build_big(
             build::BuildContent::Gaddawg,
             build::BuildLayout::Wolges,
             build::BuildOrder::Sorted,
             &words,
         )
-        .unwrap();
-        kwg::Kwg::<kwg::Node24>::from_bytes_alloc(&bytes).unwrap()
+        .unwrap()
+    }
+
+    fn tiny_lexicon() -> kwg::Kwg<kwg::Node24> {
+        kwg::Kwg::<kwg::Node24>::from_bytes_alloc(&tiny_lexicon_bytes()).unwrap()
     }
 
     // an engine of the tiny lexicon, and what it says to each line in turn, a
@@ -452,6 +456,34 @@ mod tests {
             }
         }
         said
+    }
+
+    // a lexicon found in a data path whose name holds a space is logged as the
+    // shell reads the line back: kwg and that file
+    #[test]
+    fn a_data_file_is_logged_as_one_word() {
+        let dir = format!(
+            "{}/target/siu data-{}",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = format!("{dir}/tiny.kbwg");
+        std::fs::write(&file, tiny_lexicon_bytes()).unwrap();
+        let mut engine = engine();
+        let said = answers(
+            &mut engine,
+            &[
+                &format!("setoption name DataPath value {dir}"),
+                "setoption name Lexicon value tiny",
+            ],
+        );
+        assert!(said.is_empty(), "{said:?}");
+        let log = shell_session::tests::log_of(engine.session());
+        let words = shell_words::split(log.last().unwrap()).unwrap();
+        assert_eq!(words, ["kwg", file.as_str()]);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     // the handshake names it, the protocol, what it does, and its options,
