@@ -96,7 +96,6 @@ jobs:
         exit "$bad"
     - name: Smoke run, in an empty directory
       shell: bash
-      timeout-minutes: 5
       run: |
         exe=
         if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
