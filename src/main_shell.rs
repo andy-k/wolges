@@ -969,8 +969,8 @@ mod tests {
     #[test]
     fn help_puts_each_command_under_one_heading() {
         let sections = super::shell_session::COMMANDS;
-        let mut headings = std::collections::HashSet::new();
-        let mut commands = std::collections::HashMap::new();
+        let mut headings = wolges::fash::MyHashSet::default();
+        let mut commands = wolges::fash::MyHashMap::default();
         for (heading, rows) in sections {
             assert!(!rows.is_empty(), "{heading}");
             assert!(headings.insert(*heading), "{heading}");
