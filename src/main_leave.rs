@@ -279,8 +279,6 @@ struct Racks {
 
 #[derive(clap::Args)]
 #[command(arg(wolges::twin!(lean, "no-lean")))]
-#[command(arg(wolges::twin!(p0_fuzz_by_bag, "no-p1-fuzz-by-bag")))]
-#[command(arg(wolges::twin!(p1_fuzz_by_bag, "no-p2-fuzz-by-bag")))]
 #[command(arg(wolges::twin!(p0_rollout_pool, "no-p1-rollout-pool")))]
 #[command(arg(wolges::twin!(p1_rollout_pool, "no-p2-rollout-pool")))]
 #[command(arg(wolges::twin!(p0_preempty, "no-p1-preempty")))]
@@ -390,18 +388,6 @@ struct Compare {
     )]
     p1_time_ms: Option<std::num::NonZeroU64>,
     #[arg(
-        long = "p1-fuzz-by-bag",
-        help = "player 1's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
-    )]
-    #[arg(overrides_with = "p0_fuzz_by_bag_twin")]
-    p0_fuzz_by_bag: bool,
-    #[arg(
-        long = "p2-fuzz-by-bag",
-        help = "player 2's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
-    )]
-    #[arg(overrides_with = "p1_fuzz_by_bag_twin")]
-    p1_fuzz_by_bag: bool,
-    #[arg(
         long = "p1-rollout-pool",
         help = "player 1's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
     )]
@@ -509,7 +495,6 @@ impl Compare {
                 plies: self.p0_plies,
                 iters: self.p0_iters,
                 time_ms: self.p0_time_ms,
-                fuzz_by_bag: self.p0_fuzz_by_bag,
                 rollout_pool: self.p0_rollout_pool,
                 preempty: self.p0_preempty,
                 preempty_final: self.p0_preempty_final,
@@ -524,7 +509,6 @@ impl Compare {
                 plies: self.p1_plies,
                 iters: self.p1_iters,
                 time_ms: self.p1_time_ms,
-                fuzz_by_bag: self.p1_fuzz_by_bag,
                 rollout_pool: self.p1_rollout_pool,
                 preempty: self.p1_preempty,
                 preempty_final: self.p1_preempty_final,
@@ -8217,8 +8201,6 @@ where
 {
     let [p0, p1] = &bots;
     let turn_times = [p0.turn_time()?, p1.turn_time()?];
-    // each player's simmer uses infer::fitted_fuzz
-    let fuzz_by_bag = [p0.fuzz_by_bag, p1.fuzz_by_bag];
     // rollout leaves valued from the decision's pool
     let rollout_pool = [p0.rollout_pool, p1.rollout_pool];
     // one for each of compare's two players
@@ -8475,10 +8457,6 @@ where
                 // the board before the last move, for a sim to infer from
                 // (hasty players alone read neither it nor the move)
                 let mut last_board = vec![0u8; game_state.board_tiles.len()];
-                let mut last_bag = 0usize;
-                let start_bag = (game_config.alphabet().num_tiles() as usize).saturating_sub(
-                    game_config.num_players() as usize * game_config.rack_size() as usize,
-                );
                 // each player's inference of its opponent, carried to its
                 // next, and the tiles it has put back since, with the next
                 // carry's buffer: emptied at the start of each game
@@ -8527,7 +8505,12 @@ where
 
                             let end_reason = loop {
                                 let is_p0_player = (game_state.turn == 0) != player_swapped;
-                                let board_snapshot = movegen::BoardSnapshot::new(&game_state.board_tiles, &game_config, graphs, if is_p0_player { &arc_klv0 } else { &arc_klv1 });
+                                let board_snapshot = movegen::BoardSnapshot::new(
+                                    &game_state.board_tiles,
+                                    &game_config,
+                                    graphs,
+                                    if is_p0_player { &arc_klv0 } else { &arc_klv1 },
+                                );
                                 let bag_empty = game_state.bag.is_empty();
                                 let driver = if is_p0_player {
                                     player_driver(&mut driver_p0, &mut end_p0, bag_empty)
@@ -8551,13 +8534,6 @@ where
                                             ))
                                             .mixed(),
                                     );
-                                    if fuzz_by_bag[!is_p0_player as usize] {
-                                        simmer_driver.set_infer_fuzz(wolges::infer::fitted_fuzz(
-                                            last_bag,
-                                            start_bag,
-                                            matches!(&last_play, Some(movegen::Play::Exchange { tiles }) if !tiles.is_empty()),
-                                        ));
-                                    }
                                     let klv_player = !is_p0_player as usize;
                                     if rollout_pool[klv_player]
                                         && let Some((lat, add, full_v)) = dyn_ctx_ref
@@ -8594,7 +8570,8 @@ where
                                 // a tilted player's tilt, drawn again each
                                 // turn from the game's generator, as
                                 // autoplay's is
-                                let filtered_movegen = &mut filtered_movegen[!is_p0_player as usize];
+                                let filtered_movegen =
+                                    &mut filtered_movegen[!is_p0_player as usize];
                                 filtered_movegen.tilt_by_rng(&mut rng);
                                 // a player that solves, once the bag is empty,
                                 // plays the solve's move; else, or when the
@@ -8654,7 +8631,6 @@ where
                                     put_back[player].extend_from_slice(tiles);
                                 }
                                 last_board.copy_from_slice(&game_state.board_tiles);
-                                last_bag = game_state.bag.len();
                                 match &mut last_play {
                                     Some(last_play) => last_play.clone_from(play),
                                     None => last_play = Some(play.clone()),
@@ -8695,7 +8671,13 @@ where
                         (pair_results, pair_diverged)
                     };
                     for &(p0_score, p1_score, num_turns, ref end_reason) in &pair_results {
-                        stats.add_game(p0_score, p1_score, num_turns, end_reason.clone(), pair_diverged);
+                        stats.add_game(
+                            p0_score,
+                            p1_score,
+                            num_turns,
+                            end_reason.clone(),
+                            pair_diverged,
+                        );
                     }
 
                     if !quiet {
@@ -9602,7 +9584,6 @@ WCMP_P2_SCORE 402.000000
             "9",
             "--p1-winpct",
             "w.csv",
-            "--p1-fuzz-by-bag",
             "--p1-rollout-pool",
             "--p1-preempty-final",
             "--p1-endgame",
@@ -9626,7 +9607,7 @@ WCMP_P2_SCORE 402.000000
         assert_eq!((p0.iters, p0.plies), (7, 3));
         assert_eq!(p0.time_ms.map(std::num::NonZeroU64::get), Some(9));
         assert_eq!(p0.win_pct.as_deref(), Some(std::path::Path::new("w.csv")));
-        assert!(p0.fuzz_by_bag && p0.rollout_pool && !p0.preempty && p0.preempty_final);
+        assert!(p0.rollout_pool && !p0.preempty && p0.preempty_final);
         assert!(matches!(p0.endgame, Some(EndPicker::Deft)));
         assert_eq!(p0.window, Some(2.0));
         assert_eq!(p0.tilt, Some(3));
@@ -9641,7 +9622,7 @@ WCMP_P2_SCORE 402.000000
             )
         );
         assert!(p1.time_ms.is_none() && p1.win_pct.is_none() && p1.window.is_none());
-        assert!(!p1.fuzz_by_bag && !p1.rollout_pool && p1.preempty && !p1.preempty_final);
+        assert!(!p1.rollout_pool && p1.preempty && !p1.preempty_final);
         assert!(p1.endgame.is_none());
         assert_eq!(
             p1.positional.as_deref(),

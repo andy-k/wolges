@@ -499,7 +499,6 @@ pub struct Simmer<
     infer: Option<(infer::InferTables, movegen::KurniaMoveGenerator)>,
     inferred: std::sync::Arc<infer::PackedLeaves>, // opponent's kept leaves
     exchanged: Option<std::sync::Arc<infer::ExchangeRacks>>,
-    infer_fuzz: (f64, f64), // the fuzz and prior mix its inference weighs with
     rollout_klv: std::sync::Arc<klv::Klv<L>>,
     late_graph: Option<LateGraph>,
     late_board: Box<[u8]>, // the board the late graph was pruned for
@@ -1315,7 +1314,6 @@ impl<
             infer: None,
             inferred: std::sync::Arc::default(),
             exchanged: None,
-            infer_fuzz: (infer::FUZZ, 0.0),
             rollout_klv: std::sync::Arc::clone(klv),
             late_graph: None,
             late_board: Box::default(),
@@ -1342,12 +1340,6 @@ impl<
             spare_state: game_state::GameState::new(game_config),
             spare_packed: Vec::new(),
         }
-    }
-
-    // the fuzz in points, and the prior mix
-    #[inline]
-    pub fn set_infer_fuzz(&mut self, fuzz: (f64, f64)) {
-        self.infer_fuzz = fuzz;
     }
 
     #[inline]
@@ -3651,7 +3643,6 @@ impl<
                 ))
             }
         };
-        tables.set_prior_mix(self.infer_fuzz.1);
         self.simmer.release_kept();
         self.exchanged = None;
         if std::sync::Arc::get_mut(&mut self.inferred).is_none() {
@@ -3669,7 +3660,7 @@ impl<
             watcher_rack,
             (last.play, last.held),
             infer::InferOptions {
-                fuzz: self.infer_fuzz.0,
+                fuzz: infer::FUZZ,
                 threads,
                 weigh_passes: false,
             },
@@ -4744,7 +4735,6 @@ pub fn player_picker<
 // prefix)
 #[derive(Clone, clap::Parser)]
 #[command(name = "bot")]
-#[command(arg(crate::twin!(fuzz_by_bag, "no-fuzz-by-bag")))]
 #[command(arg(crate::twin!(rollout_pool, "no-rollout-pool")))]
 #[command(arg(crate::twin!(preempty, "no-preempty")))]
 #[command(arg(crate::twin!(preempty_final, "no-preempty-final")))]
@@ -4776,12 +4766,6 @@ pub struct BotArgs {
         help = "the time the player's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
     )]
     pub time_ms: Option<std::num::NonZeroU64>,
-    #[arg(
-        long,
-        help = "the player's simmer infers with the fuzz fitted for the bag the opponent's move was made from"
-    )]
-    #[arg(overrides_with = "fuzz_by_bag_twin")]
-    pub fuzz_by_bag: bool,
     #[arg(
         long,
         help = "the player's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
@@ -4842,7 +4826,6 @@ impl BotArgs {
             plies: DEFAULT_NUM_SIM_PLIES as u8,
             iters: DEFAULT_NUM_SIM_ITERS,
             time_ms: None,
-            fuzz_by_bag: false,
             rollout_pool: false,
             preempty: false,
             preempty_final: false,
@@ -4917,9 +4900,6 @@ impl BotArgs {
 
     // what only a simmer takes
     pub fn check_simmer_settings(&self) -> error::Returns<()> {
-        if self.fuzz_by_bag && !self.simmer() {
-            return Err("fuzz by bag requires a simmer picker".into());
-        }
         if self.rollout_pool && !self.simmer() {
             return Err("a rollout pool requires a simmer picker".into());
         }
@@ -5037,9 +5017,6 @@ impl BotArgs {
         }
         if let Some(ms) = self.time_ms {
             add("time-ms", Some(ms.to_string()));
-        }
-        if self.fuzz_by_bag {
-            add("fuzz-by-bag", None);
         }
         if self.rollout_pool {
             add("rollout-pool", None);
@@ -5162,7 +5139,7 @@ mod tests {
             assert_eq!(b.plies, DEFAULT_NUM_SIM_PLIES as u8);
             assert_eq!(b.iters, DEFAULT_NUM_SIM_ITERS);
             assert!(b.win_pct.is_none() && b.time_ms.is_none() && b.window.is_none());
-            assert!(!b.fuzz_by_bag && !b.rollout_pool && !b.preempty && !b.preempty_final);
+            assert!(!b.rollout_pool && !b.preempty && !b.preempty_final);
             assert!(b.positional.is_none() && b.endgame.is_none());
             assert!(b.hasty_throughout() && !b.ever_deft());
             assert_eq!(b.deft_window().unwrap(), DEFAULT_DEFT_WINDOW);
@@ -5214,12 +5191,6 @@ mod tests {
             Some(std::time::Duration::from_millis(5))
         );
         assert!(
-            bot(&["hasty", "--fuzz-by-bag"])
-                .unwrap()
-                .check_simmer_settings()
-                .is_err()
-        );
-        assert!(
             bot(&["dynamic", "--rollout-pool"])
                 .unwrap()
                 .check_simmer_settings()
@@ -5243,7 +5214,7 @@ mod tests {
             "simmer --iters 500 --endgame solve",
             concat!(
                 "simmer-dynamic-root --winpct w.csv --plies 2 --iters 9 --time-ms 5",
-                " --fuzz-by-bag --rollout-pool --preempty --preempty-final",
+                " --rollout-pool --preempty --preempty-final",
                 " --positional v.txt --endgame hasty --tilt -5",
             ),
         ] {
@@ -6905,7 +6876,6 @@ mod tests {
         game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
         game_state.set_current_rack(&[1, 20, 5, 5, 0, 1, 20]);
         let board_before = game_state.board_tiles.to_vec();
-        let bag_before = game_state.bag.len();
         let opening = movegen::Play::Place {
             down: false,
             lane: 7,
@@ -6959,35 +6929,7 @@ mod tests {
             1,
         )
         .unwrap();
-        let vocab = crate::movegen::Vocab::bare(&kwg);
         assert_eq!(leaves, shell_leaves);
-
-        let fuzz = infer::fitted_fuzz(bag_before, bag_before, false);
-        assert_eq!(fuzz, (1.507, infer::FUZZ_PRIOR_MIX));
-        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
-        let mut fitted_simmer =
-            Simmer::<_, _, false>::new(&game_config, &tabled, &klv, params()).unwrap();
-        fitted_simmer.set_infer_fuzz(fuzz);
-        let fitted = fitted_simmer.kept_leaves(&rack, last.clone()).unwrap();
-        let mut mixed_tables = infer::InferTables::new(&game_config, &klv).unwrap();
-        mixed_tables.set_prior_mix(fuzz.1);
-        let shell_fitted = infer::kept_leaves(
-            &mut mixed_tables,
-            &mut movegen::KurniaMoveGenerator::new(&game_config),
-            &movegen::BoardSnapshot::new(
-                &board_before,
-                &game_config,
-                &crate::movegen::Vocab::bare(&kwg).with_tables(None),
-                &klv,
-            ),
-            &rack,
-            &opening,
-            fuzz.0,
-            1,
-        )
-        .unwrap();
-        assert_eq!(fitted, shell_fitted);
-        assert_ne!(fitted, leaves);
 
         // and the move picked with the last move given is the one a decision
         // handed those leaves picks
