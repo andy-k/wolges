@@ -69,15 +69,17 @@ impl Session {
             None => {
                 let shown = last.ok_or("no move made: give --kept")?;
                 // the rack before the move, less the tiles it placed or threw
-                // back
+                // back; none after an exchange of tiles no one saw
                 kept_tally.resize(letters, 0);
-                for &tile in &shown.racks[shown.player] {
-                    kept_tally[usize::from(tile)] += 1;
-                }
                 let mut gone = Vec::new();
-                match &shown.play {
-                    movegen::Play::Exchange { tiles } => gone.extend_from_slice(tiles),
-                    play => wolges::inferred::placed_tiles(play, &mut gone),
+                if !shown.hidden {
+                    for &tile in &shown.racks[shown.player] {
+                        kept_tally[usize::from(tile)] += 1;
+                    }
+                    match &shown.play {
+                        movegen::Play::Exchange { tiles } => gone.extend_from_slice(tiles),
+                        play => wolges::inferred::placed_tiles(play, &mut gone),
+                    }
                 }
                 for &tile in &gone {
                     let count = &mut kept_tally[usize::from(tile)];
