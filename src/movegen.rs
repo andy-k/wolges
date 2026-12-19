@@ -27362,6 +27362,153 @@ pub(crate) mod tests {
             }
         }
 
+        // each leave of the rack valued as valued_klv_bytes values it, with
+        // leaves no rack can hold: one tile more than a rack, and the last
+        // tile more often than the bag has it
+        fn klv_bytes_past_any_rack(gc: &game_config::GameConfig, rack: &[u8]) -> Vec<u8> {
+            let alphabet = gc.alphabet();
+            let last = alphabet.len() - 1;
+            let mut leaves = (1..(1u32 << rack.len()) - 1)
+                .map(|mask| {
+                    let mut leave = (0..rack.len())
+                        .filter(|&i| mask & (1 << i) != 0)
+                        .map(|i| rack[i])
+                        .collect::<Vec<_>>();
+                    leave.sort_unstable();
+                    leave
+                })
+                .collect::<Vec<_>>();
+            leaves.push(vec![rack[0]; usize::from(gc.rack_size()) + 1]);
+            let most = usize::from(alphabet.freq(last)).min(usize::from(gc.rack_size()));
+            leaves.push(vec![last; most + 1]);
+            leaves.sort_unstable();
+            leaves.dedup();
+            let valued = (leaves.iter())
+                .map(|leave| {
+                    let v = leave
+                        .iter()
+                        .fold(7i32, |a, &t| (a * 31 + i32::from(t)) % 97);
+                    (&leave[..], (v - 40) as f32 / 4.0)
+                })
+                .collect::<Vec<_>>();
+            klv::make_klv2(&valued)
+        }
+
+        // a generator keeping its rack's leaves as a table and one walking
+        // them, in other games than english: a word across the star, then
+        // tiles filling the board from its last square until the bag holds
+        // each size given
+        #[test]
+        #[inline]
+        fn a_walked_rack_moves_as_its_table_does_in_every_game() {
+            let games = [
+                (
+                    game_config::make_hong_kong_english_game_config(),
+                    "AACEERST?",
+                ),
+                (game_config::make_super_english_game_config(), "??AE?R"),
+                (game_config::make_polish_game_config(), "ACENRST"),
+                (game_config::make_super_german_game_config(), "AENRST"),
+                (game_config::make_super_catalan_game_config(), "AC??"),
+                (game_config::make_english_game_config(), "A"),
+            ];
+            for (gc, rack) in &games {
+                let kwg = std::sync::Arc::new(test_kwg_of(gc, SWEEP_WORDS));
+                let rack = parse_test_rack(gc.alphabet(), rack);
+                let one = klv::make_klv2(&[(&rack[..1], 2.5)]);
+                let klvs = [klv_bytes_past_any_rack(gc, &rack), one];
+                let klvs = klvs.map(|bytes| klv::kbwg_from_bytes_alloc(bytes).unwrap());
+                let layout = gc.board_layout();
+                let dim = layout.dim();
+                let squares = dim.rows as usize * dim.cols as usize;
+                let mut board = vec![0u8; squares];
+                let word = parse_test_rack(gc.alphabet(), "CARTS");
+                let across = dim.across(layout.star_row());
+                for (i, &tile) in word.iter().enumerate() {
+                    board[across.at_in_lane(layout.star_col() + i as i8)] = tile;
+                }
+                let total = i32::from(gc.alphabet().num_tiles());
+                let racks = 2 * i32::from(gc.rack_size());
+                let mut boards = vec![(vec![0u8; squares], total - racks)];
+                // the tiles not on the rack nor in the word, blanks last
+                let mut left = (0..gc.alphabet().len())
+                    .map(|tile| gc.alphabet().freq(tile))
+                    .collect::<Vec<_>>();
+                for &tile in rack.iter().chain(&word) {
+                    left[usize::from(tile)] -= 1;
+                }
+                let mut pool = (1..gc.alphabet().len())
+                    .flat_map(|tile| {
+                        std::iter::repeat_n(tile, usize::from(left[usize::from(tile)]))
+                    })
+                    .chain(std::iter::repeat_n(0x81, usize::from(left[0])));
+                let mut filled = 0;
+                for bag in [rack.len() as i32 - 1, 0] {
+                    let fill = total - racks - word.len() as i32 - bag;
+                    for at in (0..squares).rev() {
+                        if filled == fill {
+                            break;
+                        }
+                        if board[at] == 0 && at / dim.cols as usize != layout.star_row() as usize {
+                            board[at] = pool.next().unwrap();
+                            filled += 1;
+                        }
+                    }
+                    boards.push((board.clone(), bag));
+                }
+                for klv in &klvs {
+                    for (tables, lean) in [(Tables::Anagrams, false), (Tables::None, true)] {
+                        let vocab_view = crate::movegen::Vocab::new(gc, &kwg, tables).unwrap();
+                        let mut generators = [klv::DENSE_LEAVES_MOST, 0].map(|dense_most| {
+                            KurniaMoveGenerator::<u128, true, true, false>::new_in_dense(
+                                gc, dense_most,
+                            )
+                        });
+                        for (board, bag) in &boards {
+                            let snapshot = BoardSnapshot::new(board, gc, &vocab_view, klv);
+                            for scale in [None, Some(3)] {
+                                let adjust = scale.map_or(klv::AdjustLeave::Identity, |scale| {
+                                    klv::AdjustLeave::Scaled { scale, denom: 2 }
+                                });
+                                for candidate in [false, true] {
+                                    for max_gen in [1, usize::MAX] {
+                                        let params = GenMovesParams {
+                                            board_snapshot: &snapshot,
+                                            rack: &rack,
+                                            max_gen,
+                                            num_exchanges_by_this_player: 0,
+                                            pass_policy: if candidate {
+                                                PassPolicy::AsACandidate
+                                            } else {
+                                                PassPolicy::OnlyWhenForced
+                                            },
+                                            dynamic_leaves: None,
+                                        };
+                                        let [table, walked] = generators.each_mut().map(|g| {
+                                            moves_and_bounds(g, &params, adjust.clone(), lean)
+                                        });
+                                        let why = format!(
+                                            "{rack:?} bag {bag} {scale:?} {candidate} {max_gen} \
+                                             {lean}"
+                                        );
+                                        let seen = generators.each_ref().map(|g| {
+                                            (
+                                                g.working_buffer.multi_leaves.is_dense(),
+                                                g.num_tiles_in_bag(),
+                                            )
+                                        });
+                                        assert_eq!(seen, [(true, *bag), (false, *bag)], "{why}");
+                                        assert!(!table.0.is_empty(), "{why}");
+                                        assert_eq!(walked, table, "{why}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         #[test]
         #[inline]
         fn a_walked_rack_moves_as_its_table_does() {
