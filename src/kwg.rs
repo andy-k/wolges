@@ -295,13 +295,6 @@ impl<N: Node> RunGraph<N> {
         &self.kwg
     }
 
-    // the graph, its run letters let go, for a holder that makes another graph
-    // in its nodes
-    #[inline(always)]
-    pub fn into_kwg(self) -> std::sync::Arc<Kwg<N>> {
-        self.kwg
-    }
-
     #[inline(always)]
     pub fn run_letters(&self) -> RunLetters<'_> {
         RunLetters {
