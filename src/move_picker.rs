@@ -1622,17 +1622,6 @@ impl<
         }
     }
 
-    #[inline]
-    pub fn readmit_fresh(&mut self, stream_id: u64) -> bool {
-        if let Some(pos) = self.retired.iter().position(|c| c.stream_id == stream_id) {
-            let play_index = self.retired.swap_remove(pos).play_index;
-            self.add_play(play_index);
-            true
-        } else {
-            false
-        }
-    }
-
     #[inline(always)]
     pub fn retired_stream_ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.retired.iter().map(|c| c.stream_id)
