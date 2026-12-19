@@ -13,10 +13,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - id: stem
-      run: >-
-        printf 'stem=wolges-%s-%s\n'
-        "$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y%m%dT%H%M%SZ)"
-        "$(git rev-parse --short HEAD)" >>"$GITHUB_OUTPUT"
+      run: bash .github/release-stem.sh
   build:
     needs: stem
     strategy:
