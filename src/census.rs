@@ -10,7 +10,7 @@ pub struct MultisetLattice {
     num_letters: usize,
     rack_size: u8,
     pascal: crate::prob::Pascal,
-    size_offset: Vec<u64>,
+    size_offset: Box<[u64]>,
     steps: RankSteps,
 }
 
@@ -36,7 +36,7 @@ impl MultisetLattice {
 
         let pascal = crate::prob::Pascal::with_rows(n_max + 1);
 
-        let mut size_offset = vec![0u64; rack_size + 2];
+        let mut size_offset = vec![0u64; rack_size + 2].into_boxed_slice();
         let mut count = 1u64;
         for (s, slot) in size_offset.iter_mut().enumerate().skip(1) {
             *slot = count;
