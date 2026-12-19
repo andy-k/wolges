@@ -1458,7 +1458,9 @@ fn generate_autoplay_logs<
         )?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "resuming from {path}: {records} records, {racks} racks"
+            "resuming from {path}: {records} {}, {racks} {}",
+            text::plural(records, "record", "records"),
+            text::plural(racks, "rack", "racks")
         )?;
     }
 
@@ -1664,7 +1666,9 @@ fn generate_autoplay_logs<
                                                 mutex_guard.undersampled_racks.len();
                                             write!(
                                                 mutex_guard.undersampling_comment,
-                                                " (need to force {num_undersampled} targets over {deficit} moves)"
+                                                " (need to force {num_undersampled} {} over {deficit} {})",
+                                                text::plural(num_undersampled, "target", "targets"),
+                                                text::plural(deficit, "move", "moves")
                                             )
                                             .unwrap();
                                         }
@@ -1733,7 +1737,9 @@ fn generate_autoplay_logs<
                                     let num_undersampled = mutex_guard.undersampled_racks.len();
                                     write!(
                                         mutex_guard.undersampling_comment,
-                                        " (need to force {num_undersampled} targets over {deficit} moves)"
+                                        " (need to force {num_undersampled} {} over {deficit} {})",
+                                        text::plural(num_undersampled, "target", "targets"),
+                                        text::plural(deficit, "move", "moves")
                                     )
                                     .unwrap();
                                 }
@@ -2076,7 +2082,10 @@ fn generate_autoplay_logs<
                                 let completed_moves =
                                     completed_moves.load(std::sync::atomic::Ordering::Relaxed);
                                 write!(boxed_stdout_or_stderr(),
-                                    "After {elapsed_time_secs} seconds, have logged {logged_games} games ({completed_moves} moves)").ok();
+                                    "After {elapsed_time_secs} {}, have logged {logged_games} {} ({completed_moves} {})",
+                                    text::plural(elapsed_time_secs, "second", "seconds"),
+                                    text::plural(logged_games, "game", "games"),
+                                    text::plural(completed_moves, "move", "moves")).ok();
                                 if !mutex_guard.undersampling_comment.is_empty() {
                                     write!(boxed_stdout_or_stderr(), "{}", mutex_guard.undersampling_comment).ok();
                                     let num_todo = undersampling_remediation_countdown
@@ -2138,9 +2147,10 @@ fn generate_autoplay_logs<
 
         writeln!(
             boxed_stdout_or_stderr(),
-            "{} records, {} unique racks",
-            row_count,
-            full_rack_map.len()
+            "{row_count} {}, {} unique {}",
+            text::plural(row_count, "record", "records"),
+            full_rack_map.len(),
+            text::plural(full_rack_map.len(), "rack", "racks")
         )?;
 
         let mut kv = full_rack_map.iter().collect::<Vec<_>>();
@@ -2159,13 +2169,15 @@ fn generate_autoplay_logs<
         }
     }
 
+    let secs = t0.elapsed().as_secs();
+    let games = completed_games.load(std::sync::atomic::Ordering::Relaxed);
+    let moves = completed_moves.load(std::sync::atomic::Ordering::Relaxed);
     writeln!(
         boxed_stdout_or_stderr(),
-        "After {} seconds, have logged {} games ({} moves) into {}",
-        t0.elapsed().as_secs(),
-        completed_games.load(std::sync::atomic::Ordering::Relaxed),
-        completed_moves.load(std::sync::atomic::Ordering::Relaxed),
-        run_identifier
+        "After {secs} {}, have logged {games} {} ({moves} {}) into {run_identifier}",
+        text::plural(secs, "second", "seconds"),
+        text::plural(games, "game", "games"),
+        text::plural(moves, "move", "moves")
     )?;
 
     Ok(())
@@ -2211,7 +2223,9 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         )?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "resuming from {path}: {records} records, {racks} racks"
+            "resuming from {path}: {records} {}, {racks} {}",
+            text::plural(records, "record", "records"),
+            text::plural(racks, "rack", "racks")
         )?;
     }
 
@@ -2507,11 +2521,15 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                         let elapsed = t0.elapsed().as_secs();
                         let mut tick = mutexed_tick.lock().unwrap();
                         if !quiet && tick.update(elapsed) {
+                            let games = completed_games.load(std::sync::atomic::Ordering::Relaxed);
+                            let samples =
+                                completed_samples.load(std::sync::atomic::Ordering::Relaxed);
                             writeln!(
                             boxed_stdout_or_stderr(),
-                            "After {elapsed} seconds, {} games, {} samples into {run_identifier}",
-                            completed_games.load(std::sync::atomic::Ordering::Relaxed),
-                            completed_samples.load(std::sync::atomic::Ordering::Relaxed),
+                            "After {elapsed} {}, {games} {}, {samples} {} into {run_identifier}",
+                            text::plural(elapsed, "second", "seconds"),
+                            text::plural(games, "game", "games"),
+                            text::plural(samples, "sample", "samples"),
                         )
                         .ok();
                         }
@@ -2583,9 +2601,10 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
     }
     writeln!(
         boxed_stdout_or_stderr(),
-        "{} records, {} unique racks",
-        row_count,
-        map.len()
+        "{row_count} {}, {} unique {}",
+        text::plural(row_count, "record", "records"),
+        map.len(),
+        text::plural(map.len(), "rack", "racks")
     )?;
     let mut kv = map.iter().collect::<Vec<_>>();
     kv.sort_unstable_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
@@ -2599,12 +2618,15 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         }
         csv_out.serialize((&cur_rack_ser, summary_points(fv.millipoints), fv.count))?;
     }
+    let secs = t0.elapsed().as_secs();
+    let games = completed_games.load(std::sync::atomic::Ordering::Relaxed);
+    let samples = completed_samples.load(std::sync::atomic::Ordering::Relaxed);
     writeln!(
         boxed_stdout_or_stderr(),
-        "After {} seconds, {} games, {} samples into {run_identifier}",
-        t0.elapsed().as_secs(),
-        completed_games.load(std::sync::atomic::Ordering::Relaxed),
-        completed_samples.load(std::sync::atomic::Ordering::Relaxed),
+        "After {secs} {}, {games} {}, {samples} {} into {run_identifier}",
+        text::plural(secs, "second", "seconds"),
+        text::plural(games, "game", "games"),
+        text::plural(samples, "sample", "samples"),
     )?;
 
     Ok(())
@@ -2716,8 +2738,9 @@ fn read_summary_into<Readable: std::io::Read>(
         }
         if rack_bytes.len() != rack_size {
             return Err(format!(
-                "the summary's {} is not a rack of {rack_size} tiles",
-                &record[0]
+                "the summary's {} is not a rack of {rack_size} {}",
+                &record[0],
+                text::plural(rack_size, "tile", "tiles")
             )
             .into());
         }
@@ -2835,7 +2858,9 @@ fn generate_summary<Readable: std::io::Read, W: std::io::Write>(
                 if !quiet && tick_periods.update(elapsed_time_secs) {
                     writeln!(
                         stdout_or_stderr,
-                        "After {elapsed_time_secs} seconds, have read {row_count} rows"
+                        "After {elapsed_time_secs} {}, have read {row_count} {}",
+                        text::plural(elapsed_time_secs, "second", "seconds"),
+                        text::plural(row_count, "row", "rows")
                     )?;
                 }
             }
@@ -2853,9 +2878,10 @@ fn generate_summary<Readable: std::io::Read, W: std::io::Write>(
     let total_millipoints = full_rack_map.values().map(|x| x.millipoints).sum::<i64>();
     writeln!(
         stdout_or_stderr,
-        "{} records, {} unique racks",
-        row_count,
-        full_rack_map.len()
+        "{row_count} {}, {} unique {}",
+        text::plural(row_count, "record", "records"),
+        full_rack_map.len(),
+        text::plural(full_rack_map.len(), "rack", "racks")
     )?;
 
     let mut kv = full_rack_map.into_iter().collect::<Vec<_>>();
@@ -2982,7 +3008,9 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
         if !quiet && tick_periods.update(elapsed_time_secs) {
             writeln!(
                 stdout_or_stderr,
-                "After {elapsed_time_secs} seconds, have read {rows_read} rows"
+                "After {elapsed_time_secs} {}, have read {rows_read} {}",
+                text::plural(elapsed_time_secs, "second", "seconds"),
+                text::plural(rows_read, "row", "rows")
             )?;
         }
         read?;
@@ -3049,9 +3077,10 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
         }
         writeln!(
             stdout_or_stderr,
-            "{} records, {} unique racks",
-            row_count,
-            rack_sums.len()
+            "{row_count} {}, {} unique {}",
+            text::plural(row_count, "record", "records"),
+            rack_sums.len(),
+            text::plural(rack_sums.len(), "rack", "racks")
         )?;
         let mut kv = rack_sums.into_iter().collect::<Vec<_>>();
         kv.sort_unstable_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
@@ -3076,9 +3105,10 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
 
     writeln!(
         stdout_or_stderr,
-        "{} records, {} unique racks",
-        row_count,
-        full_rack_map.len()
+        "{row_count} {}, {} unique {}",
+        text::plural(row_count, "record", "records"),
+        full_rack_map.len(),
+        text::plural(full_rack_map.len(), "rack", "racks")
     )?;
 
     let mut kv = full_rack_map.into_iter().collect::<Vec<_>>();
@@ -3491,7 +3521,8 @@ fn census_board<N: kwg::Node + Sync + Send>(
             ticked = secs;
             writeln!(
                 boxed_stdout_or_stderr(),
-                "census: board slot {b} after {secs}s, {tries} games, none stopped in window [{low_tiles},{high_tiles}]"
+                "census: board slot {b} after {secs}s, {tries} {}, none stopped in window [{low_tiles},{high_tiles}]",
+                text::plural(tries, "game", "games")
             )
             .ok();
         }
@@ -3533,9 +3564,10 @@ fn census_board<N: kwg::Node + Sync + Send>(
     if log_first {
         writeln!(
             boxed_stdout_or_stderr(),
-            "  step1 sheet: {} tiles in pool -> {} candidate plays (unstored) in {:?}",
+            "  step1 sheet: {} {} in pool -> {n_cand} candidate {} (unstored) in {:?}",
             w.movegen_rack.len(),
-            n_cand,
+            text::plural(w.movegen_rack.len(), "tile", "tiles"),
+            text::plural(n_cand, "play", "plays"),
             ts.elapsed(),
         )
         .ok();
@@ -3631,12 +3663,13 @@ fn census_board<N: kwg::Node + Sync + Send>(
         if !cg.quiet {
             writeln!(
                 boxed_stdout_or_stderr(),
-                "census: board {}/{} done ({}s), {} of {} leaves valued so far",
+                "census: board {}/{} done ({}s), {} of {} {} valued so far",
                 *completed,
                 boards,
                 cg.t0.elapsed().as_secs(),
                 *valued,
                 cg.possible,
+                text::plural(cg.possible, "leave", "leaves"),
             )
             .ok();
         }
@@ -3682,12 +3715,13 @@ fn census_board<N: kwg::Node + Sync + Send>(
         if !cg.quiet {
             writeln!(
                 boxed_stdout_or_stderr(),
-                "census: board {}/{} done ({}s), {} of {} full racks sampled so far",
+                "census: board {}/{} done ({}s), {} of {} full {} sampled so far",
                 *completed,
                 boards,
                 cg.t0.elapsed().as_secs(),
                 *valued,
                 cg.possible,
+                text::plural(cg.possible, "rack", "racks"),
             )
             .ok();
         }
@@ -4260,9 +4294,11 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
     let lat = census::MultisetLattice::new(num_letters, rack_size)?;
     writeln!(
         boxed_stdout_or_stderr(),
-        "census: lattice {} leaves (letters {num_letters}, rack_size {rack_size}), \
-         window [{low_tiles},{high_tiles}] of {num_tiles} tiles",
+        "census: lattice {} {} (letters {num_letters}, rack_size {rack_size}), \
+         window [{low_tiles},{high_tiles}] of {num_tiles} {}",
         lat.len(),
+        text::plural(lat.len(), "leave", "leaves"),
+        text::plural(num_tiles, "tile", "tiles"),
     )?;
 
     let add_table = {
@@ -4270,8 +4306,10 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         let at = census::AddTable::new_with_threads(&lat, threads, true);
         writeln!(
             boxed_stdout_or_stderr(),
-            "census: add-table {} rows x {num_letters} letters built in {:?}",
+            "census: add-table {} {} x {num_letters} {} built in {:?}",
             lat.full_rack_start(),
+            text::plural(lat.full_rack_start(), "row", "rows"),
+            text::plural(num_letters, "letter", "letters"),
             t.elapsed(),
         )?;
         at
@@ -4321,7 +4359,8 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
     let num_threads = threads.max(1).min(usize::try_from(max_boards)?);
     writeln!(
         boxed_stdout_or_stderr(),
-        "census: {num_threads} threads over [{}] boards/gen",
+        "census: {num_threads} {} over [{}] boards/gen",
+        text::plural(num_threads, "thread", "threads"),
         error::Joined(&board_counts, ", ")
     )?;
 
@@ -4470,10 +4509,11 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         )?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "census: gen {}/{gens} done ({}s), seed {gen_seed}, {boards} {}: {num_leaves} leaves to {table_name} (smoothed {smoothed}, filled in {filled}), {num_rows} {} summarized to {summary_name}",
+            "census: gen {}/{gens} done ({}s), seed {gen_seed}, {boards} {}: {num_leaves} {} to {table_name} (smoothed {smoothed}, filled in {filled}), {num_rows} {} summarized to {summary_name}",
             g + 1,
             t0.elapsed().as_secs(),
             text::plural(boards, "board", "boards"),
+            text::plural(num_leaves, "leave", "leaves"),
             text::plural(num_rows as u64, "row", "rows"),
         )?;
 
@@ -4493,7 +4533,8 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         let csv_name = write_whole(&format!("census-leaves-{run_epoch}.csv"), &leaves_csv)?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "census: wrote {num_rows} leaves to {csv_name} in {}s",
+            "census: wrote {num_rows} {} to {csv_name} in {}s",
+            text::plural(num_rows, "leave", "leaves"),
             t0.elapsed().as_secs(),
         )?;
         let (bin, num_leaves) = if max_keep == rack_size {
@@ -4505,7 +4546,8 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         let klv_name = write_whole(&format!("census-leaves-{run_epoch}.klv2"), &bin)?;
         writeln!(
             boxed_stdout_or_stderr(),
-            "census: wrote klv2 to {klv_name} ({num_leaves} leaves)"
+            "census: wrote klv2 to {klv_name} ({num_leaves} {})",
+            text::plural(num_leaves, "leave", "leaves")
         )?;
     }
     Ok(())
@@ -4548,7 +4590,9 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         if !quiet && tick_periods.update(elapsed_time_secs) {
             writeln!(
                 stdout_or_stderr,
-                "After {elapsed_time_secs} seconds, have read {rows_read} rows"
+                "After {elapsed_time_secs} {}, have read {rows_read} {}",
+                text::plural(elapsed_time_secs, "second", "seconds"),
+                text::plural(rows_read, "row", "rows")
             )?;
         }
         read?;
@@ -4673,12 +4717,15 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                             if let Some(tick_periods) = &mut tick_periods {
                                 let elapsed_time_secs = t0.elapsed().as_secs();
                                 if tick_periods.update(elapsed_time_secs) {
+                                    let unique =
+                                        unique.load(std::sync::atomic::Ordering::Relaxed);
                                     writeln!(
                                         boxed_stdout_or_stderr(),
-                                        "After {} seconds, have processed {} racks into {} unique subracks",
-                                        elapsed_time_secs,
+                                        "After {elapsed_time_secs} {}, have processed {} {} into {unique} unique {}",
+                                        text::plural(elapsed_time_secs, "second", "seconds"),
                                         idx + 1,
-                                        unique.load(std::sync::atomic::Ordering::Relaxed),
+                                        text::plural(idx + 1, "rack", "racks"),
+                                        text::plural(unique, "subrack", "subracks"),
                                     )?;
                                 }
                             }
@@ -4695,10 +4742,11 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         })?;
         tick_periods = move_picker::Periods(tick_periods.0.max(periods));
     }
+    let subracks = subrack_maps.iter().map(|m| m.len()).sum::<usize>();
     writeln!(
         stdout_or_stderr,
-        "{} unique subracks",
-        subrack_maps.iter().map(|m| m.len()).sum::<usize>()
+        "{subracks} unique {}",
+        text::plural(subracks, "subrack", "subracks")
     )?;
     // take out subrack_map[""] now before it gets smoothed.
     let (
@@ -4789,9 +4837,9 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                                 if tick_periods.update(elapsed_time_secs) && written.is_ok() {
                                     written = writeln!(
                                         boxed_stdout_or_stderr(),
-                                        "After {} seconds, have processed {} subracks and smoothed {}",
-                                        elapsed_time_secs,
-                                        walked,
+                                        "After {elapsed_time_secs} {}, have processed {walked} {} and smoothed {}",
+                                        text::plural(elapsed_time_secs, "second", "seconds"),
+                                        text::plural(walked, "subrack", "subracks"),
                                         smoothed.load(std::sync::atomic::Ordering::Relaxed),
                                     );
                                 }
@@ -4816,12 +4864,12 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
     tick_periods = move_picker::Periods(tick_periods.0.max(periods));
     let num_smoothed = smoothed.into_inner();
     let num_values = ev_maps.iter().map(|m| m.len()).sum::<usize>();
+    let secs = t0.elapsed().as_secs();
     writeln!(
         stdout_or_stderr,
-        "After {} seconds, have processed {} subracks and smoothed {} ({:.1}% below support floor {})",
-        t0.elapsed().as_secs(),
-        num_values,
-        num_smoothed,
+        "After {secs} {}, have processed {num_values} {} and smoothed {num_smoothed} ({:.1}% below support floor {})",
+        text::plural(secs, "second", "seconds"),
+        text::plural(num_values, "subrack", "subracks"),
         if num_values == 0 {
             0.0
         } else {
@@ -4898,7 +4946,8 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                 if !quiet && tick_periods.update(elapsed_time_secs) && written.is_ok() {
                     written = writeln!(
                         stdout_or_stderr,
-                        "After {elapsed_time_secs} seconds, filling in the {len_to_complete}-tile subracks (up to {leave_size}), have filled in {num_filled_in}",
+                        "After {elapsed_time_secs} {}, filling in the {len_to_complete}-tile subracks (up to {leave_size}), have filled in {num_filled_in}",
+                        text::plural(elapsed_time_secs, "second", "seconds"),
                     );
                 }
             },
@@ -4909,13 +4958,12 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         });
         written?;
     }
+    let secs = t0.elapsed().as_secs();
     writeln!(
         stdout_or_stderr,
-        "After {} seconds, have processed {} subracks, smoothed {}, filled in {}",
-        t0.elapsed().as_secs(),
-        num_values,
-        num_smoothed,
-        num_filled_in,
+        "After {secs} {}, have processed {num_values} {}, smoothed {num_smoothed}, filled in {num_filled_in}",
+        text::plural(secs, "second", "seconds"),
+        text::plural(num_values, "subrack", "subracks"),
     )?;
 
     let mut kv = ev_maps.into_iter().flatten().collect::<Vec<_>>();
@@ -5504,7 +5552,10 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                                 };
                                 if !quiet && tick_changed {
                                     writeln!(boxed_stdout_or_stderr(),
-                                        "After {elapsed_time_secs} seconds, have played {logged_games} games ({completed_moves} moves) for {run_identifier}").ok();
+                                        "After {elapsed_time_secs} {}, have played {logged_games} {} ({completed_moves} {}) for {run_identifier}",
+                                        text::plural(elapsed_time_secs, "second", "seconds"),
+                                        text::plural(logged_games, "game", "games"),
+                                        text::plural(completed_moves, "move", "moves")).ok();
                                 }
                             }
                             break;
@@ -5566,9 +5617,10 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
 
         writeln!(
             boxed_stdout_or_stderr(),
-            "{} records, {} unique words",
-            row_count,
-            full_word_map.len()
+            "{row_count} {}, {} unique {}",
+            text::plural(row_count, "record", "records"),
+            full_word_map.len(),
+            text::plural(full_word_map.len(), "word", "words")
         )?;
 
         let mut kv = full_word_map.iter().collect::<Vec<_>>();
@@ -5620,13 +5672,15 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         }
     }
 
+    let secs = t0.elapsed().as_secs();
+    let games = completed_games.load(std::sync::atomic::Ordering::Relaxed);
+    let moves = completed_moves.load(std::sync::atomic::Ordering::Relaxed);
     writeln!(
         boxed_stdout_or_stderr(),
-        "After {} seconds, have played {} games ({} moves) for {}",
-        t0.elapsed().as_secs(),
-        completed_games.load(std::sync::atomic::Ordering::Relaxed),
-        completed_moves.load(std::sync::atomic::Ordering::Relaxed),
-        run_identifier
+        "After {secs} {}, have played {games} {} ({moves} {}) for {run_identifier}",
+        text::plural(secs, "second", "seconds"),
+        text::plural(games, "game", "games"),
+        text::plural(moves, "move", "moves")
     )?;
 
     Ok(())
@@ -5945,7 +5999,11 @@ impl CompareTotals {
         };
         if p0_wins + p0_losses + p0_draws != games {
             wolges::return_error!(format!(
-                "report {report} counts {p0_wins} wins, {p0_losses} losses, and {p0_draws} draws, not its {games} games"
+                "report {report} counts {p0_wins} {}, {p0_losses} {}, and {p0_draws} {}, not its {games} {}",
+                text::plural(p0_wins, "win", "wins"),
+                text::plural(p0_losses, "loss", "losses"),
+                text::plural(p0_draws, "draw", "draws"),
+                text::plural(games, "game", "games")
             ));
         }
         self.reports = report;
@@ -5966,9 +6024,10 @@ impl CompareTotals {
         let p1_score = self.p1_score_sum / total as f64;
         writeln!(
             std::io::stdout(),
-            "{} games ({} pairs) in {} {}:",
-            total,
+            "{total} {} ({} {}) in {} {}:",
+            text::plural(total, "game", "games"),
             total / 2,
+            text::plural(total / 2, "pair", "pairs"),
             self.reports,
             text::plural(self.reports, "report", "reports")
         )?;
@@ -6144,7 +6203,9 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
     use_writer(out_path);
     writeln!(
         boxed_stdout_or_stderr(),
-        "winpct: seed {seed}, {num_games} games, {num_threads} threads"
+        "winpct: seed {seed}, {num_games} {}, {num_threads} {}",
+        text::plural(num_games, "game", "games"),
+        text::plural(num_threads, "thread", "threads")
     )?;
     let kwg = std::sync::Arc::new(kwg);
     let next_game = std::sync::atomic::AtomicU64::new(0);
@@ -6208,7 +6269,9 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
                     if !quiet && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs {
                         writeln!(
                             boxed_stdout_or_stderr(),
-                            "After {secs} seconds, have played {done} of {num_games} games"
+                            "After {secs} {}, have played {done} of {num_games} {}",
+                            text::plural(secs, "second", "seconds"),
+                            text::plural(num_games, "game", "games")
                         )
                         .ok();
                     }
@@ -6230,7 +6293,8 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
     out.into_inner().map_err(|e| e.into_error())?.done()?;
     writeln!(
         boxed_stdout_or_stderr(),
-        "winpct: {num_games} games in {}s",
+        "winpct: {num_games} {} in {}s",
+        text::plural(num_games, "game", "games"),
         t0.elapsed().as_secs()
     )?;
     Ok(())
@@ -6279,7 +6343,9 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let num_threads = threads.max(1).min(usize::try_from(num_games.max(1))?);
     writeln!(
         boxed_stdout_or_stderr(),
-        "winpct-eval: seed {seed}, {num_games} games, {num_threads} threads"
+        "winpct-eval: seed {seed}, {num_games} {}, {num_threads} {}",
+        text::plural(num_games, "game", "games"),
+        text::plural(num_threads, "thread", "threads")
     )?;
     let kwg = std::sync::Arc::new(kwg);
     let next_game = std::sync::atomic::AtomicU64::new(0);
@@ -6365,7 +6431,9 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     if !quiet && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs {
                         writeln!(
                             boxed_stdout_or_stderr(),
-                            "After {secs} seconds, have played {done} of {num_games} games"
+                            "After {secs} {}, have played {done} of {num_games} {}",
+                            text::plural(secs, "second", "seconds"),
+                            text::plural(num_games, "game", "games")
                         )
                         .ok();
                     }
@@ -6391,15 +6459,18 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let d = all.n.max(1) as f64;
     writeln!(
         boxed_stdout_or_stderr(),
-        "winpct-eval: {} samples, brier table={:.5} sigmoid={:.5} (lower better)",
+        "winpct-eval: {} {}, brier table={:.5} sigmoid={:.5} (lower better)",
         all.n,
+        text::plural(all.n, "sample", "samples"),
         all.brier_table / d,
         all.brier_sigmoid / d
     )?;
     writeln!(
         boxed_stdout_or_stderr(),
-        "winpct-eval: {} samples had no table row and were scored by the sigmoid",
-        all.missing
+        "winpct-eval: {} {} no table row and {} scored by the sigmoid",
+        all.missing,
+        text::plural(all.missing, "sample had", "samples had"),
+        text::plural(all.missing, "was", "were")
     )?;
     writeln!(
         boxed_stdout_or_stderr(),
@@ -6422,7 +6493,8 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     }
     writeln!(
         boxed_stdout_or_stderr(),
-        "winpct-eval: {num_games} games in {}s",
+        "winpct-eval: {num_games} {} in {}s",
+        text::plural(num_games, "game", "games"),
         t0.elapsed().as_secs()
     )?;
     Ok(())
@@ -6549,8 +6621,10 @@ fn census_one_board<N: kwg::Node, L: kwg::Node>(
     }
     writeln!(
         std::io::stdout(),
-        "{tiles_on_board} tiles on the board, {unseen} unseen, {num_candidates} candidate plays \
+        "{tiles_on_board} {} on the board, {unseen} unseen, {num_candidates} candidate {} \
          in {sheet_elapsed:?}",
+        text::plural(tiles_on_board, "tile", "tiles"),
+        text::plural(num_candidates, "play", "plays"),
     )?;
     writeln!(
         std::io::stdout(),
@@ -6985,10 +7059,11 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
     }
     weighed.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)));
     let effective = z * z / weighed.iter().map(|&(w, ..)| w * w).sum::<f64>();
+    let on_board = board_tiles.iter().filter(|&&t| t != 0).count();
     writeln!(
         std::io::stdout(),
-        "{} tiles on the board, {pool_size} unseen by the watcher, {bag} in the bag; the sheet took {sheet_elapsed:?}",
-        board_tiles.iter().filter(|&&t| t != 0).count(),
+        "{on_board} {} on the board, {pool_size} unseen by the watcher, {bag} in the bag; the sheet took {sheet_elapsed:?}",
+        text::plural(on_board, "tile", "tiles"),
     )?;
     let shown_move = match &play {
         movegen::Play::Exchange { tiles } if tiles.is_empty() => "pass".to_string(),
@@ -7001,14 +7076,16 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
     };
     writeln!(
         std::io::stdout(),
-        "{shown_move}: {} racks could have made it, {effective:.1} of them in effect at fuzz {}",
+        "{shown_move}: {} {} could have made it, {effective:.1} of them in effect at fuzz {}",
         racks.len(),
+        text::plural(racks.len(), "rack", "racks"),
         params.fuzz,
     )?;
     if num_short > 0 {
         writeln!(
             std::io::stdout(),
-            "  {num_short} racks have a best below the move itself: the sheet misses something"
+            "  {num_short} {} a best below the move itself: the sheet misses something",
+            text::plural(num_short, "rack has", "racks have")
         )?;
     }
     let mut tally = vec![0u8; num_letters];
@@ -7141,7 +7218,9 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                             {
                                 writeln!(
                                     boxed_stdout_or_stderr(),
-                                    "After {secs} seconds, have begun {i} of {num_boards} boards",
+                                    "After {secs} {}, have begun {i} of {num_boards} {}",
+                                    text::plural(secs, "second", "seconds"),
+                                    text::plural(num_boards, "board", "boards"),
                                 )
                                 .ok();
                             }
@@ -7184,7 +7263,8 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let points = f64::from(equity::SCALE);
     writeln!(
         std::io::stdout(),
-        "{n} boards of {num_boards} read in {:?}; per board: line, unseen, best score, best equity, bingo%, anchors, premium anchors, word-premium anchors, bingo lanes, stretches, bingo stretches, word-premium stretches",
+        "{n} {} of {num_boards} read in {:?}; per board: line, unseen, best score, best equity, bingo%, anchors, premium anchors, word-premium anchors, bingo lanes, stretches, bingo stretches, word-premium stretches",
+        text::plural(n, "board", "boards"),
         t0.elapsed(),
     )?;
     for &(i, ref o, ref g) in &found {
@@ -7318,7 +7398,8 @@ fn inspect_dynamic_leaves<L: kwg::Node>(
     let (lat, add, full_v) = lattice_leaves(&klv, num_letters, rack_size, threads)?;
     writeln!(
         std::io::stdout(),
-        "rack {rack_str}, {pool_size} tiles unseen"
+        "rack {rack_str}, {pool_size} {} unseen",
+        text::plural(pool_size, "tile", "tiles")
     )?;
     print_rack_keeps(alphabet, &klv, &lat, &add, &full_v, &pool, &rack)?;
     Ok(())
@@ -7512,12 +7593,14 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
     if rack.is_some() {
         writeln!(
             boxed_stdout_or_stderr(),
-            "unseen: {unseen_size} tiles, the bag and the other racks"
+            "unseen: {unseen_size} {}, the bag and the other racks",
+            text::plural(unseen_size, "tile", "tiles")
         )?;
     } else {
         writeln!(
             boxed_stdout_or_stderr(),
-            "not on the board: {unseen_size} tiles, the bag and every rack"
+            "not on the board: {unseen_size} {}, the bag and every rack",
+            text::plural(unseen_size, "tile", "tiles")
         )?;
     }
     let (mut vowels, mut consonants) = (0usize, 0usize);
@@ -7618,8 +7701,9 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
     let shape = board_shape(board_layout, &board_tiles);
     writeln!(
         boxed_stdout_or_stderr(),
-        "shape: {} tiles, mean word length {:.3}, perimeter per tile {:.3}, radius of gyration {:.3}, {} holes",
+        "shape: {} {}, mean word length {:.3}, perimeter per tile {:.3}, radius of gyration {:.3}, {} {}",
         shape.area,
+        text::plural(shape.area, "tile", "tiles"),
         if shape.num_words > 0 {
             shape.total_word_length as f64 / shape.num_words as f64
         } else {
@@ -7632,6 +7716,7 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
         },
         shape.radius_of_gyration,
         shape.holes,
+        text::plural(shape.holes, "hole", "holes"),
     )?;
 
     let lattice = if rack.is_some() || dynamic_out.is_some() {
@@ -7648,7 +7733,7 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
     };
     if let Some(rack) = rack {
         let shown = match num_moves {
-            Some(n) => format!("the best {n} moves"),
+            Some(n) => format!("the best {n} {}", text::plural(n, "move", "moves")),
             None => "every move".to_string(),
         };
         let board_snapshot = movegen::BoardSnapshot::new(&board_tiles, &game_config, vocab, &klv);
@@ -7684,7 +7769,8 @@ fn inspect_position<N: kwg::Node, L: kwg::Node>(
             )?;
             writeln!(
                 boxed_stdout_or_stderr(),
-                "rack {rack}: every subrack kept, {unseen_size} tiles unseen"
+                "rack {rack}: every subrack kept, {unseen_size} {} unseen",
+                text::plural(unseen_size, "tile", "tiles")
             )?;
             print_rack_keeps(alphabet, &klv, lat, add, full_v, &unseen, &rack_tiles)?;
         }
@@ -7843,8 +7929,10 @@ fn harvest_boards_impl<N: kwg::Node, L: kwg::Node, const LEAN: bool>(
             ticked = secs;
             writeln!(
                 boxed_stdout_or_stderr(),
-                "After {secs} seconds, have played {} of {num_games} games",
-                game + 1
+                "After {secs} {}, have played {} of {num_games} {}",
+                text::plural(secs, "second", "seconds"),
+                game + 1,
+                text::plural(num_games, "game", "games")
             )?;
         }
     }
@@ -7994,7 +8082,9 @@ fn board_stats(
             ticked = secs;
             writeln!(
                 boxed_stdout_or_stderr(),
-                "After {secs} seconds, have measured {boards} of {num_boards} boards"
+                "After {secs} {}, have measured {boards} of {num_boards} {}",
+                text::plural(secs, "second", "seconds"),
+                text::plural(num_boards, "board", "boards")
             )?;
         }
         area.update(shape.area as f64);
@@ -8282,8 +8372,10 @@ where
                        positional: Option<&str>| {
         let line = match picker {
             PlayerPicker::Simmer | PlayerPicker::SimmerDynamicRoot => format!(
-                "{} ({iters} rollouts a move, {plies} plies each, win%={})",
+                "{} ({iters} {} a move, {plies} {} each, win%={})",
                 picker_name(picker),
+                text::plural(iters, "rollout", "rollouts"),
+                text::plural(plies, "ply", "plies"),
                 win_pct.unwrap_or("sigmoid"),
             ),
             PlayerPicker::Deft => format!(
@@ -8681,10 +8773,11 @@ where
                         let prev =
                             reported_secs.fetch_max(secs, std::sync::atomic::Ordering::Relaxed);
                         if secs > prev {
+                            let pairs = finished_pairs.load(std::sync::atomic::Ordering::Relaxed);
                             writeln!(
                                 boxed_stdout_or_stderr(),
-                                "After {secs}s: {} pairs",
-                                finished_pairs.load(std::sync::atomic::Ordering::Relaxed),
+                                "After {secs}s: {pairs} {}",
+                                text::plural(pairs, "pair", "pairs"),
                             )
                             .ok();
                         }
@@ -8710,8 +8803,9 @@ where
             if timed > 0 {
                 writeln!(
                     std::io::stdout(),
-                    "p{}'s simmer played its best root move with no rollout on {without_rollouts} of its {timed} timed decisions",
+                    "p{}'s simmer played its best root move with no rollout on {without_rollouts} of its {timed} timed {}",
                     player + 1,
+                    text::plural(timed, "decision", "decisions"),
                 )?;
             }
         }
