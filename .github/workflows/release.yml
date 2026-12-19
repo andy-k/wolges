@@ -58,17 +58,7 @@ jobs:
       run: bash .github/release-build.sh
     - name: No path of this machine in what ships
       shell: bash
-      run: |
-        exe=
-        home="$HOME"
-        if [ "$RUNNER_OS" = Windows ]; then exe=.exe; home="$(cygpath -w "$HOME")"; fi
-        bad=0
-        for b in buildlex read leave shell; do
-          n="$(grep -a -c -F -e "$home" -e "$GITHUB_WORKSPACE" "target/release/$b$exe" || true)"
-          echo "$b: $n"
-          [ "$n" = 0 ] || bad=1
-        done
-        exit "$bad"
+      run: bash .github/release-no-path.sh
     - name: No C runtime DLL that Windows may lack
       if: runner.os == 'Windows'
       shell: bash
