@@ -260,8 +260,9 @@ fn lexicon_line(what: &str, bytes: &[u8]) -> String {
     let mut hasher = fash::MyHasher::default();
     hasher.write(bytes);
     format!(
-        "=== lexicon: {what} {} bytes, hash {:016x} ===",
+        "=== lexicon: {what} {} {}, hash {:016x} ===",
         bytes.len(),
+        text::plural(bytes.len(), "byte", "bytes"),
         hasher.finish()
     )
 }
@@ -468,8 +469,9 @@ fn run(
         if !every_way {
             writeln!(
                 boxed_stdout_or_stderr(),
-                "Case {case_idx}: not asked every way: under jumbled rules every arrangement of {} tiles, past a rack's {}, is a play",
+                "Case {case_idx}: not asked every way: under jumbled rules every arrangement of {} {}, past a rack's {}, is a play",
                 rack.len(),
+                text::plural(rack.len(), "tile", "tiles"),
                 game_config.rack_size()
             )?;
         }

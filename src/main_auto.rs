@@ -304,8 +304,9 @@ fn do_it(
         )?;
         writeln!(
             &mut *out,
-            "word_prune: {} bytes kwg",
-            smaller_kwg_bytes.len()
+            "word_prune: {} {} kwg",
+            smaller_kwg_bytes.len(),
+            text::plural(smaller_kwg_bytes.len(), "byte", "bytes")
         )?;
         //std::fs::write("_word_62702.kwg", smaller_kwg_bytes)?;
         let smaller_kwg = std::sync::Arc::new(kwg::Kwg::<kwg::Node24>::from_bytes_alloc(
@@ -493,8 +494,9 @@ fn do_it(
                     )?;
                     writeln!(
                         &mut *out,
-                        "word_prune: {} bytes kwg",
-                        smaller_kwg_bytes.len()
+                        "word_prune: {} {} kwg",
+                        smaller_kwg_bytes.len(),
+                        text::plural(smaller_kwg_bytes.len(), "byte", "bytes")
                     )?;
                     let smaller_kwg = std::sync::Arc::new(
                         kwg::Kwg::<kwg::Node24>::from_bytes_alloc(&smaller_kwg_bytes)?,

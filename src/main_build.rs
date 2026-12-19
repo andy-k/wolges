@@ -1345,8 +1345,9 @@ fn old_main() -> error::Returns<()> {
         // because dawg do not need gaddag nodes
         writeln!(
             std::io::stdout(),
-            "only counting {} nodes",
-            word_counts.len()
+            "only counting {} {}",
+            word_counts.len(),
+            text::plural(word_counts.len(), "node", "nodes")
         )?;
         let v_csw24_bits = std::fs::read("lexbin/all-CSW24.kwi")?;
         let v_nwl23_bits = std::fs::read("lexbin/all-NWL23.kwi")?;
