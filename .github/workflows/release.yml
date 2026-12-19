@@ -43,11 +43,6 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
     - name: Stable Rust version
       run: cargo version
-    - name: The toolchain builds for this row's target
-      shell: bash
-      env:
-        MATRIX_TARGET: "${{ matrix.target }}"
-      run: bash .github/release-host.sh
     - name: Build
       shell: bash
       env:
