@@ -33,20 +33,6 @@ impl Stats {
         self.m2 += delta * delta2;
     }
 
-    // https://en.wikipedia.org/wiki/Algorithms_for_calculating_variance#Parallel_algorithm
-    #[inline(always)]
-    pub fn update_bulk(&mut self, other: &Stats) {
-        let original_count = self.count;
-        self.count += other.count;
-        if self.count != 0.0 {
-            // this branch is predictable
-            let delta = other.mean - self.mean;
-            let delta_mean = delta * (other.count / self.count);
-            self.mean += delta_mean;
-            self.m2 += other.m2 + delta * delta_mean * original_count;
-        }
-    }
-
     #[inline(always)]
     pub fn count(&self) -> f64 {
         self.count
