@@ -2512,48 +2512,15 @@ fn kept_leaves_impl<
         .collect())
 }
 
-// kept_leaves's leaves, packed, in the same order
-#[inline]
-pub fn kept_leaves_packed<
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    tables: &mut InferTables,
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
-    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
-    watcher_rack: &[u8],
-    play: &movegen::Play,
-    fuzz: f64,
-    threads: usize,
-) -> error::Returns<PackedLeaves> {
-    let mut leaves = PackedLeaves::new();
-    kept_leaves_packed_impl::<false, _, _, _, JUMPS, ANY_SIDE>(
-        tables,
-        move_generator,
-        board_snapshot,
-        watcher_rack,
-        (play, Held::Any),
-        InferOptions {
-            fuzz,
-            threads,
-            weigh_passes: false,
-        },
-        (&mut leaves, None),
-    )?;
-    Ok(leaves)
-}
-
 pub struct InferOptions {
     pub fuzz: f64,
     pub threads: usize,
     pub weigh_passes: bool, // a pass weighs racks too, not only plain deals
 }
 
-// the same, into leaves, whose memory is kept: an inference allocates nothing
-// once the tables' scratch and the list have grown (on one thread)
+// kept_leaves's leaves, packed, into leaves, whose memory is kept: an
+// inference allocates nothing once the tables' scratch and the list have
+// grown (on one thread)
 #[inline]
 pub fn kept_leaves_packed_into<
     N: kwg::Node,
@@ -2641,7 +2608,7 @@ pub fn kept_leaves_carried_into_lean<
     )
 }
 
-// as kept_leaves_packed, by the lean arm alone, as kept_leaves_lean
+// as kept_leaves_packed_into, by the lean arm alone, as kept_leaves_lean
 #[inline]
 pub fn kept_leaves_packed_lean<
     N: kwg::Node,
