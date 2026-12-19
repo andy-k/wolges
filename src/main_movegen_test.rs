@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use wolges::{alphabet, display, error, fash, game_config, klv, kwg, movegen, return_error};
+use wolges::{alphabet, display, error, fash, game_config, klv, kwg, movegen, return_error, text};
 
 mod game_args;
 
@@ -446,8 +446,9 @@ fn run(
             }
             writeln!(
                 boxed_stdout_or_stderr(),
-                "Case {case_idx}{arm}: {} moves",
-                move_generator.plays.len()
+                "Case {case_idx}{arm}: {} {}",
+                move_generator.plays.len(),
+                text::plural(move_generator.plays.len(), "move", "moves")
             )?;
             total_moves += move_generator.plays.len();
             if table.is_none() {
@@ -571,10 +572,17 @@ fn run(
         output.push_str(&lean);
     }
 
-    writeln!(boxed_stdout_or_stderr(), "Total: {total_moves} moves")?;
+    writeln!(
+        boxed_stdout_or_stderr(),
+        "Total: {total_moves} {}",
+        text::plural(total_moves, "move", "moves")
+    )?;
 
     if disagreements != 0 {
-        return_error!(format!("the arms disagree on {disagreements} cases"));
+        return_error!(format!(
+            "the arms disagree on {disagreements} {}",
+            text::plural(disagreements, "case", "cases")
+        ));
     }
 
     if let Some(baseline) = &baseline {

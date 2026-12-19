@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use wolges::{
     alphabet, bag, bites, build, display, equity, error, fash, game_config, game_state,
     game_timers, infer, klv, kwg, move_filter, move_picker, movegen, play_scorer, racks, stats,
+    text,
 };
 
 // its counting allocator and --max-memory; its endgame watching goes unused
@@ -276,7 +277,12 @@ fn do_it(
             //println!("{:?}", word);
             //println!("{}", alphabet.fmt_rack(&word))
         })?;
-        writeln!(&mut *out, "word_prune: {} words", set_of_words.len())?;
+        writeln!(
+            &mut *out,
+            "word_prune: {} {}",
+            set_of_words.len(),
+            text::plural(set_of_words.len(), "word", "words")
+        )?;
         let mut vec_of_words = set_of_words.into_iter().collect::<Vec<_>>();
         vec_of_words.sort_unstable();
         //println!("{:?}", vec_of_words);
@@ -346,7 +352,12 @@ fn do_it(
             return Err("movegen cannot work with smaller kwg".into());
         }
         let plays = plays2;
-        writeln!(&mut *out, "{} moves found...", plays.len())?;
+        writeln!(
+            &mut *out,
+            "{} {} found...",
+            plays.len(),
+            text::plural(plays.len(), "move", "moves")
+        )?;
         for play in plays.iter() {
             writeln!(
                 &mut *out,
@@ -456,7 +467,12 @@ fn do_it(
                     move_generator.gen_remaining_words(board_snapshot, |word: &[u8]| {
                         set_of_words.insert(word.into());
                     })?;
-                    writeln!(&mut *out, "word_prune: {} words", set_of_words.len())?;
+                    writeln!(
+                        &mut *out,
+                        "word_prune: {} {}",
+                        set_of_words.len(),
+                        text::plural(set_of_words.len(), "word", "words")
+                    )?;
                     let mut vec_of_words = set_of_words.into_iter().collect::<Vec<_>>();
                     vec_of_words.sort_unstable();
                     let smaller_kwg_bytes = build::build_big(
@@ -516,7 +532,12 @@ fn do_it(
                 } else {
                     &move_generator.plays
                 };
-                writeln!(&mut *out, "{} moves found...", plays.len())?;
+                writeln!(
+                    &mut *out,
+                    "{} {} found...",
+                    plays.len(),
+                    text::plural(plays.len(), "move", "moves")
+                )?;
                 for play in plays.iter() {
                     writeln!(
                         &mut *out,
@@ -554,7 +575,12 @@ fn do_it(
                     movegen::EquityPredicate::AcceptAll,
                 )?;
                 let plays = &mut move_generator.plays;
-                writeln!(&mut *out, "{} moves found...", plays.len())?;
+                writeln!(
+                    &mut *out,
+                    "{} {} found...",
+                    plays.len(),
+                    text::plural(plays.len(), "move", "moves")
+                )?;
                 let mut issues = 0;
                 let mut ps = play_scorer::PlayScorer::new();
                 for play in plays.iter() {

@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use wolges::kwg::Node;
-use wolges::{alphabet, bites, error, fash, kwg};
+use wolges::{alphabet, bites, error, fash, kwg, text};
 
 #[inline(always)]
 fn print_dawg<N: kwg::Node>(a: &alphabet::Alphabet, g: &kwg::Kwg<N>) -> error::Returns<()> {
@@ -301,8 +301,9 @@ fn test_find_embedded_words<'a, N: kwg::Node>(
         });
         writeln!(
             std::io::stdout(),
-            "Found {} words in {:?}",
+            "Found {} {} in {:?}",
             ans_map.len(),
+            text::plural(ans_map.len(), "word", "words"),
             t0.elapsed()
         )?;
         let mut ans: Box<[(bites::Bites, _)]> = ans_map.into_iter().collect();
@@ -313,8 +314,9 @@ fn test_find_embedded_words<'a, N: kwg::Node>(
             let pt2 = pt + ans[pt..].partition_point(|x| x.0.len() == cur_len);
             writeln!(
                 std::io::stdout(),
-                "{} words of length {}:",
+                "{} {} of length {}:",
                 pt2 - pt,
+                text::plural(pt2 - pt, "word", "words"),
                 cur_len
             )?;
             write!(std::io::stdout(), " ")?;
