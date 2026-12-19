@@ -1854,30 +1854,6 @@ impl MultiLeaves {
         !self.leave_values.is_empty()
     }
 
-    #[inline(always)]
-    pub fn gen_exchange_moves_via_klv<
-        'a,
-        FoundExchangeMove: FnMut(&[u8], equity::Equity),
-        L: kwg::Node,
-    >(
-        klv: &Klv<L>,
-        found_exchange_move: FoundExchangeMove,
-        rack_tally: &'a mut [u8],
-        exchange_buffer: &'a mut Vec<u8>,
-        max_vec_len: usize,
-    ) -> error::Returns<()> {
-        let rack_tally_len = u8::try_from(rack_tally.len())?;
-        Self::gen_exchange_moves_of_len(
-            |kept| klv.leave_value_from_tally(kept),
-            found_exchange_move,
-            rack_tally,
-            rack_tally_len,
-            exchange_buffer,
-            max_vec_len,
-        );
-        Ok(())
-    }
-
     // each exchange, its leave valued by leave_value of the tiles kept
     #[inline(always)]
     pub(crate) fn gen_exchange_moves_of_len<
