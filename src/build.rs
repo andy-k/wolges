@@ -1854,8 +1854,9 @@ impl Builder {
         {
             // the format can only have 0x400000 elements, each has 4 bytes
             return_error!(format!(
-                "this format cannot have {} nodes",
-                states_defragger.num_written
+                "this format cannot have {} {}",
+                states_defragger.num_written,
+                crate::text::plural(states_defragger.num_written, "node", "nodes")
             ));
         }
 

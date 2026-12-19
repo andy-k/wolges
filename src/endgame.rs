@@ -821,7 +821,11 @@ impl RootMoves {
         scorer: &mut play_scorer::PlayScorer,
     ) -> error::Returns<Self> {
         if plays.is_empty() {
-            return Err(format!("root_moves: expected 1 to {PASS_PLAY} plays").into());
+            return Err(format!(
+                "root_moves: expected 1 to {PASS_PLAY} {}",
+                crate::text::plural(PASS_PLAY, "play", "plays")
+            )
+            .into());
         }
         use std::hash::BuildHasher;
         let mut checked = Vec::new();
@@ -865,7 +869,11 @@ impl RootMoves {
             checked.push(play);
         }
         if checked.len() > PASS_PLAY as usize {
-            return Err(format!("root_moves: expected 1 to {PASS_PLAY} plays").into());
+            return Err(format!(
+                "root_moves: expected 1 to {PASS_PLAY} {}",
+                crate::text::plural(PASS_PLAY, "play", "plays")
+            )
+            .into());
         }
         let key = hasher.hash_one(&checked).max(1);
         Ok(Self {
@@ -2515,8 +2523,9 @@ impl Limits {
 fn cells_of<T: Clone>(n: Option<usize>, value: T) -> error::Returns<Vec<T>> {
     let refused = || -> error::BoxAnyError {
         error::new(format!(
-            "a bag search needs {} cells for its moves and splits, more than it can hold",
-            n.map_or("too many".to_string(), |n| n.to_string())
+            "a bag search needs {} {} for its moves and splits, more than it can hold",
+            n.map_or("too many".to_string(), |n| n.to_string()),
+            n.map_or("cells", |n| crate::text::plural(n, "cell", "cells"))
         ))
         .into()
     };

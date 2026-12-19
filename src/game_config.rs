@@ -1301,8 +1301,9 @@ impl GameConfig {
             Op::Tables => {
                 if self.rack_size() > racks::MAX_RACK_SIZE {
                     return_error!(format!(
-                        "a rack table holds racks of at most {} tiles",
-                        racks::MAX_RACK_SIZE
+                        "a rack table holds racks of at most {} {}",
+                        racks::MAX_RACK_SIZE,
+                        crate::text::plural(racks::MAX_RACK_SIZE, "tile", "tiles")
                     ));
                 }
                 Ok(())
@@ -1390,7 +1391,8 @@ impl GameConfig {
         let most = self.most_one_play_can_score();
         if most.saturating_mul(equity::SCALE as u128) > i32::MAX as u128 {
             return_error!(format!(
-                "one play here can score {most} points, past what a score holds"
+                "one play here can score {most} {}, past what a score holds",
+                crate::text::plural(most, "point", "points")
             ));
         }
         Ok(())
@@ -1413,7 +1415,8 @@ impl GameConfig {
             || -most + i128::from(min_leave).min(-penalty) < i128::from(i32::MIN)
         {
             return_error!(format!(
-                "leaves from {min_leave} to {max_leave} millipoints can take an equity past what it holds"
+                "leaves from {min_leave} to {max_leave} {} can take an equity past what it holds",
+                crate::text::plural(max_leave, "millipoint", "millipoints")
             ));
         }
         Ok(())

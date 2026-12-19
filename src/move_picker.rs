@@ -4608,7 +4608,11 @@ pub fn checked_rounded_millipoints(value: f64) -> error::Returns<i32> {
     if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) {
         Ok(value as i32)
     } else {
-        Err(format!("{value} millipoints does not fit in i32").into())
+        Err(format!(
+            "{value} {} does not fit in i32",
+            crate::text::plural(value, "millipoint", "millipoints")
+        )
+        .into())
     }
 }
 

@@ -17,9 +17,11 @@ pub struct MultisetLattice {
 #[inline]
 pub fn check_letters(num_letters: usize) -> crate::error::Returns<()> {
     if !(1..=MAX_LETTERS).contains(&num_letters) {
-        return Err(
-            format!("a census counts 1 to {MAX_LETTERS} letters, not {num_letters}").into(),
-        );
+        return Err(format!(
+            "a census counts 1 to {MAX_LETTERS} {}, not {num_letters}",
+            crate::text::plural(MAX_LETTERS, "letter", "letters")
+        )
+        .into());
     }
     Ok(())
 }
@@ -46,7 +48,8 @@ impl MultisetLattice {
                     .filter(|&n| usize::try_from(n).is_ok() && u32::try_from(n).is_ok())
                     .ok_or_else(|| {
                         format!(
-                            "a census of {num_letters} letters and racks of {rack_size} has more multisets than can be counted"
+                            "a census of {num_letters} {} and racks of {rack_size} has more multisets than can be counted",
+                            crate::text::plural(num_letters, "letter", "letters")
                         )
                     })?;
             }

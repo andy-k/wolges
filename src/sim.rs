@@ -444,9 +444,10 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         let rack_size = game_config.rack_size() as usize;
         if rack.len() > rack_size {
             return Err(format!(
-                "rack: max {rack_size} {}, found {} tiles",
+                "rack: max {rack_size} {}, found {} {}",
                 crate::text::plural(rack_size, "tile", "tiles"),
-                rack.len()
+                rack.len(),
+                crate::text::plural(rack.len(), "tile", "tiles")
             )
             .into());
         }
@@ -573,7 +574,12 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
                         .compute_score(board_snapshot, &play)
                         .checked_add(bonus)
                 })
-                .ok_or_else(|| format!("bonus: {bonus} points overflow the score"))?
+                .ok_or_else(|| {
+                    format!(
+                        "bonus: {bonus} {} the score",
+                        crate::text::plural(bonus, "point overflows", "points overflow")
+                    )
+                })?
         };
         if let movegen::Play::Place { score: scored, .. } = &mut play {
             *scored = equity::Equity::new(score);
