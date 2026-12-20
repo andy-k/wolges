@@ -43,7 +43,7 @@ impl Session {
         match cap {
             None => {
                 let held = endgame_watch::held_bytes();
-                writeln!(out, "held {held} {}", text::plural(held, "byte", "bytes"))?;
+                writeln!(out, "held {held} {}", text::plural(&held, "byte", "bytes"))?;
                 write_cap(out, "endgame", &self.memory)?;
                 writeln!(
                     out,

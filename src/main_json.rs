@@ -314,7 +314,7 @@ fn answer<N: kwg::Node + Send + Sync + 'static>(
             std::io::stdout(),
             "found {} {}",
             plays.len(),
-            text::plural(plays.len(), "move", "moves")
+            text::plural(&plays.len(), "move", "moves")
         )?;
         for play in plays.iter() {
             writeln!(
@@ -340,7 +340,7 @@ fn answer<N: kwg::Node + Send + Sync + 'static>(
         std::io::stdout(),
         "found {} {}",
         plays.len(),
-        text::plural(plays.len(), "move", "moves")
+        text::plural(&plays.len(), "move", "moves")
     )?;
     let mut ps = play_scorer::PlayScorer::new();
     for play in plays.iter() {

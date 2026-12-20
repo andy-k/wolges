@@ -264,9 +264,9 @@ fn simulate(
         wolges::return_error!(format!(
             "board: need {} {}, found {} {}",
             expected_dim.rows,
-            text::plural(expected_dim.rows, "row", "rows"),
+            text::plural(&expected_dim.rows, "row", "rows"),
             question.board_tiles.len(),
-            text::plural(question.board_tiles.len(), "row", "rows"),
+            text::plural(&question.board_tiles.len(), "row", "rows"),
         ));
     }
     for (row_num, row) in (0..).zip(question.board_tiles.iter()) {
@@ -275,9 +275,9 @@ fn simulate(
                 "board row {} (0-based): need {} {}, found {} {}",
                 row_num,
                 expected_dim.cols,
-                text::plural(expected_dim.cols, "col", "cols"),
+                text::plural(&expected_dim.cols, "col", "cols"),
                 row.len(),
-                text::plural(row.len(), "col", "cols"),
+                text::plural(&row.len(), "col", "cols"),
             ));
         }
     }
@@ -326,7 +326,7 @@ fn simulate(
         wolges::return_error!(format!(
             "the question scores {} {}",
             scores.len(),
-            text::plural(scores.len(), "player", "players")
+            text::plural(&scores.len(), "player", "players")
         ));
     }
     for (i, &score) in scores.iter().enumerate() {
@@ -366,7 +366,7 @@ fn simulate(
         std::io::stdout(),
         "word_prune: {} {}",
         set_of_words.len(),
-        text::plural(set_of_words.len(), "word", "words")
+        text::plural(&set_of_words.len(), "word", "words")
     )?;
     let mut vec_of_words = set_of_words.into_iter().collect::<Vec<_>>();
     vec_of_words.sort_unstable();
@@ -375,7 +375,7 @@ fn simulate(
         std::io::stdout(),
         "word_prune: {} {} kwg",
         smaller_kwg_bytes.len(),
-        text::plural(smaller_kwg_bytes.len(), "byte", "bytes")
+        text::plural(&smaller_kwg_bytes.len(), "byte", "bytes")
     )?;
     let smaller_kwg = std::sync::Arc::new(kwg::Kwg::<kwg::Node24>::from_bytes_alloc(
         &smaller_kwg_bytes,

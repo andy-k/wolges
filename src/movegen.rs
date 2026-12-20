@@ -5846,7 +5846,7 @@ fn gen_classic_place_moves<
                         "found {} when the bound for {} {} was {}",
                         $score + leave_value,
                         env.num_played,
-                        crate::text::plural(env.num_played, "tile", "tiles"),
+                        crate::text::plural(&env.num_played, "tile", "tiles"),
                         env.bound,
                     );
                 };
@@ -6403,7 +6403,7 @@ fn gen_classic_place_moves<
                 "found {} when the bound for {} {} was {}",
                 score + leave_value,
                 env.num_played,
-                crate::text::plural(env.num_played, "tile", "tiles"),
+                crate::text::plural(&env.num_played, "tile", "tiles"),
                 env.bound,
             );
             env.params.threshold = (env.params.callback)(
@@ -11872,7 +11872,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                 dim.rows,
                 dim.cols,
                 G::BITS,
-                crate::text::plural(G::BITS, "lane", "lanes")
+                crate::text::plural(&G::BITS, "lane", "lanes")
             ));
         }
         if S::SQUARES != 0 && dim.rows as usize * dim.cols as usize != S::SQUARES {
@@ -11881,7 +11881,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                 dim.rows,
                 dim.cols,
                 S::SQUARES,
-                crate::text::plural(S::SQUARES, "square", "squares")
+                crate::text::plural(&S::SQUARES, "square", "squares")
             ));
         }
         if !ANY_SIDE && !(dim.rows == dim.cols && (dim.rows == 15 || dim.rows == 21)) {

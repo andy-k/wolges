@@ -24,7 +24,7 @@ pub fn check_play(
             if tiles.len() > rack_size {
                 return_error!(format!(
                     "play: at most {rack_size} {} can be exchanged",
-                    crate::text::plural(rack_size, "tile", "tiles")
+                    crate::text::plural(&rack_size, "tile", "tiles")
                 ));
             }
         }

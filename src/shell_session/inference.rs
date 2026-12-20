@@ -73,7 +73,7 @@ impl Session {
             player + 1,
             at + 1,
             leaves.len(),
-            text::plural(leaves.len(), "leave", "leaves")
+            text::plural(&leaves.len(), "leave", "leaves")
         )?;
         if made.racks.is_some() {
             write!(out, ", and the whole racks they may hold after it")?;
@@ -182,7 +182,7 @@ impl Session {
             "{}: {} {}",
             error::ShellWord(path),
             made.leaves.len(),
-            text::plural(made.leaves.len(), "leave", "leaves")
+            text::plural(&made.leaves.len(), "leave", "leaves")
         )?;
         if made.racks.is_some() {
             write!(out, ", and the whole racks they may hold after it")?;

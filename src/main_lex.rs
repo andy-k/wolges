@@ -305,7 +305,7 @@ fn test_find_embedded_words<'a, N: kwg::Node>(
             std::io::stdout(),
             "Found {} {} in {:?}",
             ans_map.len(),
-            text::plural(ans_map.len(), "word", "words"),
+            text::plural(&ans_map.len(), "word", "words"),
             t0.elapsed()
         )?;
         ans.clear();
@@ -319,7 +319,7 @@ fn test_find_embedded_words<'a, N: kwg::Node>(
                 std::io::stdout(),
                 "{} {} of length {}:",
                 pt2 - pt,
-                text::plural(pt2 - pt, "word", "words"),
+                text::plural(&(pt2 - pt), "word", "words"),
                 cur_len
             )?;
             write!(std::io::stdout(), " ")?;

@@ -115,7 +115,7 @@ impl Session {
         }
         for (player, total) in totals.iter().enumerate() {
             let (nickname, _) = self.gcg_name(player);
-            let moves = text::plural(total.graded, "move", "moves");
+            let moves = text::plural(&total.graded, "move", "moves");
             write!(
                 out,
                 "{nickname}: {} {moves} graded, {:.3} below the best in all",

@@ -1722,14 +1722,14 @@ fn tick(
                 Some(budget) => writeln!(
                     out,
                     "After {secs} {}, doing iteration {sim_iter} of {budget} with {num_candidates} {}",
-                    crate::text::plural(secs, "second", "seconds"),
-                    crate::text::plural(num_candidates, "candidate", "candidates")
+                    crate::text::plural(&secs, "second", "seconds"),
+                    crate::text::plural(&num_candidates, "candidate", "candidates")
                 ),
                 None => writeln!(
                     out,
                     "After {secs} {}, doing iteration {sim_iter} with {num_candidates} {}",
-                    crate::text::plural(secs, "second", "seconds"),
-                    crate::text::plural(num_candidates, "candidate", "candidates")
+                    crate::text::plural(&secs, "second", "seconds"),
+                    crate::text::plural(&num_candidates, "candidate", "candidates")
                 ),
             }
             .ok();
@@ -4683,7 +4683,7 @@ pub fn checked_rounded_millipoints(value: f64) -> error::Returns<i32> {
     } else {
         Err(format!(
             "{value} {} does not fit in i32",
-            crate::text::plural(value, "millipoint", "millipoints")
+            crate::text::plural(&value, "millipoint", "millipoints")
         )
         .into())
     }

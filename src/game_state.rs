@@ -294,7 +294,7 @@ impl GameState {
             crate::return_error!(format!(
                 "turn {} is out of range for {num_players} {}",
                 self.turn,
-                crate::text::plural(num_players, "player", "players")
+                crate::text::plural(&num_players, "player", "players")
             ));
         }
         self.turn = (self.turn + 1) % num_players;

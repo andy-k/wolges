@@ -413,8 +413,8 @@ fn run_line(
                     (columns, rows) => writeln!(
                         out,
                         "{columns} {}, {rows} {}",
-                        text::plural(columns, "column", "columns"),
-                        text::plural(rows, "row", "rows")
+                        text::plural(&columns, "column", "columns"),
+                        text::plural(&rows, "row", "rows")
                     )?,
                 }
             }

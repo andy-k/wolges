@@ -1678,9 +1678,9 @@ fn prune_words(
         stdout_unless_dash(out_path),
         "{} {} the board can still take, {} {}",
         words.len(),
-        text::plural(words.len(), "word", "words"),
+        text::plural(&words.len(), "word", "words"),
         bytes.len(),
-        text::plural(bytes.len(), "byte", "bytes")
+        text::plural(&bytes.len(), "byte", "bytes")
     )?;
     Ok(())
 }
@@ -1778,7 +1778,7 @@ fn solve_position<N: kwg::Node>(
         wolges::return_error!(format!(
             "rack has {} {}, a rack holds {}",
             question.rack.len(),
-            text::plural(question.rack.len(), "tile", "tiles"),
+            text::plural(&question.rack.len(), "tile", "tiles"),
             game_config.rack_size(),
         ));
     }
@@ -1804,9 +1804,9 @@ fn solve_position<N: kwg::Node>(
         wolges::return_error!(format!(
             "board: need {} {}, found {} {}",
             expected_dim.rows,
-            text::plural(expected_dim.rows, "row", "rows"),
+            text::plural(&expected_dim.rows, "row", "rows"),
             question.board_tiles.len(),
-            text::plural(question.board_tiles.len(), "row", "rows"),
+            text::plural(&question.board_tiles.len(), "row", "rows"),
         ));
     }
     for (row_num, row) in (0..).zip(question.board_tiles.iter()) {
@@ -1815,9 +1815,9 @@ fn solve_position<N: kwg::Node>(
                 "board row {} (0-based): need {} {}, found {} {}",
                 row_num,
                 expected_dim.cols,
-                text::plural(expected_dim.cols, "col", "cols"),
+                text::plural(&expected_dim.cols, "col", "cols"),
                 row.len(),
-                text::plural(row.len(), "col", "cols"),
+                text::plural(&row.len(), "col", "cols"),
             ));
         }
     }
@@ -1894,14 +1894,14 @@ fn solve_position<N: kwg::Node>(
         std::io::stdout(),
         "word_prune: {} {}",
         vec_of_words.len(),
-        text::plural(vec_of_words.len(), "word", "words")
+        text::plural(&vec_of_words.len(), "word", "words")
     )?;
     let smaller_kwg_bytes = build::build_for_game(game_config, &vec_of_words)?;
     writeln!(
         std::io::stdout(),
         "word_prune: {} {} kwg",
         smaller_kwg_bytes.len(),
-        text::plural(smaller_kwg_bytes.len(), "byte", "bytes")
+        text::plural(&smaller_kwg_bytes.len(), "byte", "bytes")
     )?;
     let smaller_kwg = std::sync::Arc::new(kwg::Kwg::<kwg::Node24>::from_bytes_alloc(
         &smaller_kwg_bytes,
@@ -1985,7 +1985,7 @@ fn solve_position<N: kwg::Node>(
                             "peg: depth {} ranked all {} {} after {:.2?}; leader {}: win% {:.4}, expected game margin {}{}",
                             pass.depth,
                             pass.moves,
-                            text::plural(pass.moves, "move", "moves"),
+                            text::plural(&pass.moves, "move", "moves"),
                             began.elapsed(),
                             named(&pass.leader.play)?,
                             pass.leader.win_pct * 100.0,
@@ -2038,9 +2038,9 @@ fn solve_position<N: kwg::Node>(
                     std::io::stdout(),
                     "peg: {bag_size} {} in the bag of {} unseen {} (current score \
                      {score_diff:+}): no move valued yet",
-                    text::plural(bag_size, "tile", "tiles"),
+                    text::plural(&bag_size, "tile", "tiles"),
                     oppo_rack.len(),
-                    text::plural(oppo_rack.len(), "tile", "tiles"),
+                    text::plural(&oppo_rack.len(), "tile", "tiles"),
                 )?;
                 return Ok(());
             }
@@ -2049,11 +2049,11 @@ fn solve_position<N: kwg::Node>(
                 std::io::stdout(),
                 "peg: {bag_size} {} in the bag, {splits} distinct {} over {deals} {} of {} \
                  unseen {} (current score {score_diff:+})",
-                text::plural(bag_size, "tile", "tiles"),
-                text::plural(splits, "split", "splits"),
-                text::plural(deals.clone(), "deal", "deals"),
+                text::plural(&bag_size, "tile", "tiles"),
+                text::plural(&splits, "split", "splits"),
+                text::plural(&deals, "deal", "deals"),
                 oppo_rack.len(),
-                text::plural(oppo_rack.len(), "tile", "tiles"),
+                text::plural(&oppo_rack.len(), "tile", "tiles"),
             )?;
             let best = result.best_move.as_ref().unwrap();
             let rows = egs.peg_bag_rows(&mut progress, best, 0..splits, &solving.limits)?;
@@ -2091,7 +2091,7 @@ fn solve_position<N: kwg::Node>(
                     std::io::stdout(),
                     "peg: {} of {total} {} ranked, best first:",
                     result.moves.len(),
-                    text::plural(total, "move", "moves"),
+                    text::plural(&total, "move", "moves"),
                 )?;
             }
             for valued in &result.moves {

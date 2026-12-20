@@ -293,7 +293,7 @@ fn do_it(
             &mut *out,
             "word_prune: {} {}",
             set_of_words.len(),
-            text::plural(set_of_words.len(), "word", "words")
+            text::plural(&set_of_words.len(), "word", "words")
         )?;
         let mut vec_of_words = set_of_words.into_iter().collect::<Vec<_>>();
         vec_of_words.sort_unstable();
@@ -308,7 +308,7 @@ fn do_it(
             &mut *out,
             "word_prune: {} {} kwg",
             smaller_kwg_bytes.len(),
-            text::plural(smaller_kwg_bytes.len(), "byte", "bytes")
+            text::plural(&smaller_kwg_bytes.len(), "byte", "bytes")
         )?;
         //std::fs::write("_word_62702.kwg", smaller_kwg_bytes)?;
         let smaller_kwg = std::sync::Arc::new(kwg::Kwg::<kwg::Node24>::from_bytes_alloc(
@@ -369,7 +369,7 @@ fn do_it(
             &mut *out,
             "{} {} found...",
             plays.len(),
-            text::plural(plays.len(), "move", "moves")
+            text::plural(&plays.len(), "move", "moves")
         )?;
         for play in plays.iter() {
             writeln!(
@@ -484,7 +484,7 @@ fn do_it(
                         &mut *out,
                         "word_prune: {} {}",
                         set_of_words.len(),
-                        text::plural(set_of_words.len(), "word", "words")
+                        text::plural(&set_of_words.len(), "word", "words")
                     )?;
                     let mut vec_of_words = set_of_words.into_iter().collect::<Vec<_>>();
                     vec_of_words.sort_unstable();
@@ -498,7 +498,7 @@ fn do_it(
                         &mut *out,
                         "word_prune: {} {} kwg",
                         smaller_kwg_bytes.len(),
-                        text::plural(smaller_kwg_bytes.len(), "byte", "bytes")
+                        text::plural(&smaller_kwg_bytes.len(), "byte", "bytes")
                     )?;
                     let smaller_kwg = std::sync::Arc::new(
                         kwg::Kwg::<kwg::Node24>::from_bytes_alloc(&smaller_kwg_bytes)?,
@@ -550,7 +550,7 @@ fn do_it(
                     &mut *out,
                     "{} {} found...",
                     plays.len(),
-                    text::plural(plays.len(), "move", "moves")
+                    text::plural(&plays.len(), "move", "moves")
                 )?;
                 for play in plays.iter() {
                     writeln!(
@@ -593,7 +593,7 @@ fn do_it(
                     &mut *out,
                     "{} {} found...",
                     plays.len(),
-                    text::plural(plays.len(), "move", "moves")
+                    text::plural(&plays.len(), "move", "moves")
                 )?;
                 let mut issues = 0;
                 for play in plays.iter() {
