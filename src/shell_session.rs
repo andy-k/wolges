@@ -766,11 +766,11 @@ impl Work {
     }
 }
 
-// what main_shell hears while it waits: a line read, a job's thread ended, or
-// Ctrl-C
+// what main_shell hears while it waits: a line read, a job's thread ended (the
+// job's number, and which of its threads), or Ctrl+C
 pub enum Event {
     Read(rustyline::Result<String>),
-    Done,
+    Done(usize, u64),
     Interrupt,
 }
 
@@ -778,7 +778,8 @@ pub enum Event {
 // as an endgame command keeps it), how far it has got (its session says, as it
 // runs), whether a stop says nothing, the line it runs and its command (none
 // before its first), its session's pause flag, when it is to be stopped
-// (timeout), whether it was stopped, and its session, on its thread or held
+// (timeout), whether it was stopped, which thread it last ran on (counted by
+// its session's spawned), and its session, on its thread or held
 struct JobSlot {
     number: usize,
     kind: &'static str,
@@ -790,6 +791,7 @@ struct JobSlot {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     deadline: Option<std::time::Instant>,
     stopped: bool,
+    spawn: u64,
     run: Option<JobRun>,
 }
 
@@ -1046,6 +1048,7 @@ pub struct Session {
     pass_ended: Flag, // a pass ended there
     printer: Option<Printer>, // main_shell's, for a job's lines
     jobs: Vec<JobSlot>,
+    spawned: u64,              // the job threads started
     current: Option<usize>,    // the job sim and endgame commands act on (fg)
     next_job: usize,           // the number the next job takes
     spares: Vec<Box<Session>>, // the sessions of jobs killed, for the next
@@ -2073,6 +2076,7 @@ impl Session {
             pass_ended: Default::default(),
             printer,
             jobs: Vec::new(),
+            spawned: 0,
             current: None,
             next_job: 1,
             spares: Vec::new(),
@@ -2445,6 +2449,7 @@ impl Session {
             stop: session.pause.clone(),
             deadline: None,
             stopped: false,
+            spawn: 0,
             run: Some(JobRun::Held(session)),
         });
         self.current = Some(number);
@@ -2568,18 +2573,21 @@ impl Session {
     // ends
     fn spawn_job(&mut self, n: usize, line: &str, command: &Command) -> error::Returns<()> {
         let events = self.events.clone();
+        self.spawned += 1;
+        let spawn = self.spawned;
         let slot = self.job_slot(n)?;
         let Some(JobRun::Held(mut session)) = slot.run.take() else {
             return Err(format!("job {n} runs already").into());
         };
         slot.stopped = false;
+        slot.spawn = spawn;
         slot.ran = Some((line.to_string(), command.clone()));
         session.live = true;
         let (line, command) = (line.to_string(), command.clone());
         let thread = std::thread::Builder::new().spawn(move || {
             let failed = (session.run_one(&line, &command).err()).map(|err| err.to_string());
             // with main_shell gone, no one waits to hear it
-            events.send(Event::Done).ok();
+            events.send(Event::Done(n, spawn)).ok();
             (session, failed)
         });
         match thread {
@@ -2688,6 +2696,15 @@ impl Session {
         let mut moves = gcg_moves(&gcg_decode(bytes)?)?;
         self.load_moves(&mut moves)?;
         self.mark_saved();
+        Ok(())
+    }
+
+    // job n's thread, the one spawn counts, ended: joined (it has all but
+    // returned), unless the job runs on another since or is gone
+    pub fn job_ended(&mut self, n: usize, spawn: u64) -> error::Returns<()> {
+        if (self.jobs.iter()).any(|job| job.number == n && job.spawn == spawn) {
+            self.join_job(n, true)?;
+        }
         Ok(())
     }
 
