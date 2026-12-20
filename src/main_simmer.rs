@@ -97,13 +97,9 @@ struct Cli {
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
     // actually "NWL20"
-    #[arg(long, default_value = "lexbin/NWL23.kwg", help = "the word graph")]
+    #[arg(long, help = "the word graph")]
     kwg: String,
-    #[arg(
-        long,
-        default_value = "lexbin/NWL23.klv2",
-        help = "the leaves (- for none)"
-    )]
+    #[arg(long, help = "the leaves (- for none)")]
     klv: String,
     #[arg(
         long = "krt",
