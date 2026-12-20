@@ -503,7 +503,8 @@ impl Session {
     }
 
     // what a sim run found, since t0: how many more iterations it ran (of how
-    // many, if it stopped short), in what time, and its best candidate
+    // many, if it stopped short), in what time, whether the memory limit
+    // stopped it, and its best candidate
     pub(super) fn sim_found(
         &mut self,
         iterations: u64,
@@ -535,6 +536,9 @@ impl Session {
         );
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let sim = &mut self.sim.as_mut().ok_or("no sim: sim first")?.sim;
+        if sim.out_of_memory() {
+            found.push_str(", the memory limit stopped it");
+        }
         let best =
             (sim.candidates()).max_by(|a, b| a.objective.mean().total_cmp(&b.objective.mean()));
         if let Some(best) = best {
