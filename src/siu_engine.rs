@@ -324,6 +324,7 @@ pub fn run(
         memory_limit,
         std::sync::Arc::new(game_config),
         Some(printer),
+        shell_session::commands::shared_commands(),
     )?);
     session.prompt_shown(true);
     let pause = session.pause();
@@ -434,8 +435,16 @@ mod tests {
         let game_config = std::sync::Arc::new(game_config::make_english_game_config());
         let printer: shell_session::Printer =
             std::sync::Arc::new(std::sync::Mutex::new(|_: String| Ok(())));
-        let mut session =
-            Box::new(shell_session::Session::new(true, None, game_config, Some(printer)).unwrap());
+        let mut session = Box::new(
+            shell_session::Session::new(
+                true,
+                None,
+                game_config,
+                Some(printer),
+                shell_session::commands::shared_commands(),
+            )
+            .unwrap(),
+        );
         session.prompt_shown(true);
         session
             .siu_use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))

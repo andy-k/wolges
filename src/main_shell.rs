@@ -93,8 +93,9 @@ fn main() -> error::MainReturns {
             endgame_watch::memory_limit(cli.max_memory)?,
         )?);
     }
+    let commands = shell_session::commands::shared_commands();
     let mut rl = rlhelper::new_rl_editor(
-        shell_session::commands::completions(),
+        std::sync::Arc::clone(&commands),
         shell_session::commands::SHORT_FORMS,
     )?;
     // Ctrl-C at the prompt does nothing: the line typed stays
@@ -117,6 +118,7 @@ fn main() -> error::MainReturns {
         endgame_watch::memory_limit(cli.max_memory)?,
         std::sync::Arc::new(cli.game.make_game_config()?),
         printer,
+        commands,
     )?;
     session.name_parts(&cli.game)?;
     // Ctrl-C never ends the shell (ctrl_c): it stops the command of a line

@@ -14,7 +14,7 @@ pub struct MyHelper {
     validator: rustyline::validate::MatchingBracketValidator,
     hinter: rustyline::hint::HistoryHinter,
     colored_prompt: String,
-    commands: clap::Command,
+    commands: crate::shell_session::commands::Shared,
     short_forms: &'static [ShortForm],
     probe: std::cell::RefCell<String>, // offer's line, kept for the next
 }
@@ -29,8 +29,9 @@ impl MyHelper {
     ) -> Result<(usize, Vec<rustyline::completion::Pair>), rustyline::error::ReadlineError> {
         let mut pairs = Vec::new();
         let probe = &mut self.probe.borrow_mut();
+        let commands = (self.commands.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         let offered = offer(
-            (&self.commands, self.short_forms),
+            (&commands, self.short_forms),
             &line[..pos],
             (probe, &mut pairs),
         );
@@ -351,7 +352,7 @@ impl rustyline::validate::Validator for MyHelper {
 // forms), their flags, and the values those take, else files
 #[inline(always)]
 pub fn new_rl_editor(
-    commands: clap::Command,
+    commands: crate::shell_session::commands::Shared,
     short_forms: &'static [ShortForm],
 ) -> Result<
     rustyline::Editor<MyHelper, rustyline::history::DefaultHistory>,
@@ -362,7 +363,10 @@ pub fn new_rl_editor(
     Ok(rl)
 }
 
-fn new_helper(commands: clap::Command, short_forms: &'static [ShortForm]) -> MyHelper {
+fn new_helper(
+    commands: crate::shell_session::commands::Shared,
+    short_forms: &'static [ShortForm],
+) -> MyHelper {
     MyHelper {
         completer: rustyline::completion::FilenameCompleter::new(),
         highlighter: rustyline::highlight::MatchingBracketHighlighter::new(),
@@ -378,7 +382,7 @@ fn new_helper(commands: clap::Command, short_forms: &'static [ShortForm]) -> MyH
 #[cfg(test)]
 mod tests {
     use super::{new_helper, offer};
-    use crate::shell_session::commands::{SHORT_FORMS, completions};
+    use crate::shell_session::commands::{SHORT_FORMS, shared_commands, shell_commands};
 
     // what Tab offers at the end of line, the shell's commands its own: where
     // the word starts, the words, and whether files are offered too
@@ -406,7 +410,7 @@ mod tests {
     // word in quotes are files the file completer reads
     #[test]
     fn tab_completes_commands_and_short_forms() {
-        let commands = &completions();
+        let commands = &shell_commands();
         let offered = |line: &str| offered(commands, line);
         let g = ["g", "gcg", "gen", "gl", "glu", "glw", "glx", "goto", "gs"];
         assert_eq!(offered("g"), Some((0, words(&g), false)));
@@ -449,7 +453,7 @@ mod tests {
     // number, or the like does
     #[test]
     fn tab_completes_subcommands_flags_and_values() {
-        let commands = &completions();
+        let commands = &shell_commands();
         let offered = |line: &str| offered(commands, line);
         let none = |at: usize| Some((at, words(&[]), false));
         let files = |at: usize| Some((at, words(&[]), true));
@@ -522,7 +526,7 @@ mod tests {
     // their own definitions name them
     #[test]
     fn tab_completes_bots_and_presets() {
-        let commands = &completions();
+        let commands = &shell_commands();
         let offered = |line: &str| offered(commands, line);
         let pickers = ["deft", "dynamic", "hasty", "simmer", "simmer-dynamic-root"];
         assert_eq!(
@@ -557,7 +561,7 @@ mod tests {
 
     #[test]
     fn tab_takes_the_common_prefix_of_what_it_offers() {
-        let helper = new_helper(completions(), SHORT_FORMS);
+        let helper = new_helper(shared_commands(), SHORT_FORMS);
         let (start, pairs) = helper.complete_at("player 2 bot sim", 16).unwrap();
         let replacements = pairs
             .iter()
@@ -572,7 +576,8 @@ mod tests {
         assert_eq!((start, pairs.len()), (8, 1));
         assert_eq!(pairs[0].replacement, "--model");
         // with no commands, Tab completes files as it did
-        let files = new_helper(clap::Command::new("shell"), &[]);
+        let none = clap::Command::new("shell");
+        let files = new_helper(std::sync::Arc::new(std::sync::Mutex::new(none)), &[]);
         // the file completer splits a path at the platform's separator only
         let here = env!("CARGO_MANIFEST_DIR");
         let sep = std::path::MAIN_SEPARATOR;

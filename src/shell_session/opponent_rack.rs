@@ -183,7 +183,7 @@ mod tests {
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        let told = match parse(&mut session.commands, &words) {
+        let told = match parse(&mut session.commands.lock().unwrap(), &words) {
             Ok(Command::View(super::super::commands::ViewCommand::Reply { told, .. })) => told,
             Ok(_) => return Err("not reply".into()),
             Err(Refused::Help(text) | Refused::Error(text)) => return Err(text.into()),

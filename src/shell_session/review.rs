@@ -75,6 +75,7 @@ impl Session {
                 self.memory.clone(),
                 std::sync::Arc::clone(&self.game_config),
                 self.printer.clone(),
+                std::sync::Arc::clone(&self.commands),
             )?),
         };
         let reviewed =

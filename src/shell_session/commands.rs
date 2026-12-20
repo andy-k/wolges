@@ -1091,14 +1091,11 @@ pub(crate) fn shell_commands() -> clap::Command {
     command
 }
 
-// the commands as Tab completes them: each as clap reads it
-pub(crate) fn completions() -> clap::Command {
-    let mut commands = shell_commands();
-    let mut root = clap::Command::new("shell");
-    for sub in commands.get_subcommands_mut() {
-        root = root.subcommand(std::mem::replace(sub, clap::Command::new("")));
-    }
-    root
+// the commands, shared by a shell's sessions and its line editor
+pub(crate) type Shared = std::sync::Arc<std::sync::Mutex<clap::Command>>;
+
+pub(crate) fn shared_commands() -> Shared {
+    std::sync::Arc::new(std::sync::Mutex::new(shell_commands()))
 }
 
 // each subcommand of command (path its words), and theirs, given as usage the

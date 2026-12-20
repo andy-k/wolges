@@ -1068,7 +1068,7 @@ pub struct Session {
     threads: usize, // what a sim, an inference, and a pre-endgame run on
     line_words: [LineWords; 2], // read's words as it rewrites them
     line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
-    commands: clap::Command, // the commands read reads a line's words as
+    commands: commands::Shared, // the commands read reads a line's words as
     kept_scratch: infer::PackedLeaves, // kept_leaves_into's, kept for the next
     shown_kept: String, // a move's text as shown, kept for the next
     play_text: String, // a play's text, kept for the next
@@ -1970,6 +1970,7 @@ impl Session {
         memory: Option<endgame::MemoryLimit>,
         game_config: std::sync::Arc<game_config::GameConfig>,
         printer: Option<Printer>,
+        commands: commands::Shared,
     ) -> error::Returns<Self> {
         let game_config = &game_config;
         // no leave values, made once: "klv -" and rules they do not fit
@@ -2085,7 +2086,7 @@ impl Session {
             threads: parallelism::available(),
             line_words: std::array::from_fn(|_| LineWords::empty()),
             line_runs: Vec::new(),
-            commands: commands::shell_commands(),
+            commands,
             kept_scratch: infer::PackedLeaves::new(),
             shown_kept: String::new(),
             play_text: String::new(),
@@ -2171,7 +2172,9 @@ impl Session {
         words: &[String],
         runs: &mut Vec<commands::MoveRun>,
     ) -> error::Returns<Option<Command>> {
-        match commands::parse_with_runs(&mut self.commands, words, runs) {
+        let mut commands =
+            (self.commands.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        match commands::parse_with_runs(&mut commands, words, runs) {
             Ok(read) => Ok(Some(read)),
             Err(commands::Refused::Help(text)) => {
                 write!(self.out(), "{text}")?;
@@ -2399,6 +2402,7 @@ impl Session {
                 self.memory.clone(),
                 std::sync::Arc::clone(&self.game_config),
                 self.printer.clone(),
+                std::sync::Arc::clone(&self.commands),
             )?),
         };
         if let Err(err) = session.take_position_of(self) {
@@ -7576,6 +7580,7 @@ impl Session {
                 self.memory.clone(),
                 std::sync::Arc::clone(&self.game_config),
                 self.printer.clone(),
+                std::sync::Arc::clone(&self.commands),
             )?),
         };
         let text = (end.take_position_of(self))
@@ -7954,6 +7959,7 @@ impl Session {
                     memory,
                     std::sync::Arc::clone(&self.game_config),
                     None,
+                    std::sync::Arc::clone(&self.commands),
                 )?);
                 session.printing = false;
                 session
@@ -9794,7 +9800,14 @@ pub(crate) mod tests {
     // a session of the tiny lexicon under these rules, with the printer given,
     // if any
     fn session_printing_to(rules: game_config::GameConfig, printer: Option<Printer>) -> Session {
-        let mut session = Session::new(true, None, std::sync::Arc::new(rules), printer).unwrap();
+        let mut session = Session::new(
+            true,
+            None,
+            std::sync::Arc::new(rules),
+            printer,
+            commands::shared_commands(),
+        )
+        .unwrap();
         session
             .use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
             .unwrap();
@@ -10617,7 +10630,14 @@ pub(crate) mod tests {
             going_out_doubles: false,
             ..english
         });
-        let mut session = Session::new(true, None, std::sync::Arc::new(rules), None).unwrap();
+        let mut session = Session::new(
+            true,
+            None,
+            std::sync::Arc::new(rules),
+            None,
+            commands::shared_commands(),
+        )
+        .unwrap();
         session
             .use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
             .unwrap();
@@ -11643,7 +11663,7 @@ pub(crate) mod tests {
 
     // the candidate a sim move names, read as sim add reads it
     fn sim_index_of(session: &mut Session, line: &str) -> usize {
-        let held = sim_add(&mut session.commands, line);
+        let held = sim_add(&mut session.commands.lock().unwrap(), line);
         let held = session.sim_held(&held).unwrap();
         (candidates_of(session).iter())
             .position(|c| c.play == held.play && c.withdrawn == held.challenged_off)
@@ -12234,7 +12254,14 @@ pub(crate) mod tests {
             num_zeros_to_end: 0,
             ..english
         });
-        let mut session = Session::new(true, None, std::sync::Arc::new(rules), None).unwrap();
+        let mut session = Session::new(
+            true,
+            None,
+            std::sync::Arc::new(rules),
+            None,
+            commands::shared_commands(),
+        )
+        .unwrap();
         session
             .use_kwg("tiny", std::sync::Arc::new(tiny_lexicon()))
             .unwrap();
@@ -14192,7 +14219,9 @@ pub(crate) mod tests {
         let stop = typed.job_slot(n).unwrap().stop.clone();
         stop.store(true, seq_cst);
         let words = ["endgame".to_string()];
-        let command = commands::parse(&mut typed.commands, &words).ok().unwrap();
+        let command = commands::parse(&mut typed.commands.lock().unwrap(), &words)
+            .ok()
+            .unwrap();
         typed.spawn_job(n, "endgame", &command).unwrap();
         let job = job_after(&mut typed, n);
         stop.store(false, seq_cst);
@@ -14696,8 +14725,14 @@ pub(crate) mod tests {
         assert!(run(&mut session, "endgame").is_err());
         run(&mut session, &format!("endgame --resume {best}")).unwrap();
         run(&mut session, "endgame").unwrap();
-        let mut others =
-            super::Session::new(true, None, session.game_config.clone(), None).unwrap();
+        let mut others = super::Session::new(
+            true,
+            None,
+            session.game_config.clone(),
+            None,
+            std::sync::Arc::clone(&session.commands),
+        )
+        .unwrap();
         others
             .use_kwg("tiny", session.kwg.as_ref().unwrap().1.clone())
             .unwrap();
@@ -15233,6 +15268,7 @@ pub(crate) mod tests {
             None,
             std::sync::Arc::new(game_config::make_english_game_config()),
             None,
+            std::sync::Arc::clone(&session.commands),
         )
         .unwrap();
         second
@@ -15251,6 +15287,7 @@ pub(crate) mod tests {
             None,
             std::sync::Arc::new(game_config::make_english_game_config()),
             None,
+            std::sync::Arc::clone(&session.commands),
         )
         .unwrap();
         third
@@ -16080,7 +16117,7 @@ pub(crate) mod tests {
             run(&mut session, &format!("sim add {candidate}")).unwrap();
             let all = candidates_of(&mut session).len();
             run(&mut session, &format!("sim show {all}")).unwrap();
-            let held = sim_add(&mut session.commands, candidate);
+            let held = sim_add(&mut session.commands.lock().unwrap(), candidate);
             let held = (session.read_sim_play(&held.play, held.bonus, held.withdraw)).unwrap();
             let mut listed = session.listed_moves.iter();
             let at = listed.position(|listed| *listed == held).unwrap();
