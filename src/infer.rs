@@ -390,6 +390,7 @@ struct WeighLane {
     rack: Vec<u8>,
     out: Vec<(u32, f64, i32, u32)>,
     found: Vec<(usize, std::ops::Range<usize>)>,
+    sums: ReplySums, // what it weighed in reply_sums
 }
 
 impl WeighLane {
@@ -399,6 +400,12 @@ impl WeighLane {
             rack: Vec::new(),
             out: Vec::new(),
             found: Vec::new(),
+            sums: ReplySums {
+                deals: 0,
+                equity: 0,
+                squares: 0,
+                bingos: 0,
+            },
         }
     }
 }
@@ -558,6 +565,7 @@ pub fn weigh_racks(
                     rack,
                     out,
                     found,
+                    ..
                 } = lane;
                 cur.clear();
                 cur.resize(num_letters, 0);
@@ -2862,6 +2870,9 @@ fn reply_sums(
         cur,
         rack,
         ways: counts,
+        prefixes,
+        lefts,
+        lanes,
         ..
     } = scratch;
     let (avail, cap) = (&avail[..], &cap[..]);
@@ -2903,48 +2914,54 @@ fn reply_sums(
     // weigh_racks cuts them; the sums are exact, so the threads add theirs in
     // any order
     let mut k = 1;
-    let mut prefixes: Vec<(Vec<u8>, usize)> = Vec::new();
     loop {
         prefixes.clear();
-        let mut cur = vec![0u8; num_letters];
-        each_prefix_of_size(avail, cap, 0, k, left, &mut cur, &mut |prefix, left| {
-            prefixes.push((prefix.to_vec(), left));
+        lefts.clear();
+        cur.clear();
+        cur.resize(num_letters, 0);
+        each_prefix_of_size(avail, cap, 0, k, left, cur, &mut |prefix, left| {
+            prefixes.extend_from_slice(prefix);
+            lefts.push(left);
         });
-        if prefixes.len() >= threads * CHUNKS_A_THREAD || k >= num_letters {
+        if lefts.len() >= threads * CHUNKS_A_THREAD || k >= num_letters {
             break;
         }
         k += 1;
     }
+    let (prefixes, lefts) = (&prefixes[..], &lefts[..]);
+    if lanes.len() < threads {
+        lanes.resize_with(threads, WeighLane::new);
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
-        let handles = (0..threads)
-            .map(|_| {
-                s.spawn(|| {
-                    let mut cur = vec![0u8; num_letters];
-                    let mut rack = vec![0u8; num_letters];
-                    let mut mine = ReplySums::default();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((prefix, left)) = prefixes.get(i) else {
-                            break;
-                        };
-                        cur[..k].copy_from_slice(prefix);
-                        each_tally_of_size(avail, cap, k, *left, &mut cur, &mut |drawn| {
-                            add_rack(drawn, &mut rack, &mut mine)
-                        });
-                    }
-                    mine
-                })
-            })
-            .collect::<Vec<_>>();
-        for handle in handles {
-            match handle.join() {
-                Ok(theirs) => sums.add(&theirs),
-                Err(_) => return_error!("a thread weighing replies panicked".into()),
-            }
+        for lane in &mut lanes[..threads] {
+            let (next, add_rack) = (&next, &add_rack);
+            s.spawn(move || {
+                let WeighLane {
+                    cur, rack, sums, ..
+                } = lane;
+                cur.clear();
+                cur.resize(num_letters, 0);
+                rack.clear();
+                rack.resize(num_letters, 0);
+                *sums = ReplySums::default();
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&left) = lefts.get(i) else {
+                        break;
+                    };
+                    cur[..k].copy_from_slice(&prefixes[i * k..(i + 1) * k]);
+                    each_tally_of_size(avail, cap, k, left, cur, &mut |drawn| {
+                        add_rack(drawn, rack, sums)
+                    });
+                }
+            });
         }
-        Ok(sums)
-    })
+    });
+    for lane in &lanes[..threads] {
+        sums.add(&lane.sums);
+    }
+    Ok(sums)
 }
 
 // the opponent's reply to a move, the board the one before it and the rack the
