@@ -964,6 +964,9 @@ impl Readers {
 }
 
 type Vocabs = (movegen::Vocab<kwg::Node24>, movegen::Vocab<kwg::Node24>);
+
+// the vocabularies built, by the lexicon's path, then the rules' address
+type VocabsBuilt = fash::MyHashMap<std::path::PathBuf, fash::MyHashMap<usize, Vocabs>>;
 type Graph = std::sync::Arc<kwg::Kwg<kwg::Node24>>;
 
 // leaves as klv read them: their file, and the rack table's read with them
@@ -991,7 +994,7 @@ pub struct Session {
     graphs_made: fash::MyHashMap<(std::path::PathBuf, bool), (Graph, Graph)>,
     run_letters_found: fash::MyHashMap<usize, kwg::RunBits>, // by kwg address
     klvs_read: fash::MyHashMap<KlvRead, std::sync::Arc<klv::Klv<kwg::Node24>>>,
-    vocabs_built: std::cell::RefCell<fash::MyHashMap<(std::path::PathBuf, usize), Vocabs>>,
+    vocabs_built: std::cell::RefCell<VocabsBuilt>,
     endgame_solvers: KeptBy<ShellSolver>, // by lexicon path
     players_endgame_solvers: KeptBy<AnySolver<false>>,
     infer_tables: Option<(usize, infer::InferTables)>, // built when used
@@ -5152,20 +5155,16 @@ impl Session {
 
     fn vocabs(&self) -> error::Returns<Vocabs> {
         let (path, kwg, _) = self.kwg.as_ref().ok_or("no kwg: kwg FILE first")?;
-        let key = (
-            path.clone(),
-            std::sync::Arc::as_ptr(&self.game_config).addr(),
-        );
+        let rules = std::sync::Arc::as_ptr(&self.game_config).addr();
         let mut vocabs_built = self.vocabs_built.borrow_mut();
-        Ok(match vocabs_built.get(&key) {
-            Some((vocab, walk)) => (vocab.clone(), walk.clone()),
-            None => {
-                let vocab = movegen::Vocab::new(&self.game_config, kwg, movegen::Tables::Anagrams)?;
-                let walk = vocab.without_tables();
-                vocabs_built.insert(key, (vocab.clone(), walk.clone()));
-                (vocab, walk)
-            }
-        })
+        if let Some((vocab, walk)) = (vocabs_built.get(path)).and_then(|of| of.get(&rules)) {
+            return Ok((vocab.clone(), walk.clone()));
+        }
+        let vocab = movegen::Vocab::new(&self.game_config, kwg, movegen::Tables::Anagrams)?;
+        let walk = vocab.without_tables();
+        (vocabs_built.entry(path.clone()).or_default())
+            .insert(rules, (vocab.clone(), walk.clone()));
+        Ok((vocab, walk))
     }
 
     fn vocab(&self) -> error::Returns<movegen::Vocab<kwg::Node24>> {
