@@ -985,6 +985,30 @@ pub struct InferTables {
     held: HeldScratch,
     carry: CarryScratch,
     scorer: play_scorer::PlayScorer,
+    replies: Vec<ReplyLane>,
+    reply_sums: Vec<ReplySums>, // reply_to's, a kept leave each
+}
+
+// a thread's scratch in reply_to: its weigh scratch, ways, and tally, the sums
+// of the leaves it took with their places, and an error that stopped it
+struct ReplyLane {
+    weigh: WeighScratch,
+    ways: Vec<u64>,
+    tally: Vec<u8>,
+    done: Vec<(usize, ReplySums)>,
+    failed: Option<error::BoxAnyError>,
+}
+
+impl ReplyLane {
+    fn new() -> Self {
+        Self {
+            weigh: WeighScratch::new(),
+            ways: Vec::new(),
+            tally: Vec::new(),
+            done: Vec::new(),
+            failed: None,
+        }
+    }
 }
 
 // the scratch an exchange's keeps are summed in: a rack, a keep, the tiles
@@ -1031,6 +1055,8 @@ impl InferTables {
             held: HeldScratch::default(),
             carry: CarryScratch::default(),
             scorer: play_scorer::PlayScorer::new(),
+            replies: Vec::new(),
+            reply_sums: Vec::new(),
         })
     }
 }
@@ -3005,6 +3031,8 @@ pub fn reply_to<
         tiles: board_tiles,
         weigh,
         ways,
+        replies,
+        reply_sums: kept_sums,
         ..
     } = tables;
     game_config.tiles_off_board_into(board_snapshot.board_tiles, pool)?;
@@ -3102,9 +3130,8 @@ pub fn reply_to<
     if kept.is_empty() {
         return Ok(Some(reply_holding(tally)?));
     }
-    let (mut weight, mut mean, mut square, mut bingo) = (0.0, 0.0, 0.0, 0.0);
     for i in 0..kept.len() {
-        let (tiles, w) = (kept.leave(i), kept.weight(i));
+        let tiles = kept.leave(i);
         tally.iter_mut().for_each(|c| *c = 0);
         for &tile in tiles {
             *tally.get_mut(tile as usize).ok_or("no such tile")? += 1;
@@ -3112,7 +3139,91 @@ pub fn reply_to<
         if tiles.len() > rack_size || tally.iter().zip(pool).any(|(&k, &u)| k > u) {
             return_error!("a kept leave is not in the pool".into());
         }
-        let reply = reply_holding(tally)?;
+    }
+    let workers = if cfg!(target_family = "wasm") {
+        1
+    } else {
+        threads.min(kept.len())
+    };
+    kept_sums.clear();
+    if workers > 1 {
+        // each leave's sums on whichever thread takes it, each on one thread:
+        // the sums are exact, so the replies are the same in any order
+        if replies.len() < workers {
+            replies.resize_with(workers, ReplyLane::new);
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for lane in &mut replies[..workers] {
+                let next = &next;
+                s.spawn(move || {
+                    lane.done.clear();
+                    lane.failed = None;
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= kept.len() {
+                            break;
+                        }
+                        lane.tally.clear();
+                        lane.tally.resize(num_letters, 0);
+                        for &tile in kept.leave(i) {
+                            lane.tally[tile as usize] += 1;
+                        }
+                        let tallies = ReplyTallies {
+                            pool,
+                            kept: &lane.tally,
+                        };
+                        match reply_sums(
+                            lat,
+                            sheet,
+                            leave,
+                            tallies,
+                            1,
+                            &mut lane.weigh,
+                            &mut lane.ways,
+                        ) {
+                            Ok(sums) => lane.done.push((i, sums)),
+                            Err(e) => {
+                                lane.failed = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        kept_sums.resize_with(kept.len(), ReplySums::default);
+        for lane in &mut replies[..workers] {
+            if let Some(e) = lane.failed.take() {
+                return Err(e);
+            }
+            for (i, sums) in lane.done.drain(..) {
+                kept_sums[i] = sums;
+            }
+        }
+    } else {
+        for i in 0..kept.len() {
+            tally.iter_mut().for_each(|c| *c = 0);
+            for &tile in kept.leave(i) {
+                tally[tile as usize] += 1;
+            }
+            let tallies = ReplyTallies { pool, kept: tally };
+            kept_sums.push(reply_sums(
+                lat, sheet, leave, tallies, threads, weigh, ways,
+            )?);
+        }
+    }
+    let (mut weight, mut mean, mut square, mut bingo) = (0.0, 0.0, 0.0, 0.0);
+    for (i, sums) in kept_sums.iter().enumerate() {
+        let (n, w) = (kept.leave(i).len(), kept.weight(i));
+        let deals = binom(pool_size - n, rack_size - n);
+        if sums.deals != deals {
+            return_error!(format!(
+                "the racks were dealt {} ways, not the pool's {deals}",
+                sums.deals
+            ));
+        }
+        let reply = sums.reply(deals);
         weight += w;
         mean += w * reply.mean;
         square += w * (reply.variance + reply.mean * reply.mean);
