@@ -915,8 +915,8 @@ struct Cli {
     #[arg(long, help = "the word graph is a kbwg")]
     #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
-    #[arg(long, help = "worker threads [default: every core]")]
-    threads: Option<std::num::NonZeroUsize>,
+    #[arg(long, allow_negative_numbers = true, help = wolges::parallelism::THREADS_HELP)]
+    threads: Option<i64>,
     #[command(subcommand)]
     task: Task,
     #[command(flatten)]
@@ -1339,9 +1339,10 @@ fn main() -> error::MainReturns {
     if cli.task.needs_two_players() && game_config.num_players() != 2 {
         wolges::return_error!("this command needs exactly 2 players".to_string());
     }
-    let threads = cli
-        .threads
-        .map_or_else(wolges::parallelism::available, std::num::NonZeroUsize::get);
+    let threads = cli.threads.map_or_else(
+        wolges::parallelism::available,
+        wolges::parallelism::requested,
+    );
     run(cli.task, game_config, threads, cli.kbwg)?;
     writeln!(boxed_stdout_or_stderr(), "time taken: {:?}", t0.elapsed())?;
     Ok(())
