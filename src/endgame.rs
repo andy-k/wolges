@@ -6457,8 +6457,7 @@ where
             };
             valued.push(FirstMove { play, value, exact });
         }
-        // a sort that keeps the root's order among equals
-        valued.sort_by_key(|first| std::cmp::Reverse(first.value));
+        valued.sort_unstable_by_key(|first| std::cmp::Reverse(first.value));
         Ok(valued)
     }
 
@@ -10643,8 +10642,7 @@ impl FirstMoves {
                 _ => {}
             }
         }
-        // a sort that keeps the order among equals
-        rows.sort_by_key(|row| std::cmp::Reverse(row.value));
+        rows.sort_unstable_by_key(|row| std::cmp::Reverse(row.value));
         self.order(steering);
         Ok(())
     }

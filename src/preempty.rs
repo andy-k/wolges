@@ -391,7 +391,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
         unseen: &[u8],
         bag_size: usize,
     ) -> error::Returns<Self> {
-        plays.sort_by_key(|vm| std::cmp::Reverse(vm.equity));
+        plays.sort_unstable_by_key(|vm| std::cmp::Reverse(vm.equity));
         let first = plays.first().ok_or("no play")?;
         let gc = snap.game_config;
         let applies = (1..=usize::from(gc.rack_size())).contains(&bag_size);
@@ -870,7 +870,8 @@ mod tests {
         let mut mg = movegen::KurniaMoveGenerator::new(&f.gc);
         let rack = [1, 2];
         gen_all(&mut mg, &snap, &rack, 0).unwrap();
-        mg.plays.sort_by_key(|vm| std::cmp::Reverse(vm.equity));
+        mg.plays
+            .sort_unstable_by_key(|vm| std::cmp::Reverse(vm.equity));
         let top = mg.plays[0].clone();
         // C(198, 30) and C(198, 40)
         for (bag, ways) in [
@@ -955,7 +956,7 @@ mod tests {
         let mut mg = movegen::KurniaMoveGenerator::new(&f.gc);
         gen_all(&mut mg, &snap, rack, 0).unwrap();
         let mut plays = std::mem::take(&mut mg.plays);
-        plays.sort_by_key(|vm| std::cmp::Reverse(vm.equity));
+        plays.sort_unstable_by_key(|vm| std::cmp::Reverse(vm.equity));
         let mut each = Vec::new();
         each_draw(
             unseen,
@@ -1089,7 +1090,7 @@ mod tests {
         let (_, want) = every_play_valued(&f, &rack, &unseen, bag);
         gen_all(&mut mg, &snap, &rack, 0).unwrap();
         let mut plays = std::mem::take(&mut mg.plays);
-        plays.sort_by_key(|vm| std::cmp::Reverse(vm.equity));
+        plays.sort_unstable_by_key(|vm| std::cmp::Reverse(vm.equity));
         let mut worker = Worker::new(&f.gc);
         let mut charged = 0;
         for (vm, want) in plays.iter().zip(want) {
@@ -1265,7 +1266,8 @@ mod tests {
         let snap = f.snap(&vocab);
         let mut mg = movegen::KurniaMoveGenerator::new(&f.gc);
         gen_all(&mut mg, &snap, &rack, 0).unwrap();
-        mg.plays.sort_by_key(|vm| std::cmp::Reverse(vm.equity));
+        mg.plays
+            .sort_unstable_by_key(|vm| std::cmp::Reverse(vm.equity));
         let static_best = mg.plays[0].clone();
         assert!(
             mg.plays
@@ -1734,7 +1736,7 @@ mod tests {
             let vocab = f.vocab();
             gen_all(&mut mg, &f.snap(&vocab), &rack, 0).unwrap();
             let mut plays = std::mem::take(&mut mg.plays);
-            plays.sort_by_key(|vm| std::cmp::Reverse(vm.equity));
+            plays.sort_unstable_by_key(|vm| std::cmp::Reverse(vm.equity));
             for bag in 0..=usize::from(rack_size) + 1 {
                 let vocab = f.vocab();
                 let p = best_play(&mut mg, &f.snap(&vocab), &rack, 0, &unseen, bag).unwrap();
@@ -1758,7 +1760,7 @@ mod tests {
         let vocab = f.vocab();
         gen_all(&mut mg, &f.snap(&vocab), &rack, 0).unwrap();
         let mut plays = std::mem::take(&mut mg.plays);
-        plays.sort_by_key(|vm| std::cmp::Reverse(vm.equity));
+        plays.sort_unstable_by_key(|vm| std::cmp::Reverse(vm.equity));
         let (_, values) = every_play_valued(&f, &rack, &unseen, 1);
         let vocab = f.vocab();
         let p = best_play(&mut mg, &f.snap(&vocab), &rack, 0, &unseen, 1).unwrap();
