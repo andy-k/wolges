@@ -1,5 +1,5 @@
-=== lexicon: kwg 1029120 bytes, hash 5f83f78864475755 ===
-=== lexicon: klv 3663488 bytes, hash dc30b45bac1410ac ===
+=== lexicon: kwg 1029120 bytes, hash 58fa6df7446fd179 ===
+=== lexicon: klv 3663488 bytes, hash 303e0bd79236124b ===
 === Case 0: rack=AEINRST fen=15/15/15/15/15/15/15/15/15/15/15/15/15/15/15 ===
   66.000 8B ANEIRST 66
   66.000 8B ANEIRTS 66
