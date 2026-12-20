@@ -2985,7 +2985,7 @@ pub fn reply_to<
     move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     mover_rack: &[u8],
-    kept: &[(Vec<u8>, f64)],
+    kept: &PackedLeaves,
     play: &movegen::Play,
     threads: usize,
 ) -> error::Returns<Option<Reply>> {
@@ -3103,10 +3103,8 @@ pub fn reply_to<
         return Ok(Some(reply_holding(tally)?));
     }
     let (mut weight, mut mean, mut square, mut bingo) = (0.0, 0.0, 0.0, 0.0);
-    for (tiles, w) in kept {
-        if !w.is_finite() || *w < 0.0 {
-            return_error!(format!("a kept leave weighs {w}"));
-        }
+    for i in 0..kept.len() {
+        let (tiles, w) = (kept.leave(i), kept.weight(i));
         tally.iter_mut().for_each(|c| *c = 0);
         for &tile in tiles {
             *tally.get_mut(tile as usize).ok_or("no such tile")? += 1;
@@ -5360,7 +5358,12 @@ mod tests {
                         board_tiles: &[u8],
                         kept: &[(Vec<u8>, f64)],
                         play: &movegen::Play,
-                        threads: usize| {
+                        threads: usize|
+         -> error::Returns<Option<Reply>> {
+            let mut packed = PackedLeaves::new();
+            for (tiles, weight) in kept {
+                packed.push(tiles, *weight)?;
+            }
             reply_to(
                 tables,
                 move_generator,
@@ -5371,7 +5374,7 @@ mod tests {
                     &klv,
                 ),
                 &mover,
-                kept,
+                &packed,
                 play,
                 threads,
             )
