@@ -1179,6 +1179,16 @@ fn leave_and_score(rack: &[u8], play: &movegen::Play, leave: &mut Vec<u8>) -> eq
     }
 }
 
+// whether a move places as many tiles as a whole rack holds
+fn takes_whole_rack(play: &movegen::Play, rack_size: u8) -> bool {
+    match play {
+        movegen::Play::Exchange { .. } => false,
+        movegen::Play::Place { word, .. } => {
+            word.iter().filter(|&&tile| tile != 0).count() == usize::from(rack_size)
+        }
+    }
+}
+
 // how a move stands among the moves from its rack, by equity (ranked): its
 // rank, of how many moves where the generator gave them all, the best's equity
 // less its own, how the best compares with it, the best with its leave, and
@@ -1189,6 +1199,7 @@ struct Ranked {
     gap: f64,
     best_is: std::cmp::Ordering,
     best_text: String,
+    best_bingo: bool, // whether the best takes a whole rack
     equity: f64,
 }
 
@@ -1593,7 +1604,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "review [--sim N] [--endgame [SECONDS]]",
-                "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled; with --sim N, each move also simmed N iterations against the moves sim ITERS would sim, and graded so; with --endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first; with --endgame SECONDS, that solve stopped past that many seconds, at the deepest depth it finished (the move played's value from the deepest depth its own search finished), its line saying how deep the best and the move played were seen",
+                "give each move of the game a line: one whose whole rack is known (dealt, typed in, or read from a GCG file) graded, its rank by equity among that rack's moves, its gap to the best, and the best with its leave, and one not graded the reason why; then each player's gaps totaled, and its best-play bingos missed (each move whose best, as it was graded, took a whole rack and that took none), listed; with --sim N, each move also simmed N iterations against the moves sim ITERS would sim, and graded so; with --endgame, each move made with the bag empty graded by one endgame solve of the position before it, the move played searched first; with --endgame SECONDS, that solve stopped past that many seconds, at the deepest depth it finished (the move played's value from the deepest depth its own search finished), its line saying how deep the best and the move played were seen",
             ),
             (
                 "prune pays USES",
@@ -6359,6 +6370,7 @@ impl Session {
                     gap: best.equity.as_f64() - equity.as_f64(),
                     best_is: best.equity.cmp(&equity),
                     best_text,
+                    best_bingo: takes_whole_rack(&best.play, self.game_config.rack_size()),
                     equity: equity.as_f64(),
                 }));
             }
@@ -17169,7 +17181,9 @@ pub(crate) mod tests {
                 worse_line,
                 "  3. p1 Pass: not graded, its rack not known whole".to_string(),
                 "p1: 1 move graded, 0.000 below the best in all".to_string(),
+                "p1: best-play bingos missed: 0".to_string(),
                 format!("p2: 1 move graded, {gap:.3} below the best in all"),
+                "p2: best-play bingos missed: 0".to_string(),
             ],
             "{text}"
         );
