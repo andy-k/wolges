@@ -9411,23 +9411,20 @@ impl Replay {
             self.state.bag.return_tiles(&rack);
             self.typed[*player].clear();
         }
-        let set = shown.iter().map(|&(player, _)| player).collect::<Vec<_>>();
         for (player, tiles) in shown {
             for &tile in tiles {
-                self.take_tile(&set, tile)?;
+                self.take_tile(shown, tile)?;
                 self.state.players[*player].rack.push(tile);
             }
             self.typed[*player].clone_from(tiles);
         }
-        let others = (0..self.state.players.len())
-            .filter(|player| !set.contains(player))
-            .collect::<Vec<_>>();
+        let other = |player: &usize| !shown.iter().any(|(set, _)| set == player);
         let players = &mut self.state.players;
-        let lack = (others.iter())
-            .map(|&player| full.saturating_sub(players[player].rack.len()))
+        let lack = ((0..players.len()).filter(other))
+            .map(|player| full.saturating_sub(players[player].rack.len()))
             .sum::<usize>();
         if !self.state.bag.is_empty() && self.state.bag.len() <= lack {
-            for player in others {
+            for player in (0..players.len()).filter(other) {
                 (self.state.bag).replenish(&mut players[player].rack, full, player);
             }
         }
@@ -9439,14 +9436,14 @@ impl Replay {
     // drew, or of a rack given, one it was handed as the bag emptied), which
     // draws a replacement while the bag has one: a typed tile outweighs one
     // the shell drew, even with none left to draw
-    fn take_tile(&mut self, not: &[usize], tile: u8) -> error::Returns<()> {
+    fn take_tile(&mut self, not: &[(usize, Vec<u8>)], tile: u8) -> error::Returns<()> {
         let state = &mut self.state;
         if state.bag.remove_tile(tile).is_some() {
             return Ok(());
         }
         let count = |tiles: &[u8]| tiles.iter().filter(|&&t| t == tile).count();
         let other = (0..state.players.len())
-            .filter(|&player| !not.contains(&player))
+            .filter(|&player| !not.iter().any(|(set, _)| *set == player))
             .find(|&player| count(&state.players[player].rack) > count(&self.typed[player]));
         let Some(other) = other else {
             return Err("those tiles are not all unseen".into());
@@ -9499,8 +9496,9 @@ impl Replay {
             return Ok(());
         };
         let mover = self.state.turn as usize;
+        let not = [(mover, Vec::new())];
         for &tile in tiles.iter() {
-            self.take_tile(&[mover], tile)?;
+            self.take_tile(&not, tile)?;
             self.state.players[mover].rack.push(tile);
         }
         Ok(())
