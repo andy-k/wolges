@@ -745,13 +745,15 @@ type Inferences =
     std::sync::Arc<std::sync::Mutex<fash::MyHashMap<usize, wolges::inferred::Inferred>>>;
 
 // what a job does: a sim, an endgame (with tiles in the bag, a pre-endgame), a
-// threats question, an inference, or a gcg load from the web, as ps names it
+// threats question, an inference, a gcg load from the web, or a bot's move at
+// the game's end, as ps names it
 pub enum Work {
     Sim,
     Endgame,
     Threats,
     Infer,
     GcgLoad,
+    Bot,
 }
 
 impl Work {
@@ -762,6 +764,7 @@ impl Work {
             Work::Threats => "threats",
             Work::Infer => "infer",
             Work::GcgLoad => "gcg load",
+            Work::Bot => "bot",
         }
     }
 }
@@ -777,9 +780,10 @@ pub enum Event {
 // a job: its number, what it does, the position it is of (as ps says it, and
 // as an endgame command keeps it), how far it has got (its session says, as it
 // runs), whether a stop says nothing, the line it runs and its command (none
-// before its first), its session's pause flag, when it is to be stopped
-// (timeout), whether it was stopped, which thread it last ran on (counted by
-// its session's spawned), and its session, on its thread or held
+// before its first), its session's pause flag, its session's flag that lets a
+// bot job go, when it is to be stopped (timeout), whether it was stopped,
+// which thread it last ran on (counted by its session's spawned), and its
+// session, on its thread or held
 struct JobSlot {
     number: usize,
     kind: &'static str,
@@ -789,6 +793,7 @@ struct JobSlot {
     hush: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ran: Option<(String, Command)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    dropped: Flag,
     deadline: Option<std::time::Instant>,
     stopped: bool,
     spawn: u64,
@@ -801,6 +806,32 @@ type JobThread = std::thread::JoinHandle<(Box<Session>, Option<String>)>;
 enum JobRun {
     Running(JobThread),
     Held(Box<Session>),
+}
+
+// whether a job's thread runs, not held by pause (a bot job's waits so)
+fn runs(job: &JobSlot) -> bool {
+    matches!(job.run, Some(JobRun::Running(_))) && !job.stopped
+}
+
+// the job of the bot to move at the game's end: its number (none where no bot
+// is to move there), and the end it is of: the game shown at its end, the
+// players, whose racks are given, and the tables (by address)
+struct BotJob {
+    number: Option<usize>,
+    game: Game,
+    players: Vec<PlayerKind>,
+    given: Vec<bool>,
+    tables: [usize; 3],
+}
+
+// a bot job's thread waiting where pause stopped it, its work kept, till fg
+// sets it going (pause no longer raised) or it is let go: whether it was
+fn held(pause: &std::sync::atomic::AtomicBool, dropped: &std::sync::atomic::AtomicBool) -> bool {
+    let seq_cst = std::sync::atomic::Ordering::SeqCst;
+    while pause.load(seq_cst) && !dropped.load(seq_cst) {
+        std::thread::park();
+    }
+    dropped.load(seq_cst)
 }
 
 // what a command says: to the terminal, or above the prompt while it shows, a
@@ -1044,6 +1075,10 @@ pub struct Session {
     reserve_typed: bool, // a reserve typed since the last solve, to size it
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
     pause: Flag, // stops a job's step
+    dropped: Flag, // a bot job's move no longer wanted
+    bot_pick: Option<movegen::Play>, // a bot job's move, once picked
+    bot_job: Option<BotJob>, // the job of the bot to move at the game's end
+    bot_job_kept: Option<BotJob>, // one let go, its memory for the next
     pass_stop: Flag, // a solve's, at a pass
     pass_ended: Flag, // a pass ended there
     printer: Option<Printer>, // main_shell's, for a job's lines
@@ -1368,7 +1403,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "player N bot [PICKER] [SETTINGS]",
-                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what each of their moves says they kept, each read on from the one before",
+                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what each of their moves says they kept, each read on from the one before; at a terminal, its move is searched as a job, which ps lists and pause stops, the prompt free meanwhile, and played at the game's end once found, unless the end has changed",
             ),
             (
                 "nick N NAME [--nick NICK]",
@@ -1789,7 +1824,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "fg N",
-                "make job N the current one, which sim and endgame commands act on, and wait for its end (Ctrl-C stops it)",
+                "make job N the current one, which sim and endgame commands act on, and wait for its end (Ctrl+C stops it); a bot's job stopped goes on where it stopped",
             ),
             (
                 "bg",
@@ -2072,6 +2107,10 @@ impl Session {
             reserve_typed: false,
             kept_endgame: None,
             pause: Default::default(),
+            dropped: Default::default(),
+            bot_pick: None,
+            bot_job: None,
+            bot_job_kept: None,
             pass_stop: Default::default(),
             pass_ended: Default::default(),
             printer,
@@ -2202,8 +2241,8 @@ impl Session {
     }
 
     // run one command, read from line; after a typed one (not read from a file
-    // by source, whose plays are all logged), each bot whose turn it is moves,
-    // if the game is at its last move, but not after an undo, or a bot would
+    // by source, whose plays are all logged), the bot whose turn it is at the
+    // game's end moves (bots_move), but not after an undo, or a bot would
     // play again what was just taken back. With a printer (at a terminal), a
     // sim or an endgame runs as a job, on a thread of its own: the job's
     // number, if the command started one or went on with one
@@ -2217,9 +2256,8 @@ impl Session {
         if started.is_none() {
             self.run_one(line, command)?;
         }
-        if typed && !matches!(command, Command::Move(commands::MoveCommand::Undo)) {
-            self.bots_move()?;
-        }
+        let undo = matches!(command, Command::Move(commands::MoveCommand::Undo));
+        self.bots_move(typed && !undo)?;
         Ok(started)
     }
 
@@ -2412,6 +2450,14 @@ impl Session {
     // a new job, held, of the position shown, made the current one: a session
     // of its own, as this one is but for what it keeps of its analysis
     fn new_job(&mut self, work: &Work) -> error::Returns<usize> {
+        let session = self.job_session()?;
+        let number = self.add_job(work, session)?;
+        self.current = Some(number);
+        Ok(number)
+    }
+
+    // a session for a job, of the position shown: a spare one, else a new one
+    fn job_session(&mut self) -> error::Returns<Box<Session>> {
         let mut session = match self.spares.pop() {
             Some(session) => session,
             None => Box::new(Session::new(
@@ -2426,14 +2472,20 @@ impl Session {
             self.spares.push(session);
             return Err(err);
         }
+        Ok(session)
+    }
+
+    // a new job doing work, held, on session, of the position it shows: its
+    // number
+    fn add_job(&mut self, work: &Work, mut session: Box<Session>) -> error::Returns<usize> {
         let number = self.take_job_number();
         session.job_number = Some(number);
         session.inferences.clone_from(&self.inferences);
-        let at = match &self.game {
+        let at = match &session.game {
             Some(game) => format!(
                 "move {}, player {} to move",
                 game.at + 1,
-                self.state.turn + 1
+                session.state.turn + 1
             ),
             None => String::new(),
         };
@@ -2442,17 +2494,17 @@ impl Session {
             number,
             kind: work.kind(),
             at,
-            of: self.endgame_of(),
+            of: session.endgame_of(),
             how_far: session.how_far.clone(),
             hush: session.hush.clone(),
             ran: None,
             stop: session.pause.clone(),
+            dropped: session.dropped.clone(),
             deadline: None,
             stopped: false,
             spawn: 0,
             run: Some(JobRun::Held(session)),
         });
-        self.current = Some(number);
         Ok(number)
     }
 
@@ -2529,15 +2581,14 @@ impl Session {
 
     // whether job n's thread runs
     pub fn job_running(&self, n: usize) -> bool {
-        let running = |job: &JobSlot| matches!(job.run, Some(JobRun::Running(_)));
-        self.jobs.iter().any(|job| job.number == n && running(job))
+        self.jobs.iter().any(|job| job.number == n && runs(job))
     }
 
     // let go of every job whose thread does not run (kill done), each as kill
     // N lets one go
     pub fn kill_done_jobs(&mut self) -> error::Returns<()> {
         let done = (self.jobs.iter())
-            .filter(|job| !matches!(job.run, Some(JobRun::Running(_))))
+            .filter(|job| !runs(job))
             .map(|job| job.number)
             .collect::<Vec<_>>();
         for n in done {
@@ -2548,7 +2599,7 @@ impl Session {
 
     // whether any job's thread runs
     pub fn any_running(&self) -> bool {
-        (self.jobs.iter()).any(|job| matches!(job.run, Some(JobRun::Running(_))))
+        self.jobs.iter().any(runs)
     }
 
     // whether job n is one of these
@@ -2572,6 +2623,19 @@ impl Session {
     // own, the lines it says going above the prompt; main_shell hears when it
     // ends
     fn spawn_job(&mut self, n: usize, line: &str, command: &Command) -> error::Returns<()> {
+        self.job_slot(n)?.ran = Some((line.to_string(), command.clone()));
+        let (line, command) = (line.to_string(), command.clone());
+        self.spawn_work(n, move |session| session.run_one(&line, &command))
+    }
+
+    // job n's session, held, doing work on a thread of its own, the lines it
+    // says going above the prompt; main_shell hears when it ends. A bot job
+    // let go says no error
+    fn spawn_work(
+        &mut self,
+        n: usize,
+        work: impl FnOnce(&mut Session) -> error::Returns<()> + Send + 'static,
+    ) -> error::Returns<()> {
         let events = self.events.clone();
         self.spawned += 1;
         let spawn = self.spawned;
@@ -2581,11 +2645,12 @@ impl Session {
         };
         slot.stopped = false;
         slot.spawn = spawn;
-        slot.ran = Some((line.to_string(), command.clone()));
         session.live = true;
-        let (line, command) = (line.to_string(), command.clone());
         let thread = std::thread::Builder::new().spawn(move || {
-            let failed = (session.run_one(&line, &command).err()).map(|err| err.to_string());
+            let dropped = session.dropped.clone();
+            let failed = (work(&mut session).err())
+                .filter(|_| !dropped.load(std::sync::atomic::Ordering::SeqCst))
+                .map(|err| err.to_string());
             // with main_shell gone, no one waits to hear it
             events.send(Event::Done(n, spawn)).ok();
             (session, failed)
@@ -2613,14 +2678,22 @@ impl Session {
         let (mut session, failed) = thread.join().map_err(|_| format!("job {n} failed"))?;
         // what a gcg load job fetched is loaded here, unless it was stopped
         let fetched = session.fetched.take().filter(|_| !slot.stopped);
+        // a bot job's move is played here, unless it was let go
+        let ended = (slot.kind == Work::Bot.kind())
+            .then(|| session.bot_pick.take())
+            .filter(|_| !slot.dropped.load(std::sync::atomic::Ordering::SeqCst));
         slot.run = Some(JobRun::Held(session));
         if let Some(failed) = failed {
             writeln!(self.out(), "job {n}: error: {failed}")?;
         }
-        if let Some(fetched) = fetched
-            && let Err(failed) = self.load_gcg_bytes(&fetched)
-        {
-            writeln!(self.out(), "job {n}: error: {failed}")?;
+        if let Some(fetched) = fetched {
+            if let Err(failed) = self.load_gcg_bytes(&fetched) {
+                writeln!(self.out(), "job {n}: error: {failed}")?;
+            }
+            self.bots_move(false)?;
+        }
+        if let Some(picked) = ended {
+            self.bot_job_ended(n, picked)?;
         }
         Ok(())
     }
@@ -2710,9 +2783,14 @@ impl Session {
 
     // every job whose thread has ended, joined
     pub fn reap_jobs(&mut self) -> error::Returns<()> {
-        for at in 0..self.jobs.len() {
-            let n = self.jobs[at].number;
+        let mut at = 0;
+        while let Some(job) = self.jobs.get(at) {
+            let n = job.number;
             self.join_job(n, false)?;
+            // a bot job that ended is let go, and its slot taken by the last
+            if self.jobs.get(at).is_some_and(|job| job.number == n) {
+                at += 1;
+            }
         }
         Ok(())
     }
@@ -2725,6 +2803,12 @@ impl Session {
             raise(&slot.stop);
             slot.stopped = true;
         }
+        // a bot job's thread waits where it is, its work kept, for fg to set
+        // it going again, unless it is let go
+        let seq_cst = std::sync::atomic::Ordering::SeqCst;
+        if slot.kind == Work::Bot.kind() && !slot.dropped.load(seq_cst) {
+            return Ok(());
+        }
         let stop = slot.stop.clone();
         let joined = self.join_job(n, true);
         stop.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -2733,9 +2817,19 @@ impl Session {
 
     // job n stopped and gone, its session kept for a job after it
     pub fn kill_job(&mut self, n: usize) -> error::Returns<()> {
+        // a bot job is let go, its thread woken if it waits
+        let slot = self.job_slot(n)?;
+        if slot.kind == Work::Bot.kind() {
+            raise(&slot.dropped);
+            if let Some(JobRun::Running(thread)) = &slot.run {
+                thread.thread().unpark();
+            }
+        }
         self.stop_job(n)?;
         let at = (self.jobs.iter().position(|job| job.number == n)).ok_or("no such job")?;
         let slot = self.jobs.swap_remove(at);
+        slot.dropped
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         (self.inferences.lock().map_err(|_| "a job failed")?).remove(&n);
         if let Some(JobRun::Held(mut session)) = slot.run {
             session.end_sim();
@@ -2744,6 +2838,14 @@ impl Session {
         }
         if self.current == Some(n) {
             self.current = None;
+        }
+        // with the bot's job gone, the next command typed starts another
+        if self
+            .bot_job
+            .as_ref()
+            .is_some_and(|job| job.number == Some(n))
+        {
+            self.bot_job_kept = self.bot_job.take();
         }
         Ok(())
     }
@@ -2754,6 +2856,16 @@ impl Session {
             return Err(format!("no job {n}").into());
         }
         self.current = Some(n);
+        // a bot job stopped goes on where it stopped
+        let slot = self.job_slot(n)?;
+        if slot.kind == Work::Bot.kind()
+            && slot.stopped
+            && let Some(JobRun::Running(thread)) = &slot.run
+        {
+            slot.stopped = false;
+            slot.stop.store(false, std::sync::atomic::Ordering::SeqCst);
+            thread.thread().unpark();
+        }
         Ok(())
     }
 
@@ -2777,8 +2889,7 @@ impl Session {
 
     // the first time a job is to be stopped
     pub fn next_deadline(&self) -> Option<std::time::Instant> {
-        let running = |job: &&JobSlot| matches!(job.run, Some(JobRun::Running(_)));
-        (self.jobs.iter().filter(running))
+        (self.jobs.iter().filter(|job| runs(job)))
             .filter_map(|job| job.deadline)
             .min()
     }
@@ -2804,8 +2915,8 @@ impl Session {
         let mut rows = Vec::with_capacity(self.jobs.len());
         for job in &self.jobs {
             let state = match &job.run {
-                Some(JobRun::Running(_)) => "running",
                 _ if job.stopped => "stopped",
+                Some(JobRun::Running(_)) => "running",
                 _ => "done",
             };
             let how_far = job.how_far.lock().map_err(|_| "a job failed")?;
@@ -3512,9 +3623,222 @@ impl Session {
         Ok(())
     }
 
+    // after a command: at a terminal, the bot job let go where the game's end
+    // is no longer what it searched (ends_as), and with start, a job started
+    // for the bot to move at the game's end, unless one is there already, run
+    // or stopped (bot_job_start); with no printer, with start, the bots move
+    // here (bots_move_here)
+    fn bots_move(&mut self, start: bool) -> error::Returns<()> {
+        if self.printer.is_none() {
+            return match start {
+                true => self.bots_move_here(),
+                false => Ok(()),
+            };
+        }
+        if let Some(job) = &self.bot_job
+            && !self.ends_as(job)
+        {
+            let number = job.number;
+            self.bot_job_kept = self.bot_job.take();
+            if let Some(n) = number {
+                self.kill_job(n)?;
+            }
+        }
+        if start && self.bot_job.is_none() {
+            self.bot_job_start()?;
+        }
+        Ok(())
+    }
+
+    // whether the game's end is what job is of: the game's moves, the rack
+    // given at its end, the players, whose racks are given, and the tables
+    fn ends_as(&self, job: &BotJob) -> bool {
+        let Some(game) = &self.game else {
+            return false;
+        };
+        fn end_rack(game: &Game) -> Option<&Vec<u8>> {
+            game.rack.as_ref().filter(|_| game.at == game.turns.len())
+        }
+        let same_kind = |(kind, theirs): (&PlayerKind, &PlayerKind)| match (kind, theirs) {
+            (PlayerKind::Human, PlayerKind::Human) | (PlayerKind::Given, PlayerKind::Given) => true,
+            (PlayerKind::Bot(bot), PlayerKind::Bot(theirs)) => std::sync::Arc::ptr_eq(bot, theirs),
+            _ => false,
+        };
+        game.seed == job.game.seed
+            && game.start == job.game.start
+            && game.turns == job.game.turns
+            && game.nonstandard == job.game.nonstandard
+            && end_rack(game) == end_rack(&job.game)
+            && self.racks_given == job.given
+            && self.tables() == job.tables
+            && self.players.len() == job.players.len()
+            && self.players.iter().zip(&job.players).all(same_kind)
+    }
+
+    // whether a bot is to move in the position shown, the game not over
+    fn bot_to_move(&self) -> bool {
+        self.game.is_some()
+            && self.final_scores.is_none()
+            && matches!(self.players[self.state.turn as usize], PlayerKind::Bot(_))
+    }
+
+    // the game's last move shown, as goto end shows it, where it is not
+    fn show_end(&mut self) -> error::Returns<()> {
+        if (self.game.as_ref()).is_some_and(|game| game.at < game.turns.len()) {
+            self.change(|game| {
+                if let Some(game) = game {
+                    game.at = game.turns.len();
+                    game.rack = None;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    // a job for the bot to move at the game's end, the game not over, on a
+    // session of its own showing that end, listed by ps but not made the
+    // current job; where no bot is to move there, that is kept (a job of no
+    // number), so that the end is not looked at again till it changes
+    fn bot_job_start(&mut self) -> error::Returns<()> {
+        let Some(game) = &self.game else {
+            return Ok(());
+        };
+        if !(self.players.iter()).any(|player| matches!(player, PlayerKind::Bot(_))) {
+            return Ok(());
+        }
+        let at_end = game.at == game.turns.len();
+        let kinds = (self.players.iter()).map(|player| match player {
+            PlayerKind::Human => PlayerKind::Human,
+            PlayerKind::Given => PlayerKind::Given,
+            PlayerKind::Bot(bot) => PlayerKind::Bot(std::sync::Arc::clone(bot)),
+        });
+        // made in the memory of the one let go last, if any
+        let mut job = match self.bot_job_kept.take() {
+            Some(mut job) => {
+                job.number = None;
+                job.game.clone_from(game);
+                job.players.clear();
+                job.players.extend(kinds);
+                job.given.clone_from(&self.racks_given);
+                job.tables = self.tables();
+                job
+            }
+            None => BotJob {
+                number: None,
+                game: game.clone(),
+                players: kinds.collect(),
+                given: self.racks_given.clone(),
+                tables: self.tables(),
+            },
+        };
+        if !at_end {
+            job.game.at = job.game.turns.len();
+            job.game.rack = None;
+        }
+        if at_end && !self.bot_to_move() {
+            self.bot_job = Some(job);
+            return Ok(());
+        }
+        let mut session = self.job_session()?;
+        if let Err(err) = session.show_end() {
+            self.spares.push(session);
+            return Err(err);
+        }
+        if !session.bot_to_move() {
+            self.spares.push(session);
+            self.bot_job = Some(job);
+            return Ok(());
+        }
+        let n = self.add_job(&Work::Bot, session)?;
+        job.number = Some(n);
+        self.bot_job = Some(job);
+        self.spawn_work(n, Session::bot_job_move)
+    }
+
+    // a bot job's work: the move of the bot to move, kept in bot_pick
+    fn bot_job_move(&mut self) -> error::Returns<()> {
+        self.bot_pick = None;
+        let PlayerKind::Bot(bot) = &self.players[self.state.turn as usize] else {
+            return Err("no bot to move".into());
+        };
+        let bot = std::sync::Arc::clone(bot);
+        self.bot_pick = Some(self.bot_move(&bot.args, &bot.files)?);
+        Ok(())
+    }
+
+    // bot job n ended, let go: the move it picked, if any, played at the
+    // game's end where that is still the end it searched, and a job started
+    // for the next bot to move; with none picked (it failed), the next command
+    // typed starts another
+    fn bot_job_ended(&mut self, n: usize, picked: Option<movegen::Play>) -> error::Returns<()> {
+        let job = self.bot_job.take_if(|job| job.number == Some(n));
+        self.kill_job(n)?;
+        let ends_as = job.as_ref().is_some_and(|job| self.ends_as(job));
+        if job.is_some() {
+            self.bot_job_kept = job;
+        }
+        match picked {
+            None => Ok(()),
+            Some(play) if ends_as => {
+                self.play_at_end(&play)?;
+                self.bots_move(true)
+            }
+            Some(_) => self.bots_move(true),
+        }
+    }
+
+    // a bot's move played at the game's end, logged as its play: where an
+    // earlier move is shown, logged between a goto end and a goto back (with
+    // the rack given there given again), the move shown left as it was, only
+    // the bot's move said
+    fn play_at_end(&mut self, play: &movegen::Play) -> error::Returns<()> {
+        let game = self.game.as_ref().ok_or("no game: new first")?;
+        let shown = game.at;
+        if shown == game.turns.len() {
+            return self.bot_plays(play);
+        }
+        let rack = game.rack.clone();
+        let printing = std::mem::replace(&mut self.printing, false);
+        let goto = |session: &mut Self, line: &str, n: commands::Upto| {
+            session.run_one(line, &Command::Move(commands::MoveCommand::Goto { n }))
+        };
+        let played = goto(self, "goto end", commands::Upto::End)
+            .and_then(|()| self.bot_plays(play))
+            .and_then(|()| goto(self, &format!("goto {shown}"), commands::Upto::Move(shown)))
+            .and_then(|()| match rack {
+                Some(rack) => {
+                    let tiles = match &rack[..] {
+                        [] => "-".to_string(),
+                        rack => self.game_config.alphabet().fmt_rack(rack).to_string(),
+                    };
+                    let line = format!("rack {tiles}");
+                    let rack = commands::MoveCommand::Rack { n: None, tiles };
+                    self.run_one(&line, &Command::Move(rack))
+                }
+                None => Ok(()),
+            });
+        self.printing = printing;
+        played
+    }
+
+    // the bot to move plays play, logged as its play, said as it moves
+    fn bot_plays(&mut self, play: &movegen::Play) -> error::Returns<()> {
+        let mover = self.state.turn as usize;
+        self.run_as_played(play, |session, _| {
+            writeln!(
+                session.out(),
+                "player {}: {}",
+                mover + 1,
+                session.shown_text(session.computer_says(play)?)
+            )?;
+            Ok(())
+        })
+    }
+
     // while the side to move is the computer's, the game is not over, and its
     // last move is shown, the computer moves, logged as its play
-    fn bots_move(&mut self) -> error::Returns<()> {
+    fn bots_move_here(&mut self) -> error::Returns<()> {
         loop {
             let Some(game) = &self.game else {
                 return Ok(());
@@ -3528,15 +3852,7 @@ impl Session {
             }
             let bot = std::sync::Arc::clone(bot);
             let play = self.bot_move(&bot.args, &bot.files)?;
-            self.run_as_played(&play, |session, _| {
-                writeln!(
-                    session.out(),
-                    "player {}: {}",
-                    mover + 1,
-                    session.shown_text(session.computer_says(&play)?)
-                )?;
-                Ok(())
-            })?;
+            self.bot_plays(&play)?;
         }
     }
 
@@ -5134,11 +5450,12 @@ impl Session {
         &mut self,
         state: &game_state::GameState,
         limits: &endgame::Limits,
+        renew: bool,
     ) -> error::Returns<Option<movegen::Play>>
     where
         AnySolver<TWO_PLAYERS>: KeptSolvers,
     {
-        let mut solver = self.take_endgame_solver::<TWO_PLAYERS>(state, true)?;
+        let mut solver = self.take_endgame_solver::<TWO_PLAYERS>(state, renew)?;
         let solve =
             |solver: &mut AnySolver<TWO_PLAYERS>| solver.solved_move(state.turn, limits, &mut None);
         let play = if self.quiet {
@@ -6737,7 +7054,12 @@ impl Session {
         let bag_empty = self.endgame_bag_empty();
         // the solve as the endgame command's: Ctrl-C (or kill for a job) stops
         // it, its best move so far played, and the bot's time, if it has one,
-        // bounds it; stopped before it found one, the bot's picker picks
+        // bounds it; stopped before it found one, the bot's picker picks. A
+        // bot job stopped by pause waits, then its solve goes on where it
+        // stopped; let go, it ends
+        let job = self.job_number.is_some();
+        let (hold, dropped) = (self.pause.clone(), self.dropped.clone());
+        let seq_cst = std::sync::atomic::Ordering::SeqCst;
         let mut solved = None;
         if bag_empty && bot.solves() {
             let endgame_state = self.endgame_state();
@@ -6748,12 +7070,22 @@ impl Session {
                 clock: None,
                 stop: Some(self.pause.clone()),
             };
-            let play = if endgame_state.players.len() == 2 {
-                self.solved_move::<true>(&endgame_state, &limits)
-            } else {
-                self.solved_move::<false>(&endgame_state, &limits)
-            }?;
-            solved = play;
+            let mut renew = true;
+            loop {
+                let play = if endgame_state.players.len() == 2 {
+                    self.solved_move::<true>(&endgame_state, &limits, renew)
+                } else {
+                    self.solved_move::<false>(&endgame_state, &limits, renew)
+                }?;
+                if !job || !hold.load(seq_cst) {
+                    solved = play;
+                    break;
+                }
+                if held(&hold, &dropped) {
+                    return Err("let go".into());
+                }
+                renew = false;
+            }
         }
         if let Some(play) = solved {
             return Ok(play);
@@ -6836,6 +7168,10 @@ impl Session {
         let rack = &self.state.current_player().rack;
         let t0 = std::time::Instant::now();
         let (quiet, iterations) = (self.quiet, bot.iters);
+        // a bot job says its progress through the printer, and how far it has
+        // got for ps; stopped by pause, it waits at the next look
+        let printer = self.printer.clone().filter(|_| job);
+        let how_far = self.how_far.clone();
         // the candidates in play over each block run: those the sim began
         // with, counted once it has run, over the first
         let (mut done, mut in_play, mut rollouts, mut first, mut ticked) = (0, None, 0, 0, 0);
@@ -6846,13 +7182,23 @@ impl Session {
             }
             (done, in_play) = (now, Some(left));
             let secs = t0.elapsed().as_secs();
+            let noun = text::plural(&iterations, "iteration", "iterations");
+            if job {
+                use std::fmt::Write as _;
+                let mut how_far = how_far.lock().map_err(|_| "a job failed")?;
+                how_far.clear();
+                write!(how_far, "{done} of {iterations} {noun}, {left} left in")?;
+            }
             if !quiet && secs > ticked {
                 ticked = secs;
-                writeln!(
-                    std::io::stderr(),
-                    "sim: {done} of {iterations} {}, {left} left in, {secs} s",
-                    text::plural(&iterations, "iteration", "iterations")
-                )?;
+                let line = format_args!("sim: {done} of {iterations} {noun}, {left} left in");
+                match &printer {
+                    Some(printer) => print_on(printer, format!("{line}, {secs} s\n"))?,
+                    None => writeln!(std::io::stderr(), "{line}, {secs} s")?,
+                }
+            }
+            if job && hold.load(seq_cst) && held(&hold, &dropped) {
+                return Err("let go".into());
             }
             Ok(())
         };
