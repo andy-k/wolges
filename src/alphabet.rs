@@ -500,17 +500,16 @@ pub fn make_alphabet_from_file(
 }
 
 // the tiles a program's --tiles and --tiles-file give: the file, if given,
-// else the bundled tiles of the name; a program that reads tiles needs one.
+// else the bundled tiles of the name.
 #[inline]
 pub fn make_alphabet_named_or_from_file(
-    name: Option<&str>,
+    name: &str,
     file: Option<&std::path::Path>,
     read_file: &impl Fn(&std::path::Path) -> error::Returns<String>,
 ) -> error::Returns<Alphabet> {
-    match (file, name) {
-        (Some(file), _) => make_alphabet_from_file(file, read_file),
-        (None, Some(name)) => make_alphabet_named(name),
-        (None, None) => Err("this reads tiles: give --tiles NAME or --tiles-file FILE".into()),
+    match file {
+        Some(file) => make_alphabet_from_file(file, read_file),
+        None => make_alphabet_named(name),
     }
 }
 

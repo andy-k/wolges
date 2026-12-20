@@ -373,7 +373,7 @@ struct Cli {
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     let alphabet = alphabet::make_alphabet_named_or_from_file(
-        Some(&cli.tiles),
+        &cli.tiles,
         cli.tiles_file.as_deref().map(std::path::Path::new),
         &|path| Ok(std::fs::read_to_string(path)?),
     )?;
