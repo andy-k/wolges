@@ -3486,6 +3486,7 @@ impl<
                 part: (self.part, self.parts),
                 to_win: self.to_win,
             };
+            self.simmer.begin_within(self.memory.clone());
             for candidate in &self.candidates {
                 let play = &move_generator.plays[candidate.play_index].play;
                 if !candidate.challenged_off
@@ -3500,6 +3501,9 @@ impl<
                         rows_of.value_every_deal::<false, R>(simmer, pristine, play, None)?;
                     }
                 }
+            }
+            if self.simmer.out_of_memory() {
+                return Err(out_of_memory());
             }
         }
         for (_, _, kept, ..) in &workers {
