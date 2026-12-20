@@ -433,13 +433,15 @@ struct Line<'l> {
 fn solve_line<const TWO_PLAYERS: bool>(
     line: Line<'_>,
     solving: &Solving,
-) -> error::Returns<endgame::Solved> {
+    mut generator: movegen::KurniaMoveGenerator,
+) -> error::Returns<(endgame::Solved, movegen::KurniaMoveGenerator)> {
     let line_number = line.line_number;
+    generator.reset_for_another_kwg();
     let mut egs = AnySolver::<TWO_PLAYERS>::with_generator(
         line.game_config,
         line.graphs,
         line.run_letters,
-        movegen::KurniaMoveGenerator::new(line.game_config),
+        generator,
     )?;
     egs.init_players_after_scoreless_turns(
         line.board_tiles,
@@ -451,7 +453,7 @@ fn solve_line<const TWO_PLAYERS: bool>(
     let solve = |egs: &mut AnySolver<'_, TWO_PLAYERS>| {
         egs.solve_within_on_threads(line.player, &solving.limits, solving.threads, &mut None)
     };
-    if solving.quiet {
+    let solved = if solving.quiet {
         solve(&mut egs)
     } else {
         let watch = endgame_watch::ticking(move |progress, elapsed| {
@@ -463,7 +465,8 @@ fn solve_line<const TWO_PLAYERS: bool>(
             Ok(())
         });
         egs.listening(watch, solve)
-    }
+    }?;
+    Ok((solved, egs.into_generator()))
 }
 
 // a batch line's player to move, given from 1, as the player it names
@@ -497,6 +500,8 @@ fn run_batch<N: kwg::Node>(
     let racks_alphabet_reader = alphabet::AlphabetReader::new_for_racks(alphabet);
     let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
     let mut move_generator = movegen::KurniaMoveGenerator::new(&game_config);
+    // the solves', kept from line to line
+    let mut solver_generator = movegen::KurniaMoveGenerator::new(&game_config);
     let players = usize::from(game_config.num_players());
     let mut racks = vec![Vec::new(); players];
     // each line's prune: its words, the builder of its graph, and the graph,
@@ -581,11 +586,12 @@ fn run_batch<N: kwg::Node>(
             player,
             line_number,
         };
-        let solved = if players == 2 {
-            solve_line::<true>(line, solving)
+        let (solved, generator) = if players == 2 {
+            solve_line::<true>(line, solving, solver_generator)
         } else {
-            solve_line::<false>(line, solving)
+            solve_line::<false>(line, solving, solver_generator)
         }?;
+        solver_generator = generator;
         let elapsed = t0.elapsed();
         if solved.exact {
             writeln!(
