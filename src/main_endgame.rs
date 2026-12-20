@@ -646,7 +646,6 @@ struct Cli {
     #[arg(
         long,
         value_name = "FILE",
-        requires = "kwg",
         conflicts_with_all = ["fen", "rack"],
         help = "solve each line of FILE (fen, each player's rack, the player to move \
                 (from 1), tab-separated, then the passes and the scoreless turns before it if \
@@ -741,7 +740,7 @@ struct Cli {
     #[arg(overrides_with = "no_peg_cuts_twin")]
     no_peg_cuts: bool,
     #[arg(long, help = "path to a word graph built for the game")]
-    kwg: Option<String>,
+    kwg: String,
     #[arg(long, help = "the board, as a fen (quote it -- it contains '/')")]
     fen: Option<String>,
     #[arg(long, help = "your tiles, for example ADENOOO (? for a blank)")]
@@ -803,13 +802,13 @@ fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     let game_config = cli.game.make_game_config()?;
     if let Some(out_path) = &cli.prune_words {
-        let (Some(kwg_path), Some(fen)) = (&cli.kwg, &cli.fen) else {
-            wolges::return_error!("--prune-words needs a word graph and a fen".to_string());
+        let Some(fen) = &cli.fen else {
+            wolges::return_error!("--prune-words needs a fen".to_string());
         };
         return Ok(prune_words(
             &game_config,
             cli.kbwg,
-            kwg_path,
+            &cli.kwg,
             fen,
             out_path,
         )?);
@@ -843,8 +842,9 @@ fn main() -> error::MainReturns {
             PegModelArg::Cooperative => endgame::PegModel::Cooperative,
         },
     };
-    match (cli.batch, cli.kwg, cli.fen, cli.rack) {
-        (Some(batch_path), Some(kwg_path), None, None) => {
+    let kwg_path = cli.kwg;
+    match (cli.batch, cli.fen, cli.rack) {
+        (Some(batch_path), None, None) => {
             let kwg =
                 kwg::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(&kwg_path)?, cli.kbwg)?;
             refuse_a_wider_graph(&kwg, &game_config, &kwg_path)?;
@@ -857,7 +857,7 @@ fn main() -> error::MainReturns {
                 &solving,
             )?);
         }
-        (None, Some(kwg_path), Some(fen), Some(rack)) => {
+        (None, Some(fen), Some(rack)) => {
             return Ok(run_cli(
                 &game_config,
                 cli.kbwg,
@@ -868,10 +868,8 @@ fn main() -> error::MainReturns {
                 &solving,
             )?);
         }
-        (None, None, None, None) => {}
-        _ => wolges::return_error!(
-            "give a word graph and a fen and a rack, or --batch and a word graph".to_string()
-        ),
+        (None, None, None) => {}
+        _ => wolges::return_error!("give a fen and a rack, or --batch".to_string()),
     }
 
     let data = [
@@ -1597,7 +1595,14 @@ fn main() -> error::MainReturns {
         "CGINTU?",
     )?;
 
-    Ok(solve_question(&game_config, &question, 0, &solving)?)
+    Ok(solve_question(
+        &game_config,
+        cli.kbwg,
+        &kwg_path,
+        &question,
+        0,
+        &solving,
+    )?)
 }
 
 #[inline(always)]
@@ -1735,24 +1740,35 @@ fn solver_tables(lean: bool) -> wolges::movegen::Tables {
 }
 
 #[inline]
-fn lexicon_kwg_path(lexicon: &str) -> String {
-    format!("lexbin/{lexicon}.kwg")
+fn graph_names_lexicon(kwg_path: &str, lexicon: &str) -> bool {
+    std::path::Path::new(kwg_path)
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        == Some(lexicon)
 }
 
 #[inline(always)]
 fn solve_question(
     game_config: &game_config::GameConfig,
+    kbwg: bool,
+    kwg_path: &str,
     question: &Question,
     score_diff: i32,
     solving: &Solving,
 ) -> error::Returns<()> {
     // of course this should be cached
-    let kwg_path = lexicon_kwg_path(&question.lexicon);
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-        wolges::whole_file::read_whole(&kwg_path)?,
-        false,
+        wolges::whole_file::read_whole(kwg_path)?,
+        kbwg,
     )?);
-    refuse_a_wider_graph(&kwg, game_config, &kwg_path)?;
+    if !graph_names_lexicon(kwg_path, &question.lexicon) {
+        writeln!(
+            std::io::stderr(),
+            "warning: {kwg_path} is not named for the question's lexicon {}",
+            question.lexicon
+        )?;
+    }
+    refuse_a_wider_graph(&kwg, game_config, kwg_path)?;
     let kwg = movegen::graph_for_rules(game_config, &kwg)?;
 
     solve_position(game_config, &kwg, question, score_diff, solving)
@@ -2197,13 +2213,14 @@ mod tests {
 
     #[test]
     #[inline]
-    fn any_lexicon_names_its_kwg() {
-        assert_eq!(lexicon_kwg_path("ECWL"), "lexbin/ECWL.kwg");
+    fn a_graph_is_named_for_its_lexicon() {
+        assert!(graph_names_lexicon("dir/ECWL.kwg", "ECWL"));
+        assert!(!graph_names_lexicon("dir/ECWL.kwg", "CSW24"));
     }
 
     #[test]
     #[inline]
-    fn a_question_of_any_lexicon_reads_its_kwg() {
+    fn a_question_reads_the_given_kwg() {
         let question = Question {
             lexicon: "no-such-lexicon".to_string(),
             rack: Vec::new(),
@@ -2222,7 +2239,15 @@ mod tests {
             peg_cuts: true,
         };
         let game_config = game_config::make_english_game_config();
-        let error = solve_question(&game_config, &question, 0, &solving).unwrap_err();
+        let error = solve_question(
+            &game_config,
+            false,
+            "no-such-lexicon.kwg",
+            &question,
+            0,
+            &solving,
+        )
+        .unwrap_err();
         let read = error.downcast_ref::<std::io::Error>().unwrap();
         assert_eq!(read.kind(), std::io::ErrorKind::NotFound);
     }
