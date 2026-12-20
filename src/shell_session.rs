@@ -3755,11 +3755,15 @@ impl Session {
                 if self.final_scores.is_some() {
                     return Err("the game is over".into());
                 }
+                let to_move = self.state.turn as usize;
                 self.change(|game| {
                     let game = game.as_mut().ok_or("no game: new first")?;
                     game.cut();
-                    game.rack = None;
+                    let rack = game.rack.take();
                     let turn = game.turns.last_mut().ok_or("no move yet")?;
+                    if let Some(rack) = rack {
+                        turn.after.push(After::Rack(to_move, rack));
+                    }
                     turn.after.push(After::End);
                     Ok(())
                 })?;
