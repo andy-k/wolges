@@ -109,6 +109,12 @@ struct SelfPlay {
     games: u64,
     #[arg(
         long,
+        value_name = "N",
+        help = "number the first game N, so that runs splitting one run's games play the same games [default: 0]"
+    )]
+    first_game: Option<u64>,
+    #[arg(
+        long,
         default_value_t = 0,
         help = "keep playing until every rack has this many samples (summarizing commands only)"
     )]
@@ -941,6 +947,7 @@ fn run(
                 klv1,
                 SelfPlayParams {
                     num_games: a.games,
+                    first_game: a.first_game.unwrap_or(0),
                     min_samples: a.min_samples,
                     seed: a.seed,
                     resume: a.resume,
@@ -967,6 +974,7 @@ fn run(
                 klv1,
                 SelfPlayParams {
                     num_games: a.games,
+                    first_game: a.first_game.unwrap_or(0),
                     min_samples: a.min_samples,
                     seed: a.seed,
                     resume: a.resume,
@@ -993,6 +1001,7 @@ fn run(
                 klv1,
                 SelfPlayParams {
                     num_games: a.games,
+                    first_game: a.first_game.unwrap_or(0),
                     min_samples: a.min_samples,
                     seed: a.seed,
                     resume: a.resume,
@@ -1340,6 +1349,7 @@ fn main() -> error::MainReturns {
 
 struct SelfPlayParams {
     num_games: u64,
+    first_game: u64,
     min_samples: u64,
     seed: Option<RunSeed>,
     resume: Option<String>,
@@ -1378,6 +1388,7 @@ fn generate_autoplay_logs<
     arc_klv1: std::sync::Arc<klv::Klv<L>>,
     SelfPlayParams {
         num_games,
+        first_game,
         min_samples: min_samples_per_rack,
         seed,
         resume,
@@ -1405,7 +1416,8 @@ fn generate_autoplay_logs<
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
     let num_threads = threads;
 
-    let num_processed_games = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let num_processed_games = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(first_game));
+    let end_game = first_game + num_games;
 
     let run_identifier = std::sync::Arc::new(format!("log-{}", run_stamp()));
     writeln!(boxed_stdout_or_stderr(), "logging to {run_identifier}")?;
@@ -1624,7 +1636,7 @@ fn generate_autoplay_logs<
                     let mut num_prior_games =
                         num_processed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let mut rng = GameRng::from_stream(&seed, num_prior_games);
-                    if num_prior_games >= num_games {
+                    if num_prior_games >= end_game {
                         if !undersampling_remediation_thread_begun {
 
                             {
