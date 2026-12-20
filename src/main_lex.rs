@@ -234,6 +234,8 @@ fn test_find_embedded_words<'a, N: kwg::Node>(
     let q_tile = alphabet_reader.next_tile(b"Q", 0).map(|x| x.0);
     let u_tile = alphabet_reader.next_tile(b"U", 0).map(|x| x.0);
     let mut ewf = EmbeddedWordsFinder::new(q_tile, u_tile);
+    let mut ans_map = fash::MyHashMap::<bites::Bites, i32>::default();
+    let mut ans = Vec::new();
     for board_str in board_strs {
         parse_embedded_words_board(&alphabet_reader, board_str, &mut board)?;
         let board_len = board.len();
@@ -271,7 +273,7 @@ fn test_find_embedded_words<'a, N: kwg::Node>(
         }
         writeln!(std::io::stdout())?;
         ewf.resize(rows, cols);
-        let mut ans_map = fash::MyHashMap::default();
+        ans_map.clear();
         let t0 = std::time::Instant::now();
         ewf.find_embedded_words(&mut FindEmbeddedWordParams {
             board: &board,
@@ -306,7 +308,8 @@ fn test_find_embedded_words<'a, N: kwg::Node>(
             text::plural(ans_map.len(), "word", "words"),
             t0.elapsed()
         )?;
-        let mut ans: Box<[(bites::Bites, _)]> = ans_map.into_iter().collect();
+        ans.clear();
+        ans.extend(ans_map.drain());
         ans.sort_unstable_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
         let mut pt = 0;
         while pt < ans.len() {
