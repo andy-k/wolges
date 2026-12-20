@@ -679,14 +679,20 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         }
     }
 
-    // up to max iterations, until stop says so before a look, while a
-    // candidate runs (pruned by the budget: while two do), within the memory
-    // given, by the lean arm or the other as the call says, pruned as prune
-    // says, look called at each look with the iterations done of these and the
-    // candidates running. The iterations stepped
+    // up to max iterations, until stop says so before a look or the pause
+    // given is raised in a search, while a candidate runs (pruned by the
+    // budget: while two do), within the memory given, by the lean arm or the
+    // other as the call says, pruned as prune says, look called at each look
+    // with the iterations done of these and the candidates running. The
+    // iterations stepped
     pub fn step<const LEAN: bool>(
         &mut self,
-        (max, prune, memory): (u64, move_picker::Prune<'_>, Option<endgame::MemoryLimit>),
+        (max, prune, memory, pause): (
+            u64,
+            move_picker::Prune<'_>,
+            Option<endgame::MemoryLimit>,
+            Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        ),
         stop: impl FnMut() -> bool,
         look: &mut move_picker::Look<'_>,
     ) -> error::Returns<u64> {
@@ -695,7 +701,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         }
         let (stepped, out_of_memory) =
             self.engine
-                .run_open(&self.plays, (max, prune, memory, LEAN), stop, look)?;
+                .run_open(&self.plays, (max, prune, memory, LEAN, pause), stop, look)?;
         self.out_of_memory = out_of_memory;
         Ok(stepped)
     }
@@ -964,7 +970,7 @@ mod tests {
         prune: move_picker::Prune<'_>,
         stop: impl FnMut() -> bool,
     ) -> u64 {
-        sim.step::<LEAN>((max, prune, None), stop, &mut |_, _| Ok(()))
+        sim.step::<LEAN>((max, prune, None, None), stop, &mut |_, _| Ok(()))
             .unwrap()
     }
 

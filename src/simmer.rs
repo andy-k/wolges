@@ -723,13 +723,14 @@ where
     // the game's end, as the search finds them. Searched till until (in parts,
     // each part's search going on where the last stopped), none where it stops
     // it (paused); a rollout gone over again has its searches' values given in
-    // the order they were found
+    // the order they were found; refused as paused if the pause is raised
     fn value<const LEAN: bool, N: kwg::Node>(
         &mut self,
-        (game_config, graphs, memory): (
+        (game_config, graphs, memory, pause): (
             &game_config::GameConfig,
             &movegen::Vocab<N>,
             Option<endgame::MemoryLimit>,
+            Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
         ),
         (board_tiles, racks, player, [passes, zeros]): (&[u8], [&[u8]; 2], u8, [u16; 2]),
         (plies, their): (std::num::NonZeroU8, Option<(u8, &movegen::Vocab<N>)>),
@@ -770,7 +771,7 @@ where
                     states: None,
                     memory,
                     clock: until.map(|(clock, _)| clock),
-                    stop: None,
+                    stop: pause.cloned(),
                 };
                 let solved =
                     self.with_solver::<LEAN, N, _>((game_config, graphs), stopped, |solver| {
@@ -784,6 +785,10 @@ where
                 solved
             }
         };
+        if pause.is_some_and(|pause| pause.load(std::sync::atomic::Ordering::Relaxed)) {
+            self.part = None;
+            return Err(paused());
+        }
         let Some(solved) = solved else {
             self.paused = true;
             return Ok(None);
@@ -798,6 +803,18 @@ where
         self.read += 1;
         Ok(Some(value))
     }
+}
+
+// a sim's search stopped by its pause
+#[inline(never)]
+pub(crate) fn paused() -> error::BoxAnyError {
+    error::new("paused".into()).into()
+}
+
+// whether an error is a sim's search stopped by its pause
+#[inline]
+pub(crate) fn is_paused(e: &error::BoxAnyError) -> bool {
+    e.to_string() == "paused"
 }
 
 pub(crate) trait RolloutTerm {
@@ -925,6 +942,7 @@ pub struct Simmer<
     spare_census: Option<TakenCensus>,    // one no other holds, for the next
     census_tiles: (Vec<u8>, Vec<u8>),     // tiles off the board, and the pool
     room: endgame::Room,                  // the request's limit, for its lists
+    pause: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 
     rng: R,
 }
@@ -1110,14 +1128,20 @@ where
             spare_census: None,
             census_tiles: (Vec::new(), Vec::new()),
             room: endgame::Room::of(None),
+            pause: None,
 
             rng,
         }
     }
 
     #[inline(always)]
-    pub fn begin_within(&mut self, memory: Option<endgame::MemoryLimit>) {
+    pub fn begin_within(
+        &mut self,
+        memory: Option<endgame::MemoryLimit>,
+        pause: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
         self.room = endgame::Room::of(memory.clone());
+        self.pause = pause;
         self.move_generator.begin_within(memory);
         self.searcher.out_of_memory = false;
     }
@@ -1621,34 +1645,41 @@ where
             ),
         };
         let until = self.searcher.until;
-        for i in from..deals {
-            if i > from && until.is_some_and(|(clock, at)| clock() >= at) {
-                self.searcher.found.clear();
-                self.searcher.paused = true;
-                self.exact_part = Some((row, i));
-                return Ok(());
+        let rolled = (|| -> error::Returns<Option<usize>> {
+            for i in from..deals {
+                if i > from && until.is_some_and(|(clock, at)| clock() >= at) {
+                    self.searcher.found.clear();
+                    self.searcher.paused = true;
+                    return Ok(Some(i));
+                }
+                self.restore_prepared(pristine);
+                let chance = self.deal_listed(i)?;
+                let (value, sim_spread, win_prob) = roll(self)?;
+                if self.searcher.paused {
+                    return Ok(Some(i));
+                }
+                match self.final_equity_spread()?.signum() {
+                    -1 => row.lost += 1,
+                    0 => row.tied += 1,
+                    _ => {}
+                }
+                let (points, leaves) = self.final_spread_and_leaves()?;
+                let points =
+                    (points.checked_sub(self.initial_score_spread)).ok_or("score overflow")?;
+                row.objective += chance * value;
+                row.equity += chance * spread_points(sim_spread);
+                row.win_rate += chance * win_prob;
+                row.points += chance * spread_points(points);
+                row.leaves += chance * spread_points(leaves);
             }
-            self.restore_prepared(pristine);
-            let chance = self.deal_listed(i)?;
-            let (value, sim_spread, win_prob) = roll(self)?;
-            if self.searcher.paused {
-                self.exact_part = Some((row, i));
-                return Ok(());
-            }
-            match self.final_equity_spread()?.signum() {
-                -1 => row.lost += 1,
-                0 => row.tied += 1,
-                _ => {}
-            }
-            let (points, leaves) = self.final_spread_and_leaves()?;
-            let points = (points.checked_sub(self.initial_score_spread)).ok_or("score overflow")?;
-            row.objective += chance * value;
-            row.equity += chance * spread_points(sim_spread);
-            row.win_rate += chance * win_prob;
-            row.points += chance * spread_points(points);
-            row.leaves += chance * spread_points(leaves);
+            Ok(None)
+        })();
+        if let Ok(Some(i)) = rolled {
+            self.exact_part = Some((row, i));
+            return Ok(());
         }
         self.restore_prepared(pristine);
+        rolled?;
         self.keep_exact_row(play, Some(row));
         Ok(())
     }
@@ -2292,7 +2323,12 @@ where
     {
         let state = &self.game_state;
         let Some(value) = self.searcher.value::<LEAN, N>(
-            (game_config, graphs, self.room.memory.clone()),
+            (
+                game_config,
+                graphs,
+                self.room.memory.clone(),
+                self.pause.as_ref(),
+            ),
             (
                 &state.board_tiles,
                 [&state.players[0].rack[..], &state.players[1].rack[..]],
@@ -2404,7 +2440,12 @@ where
                         after[mover] = &rack[..];
                         after[usize::from(other)] = theirs;
                         let Some(value) = self.searcher.value::<LEAN, N>(
-                            (game_config, searched.0, self.room.memory.clone()),
+                            (
+                                game_config,
+                                searched.0,
+                                self.room.memory.clone(),
+                                self.pause.as_ref(),
+                            ),
                             (&board[..], after, other, [0, 0]),
                             (plies, searched.1),
                         )?
@@ -5440,7 +5481,11 @@ pub(crate) mod tests {
                 .unwrap();
                 simmer
                     .searcher
-                    .value::<true, _>((&game_config, &graphs, None), position, (plies, their))
+                    .value::<true, _>(
+                        (&game_config, &graphs, None, None),
+                        position,
+                        (plies, their),
+                    )
                     .unwrap()
             };
             let plain = value(None);

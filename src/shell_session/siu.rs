@@ -619,7 +619,11 @@ impl Session {
         };
         let stop = || pause.load(SeqCst);
         (shell_sim.sim)
-            .step::<false>((iterations, prune, memory), stop, &mut |_, _| Ok(()))
+            .step::<false>(
+                (iterations, prune, memory, Some(&pause)),
+                stop,
+                &mut |_, _| Ok(()),
+            )
             .map_err(said("bad-position"))
     }
 
