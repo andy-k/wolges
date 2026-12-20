@@ -957,6 +957,32 @@ fn weights_by_keep(
     Ok(())
 }
 
+// the multiset lattice and its leave table, which every inference on one leave
+// table reads, shared by the tables made from it
+pub struct InferLeaves {
+    lat: std::sync::Arc<census::MultisetLattice>,
+    leave: std::sync::Arc<Vec<i32>>,
+}
+
+impl InferLeaves {
+    // the game config must have passed supports(Op::Inference) at init
+    pub fn new<L: kwg::Node>(
+        game_config: &game_config::GameConfig,
+        klv: &klv::Klv<L>,
+    ) -> error::Returns<Self> {
+        let lat = census::MultisetLattice::new(
+            game_config.alphabet().len() as usize,
+            game_config.rack_size() as usize,
+        )?;
+        let mut leave = lat.dense(0i32)?;
+        census::fill_lattice_klv_leaves(&lat, &mut leave, klv);
+        Ok(Self {
+            lat: lat.into(),
+            leave: leave.into(),
+        })
+    }
+}
+
 // the multiset lattice and its leave table, built by one inference and reused
 // by the next, the logs of the binomials up to the game's tiles, and the
 // scratch space an inference works in: the pool, the tiles the move placed,
@@ -966,7 +992,7 @@ fn weights_by_keep(
 // what the mover holds, and the board after the move)
 pub struct InferTables {
     lat: std::sync::Arc<census::MultisetLattice>, // shared with a sim's racks
-    leave: Vec<i32>,
+    leave: std::sync::Arc<Vec<i32>>,              // an InferLeaves's
     ln_binom: LnBinom,
     sheet: Vec<i32>,
     movegen_rack: Vec<u8>,
@@ -1028,15 +1054,18 @@ impl InferTables {
         game_config: &game_config::GameConfig,
         klv: &klv::Klv<L>,
     ) -> error::Returns<Self> {
-        let lat = census::MultisetLattice::new(
-            game_config.alphabet().len() as usize,
-            game_config.rack_size() as usize,
-        )?;
-        let mut leave = lat.dense(0i32)?;
-        census::fill_lattice_klv_leaves(&lat, &mut leave, klv);
-        Ok(Self {
-            lat: lat.into(),
-            leave,
+        Ok(Self::sharing(
+            game_config,
+            &InferLeaves::new(game_config, klv)?,
+        ))
+    }
+
+    // tables with scratch of their own, reading the lattice and leave table of
+    // leaves, which must be of the game config
+    pub fn sharing(game_config: &game_config::GameConfig, leaves: &InferLeaves) -> Self {
+        Self {
+            lat: std::sync::Arc::clone(&leaves.lat),
+            leave: std::sync::Arc::clone(&leaves.leave),
             ln_binom: LnBinom::new(game_config.alphabet().num_tiles() as usize),
             sheet: Vec::new(),
             movegen_rack: Vec::new(),
@@ -1057,7 +1086,7 @@ impl InferTables {
             scorer: play_scorer::PlayScorer::new(),
             replies: Vec::new(),
             reply_sums: Vec::new(),
-        })
+        }
     }
 }
 

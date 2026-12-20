@@ -397,6 +397,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
                 emptying_search: policy.emptying_search,
                 exact_emptying: policy.exact_emptying,
                 to_win: false,
+                infer_leaves: None,
             },
             params.seed.rng(),
         );

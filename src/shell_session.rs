@@ -6738,6 +6738,7 @@ impl Session {
                 sim_threads: self.threads,
                 quiet: true, // the shell prints its own lines
                 memory: self.sim_memory.clone(),
+                infer_leaves: None,
             },
         )?;
         let driver = match &mut end {

@@ -424,6 +424,7 @@ fn simulate(
             emptying_search,
             exact_emptying: false,
             to_win: false,
+            infer_leaves: None,
         },
     )?;
     let seed = wolges::streams::Seed::or_random(seed.as_ref())?;
