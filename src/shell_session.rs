@@ -17601,8 +17601,11 @@ pub(crate) mod tests {
         assert_eq!(
             text.lines().map(without_of).collect::<Vec<_>>(),
             [
+                String::new(),
                 best_line,
+                String::new(),
                 worse_line,
+                String::new(),
                 "  3. p1 Pass: not graded, its rack not known whole".to_string(),
                 "p1: 1 move graded, 0.000 below the best in all".to_string(),
                 "p1: best-play bingos missed: 0".to_string(),
@@ -17621,7 +17624,10 @@ pub(crate) mod tests {
         let (shown_flipped, best_flipped) = (flipped(shown), flipped(best_shown));
         assert_ne!(&shown_flipped, shown);
         assert_eq!(
-            text.lines().take(2).map(without_of).collect::<Vec<_>>(),
+            (text.lines().filter(|line| !line.is_empty()))
+                .take(2)
+                .map(without_of)
+                .collect::<Vec<_>>(),
             [
                 format!("  1. p1 {shown_flipped}: rank 1, gap 0.000, best {shown_flipped} {kept}"),
                 format!(
