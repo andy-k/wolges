@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use wolges::{
     alphabet, bag, bites, build, display, equity, error, fash, game_config, game_state,
     game_timers, infer, klv, kwg, move_filter, move_picker, movegen, play_scorer, racks, stats,
-    text,
+    streams::Streams, text,
 };
 
 // its counting allocator and --max-memory; its endgame watching goes unused
@@ -47,6 +47,12 @@ struct Cli {
     harvest: Option<String>,
     #[arg(long, value_name = "N", help = "stop after N games [default: never]")]
     games: Option<u64>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "number the first game N, so that runs splitting one run's games play the same games [default: 0]"
+    )]
+    first_game: Option<u64>,
     #[arg(long, help = AutoSeed::help("the games' seed; prints the one it picks if omitted"))]
     seed: Option<AutoSeed>,
     #[arg(long, help = "generate with the lean arm")]
@@ -148,7 +154,7 @@ fn main() -> error::MainReturns {
         &klv,
         &game_config,
         harvest,
-        (cli.games, &seed),
+        (cli.games, cli.first_game.unwrap_or(0), &seed),
         (
             cli.lean,
             cli.quiet,
@@ -180,7 +186,7 @@ fn do_it(
     klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
     game_config: &std::sync::Arc<game_config::GameConfig>,
     harvest: Option<HarvestWriter>,
-    (games, seed): (Option<u64>, &AutoSeed),
+    (games, first_game, seed): (Option<u64>, u64, &AutoSeed),
     (lean, quiet, memory): (bool, bool, Option<wolges::endgame::MemoryLimit>),
     out: &mut impl Write,
 ) -> error::Returns<()> {
@@ -247,8 +253,8 @@ fn do_it(
     };
 
     let mut game_state = game_state::GameState::new(game_config);
-    // every game drawn from the one generator of the seed, game after game
-    let mut rng = seed.rng();
+    // each game drawn from its own stream of the seed
+    let mut rng;
     let mut timers = game_timers::GameTimers::new(game_config.num_players());
     if false {
         // https://discord.com/channels/741321677828522035/1157118170398724176/1193946371129094154
@@ -392,6 +398,12 @@ fn do_it(
     let mut next_carried = infer::Carried::default();
     let graphs = &vocab;
     loop {
+        rng = GameRng::from_stream(
+            seed,
+            first_game
+                .checked_add(games_played)
+                .ok_or("too many games played")?,
+        );
         game_state.reset_and_draw_tiles_double_ended(game_config, &mut rng);
         // who goes first, drawn from the game's own stream, as autoplay draws
         // it
@@ -853,7 +865,7 @@ mod tests {
         let seed = "7".parse::<AutoSeed>().unwrap();
         let played = || {
             let mut out = Vec::new();
-            let games = (Some(3), &seed);
+            let games = (Some(3), 0, &seed);
             do_it(
                 &kwg,
                 &klv,
