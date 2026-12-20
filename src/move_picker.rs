@@ -2,8 +2,8 @@
 
 use super::zone::{Footprint, Squares, footprint_on_board, zone_lanes_on_board};
 use super::{
-    anagrams, bites, build, endgame, equity, error, game_config, game_state, glance, infer, klv,
-    kwg, move_filter, movegen, sim, simmer, stats, text, win_pct,
+    anagrams, bites, build, endgame, equity, error, fash, game_config, game_state, glance, infer,
+    klv, kwg, move_filter, movegen, sim, simmer, stats, text, win_pct,
 };
 use rand::SeedableRng;
 use std::io::Write;
@@ -2945,16 +2945,11 @@ impl PositionalTerm {
     }
 
     // a kind of square given twice takes the later value, as a later setting
-    // does (the sort keeps the order they were given in)
-    pub fn new(mut values: Vec<SquareValue>) -> error::Returns<Self> {
-        values.sort_by_key(|&(key, _)| key);
-        values.dedup_by(|later, kept| {
-            let same = later.0 == kept.0;
-            if same {
-                kept.1 = later.1;
-            }
-            same
-        });
+    // does
+    pub fn new(values: Vec<SquareValue>) -> error::Returns<Self> {
+        let later: fash::MyHashMap<(i8, i8, u8), i32> = values.into_iter().collect();
+        let mut values: Vec<SquareValue> = later.into_iter().collect();
+        values.sort_unstable_by_key(|&(key, _)| key);
         Ok(Self {
             values: values.into_boxed_slice(),
         })
