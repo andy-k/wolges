@@ -346,7 +346,6 @@ impl Table {
     // there as new's does, its buffers kept as spares and its new one a spare
     // that fits where one does; false, the table as it was, where the buffer
     // is refused
-    #[inline(never)]
     fn remake(&mut self, buckets: usize) -> bool {
         let buckets = buckets.max(1);
         let mut table = match self.take_spare(buckets) {
@@ -423,7 +422,6 @@ impl Table {
         }
     }
 
-    #[inline(never)]
     fn let_go_of_spares(&mut self) {
         self.spares = [Vec::new(), Vec::new()];
         self.buckets.shrink_to_fit();
@@ -559,7 +557,6 @@ impl Table {
     // fits, a bucket at each advance; false, the table as it was, when the
     // memory for them is refused (as a wasm32 page's may be before any limit
     // set here is reached)
-    #[inline(never)]
     fn grow(&mut self, buckets: usize) -> bool {
         let next = match self.take_spare(buckets) {
             Some(next) => next,
@@ -2662,7 +2659,7 @@ impl MemoryLimit {
     // reserve's room taken in the shared count first and held read after, so a
     // growth that gave its room back before that already held what it took,
     // and one that gives it back later was counted in it
-    #[inline(never)]
+    #[inline(never)] // inlined, the wasm grows by 9120 bytes
     fn reserve_shared(
         &self,
         reserved: &'static std::sync::atomic::AtomicUsize,
@@ -2754,7 +2751,7 @@ pub fn room_in<T>(
 }
 
 #[cold]
-#[inline(never)]
+#[inline(never)] // inlined, the wasm grows by 639 bytes
 fn grow_in<T>(memory: Option<&MemoryLimit>, list: &mut Vec<T>, more: usize) -> Result<(), Refused> {
     let Some(memory) = memory else {
         list.reserve(more);
@@ -3010,7 +3007,6 @@ impl BagLimits {
 
     // the search stopped by the memory limit before it took what passes it
     // (stopped and refused set): the error it stops with
-    #[inline(never)]
     fn stop_refused(&self) -> error::BoxAnyError {
         self.stopped.set(true);
         self.refused.set(true);
@@ -4848,7 +4844,6 @@ where
     // is one of the opponent's on the position after it, at its score, and,
     // for the first few skips of a solver, a solve of the reply from there
     // values the move at no more than the cap; true, as it asserts the rest
-    #[inline(never)]
     fn check_out_skip(
         &mut self,
         ply: usize,
@@ -7217,7 +7212,6 @@ where
     // reply, the pass's too, is valued as if both passed (as enter_node values
     // depth 0), by the rack scores alone, no move placed; its moves taken in
     // advance_top's order, and its entry stored as advance_top stores it
-    #[inline(never)]
     fn search_last_ply(
         &mut self,
         node: Enter,
@@ -14450,7 +14444,6 @@ impl<T> BagTable<T> {
     // the table grown to twice its entries, each kept put in the first empty
     // one of its places; as it was when the memory limit or the allocator
     // refuses the room
-    #[inline(never)]
     fn grow(&mut self, memory: Option<MemoryLimit>) {
         let len = 2 * self.entries.len();
         let bytes = len * std::mem::size_of::<Option<(u64, T)>>();

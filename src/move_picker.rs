@@ -907,7 +907,6 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
     }
 }
 
-#[inline(never)]
 fn out_of_memory() -> error::BoxAnyError {
     error::new("out_of_memory".into()).into()
 }

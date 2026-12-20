@@ -6310,32 +6310,20 @@ fn gen_classic_place_moves<
                 if !within && (T::NIBBLES || !env.places.holds(key1, counts)) {
                     continue;
                 }
-                source.blank_groups(
-                    alphagram::Fitted(key1),
-                    len,
-                    e.blank_ok,
-                    #[inline(never)]
-                    |tile, at| {
-                        if tile < l1 {
-                            return;
-                        }
-                        let found = source.words_at(at);
-                        fit_words_apart(env, found, subrack.leave_idx, tile, l1);
-                    },
-                );
+                source.blank_groups(alphagram::Fitted(key1), len, e.blank_ok, |tile, at| {
+                    if tile < l1 {
+                        return;
+                    }
+                    let found = source.words_at(at);
+                    fit_words_apart(env, found, subrack.leave_idx, tile, l1);
+                });
             }
             return true;
         }
-        source.blank_groups(
-            alphagram::Fitted(key),
-            len,
-            e.blank_ok,
-            #[inline(never)]
-            |tile, at| {
-                let found = source.words_at(at);
-                fit_words_apart(env, found, subrack.leave_idx, tile, 0);
-            },
-        );
+        source.blank_groups(alphagram::Fitted(key), len, e.blank_ok, |tile, at| {
+            let found = source.words_at(at);
+            fit_words_apart(env, found, subrack.leave_idx, tile, 0);
+        });
         true
     }
 }
@@ -6830,7 +6818,7 @@ impl JumbledSplits {
     // room for a start for each way of designating the multiset's blanks, and
     // one past the last; false, with out_of_memory set, where it is refused.
     // Apart from the walk, as sort_by_value
-    #[inline(never)]
+    #[inline(never)] // inlined, the wasm grows by 4326 bytes
     fn reserve_starts(&mut self) -> bool {
         let designations = (self.letter_counts.iter()).fold(1usize, |ways, &count| {
             ways.saturating_mul(count as usize + 1)
@@ -6850,7 +6838,6 @@ impl JumbledSplits {
     // each a member: no more than the orders of its tiles by value, nor than
     // their orders by class; false, with out_of_memory set, where it is
     // refused. Apart from the walk, as sort_by_value
-    #[inline(never)]
     fn reserve_members(&mut self) -> bool {
         let ways = arrangements(&self.value_left).min(arrangements(&self.class_sizes));
         let stride = self.blanks.len() + self.matrix.len();
@@ -6867,7 +6854,6 @@ impl JumbledSplits {
 
     // the multiset's letters by score, sorted once for every split's bound;
     // apart from the walk, so its one copy serves every walk the generator has
-    #[inline(never)]
     fn sort_by_value(&mut self, alphabet: &alphabet::Alphabet) {
         self.letter_values.clear();
         (self.letter_values).extend(
@@ -6886,7 +6872,6 @@ impl JumbledSplits {
     // from plus the tiles' scores highest first, each by its weight: merged
     // from the letters sorted once and the blanks, which all score the same;
     // apart from the walk, as sort_by_value
-    #[inline(never)]
     fn tiles_bound(&self, from: i32) -> i32 {
         let mut bound = from;
         let mut weights = self.sorted_weights.iter();
@@ -6997,7 +6982,6 @@ impl JumbledMultisets {
         self.splits.out_of_memory = false;
     }
 
-    #[inline(never)]
     fn refuse(&mut self) -> bool {
         self.splits.out_of_memory = true;
         false
@@ -7042,7 +7026,6 @@ impl JumbledMultisets {
 
     // the multisets a set's walk found put in its max_size + 1 lists by size,
     // after the lists before them, each list in the order found
-    #[inline(never)]
     fn put_found(&mut self, max_size: usize) {
         let from = self.by_size.len();
         if self.by_size.try_reserve(self.found.len()).is_err() {
@@ -11690,7 +11673,6 @@ impl LaneCensus {
 
     // the fewest slots that keep one more multiset under half full, each
     // multiset moved to its slot there
-    #[inline(never)]
     fn grow(&mut self) {
         let slots = (2 * (self.used + 1)).next_power_of_two();
         let (mut keys, mut best) = std::mem::take(&mut self.grown_from);
@@ -15282,7 +15264,6 @@ struct StarLane<'a> {
     tile_multipliers: &'a [i8],
 }
 
-#[inline(never)]
 fn walk_jumbled_star_lanes<
     'a,
     N: kwg::Node,
@@ -15393,7 +15374,7 @@ fn walk_jumbled_star_lanes<
     }
 }
 
-#[inline(never)]
+#[inline(never)] // inlined, the wasm grows by 7022 bytes
 fn walk_woadwage_star_lanes<
     'a,
     const JOIN: bool,
@@ -15511,7 +15492,6 @@ fn walk_woadwage_star_lanes<
     }
 }
 
-#[inline(never)]
 fn walk_jumbled_woadwage_star_lanes<
     'a,
     N: kwg::Node,
@@ -15696,7 +15676,6 @@ fn gen_empty_board_place_moves<
 
 // gen_empty_board_place_moves once the cross sets are made, one copy for every
 // generation, by the dyn callback
-#[inline(never)]
 fn gen_empty_board_place_moves_made<
     'a,
     R: RunLetters,
@@ -17479,7 +17458,6 @@ impl RcsGeometry<'_> {
     // squares, so a walk at most 64 taken); the lists are the caller's, made
     // once for every lane (a walk reads only the entries it wrote), their
     // hooks set here
-    #[inline(never)]
     fn find(&mut self, lists: &mut RcsLists) {
         assert!(self.tiles.len() <= u64::BITS as usize);
         lists.hooks = self
@@ -17837,7 +17815,6 @@ struct RcsPlacementOutput<'a> {
     found_placements: &'a mut Vec<PossiblePlacement>,
 }
 
-#[inline(never)]
 fn rcs_lane_placements(
     kept: &RcsLane,
     allowed: &[u64],
@@ -18245,66 +18222,63 @@ fn kurnia_gen_place_moves_iter<
     working_buffer.span_memo.start_turn(found_placements.len());
     working_buffer.found_placements = found_placements;
     working_buffer.placement_order = placement_order;
-    std::iter::from_fn(
-        #[inline(never)]
-        move || -> Option<()> {
-            loop {
-                let len = working_buffer.placement_order.len();
-                if len == bucket_from {
-                    while bucket > 0 {
-                        bucket -= 1;
-                        if (starts[bucket] as usize) < len {
-                            break;
-                        }
-                    }
-                    bucket_from = starts[bucket] as usize;
-                    if len == 0 || !can_accept(equity::Equity::new(tops[bucket])) {
-                        working_buffer.placement_order.clear();
-                        return None;
+    std::iter::from_fn(move || -> Option<()> {
+        loop {
+            let len = working_buffer.placement_order.len();
+            if len == bucket_from {
+                while bucket > 0 {
+                    bucket -= 1;
+                    if (starts[bucket] as usize) < len {
+                        break;
                     }
                 }
-                let (equity, idx) = working_buffer.placement_order.pop()?;
-                if !can_accept(equity::Equity::new(equity)) {
-                    continue;
-                }
-                {
-                    let placement = working_buffer.found_placements[idx as usize].clone();
-                    gen_place_moves_at::<D, W, T, _, _, _, _, _, _>(GenPlaceMovesAtParams {
-                        ordered_join: None,
-                        runs: (),
-                        board_snapshot,
-                        working_buffer,
-                        multi_leaves,
-                        placement: &placement,
-                        num_max_played,
-                        threshold: current_threshold().raw(),
-                        found_place_move:
-                            &mut |down: bool,
-                                  lane: i8,
-                                  idx: i8,
-                                  word: &[u8],
-                                  score: equity::Equity,
-                                  leave_value: equity::Equity| {
-                                let this_best = score.raw() + leave_value.raw();
-                                debug_assert!(
-                                    this_best <= placement.best_possible_equity,
-                                    "found {} when expecting up to {} for ({}, {}, {}, {:?}, {}, {})",
-                                    this_best,
-                                    placement.best_possible_equity,
-                                    down,
-                                    lane,
-                                    idx,
-                                    word,
-                                    score,
-                                    leave_value,
-                                );
-                                found_place_move(down, lane, idx, word, score, leave_value)
-                            },
-                    });
+                bucket_from = starts[bucket] as usize;
+                if len == 0 || !can_accept(equity::Equity::new(tops[bucket])) {
+                    working_buffer.placement_order.clear();
+                    return None;
                 }
             }
-        },
-    )
+            let (equity, idx) = working_buffer.placement_order.pop()?;
+            if !can_accept(equity::Equity::new(equity)) {
+                continue;
+            }
+            {
+                let placement = working_buffer.found_placements[idx as usize].clone();
+                gen_place_moves_at::<D, W, T, _, _, _, _, _, _>(GenPlaceMovesAtParams {
+                    ordered_join: None,
+                    runs: (),
+                    board_snapshot,
+                    working_buffer,
+                    multi_leaves,
+                    placement: &placement,
+                    num_max_played,
+                    threshold: current_threshold().raw(),
+                    found_place_move:
+                        &mut |down: bool,
+                              lane: i8,
+                              idx: i8,
+                              word: &[u8],
+                              score: equity::Equity,
+                              leave_value: equity::Equity| {
+                            let this_best = score.raw() + leave_value.raw();
+                            debug_assert!(
+                                this_best <= placement.best_possible_equity,
+                                "found {} when expecting up to {} for ({}, {}, {}, {:?}, {}, {})",
+                                this_best,
+                                placement.best_possible_equity,
+                                down,
+                                lane,
+                                idx,
+                                word,
+                                score,
+                                leave_value,
+                            );
+                            found_place_move(down, lane, idx, word, score, leave_value)
+                        },
+                });
+            }
+        }
+    })
 }
 
 // a line of the board as the word prune walks it: its tiles, a blank's letter

@@ -191,7 +191,6 @@ fn first_duplicate<T>(sorted: &[LeaveRecord<T>]) -> Option<&LeaveRecord<T>> {
 }
 
 // the error a duplicate record gives, its leave in tile order
-#[inline(never)]
 fn duplicate_error<T>(alph: &alphabet::Alphabet, duplicate: &LeaveRecord<T>) -> error::BoxAnyError {
     error::new(format!(
         "duplicate record {}",

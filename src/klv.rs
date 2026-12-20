@@ -1033,7 +1033,6 @@ impl MultiLeaves {
 
     // out of the way of the generations with no term
     #[cold]
-    #[inline(never)]
     fn bag_term_of_kept_counted(&self, rack_tally: &[u8]) -> i32 {
         let kept: usize = rack_tally.iter().map(|&c| c as usize).sum();
         self.bag_term((self.bag_terms.len() - 1).saturating_sub(kept))

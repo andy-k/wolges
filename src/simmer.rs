@@ -3053,7 +3053,6 @@ pub(crate) mod tests {
 
     // the tests call Simmer's #[inline(always)] entry points through these,
     // built once each (not inlined into every test, whose codegen it was)
-    #[inline(never)]
     fn t_prepare<R: rand::Rng + SeedableRng + CopyState>(
         simmer: &mut Simmer<R>,
         game_config: &game_config::GameConfig,
@@ -3063,7 +3062,6 @@ pub(crate) mod tests {
         simmer.prepare(game_config, game_state, choices)
     }
 
-    #[inline(never)]
     fn t_prepare_iteration<R: rand::Rng + SeedableRng + CopyState>(
         simmer: &mut Simmer<R>,
         at: Option<f64>,
@@ -3071,7 +3069,6 @@ pub(crate) mod tests {
         simmer.prepare_iteration(at)
     }
 
-    #[inline(never)]
     fn t_simulate<R: rand::Rng + SeedableRng + CopyState, N: kwg::Node, L: kwg::Node>(
         simmer: &mut Simmer<R>,
         game_config: &game_config::GameConfig,
@@ -3082,7 +3079,6 @@ pub(crate) mod tests {
         simmer.simulate(game_config, graphs, klv, candidate_play)
     }
 
-    #[inline(never)]
     fn t_simulate_lean<R: rand::Rng + SeedableRng + CopyState, N: kwg::Node, L: kwg::Node>(
         simmer: &mut Simmer<R>,
         game_config: &game_config::GameConfig,
