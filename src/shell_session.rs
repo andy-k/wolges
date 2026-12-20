@@ -1003,6 +1003,7 @@ pub struct Session {
     state: game_state::GameState,
     moves_shown: Vec<ShownMove>,
     final_scores: Option<Vec<i32>>,
+    game_over: bool,      // whether the game's last move ends it
     loser: Option<usize>, // the player that lost the game on a challenge
     move_generator: movegen::KurniaMoveGenerator,
     infer_generator: movegen::KurniaMoveGenerator,
@@ -1473,11 +1474,11 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "board",
-                "show the board, each player's score and rack, the tiles unseen, and how the game ended, if it has",
+                "show the board, each player's score and rack (the computer's hidden until the game is over), the tiles unseen, and how the game ended, if it has",
             ),
             (
                 "list",
-                "list the moves, a row each, its columns lined up (number, player's nickname, rack, coordinate, tiles, score, total), then every other word it formed; under each the words it formed that the lexicon lacks (whether they stood or were withdrawn), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
+                "list the moves, a row each, its columns lined up (number, player's nickname, rack (the computer's, and its exchanges' tiles, hidden until the game is over), coordinate, tiles, score, total), then every other word it formed; under each the words it formed that the lexicon lacks (whether they stood or were withdrawn), its notes and penalties, and after the last, each rack the end of the game counted and what time cost",
             ),
             (
                 "list --sheet",
@@ -2014,6 +2015,7 @@ impl Session {
             state: game_state::GameState::new(game_config),
             moves_shown: Vec::new(),
             final_scores: None,
+            game_over: false,
             loser: None,
             move_generator: movegen::KurniaMoveGenerator::new(game_config),
             infer_generator: movegen::KurniaMoveGenerator::new(game_config),
@@ -4861,6 +4863,7 @@ impl Session {
         self.moves_shown.clear();
         self.spare_shown.clear();
         self.final_scores = None;
+        self.game_over = false;
         self.loser = None;
         // as many players as the rules say, a new one played by a person under
         // its default names
@@ -5557,9 +5560,31 @@ impl Session {
         self.spare_shown = std::mem::replace(&mut self.moves_shown, moves_shown);
         let shown = &game.turns[..game.at];
         let final_scores = final_scores.map(|scores| final_after_time(scores, shown));
+        let game_over = final_scores.is_some()
+            || (game.at < game.turns.len()
+                && (self.players.iter()).any(|player| matches!(player, PlayerKind::Bot(_)))
+                && self.game_ends(game)?);
         self.final_scores = final_scores.transpose()?;
+        self.game_over = game_over;
         self.loser = loser;
         Ok(())
+    }
+
+    // whether the game's last move ends it, every move made again from the
+    // game's seed
+    fn game_ends(&self, game: &Game) -> error::Returns<bool> {
+        let (mut replay, mut rng) = self.dealt(game)?;
+        let mut over = false;
+        for turn in &game.turns {
+            let held = replay.ready_rack(&self.game_config, turn)?;
+            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            over = replay.end_of_turn(&self.game_config, turn, held)?.is_some();
+            if !over {
+                replay.state.next_turn()?;
+            }
+        }
+        self.spare_state.set(Some(replay.state));
+        Ok(over)
     }
 
     // read a move as typed (pass, an exchange, or a coordinate and a word),
@@ -6165,6 +6190,12 @@ impl Session {
         matches!(self.players[player], PlayerKind::Bot(_))
     }
 
+    // whether b and l hide a player's tiles: the computer's, until the game is
+    // over, at whichever of its moves is shown
+    fn tiles_hidden_shown(&self, player: usize) -> bool {
+        self.tiles_hidden(player) && !self.game_over
+    }
+
     // a player's rack as show prints it: a person's as its tiles (? for a
     // blank), the computer's as an _ for each tile
     fn rack_text(&self, player: usize, rack: &[u8]) -> String {
@@ -6174,7 +6205,7 @@ impl Session {
     // rack_text, written where it goes
     fn rack_shown<'a>(&'a self, player: usize, rack: &'a [u8]) -> RackShown<'a> {
         RackShown {
-            hidden: self.tiles_hidden(player),
+            hidden: self.tiles_hidden_shown(player),
             alphabet: self.game_config.alphabet(),
             rack,
         }
@@ -6186,7 +6217,7 @@ impl Session {
     fn exchange_shown(&self, player: usize, turn: &Turn) -> Option<String> {
         match &turn.play {
             movegen::Play::Exchange { tiles }
-                if !tiles.is_empty() && (turn.hidden || self.tiles_hidden(player)) =>
+                if !tiles.is_empty() && (turn.hidden || self.tiles_hidden_shown(player)) =>
             {
                 Some(format!("Exch. {}", "_".repeat(tiles.len())))
             }
