@@ -7325,12 +7325,18 @@ impl Session {
         }
     }
 
-    // a sim's seed for the position shown: the game's, plus how many moves the
-    // board shows, so a sim of the same position repeats (the simmer scrambles
-    // its seed for each iteration)
+    // a sim's seed for the position shown: a whole seed drawn from the game
+    // seed's stream of how many moves the board shows (Streams::from_stream),
+    // so a sim of the same position repeats (the simmer scrambles its seed for
+    // each iteration)
     fn position_seed(&self) -> GameSeed {
         self.game.as_ref().map_or(GameSeed::Short(0), |game| {
-            game.seed.wrapping_add(game.at as u64)
+            let mut bytes = <GameRng as SeedableRng>::Seed::default();
+            rand::Rng::fill_bytes(
+                &mut GameRng::from_stream(&game.seed, game.at as u64),
+                &mut bytes,
+            );
+            GameSeed::Long(bytes)
         })
     }
 
