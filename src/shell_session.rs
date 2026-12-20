@@ -1065,6 +1065,7 @@ pub struct Session {
     threads: usize, // what a sim, an inference, and a pre-endgame run on
     line_words: [LineWords; 2], // read's words as it rewrites them
     line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
+    commands: clap::Command, // the commands read reads a line's words as
     play_text: String, // a play's text, kept for the next
     anagram_kept: (Vec<u8>, word_anagrams::Walker), // anagram's rack and walk
     leaves_kept: LeavesKept, // value-'s and value+'s, kept for the next
@@ -2044,6 +2045,7 @@ impl Session {
             threads: parallelism::available(),
             line_words: std::array::from_fn(|_| LineWords::empty()),
             line_runs: Vec::new(),
+            commands: commands::shell_commands(),
             play_text: String::new(),
             anagram_kept: (Vec::new(), word_anagrams::Walker::empty()),
             leaves_kept: (
@@ -2123,11 +2125,11 @@ impl Session {
     // that name moves put in runs: none where they ask for clap's help for a
     // command, shown
     fn parsed(
-        &self,
+        &mut self,
         words: &[String],
         runs: &mut Vec<commands::MoveRun>,
     ) -> error::Returns<Option<Command>> {
-        match commands::parse_with_runs(words, runs) {
+        match commands::parse_with_runs(&mut self.commands, words, runs) {
             Ok(read) => Ok(Some(read)),
             Err(commands::Refused::Help(text)) => {
                 write!(self.out(), "{text}")?;
@@ -11559,13 +11561,13 @@ pub(crate) mod tests {
     }
 
     // a move as sim add takes it, its flags among its words
-    fn sim_add(line: &str) -> commands::Held {
+    fn sim_add(commands: &mut clap::Command, line: &str) -> commands::Held {
         let line = format!("sim add {line}");
         let words = line
             .split_whitespace()
             .map(String::from)
             .collect::<Vec<_>>();
-        match commands::parse(&words) {
+        match commands::parse(commands, &words) {
             Ok(Command::Analysis(commands::AnalysisCommand::Sim {
                 what: Some(commands::Sim::Add(held)),
                 ..
@@ -11576,7 +11578,8 @@ pub(crate) mod tests {
 
     // the candidate a sim move names, read as sim add reads it
     fn sim_index_of(session: &mut Session, line: &str) -> usize {
-        let held = session.sim_held(&sim_add(line)).unwrap();
+        let held = sim_add(&mut session.commands, line);
+        let held = session.sim_held(&held).unwrap();
         (candidates_of(session).iter())
             .position(|c| c.play == held.play && c.withdrawn == held.challenged_off)
             .unwrap()
@@ -14124,7 +14127,7 @@ pub(crate) mod tests {
         let stop = typed.job_slot(n).unwrap().stop.clone();
         stop.store(true, seq_cst);
         let words = ["endgame".to_string()];
-        let command = commands::parse(&words).ok().unwrap();
+        let command = commands::parse(&mut typed.commands, &words).ok().unwrap();
         typed.spawn_job(n, "endgame", &command).unwrap();
         let job = job_after(&mut typed, n);
         stop.store(false, seq_cst);
@@ -16012,7 +16015,7 @@ pub(crate) mod tests {
             run(&mut session, &format!("sim add {candidate}")).unwrap();
             let all = candidates_of(&mut session).len();
             run(&mut session, &format!("sim show {all}")).unwrap();
-            let held = sim_add(candidate);
+            let held = sim_add(&mut session.commands, candidate);
             let held = (session.read_sim_play(&held.play, held.bonus, held.withdraw)).unwrap();
             let mut listed = session.listed_moves.iter();
             let at = listed.position(|listed| *listed == held).unwrap();
@@ -16844,10 +16847,11 @@ pub(crate) mod tests {
             GcgSource::Web(url) => ("web", url),
             GcgSource::File(path) => ("file", std::path::Path::new(&path).display().to_string()),
         };
-        let source = |line: &str| {
+        let commands = &mut super::commands::shell_commands();
+        let mut source = |line: &str| {
             let words = format!("gcg load {line}");
             let words = words.split(' ').map(String::from).collect::<Vec<_>>();
-            match super::commands::parse(&words).ok()? {
+            match super::commands::parse(commands, &words).ok()? {
                 Command::Shell(commands::ShellCommand::Gcg {
                     what: commands::Gcg::Load(load),
                 }) => gcg_source(&load).map(describe),

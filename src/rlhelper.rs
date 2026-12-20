@@ -382,10 +382,10 @@ mod tests {
 
     // what Tab offers at the end of line, the shell's commands its own: where
     // the word starts, the words, and whether files are offered too
-    fn offered(line: &str) -> Option<(usize, Vec<String>, bool)> {
+    fn offered(commands: &clap::Command, line: &str) -> Option<(usize, Vec<String>, bool)> {
         let mut pairs = Vec::new();
         let (start, files) = offer(
-            (&completions(), SHORT_FORMS),
+            (commands, SHORT_FORMS),
             line,
             (&mut String::new(), &mut pairs),
         )?;
@@ -406,6 +406,8 @@ mod tests {
     // word in quotes are files the file completer reads
     #[test]
     fn tab_completes_commands_and_short_forms() {
+        let commands = &completions();
+        let offered = |line: &str| offered(commands, line);
         let g = ["g", "gcg", "gen", "gl", "glu", "glw", "glx", "goto", "gs"];
         assert_eq!(offered("g"), Some((0, words(&g), false)));
         assert_eq!(
@@ -447,6 +449,8 @@ mod tests {
     // number, or the like does
     #[test]
     fn tab_completes_subcommands_flags_and_values() {
+        let commands = &completions();
+        let offered = |line: &str| offered(commands, line);
         let none = |at: usize| Some((at, words(&[]), false));
         let files = |at: usize| Some((at, words(&[]), true));
         assert_eq!(
@@ -518,6 +522,8 @@ mod tests {
     // their own definitions name them
     #[test]
     fn tab_completes_bots_and_presets() {
+        let commands = &completions();
+        let offered = |line: &str| offered(commands, line);
         let pickers = ["deft", "dynamic", "hasty", "simmer", "simmer-dynamic-root"];
         assert_eq!(
             offered("player 1 "),

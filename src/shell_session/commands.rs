@@ -1082,24 +1082,21 @@ pub(crate) fn long_form(words: &[String], out: &mut super::LineWords) -> bool {
 
 // the commands, each one's usage the rows of help naming it, built once for
 // every line read
-static COMMANDS: std::sync::LazyLock<std::sync::Mutex<clap::Command>> =
-    std::sync::LazyLock::new(|| {
-        let mut command = with_usages(
-            Typed::command().override_usage("help [WORD]"),
-            &mut Vec::new(),
-        );
-        command.build();
-        std::sync::Mutex::new(command)
-    });
+pub(crate) fn shell_commands() -> clap::Command {
+    let mut command = with_usages(
+        Typed::command().override_usage("help [WORD]"),
+        &mut Vec::new(),
+    );
+    command.build();
+    command
+}
 
 // the commands as Tab completes them: each as clap reads it
 pub(crate) fn completions() -> clap::Command {
-    let commands = COMMANDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut commands = shell_commands();
     let mut root = clap::Command::new("shell");
-    for sub in commands.get_subcommands() {
-        root = root.subcommand(sub.clone());
+    for sub in commands.get_subcommands_mut() {
+        root = root.subcommand(std::mem::replace(sub, clap::Command::new("")));
     }
     root
 }
@@ -1161,19 +1158,17 @@ fn with_usages(mut command: clap::Command, path: &mut Vec<String>) -> clap::Comm
 // the command words name, read as clap reads it (for the tests; a line run
 // reads its runs too, parse_with_runs)
 #[cfg(test)]
-pub(crate) fn parse(words: &[String]) -> Result<Command, Refused> {
-    parse_with_runs(words, &mut Vec::new())
+pub(crate) fn parse(commands: &mut clap::Command, words: &[String]) -> Result<Command, Refused> {
+    parse_with_runs(commands, words, &mut Vec::new())
 }
 
 // the command words name, read as clap reads it, with the runs of its words
 // that name moves put in runs (move_runs), from the one reading
 pub(crate) fn parse_with_runs(
+    commands: &mut clap::Command,
     words: &[String],
     runs: &mut Vec<MoveRun>,
 ) -> Result<Command, Refused> {
-    let mut commands = COMMANDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // -h or --help right after a command's words is clap's help for it, even
     // where it takes words starting with - as they are
     let mut at = &mut *commands;
@@ -1318,8 +1313,8 @@ mod tests {
     }
 
     // whether a line is read as a command, or the error or help clap gives
-    pub(crate) fn read(line: &str) -> Result<(), String> {
-        match parse(&written(line)) {
+    pub(crate) fn read(commands: &mut clap::Command, line: &str) -> Result<(), String> {
+        match parse(commands, &written(line)) {
             Ok(_) => Ok(()),
             Err(Refused::Help(text) | Refused::Error(text)) => Err(text),
         }
@@ -1329,6 +1324,7 @@ mod tests {
     // value its own parser reads, as end for goto or off for kibitz
     #[test]
     fn a_command_is_read_into_its_values() {
+        let commands = &mut super::shell_commands();
         assert_eq!(written("+5"), written("bonus 5"));
         assert_eq!(written("r 2 AB"), written("rack 2 AB"));
         assert_eq!(written("l"), written("list"));
@@ -1340,17 +1336,18 @@ mod tests {
         assert!(matches!(super::kibitz("off"), Ok(super::Kibitz::Off)));
         assert!(matches!(super::killed("done"), Ok(super::Killed::Done)));
         assert!(matches!(super::killed("2"), Ok(super::Killed::Job(2))));
-        assert!(read("player 1 bot simmer --plies 3").is_ok());
+        assert!(read(commands, "player 1 bot simmer --plies 3").is_ok());
     }
 
     // a file or directory named from ~ is found in the home directory, as clap
     // reads it; another name is as typed
     #[test]
     fn a_path_from_home_is_found_there() {
+        let commands = &mut super::shell_commands();
         let home = std::env::home_dir().unwrap();
-        let path = |line: &str| {
+        let mut path = |line: &str| {
             let words = line.split(' ').map(String::from).collect::<Vec<_>>();
-            match parse(&words) {
+            match parse(commands, &words) {
                 Ok(super::Command::Setup(super::SetupCommand::Kwg { file })) => file,
                 _ => panic!("not kwg: {line}"),
             }
@@ -1364,40 +1361,43 @@ mod tests {
     // the rows of help give the command
     #[test]
     fn a_line_of_no_form_is_refused_with_its_usage() {
-        let refused = read("goto").unwrap_err();
+        let commands = &mut super::shell_commands();
+        let refused = read(commands, "goto").unwrap_err();
         assert!(
             refused.ends_with("Usage: goto N\n       goto end"),
             "{refused}"
         );
-        let refused = read("lsit").unwrap_err();
+        let refused = read(commands, "lsit").unwrap_err();
         assert!(
             refused.starts_with("unrecognized subcommand 'lsit'"),
             "{refused}"
         );
         for line in ["goto x", "kibitz on"] {
-            assert!(read(line).is_err(), "{line}");
+            assert!(read(commands, line).is_err(), "{line}");
         }
     }
 
     // reply takes a number below 0 among the values of a flag
     #[test]
     fn threats_and_reply_take_flags() {
-        assert!(read("reply 3 --kept A -1 --inferred 2 --known E").is_ok());
+        let commands = &mut super::shell_commands();
+        assert!(read(commands, "reply 3 --kept A -1 --inferred 2 --known E").is_ok());
     }
 
     // sim add's --bonus and sim prune's z take a number below 0, sim new and
     // sim set take --plies N|end, and endgame its switches and their twins
     #[test]
     fn sim_and_endgame_take_flags() {
-        assert!(read("sim add 8D AT --bonus -2").is_ok());
-        assert!(read("sim set --plies end").is_ok());
-        assert!(read("sim prune 4 -1.5 0.01").is_ok());
+        let commands = &mut super::shell_commands();
+        assert!(read(commands, "sim add 8D AT --bonus -2").is_ok());
+        assert!(read(commands, "sim set --plies end").is_ok());
+        assert!(read(commands, "sim prune 4 -1.5 0.01").is_ok());
         for typed in [
             "sim new --known ? --pass --part 1 2 --seed 7 --plies end",
             "endgame 8D AT --no-cuts --part 1 2 --no-estimates --first",
             "endgame --cuts --no-cuts",
         ] {
-            assert!(read(typed).is_ok(), "{typed}");
+            assert!(read(commands, typed).is_ok(), "{typed}");
         }
     }
 
@@ -1405,8 +1405,9 @@ mod tests {
     // seed
     #[test]
     fn position_takes_its_values_as_flags() {
+        let commands = &mut super::shell_commands();
         let board = "15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15";
-        assert!(read(&format!(
+        assert!(read(commands, &format!(
                 "position {board} --turn 2 --scores -5 98 --zeros 1 --passes 0 --exchanges 1 0 --seed 7"
             )).is_ok());
     }
@@ -1414,6 +1415,7 @@ mod tests {
     // gl, glw, glx, glu, and gs are gcg load and gcg save written short
     #[test]
     fn gcg_has_short_forms() {
+        let commands = &mut super::shell_commands();
         for (short, long) in [
             ("gl a.gcg", "gcg load a.gcg"),
             ("glw RSwBsyCj", "gcg load --woogles RSwBsyCj"),
@@ -1424,20 +1426,22 @@ mod tests {
             ("gs a.gcg -s", "gcg save a.gcg -s"),
         ] {
             assert_eq!(written(short), written(long), "{short}");
-            assert!(read(short).is_ok(), "{short}");
+            assert!(read(commands, short).is_ok(), "{short}");
         }
     }
 
     // quote takes a word starting with - as it is
     #[test]
     fn quote_takes_any_words() {
-        assert!(read("quote --x").is_ok());
+        let commands = &mut super::shell_commands();
+        assert!(read(commands, "quote --x").is_ok());
     }
 
     // new refuses a word that is no seed where its seed goes
     #[test]
     fn new_takes_same_as_a_switch() {
-        assert!(read("new same 7").is_err());
+        let commands = &mut super::shell_commands();
+        assert!(read(commands, "new same 7").is_err());
     }
 
     // l -s, list written short, takes its switch
@@ -1453,10 +1457,13 @@ mod tests {
     // with a flag's that steers, nor where the line gives its own
     #[test]
     fn move_runs_find_moves_spaced_or_joined() {
-        let runs = |line: &str| {
+        let commands = &mut super::shell_commands();
+        let mut runs = |line: &str| {
             let words = line.split(' ').map(String::from).collect::<Vec<_>>();
             let mut runs = Vec::new();
-            parse_with_runs(&words, &mut runs).ok().map(|_| runs)
+            parse_with_runs(commands, &words, &mut runs)
+                .ok()
+                .map(|_| runs)
         };
         assert_eq!(runs("endgame --only 3"), Some(vec![(2, 3, false)]));
         assert_eq!(runs("endgame --only=3"), Some(vec![(1, 2, false)]));
