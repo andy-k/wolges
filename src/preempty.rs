@@ -1499,6 +1499,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                to_win: false,
             },
         )
         .unwrap();

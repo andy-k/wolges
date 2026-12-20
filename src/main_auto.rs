@@ -229,6 +229,7 @@ fn do_it(
             endgame_search: None,
             emptying_search: None,
             exact_emptying: false,
+            to_win: false,
         },
     )?));
     if true {
