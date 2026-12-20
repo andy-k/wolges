@@ -38,7 +38,7 @@ cargo run --release --bin buildlex -- kwg --words alphagrams \
 ## Running
 
 ```
-cargo run --release
+cargo run --release -- --kwg CSW24.kwg --klv CSW24.klv2
 ```
 
 ## Quick start
