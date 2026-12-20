@@ -30,7 +30,7 @@ jobs:
     if: "!cancelled() && needs.merge.outputs.passed != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name != github.repository)"
     strategy:
       matrix:
-        os: '${{ fromJSON(github.event_name == ''workflow_dispatch'' && ''["macos-latest"]'' || ''["ubuntu-26.04", "windows-latest"]'') }}'
+        os: "${{ fromJSON(github.event_name == 'workflow_dispatch' && '[\"macos-latest\"]' || '[\"ubuntu-26.04\", \"windows-latest\"]') }}"
     runs-on: "${{ matrix.os }}"
     steps:
     - uses: actions/checkout@v7
