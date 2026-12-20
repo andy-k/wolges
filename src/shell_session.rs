@@ -17565,7 +17565,7 @@ pub(crate) mod tests {
         let first = every(&mut session);
         let (_, typed, shown, kept) = &first[0];
         assert!(typed.ends_with(" ONION"), "{typed}");
-        let best_line = format!("  1. p1 {shown}: rank 1, gap 0.000, best {shown} {kept}");
+        let best_line = format!("  1. player 1 {shown}: rank 1, gap 0.000, best {shown} {kept}");
         run(&mut session, &format!("play {typed}")).unwrap();
         run(&mut session, "rack OOLNINE").unwrap();
         let second = every(&mut session);
@@ -17579,7 +17579,7 @@ pub(crate) mod tests {
         let gap = second[0].0 - second[at].0;
         let (_, best_shown, best_kept) = (&second[0].1, &second[0].2, &second[0].3);
         let worse_line = format!(
-            "  2. p2 {}: rank {rank}, gap {gap:.3}, best {best_shown} {best_kept}",
+            "  2. player 2 {}: rank {rank}, gap {gap:.3}, best {best_shown} {best_kept}",
             second[at].2,
         );
         run(&mut session, &format!("play {}", second[at].1)).unwrap();
@@ -17606,7 +17606,7 @@ pub(crate) mod tests {
                 String::new(),
                 worse_line,
                 String::new(),
-                "  3. p1 Pass: not graded, its rack not known whole".to_string(),
+                "  3. player 1 Pass: not graded, its rack not known whole".to_string(),
                 "p1: 1 move graded, 0.000 below the best in all".to_string(),
                 "p1: best-play bingos missed: 0".to_string(),
                 format!("p2: 1 move graded, {gap:.3} below the best in all"),
@@ -17629,9 +17629,11 @@ pub(crate) mod tests {
                 .map(without_of)
                 .collect::<Vec<_>>(),
             [
-                format!("  1. p1 {shown_flipped}: rank 1, gap 0.000, best {shown_flipped} {kept}"),
                 format!(
-                    "  2. p2 {}: rank {rank}, gap {gap:.3}, best {best_flipped} {best_kept}",
+                    "  1. player 1 {shown_flipped}: rank 1, gap 0.000, best {shown_flipped} {kept}"
+                ),
+                format!(
+                    "  2. player 2 {}: rank {rank}, gap {gap:.3}, best {best_flipped} {best_kept}",
                     flipped(&second[at].2),
                 ),
             ],
