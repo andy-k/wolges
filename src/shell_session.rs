@@ -222,6 +222,12 @@ impl Turn {
         &self.after[from.map_or(0, |at| at + 1)..]
     }
 
+    // the rack it records its mover was known to hold: none for tiles no one
+    // saw
+    fn known_rack(&self) -> Option<&Vec<u8>> {
+        self.rack.as_ref().filter(|_| !self.hidden)
+    }
+
     // whether the game was declared over after it
     fn ended(&self) -> bool {
         self.since_withdrawn().contains(&After::End)
@@ -560,7 +566,7 @@ impl Game {
     // the rack the move after those shown was played from, where the game
     // records it: what the side to move there holds, given no other
     fn next_rack(&self) -> Option<&Vec<u8>> {
-        self.turns.get(self.at).and_then(|turn| turn.rack.as_ref())
+        self.turns.get(self.at).and_then(Turn::known_rack)
     }
 
     // how many first moves the game shares with a line, which is where they
@@ -4395,7 +4401,7 @@ impl Session {
                     if game.turns[last].after.pop().is_none() {
                         let turn = game.turns.pop().ok_or("nothing to undo")?;
                         game.at = last;
-                        game.rack = turn.rack;
+                        game.rack = turn.rack.filter(|_| !turn.hidden);
                     }
                     Ok(())
                 })?;
@@ -5929,7 +5935,12 @@ impl Session {
         for (i, turn) in game.turns.iter().enumerate() {
             let held = replay.ready_rack(&self.game_config, turn)?;
             let mover = replay.state.turn as usize;
-            let rack = self.rack_text(mover, &replay.state.players[mover].rack);
+            let rack = RackShown {
+                hidden: turn.hidden || self.tiles_hidden(mover),
+                alphabet: self.game_config.alphabet(),
+                rack: &replay.state.players[mover].rack,
+            }
+            .to_string();
             let board_snapshot = &movegen::BoardSnapshot::new(
                 &replay.state.board_tiles,
                 &self.game_config,
@@ -7664,7 +7675,7 @@ impl Session {
                         let next = game
                             .turns
                             .get(at + 1)
-                            .map_or(game.rack.as_ref(), |next| next.rack.as_ref());
+                            .map_or(game.rack.as_ref(), Turn::known_rack);
                         let held = match next {
                             Some(given) if *player != mover => given,
                             _ => &replay.state.players[*player].rack,
