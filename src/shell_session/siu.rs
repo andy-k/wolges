@@ -622,7 +622,7 @@ impl Session {
             .step::<false>(
                 (iterations, prune, memory, Some(&pause)),
                 stop,
-                &mut |_, _| Ok(()),
+                &mut |_, _| Ok(std::time::Duration::ZERO),
             )
             .map_err(said("bad-position"))
     }

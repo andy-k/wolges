@@ -468,7 +468,7 @@ impl Session {
             (None, false) => move_picker::Prune::Off,
         };
         let mut ticked = 0;
-        let mut look = |done: u64, left: usize| -> error::Returns<()> {
+        let mut look = |done: u64, left: usize| -> error::Returns<std::time::Duration> {
             use std::fmt::Write as _;
             let secs = t0.elapsed().as_secs();
             if !quiet && secs > ticked {
@@ -486,7 +486,7 @@ impl Session {
                 "{done} of {iterations} {}, {left} left in",
                 text::plural(&iterations, "iteration", "iterations")
             )?;
-            Ok(())
+            Ok(std::time::Duration::ZERO)
         };
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
         let stepped = (shell_sim.sim).step::<false>(

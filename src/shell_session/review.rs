@@ -342,7 +342,7 @@ impl Session {
                 Some(&pause),
             ),
             stop,
-            &mut |_, _| Ok(()),
+            &mut |_, _| Ok(std::time::Duration::ZERO),
         );
         let found = stepped.and_then(|_| {
             // each candidate with its mean equity and whether it rolled out at

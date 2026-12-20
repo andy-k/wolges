@@ -970,8 +970,10 @@ mod tests {
         prune: move_picker::Prune<'_>,
         stop: impl FnMut() -> bool,
     ) -> u64 {
-        sim.step::<LEAN>((max, prune, None, None), stop, &mut |_, _| Ok(()))
-            .unwrap()
+        sim.step::<LEAN>((max, prune, None, None), stop, &mut |_, _| {
+            Ok(std::time::Duration::ZERO)
+        })
+        .unwrap()
     }
 
     // up to max iterations, pruning none
