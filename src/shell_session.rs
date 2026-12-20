@@ -6013,24 +6013,24 @@ impl Session {
             };
             // what is said after the total: a challenge's bonus, the board's
             // score where it was misscored, every other word it formed (after
-            // its own), and taken back
+            // its own), and taken back, with the score it was played for
             let mut said = Vec::new();
             if let Some(bonus) = turn.bonus() {
                 said.push(format!("includes {bonus:+} after a challenge"));
             }
-            if turn.adjust() != 0 && !turn.withdrawn() {
-                // a pass or an exchange scores nothing on the board
-                let board = match &turn.play {
-                    movegen::Play::Place { score, .. } => score.descaled().raw(),
-                    movegen::Play::Exchange { .. } => 0,
-                };
+            // a pass or an exchange scores nothing on the board
+            let board = match &turn.play {
+                movegen::Play::Place { score, .. } => score.descaled().raw(),
+                movegen::Play::Exchange { .. } => 0,
+            };
+            if turn.adjust() != 0 {
                 said.push(format!("correct score is {board}"));
             }
             if !also.is_empty() {
                 said.push(format!("also {also}"));
             }
             if turn.withdrawn() {
-                said.push("withdrawn".to_string());
+                said.push(format!("withdrawn, scored {}", board + turn.adjust()));
             }
             let before = replay.state.players[mover].score.descaled().raw();
             replay.play_turn(&self.game_config, &mut rng, turn)?;
@@ -15770,7 +15770,7 @@ pub(crate) mod tests {
         }
         run(&mut session, "challenge").unwrap();
         let text = sheet(&mut session, 0);
-        let said = "p2: also ATEE; withdrawn; not in the lexicon: EEEE, ATEE";
+        let said = "p2: also ATEE; withdrawn, scored 10; not in the lexicon: EEEE, ATEE";
         assert_eq!(
             text.lines().nth(2),
             Some(&format!("   {said}")[..]),
