@@ -8056,7 +8056,8 @@ where
                 limits.room(&mut found.wins, 1)?;
                 limits.room(&mut found.draws, 1)?;
                 let _tiles = limits.reserve(bag.iter().map(|&count| count as usize).sum())?;
-                (found.hypotheses).push((tiles_of(bag), *ways, reported_split_margin(value)));
+                let hypothesis = (tiles_of(bag), ways.clone(), reported_split_margin(value));
+                (found.hypotheses).push(hypothesis);
                 found.wins.push(win);
                 found.draws.push(draws);
             }
@@ -8359,7 +8360,7 @@ where
         f: impl FnOnce(
             &mut BagSearch<'_, 'a, N, L, LEAN, G, JUMPS, ANY_SIDE>,
             &PegBagPosition,
-            &[(Vec<u8>, Vec<u8>, u64)],
+            &[(Vec<u8>, Vec<u8>, BigInt)],
             &mut LineRoom,
             &BagLimits,
         ) -> error::Returns<T>,
@@ -8662,9 +8663,10 @@ where
             } else {
                 let mut stopped = false;
                 let arena = &mut arenas[0];
+                let all = deals_in(splits).max(BigInt::from(1i8));
                 let mut beat = (*cuts && !state.reached.is_empty()).then(|| {
                     let best = peg_bag_best(&state.reached, &state.valued);
-                    halves_down(state.valued[best].as_ref().unwrap().win, splits)
+                    halves_down(state.valued[best].as_ref().unwrap().win, &all)
                 });
                 while let Some(&i) = state.order.get(state.next) {
                     limits.moves.set(Some((state.next, state.order.len())));
@@ -8726,7 +8728,7 @@ where
                         splits,
                         &at,
                         play,
-                        (score_diff, beat, above),
+                        (score_diff, beat.as_ref(), above),
                         (order, &mut shares),
                         (found, kept),
                     ) {
@@ -8738,8 +8740,10 @@ where
                                 drop(std::mem::take(kept));
                             }
                             if *cuts {
-                                let halves = halves_down(value.win, splits);
-                                beat = Some(beat.map_or(halves, |beat| beat.max(halves)));
+                                let halves = halves_down(value.win, &all);
+                                if beat.as_ref().is_none_or(|beat| *beat < halves) {
+                                    beat = Some(halves);
+                                }
                                 if state.split_order.is_empty() && !value.cut {
                                     let found = &state.split_found;
                                     let order = &mut state.split_order;
@@ -8866,6 +8870,7 @@ where
             AtomicBool, AtomicU64, AtomicUsize,
             Ordering::{AcqRel, Relaxed},
         };
+        use std::sync::{Mutex, PoisonError};
         let PegBagRoot {
             splits,
             at,
@@ -8919,7 +8924,7 @@ where
             tasks * (std::mem::size_of::<usize>() + std::mem::size_of::<HandOver>())
                 + rest
                     * (std::mem::size_of::<AtomicUsize>()
-                        + 2 * std::mem::size_of::<AtomicU64>()
+                        + 2 * std::mem::size_of::<Mutex<BigInt>>()
                         + std::mem::size_of::<AtomicBool>()),
         ) else {
             return Ok(true); // stopped, nothing valued
@@ -8942,29 +8947,38 @@ where
             .map(|&i| AtomicUsize::new(kept[i].iter().filter(|cell| cell.is_none()).count()))
             .collect::<Vec<_>>();
         let moves_valued = AtomicUsize::new(state.reached.len());
-        let all = splits.iter().map(|split| split.2).sum::<u64>().max(1);
+        let all = deals_in(splits).max(BigInt::from(1i8));
+        let most_of_all = BigInt::product(&all, 2);
         state.lost.clear();
-        state.lost.resize_with(rest, || AtomicU64::new(0));
+        state.lost.resize_with(rest, || Mutex::new(BigInt::zero()));
         state.won.clear();
-        state.won.resize_with(rest, || AtomicU64::new(0));
+        state.won.resize_with(rest, || Mutex::new(BigInt::zero()));
         state.cut.clear();
         state.cut.resize_with(rest, || AtomicBool::new(false));
-        let (lost, won, cut) = (&state.lost[..], &state.won[..], &state.cut[..]);
         for (m, &i) in state.order[base..].iter().enumerate() {
-            for (split, saved) in splits.iter().zip(&kept[i]) {
+            for ((_, _, ways), saved) in splits.iter().zip(&kept[i]) {
                 if let Some((_, win, _)) = *saved {
-                    let ways = split.2;
-                    lost[m].fetch_add(2 * ways - halves_up(win, ways), Relaxed);
-                    won[m].fetch_add((win * (2 * ways) as f64).floor() as u64, Relaxed);
+                    let lost = state.lost[m]
+                        .get_mut()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    lost.add(&BigInt::product(ways, 2).minus(&halves_up(win, ways)));
+                    let won = state.won[m]
+                        .get_mut()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    won.add(&halves_down(win, ways));
                 }
             }
         }
-        let beat = AtomicU64::new(if cuts && !state.reached.is_empty() {
+        let (lost, won, cut) = (&state.lost[..], &state.won[..], &state.cut[..]);
+        let beat = Mutex::new(if cuts && !state.reached.is_empty() {
             let best = peg_bag_best(&state.reached, &state.valued);
-            halves_down(state.valued[best].as_ref().unwrap().win, splits)
+            halves_down(state.valued[best].as_ref().unwrap().win, &all)
         } else {
-            0
+            BigInt::zero()
         });
+        fn held(deals: &Mutex<BigInt>) -> std::sync::MutexGuard<'_, BigInt> {
+            deals.lock().unwrap_or_else(PoisonError::into_inner)
+        }
         let stop = AtomicBool::new(false);
         // any thread's memory limit stopped it
         let refused = AtomicBool::new(false);
@@ -8999,8 +9013,8 @@ where
                 };
                 let (m, s) = (task / num_splits, task % num_splits);
                 if cuts {
-                    let most = 2 * all - lost[m].load(Relaxed);
-                    if cut[m].load(Relaxed) || most < beat.load(Relaxed) {
+                    let most = most_of_all.minus(&held(&lost[m]));
+                    if cut[m].load(Relaxed) || most < *held(&beat) {
                         cut[m].store(true, Relaxed);
                         continue;
                     }
@@ -9029,14 +9043,17 @@ where
                     Ok((value, win)) => {
                         let took = limits.t0.elapsed().saturating_sub(began);
                         mine.push((task, value, win, search.exact, took));
-                        let ways = splits[s].2;
-                        lost[m].fetch_add(2 * ways - halves_up(win, ways), Relaxed);
-                        let down = (win * (2 * ways) as f64).floor() as u64;
-                        won[m].fetch_add(down, Relaxed);
+                        let ways = &splits[s].2;
+                        held(&lost[m]).add(&BigInt::product(ways, 2).minus(&halves_up(win, ways)));
+                        held(&won[m]).add(&halves_down(win, ways));
                         if unvalued[m].fetch_sub(1, AcqRel) == 1 {
                             moves_valued.fetch_add(1, Relaxed);
                             if cuts && !cut[m].load(Relaxed) {
-                                beat.fetch_max(won[m].load(Relaxed), Relaxed);
+                                let halves = held(&won[m]).clone();
+                                let mut beat = held(&beat);
+                                if *beat < halves {
+                                    *beat = halves;
+                                }
                             }
                         }
                     }
@@ -9256,16 +9273,16 @@ where
             if cut[m].load(Relaxed) && !per_split.iter().all(Option::is_some) {
                 let exact =
                     (per_split.iter()).all(|found| found.as_ref().is_none_or(|found| found.2));
-                let (mut win, mut marg, mut total) = (0.0, 0.0, 0u64);
+                let (mut win, mut marg, mut total) = (0.0, 0.0, BigInt::zero());
                 for ((_, _, ways), found) in splits.iter().zip(per_split.iter()) {
                     if let Some((value, chance, _)) = found {
-                        win += *ways as f64 * chance;
-                        marg += *ways as f64 * value;
-                        total += ways;
+                        win += ways.as_f64() * chance;
+                        marg += ways.as_f64() * value;
+                        total.add(ways);
                     }
                 }
-                let most = (win + (all - total) as f64) / all as f64;
-                let mean = peg_bag_value(win, marg, total, exact)?;
+                let most = (win + all.minus(&total).as_f64()) / all.as_f64();
+                let mean = peg_bag_value(win, marg, &total, exact)?;
                 state.valued[i] = Some(PegBagValue {
                     win: most,
                     cut: true,
@@ -9277,14 +9294,14 @@ where
                 drop(std::mem::take(per_split));
             } else if per_split.iter().all(Option::is_some) {
                 let exact = (per_split.iter()).all(|found| found.as_ref().unwrap().2);
-                let (mut win, mut marg, mut total) = (0.0, 0.0, 0u64);
+                let (mut win, mut marg, mut total) = (0.0, 0.0, BigInt::zero());
                 for ((_, _, ways), found) in splits.iter().zip(per_split.iter()) {
                     let (value, chance, _) = found.unwrap();
-                    win += *ways as f64 * chance;
-                    marg += *ways as f64 * value;
-                    total += ways;
+                    win += ways.as_f64() * chance;
+                    marg += ways.as_f64() * value;
+                    total.add(ways);
                 }
-                let value = peg_bag_value(win, marg, total, exact)?;
+                let value = peg_bag_value(win, marg, &total, exact)?;
                 state.pass_exact &= value.exact;
                 state.valued[i] = Some(value);
                 state.reached.push(i);
@@ -9441,7 +9458,7 @@ where
     Arm<LEAN>: ArmPool,
 {
     position: PegBagPosition,
-    splits: Vec<(Vec<u8>, Vec<u8>, u64)>,
+    splits: Vec<(Vec<u8>, Vec<u8>, BigInt)>,
     moves_at: (Vec<u8>, Vec<u8>), // the whole's first split, for root moves
     part: (usize, usize),
     estimates: bool,
@@ -9770,7 +9787,7 @@ where
         position: &PegBagPosition,
         (k, n): (usize, usize),
         memory: Option<&MemoryLimit>,
-        splits: &mut Vec<(Vec<u8>, Vec<u8>, u64)>,
+        splits: &mut Vec<(Vec<u8>, Vec<u8>, BigInt)>,
         moves_at: &mut (Vec<u8>, Vec<u8>),
         lists: &mut SplitLists,
     ) -> error::Returns<bool> {
@@ -9812,7 +9829,7 @@ where
         drop(walking);
         let kept = num_splits / n + usize::from(k < num_splits % n);
         let bytes = (kept.saturating_add(1))
-            .saturating_mul(std::mem::size_of::<(Vec<u8>, Vec<u8>, u64)>() + rack_len + counts)
+            .saturating_mul(std::mem::size_of::<(Vec<u8>, Vec<u8>, BigInt)>() + rack_len + counts)
             .saturating_add(walk);
         let Some(_splits) = reserve_in(memory, bytes) else {
             return Ok(false);
@@ -9840,12 +9857,12 @@ where
             }
             if i % n == k {
                 if at == splits.len() {
-                    splits.push((Vec::new(), Vec::new(), ways));
+                    splits.push((Vec::new(), Vec::new(), BigInt::zero()));
                 }
                 let split = &mut splits[at];
                 rack(rest, &mut split.0);
                 counted(bag, &mut split.1);
-                split.2 = ways;
+                split.2.clone_from(ways);
                 at += 1;
             }
             i += 1;
@@ -9874,11 +9891,8 @@ where
 
     // the splits each move is valued over, and the deals giving them
     #[inline(always)]
-    pub fn splits(&self) -> (usize, u64) {
-        (
-            self.splits.len(),
-            self.splits.iter().map(|split| split.2).sum(),
-        )
+    pub fn splits(&self) -> (usize, BigInt) {
+        (self.splits.len(), deals_in(&self.splits))
     }
 
     // the pass under way: the moves it has valued, of all it values; none
@@ -9944,10 +9958,12 @@ where
     // each deal's bag drawn in each order of its tiles, every tile told apart,
     // so that a move's share of wins times these is the orders it wins, a tie
     // counted half (a whole or half count)
-    pub fn bag_orders(&self) -> u64 {
-        let (_, deals) = self.splits();
-        let bag = self.position.bag_size as u64;
-        (1..=bag).fold(deals, u64::saturating_mul)
+    pub fn bag_orders(&self) -> BigInt {
+        let (_, mut orders) = self.splits();
+        for n in 1..=self.position.bag_size {
+            orders = BigInt::product(&orders, n as i128);
+        }
+        orders
     }
 
     // whether the search's model is a reply model (Adversarial, Cooperative),
@@ -9987,7 +10003,7 @@ where
         &mut self,
         class: usize,
         from: usize,
-        mut f: impl FnMut(usize, &[u8], &[u8], u64, u64) -> bool,
+        mut f: impl FnMut(usize, &[u8], &[u8], u64, &BigInt) -> bool,
     ) {
         let LineRoom {
             group,
@@ -10015,7 +10031,7 @@ where
                     let told = (orders_of(group) as u64).saturating_mul(apart);
                     first_order(left, tail);
                     loop {
-                        if at >= from && !f(at, first, tail, told, *deals) {
+                        if at >= from && !f(at, first, tail, told, deals) {
                             return;
                         }
                         at += 1;
@@ -10038,7 +10054,7 @@ where
             let Some(&outcome) = outcomes.get(at) else {
                 return false;
             };
-            let weight = (told as f64) * (deals as f64);
+            let weight = (told as f64) * deals.as_f64();
             won += match outcome {
                 b'W' => weight,
                 b'T' => weight / 2.0,
@@ -10343,10 +10359,10 @@ fn value_root_move<
     const ANY_SIDE: bool,
 >(
     search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
-    splits: &[(Vec<u8>, Vec<u8>, u64)],
+    splits: &[(Vec<u8>, Vec<u8>, BigInt)],
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
-    (score_diff, beat, above): (f64, Option<u64>, Option<AboveBest<'_>>),
+    (score_diff, beat, above): (f64, Option<&BigInt>, Option<AboveBest<'_>>),
     (order, shares): (&[usize], &mut ReplyShares),
     (found, kept): (&mut Vec<(f64, f64)>, &mut [Option<RootSplitValue>]),
 ) -> error::Returns<PegBagValue>
@@ -10389,17 +10405,17 @@ where
                     cut: true,
                 });
             };
-            let ways = split.2;
+            let ways = &split.2;
             return peg_bag_value(
-                ways as f64 * chance,
-                ways as f64 * value,
+                ways.as_f64() * chance,
+                ways.as_f64() * value,
                 ways,
                 search.exact,
             );
         }
     }
-    let (mut win, mut marg, mut total, mut won) = (0.0, 0.0, 0u64, 0u64);
-    let all = splits.iter().map(|split| split.2).sum::<u64>().max(1);
+    let (mut win, mut marg, mut total, mut won) = (0.0, 0.0, BigInt::zero(), BigInt::zero());
+    let all = deals_in(splits).max(BigInt::from(1i8));
     found.clear();
     search.limits.room(found, splits.len())?;
     found.resize(splits.len(), (0.0, 0.0));
@@ -10408,9 +10424,14 @@ where
         let split = &splits[s];
         // in halves of a deal: a won split rounds up and the best's share
         // down, so a move whose share could tie the best is kept
-        let most = (win + (all - total) as f64) / all as f64;
-        if beat.is_some_and(|beat| won + 2 * (all - total) < beat) {
-            let mean = peg_bag_value(win, marg, total, search.exact)?;
+        let left = all.minus(&total);
+        let most = (win + left.as_f64()) / all.as_f64();
+        if beat.is_some_and(|beat| {
+            let mut most = BigInt::product(&left, 2);
+            most.add(&won);
+            most < *beat
+        }) {
+            let mean = peg_bag_value(win, marg, &total, search.exact)?;
             return Ok(PegBagValue {
                 win: most,
                 cut: true,
@@ -10434,18 +10455,18 @@ where
             None => value_root_split(search, (split, s), at, play, score_diff, None)?,
         };
         found[s] = (value, chance);
-        let ways = split.2;
-        won += halves_up(chance, ways);
-        win += ways as f64 * chance;
-        marg += ways as f64 * value;
-        total += ways;
+        let ways = &split.2;
+        won.add(&halves_up(chance, ways));
+        win += ways.as_f64() * chance;
+        marg += ways.as_f64() * value;
+        total.add(ways);
     }
     let (mut win, mut marg) = (0.0, 0.0);
     for (split, &(value, chance)) in splits.iter().zip(found.iter()) {
-        win += split.2 as f64 * chance;
-        marg += split.2 as f64 * value;
+        win += split.2.as_f64() * chance;
+        marg += split.2.as_f64() * value;
     }
-    peg_bag_value(win, marg, total, search.exact)
+    peg_bag_value(win, marg, &total, search.exact)
 }
 
 // a move's value under a reply model (BagSearch::reply_node) over the splits,
@@ -10462,7 +10483,7 @@ fn value_root_reply<
     const ANY_SIDE: bool,
 >(
     search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
-    splits: &[(Vec<u8>, Vec<u8>, u64)],
+    splits: &[(Vec<u8>, Vec<u8>, BigInt)],
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
     score_diff: f64,
@@ -10539,7 +10560,7 @@ fn value_root_split<
     const ANY_SIDE: bool,
 >(
     search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
-    ((opp_rack, bag, _), s): (&(Vec<u8>, Vec<u8>, u64), usize),
+    ((opp_rack, bag, _), s): (&(Vec<u8>, Vec<u8>, BigInt), usize),
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
     score_diff: f64,
@@ -10588,7 +10609,7 @@ where
         let mut sums = SplitSums {
             value: 0.0,
             win: 0.0,
-            total: 0,
+            total: BigInt::zero(),
             v: 0.0,
             w: 0.0,
             orders: 0,
@@ -10654,12 +10675,15 @@ where
                     grouped = next_group(rest, group);
                 }
                 let n = sums.orders as f64;
-                sums.value += ways as f64 * sums.v / n;
-                sums.win += ways as f64 * sums.w / n;
-                sums.total += ways;
+                sums.value += ways.as_f64() * sums.v / n;
+                sums.win += ways.as_f64() * sums.w / n;
+                sums.total.add(&ways);
                 more = next_draw(bag, drawn);
             }
-            Ok((sums.value / sums.total as f64, sums.win / sums.total as f64))
+            Ok((
+                sums.value / sums.total.as_f64(),
+                sums.win / sums.total.as_f64(),
+            ))
         })();
         let paused = match &found {
             Err(_) if search.limits.stopped.get() => Some((
@@ -10694,7 +10718,7 @@ fn value_root_splits_above<
     const ANY_SIDE: bool,
 >(
     search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
-    splits: &[(Vec<u8>, Vec<u8>, u64)],
+    splits: &[(Vec<u8>, Vec<u8>, BigInt)],
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
     score_diff: f64,
@@ -10725,17 +10749,17 @@ where
             break;
         }
     }
-    let (mut win, mut marg, mut total) = (0.0, 0.0, 0u64);
+    let (mut win, mut marg, mut total) = (0.0, 0.0, BigInt::zero());
     if !high {
         for (split, &(value, _)) in splits.iter().zip(best) {
             let most = from(value) - 1.0 + score_diff;
-            win += split.2 as f64 * beats(most, 0.0);
-            marg += split.2 as f64 * most;
-            total += split.2;
+            win += split.2.as_f64() * beats(most, 0.0);
+            marg += split.2.as_f64() * most;
+            total.add(&split.2);
         }
         return Ok(Some(PegBagValue {
             cut: true,
-            ..peg_bag_value(win, marg, total, search.exact)?
+            ..peg_bag_value(win, marg, &total, search.exact)?
         }));
     }
     found.clear();
@@ -10743,11 +10767,11 @@ where
     for (s, split) in splits.iter().enumerate() {
         let (value, chance) = value_root_split(search, (split, s), at, play, score_diff, None)?;
         found.push((value, chance));
-        win += split.2 as f64 * chance;
-        marg += split.2 as f64 * value;
-        total += split.2;
+        win += split.2.as_f64() * chance;
+        marg += split.2.as_f64() * value;
+        total.add(&split.2);
     }
-    Ok(Some(peg_bag_value(win, marg, total, search.exact)?))
+    Ok(Some(peg_bag_value(win, marg, &total, search.exact)?))
 }
 
 fn least_margin_past(value: f64, offset: f64, below: bool) -> f64 {
@@ -10765,7 +10789,7 @@ fn value_root_split_from<
     const ANY_SIDE: bool,
 >(
     search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
-    (opp_rack, bag, _): &(Vec<u8>, Vec<u8>, u64),
+    (opp_rack, bag, _): &(Vec<u8>, Vec<u8>, BigInt),
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
     score_diff: f64,
@@ -10822,7 +10846,7 @@ where
         };
         draws.push(PegBagDraw {
             tiles: tiles_of(drawn),
-            ways,
+            ways: ways.clone(),
             margin: reported_split_margin(value + score_diff),
             win: 0.0,
         });
@@ -10851,23 +10875,35 @@ fn tiles_of(tally: &[u8]) -> Vec<u8> {
     tiles
 }
 
-fn halves_up(chance: f64, ways: u64) -> u64 {
-    (chance * (2 * ways) as f64).ceil() as u64
+// the deals these splits give
+fn deals_in(splits: &[Split]) -> BigInt {
+    let mut deals = BigInt::zero();
+    for (_, _, ways) in splits {
+        deals.add(ways);
+    }
+    deals
 }
 
-fn halves_down(share: f64, splits: &[(Vec<u8>, Vec<u8>, u64)]) -> u64 {
-    let all = splits.iter().map(|split| split.2).sum::<u64>().max(1);
-    (share * (2 * all) as f64).floor() as u64
+// a chance of these deals in halves of a deal, rounded up (all of them past an
+// f64's range)
+fn halves_up(chance: f64, ways: &BigInt) -> BigInt {
+    let twice = BigInt::product(ways, 2);
+    BigInt::of_f64((chance * twice.as_f64()).ceil()).unwrap_or(twice)
+}
+
+// the same rounded down (none past an f64's range)
+fn halves_down(chance: f64, ways: &BigInt) -> BigInt {
+    BigInt::of_f64((chance * BigInt::product(ways, 2).as_f64()).floor()).unwrap_or(BigInt::zero())
 }
 
 // a move's value, summed over its splits weighed by the deals giving them, and
 // whether every endgame valuing it was exact
-fn peg_bag_value(win: f64, marg: f64, total: u64, exact: bool) -> error::Returns<PegBagValue> {
+fn peg_bag_value(win: f64, marg: f64, total: &BigInt, exact: bool) -> error::Returns<PegBagValue> {
     // a part given no split (PegBagProgress::part) has no deals to weigh
-    let total = total.max(1);
-    let marg = marg / total as f64;
+    let total = total.as_f64().max(1.0);
+    let marg = marg / total;
     Ok(PegBagValue {
-        win: win / total as f64,
+        win: win / total,
         marg,
         expected_margin: checked_expected_margin(marg)?,
         exact,
@@ -10879,7 +10915,7 @@ fn peg_bag_value(win: f64, marg: f64, total: u64, exact: bool) -> error::Returns
 // other's rack, the bag, and the deals that give it), the position a split
 // makes (at), the mover's lead, and the threads' arenas
 struct PegBagRoot<'r, At: Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()> + Sync> {
-    splits: &'r [(Vec<u8>, Vec<u8>, u64)],
+    splits: &'r [(Vec<u8>, Vec<u8>, BigInt)],
     at: &'r At,
     score_diff: f64,
     arenas: &'r mut Vec<BagArena>, // each thread's, kept by PegBagProgress
@@ -10932,8 +10968,8 @@ struct PegBagState<P> {
     best_splits: Vec<(f64, f64)>,
     best_splits_of: Option<usize>,
     others: (u64, u64),
-    lost: Vec<std::sync::atomic::AtomicU64>,
-    won: Vec<std::sync::atomic::AtomicU64>,
+    lost: Vec<std::sync::Mutex<BigInt>>,
+    won: Vec<std::sync::Mutex<BigInt>>,
     cut: Vec<std::sync::atomic::AtomicBool>,
 }
 
@@ -11198,7 +11234,7 @@ struct PegBagValue {
 // draw the move makes there (draws), all in the splits' order
 #[derive(Default, PartialEq)]
 pub struct PegBagRows {
-    pub hypotheses: Vec<(Vec<u8>, u64, equity::Equity)>,
+    pub hypotheses: Vec<(Vec<u8>, BigInt, equity::Equity)>,
     pub wins: Vec<f64>,
     pub draws: Vec<Vec<PegBagDraw>>,
 }
@@ -11382,7 +11418,7 @@ impl WalkRoom {
 // what peg_orders walks: the position, its splits, and the move
 type Asked<'a> = (
     &'a PegBagPosition,
-    &'a [(Vec<u8>, Vec<u8>, u64)],
+    &'a [(Vec<u8>, Vec<u8>, BigInt)],
     &'a movegen::Play,
 );
 
@@ -11672,7 +11708,7 @@ fn outcome_worth(outcome: u8) -> u8 {
 fn reply_items(
     r: &mut ReplyRoom,
     (limits, table): (&BagLimits, &Table),
-    splits: &[(Vec<u8>, Vec<u8>, u64)],
+    splits: &[(Vec<u8>, Vec<u8>, BigInt)],
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     class: usize,
 ) -> error::Returns<()> {
@@ -11715,7 +11751,7 @@ fn reply_items(
         let mut more = under_way || first_group(bag, class.min(bag_len_of(bag)), group);
         while more {
             let told = (orders_of(group) as u64).saturating_mul(apart);
-            let weight = told as f64 * *deals as f64;
+            let weight = told as f64 * deals.as_f64();
             left.clear();
             left.extend(bag.iter().zip(group.iter()).map(|(&b, &g)| b - g));
             if !under_way {
@@ -11798,7 +11834,7 @@ impl std::fmt::Display for PegBagRowsMissing {
 #[derive(PartialEq)]
 pub struct PegBagDraw {
     pub tiles: Vec<u8>,
-    pub ways: u64,
+    pub ways: BigInt,
     pub margin: equity::Equity,
     pub win: f64,
 }
@@ -11970,18 +12006,15 @@ fn scoreless_turns_end(
 // i32
 #[derive(Default)]
 struct PegOutcomes {
-    deals: u64,
+    deals: u128,
     wins: f64,
     margin: f64,
 }
 
 impl PegOutcomes {
     #[inline]
-    fn record(&mut self, weight: u32, margin: i64) -> error::Returns<()> {
-        self.deals = self
-            .deals
-            .checked_add(u64::from(weight))
-            .ok_or("deal count is out of range")?;
+    fn record(&mut self, weight: u32, margin: i64) {
+        self.deals += u128::from(weight);
         let weight = f64::from(weight);
         self.wins += weight
             * match margin.cmp(&0) {
@@ -11990,7 +12023,6 @@ impl PegOutcomes {
                 std::cmp::Ordering::Less => 0.0,
             };
         self.margin += weight * margin as f64;
-        Ok(())
     }
 
     #[inline]
@@ -12010,17 +12042,340 @@ pub fn peg_aggregate(
 ) -> error::Returns<(f64, equity::Equity)> {
     let mut outcomes = PegOutcomes::default();
     for &(weight, value) in hypotheses {
-        outcomes.record(weight, i64::from(value.raw()))?;
+        outcomes.record(weight, i64::from(value.raw()));
     }
     let (win, margin) = outcomes.averages();
     Ok((win, checked_expected_margin(margin)?))
 }
 
-// how many ways there are to choose k of n alike tiles, a deal telling them
-// apart (each step's product divides exactly: it is C(n, i + 1) times i + 1)
+// an integer as wide as it needs to be: small while it fits an i128 (limbs
+// empty), else two's complement in u64 limbs, the least first, with no top
+// limb that only repeats the sign of the one below (small then 0)
+#[derive(PartialEq, Eq)]
+pub struct BigInt {
+    small: i128,
+    limbs: Vec<u64>,
+}
+
+impl Clone for BigInt {
+    fn clone(&self) -> Self {
+        Self {
+            small: self.small,
+            limbs: self.limbs.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.small = source.small;
+        self.limbs.clone_from(&source.limbs);
+    }
+}
+
+impl From<i128> for BigInt {
+    fn from(small: i128) -> Self {
+        Self {
+            small,
+            limbs: Vec::new(),
+        }
+    }
+}
+
+impl From<i8> for BigInt {
+    fn from(small: i8) -> Self {
+        i128::from(small).into()
+    }
+}
+
+impl Ord for BigInt {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering::{Greater, Less};
+        match (self.limbs.is_empty(), other.limbs.is_empty()) {
+            (true, true) => self.small.cmp(&other.small),
+            (true, false) => [Less, Greater][(other.sign() & 1) as usize],
+            (false, true) => [Greater, Less][(self.sign() & 1) as usize],
+            (false, false) => {
+                let negative = self.sign();
+                let by_len = self.limbs.len().cmp(&other.limbs.len());
+                (other.sign().cmp(&negative))
+                    .then(if negative == 0 {
+                        by_len
+                    } else {
+                        by_len.reverse()
+                    })
+                    .then_with(|| self.limbs.iter().rev().cmp(other.limbs.iter().rev()))
+            }
+        }
+    }
+}
+
+impl PartialOrd for BigInt {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+// every bit set where limbs end negative, else none
 #[inline(always)]
-fn binom(n: usize, k: usize) -> u64 {
-    (0..k).fold(1u64, |ways, i| ways * (n - i) as u64 / (i + 1) as u64)
+fn sign_of(limbs: &[u64]) -> u64 {
+    limbs.last().map_or(0, |&top| ((top as i64) >> 63) as u64)
+}
+
+impl BigInt {
+    pub(crate) fn zero() -> Self {
+        0i8.into()
+    }
+
+    // a times m
+    pub fn product(a: &Self, m: i128) -> Self {
+        let mut big = Self::zero();
+        big.add_product(a, m);
+        big
+    }
+
+    // self plus other
+    #[inline(always)]
+    fn add(&mut self, other: &Self) {
+        if self.limbs.is_empty()
+            && other.limbs.is_empty()
+            && let Some(sum) = self.small.checked_add(other.small)
+        {
+            self.small = sum;
+            return;
+        }
+        self.add_product(other, 1);
+    }
+
+    // self less other, or zero where other is more
+    fn minus(&self, other: &Self) -> Self {
+        if self <= other {
+            return Self::zero();
+        }
+        let mut left = self.clone();
+        left.add_product(other, -1);
+        left
+    }
+
+    // as a usize (0 or more), usize::MAX past it
+    #[inline(always)]
+    fn saturated(&self) -> usize {
+        match self.limbs.is_empty() {
+            true => usize::try_from(self.small).unwrap_or(usize::MAX),
+            false => usize::MAX,
+        }
+    }
+
+    // the limbs of its absolute value, least first: as they are, or, where
+    // negative, flipped plus one
+    fn magnitude(&self) -> impl Iterator<Item = u64> + Clone + '_ {
+        let flip = self.sign();
+        (self.limbs.iter()).scan(flip & 1, move |carry, &limb| {
+            let (m, over) = (limb ^ flip).overflowing_add(*carry);
+            *carry = u64::from(over);
+            Some(m)
+        })
+    }
+
+    // the nearest f64 (infinite past its range)
+    #[inline(always)]
+    pub fn as_f64(&self) -> f64 {
+        if self.limbs.is_empty() {
+            return self.small as f64;
+        }
+        self.wide_f64()
+    }
+
+    #[cold]
+    fn wide_f64(&self) -> f64 {
+        // the two limbs from the highest not zero, the lowest bit set if any
+        // limb under them is not zero, round as the whole does
+        let magnitude = self.magnitude();
+        let top =
+            (magnitude.clone().enumerate()).fold(1, |top, (at, m)| if m != 0 { at } else { top });
+        let below = top - 1;
+        let (mut wide, mut sticky) = (0u128, false);
+        for (at, m) in magnitude.enumerate().take(top + 1) {
+            if at < below {
+                sticky |= m != 0;
+            } else {
+                wide |= u128::from(m) << (64 * (at - below));
+            }
+        }
+        let x = (wide | u128::from(sticky)) as f64 * 2f64.powi(64 * below as i32);
+        if self.sign() == 0 { x } else { -x }
+    }
+
+    // a whole f64 of 0 or more, as an integer; none if not finite
+    fn of_f64(x: f64) -> Option<Self> {
+        // i128::MAX and u128::MAX round up to 2^127 and 2^128
+        if x < i128::MAX as f64 {
+            return Some((x as i128).into());
+        }
+        if !x.is_finite() {
+            return None;
+        }
+        // x over 2^64 as often as it takes to be under 2^128, still whole
+        let (mut top, mut below) = (x, 0);
+        while top >= u128::MAX as f64 {
+            top /= u64::MAX as f64;
+            below += 1;
+        }
+        let mut limbs = vec![0u64; below + 3];
+        limbs[below] = top as u128 as u64;
+        limbs[below + 1] = (top as u128 >> 64) as u64;
+        let mut big = Self { small: 0, limbs };
+        big.trim();
+        Some(big)
+    }
+
+    #[inline(always)]
+    fn sign(&self) -> u64 {
+        sign_of(&self.limbs)
+    }
+
+    // small moved into limbs, where it is not there already
+    fn spill(&mut self) {
+        if self.limbs.is_empty() {
+            let small = std::mem::take(&mut self.small);
+            self.limbs.extend([small as u64, (small >> 64) as u64]);
+        }
+    }
+
+    // the limbs with no top limb that repeats the sign below, back in small
+    // where they fit it
+    fn trim(&mut self) {
+        while let Some(&top) = self.limbs.last() {
+            let len = self.limbs.len();
+            if top != sign_of(&self.limbs[..len - 1]) {
+                break;
+            }
+            self.limbs.pop();
+        }
+        if self.limbs.len() <= 2 {
+            let high = self.limbs.get(1).map_or(self.sign(), |&high| high);
+            let low = self.limbs.first().map_or(0, |&low| low);
+            self.small = i128::from(high as i64) << 64 | i128::from(low);
+            self.limbs.clear();
+        }
+    }
+
+    // self plus a times m: in small while the checked product and sum fit,
+    // else in as many limbs as the sum can need, a part subtracted added as
+    // its complement plus one
+    pub(crate) fn add_product(&mut self, a: &Self, m: i128) {
+        if self.limbs.is_empty()
+            && a.limbs.is_empty()
+            && let Some(sum) = (a.small.checked_mul(m)).and_then(|p| self.small.checked_add(p))
+        {
+            self.small = sum;
+            return;
+        }
+        self.spill();
+        let a_small = [a.small as u64, (a.small >> 64) as u64];
+        let a_limbs = if a.limbs.is_empty() {
+            &a_small[..]
+        } else {
+            &a.limbs[..]
+        };
+        let len = self.limbs.len().max(a_limbs.len() + 2) + 1;
+        self.limbs.resize(len, self.sign());
+        let a_sign = sign_of(a_limbs);
+        let negative = m < 0;
+        let flip = 0u64.wrapping_sub(u64::from(negative));
+        let m = m.unsigned_abs();
+        for (shift, factor) in [(0, m as u64), (1, (m >> 64) as u64)] {
+            if factor == 0 {
+                continue;
+            }
+            let (mut carry, mut sum_carry) = (0u64, negative);
+            let from_a = a_limbs.iter().copied().chain(std::iter::repeat(a_sign));
+            for (to, limb) in self.limbs[shift..].iter_mut().zip(from_a) {
+                let wide = u128::from(limb) * u128::from(factor) + u128::from(carry);
+                carry = (wide >> 64) as u64;
+                let (sum, over) = to.overflowing_add(wide as u64 ^ flip);
+                let (sum, over_again) = sum.overflowing_add(u64::from(sum_carry));
+                *to = sum;
+                sum_carry = over | over_again;
+            }
+        }
+        self.trim();
+    }
+
+    // this (never negative) times n choose k, as this times n choose i becomes
+    // this times n choose i + 1 by times n - i, then over i + 1 (exact): in
+    // small while the checked product fits, else in limbs
+    fn times_choose(mut self, n: u64, k: u64) -> Self {
+        let k = k.min(n - k);
+        let mut i = 0;
+        while i < k && self.limbs.is_empty() {
+            match self.small.checked_mul(i128::from(n - i)) {
+                Some(product) => {
+                    self.small = product / i128::from(i + 1);
+                    i += 1;
+                }
+                None => self.spill(),
+            }
+        }
+        for i in i..k {
+            let mut carry = 0u64;
+            for limb in &mut self.limbs {
+                let wide = u128::from(*limb) * u128::from(n - i) + u128::from(carry);
+                *limb = wide as u64;
+                carry = (wide >> 64) as u64;
+            }
+            self.limbs.extend([carry, 0]);
+            let mut rest = 0u128;
+            for limb in self.limbs.iter_mut().rev() {
+                let wide = rest << 64 | u128::from(*limb);
+                *limb = (wide / u128::from(i + 1)) as u64;
+                rest = wide % u128::from(i + 1);
+            }
+            while self.limbs.len() > 2
+                && self.limbs.last() == Some(&0)
+                && self.limbs[self.limbs.len() - 2] >> 63 == 0
+            {
+                self.limbs.pop();
+            }
+        }
+        if !self.limbs.is_empty() {
+            self.trim();
+        }
+        self
+    }
+}
+
+impl crate::simmer::DrawWays for BigInt {
+    #[inline(always)]
+    fn times_choose(self, n: u8, k: u8) -> Self {
+        BigInt::times_choose(self, u64::from(n), u64::from(k))
+    }
+}
+
+impl std::fmt::Display for BigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.limbs.is_empty() {
+            return self.small.fmt(f);
+        }
+        // its absolute value's digits in groups of 19, least first
+        const GROUP: u128 = 10u128.pow(19);
+        let (mut left, mut groups) = (self.magnitude().collect::<Vec<_>>(), Vec::new());
+        while !left.is_empty() {
+            let mut rest = 0u128;
+            for limb in left.iter_mut().rev() {
+                let x = (rest << 64) | u128::from(*limb);
+                (*limb, rest) = ((x / GROUP) as u64, x % GROUP);
+            }
+            groups.push(rest as u64);
+            while left.last() == Some(&0) {
+                left.pop();
+            }
+        }
+        if self.sign() != 0 {
+            f.write_str("-")?;
+        }
+        let mut groups = groups.iter().rev();
+        write!(f, "{}", groups.next().unwrap())?;
+        groups.try_for_each(|group| write!(f, "{group:019}"))
+    }
 }
 
 // each_split's lists, kept from walk to walk: the tiles the walk may yet take
@@ -12065,7 +12420,12 @@ impl SplitLists {
 // split, the product, tile by tile, of the ways to choose the n's copies of
 // it. The splits of the tiles one player cannot see into the other's rack and
 // the bag, and those of the bag into a draw and what stays, are each this
-fn each_split(pool: &[u8], n: usize, walk: &mut SplitWalk, f: &mut impl FnMut(&[u8], &[u8], u64)) {
+fn each_split(
+    pool: &[u8],
+    n: usize,
+    walk: &mut SplitWalk,
+    f: &mut impl FnMut(&[u8], &[u8], &BigInt),
+) {
     let SplitWalk { cap, part, rest } = walk;
     cap.clear();
     cap.resize(pool.len() + 1, 0);
@@ -12077,12 +12437,10 @@ fn each_split(pool: &[u8], n: usize, walk: &mut SplitWalk, f: &mut impl FnMut(&[
     rest.clear();
     rest.resize(pool.len(), 0);
     infer::each_tally_of_size(pool, cap, 0, n, part, &mut |part| {
-        let mut ways = 1u64;
         for (t, (&p, &taken)) in pool.iter().zip(part).enumerate() {
             rest[t] = p - taken;
-            ways *= binom(p as usize, taken as usize);
         }
-        f(part, rest, ways);
+        f(part, rest, &draw_ways(pool, part));
     });
 }
 
@@ -12628,7 +12986,7 @@ impl InfoSet {
     fn splits(
         &self,
         limits: &BagLimits,
-        splits: &mut Vec<(Vec<u8>, Vec<u8>, u64)>,
+        splits: &mut Vec<(Vec<u8>, Vec<u8>, BigInt)>,
         drawn: &mut Vec<u8>,
     ) -> error::Returns<usize> {
         let pool = &self.unseen;
@@ -12643,7 +13001,7 @@ impl InfoSet {
         while more {
             if num == splits.len() {
                 limits.room(splits, 1)?;
-                splits.push(Default::default());
+                splits.push((Vec::new(), Vec::new(), BigInt::zero()));
             }
             let (rack, bag, ways) = &mut splits[num];
             rack.clear();
@@ -12731,7 +13089,7 @@ impl InfoSet {
 
 // a split of what a player cannot see: the other's rack (sorted), the bag's
 // counts, and the deals that give it
-type Split = (Vec<u8>, Vec<u8>, u64);
+type Split = (Vec<u8>, Vec<u8>, BigInt);
 
 // InfoSet::theirs's board, the other's rack, the bag's counts, and the tiles
 // the other sees
@@ -13214,9 +13572,9 @@ fn first_group_place(bag: &[u8], group: &[u8], scratch: &mut Vec<u8>) -> usize {
 fn orders_left(bag: &[u8], group: &[u8]) -> usize {
     let mut left = 0;
     (bag.iter().zip(group)).fold(1usize, |orders, (&b, &g)| {
-        let count = (b - g) as usize;
+        let count = u64::from(b - g);
         left += count;
-        orders.saturating_mul(binom(left, count) as usize)
+        orders.saturating_mul(BigInt::from(1i8).times_choose(left, count).saturated())
     })
 }
 
@@ -13225,8 +13583,12 @@ fn orders_left(bag: &[u8], group: &[u8]) -> usize {
 fn orders_of(bag: &[u8]) -> usize {
     let mut left = 0;
     (bag.iter()).fold(1usize, |orders, &count| {
-        left += count as usize;
-        orders.saturating_mul(binom(left, count as usize) as usize)
+        left += u64::from(count);
+        orders.saturating_mul(
+            BigInt::from(1i8)
+                .times_choose(left, count.into())
+                .saturated(),
+        )
     })
 }
 
@@ -13256,8 +13618,10 @@ fn next_order(order: &mut [u8]) -> bool {
 
 // how many deals give a draw from a pool, as each_split counts them
 #[inline(always)]
-fn draw_ways(pool: &[u8], drawn: &[u8]) -> u64 {
-    (pool.iter().zip(drawn)).fold(1u64, |ways, (&p, &d)| ways * binom(p as usize, d as usize))
+fn draw_ways(pool: &[u8], drawn: &[u8]) -> BigInt {
+    (pool.iter().zip(drawn)).fold(BigInt::from(1i8), |ways, (&p, &d)| {
+        ways.times_choose(p.into(), d.into())
+    })
 }
 
 // the room the search with tiles in the bag works in, made once for a search
@@ -13328,7 +13692,7 @@ struct PlyLists {
     moves: Vec<movegen::Play>,
     asked: Vec<usize>,
     scratch: Vec<u8>,
-    splits: Vec<(Vec<u8>, Vec<u8>, u64)>,
+    splits: Vec<(Vec<u8>, Vec<u8>, BigInt)>,
     num_splits: usize,
     valued: Vec<(usize, f64)>,
     margins: Vec<Option<f64>>,
@@ -13470,7 +13834,7 @@ struct SplitWalked {
 struct SplitSums {
     value: f64,
     win: f64,
-    total: u64,
+    total: BigInt,
     v: f64,
     w: f64,
     orders: usize,
@@ -13936,7 +14300,7 @@ struct HandOver<'i> {
     floor: std::sync::atomic::AtomicU64,
 }
 
-type HandOverWork = (InfoSet, Vec<movegen::Play>, Vec<(Vec<u8>, Vec<u8>, u64)>);
+type HandOverWork = (InfoSet, Vec<movegen::Play>, Vec<(Vec<u8>, Vec<u8>, BigInt)>);
 
 const NO_FLOOR: u64 = u64::MAX;
 
@@ -14465,7 +14829,7 @@ where
         &mut self,
         pos: &mut InBag,
         n: usize,
-        mut f: impl FnMut(&mut Self, &mut InBag, &[u8], u64) -> error::Returns<bool>,
+        mut f: impl FnMut(&mut Self, &mut InBag, &[u8], &BigInt) -> error::Returns<bool>,
     ) -> error::Returns<()> {
         let ply = self.ply;
         let mut pool = self.arena.take(ply, DRAW_POOL);
@@ -14483,8 +14847,12 @@ where
         }
         let mut more = known || first_draw(&pool, n, &mut drawn);
         while more {
-            let ways = if known { 1 } else { draw_ways(&pool, &drawn) };
-            more = match f(self, pos, &drawn, ways) {
+            let ways = if known {
+                BigInt::from(1i8)
+            } else {
+                draw_ways(&pool, &drawn)
+            };
+            more = match f(self, pos, &drawn, &ways) {
                 Ok(true) => !known && next_draw(&pool, &mut drawn),
                 Ok(false) => false,
                 Err(e) => {
@@ -14695,7 +15063,7 @@ where
             movegen::Play::Place { word, score, .. } => {
                 let turn = pos.place(self.gc, play);
                 let n = word.iter().filter(|&&tile| tile != 0).count();
-                let (mut sum, mut total, mut bounded) = (0.0, 0u64, true);
+                let (mut sum, mut total, mut bounded) = (0.0, BigInt::zero(), true);
                 let walked = self.each_draw(pos, n.min(pos.bag_len()), |this, pos, drawn, ways| {
                     pos.draw(drawn);
                     pos.next_turn();
@@ -14706,8 +15074,8 @@ where
                         bounded = false;
                         return Ok(false);
                     };
-                    sum += ways as f64 * least;
-                    total += ways;
+                    sum += ways.as_f64() * least;
+                    total.add(ways);
                     Ok(true)
                 });
                 pos.unplace(self.gc, play, turn);
@@ -14715,7 +15083,7 @@ where
                 if !bounded {
                     return Ok(false);
                 }
-                f64::from(score.raw()) - sum / total as f64
+                f64::from(score.raw()) - sum / total.as_f64()
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
                 if pos.a_pass_ends(self.gc) {
@@ -14893,7 +15261,7 @@ where
     // each draw of n tiles from pos's bag with its deals, to f, at the root
     // alone: the root's draws are told (move_value_each), and a move valued by
     // its equity below it makes none
-    fn each_draw_at_root(&mut self, pos: &mut InBag, n: usize, mut f: impl FnMut(&[u8], u64)) {
+    fn each_draw_at_root(&mut self, pos: &mut InBag, n: usize, mut f: impl FnMut(&[u8], &BigInt)) {
         if self.logical_ply() == 0 {
             // f makes no error
             let _ = self.each_draw(pos, n, |_, _, drawn, ways| {
@@ -14923,19 +15291,19 @@ where
         unknown: usize,
         (score, thrown): (f64, &[u8]),
         to: impl Fn(f64) -> f64,
-        mut each: impl FnMut(&[u8], u64, f64),
+        mut each: impl FnMut(&[u8], &BigInt, f64),
     ) -> error::Returns<f64> {
-        let (mut sum, mut total) = (0.0, 0u64);
+        let (mut sum, mut total) = (0.0, BigInt::zero());
         self.each_draw(pos, unknown, |this, pos, drawn, ways| {
             pos.draw(drawn);
             let value = to(this.estimate(score, &pos.racks[pos.mover as usize], thrown));
             pos.undraw(drawn);
             each(drawn, ways, value);
-            sum += ways as f64 * value;
-            total += ways;
+            sum += ways.as_f64() * value;
+            total.add(ways);
             Ok(true)
         })?;
-        Ok(sum / total as f64)
+        Ok(sum / total.as_f64())
     }
 
     // a move's value to its mover
@@ -14950,7 +15318,7 @@ where
         &mut self,
         pos: &mut InBag,
         play: &movegen::Play,
-        mut each: impl FnMut(&[u8], u64, f64),
+        mut each: impl FnMut(&[u8], &BigInt, f64),
     ) -> error::Returns<f64> {
         match play {
             movegen::Play::Place { word, score, .. } => {
@@ -14973,7 +15341,7 @@ where
                     return Ok(value);
                 }
                 let turn = pos.place(self.gc, play);
-                let (mut sum, mut total) = (0.0, 0u64);
+                let (mut sum, mut total) = (0.0, BigInt::zero());
                 let walked = self.each_draw(pos, n.min(pos.bag_len()), |this, pos, drawn, ways| {
                     pos.draw(drawn);
                     pos.next_turn();
@@ -14982,13 +15350,13 @@ where
                     pos.undraw(drawn);
                     let theirs = theirs?;
                     each(drawn, ways, f64::from(score.raw()) - theirs);
-                    sum += ways as f64 * theirs;
-                    total += ways;
+                    sum += ways.as_f64() * theirs;
+                    total.add(ways);
                     Ok(true)
                 });
                 pos.unplace(self.gc, play, turn);
                 walked?;
-                Ok(f64::from(score.raw()) - sum / total as f64)
+                Ok(f64::from(score.raw()) - sum / total.as_f64())
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
                 let unknown = self.unknown_here();
@@ -14996,18 +15364,18 @@ where
                     return self.pass_value(pos);
                 }
                 // over the draws of the root mover's unknown tiles
-                let (mut sum, mut total) = (0.0, 0u64);
+                let (mut sum, mut total) = (0.0, BigInt::zero());
                 self.each_draw(pos, unknown, |this, pos, drawn, ways| {
                     pos.draw(drawn);
                     let value = this.pass_value(pos);
                     pos.undraw(drawn);
                     let value = value?;
                     each(drawn, ways, value);
-                    sum += ways as f64 * value;
-                    total += ways;
+                    sum += ways.as_f64() * value;
+                    total.add(ways);
                     Ok(true)
                 })?;
-                Ok(sum / total as f64)
+                Ok(sum / total.as_f64())
             }
             movegen::Play::Exchange { tiles } => {
                 // over the draws of as many tiles from the bag (with the root
@@ -15032,7 +15400,7 @@ where
                     return Ok(value);
                 }
                 let put = self.thrown(tiles);
-                let (mut sum, mut total) = (0.0, 0u64);
+                let (mut sum, mut total) = (0.0, BigInt::zero());
                 let n = tiles.len() + unknown;
                 let walked = self.each_draw(pos, n, |this, pos, drawn, ways| {
                     let turn = pos.exchange(drawn, &put, zeros);
@@ -15047,13 +15415,13 @@ where
                     pos.unexchange(drawn, &put, turn);
                     let value = value?;
                     each(drawn, ways, value);
-                    sum += ways as f64 * value;
-                    total += ways;
+                    sum += ways.as_f64() * value;
+                    total.add(ways);
                     Ok(true)
                 });
                 self.arena.give(self.ply, TALLY, put);
                 walked?;
-                Ok(sum / total as f64)
+                Ok(sum / total.as_f64())
             }
         }
     }
@@ -15589,7 +15957,7 @@ where
     fn reply_walk(
         &mut self,
         r: &mut ReplyRoom,
-        splits: &[(Vec<u8>, Vec<u8>, u64)],
+        splits: &[(Vec<u8>, Vec<u8>, BigInt)],
         at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
         play: &movegen::Play,
         (lead, asks, root): (i32, ReplyAsks, (usize, bool)),
@@ -16765,7 +17133,7 @@ where
         pos: &mut InBag,
         play: &movegen::Play,
         t: f64,
-        mut each: impl FnMut(&[u8], u64, f64),
+        mut each: impl FnMut(&[u8], &BigInt, f64),
     ) -> error::Returns<f64> {
         match play {
             movegen::Play::Place { word, score, .. } => {
@@ -16787,7 +17155,7 @@ where
                     return Ok(win);
                 }
                 let turn = pos.place(self.gc, play);
-                let (mut sum, mut total) = (0.0, 0u64);
+                let (mut sum, mut total) = (0.0, BigInt::zero());
                 let walked = self.each_draw(pos, n.min(pos.bag_len()), |this, pos, drawn, ways| {
                     pos.draw(drawn);
                     pos.next_turn();
@@ -16801,31 +17169,31 @@ where
                     pos.undraw(drawn);
                     let win = win?;
                     each(drawn, ways, win);
-                    sum += ways as f64 * win;
-                    total += ways;
+                    sum += ways.as_f64() * win;
+                    total.add(ways);
                     Ok(true)
                 });
                 pos.unplace(self.gc, play, turn);
                 walked?;
-                Ok(sum / total as f64)
+                Ok(sum / total.as_f64())
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
                 let unknown = self.unknown_here();
                 if unknown == 0 {
                     return self.pass_win(pos, t);
                 }
-                let (mut sum, mut total) = (0.0, 0u64);
+                let (mut sum, mut total) = (0.0, BigInt::zero());
                 self.each_draw(pos, unknown, |this, pos, drawn, ways| {
                     pos.draw(drawn);
                     let win = this.pass_win(pos, t);
                     pos.undraw(drawn);
                     let win = win?;
                     each(drawn, ways, win);
-                    sum += ways as f64 * win;
-                    total += ways;
+                    sum += ways.as_f64() * win;
+                    total.add(ways);
                     Ok(true)
                 })?;
-                Ok(sum / total as f64)
+                Ok(sum / total.as_f64())
             }
             movegen::Play::Exchange { tiles } => {
                 let unknown = self.unknown_here();
@@ -16846,7 +17214,7 @@ where
                     return Ok(win);
                 }
                 let put = self.thrown(tiles);
-                let (mut sum, mut total) = (0.0, 0u64);
+                let (mut sum, mut total) = (0.0, BigInt::zero());
                 let n = tiles.len() + unknown;
                 let walked = self.each_draw(pos, n, |this, pos, drawn, ways| {
                     let turn = pos.exchange(drawn, &put, zeros);
@@ -16861,13 +17229,13 @@ where
                     pos.unexchange(drawn, &put, turn);
                     let win = win?;
                     each(drawn, ways, win);
-                    sum += ways as f64 * win;
-                    total += ways;
+                    sum += ways.as_f64() * win;
+                    total.add(ways);
                     Ok(true)
                 });
                 self.arena.give(self.ply, TALLY, put);
                 walked?;
-                Ok(sum / total as f64)
+                Ok(sum / total.as_f64())
             }
         }
     }
@@ -17092,7 +17460,7 @@ where
         if let Some(help) = help {
             help.forward.store(num_asked, Relaxed);
         }
-        let total = splits.iter().map(|&(_, _, ways)| ways).sum::<u64>() as f64;
+        let total = deals_in(splits).as_f64();
         let mut best = (f64::NEG_INFINITY, f64::NEG_INFINITY, usize::MAX);
         for (&(i, win), margins) in valued.iter().zip(margins.chunks(splits.len().max(1))) {
             if Some(win) != floor {
@@ -17104,7 +17472,7 @@ where
                     Some(m) => m,
                     None => self.info_split(info, &moves[i], other, bag)?.1,
                 };
-                margin += *ways as f64 * m;
+                margin += ways.as_f64() * m;
             }
             let margin = margin / total;
             if margin > best.1 || (margin == best.1 && i < best.2) {
@@ -17120,7 +17488,7 @@ where
         (moves, asked): (&[movegen::Play], &[usize]),
         (other, bag, ways): &Split,
     ) -> error::Returns<(f64, f64, usize)> {
-        let total = *ways as f64;
+        let total = ways.as_f64();
         let lead = f64::from(info.lead);
         let mut best = (f64::NEG_INFINITY, f64::NEG_INFINITY, usize::MAX);
         for &i in asked {
@@ -17135,7 +17503,7 @@ where
             let Some((w, m)) = found else {
                 continue;
             };
-            let (win, margin) = (*ways as f64 * w / total, *ways as f64 * m / total);
+            let (win, margin) = (ways.as_f64() * w / total, ways.as_f64() * m / total);
             if ranks_above((win, margin, i), best) {
                 best = (win, margin, i);
             }
@@ -17194,11 +17562,11 @@ where
         &mut self,
         info: &InfoSet,
         play: &movegen::Play,
-        splits: &[(Vec<u8>, Vec<u8>, u64)],
+        splits: &[(Vec<u8>, Vec<u8>, BigInt)],
         floor: Option<f64>,
         margins: &mut Vec<Option<f64>>,
     ) -> error::Returns<Option<f64>> {
-        let total = splits.iter().map(|&(_, _, ways)| ways).sum::<u64>() as f64;
+        let total = deals_in(splits).as_f64();
         let (mut win, mut left) = (0.0, total);
         // the margins' room for every split, its growth (the old list held
         // beside the new) taken only within the memory limit
@@ -17218,8 +17586,8 @@ where
                 let (w, m) = self.info_split(info, play, other, bag)?;
                 (w, Some(m))
             };
-            win += *ways as f64 * w;
-            left -= *ways as f64;
+            win += ways.as_f64() * w;
+            left -= ways.as_f64();
             margins.push(m);
         }
         Ok(Some(win / total))
@@ -17480,7 +17848,7 @@ where
     ) -> error::Returns<(f64, f64)> {
         let lead = f64::from(info.lead);
         let put = self.thrown(thrown);
-        let (mut win, mut margin, mut total) = (0.0, 0.0, 0u64);
+        let (mut win, mut margin, mut total) = (0.0, 0.0, BigInt::zero());
         let mut pos = self.arena.take_pos(self.ply);
         info.at(self.limits, other, bag, &mut pos)?;
         let walked = self.each_draw(&mut pos, n, |this, pos, drawn, ways| {
@@ -17489,15 +17857,15 @@ where
             let lost = pos.racks_lost(this.gc);
             pos.take_back(&put);
             pos.undraw(drawn);
-            win += ways as f64 * beats(lead + lost, 0.0);
-            margin += ways as f64 * lost;
-            total += ways;
+            win += ways.as_f64() * beats(lead + lost, 0.0);
+            margin += ways.as_f64() * lost;
+            total.add(ways);
             Ok(true)
         });
         self.arena.give(self.ply, TALLY, put);
         self.arena.give_pos(self.ply, pos);
         walked?;
-        Ok((win / total as f64, margin / total as f64))
+        Ok((win / total.as_f64(), margin / total.as_f64()))
     }
 }
 
@@ -19023,11 +19391,11 @@ mod tests {
                 &pos.bag,
                 n,
                 &mut super::SplitWalk::new(),
-                &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways)),
+                &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways.clone())),
             );
             draws
         };
-        let (mut sum, mut total) = (0.0, 0u64);
+        let (mut sum, mut total) = (0.0, super::BigInt::zero());
         match play {
             movegen::Play::Place { word, score, .. } => {
                 let mut placed = pos.clone();
@@ -19037,10 +19405,10 @@ mod tests {
                     let mut next = placed.clone();
                     next.draw(&drawn);
                     next.next_turn();
-                    sum += ways as f64 * exhaustive_bag_reference(fixed, known, &next);
-                    total += ways;
+                    sum += ways.as_f64() * exhaustive_bag_reference(fixed, known, &next);
+                    total.add(&ways);
                 }
-                score.raw() as f64 - sum / total as f64
+                score.raw() as f64 - sum / total.as_f64()
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
                 if pos.a_pass_ends(gc) {
@@ -19071,10 +19439,10 @@ mod tests {
                         next.next_turn();
                         -exhaustive_bag_reference(fixed, known, &next)
                     };
-                    sum += ways as f64 * value;
-                    total += ways;
+                    sum += ways.as_f64() * value;
+                    total.add(&ways);
                 }
-                sum / total as f64
+                sum / total.as_f64()
             }
         }
     }
@@ -19193,7 +19561,7 @@ mod tests {
                             assert!(!every, "{what}");
                             continue;
                         };
-                        let (mut sum, mut total) = (0.0, 0u64);
+                        let (mut sum, mut total) = (0.0, super::BigInt::zero());
                         for (opp_rack, bag, ways) in &progress.splits {
                             let pos = super::InBag {
                                 board: board.clone(),
@@ -19201,11 +19569,11 @@ mod tests {
                                 bag: bag.clone(),
                                 ..Default::default()
                             };
-                            sum += *ways as f64
+                            sum += ways.as_f64()
                                 * exhaustive_bag_reference_move(&mut fixed, &mut known, &pos, play);
-                            total += ways;
+                            total.add(ways);
                         }
-                        let want = sum / total as f64;
+                        let want = sum / total.as_f64();
                         assert!(
                             (f64::from(margin.raw()) - want).abs() <= 1.0,
                             "{what}: {margin:?} against {want}"
@@ -24288,15 +24656,15 @@ mod tests {
             // drawn first may be chosen, times the orders of the rest
             for (class, count, told_each) in [(0, 60, 1), (1, 60, 1), (2, 30, 2), (3, 10, 6)] {
                 assert_eq!(progress.class_count(class), count, "{class}");
-                let (mut listed, mut told_apart) = (Vec::new(), 0);
+                let (mut listed, mut told_apart) = (Vec::new(), super::BigInt::zero());
                 progress.class_orders(class, 0, |at, first, rest, told, deals| {
                     assert_eq!(at, listed.len());
                     assert_eq!(told, told_each, "{class}");
                     listed.push((first.to_vec(), rest.to_vec()));
-                    told_apart += told * deals;
+                    told_apart.add(&super::BigInt::product(deals, told.into()));
                     true
                 });
-                assert_eq!(told_apart, progress.bag_orders(), "{class}");
+                assert!(told_apart == progress.bag_orders(), "{class}");
                 // each split's by the first group's tiles, then the rest's
                 for pair in listed.chunks(count / 10).flat_map(|split| split.windows(2)) {
                     assert!(pair[0] < pair[1], "{class} {pair:?}");
@@ -24317,7 +24685,7 @@ mod tests {
                 assert_eq!(results.outcomes.len(), progress.class_count(class));
                 if model != super::PegModel::InfoSets && model != super::PegModel::RandomDraws {
                     let won = progress.orders_won(class, &results.outcomes)
-                        / progress.bag_orders() as f64;
+                        / progress.bag_orders().as_f64();
                     assert!(
                         (won - valued.win_pct).abs() < 1e-9,
                         "{won} {}",
@@ -24629,7 +24997,7 @@ mod tests {
                         .unwrap();
                         assert!(done);
                         let won = progress.orders_won(class, &results.outcomes);
-                        let won = won / progress.bag_orders() as f64;
+                        let won = won / progress.bag_orders().as_f64();
                         assert!((won - valued.win_pct).abs() < 1e-9);
                         // the first order's line ends as its result says
                         let mut order = Vec::new();
@@ -24733,7 +25101,8 @@ mod tests {
             ))
             .unwrap();
             assert!(done);
-            let won = progress.orders_won(class, &results.outcomes) / progress.bag_orders() as f64;
+            let won =
+                progress.orders_won(class, &results.outcomes) / progress.bag_orders().as_f64();
             assert!(
                 (won - valued.win_pct).abs() < 1e-9,
                 "{won} {}",
@@ -24905,7 +25274,7 @@ mod tests {
                     ))
                     .unwrap();
                     assert!(done);
-                    let bag_orders = progress.bag_orders() as f64;
+                    let bag_orders = progress.bag_orders().as_f64();
                     let mut won = |outcomes: &[u8]| progress.orders_won(class, outcomes);
                     let wins = [&results.adversarial, &results.cooperative]
                         .map(|model| won(&model.outcomes));
@@ -25248,23 +25617,23 @@ mod tests {
                 let mut want = (own.hypotheses.iter().cloned())
                     .zip(own.wins.iter().copied())
                     .collect::<Vec<_>>();
-                merged.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                want.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                merged.sort_unstable_by(|a, b| a.0.0.cmp(&b.0.0));
+                want.sort_unstable_by(|a, b| a.0.0.cmp(&b.0.0));
                 assert_eq!(merged.len(), want.len(), "{n} parts");
-                let (mut deals, mut won, mut margin) = (0u64, 0.0f64, 0.0f64);
+                let (mut deals, mut won, mut margin) = (super::BigInt::zero(), 0.0f64, 0.0f64);
                 for ((row, win), (want_row, want_win)) in merged.iter().zip(&want) {
-                    assert_eq!(row, want_row, "{n} parts");
+                    assert!(row == want_row, "{n} parts");
                     assert_eq!(win, want_win, "{n} parts");
-                    deals += row.1;
-                    won += row.1 as f64 * win;
-                    margin += row.1 as f64 * f64::from(row.2.raw());
+                    deals.add(&row.1);
+                    won += row.1.as_f64() * win;
+                    margin += row.1.as_f64() * f64::from(row.2.raw());
                 }
                 assert!(
-                    (won / deals as f64 - valued.win_pct).abs() < 1e-9,
+                    (won / deals.as_f64() - valued.win_pct).abs() < 1e-9,
                     "{n} parts"
                 );
                 assert!(
-                    (margin / deals as f64 - f64::from(valued.expected_margin.unwrap().raw()))
+                    (margin / deals.as_f64() - f64::from(valued.expected_margin.unwrap().raw()))
                         .abs()
                         <= 1.0,
                     "{n} parts"
@@ -26338,11 +26707,16 @@ mod tests {
                 assert_eq!(result.win_pct, win);
                 assert_eq!(result.expected_margin, e(lead - 500));
                 assert_eq!(rows.len(), 1);
-                let mut hypotheses = rows[0].hypotheses.clone();
-                hypotheses.sort_unstable();
+                let mut hypotheses = (rows[0].hypotheses.iter())
+                    .map(|(tiles, ways, margin)| (tiles.clone(), ways.as_f64(), *margin))
+                    .collect::<Vec<_>>();
+                hypotheses.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 assert_eq!(
                     hypotheses,
-                    [(vec![8], 1, e(outcomes[0])), (vec![20], 1, e(outcomes[1]))]
+                    [
+                        (vec![8], 1.0, e(outcomes[0])),
+                        (vec![20], 1.0, e(outcomes[1]))
+                    ]
                 );
                 assert!(rows[0].draws.iter().all(Vec::is_empty));
             }
@@ -26373,16 +26747,16 @@ mod tests {
             (
                 &[1u8, 8, 20][..],
                 vec![
-                    (vec![8, 20], 1, e(-2000)),
-                    (vec![1, 20], 1, e(1000)),
-                    (vec![1, 8], 1, e(-2000)),
+                    (vec![8, 20], 1.0, e(-2000)),
+                    (vec![1, 20], 1.0, e(1000)),
+                    (vec![1, 8], 1.0, e(-2000)),
                 ],
                 1.0 / 3.0,
                 e(-1000),
             ),
             (
                 &[1, 1, 8],
-                vec![(vec![1, 8], 2, e(-2000)), (vec![1, 1], 1, e(1000))],
+                vec![(vec![1, 8], 2.0, e(-2000)), (vec![1, 1], 1.0, e(1000))],
                 1.0 / 3.0,
                 e(-1000),
             ),
@@ -26398,10 +26772,12 @@ mod tests {
                 matches!(&result.best_move, Some(movegen::Play::Exchange { tiles }) if tiles.is_empty())
             );
             assert_eq!(result.moves.len(), 1);
-            let mut got = rows[0].hypotheses.clone();
-            got.sort_unstable();
+            let mut got = (rows[0].hypotheses.iter())
+                .map(|(tiles, ways, margin)| (tiles.clone(), ways.as_f64(), *margin))
+                .collect::<Vec<_>>();
+            got.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             let mut want = hyps.clone();
-            want.sort_unstable();
+            want.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             assert_eq!(got, want, "{unseen:?}");
             assert!((result.win_pct - win_pct).abs() < 1e-9, "{unseen:?}");
             assert_eq!(result.expected_margin, margin, "{unseen:?}");
@@ -26492,7 +26868,7 @@ mod tests {
                         kept.remove(p);
                     }
                 }
-                let (mut sum, mut wins, mut total) = (0.0f64, 0.0f64, 0u64);
+                let (mut sum, mut wins, mut total) = (0.0f64, 0.0f64, super::BigInt::zero());
                 // each split's draws, in the order the reference walks them,
                 // its own
                 let mut split_at = 0usize;
@@ -26538,19 +26914,23 @@ mod tests {
                                             as f32)
                                     }
                                 };
-                                if draws > 1 {
+                                if *draws > super::BigInt::from(1i8) {
                                     unequal += 1;
                                 }
                                 let value = f64::from(score.raw()) - f64::from(theirs.raw()) + lead;
                                 let drawn_here = &split_draws[draw_at];
                                 draw_at += 1;
-                                assert_eq!(drawn_here.ways, draws);
+                                assert!(drawn_here.ways == *draws);
                                 assert!((f64::from(drawn_here.margin.raw()) - value).abs() <= 1.0);
                                 assert_eq!(drawn_here.win, super::beats(value, 0.0));
-                                let w = (ways * draws) as f64;
+                                let both = (bag.iter().zip(drawn))
+                                    .fold(ways.clone(), |w, (&b, &d)| {
+                                        w.times_choose(b.into(), d.into())
+                                    });
+                                let w = both.as_f64();
                                 sum += w * value;
                                 wins += w * super::beats(value, 0.0);
-                                total += ways * draws;
+                                total.add(&both);
                             },
                         );
                         assert_eq!(draw_at, split_draws.len());
@@ -26561,11 +26941,11 @@ mod tests {
                     unseen, bag_size, mover_rack, score_diff, *down, *lane, *idx, *score,
                 );
                 assert!(
-                    (f64::from(margin.unwrap().raw()) - sum / total as f64).abs() <= 1.0,
+                    (f64::from(margin.unwrap().raw()) - sum / total.as_f64()).abs() <= 1.0,
                     "{case:?}: {margin:?} against {}",
-                    sum / total as f64
+                    sum / total.as_f64()
                 );
-                assert!((win - wins / total as f64).abs() < 1e-9, "{case:?}");
+                assert!((win - wins / total.as_f64()).abs() < 1e-9, "{case:?}");
                 placements += 1;
             }
         }
@@ -26642,7 +27022,7 @@ mod tests {
                     pool,
                     n,
                     &mut super::SplitWalk::new(),
-                    &mut |drawn, _, ways| split.push((drawn.to_vec(), ways)),
+                    &mut |drawn, _, ways| split.push((drawn.to_vec(), ways.clone())),
                 );
                 let mut walked = Vec::new();
                 let mut drawn = vec![0u8; pool.len()];
@@ -26651,8 +27031,40 @@ mod tests {
                     walked.push((drawn.clone(), super::draw_ways(pool, &drawn)));
                     more = super::next_draw(pool, &mut drawn);
                 }
-                assert_eq!(walked, split, "pool {pool:?}, n {n}");
+                assert!(walked == split, "pool {pool:?}, n {n}");
             }
+        }
+    }
+
+    // three tiles of 255 each, a rack of 12 or 24 drawn from them: the deals,
+    // C(765, 12) and C(765, 24), past a u64 and past a u128, counted exactly
+    #[test]
+    fn splits_count_their_deals_past_a_u64() {
+        let gc = game_config::make_english_game_config();
+        let dim = gc.board_layout().dim();
+        let board = vec![0u8; dim.rows as usize * dim.cols as usize];
+        let mut unseen = vec![0u8; gc.alphabet().len() as usize];
+        (unseen[1], unseen[2], unseen[3]) = (255, 255, 255);
+        for (rack, text) in [
+            (12, "76902868960862672743424955"),
+            (24, "1806560978603025621516142618385914800848815125"),
+        ] {
+            let position = bag_position(&board, &[5; 7], &unseen, 765 - rack, equity::Equity::ZERO);
+            let choices = super::PegBagChoices {
+                part: (0, 1),
+                estimates: false,
+                cuts: true,
+                mover_unknown: 0,
+                roots: super::PegBagRoots::Every,
+            };
+            let progress = super::PegBagProgress::<false>::new(&gc, position, choices).unwrap();
+            let (_, deals) = progress.splits();
+            assert!(
+                deals == super::BigInt::from(1i8).times_choose(765, rack as u64),
+                "{rack}"
+            );
+            assert_eq!(deals.to_string(), text);
+            assert_eq!(deals.as_f64(), text.parse::<f64>().unwrap());
         }
     }
 
@@ -26678,7 +27090,7 @@ mod tests {
                 roots: super::PegBagRoots::Every,
             },
         );
-        assert_eq!(whole.unwrap().splits(), (4, 6));
+        assert!(whole.unwrap().splits() == (4, super::BigInt::from(6i8)));
         position.opponent_known = vec![2];
         let known = super::PegBagProgress::<false>::new(
             &gc,
@@ -26692,7 +27104,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(known.splits(), (2, 3));
+        assert!(known.splits() == (2, super::BigInt::from(3i8)));
         assert!(known.splits.iter().all(|(rack, _, _)| rack.contains(&2)));
     }
 
@@ -26721,23 +27133,23 @@ mod tests {
             movegen::Play::Place { word, score, .. } => {
                 let placed = placed(pos, gc, play);
                 let n = (word.iter().filter(|&&tile| tile != 0).count()).min(pos.bag_len());
-                let (mut sum, mut total) = (0.0, 0u64);
+                let (mut sum, mut total) = (0.0, super::BigInt::zero());
                 let mut draws = Vec::new();
                 super::each_split(
                     &pos.bag,
                     n,
                     &mut super::SplitWalk::new(),
-                    &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways)),
+                    &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways.clone())),
                 );
                 for (drawn, ways) in draws {
                     let mut next = placed.clone();
                     next.draw(&drawn);
                     next.next_turn();
                     let theirs = bag_reference(r, &next);
-                    sum += ways as f64 * theirs;
-                    total += ways;
+                    sum += ways.as_f64() * theirs;
+                    total.add(&ways);
                 }
-                f64::from(score.raw()) - sum / total as f64
+                f64::from(score.raw()) - sum / total.as_f64()
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
                 // a pass answering a pass ends the game, as one bringing the
@@ -26778,13 +27190,13 @@ mod tests {
                 if n < pos.bag_len() && horizon {
                     return f64::from(score.raw());
                 }
-                let (mut sum, mut total) = (0.0, 0u64);
+                let (mut sum, mut total) = (0.0, super::BigInt::zero());
                 let mut draws = Vec::new();
                 super::each_split(
                     &pos.bag,
                     n.min(pos.bag_len()),
                     &mut super::SplitWalk::new(),
-                    &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways)),
+                    &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways.clone())),
                 );
                 for (drawn, ways) in draws {
                     let mut next = placed.clone();
@@ -26795,10 +27207,10 @@ mod tests {
                     } else {
                         bag_reference_to(r, &next, ply + 1, depth)
                     };
-                    sum += ways as f64 * theirs;
-                    total += ways;
+                    sum += ways.as_f64() * theirs;
+                    total.add(&ways);
                 }
-                f64::from(score.raw()) - sum / total as f64
+                f64::from(score.raw()) - sum / total.as_f64()
             }
             movegen::Play::Exchange { tiles } if tiles.is_empty() => {
                 if pos.a_pass_ends(gc) {
@@ -26902,7 +27314,7 @@ mod tests {
             ..
         } in &result.moves
         {
-            let (mut sum, mut total) = (0.0, 0u64);
+            let (mut sum, mut total) = (0.0, super::BigInt::zero());
             for (opp_rack, bag, ways) in &progress.splits {
                 let pos = super::InBag {
                     board: board.clone(),
@@ -26917,10 +27329,10 @@ mod tests {
                     taken: 0,
                 };
                 let value = bag_reference_move(&mut reference, &pos, play);
-                sum += *ways as f64 * (value + 1000.0);
-                total += ways;
+                sum += ways.as_f64() * (value + 1000.0);
+                total.add(ways);
             }
-            let want = sum / total as f64;
+            let want = sum / total.as_f64();
             let case = (unseen, bag_size, x, y);
             assert!(
                 (f64::from(margin.unwrap().raw()) - want).abs() <= 1.0,
@@ -26985,17 +27397,17 @@ mod tests {
                 let mut rack = super::tiles_of(rack);
                 rack.extend_from_slice(&info.known);
                 rack.sort_unstable();
-                splits.push((rack, bag.to_vec(), ways));
+                splits.push((rack, bag.to_vec(), ways.clone()));
             },
         );
-        let total = splits.iter().map(|&(_, _, ways)| ways).sum::<u64>() as f64;
+        let total = super::deals_in(&splits).as_f64();
         let mut best = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for play in &moves {
             let (mut win, mut margin) = (0.0, 0.0);
             for (other, bag, ways) in &splits {
                 let (w, m) = info_reference_split(r, info, play, (other, bag), false);
-                win += *ways as f64 * w;
-                margin += *ways as f64 * m;
+                win += ways.as_f64() * w;
+                margin += ways.as_f64() * m;
             }
             let (win, margin) = (win / total, margin / total);
             if win > best.0 || (win == best.0 && margin > best.1) {
@@ -27279,7 +27691,7 @@ mod tests {
                 assert!(draws.iter().all(Vec::is_empty));
                 assert_eq!(hypotheses.len(), progress.splits.len());
                 assert_eq!(wins.len(), progress.splits.len());
-                let (mut want_win, mut want_margin, mut total) = (0.0, 0.0, 0u64);
+                let (mut want_win, mut want_margin, mut total) = (0.0, 0.0, super::BigInt::zero());
                 for (split_at, (opp_rack, bag, ways)) in progress.splits.iter().enumerate() {
                     let pos = super::InBag {
                         board: board.clone(),
@@ -27298,11 +27710,11 @@ mod tests {
                     info.of(&limits, &pos, lead.raw(), &[]).unwrap();
                     let (w, m) =
                         info_reference_split(&mut reference, &info, play, (opp_rack, bag), false);
-                    want_win += *ways as f64 * w;
-                    want_margin += *ways as f64 * (m + f64::from(lead.raw()));
-                    total += ways;
+                    want_win += ways.as_f64() * w;
+                    want_margin += ways.as_f64() * (m + f64::from(lead.raw()));
+                    total.add(ways);
                     assert!((wins[split_at] - w).abs() < 1e-9, "split {split_at}");
-                    assert_eq!(hypotheses[split_at].1, *ways);
+                    assert!(hypotheses[split_at].1 == *ways);
                     assert!(
                         (f64::from(hypotheses[split_at].2.raw()) - (m + f64::from(lead.raw())))
                             .abs()
@@ -27310,7 +27722,8 @@ mod tests {
                         "split {split_at}"
                     );
                 }
-                let (want_win, want_margin) = (want_win / total as f64, want_margin / total as f64);
+                let (want_win, want_margin) =
+                    (want_win / total.as_f64(), want_margin / total.as_f64());
                 let case = (unseen, bag_size, x, y);
                 assert!(
                     (win - want_win).abs() < 1e-9,
@@ -27374,14 +27787,16 @@ mod tests {
         );
         assert!((result.win_pct - 0.5).abs() < 1e-9);
         assert_eq!(result.expected_margin, e(0));
-        let mut hyps = rows[0].hypotheses.clone();
-        hyps.sort_unstable();
+        let mut hyps = (rows[0].hypotheses.iter())
+            .map(|(tiles, ways, margin)| (tiles.clone(), ways.as_f64(), *margin))
+            .collect::<Vec<_>>();
+        hyps.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             hyps,
             vec![
-                (vec![1, 8], 1, e(-500)),
-                (vec![1, 20], 1, e(1000)),
-                (vec![8, 20], 1, e(-500)),
+                (vec![1, 8], 1.0, e(-500)),
+                (vec![1, 20], 1.0, e(1000)),
+                (vec![8, 20], 1.0, e(-500)),
             ]
         );
         assert_eq!(result.moves.len(), 2);
@@ -27664,9 +28079,11 @@ mod tests {
                 );
                 assert_eq!((last.win_pct, last.expected_margin), (0.5, e(0)));
                 assert_eq!(last.moves.len(), 2);
-                let mut splits = rows[0].hypotheses.clone();
-                splits.sort_unstable();
-                assert_eq!(splits, [(vec![a], 1, e(2000)), (vec![b], 1, e(-2000))]);
+                let mut splits = (rows[0].hypotheses.iter())
+                    .map(|(tiles, ways, margin)| (tiles.clone(), ways.as_f64(), *margin))
+                    .collect::<Vec<_>>();
+                splits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                assert_eq!(splits, [(vec![a], 1.0, e(2000)), (vec![b], 1.0, e(-2000))]);
 
                 position.scoreless = [0, end - 2];
                 let earlier = uncut_peg(&mut egs, position).unwrap().unwrap();
@@ -28018,9 +28435,9 @@ mod tests {
                 &unseen_tally,
                 unknown,
                 &mut super::SplitWalk::new(),
-                &mut |drawn, _, ways| deals.push((drawn.to_vec(), ways)),
+                &mut |drawn, _, ways| deals.push((drawn.to_vec(), ways.clone())),
             );
-            let total = deals.iter().map(|&(_, ways)| ways).sum::<u64>() as f64;
+            let total = deals.iter().map(|(_, ways)| ways.as_f64()).sum::<f64>();
             for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
                 for (estimates, depth) in [(false, super::COMPLETE), (true, 1), (true, 2)] {
                     let choices = |mover_unknown| {
@@ -28050,7 +28467,7 @@ mod tests {
                         let Some(moves) = moves_of_pass(&mut egs, &held, &choices(0), depth) else {
                             break;
                         };
-                        dealt.push((moves, *ways));
+                        dealt.push((moves, ways.clone()));
                     }
                     if dealt.len() < deals.len() {
                         continue;
@@ -28068,8 +28485,8 @@ mod tests {
                         for (moves, ways) in &dealt {
                             let (_, held_win, held_margin) =
                                 (moves.iter()).find(|(held, ..)| held == play).unwrap();
-                            w += *ways as f64 * held_win;
-                            m += *ways as f64 * held_margin;
+                            w += ways.as_f64() * held_win;
+                            m += ways.as_f64() * held_margin;
                         }
                         let (w, m) = (w / total, m / total);
                         assert!((win - w).abs() <= 1e-9, "{case:?}: win {win} against {w}");
@@ -28192,9 +28609,9 @@ mod tests {
                 info.of(&limits, &pos, 0, &sorted).unwrap();
                 let (sw, sm) =
                     info_reference_split(&mut reference, &info, &pass, (other, bag), true);
-                w += *ways as f64 * sw;
-                m += *ways as f64 * sm;
-                total += *ways as f64;
+                w += ways.as_f64() * sw;
+                m += ways.as_f64() * sm;
+                total += ways.as_f64();
             }
             let case = (rack, phony);
             assert!(
@@ -28218,7 +28635,7 @@ mod tests {
                 &unseen_tally,
                 1,
                 &mut super::SplitWalk::new(),
-                &mut |drawn, _, ways| deals.push((drawn.to_vec(), ways)),
+                &mut |drawn, _, ways| deals.push((drawn.to_vec(), ways.clone())),
             );
             let (mut w, mut m, mut total) = (0.0, 0.0, 0.0);
             for (drawn, ways) in &deals {
@@ -28229,9 +28646,9 @@ mod tests {
                 }
                 held.bag_size -= 1;
                 let ((dw, dm), _) = solve(&mut egs, &held, (&shown, 0));
-                w += *ways as f64 * dw;
-                m += *ways as f64 * dm;
-                total += *ways as f64;
+                w += ways.as_f64() * dw;
+                m += ways.as_f64() * dm;
+                total += ways.as_f64();
             }
             assert!((unknown.0 - w / total).abs() <= 1e-9, "{case:?}: dealt");
             assert!((unknown.1 - m / total).abs() <= 1.0, "{case:?}: dealt");
@@ -28297,14 +28714,14 @@ mod tests {
                 solve(&mut egs, (0, 2), false, 1),
                 solve(&mut egs, (1, 2), false, 1),
             ];
-            let deals = parts.iter().map(|&(_, deals)| deals).sum::<u64>() as f64;
+            let deals = parts.iter().map(|(_, deals)| deals.as_f64()).sum::<f64>();
             for valued in &whole.moves {
                 let (mut win, mut margin) = (0.0, 0.0);
                 for (part, deals) in &parts {
                     let found = (part.moves.iter()).find(|moved| moved.play == valued.play);
                     let found = found.unwrap();
-                    win += *deals as f64 * found.win_pct;
-                    margin += *deals as f64 * f64::from(found.expected_margin.unwrap().raw());
+                    win += deals.as_f64() * found.win_pct;
+                    margin += deals.as_f64() * f64::from(found.expected_margin.unwrap().raw());
                 }
                 let want = f64::from(valued.expected_margin.unwrap().raw());
                 assert!((valued.win_pct - win / deals).abs() <= 1e-9);
@@ -28453,7 +28870,7 @@ mod tests {
             known: fash::MyHashMap::default(),
         };
         for valued in &result.moves {
-            let (mut sum, mut total) = (0.0, 0u64);
+            let (mut sum, mut total) = (0.0, super::BigInt::zero());
             for (opp_rack, bag, ways) in &progress.splits {
                 let pos = super::InBag {
                     board: board.clone(),
@@ -28468,10 +28885,10 @@ mod tests {
                     taken: 0,
                 };
                 sum +=
-                    *ways as f64 * bag_reference_move_to(&mut reference, &pos, &valued.play, 0, 2);
-                total += ways;
+                    ways.as_f64() * bag_reference_move_to(&mut reference, &pos, &valued.play, 0, 2);
+                total.add(ways);
             }
-            let want = sum / total as f64;
+            let want = sum / total.as_f64();
             let margin = f64::from(valued.expected_margin.unwrap().raw());
             assert!((margin - want).abs() <= 1.0, "{margin} against {want}");
         }

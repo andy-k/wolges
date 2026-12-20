@@ -988,7 +988,7 @@ impl Session {
         let solved =
             (solved.map_err(said("bad-position"))?).map_err(|e| format!("unsupported-mode {e}"))?;
         // the orderings the search counted
-        let deals = search.splits().1 as f64;
+        let deals = search.splits().1.as_f64();
         let status = match (solved.exact, self.pause.load(SeqCst)) {
             (true, _) => "done",
             (false, true) => "stopped",
