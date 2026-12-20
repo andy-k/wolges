@@ -1070,6 +1070,7 @@ pub struct Session {
     line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
     commands: clap::Command, // the commands read reads a line's words as
     kept_scratch: infer::PackedLeaves, // kept_leaves_into's, kept for the next
+    shown_kept: String, // a move's text as shown, kept for the next
     play_text: String, // a play's text, kept for the next
     anagram_kept: (Vec<u8>, word_anagrams::Walker), // anagram's rack and walk
     leaves_kept: LeavesKept, // value-'s and value+'s, kept for the next
@@ -2086,6 +2087,7 @@ impl Session {
             line_runs: Vec::new(),
             commands: commands::shell_commands(),
             kept_scratch: infer::PackedLeaves::new(),
+            shown_kept: String::new(),
             play_text: String::new(),
             anagram_kept: (Vec::new(), word_anagrams::Walker::empty()),
             leaves_kept: (
@@ -6207,19 +6209,25 @@ impl Session {
                 pass_policy: movegen::PassPolicy::AsACandidate,
                 dynamic_leaves: None,
             })?;
+        let mut shown = std::mem::take(&mut self.shown_kept);
         let rack = &self.state.current_player().rack;
         let alphabet = self.game_config.alphabet();
         let mut out = self.out();
-        for (i, valued) in self.move_generator.plays.iter().enumerate() {
-            writeln!(
-                out,
-                "{:>3}. {:>8.3} {} {}",
-                i + 1,
-                valued.equity.as_f64(),
-                self.shown_play(&valued.play, board_snapshot)?,
-                kept_text(alphabet, &self.klv, rack, &valued.play),
-            )?;
-        }
+        let listed = (|| -> error::Returns<()> {
+            for (i, valued) in self.move_generator.plays.iter().enumerate() {
+                self.write_shown_play(&valued.play, board_snapshot, &mut shown)?;
+                writeln!(
+                    out,
+                    "{:>3}. {:>8.3} {shown} {}",
+                    i + 1,
+                    valued.equity.as_f64(),
+                    kept_text(alphabet, &self.klv, rack, &valued.play),
+                )?;
+            }
+            Ok(())
+        })();
+        self.shown_kept = shown;
+        listed?;
         self.list_here();
         self.list_plays();
         Ok(())
@@ -6572,39 +6580,51 @@ impl Session {
         let mut out = self.out();
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
-        for (i, valued) in self.move_generator.plays.iter().enumerate() {
-            let equity = valued.equity.as_f64();
-            let shown = coordinates::written(valued.play.fmt(board_snapshot)?.to_string());
-            let shown = coordinates::shown_text(shown, flipped, dim);
-            match infer::reply_to(
-                tables,
-                &mut self.infer_generator,
-                board_snapshot,
-                rack,
-                kept,
-                &valued.play,
-                self.threads,
-            )? {
-                Some(reply) => writeln!(
-                    out,
-                    "{:>3}. {:>8.3} {:<24} reply {:>7.2} sd {:>6.2} bingo {:>5.1}% net {:>+8.2}",
-                    i + 1,
-                    equity,
-                    shown,
-                    reply.mean,
-                    reply.variance.sqrt(),
-                    100.0 * reply.bingo,
-                    equity - reply.mean,
-                )?,
-                None => writeln!(
-                    out,
-                    "{:>3}. {:>8.3} {:<24} no bag to reply from",
-                    i + 1,
-                    equity,
-                    shown,
-                )?,
+        let mut shown = std::mem::take(&mut self.shown_kept);
+        let listed = (|| -> error::Returns<()> {
+            use std::fmt::Write as _;
+            for (i, valued) in self.move_generator.plays.iter().enumerate() {
+                let equity = valued.equity.as_f64();
+                shown.clear();
+                write!(shown, "{}", valued.play.fmt(board_snapshot)?)?;
+                shown = coordinates::shown_text(
+                    coordinates::written(std::mem::take(&mut shown)),
+                    flipped,
+                    dim,
+                );
+                match infer::reply_to(
+                    tables,
+                    &mut self.infer_generator,
+                    board_snapshot,
+                    rack,
+                    kept,
+                    &valued.play,
+                    self.threads,
+                )? {
+                    Some(reply) => writeln!(
+                        out,
+                        "{:>3}. {:>8.3} {:<24} reply {:>7.2} sd {:>6.2} bingo {:>5.1}% net {:>+8.2}",
+                        i + 1,
+                        equity,
+                        shown,
+                        reply.mean,
+                        reply.variance.sqrt(),
+                        100.0 * reply.bingo,
+                        equity - reply.mean,
+                    )?,
+                    None => writeln!(
+                        out,
+                        "{:>3}. {:>8.3} {:<24} no bag to reply from",
+                        i + 1,
+                        equity,
+                        shown,
+                    )?,
+                }
             }
-        }
+            Ok(())
+        })();
+        self.shown_kept = shown;
+        listed?;
         self.list_here();
         self.list_plays();
         Ok(())
