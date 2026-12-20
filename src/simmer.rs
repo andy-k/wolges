@@ -563,6 +563,11 @@ struct Searcher<
     kept_lean: Option<KeptFor<G, JUMPS, ANY_SIDE, true>>,
     run_bits: Option<kwg::RunBits>,
     out_of_memory: bool,
+    until: Option<(endgame::Clock, std::time::Duration)>,
+    part: Option<endgame::SolvePart>, // where a limit stopped the search
+    found: Vec<equity::Equity>,       // the values its searches found
+    read: usize,                      // how many it has gone over again
+    paused: bool,                     // whether a search of it stopped
 }
 
 // a solver kept apart from the tables it was made for (by address)
@@ -655,6 +660,7 @@ where
     fn with_solver<'a, const LEAN: bool, N: kwg::Node, T>(
         &mut self,
         (game_config, graphs): (&'a game_config::GameConfig, &'a movegen::Vocab<N>),
+        stopped: Option<[u16; 2]>,
         f: impl FnOnce(&mut endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, G, JUMPS, ANY_SIDE>) -> T,
     ) -> error::Returns<T>
     where
@@ -678,9 +684,20 @@ where
             std::ptr::from_ref(words).addr(),
             graphs.tables_addr(),
         ];
+        let kept = endgame::Arm::<LEAN>::kept(self).and_then(Option::take);
         let mut solver: endgame::EndgameSolver<'a, N, kwg::Node24, LEAN, G, JUMPS, ANY_SIDE> =
-            match endgame::Arm::<LEAN>::kept(self).and_then(Option::take) {
-                Some((was_for, kept)) if was_for == made_for => {
+            match (kept, stopped) {
+                (Some((was_for, kept)), Some(scoreless)) if was_for == made_for => {
+                    endgame::EndgameSolver::with_kept_stopped(
+                        game_config,
+                        graphs,
+                        run_letters,
+                        kept,
+                        scoreless,
+                    )?
+                }
+                (_, Some(_)) => return Err("a stopped search lost its solver".into()),
+                (Some((was_for, kept)), None) if was_for == made_for => {
                     endgame::EndgameSolver::with_kept(game_config, graphs, run_letters, kept)?
                 }
                 _ => endgame::EndgameSolver::with_generator(
@@ -690,7 +707,9 @@ where
                     movegen::KurniaMoveGenerator::new_in(game_config),
                 )?,
             };
-        solver.renew_for_another_solve(None);
+        if stopped.is_none() {
+            solver.renew_for_another_solve(None);
+        }
         let answer = f(&mut solver);
         if let Some(kept) = endgame::Arm::<LEAN>::kept(self) {
             *kept = Some((made_for, solver.into_kept()));
@@ -701,7 +720,10 @@ where
     // the value to the player numbered player, to move, of the endgame of this
     // board and these racks after so many passes and scoreless turns, searched
     // plies deep within the memory: their points less the other's from here to
-    // the game's end, as the search finds them
+    // the game's end, as the search finds them. Searched till until (in parts,
+    // each part's search going on where the last stopped), none where it stops
+    // it (paused); a rollout gone over again has its searches' values given in
+    // the order they were found
     fn value<const LEAN: bool, N: kwg::Node>(
         &mut self,
         (game_config, graphs, memory): (
@@ -711,32 +733,70 @@ where
         ),
         (board_tiles, racks, player, [passes, zeros]): (&[u8], [&[u8]; 2], u8, [u16; 2]),
         (plies, their): (std::num::NonZeroU8, Option<(u8, &movegen::Vocab<N>)>),
-    ) -> error::Returns<equity::Equity>
+    ) -> error::Returns<Option<equity::Equity>>
     where
         endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
     {
-        let solved = self.with_solver::<LEAN, N, _>((game_config, graphs), |solver| {
-            solver.set_their_words(their);
-            solver.init_after_scoreless_turns(board_tiles, racks, passes, zeros);
-            solver.solve_within_to_depth(
-                player,
-                plies,
-                &endgame::Limits {
-                    time: None,
+        if let Some(&value) = self.found.get(self.read) {
+            self.read += 1;
+            return Ok(Some(value));
+        }
+        let solved = match self.until {
+            None if self.part.is_none() => {
+                self.with_solver::<LEAN, N, _>((game_config, graphs), None, |solver| {
+                    solver.set_their_words(their);
+                    solver.init_after_scoreless_turns(board_tiles, racks, passes, zeros);
+                    solver
+                        .solve_within_to_depth(
+                            player,
+                            plies,
+                            &endgame::Limits {
+                                time: None,
+                                states: None,
+                                memory,
+                                clock: None,
+                                stop: None,
+                            },
+                            &mut None,
+                        )
+                        .map(Some)
+                })??
+            }
+            until => {
+                let mut part = self.part.take();
+                let stopped = part.is_some().then_some([passes, zeros]);
+                let limits = endgame::Limits {
+                    time: until.map(|(clock, until)| until.saturating_sub(clock())),
                     states: None,
                     memory,
-                    clock: None,
+                    clock: until.map(|(clock, _)| clock),
                     stop: None,
-                },
-                &mut None,
-            )
-        })??;
+                };
+                let solved =
+                    self.with_solver::<LEAN, N, _>((game_config, graphs), stopped, |solver| {
+                        solver.set_their_words(their);
+                        if stopped.is_none() {
+                            solver.init_after_scoreless_turns(board_tiles, racks, passes, zeros);
+                        }
+                        solver.solve_to_depth_in_parts(player, plies, &limits, &mut part)
+                    })??;
+                self.part = part;
+                solved
+            }
+        };
+        let Some(solved) = solved else {
+            self.paused = true;
+            return Ok(None);
+        };
         self.out_of_memory |= solved.out_of_memory;
-        match solved.value {
-            Some(value) => Ok(value),
-            None if solved.out_of_memory => Ok(equity::Equity::ZERO),
-            None => Err("an endgame search in a rollout found no value".into()),
-        }
+        let value = match solved.value {
+            Some(value) => value,
+            None if solved.out_of_memory => equity::Equity::ZERO,
+            None => return Err("an endgame search in a rollout found no value".into()),
+        };
+        self.found.push(value);
+        self.read += 1;
+        Ok(Some(value))
     }
 }
 
@@ -841,6 +901,7 @@ pub struct Simmer<
     endgame_search: Option<EndgameSearch>,
     emptying_search: Option<EmptyingSearch>,
     exact_emptying: bool,
+    exact_part: Option<(ExactRow, usize)>, // a paused valuation, its next deal
     exact_rows: Vec<(movegen::Play, Option<std::sync::Arc<ExactRow>>)>,
     deals: DealList, // the last emptying_deals, and its room
     endgame_plies: Option<std::num::NonZeroU8>, // the decision's search plies
@@ -1023,7 +1084,13 @@ where
                 kept_lean: None,
                 run_bits: None,
                 out_of_memory: false,
+                until: None,
+                part: None,
+                found: Vec::new(),
+                read: 0,
+                paused: false,
             },
+            exact_part: None,
             search_scratch: (Vec::new(), Vec::new()),
             unseen: Vec::new(),
 
@@ -1058,6 +1125,33 @@ where
     #[inline(always)]
     pub fn out_of_memory(&self) -> bool {
         self.room.refused() || self.move_generator.out_of_memory() || self.searcher.out_of_memory
+    }
+
+    // the rollouts' searches (endgame_search, emptying_search) from here on
+    // stopped once clock reads until, if given: a rollout one stops is paused,
+    // its results not to be read, and the next rollout (or value_every_deal)
+    // asked of the simmer must be the same, the simmer as it left it, to go on
+    // with it as if it was never stopped, unless drop_paused lets it go
+    #[inline(always)]
+    pub fn search_until(&mut self, until: Option<(endgame::Clock, std::time::Duration)>) {
+        self.searcher.until = until;
+    }
+
+    // whether the last rollout is paused (search_until)
+    #[inline(always)]
+    pub fn paused(&self) -> bool {
+        self.searcher.paused
+    }
+
+    // a paused rollout let go: the next starts afresh
+    #[inline(always)]
+    pub fn drop_paused(&mut self) {
+        let searcher = &mut self.searcher;
+        searcher.paused = false;
+        searcher.part = None;
+        searcher.found.clear();
+        searcher.read = 0;
+        self.exact_part = None;
     }
 
     #[inline(always)]
@@ -1493,7 +1587,9 @@ where
     // chance to win, as a sim's iteration rolls one out), kept on the simmer,
     // which is left prepared as pristine is; for a play no deal lists, that it
     // has none. A deal's game is lost or tied by the sign of the spread it
-    // ends with (final_equity_spread), as compute_win_prob reads an ended one
+    // ends with (final_equity_spread), as compute_win_prob reads an ended one.
+    // A deal's rollout paused (search_until) pauses it there, nothing kept,
+    // and its next call, for the same play, goes on from that deal
     pub fn value_every_deal(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -1506,20 +1602,30 @@ where
             self.keep_exact_row(play, None);
             return Ok(());
         };
-        let mut row = ExactRow {
-            objective: 0.0,
-            equity: 0.0,
-            win_rate: 0.0,
-            points: 0.0,
-            leaves: 0.0,
-            deals,
-            lost: 0,
-            tied: 0,
+        let (mut row, from) = match self.exact_part.take() {
+            Some(part) if self.searcher.paused => part,
+            _ => (
+                ExactRow {
+                    objective: 0.0,
+                    equity: 0.0,
+                    win_rate: 0.0,
+                    points: 0.0,
+                    leaves: 0.0,
+                    deals,
+                    lost: 0,
+                    tied: 0,
+                },
+                0,
+            ),
         };
-        for i in 0..deals {
+        for i in from..deals {
             self.restore_prepared(pristine);
             let chance = self.deal_listed(i)?;
             let (value, sim_spread, win_prob) = roll(self)?;
+            if self.searcher.paused {
+                self.exact_part = Some((row, i));
+                return Ok(());
+            }
             match self.final_equity_spread()?.signum() {
                 -1 => row.lost += 1,
                 0 => row.tied += 1,
@@ -1901,6 +2007,12 @@ where
         endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
     {
         self.game_state.clone_from(&self.initial_game_state);
+        // a paused rollout gone over again, its searches' values given again
+        let searcher = &mut self.searcher;
+        if !std::mem::take(&mut searcher.paused) {
+            searcher.found.clear();
+        }
+        searcher.read = 0;
         // the generator starts from its state on the start board, kept the
         // first time it generated there, so it brings up only the lanes this
         // rollout changes rather than also undoing the last rollout's; not
@@ -2006,13 +2118,16 @@ where
                 && (1..=game_config.rack_size() as usize).contains(&self.game_state.bag.len())
             {
                 let their = theirs.as_ref().map(|(theirs, _)| (other_player, *theirs));
-                let picked = self.pick_by_emptying_search::<LEAN, _, _, _>(
+                let Some(picked) = self.pick_by_emptying_search::<LEAN, _, _, _>(
                     game_config,
                     (graphs, (mine, their)),
                     klv,
                     (ply, term, search),
                     &mut next_play,
-                )?;
+                )?
+                else {
+                    return Ok(false);
+                };
                 if ply == 1 {
                     self.reply_equity = Some(picked);
                 }
@@ -2156,6 +2271,7 @@ where
     // the end of a rollout whose bag is empty after its candidate: the endgame
     // searched for the player on turn, what the search finds it worth to them
     // added to their score, the spread then the one at the game's end it finds
+    // (false where the search is paused)
     fn search_to_the_end<const LEAN: bool, N: kwg::Node>(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -2166,7 +2282,7 @@ where
         endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
     {
         let state = &self.game_state;
-        let value = self.searcher.value::<LEAN, N>(
+        let Some(value) = self.searcher.value::<LEAN, N>(
             (game_config, graphs, self.room.memory.clone()),
             (
                 &state.board_tiles,
@@ -2175,7 +2291,10 @@ where
                 [state.pass_turns, state.zero_turns],
             ),
             (plies, their),
-        )?;
+        )?
+        else {
+            return Ok(false);
+        };
         let player = &mut self.game_state.players[usize::from(self.game_state.turn)];
         player.score = (player.score).checked_add(value).ok_or("score overflow")?;
         self.last_seen_leave_values.iter_mut().for_each(|m| *m = 0);
@@ -2189,7 +2308,7 @@ where
     // rollout's generator; any other, its equity. The first worth the most is
     // picked; its equity is returned graphs: the lexicon of the player on
     // turn; searched, the mover's and the other players' where it is their
-    // own, which the search plays by
+    // own, which the search plays by. None where a search is paused
     fn pick_by_emptying_search<const LEAN: bool, N: kwg::Node, L: kwg::Node, T: RolloutTerm>(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -2197,7 +2316,7 @@ where
         klv: &klv::Klv<L>,
         (ply, term, (moves, plies)): (usize, &T, (std::num::NonZeroUsize, std::num::NonZeroU8)),
         next_play: &mut movegen::Play,
-    ) -> error::Returns<equity::Equity>
+    ) -> error::Returns<Option<equity::Equity>>
     where
         endgame::Arm<LEAN>: KeptSolverOf<G, JUMPS, ANY_SIDE, LEAN>,
     {
@@ -2275,11 +2394,14 @@ where
                         let mut after: [&[u8]; 2] = [&[], &[]];
                         after[mover] = &rack[..];
                         after[usize::from(other)] = theirs;
-                        let value = self.searcher.value::<LEAN, N>(
+                        let Some(value) = self.searcher.value::<LEAN, N>(
                             (game_config, searched.0, self.room.memory.clone()),
                             (&board[..], after, other, [0, 0]),
                             (plies, searched.1),
-                        )?;
+                        )?
+                        else {
+                            return Ok(None);
+                        };
                         i64::from(score.raw()) - i64::from(value.raw())
                     }
                     _ => i64::from(valued.equity.raw()),
@@ -2292,7 +2414,7 @@ where
         }
         let picked = &plays[picked];
         copy_within(&self.room, next_play, &picked.play);
-        Ok(picked.equity)
+        Ok(Some(picked.equity))
     }
 
     #[cfg(target_family = "wasm")]
@@ -5850,6 +5972,7 @@ pub(crate) mod tests {
                 picked,
             )
         }
+        .unwrap()
         .unwrap()
     }
 
