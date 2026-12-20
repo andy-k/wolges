@@ -427,13 +427,13 @@ struct Compare {
     p1_preempty_final: bool,
     #[arg(
         long = "p1-to-win",
-        help = "player 1's simmer plays the move of the most wins, then of the best mean spread"
+        help = "player 1's simmer plays for the most wins, then the best mean spread"
     )]
     #[arg(overrides_with = "p0_to_win_twin")]
     p0_to_win: bool,
     #[arg(
         long = "p2-to-win",
-        help = "player 2's simmer plays the move of the most wins, then of the best mean spread"
+        help = "player 2's simmer plays for the most wins, then the best mean spread"
     )]
     #[arg(overrides_with = "p1_to_win_twin")]
     p1_to_win: bool,
