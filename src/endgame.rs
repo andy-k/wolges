@@ -12484,6 +12484,12 @@ impl BigInt {
         big
     }
 
+    // the value, where it fits an i128
+    #[inline(always)]
+    pub fn to_i128(&self) -> Option<i128> {
+        self.limbs.is_empty().then_some(self.small)
+    }
+
     // self plus other
     #[inline(always)]
     fn add(&mut self, other: &Self) {
