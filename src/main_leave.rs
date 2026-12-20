@@ -5763,18 +5763,6 @@ impl GameStats {
         }
     }
 
-    #[inline]
-    fn merge(&mut self, other: &GameStats) {
-        self.p0_wins += other.p0_wins;
-        self.p0_losses += other.p0_losses;
-        self.p0_draws += other.p0_draws;
-        self.p0_score.update_bulk(&other.p0_score);
-        self.p1_score.update_bulk(&other.p1_score);
-        self.turns.update_bulk(&other.turns);
-        self.played_out += other.played_out;
-        self.zero_scores += other.zero_scores;
-    }
-
     #[inline(always)]
     fn total_games(&self) -> u64 {
         self.p0_wins + self.p0_losses + self.p0_draws
@@ -6119,15 +6107,6 @@ impl GamePairStats {
         if divergent {
             self.divergent
                 .add_game(p0_final, p1_final, turns, end_reason);
-        }
-    }
-
-    fn merge(&mut self, other: &GamePairStats) {
-        self.all.merge(&other.all);
-        self.divergent.merge(&other.divergent);
-        for (mine, theirs) in self.timed.iter_mut().zip(other.timed) {
-            mine.0 += theirs.0;
-            mine.1 += theirs.1;
         }
     }
 
@@ -8184,6 +8163,9 @@ impl<const LEAN: bool> CompareMoveGenerator<LEAN> {
 
 type CompareResult = (i32, i32, u32, game_state::CheckGameEnded);
 
+// each pair's index, games, and divergence; each player's timed_decisions
+type ThreadPairs = (Vec<(u64, [CompareResult; 2], bool)>, [(u64, u64); 2]);
+
 struct HastyCompare<'a, N: kwg::Node, L: kwg::Node> {
     game_config: &'a game_config::GameConfig,
     vocab: &'a movegen::Vocab<N>,
@@ -8556,7 +8538,7 @@ where
             let bots = &bots;
             let kwg = &kwg;
             let seed = seed.clone();
-            thread_handles.push(s.spawn(move || -> error::Returns<GamePairStats> {
+            thread_handles.push(s.spawn(move || -> error::Returns<ThreadPairs> {
                 let mut generator = CompareMoveGenerator::<LEAN>::new(&game_config);
                 let mut paired = movegen::PairedHasty::default();
                 let mut filtered_movegen =
@@ -8596,7 +8578,7 @@ where
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut saved_game_state = game_state.clone();
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
-                let mut stats = GamePairStats::new();
+                let mut pairs = Vec::new();
                 let mut first_game_moves: Vec<movegen::Play> = Vec::new();
                 // the board before the last move, for a sim to infer from
                 // (hasty players alone read neither it nor the move)
@@ -8814,15 +8796,7 @@ where
                         }
                         (pair_results, pair_diverged)
                     };
-                    for &(p0_score, p1_score, num_turns, ref end_reason) in &pair_results {
-                        stats.add_game(
-                            p0_score,
-                            p1_score,
-                            num_turns,
-                            end_reason.clone(),
-                            pair_diverged,
-                        );
-                    }
+                    pairs.push((pair_idx, pair_results, pair_diverged));
 
                     if !quiet {
                         finished_pairs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -8841,18 +8815,31 @@ where
                     }
                 }
 
-                for (timed, driver) in stats.timed.iter_mut().zip([&driver_p0, &driver_p1]) {
+                let mut all_timed = [(0, 0); 2];
+                for (timed, driver) in all_timed.iter_mut().zip([&driver_p0, &driver_p1]) {
                     if let move_picker::MovePicker::Simmer(simmer) = driver {
                         *timed = simmer.timed_decisions();
                     }
                 }
-                Ok(stats)
+                Ok((pairs, all_timed))
             }));
         }
 
+        let mut pairs = Vec::new();
         let mut combined = GamePairStats::new();
         for handle in thread_handles {
-            combined.merge(&handle.join().unwrap()?);
+            let (mut thread_pairs, timed) = handle.join().unwrap()?;
+            pairs.append(&mut thread_pairs);
+            for (mine, theirs) in combined.timed.iter_mut().zip(timed) {
+                mine.0 += theirs.0;
+                mine.1 += theirs.1;
+            }
+        }
+        pairs.sort_unstable_by_key(|&(pair_idx, _, _)| pair_idx);
+        for (_, pair_results, pair_diverged) in pairs {
+            for (p0_score, p1_score, num_turns, end_reason) in pair_results {
+                combined.add_game(p0_score, p1_score, num_turns, end_reason, pair_diverged);
+            }
         }
 
         writeln!(std::io::stdout())?;
