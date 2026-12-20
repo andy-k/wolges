@@ -231,7 +231,7 @@ fn main() -> error::MainReturns {
                     // the end of the input is an exit typed: at a terminal
                     // with moves not saved, it asks first as exit does
                     Err(rustyline::error::ReadlineError::Eof) => {
-                        writeln!(std::io::stdout(), "CTRL-D")?;
+                        writeln!(std::io::stdout(), "exit")?;
                         shell.typed.push_back("exit".into());
                     }
                     Err(err) => {
