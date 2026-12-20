@@ -4821,12 +4821,14 @@ impl Session {
             Command::Move(commands::MoveCommand::Bot(bot)) => {
                 let bot = self.checked_bot(&bot.args)?;
                 let play = self.bot_move(&bot.args, &bot.files)?;
+                let mover = self.state.turn as usize;
                 // run and logged as the move it chose, so that a replay makes
                 // the same move however the sim went
                 return self.run_as_played(&play, |session, line| {
                     writeln!(
                         session.out(),
-                        "bot: {}",
+                        "player {}: {}",
+                        mover + 1,
                         session.shown_text(line.to_string())
                     )?;
                     Ok(())
