@@ -1651,6 +1651,26 @@ impl ExchangeRacks {
         }
     }
 
+    // as each_rack, from the place from on, into counts (a count a letter),
+    // while f says go on: the place of the rack it said stop at, none once
+    // every rack is given
+    pub fn each_rack_from(
+        &self,
+        from: usize,
+        counts: &mut [u8],
+        mut f: impl FnMut(usize, &[u8], f64) -> bool,
+    ) -> Option<usize> {
+        for (i, &weight) in self.weights.iter().enumerate().skip(from) {
+            if weight > 0.0 {
+                self.lat.unrank_in_lattice(self.start + i, counts);
+                if !f(i, counts, weight) {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    }
+
     #[inline(always)]
     pub fn total(&self) -> f64 {
         self.sums.last().copied().unwrap_or(0.0)

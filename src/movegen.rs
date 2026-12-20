@@ -887,6 +887,7 @@ struct WorkingBuffer<G: LaneBits, const BAG_TERM: bool, S: BoardStore> {
     jumbled: JumbledMultisets, // jumbled mode only
     ordered: ordered_join::Buffers,
     pool: PoolScratch,                          // the pool walks'
+    spell: SpellPart,                           // a census walked in parts
     used_tile_scores_shadowl: ShadowScores,     // for shadow_play_left
     used_tile_scores_shadowr: ShadowScores,     // for shadow_play_right
     rack_tally_shadowl: [u8; MAX_ALPHABET_LEN], // for shadow_play_left
@@ -992,6 +993,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> Clone for WorkingBuffer<G
             woadwage: WoadwageScratch::new(),
             ordered: ordered_join::Buffers::new(),
             pool: PoolScratch::default(),
+            spell: SpellPart::new(),
             used_tile_scores_shadowl: self.used_tile_scores_shadowl.clone(),
             used_tile_scores_shadowr: self.used_tile_scores_shadowr.clone(),
             rack_tally_shadowl: self.rack_tally_shadowl,
@@ -1251,6 +1253,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
             woadwage: WoadwageScratch::new(),
             ordered: ordered_join::Buffers::new(),
             pool: PoolScratch::default(),
+            spell: SpellPart::new(),
             used_tile_scores_shadowl: ShadowScores::new(),
             used_tile_scores_shadowr: ShadowScores::new(),
             rack_tally_shadowl: [0u8; MAX_ALPHABET_LEN],
@@ -4394,6 +4397,7 @@ struct GenPlaceMovesParams<
     play_out_bonus: i32,
     jumbled: &'a mut JumbledMultisets, // jumbled mode only
     woadwage: &'a mut WoadwageScratch,
+    spell: &'a mut SpellPart,
     is_census: bool, // real-before-blank descent for spell-once sheets
     threshold: i32,
     best_leave_values: &'a [i32], // by tiles played, the bonus included
@@ -4688,6 +4692,7 @@ fn gen_classic_place_moves_lean<
             && env.num_played > u8::from(!is_unique)
             && idx - env.idx_left >= 2
             && node.accepts()
+            && !(SPELL_ONCE && env.params.spell.resuming)
         {
             record::<SPELL_ONCE, LEAVES, BAG_TERM, _, _, _, _>(env, acc, env.idx_left, idx);
         }
@@ -4751,6 +4756,27 @@ fn gen_classic_place_moves_lean<
                     }
                 }
             });
+            // the children taken so far, for a census walked in parts
+            let mut nth = 0u32;
+            macro_rules! enter {
+                () => {{
+                    let taken = !SPELL_ONCE || {
+                        nth += 1;
+                        env.params.spell.enter(nth - 1)
+                    };
+                    if !taken && env.params.spell.stopped {
+                        return;
+                    }
+                    taken
+                }};
+            }
+            macro_rules! left {
+                () => {
+                    if SPELL_ONCE && env.params.spell.left(nth - 1) {
+                        return;
+                    }
+                };
+            }
             macro_rules! visit {
                 ($p:expr, $node:expr, $tile:expr) => {{
                     let (p, node, tile) = ($p, $node, $tile);
@@ -4760,7 +4786,7 @@ fn gen_classic_place_moves_lean<
                         .vocab
                         .words()
                         .prefetch(node.arc_index());
-                    if env.params.rack_tally[tile as usize] > 0 {
+                    if env.params.rack_tally[tile as usize] > 0 && enter!() {
                         env.params.rack_tally[tile as usize] -= 1;
                         let spent = bit * u64::from(env.params.rack_tally[tile as usize] == 0);
                         env.rack_bits ^= spent;
@@ -4798,9 +4824,11 @@ fn gen_classic_place_moves_lean<
                         );
                         env.rack_bits ^= spent;
                         env.params.rack_tally[tile as usize] += 1;
+                        left!();
                     }
                     if let Some(blank_acc) = &opt_blank_acc
                         && (!SPELL_ONCE || env.params.rack_tally[tile as usize] == 0)
+                        && enter!()
                     {
                         env.params.rack_tally[0] -= 1;
                         env.params.word_strip_buffer[idx as usize] = tile | 0x80;
@@ -4812,6 +4840,7 @@ fn gen_classic_place_moves_lean<
                             is_unique,
                         );
                         env.params.rack_tally[0] += 1;
+                        left!();
                     }
                 }};
             }
@@ -4905,7 +4934,11 @@ fn gen_classic_place_moves_lean<
             }
         }
         let node = env.params.board_snapshot.vocab.words().node_in_run(p);
-        if env.num_played > u8::from(!is_unique) && env.params.anchor - idx >= 2 && node.accepts() {
+        if env.num_played > u8::from(!is_unique)
+            && env.params.anchor - idx >= 2
+            && node.accepts()
+            && !(SPELL_ONCE && env.params.spell.resuming)
+        {
             record::<SPELL_ONCE, LEAVES, BAG_TERM, _, _, _, _>(
                 env,
                 acc,
@@ -4947,12 +4980,34 @@ fn gen_classic_place_moves_lean<
             }
         }
 
+        // the children taken so far, for a census walked in parts
+        let mut nth = 0u32;
+        macro_rules! enter {
+            () => {{
+                let taken = !SPELL_ONCE || {
+                    nth += 1;
+                    env.params.spell.enter(nth - 1)
+                };
+                if !taken && env.params.spell.stopped {
+                    return;
+                }
+                taken
+            }};
+        }
+        macro_rules! left {
+            () => {
+                if SPELL_ONCE && env.params.spell.left(nth - 1) {
+                    return;
+                }
+            };
+        }
+
         if this_cross_bits == 0 {
             if turn == 0 {
                 return;
             }
             let turnaround_p = env.runs.find(env.params.board_snapshot.vocab.words(), p, 0);
-            if turnaround_p > 0 {
+            if turnaround_p > 0 && enter!() {
                 // assume idx < env.params.anchor, because tile 0 does not occur at start in well-formed kwg gaddawg
                 env.idx_left = idx + 1;
                 play_right::<SPELL_ONCE, LEAVES, BAG_TERM, _, _, _, _>(
@@ -4962,6 +5017,7 @@ fn gen_classic_place_moves_lean<
                     env.params.anchor + 1,
                     turnaround_is_unique,
                 );
+                left!();
             }
             return;
         }
@@ -5014,23 +5070,26 @@ fn gen_classic_place_moves_lean<
                 let (p, node, tile) = ($p, $node, $tile);
                 let bit = 1u64 << tile;
                 if tile == 0 {
-                    env.num_played -= 1;
-                    env.idx_left = idx + 1;
-                    play_right::<SPELL_ONCE, LEAVES, BAG_TERM, _, _, _, _>(
-                        env,
-                        acc,
-                        p,
-                        env.params.anchor + 1,
-                        turnaround_is_unique,
-                    );
-                    env.num_played += 1;
+                    if enter!() {
+                        env.num_played -= 1;
+                        env.idx_left = idx + 1;
+                        play_right::<SPELL_ONCE, LEAVES, BAG_TERM, _, _, _, _>(
+                            env,
+                            acc,
+                            p,
+                            env.params.anchor + 1,
+                            turnaround_is_unique,
+                        );
+                        env.num_played += 1;
+                        left!();
+                    }
                 } else {
                     env.params
                         .board_snapshot
                         .vocab
                         .words()
                         .prefetch(node.arc_index());
-                    if env.params.rack_tally[tile as usize] > 0 {
+                    if env.params.rack_tally[tile as usize] > 0 && enter!() {
                         env.params.rack_tally[tile as usize] -= 1;
                         let spent = bit * u64::from(env.params.rack_tally[tile as usize] == 0);
                         env.rack_bits ^= spent;
@@ -5068,9 +5127,11 @@ fn gen_classic_place_moves_lean<
                         );
                         env.rack_bits ^= spent;
                         env.params.rack_tally[tile as usize] += 1;
+                        left!();
                     }
                     if let Some(blank_acc) = &opt_blank_acc
                         && (!SPELL_ONCE || env.params.rack_tally[tile as usize] == 0)
+                        && enter!()
                     {
                         env.params.rack_tally[0] -= 1;
                         env.params.word_strip_buffer[idx as usize] = tile | 0x80;
@@ -5082,6 +5143,7 @@ fn gen_classic_place_moves_lean<
                             is_unique,
                         );
                         env.params.rack_tally[0] += 1;
+                        left!();
                     }
                 }
             }};
@@ -5160,6 +5222,10 @@ fn gen_classic_place_moves_lean<
         leave_idx: pass_leave_idx,
     };
     if is_census {
+        let placement = env.params.spell.placements;
+        if !env.params.spell.enter_placement() {
+            return;
+        }
         play_left::<true, LEAVES, BAG_TERM, _, _, _, _>(
             &mut env,
             &mut acc,
@@ -5167,6 +5233,7 @@ fn gen_classic_place_moves_lean<
             anchor,
             single_tile_plays,
         );
+        env.params.spell.placed(placement);
     } else {
         play_left::<false, LEAVES, BAG_TERM, _, _, _, _>(
             &mut env,
@@ -6611,14 +6678,112 @@ struct PoolScratch {
 pub struct PoolFloor(i32);
 
 // where a part walk of a window stopped: the multiset, and its blank choice
-// the next part starts from
+// the next part starts from; a classic game's, its window's start with the
+// placement and path SpellPart stopped at
 #[derive(Default)]
-pub struct PoolPart(Option<(u64, u32)>);
+pub struct PoolPart(Option<(u64, u32)>, Option<(u64, u32)>, Vec<u32>);
 
 impl PoolPart {
     // the multiset the walk stopped in, none when it walked its window
     pub fn stopped_at(&self) -> Option<u64> {
-        self.0.map(|(at, _)| at)
+        (self.0.or(self.1)).map(|(at, _)| at)
+    }
+}
+
+// a classic census walk in parts: the nodes it may yet enter, and the node a
+// part goes on from, from placement (counted in the order the walk takes them)
+// down path (the child each node takes, counted in the order it takes them),
+// resuming while it walks down to it; placements counts those met. Stopped,
+// from and path say the node it stopped before
+struct SpellPart {
+    budget: u64,
+    from: u32,
+    path: Vec<u32>,
+    at: usize, // the path's entry for the children of the node walked
+    resuming: bool,
+    placements: u32,
+    stopped: bool,
+}
+
+impl SpellPart {
+    fn new() -> Self {
+        Self {
+            budget: u64::MAX,
+            from: 0,
+            path: Vec::new(),
+            at: 0,
+            resuming: false,
+            placements: 0,
+            stopped: false,
+        }
+    }
+
+    // whether to walk the next placement, its node counted
+    #[inline(always)]
+    fn enter_placement(&mut self) -> bool {
+        let placement = self.placements;
+        self.placements += 1;
+        if self.stopped || placement < self.from {
+            return false;
+        }
+        if placement == self.from && !self.path.is_empty() {
+            self.resuming = true;
+            self.at = 0;
+            return true;
+        }
+        if self.budget == 0 {
+            self.stopped = true;
+            self.from = placement;
+            self.path.clear();
+            return false;
+        }
+        self.budget -= 1;
+        true
+    }
+
+    // whether to walk a node's child, the nth it takes, its node counted
+    // unless it is on the path above the node to go on from (resuming then
+    // stays set)
+    #[inline(always)]
+    fn enter(&mut self, nth: u32) -> bool {
+        if self.resuming {
+            if nth < self.path[self.at] {
+                return false;
+            }
+            self.at += 1;
+            if self.at < self.path.len() {
+                return true;
+            }
+            self.resuming = false;
+        }
+        if self.budget == 0 {
+            self.stopped = true;
+            self.path.clear();
+            self.path.push(nth);
+            return false;
+        }
+        self.budget -= 1;
+        true
+    }
+
+    // after a node's child, the nth it took: whether the walk stopped below
+    // it, the child then put on the path
+    #[inline(always)]
+    fn left(&mut self, nth: u32) -> bool {
+        if self.stopped {
+            self.path.push(nth);
+        }
+        self.stopped
+    }
+
+    // after the placement numbered placement: the path read from the top where
+    // the walk stopped in it
+    #[inline(always)]
+    fn placed(&mut self, placement: u32) {
+        if self.stopped {
+            self.from = placement;
+            self.path.reverse();
+        }
     }
 }
 
@@ -11071,6 +11236,7 @@ fn gen_place_moves_at_lean<
         play_out_bonus: working_buffer.play_out_bonus,
         jumbled: &mut working_buffer.jumbled,
         woadwage: &mut working_buffer.woadwage,
+        spell: &mut working_buffer.spell,
         is_census: working_buffer.is_census,
         threshold,
         best_leave_values: &working_buffer.best_leave_values,
@@ -13371,8 +13537,9 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     }
 
     // as pool_plays_best_window, walking at most budget (1 or more) blank
-    // choices, from where part says the walk before stopped if the window
-    // starts there; part then says where this one stopped
+    // choices (a classic game's walk, nodes), from where part says the walk
+    // before stopped if the window starts there; part then says where this one
+    // stopped
     // it walks the words the rules take, woadwage's joined words among them
     pub fn pool_plays_best_part<N: kwg::Node, L: kwg::Node>(
         &mut self,
@@ -13383,6 +13550,43 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         (lists, part): (&mut PoolLists, &mut PoolPart),
         found: impl FnMut(bool, i8, i8, &[u8], i32),
     ) -> u64 {
+        let game_config = board_snapshot.game_config;
+        let classic = match game_config.game_rules() {
+            game_config::GameRules::Classic => true,
+            game_config::GameRules::Jumbled
+            | game_config::GameRules::JumbledWoadwage
+            | game_config::GameRules::Woadwage => false,
+        };
+        if classic {
+            // a path holds a child for each tile placed, and one for the turn
+            let deepest = game_config.rack_size() as usize + 1;
+            let spell = &mut self.working_buffer.spell;
+            spell.path.clear();
+            if spell.path.try_reserve(deepest).is_err() || part.2.try_reserve(deepest).is_err() {
+                self.working_buffer.jumbled.splits.out_of_memory = true;
+                return 0;
+            }
+            spell.from = match part.1 {
+                Some((at, placement)) if at == window.start => {
+                    std::mem::swap(&mut spell.path, &mut part.2);
+                    placement
+                }
+                _ => 0,
+            };
+            spell.budget = budget.max(1);
+            let start = window.start;
+            let seen = self.pool_plays_window(board_snapshot, pool, lanes, window, None, found);
+            let spell = &mut self.working_buffer.spell;
+            part.1 = spell.stopped.then_some((start, spell.from));
+            std::mem::swap(&mut spell.path, &mut part.2);
+            spell.path.clear();
+            spell.budget = u64::MAX;
+            spell.from = 0;
+            spell.placements = 0;
+            spell.resuming = false;
+            spell.stopped = false;
+            return seen;
+        }
         let jumbled = &mut lists.0;
         jumbled.part = match part.0 {
             Some((at, from)) if at == window.start => (at, from),
@@ -13628,6 +13832,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             None => params,
         };
         self.working_buffer.is_census = is_census;
+        // a census walk counts its placements from its first (SpellPart)
+        self.working_buffer.spell.placements = 0;
         self.gen_moves_filtered_lean_by_side(
             params,
             place_move_predicate,
@@ -15340,6 +15546,7 @@ fn walk_jumbled_star_lanes<
                 play_out_bonus: working_buffer.play_out_bonus,
                 jumbled: &mut working_buffer.jumbled,
                 woadwage: &mut working_buffer.woadwage,
+                spell: &mut working_buffer.spell,
                 is_census: working_buffer.is_census,
                 threshold: first_threshold,
                 best_leave_values: &working_buffer.best_leave_values,
@@ -15452,6 +15659,7 @@ fn walk_woadwage_star_lanes<
             play_out_bonus: working_buffer.play_out_bonus,
             jumbled: &mut working_buffer.jumbled,
             woadwage: &mut working_buffer.woadwage,
+            spell: &mut working_buffer.spell,
             is_census: working_buffer.is_census,
             threshold: first_threshold,
             best_leave_values: &working_buffer.best_leave_values,
@@ -15567,6 +15775,7 @@ fn walk_jumbled_woadwage_star_lanes<
                 play_out_bonus: working_buffer.play_out_bonus,
                 jumbled: &mut working_buffer.jumbled,
                 woadwage: &mut working_buffer.woadwage,
+                spell: &mut working_buffer.spell,
                 is_census: working_buffer.is_census,
                 threshold: first_threshold,
                 best_leave_values: &working_buffer.best_leave_values,
@@ -15726,6 +15935,7 @@ fn gen_empty_board_place_moves_made<
         threshold: i32,
         found_place_move: FoundPlaceMoveFn<'a>,
         runs: R, // a walk along a run stops where these leave it no candidate
+        spell: &'a mut SpellPart,
     }
 
     // the word of len tiles at each place it may take; a census's, scored and
@@ -15876,6 +16086,28 @@ fn gen_empty_board_place_moves_made<
         if candidates == 0 || !env.runs.may_hold(p.cast_unsigned(), candidates) {
             return;
         }
+        // the children taken so far, for a census walked in parts; one on the
+        // path above the node to go on from has laid its words
+        let mut nth = 0u32;
+        macro_rules! enter {
+            () => {{
+                let taken = !SPELL_ONCE || {
+                    nth += 1;
+                    env.spell.enter(nth - 1)
+                };
+                if !taken && env.spell.stopped {
+                    return;
+                }
+                taken
+            }};
+        }
+        macro_rules! left {
+            () => {
+                if SPELL_ONCE && env.spell.left(nth - 1) {
+                    return;
+                }
+            };
+        }
         macro_rules! visit {
             ($node:expr, $tile:expr) => {{
                 let (node, tile) = ($node, $tile);
@@ -15886,14 +16118,14 @@ fn gen_empty_board_place_moves_made<
                     0
                 };
                 env.board_snapshot.vocab.words().prefetch(next);
-                if env.rack_tally[tile as usize] > 0 {
+                if env.rack_tally[tile as usize] > 0 && enter!() {
                     env.rack_tally[tile as usize] -= 1;
                     let spent = (1u64 << tile) * u64::from(env.rack_tally[tile as usize] == 0);
                     env.rack_bits ^= spent;
                     env.word[depth] = tile;
                     env.tile_values[depth] = env.alphabet.scaled_score(tile).raw();
                     let leave_idx = leave_idx.wrapping_sub(env.multi_leaves.place_value(tile));
-                    if len >= 2 && node.accepts() {
+                    if len >= 2 && node.accepts() && !(SPELL_ONCE && env.spell.resuming) {
                         lay::<SPELL_ONCE, BAG_TERM, _, _, _>(env, len, leave_idx);
                     }
                     if next > 0 {
@@ -15901,19 +16133,24 @@ fn gen_empty_board_place_moves_made<
                     }
                     env.rack_bits ^= spent;
                     env.rack_tally[tile as usize] += 1;
+                    left!();
                 }
-                if env.rack_tally[0] > 0 && (!SPELL_ONCE || env.rack_tally[tile as usize] == 0) {
+                if env.rack_tally[0] > 0
+                    && (!SPELL_ONCE || env.rack_tally[tile as usize] == 0)
+                    && enter!()
+                {
                     env.rack_tally[0] -= 1;
                     env.word[depth] = tile | 0x80;
                     env.tile_values[depth] = env.alphabet.scaled_score(0).raw();
                     let leave_idx = leave_idx.wrapping_sub(env.multi_leaves.place_value(0));
-                    if len >= 2 && node.accepts() {
+                    if len >= 2 && node.accepts() && !(SPELL_ONCE && env.spell.resuming) {
                         lay::<SPELL_ONCE, BAG_TERM, _, _, _>(env, len, leave_idx);
                     }
                     if next > 0 {
                         walk::<SPELL_ONCE, BAG_TERM, _, _, _>(env, next, len, leave_idx);
                     }
                     env.rack_tally[0] += 1;
+                    left!();
                 }
             }};
         }
@@ -16017,9 +16254,15 @@ fn gen_empty_board_place_moves_made<
         threshold,
         found_place_move,
         runs,
+        spell: &mut working_buffer.spell,
     };
     if is_census {
-        walk::<true, false, _, _, _>(env, root, 0, multi_leaves.pass_leave_idx());
+        // its one walk is a census's one placement
+        let placement = env.spell.placements;
+        if env.spell.enter_placement() {
+            walk::<true, false, _, _, _>(env, root, 0, multi_leaves.pass_leave_idx());
+            env.spell.placed(placement);
+        }
     } else if BAG_TERM {
         walk::<false, true, _, _, _>(env, root, 0, multi_leaves.pass_leave_idx());
     } else {
@@ -16924,6 +17167,7 @@ fn kurnia_gen_raw_place_moves<
                     play_out_bonus: working_buffer.play_out_bonus,
                     jumbled: &mut working_buffer.jumbled,
                     woadwage: &mut working_buffer.woadwage,
+                    spell: &mut working_buffer.spell,
                     is_census: working_buffer.is_census,
                     threshold: i32::MIN,
                     best_leave_values: &working_buffer.best_leave_values,
