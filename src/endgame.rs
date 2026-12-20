@@ -8098,20 +8098,21 @@ where
     // know the order), the draws themselves taken from the order (tiles an
     // exchange throws back going under the rest), and once the bag is empty
     // the endgame's best line. The mover's lead at the game's end gives the
-    // outcome. Within the limits: an error where one stops it
+    // outcome. Within the limits: which stopped it where one does, the line
+    // asked again going on where it stopped
     pub fn peg_line(
         &mut self,
         progress: &mut PegBagProgress<LEAN>,
         play: &movegen::Play,
         order: &[u8],
         limits: &Limits,
-    ) -> error::Returns<PegLine> {
+    ) -> error::Returns<Result<PegLine, Stop>> {
         if progress.position.model.reply().is_some() {
             return self.reply_line(progress, play, order, limits);
         }
         let mut given = Some(order);
         let mut found = None;
-        let stopped = self.peg_lines(
+        let walked = self.peg_lines(
             progress,
             play,
             limits,
@@ -8128,15 +8129,15 @@ where
                 Ok(())
             },
         )?;
-        if stopped {
-            return Err("a line: a limit stopped it".into());
+        if let Err(stopped) = walked {
+            return Ok(Err(stopped));
         }
         let ((plays, gained), lead) = found.ok_or("a line: none followed")?;
-        Ok(PegLine {
+        Ok(Ok(PegLine {
             plays,
             gained: gained.map(equity::Equity::new),
             outcome: lead.cmp(&0),
-        })
+        }))
     }
 
     // a move's results over its class's grouped orders (in
@@ -8149,7 +8150,7 @@ where
     // each group walked once, its result written into every order it stands
     // for. Written on from where results stand for this move (afresh for
     // another), so a walk a limit stopped goes on where it stopped. Whether
-    // every order at has its result
+    // every order at has its result, or which limit stopped the walk
     pub fn peg_orders(
         &mut self,
         progress: &mut PegBagProgress<LEAN>,
@@ -8157,7 +8158,7 @@ where
         at: std::ops::Range<usize>,
         limits: &Limits,
         results: &mut PegOrderResults,
-    ) -> error::Returns<bool> {
+    ) -> error::Returns<Result<bool, Stop>> {
         let class = progress.draw_class(play);
         let total = progress.class_count(class);
         let root = (class, progress.challenged_off);
@@ -8175,7 +8176,7 @@ where
                 model.leads.clear();
             }
         }
-        let stopped = self.with_line_search(
+        let walked = self.with_line_search(
             progress,
             play,
             limits,
@@ -8197,8 +8198,11 @@ where
                 found
             },
         )?;
+        if let Err(stopped) = walked {
+            return Ok(Err(stopped));
+        }
         let asked = results.outcomes.get(at.start.min(total)..at.end.min(total));
-        Ok(!stopped && !asked.is_some_and(|asked| asked.contains(&UNWALKED)))
+        Ok(Ok(!asked.is_some_and(|asked| asked.contains(&UNWALKED))))
     }
 
     // a reply model's line for one order (peg_line): its walk over every
@@ -8210,7 +8214,7 @@ where
         play: &movegen::Play,
         order: &[u8],
         limits: &Limits,
-    ) -> error::Returns<PegLine> {
+    ) -> error::Returns<Result<PegLine, Stop>> {
         let class = progress.draw_class(play);
         let root = (class, progress.challenged_off);
         // the order's place: its split's grouped orders after those of the
@@ -8250,11 +8254,8 @@ where
         rest.extend(bag.iter().zip(first.iter()).map(|(&b, &f)| b - f));
         place += first_group_place(bag, first, group);
         place += order_rank(&order[class..], rest, left);
-        let walked = self.with_line_search(
-            progress,
-            play,
-            limits,
-            |search, position, splits, _, bag_limits| {
+        let walked =
+            self.with_line_search(progress, play, limits, |search, position, splits, _, _| {
                 let model = position.model.reply().unwrap_or(ADVERSARIAL);
                 let scoreless = scoreless_counts(position.scoreless);
                 let at = |limits: &BagLimits, opp_rack: &[u8], bag: &[u8], pos: &mut InBag| {
@@ -8266,33 +8267,27 @@ where
                 let lead = position.score_diff.raw();
                 let mut asks = [None; REPLY_MODELS];
                 asks[model] = Some(true);
-                let walked =
-                    match search.reply_walk(r, splits, &at, play, (lead, asks, root), traced) {
-                        Ok(gained) => {
-                            let mut plays = Vec::new();
-                            plays.reserve_exact(r.lines[1].len() + 1);
-                            plays.push((position.mover, play.clone()));
-                            plays.extend_from_slice(&r.lines[1]);
-                            Ok(Some((plays, gained, r.res[place][model].1)))
-                        }
-                        Err(_) if bag_limits.stopped.get() => Ok(None),
-                        Err(e) => Err(e),
-                    };
+                let walked = (search.reply_walk(r, splits, &at, play, (lead, asks, root), traced))
+                    .map(|gained| {
+                        let mut plays = Vec::new();
+                        plays.reserve_exact(r.lines[1].len() + 1);
+                        plays.push((position.mover, play.clone()));
+                        plays.extend_from_slice(&r.lines[1]);
+                        (plays, gained, r.res[place][model].1)
+                    });
                 search.arena.walk = room;
                 walked
-            },
-        )?;
-        let (plays, gained, end) = walked.ok_or("a line: a limit stopped it")?;
-        Ok(PegLine {
+            })?;
+        Ok(walked.map(|(plays, gained, end)| PegLine {
             plays,
             gained: gained.map(equity::Equity::new),
             outcome: end.cmp(&0),
-        })
+        }))
     }
 
     // each order next gives (false once there is none), followed as peg_line
     // follows one, to each with its line and the mover's lead at the game's
-    // end; whether a limit stopped it
+    // end; which limit stopped it where one does
     fn peg_lines(
         &mut self,
         progress: &mut PegBagProgress<LEAN>,
@@ -8300,7 +8295,7 @@ where
         limits: &Limits,
         next: &mut dyn FnMut(&mut Vec<u8>) -> bool,
         each: &mut impl FnMut(&[u8], OrderLine, i64) -> error::Returns<()>,
-    ) -> error::Returns<bool> {
+    ) -> error::Returns<Result<(), Stop>> {
         let given = limits;
         let root = progress.draw_class(play);
         self.with_line_search(
@@ -8343,17 +8338,12 @@ where
                             &mut pos,
                             (play, &order, lead, root),
                             (room, given),
-                        );
-                        let line = match line {
-                            Ok(line) => line,
-                            Err(_) if limits.stopped.get() => return Ok(true),
-                            Err(e) => return Err(e),
-                        };
+                        )?;
                         let gained = line.1;
                         let margin = i64::from(gained[mover]) - i64::from(gained[mover ^ 1]);
                         each(&order, line, i64::from(lead) + margin)?;
                     }
-                    Ok(false)
+                    Ok(())
                 })();
                 room.next = order;
                 room.pos = pos;
@@ -8365,8 +8355,9 @@ where
     // a search to follow a move's lines with (peg_lines, peg_orders): the
     // position's model, the solve's own table, depth to the end, the given
     // limits; to f with it, the position, its splits, the room for lines, and
-    // the search's limits. The play fits the board and the mover's rack (its
-    // words and score taken as given)
+    // the search's limits; which limit stopped it where one does (a refusal of
+    // the memory limit's room among them). The play fits the board and the
+    // mover's rack (its words and score taken as given)
     fn with_line_search<T>(
         &mut self,
         progress: &mut PegBagProgress<LEAN>,
@@ -8379,7 +8370,7 @@ where
             &mut LineRoom,
             &BagLimits,
         ) -> error::Returns<T>,
-    ) -> error::Returns<T> {
+    ) -> error::Returns<Result<T, Stop>> {
         // the determinized and reply models draw the mover's unknown tiles
         // with its first group; a reply model walks a play challenged off too
         let model = &progress.position.model;
@@ -8393,7 +8384,10 @@ where
         limits.depth.set(COMPLETE);
         limits.may_stop.set(limits.is_limited());
         let gc = &self.game_config.clone();
-        let (mut sub, mut mg) = self.take_both(&limits)?;
+        let (mut sub, mut mg) = match self.take_both(&limits) {
+            Ok(both) => both,
+            Err(e) => return line_stopped(Err(e), &limits),
+        };
         self.swap_tables(&mut sub)?;
         sub.work_buffer.swap_lanes(&mut progress.lanes);
         let position = &progress.position;
@@ -8435,7 +8429,7 @@ where
         self.swap_tables(&mut sub)?;
         self.keep_sub(sub);
         self.kept_mg = Some(mg);
-        found
+        line_stopped(found, &limits)
     }
 
     // the search with tiles in the bag, its endgames solved by sub. Deepening,
@@ -11263,6 +11257,28 @@ pub struct PegLine {
     pub plays: Vec<(u8, movegen::Play)>,
     pub gained: [equity::Equity; 2],
     pub outcome: std::cmp::Ordering,
+}
+
+// the limit that stopped a line (EndgameSolver::peg_line) or a walk of orders
+// (EndgameSolver::peg_orders)
+pub enum Stop {
+    Time,
+    Memory,
+}
+
+// what a line's search found (with_line_search), or which limit stopped it
+fn line_stopped<T>(
+    found: error::Returns<T>,
+    limits: &BagLimits,
+) -> error::Returns<Result<T, Stop>> {
+    let refused = found.as_ref().is_err_and(|e| e.is::<MemoryRefused>());
+    if limits.stopped.get() || refused {
+        if refused || limits.out_of_memory() {
+            return Ok(Err(Stop::Memory));
+        }
+        return Ok(Err(Stop::Time));
+    }
+    found.map(Ok)
 }
 
 // a move's results over its class's grouped orders (EndgameSolver::
@@ -15452,16 +15468,16 @@ where
     // (EndgameSolver::peg_orders), each move of the first mover's chosen over
     // all it cannot tell apart, written into results (the model asked's as its
     // outcomes and leads, and each model's own) unless each has its result
-    // already; whether a limit stopped it
+    // already
     fn reply_orders(
         &mut self,
         r: &mut ReplyRoom,
         (position, splits, play): Asked<'_>,
         (root, model): ((usize, bool), usize),
         results: &mut PegOrderResults,
-    ) -> error::Returns<bool> {
+    ) -> error::Returns<()> {
         if !results.outcomes.contains(&UNWALKED) {
-            return Ok(false);
+            return Ok(());
         }
         let scoreless = scoreless_counts(position.scoreless);
         let at = |limits: &BagLimits, opp_rack: &[u8], bag: &[u8], pos: &mut InBag| {
@@ -15469,11 +15485,7 @@ where
         };
         let lead = position.score_diff.raw();
         let asks = [Some(true); REPLY_MODELS];
-        match self.reply_walk(r, splits, &at, play, (lead, asks, root), None) {
-            Ok(_) => {}
-            Err(_) if self.limits.stopped.get() => return Ok(true),
-            Err(e) => return Err(e),
-        }
+        self.reply_walk(r, splits, &at, play, (lead, asks, root), None)?;
         let walked = &r.res[..r.count];
         for (place, res) in walked.iter().enumerate() {
             (results.outcomes[place], results.leads[place]) = res[model];
@@ -15492,13 +15504,13 @@ where
                 .extend(walked.iter().map(|res| res[model].0));
             results.leads.extend(walked.iter().map(|res| res[model].1));
         }
-        Ok(false)
+        Ok(())
     }
 
     // a move's orders walked as a tree of groups (EndgameSolver::peg_orders),
     // in each split holding an order of at not walked yet, from pos (the
     // split's position, made there), into results; the endgames solved within
-    // the limits given; whether a limit stopped it
+    // the limits given
     fn group_orders(
         &mut self,
         r: &mut WalkRoom,
@@ -15506,7 +15518,7 @@ where
         (position, splits, play): Asked<'_>,
         (class, at): (usize, std::ops::Range<usize>),
         (results, limits): (&mut PegOrderResults, &Limits),
-    ) -> error::Returns<bool> {
+    ) -> error::Returns<()> {
         let scoreless = scoreless_counts(position.scoreless);
         let mut walk = GroupWalk {
             class,
@@ -15563,15 +15575,11 @@ where
                 } else {
                     None
                 };
-                match self.group_walk(pos, &mut walk, Some(play), orders) {
-                    Ok(()) => {}
-                    Err(_) if self.limits.stopped.get() => return Ok(true),
-                    Err(e) => return Err(e),
-                }
+                self.group_walk(pos, &mut walk, Some(play), orders)?;
             }
             walk.base += count;
         }
-        Ok(false)
+        Ok(())
     }
 
     // the move a line makes at pos as the search's model makes it: under
@@ -24727,7 +24735,7 @@ mod tests {
                     &mut results,
                 ))
                 .unwrap();
-                assert!(done);
+                assert!(matches!(done, Ok(true)));
                 assert_eq!(results.outcomes.len(), progress.class_count(class));
                 if model != super::PegModel::InfoSets && model != super::PegModel::RandomDraws {
                     let won = progress.orders_won(class, &results.outcomes)
@@ -24802,7 +24810,7 @@ mod tests {
                 );
                 let took = ticking() - start;
                 assert!(took <= time + 2 * TICK, "{took:?} {time:?}");
-                if matches!(done, Ok(true)) {
+                if matches!(done, Ok(Ok(true))) {
                     break;
                 }
                 time += TICK;
@@ -25041,7 +25049,7 @@ mod tests {
                             &mut results,
                         ))
                         .unwrap();
-                        assert!(done);
+                        assert!(matches!(done, Ok(true)));
                         let won = progress.orders_won(class, &results.outcomes);
                         let won = won / progress.bag_orders().as_f64();
                         assert!((won - valued.win_pct).abs() < 1e-9);
@@ -25058,6 +25066,8 @@ mod tests {
                             &order,
                             &super::Limits::NONE,
                         ))
+                        .unwrap()
+                        .ok()
                         .unwrap();
                         let outcome = match results.outcomes[0] {
                             b'W' => std::cmp::Ordering::Greater,
@@ -25146,7 +25156,7 @@ mod tests {
                 &mut results,
             ))
             .unwrap();
-            assert!(done);
+            assert!(matches!(done, Ok(true)));
             let won =
                 progress.orders_won(class, &results.outcomes) / progress.bag_orders().as_f64();
             assert!(
@@ -25161,8 +25171,10 @@ mod tests {
                 order.extend_from_slice(rest);
                 false
             });
-            let line =
-                (egs.peg_line(&mut progress, &valued.play, &order, &super::Limits::NONE)).unwrap();
+            let line = (egs.peg_line(&mut progress, &valued.play, &order, &super::Limits::NONE))
+                .unwrap()
+                .ok()
+                .unwrap();
             let outcome = match results.outcomes[0] {
                 b'W' => std::cmp::Ordering::Greater,
                 b'T' => std::cmp::Ordering::Equal,
@@ -25220,6 +25232,8 @@ mod tests {
             search.reply_walk(r, splits, &at, play, (lead, asks, root), None)?;
             Ok(r.res[..r.count].to_vec())
         }))
+        .unwrap()
+        .ok()
         .unwrap()
     }
 
@@ -25319,7 +25333,7 @@ mod tests {
                         &mut results,
                     ))
                     .unwrap();
-                    assert!(done);
+                    assert!(matches!(done, Ok(true)));
                     let bag_orders = progress.bag_orders().as_f64();
                     let mut won = |outcomes: &[u8]| progress.orders_won(class, outcomes);
                     let wins = [&results.adversarial, &results.cooperative]
