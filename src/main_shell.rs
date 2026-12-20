@@ -46,7 +46,7 @@ struct Cli {
 }
 
 // what a line waits for before the lines after it run: a job's end, the end of
-// every job, a time, or the end of a job fg brought forward (which Ctrl-C
+// every job, a time, or the end of a job fg brought forward (which Ctrl+C
 // stops)
 enum Waiting {
     Job(usize),
@@ -98,7 +98,7 @@ fn main() -> error::MainReturns {
         std::sync::Arc::clone(&commands),
         shell_session::commands::SHORT_FORMS,
     )?;
-    // Ctrl-C at the prompt does nothing: the line typed stays
+    // Ctrl+C at the prompt does nothing: the line typed stays
     rl.bind_sequence(rustyline::KeyEvent::ctrl('C'), rustyline::Cmd::Noop);
     let terminal = std::io::stdin().is_terminal();
     let prompt = if terminal { ">> " } else { "" };
@@ -131,7 +131,7 @@ fn main() -> error::MainReturns {
         commands,
     )?;
     session.name_parts(&cli.game)?;
-    // Ctrl-C never ends the shell (ctrl_c): it stops the command of a line
+    // Ctrl+C never ends the shell (ctrl_c): it stops the command of a line
     // typed that runs here, a wait or a sleep typed, and a file sourced with
     // the command of it that runs; at any other time it does nothing
     let pause = session.pause();
@@ -188,7 +188,7 @@ fn main() -> error::MainReturns {
         if shell.waiting.is_none()
             && let Some(line) = shell.typed.pop_front()
         {
-            // a Ctrl-C while it runs is its own, and done with once it ends
+            // a Ctrl+C while it runs is its own, and done with once it ends
             typing.store(true, std::sync::atomic::Ordering::SeqCst);
             let went_on = run_line(&mut shell, &mut session, &line, true);
             typing.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -287,7 +287,7 @@ impl Shell {
             .min()
     }
 
-    // Ctrl-C: a wait, a sleep, or an fg typed ends (the job fg brought forward
+    // Ctrl+C: a wait, a sleep, or an fg typed ends (the job fg brought forward
     // stopped); else the file that runs stops, and the job its line runs, the
     // files waiting in line left to run
     fn interrupted(&mut self, session: &mut shell_session::Session) -> error::Returns<()> {
@@ -309,7 +309,7 @@ impl Shell {
             }
             writeln!(
                 session.out(),
-                "{}: stopped by Ctrl-C, the lines after it not run",
+                "{}: stopped by Ctrl+C, the lines after it not run",
                 file.name
             )?;
         }
@@ -495,7 +495,7 @@ fn run_line(
                 }
             }
             // as a terminal's shell brings a job to the foreground: the
-            // current job, and the lines after wait for its end, Ctrl-C
+            // current job, and the lines after wait for its end, Ctrl+C
             // stopping it
             Command::Job(shell_session::commands::JobCommand::Fg { n }) => {
                 let n = *n;
@@ -553,7 +553,7 @@ fn run_line(
                     return Ok(true);
                 };
                 // a command that runs here, not as a job (any command with no
-                // terminal), is stopped once the time has passed, as Ctrl-C
+                // terminal), is stopped once the time has passed, as Ctrl+C
                 // stops it
                 let stop = session.pause();
                 let (ended, timer) = std::sync::mpsc::channel::<()>();
@@ -746,7 +746,7 @@ fn seconds_of(seconds: f64) -> error::Returns<std::time::Duration> {
     Ok(std::time::Duration::try_from_secs_f64(seconds)?)
 }
 
-// what Ctrl-C does (main's handler): while a line typed runs here (typing), it
+// what Ctrl+C does (main's handler): while a line typed runs here (typing), it
 // raises pause, which stops the command as the pause command would, and that
 // is all; while a file's line runs here (sourcing), it raises pause too; and
 // then it says so to the shell, which stops a wait or a sleep typed, else the
@@ -1009,7 +1009,7 @@ mod tests {
     #[test]
     #[inline]
     fn ctrl_c_stops_a_files_command_and_is_heard() {
-        // while a file's line runs here, Ctrl-C raises the flag that stops its
+        // while a file's line runs here, Ctrl+C raises the flag that stops its
         // command, and the shell hears it, as it does at the prompt (not while
         // a typed line runs, whose command it stops instead, unheard)
         let seq_cst = std::sync::atomic::Ordering::SeqCst;
@@ -1033,7 +1033,7 @@ mod tests {
     #[test]
     #[inline]
     fn ctrl_c_stops_a_typed_command_and_nothing_else() {
-        // while a line typed runs here, Ctrl-C raises the flag that stops its
+        // while a line typed runs here, Ctrl+C raises the flag that stops its
         // command, and the shell hears nothing, so that no file stops
         let seq_cst = std::sync::atomic::Ordering::SeqCst;
         let [typing, sourcing, pause] = [true, true, false].map(std::sync::atomic::AtomicBool::new);

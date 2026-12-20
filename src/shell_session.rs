@@ -1418,7 +1418,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "player N bot [PICKER] [SETTINGS]",
-                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what each of their moves says they kept, each read on from the one before; at a terminal, its move is searched as a job, which ps lists and pause stops, the prompt free meanwhile, and played at the game's end once found, unless the end has changed",
+                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl+C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what each of their moves says they kept, each read on from the one before; at a terminal, its move is searched as a job, which ps lists and pause stops, the prompt free meanwhile, and played at the game's end once found, unless the end has changed",
             ),
             (
                 "nick N NAME [--nick NICK]",
@@ -1614,7 +1614,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "threats [MOVE] --count N [--squares]",
-                "list what the opponent may play next by score, over every rack they may hold, after the side to move plays MOVE (as play takes it), else what the side to move may play on the board shown: how many racks and plays, the best play's expected score, and the chance of a bingo; the N best plays, each with the chance their rack holds it; with --squares, each square some play reaches with its best score, the chance of a play there scoring it, the expected best there, and the chance of any play there; weighed to the end, a line a second, Ctrl-C in a file sourced stopping it",
+                "list what the opponent may play next by score, over every rack they may hold, after the side to move plays MOVE (as play takes it), else what the side to move may play on the board shown: how many racks and plays, the best play's expected score, and the chance of a bingo; the N best plays, each with the chance their rack holds it; with --squares, each square some play reaches with its best score, the chance of a play there scoring it, the expected best there, and the chance of any play there; weighed to the end, a line a second, Ctrl+C in a file sourced stopping it",
             ),
             (
                 "threats ... --square SQUARE",
@@ -1802,7 +1802,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "endgame orders MOVE [--from N] [--count N]",
-                "list the bag orders of MOVE's class (the moves playing as many tiles), each once, tiles drawn together in brackets, with the told-apart orders each stands for, and whether MOVE wins each under the last pre-endgame's model, with the final margin; from the Nth on, N of them if given (Ctrl-C stops it, and the next asks go on where it stopped)",
+                "list the bag orders of MOVE's class (the moves playing as many tiles), each once, tiles drawn together in brackets, with the told-apart orders each stands for, and whether MOVE wins each under the last pre-endgame's model, with the final margin; from the Nth on, N of them if given (Ctrl+C stops it, and the next asks go on where it stopped)",
             ),
             (
                 "endgame ... --only MOVE[, MOVE...]",
@@ -1906,7 +1906,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "source FILE",
-                "run the commands in FILE as a job, a line at a time, each to its end unless it ends with &, the lines typed running between them (a file sourced while one runs waits for it; Ctrl-C stops it)",
+                "run the commands in FILE as a job, a line at a time, each to its end unless it ends with &, the lines typed running between them (a file sourced while one runs waits for it; Ctrl+C stops it)",
             ),
             (
                 "gcg save FILE [--shown]",
@@ -1938,7 +1938,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "gcg load --url URL &",
-                "the same as a job (and so with --woogles ID or --xt N): the prompt free while the site answers, ps listing it and kill N stopping it, the game loaded once it comes; without &, Ctrl-C stops it, the game left as it was; a newer gcg load stops one that runs",
+                "the same as a job (and so with --woogles ID or --xt N): the prompt free while the site answers, ps listing it and kill N stopping it, the game loaded once it comes; without &, Ctrl+C stops it, the game left as it was; a newer gcg load stops one that runs",
             ),
             (
                 "gcg words OUT PATH...",
@@ -1996,7 +1996,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "exit",
-                "leave the shell (Ctrl-D too); typed at a terminal while the game has moves changed since save, gcg save, cgp save FILE, gcg load, or cgp load, it asks to be typed again first",
+                "leave the shell (Ctrl+D too); typed at a terminal while the game has moves changed since save, gcg save, cgp save FILE, gcg load, or cgp load, it asks to be typed again first",
             ),
         ],
     ),
@@ -2282,7 +2282,7 @@ impl Session {
         self.pause.clone()
     }
 
-    // where a job's thread, the line reader, and Ctrl-C say what happened
+    // where a job's thread, the line reader, and Ctrl+C say what happened
     pub fn events(&self) -> std::sync::mpsc::Sender<Event> {
         self.events.clone()
     }
@@ -7069,7 +7069,7 @@ impl Session {
         // inferred for it, while a simmer without one sims, inferring them
         // first (sim_leaves)
         let bag_empty = self.endgame_bag_empty();
-        // the solve as the endgame command's: Ctrl-C (or kill for a job) stops
+        // the solve as the endgame command's: Ctrl+C (or kill for a job) stops
         // it, its best move so far played, and the bot's time, if it has one,
         // bounds it; stopped before it found one, the bot's picker picks. A
         // bot job stopped by pause waits, then its solve goes on where it
@@ -17090,7 +17090,7 @@ pub(crate) mod tests {
         session.game.as_ref().map_or(0, |game| game.turns.len())
     }
 
-    // a gcg load from the web stops once pause is raised (as Ctrl-C raises
+    // a gcg load from the web stops once pause is raised (as Ctrl+C raises
     // it), before the site answers, the game left as it was; one the site
     // answers loads the game
     #[test]
