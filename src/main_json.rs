@@ -39,13 +39,9 @@ struct Cli {
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
-    #[arg(long, default_value = "lexbin/CSW24.kwg", help = "the word graph")]
+    #[arg(long, help = "the word graph")]
     kwg: String,
-    #[arg(
-        long,
-        default_value = "lexbin/CSW24.klv2",
-        help = "the leaves (- for none)"
-    )]
+    #[arg(long, help = "the leaves (- for none)")]
     klv: String,
     #[command(flatten)]
     game: game_args::GameArgs,
