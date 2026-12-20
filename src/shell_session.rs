@@ -3436,10 +3436,10 @@ impl Session {
             Some((_, search)) => self.take_solver::<true>(false).and_then(|mut solver| {
                 // the search's own move, as it scored it
                 let valued = search.answer_moves(0..usize::MAX);
-                let found = valued.iter().find(|row| same_move(&row.play, play));
-                let won = found.map(|row| (row.adversarial_won_halves, row.cooperative_won_halves));
+                let found = valued.into_iter().find(|row| same_move(&row.play, play));
                 let bag_orders = search.bag_orders();
-                let play = found.map_or(play, |row| &row.play).clone();
+                let play = found.as_ref().map_or(play, |row| &row.play).clone();
+                let won = found.map(|row| (row.adversarial_won_halves, row.cooperative_won_halves));
                 let class = search.draw_class(&play);
                 let total = search.class_count(class);
                 let to = count.map_or(total, |count| from.saturating_add(count).min(total));
@@ -3492,17 +3492,27 @@ impl Session {
             text::plural(&total, "order", "orders")
         )?;
         // the bag orders won under each reply model, a tie half
-        let halved = |halves: u64| match halves % 2 {
-            0 => format!("{}", halves / 2),
-            _ => format!("{}.5", halves / 2),
+        let halved = |halves: &endgame::BigInt| {
+            let (mut half, mut carry) = (String::new(), 0u8);
+            for digit in halves.to_string().bytes() {
+                let n = carry * 10 + (digit - b'0');
+                half.push((b'0' + n / 2) as char);
+                carry = n % 2;
+            }
+            let half = half.trim_start_matches('0');
+            let half = if half.is_empty() { "0" } else { half };
+            match carry {
+                0 => half.to_string(),
+                _ => format!("{half}.5"),
+            }
         };
         if let Some((Some(adversarial), Some(cooperative))) = won {
             writeln!(
                 out,
                 "of {bag_orders} bag {}: won {} adversarial, {} cooperative",
                 text::plural(&bag_orders, "order", "orders"),
-                halved(adversarial),
-                halved(cooperative),
+                halved(&adversarial),
+                halved(&cooperative),
             )?;
         }
         for (first, rest, told, place) in listed {
