@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::str::FromStr;
 use wolges::glance::{BoardOpenness, Glance, OpennessScratch, exact_openness, glance_at};
 use wolges::infer::{
-    BoardPhase, Carried, Held, InferSheet, LnBinom, MoveTiles, SpellPool, SpellTables,
+    BoardPhase, Carried, Held, InferLeaves, InferSheet, LnBinom, MoveTiles, SpellPool, SpellTables,
     WeighScratch, bag_size, build_sheet_spell_once, equity_fuzz, infer_sheet_for,
     move_tiles_and_value, weigh_by_fuzz, weigh_racks,
 };
@@ -8358,6 +8358,24 @@ where
     };
     let winpct_p0 = winpct_p0.as_ref();
     let winpct_p1 = winpct_p1.as_ref();
+    // what the simmer players' inferences read, made once for every thread,
+    // one a leave table
+    let inferring = game_config.supports(game_config::Op::Inference).is_ok();
+    let same_klv = std::sync::Arc::ptr_eq(&arc_klv0, &arc_klv1);
+    let leaves_of = |made: bool, klv: &klv::Klv<L>| {
+        (made && inferring)
+            .then(|| InferLeaves::new(&game_config, klv))
+            .transpose()
+    };
+    let infer_leaves_p0 = leaves_of(p0.simmer() || (same_klv && p1.simmer()), &arc_klv0)?;
+    let infer_leaves_p1 = leaves_of(p1.simmer() && !same_klv, &arc_klv1)?;
+    let infer_leaves = [
+        infer_leaves_p0.as_ref(),
+        match same_klv {
+            true => infer_leaves_p0.as_ref(),
+            false => infer_leaves_p1.as_ref(),
+        },
+    ];
     let dyn_ctx: Option<(census::MultisetLattice, census::AddTable, [Vec<i32>; 2])> =
         if [p0_picker.clone(), p1_picker.clone()].iter().any(|picker| {
             matches!(
@@ -8554,7 +8572,7 @@ where
                         sim_threads,
                         quiet: true,
                         memory: None,
-                        infer_leaves: None,
+                        infer_leaves: infer_leaves[0],
                     },
                 )?;
                 let mut driver_p1 = bots[1].move_picker(
@@ -8568,7 +8586,7 @@ where
                         sim_threads,
                         quiet: true,
                         memory: None,
-                        infer_leaves: None,
+                        infer_leaves: infer_leaves[1],
                     },
                 )?;
                 // each player's solver, made at its first solve
