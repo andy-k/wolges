@@ -7281,6 +7281,8 @@ fn gen_jumbled_place_moves_walk<
     single_tile_plays: bool,
     opening: Option<bool>,
 ) {
+    // sorted_squares holds the squares by weight, highest first;
+    // perpendicular_from is by place, to the span's end.
     struct Env<'a, CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kwg::Node> {
         params: &'a mut GenPlaceMovesParams<'a, CallbackType, N, L>,
         alphabet: &'a alphabet::Alphabet,
@@ -7293,8 +7295,15 @@ fn gen_jumbled_place_moves_walk<
         span_word_multiplier: i32,
         square_weights: [i32; JUMBLED_BOUND_SQUARES], // by place in the span
         span_leave: i32,
-        bound_weights: [i32; JUMBLED_BOUND_TILES], // empty squares' weights
-        bound_scores: [i32; JUMBLED_BOUND_TILES],  // unplaced letters' scores
+        sorted_squares: [(i32, u8); JUMBLED_BOUND_SQUARES], // weight, place
+        num_sorted_squares: usize,
+        perpendicular_from: [i32; JUMBLED_BOUND_SQUARES + 1], // to span's end
+
+        tile_at_rank: [u8; MAX_ALPHABET_LEN], // tiles, highest score first
+        score_at_rank: [i32; MAX_ALPHABET_LEN],
+        rank_of: [u8; MAX_ALPHABET_LEN],
+        unplaced_ranks: u64, // unplaced_bits, by rank
+        excess_blanks: u8,   // unplaced letters past the rack's tiles
     }
     struct Accumulator {
         main_score: i32,
@@ -7856,41 +7865,35 @@ fn gen_jumbled_place_moves_walk<
         if env.square_bounded && env.params.threshold != i32::MIN {
             // the squares still empty, their weights highest first, and the
             // letters still to place, their scores highest first
-            let mut n = 0;
-            let mut perpendicular = 0i32;
-            for i in idx..env.idx_right {
-                if env.params.board_strip[i as usize] == 0 {
-                    env.bound_weights[n] = env.square_weights[(i - env.idx_left) as usize];
-                    perpendicular += env.params.perpendicular_scores_strip[i as usize];
-                    n += 1;
-                }
+            let place = (idx - env.idx_left) as u8;
+            let mut ranks = env.unplaced_ranks;
+            if env.excess_blanks != 0 {
+                ranks |= 1 << env.rank_of[0];
             }
-            let mut m = 0;
-            let mut bits = env.unplaced_bits & !1;
-            while bits != 0 {
-                let tile = bits.trailing_zeros() as u8;
-                bits &= bits - 1;
-                let real = env.unplaced[tile as usize].min(env.params.rack_tally[tile as usize]);
-                for k in 0..env.unplaced[tile as usize] {
-                    env.bound_scores[m] = if k < real {
-                        env.alphabet.scaled_score(tile).raw()
+            let mut left = 0u8;
+            let mut score = 0i32;
+            let mut bound = acc.main_score * env.span_word_multiplier
+                + acc.perpendicular_cumulative_score
+                + env.perpendicular_from[place as usize]
+                + env.span_leave;
+            for &(weight, at_place) in &env.sorted_squares[..env.num_sorted_squares] {
+                if at_place < place {
+                    continue;
+                }
+                while left == 0 {
+                    let rank = ranks.trailing_zeros() as usize;
+                    ranks &= ranks - 1;
+                    let tile = env.tile_at_rank[rank] as usize;
+                    score = env.score_at_rank[rank];
+                    left = if tile == 0 {
+                        env.excess_blanks
                     } else {
-                        env.alphabet.scaled_score(0).raw()
+                        env.unplaced[tile].min(env.params.rack_tally[tile])
                     };
-                    m += 1;
                 }
+                bound += score * weight;
+                left -= 1;
             }
-            debug_assert_eq!(m, n);
-            let (weights, scores) = (&mut env.bound_weights[..n], &mut env.bound_scores[..m]);
-            weights.sort_unstable_by(|a, b| b.cmp(a));
-            scores.sort_unstable_by(|a, b| b.cmp(a));
-            let bound = scores.iter().zip(&*weights).fold(
-                acc.main_score * env.span_word_multiplier
-                    + acc.perpendicular_cumulative_score
-                    + perpendicular
-                    + env.span_leave,
-                |sum, (&score, &weight)| sum + score * weight,
-            );
             if bound < env.params.threshold {
                 return;
             }
@@ -7920,9 +7923,12 @@ fn gen_jumbled_place_moves_walk<
         while usable != 0 && !stops_walk(env.params.threshold) {
             let tile = usable.trailing_zeros() as u8;
             usable &= usable - 1;
+            let was_excess =
+                u8::from(env.unplaced[tile as usize] > env.params.rack_tally[tile as usize]);
             env.unplaced[tile as usize] -= 1;
             if env.unplaced[tile as usize] == 0 {
                 env.unplaced_bits &= !(1 << tile);
+                env.unplaced_ranks &= !(1 << env.rank_of[tile as usize]);
             }
             if env.params.rack_tally[tile as usize] > 0 {
                 env.params.rack_tally[tile as usize] -= 1;
@@ -7949,11 +7955,14 @@ fn gen_jumbled_place_moves_walk<
             {
                 env.params.rack_tally[0] -= 1;
                 env.params.word_strip_buffer[idx as usize] = tile | 0x80;
+                env.excess_blanks = env.excess_blanks.wrapping_sub(was_excess);
                 fill_span::<BAG_TERM, _, _, _>(env, blank_acc, idx + 1);
+                env.excess_blanks = env.excess_blanks.wrapping_add(was_excess);
                 env.params.rack_tally[0] += 1;
             }
             env.unplaced[tile as usize] += 1;
             env.unplaced_bits |= 1 << tile;
+            env.unplaced_ranks |= 1 << env.rank_of[tile as usize];
         }
     }
 
@@ -7981,9 +7990,29 @@ fn gen_jumbled_place_moves_walk<
         span_word_multiplier: 1,
         square_weights: [0i32; JUMBLED_BOUND_SQUARES],
         span_leave: 0,
-        bound_weights: [0i32; JUMBLED_BOUND_TILES],
-        bound_scores: [0i32; JUMBLED_BOUND_TILES],
+        sorted_squares: [(0i32, 0u8); JUMBLED_BOUND_SQUARES],
+        num_sorted_squares: 0,
+        perpendicular_from: [0i32; JUMBLED_BOUND_SQUARES + 1],
+        tile_at_rank: [0u8; MAX_ALPHABET_LEN],
+        score_at_rank: [0i32; MAX_ALPHABET_LEN],
+        rank_of: [0u8; MAX_ALPHABET_LEN],
+        unplaced_ranks: 0,
+        excess_blanks: 0,
     };
+    for tile in 0..alphabet_len {
+        env.tile_at_rank[tile as usize] = tile;
+    }
+    env.tile_at_rank[..alphabet_len as usize].sort_unstable_by(|&a, &b| {
+        alphabet
+            .scaled_score(b)
+            .raw()
+            .cmp(&alphabet.scaled_score(a).raw())
+    });
+    for rank in 0..alphabet_len as usize {
+        let tile = env.tile_at_rank[rank];
+        env.rank_of[tile as usize] = rank as u8;
+        env.score_at_rank[rank] = alphabet.scaled_score(tile).raw();
+    }
     let opening_penalty = |i: i8| {
         let board_layout = env.params.board_snapshot.game_config.board_layout();
         match opening {
@@ -8210,6 +8239,28 @@ fn gen_jumbled_place_moves_walk<
                                                 ));
                                     }
                                     env.span_word_multiplier = word_multiplier;
+                                    let len = (idx_r + 1 - idx_l) as usize;
+                                    let mut count = 0;
+                                    env.perpendicular_from[len] = 0;
+                                    for place in (0..len).rev() {
+                                        let idx = idx_l + place as i8;
+                                        let empty = env.params.board_strip[idx as usize] == 0;
+                                        env.perpendicular_from[place] = env.perpendicular_from
+                                            [place + 1]
+                                            + if empty {
+                                                env.params.perpendicular_scores_strip[idx as usize]
+                                            } else {
+                                                0
+                                            };
+                                        if empty {
+                                            env.sorted_squares[count] =
+                                                (env.square_weights[place], place as u8);
+                                            count += 1;
+                                        }
+                                    }
+                                    env.num_sorted_squares = count;
+                                    env.sorted_squares[..count]
+                                        .sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
                                     env.span_leave =
                                         env.params.best_leave_values[num_played as usize];
                                     env.square_bounded = true;
@@ -8263,6 +8314,18 @@ fn gen_jumbled_place_moves_walk<
                             let tile = env.params.jumbled.multisets[at + offset];
                             env.unplaced[tile as usize] += 1;
                             env.unplaced_bits |= 1 << tile;
+                        }
+                        if env.square_bounded {
+                            env.unplaced_ranks = 0;
+                            env.excess_blanks = 0;
+                            let mut bits = env.unplaced_bits;
+                            while bits != 0 {
+                                let tile = bits.trailing_zeros() as usize;
+                                bits &= bits - 1;
+                                env.unplaced_ranks |= 1 << env.rank_of[tile];
+                                env.excess_blanks +=
+                                    env.unplaced[tile].saturating_sub(env.params.rack_tally[tile]);
+                            }
                         }
                         fill_span::<BAG_TERM, _, _, _>(
                             &mut env,
