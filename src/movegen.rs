@@ -7117,22 +7117,104 @@ fn gen_jumbled_place_moves<
 
 struct Collect<'a, N: kwg::Node> {
     kwg: &'a kwg::Kwg<N>,
-    alphabet_len: u8,
     forced: &'a [u8; MAX_ALPHABET_LEN],
     rack_tally: &'a [u8],
     max_size: u8,
     out: &'a mut JumbledMultisets,
+    letters: u64,
+    forced_bits: u64,
+    rack_bits: u64,
+}
+
+impl<'a, N: kwg::Node> Collect<'a, N> {
+    #[inline(always)]
+    fn new(
+        kwg: &'a kwg::Kwg<N>,
+        alphabet_len: u8,
+        forced: &'a [u8; MAX_ALPHABET_LEN],
+        rack_tally: &'a [u8],
+        max_size: u8,
+        out: &'a mut JumbledMultisets,
+    ) -> Self {
+        let mut forced_bits = 0u64;
+        let mut rack_bits = 0u64;
+        for letter in 1..alphabet_len {
+            forced_bits |= u64::from(forced[letter as usize] != 0) << letter;
+            rack_bits |= u64::from(rack_tally[letter as usize] != 0) << letter;
+        }
+        Self {
+            kwg,
+            forced,
+            rack_tally,
+            max_size,
+            out,
+            letters: (u64::MAX >> (64 - u32::from(alphabet_len))) & !1,
+            forced_bits,
+            rack_bits,
+        }
+    }
+}
+
+#[inline(always)]
+fn arc_letters<N: kwg::Node>(kwg: &kwg::Kwg<N>, p: i32) -> u64 {
+    let mut bits = 0u64;
+    if p >= 0 {
+        let mut arc = kwg.node_in_run(p).arc_index();
+        if arc > 0 {
+            loop {
+                let node = kwg.node_in_run(arc);
+                bits |= 1u64 << node.tile();
+                if node.is_end() {
+                    break;
+                }
+                arc += 1;
+            }
+        }
+    }
+    bits
+}
+
+#[inline(always)]
+fn collect_letters<N: kwg::Node>(
+    c: &Collect<'_, N>,
+    p: i32,
+    from: u8,
+    blanks_left: u8,
+    size: u8,
+) -> u64 {
+    let mut relevant = c.forced_bits;
+    if size < c.max_size {
+        let takeable = if blanks_left > 0 {
+            c.letters
+        } else {
+            c.rack_bits
+        };
+        relevant |= takeable & arc_letters(c.kwg, p);
+    }
+    relevant & u64::MAX.checked_shl(u32::from(from)).unwrap_or(0)
 }
 
 // letters in ascending order, as the kad is indexed
 fn collect_multisets<N: kwg::Node>(
     c: &mut Collect<'_, N>,
-    mut p: i32,
+    p: i32,
     letter: u8,
     blanks_left: u8,
     size: u8,
 ) {
-    if letter >= c.alphabet_len {
+    let relevant = collect_letters(c, p, letter, blanks_left, size);
+    collect_relevant(c, p, relevant, blanks_left, size);
+}
+
+// relevant: the letters from here on that are forced or can be taken
+fn collect_relevant<N: kwg::Node>(
+    c: &mut Collect<'_, N>,
+    mut p: i32,
+    relevant: u64,
+    blanks_left: u8,
+    size: u8,
+) {
+    if relevant == 0 {
         if size != 0 && c.kwg.node_in_run(p).accepts() {
             // the lists grow as the walk fills them, each growth reserved
             // (kept from walk to walk, so they grow once); refused, the walk
@@ -7150,13 +7232,19 @@ fn collect_multisets<N: kwg::Node>(
         }
         return;
     }
-    for _ in 0..c.forced[letter as usize] {
+    let letter = relevant.trailing_zeros() as u8;
+    let mut rest = relevant & (relevant - 1);
+    let forced = c.forced[letter as usize];
+    for _ in 0..forced {
         p = c.kwg.seek(p, letter);
         if p <= 0 {
             return;
         }
     }
-    collect_multisets(c, p, letter + 1, blanks_left, size);
+    if forced != 0 {
+        rest = collect_letters(c, p, letter + 1, blanks_left, size);
+    }
+    collect_relevant(c, p, rest, blanks_left, size);
     // a blank may stand for a letter held or not
     let held = c.rack_tally[letter as usize];
     let most = (held + blanks_left).min(c.max_size - size);
@@ -7951,14 +8039,14 @@ fn gen_jumbled_place_moves_walk<
                             env.params.jumbled.find(&forced, num_max_played as usize);
                         if !kept {
                             collect_multisets(
-                                &mut Collect {
-                                    kwg: env.params.board_snapshot.vocab.words(),
+                                &mut Collect::new(
+                                    env.params.board_snapshot.vocab.words(),
                                     alphabet_len,
-                                    forced: &forced,
-                                    rack_tally: env.params.rack_tally,
-                                    max_size: num_max_played,
-                                    out: env.params.jumbled,
-                                },
+                                    &forced,
+                                    env.params.rack_tally,
+                                    num_max_played,
+                                    env.params.jumbled,
+                                ),
                                 0,
                                 1,
                                 env.params.rack_tally[0],
@@ -8889,14 +8977,14 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
         let (lists, kept) = params.jumbled.find(&forced, max_size as usize);
         if !kept {
             collect_multisets(
-                &mut Collect {
+                &mut Collect::new(
                     kwg,
                     alphabet_len,
-                    forced: &forced,
-                    rack_tally: params.rack_tally,
+                    &forced,
+                    params.rack_tally,
                     max_size,
-                    out: params.jumbled,
-                },
+                    params.jumbled,
+                ),
                 0,
                 1,
                 params.rack_tally[0],
