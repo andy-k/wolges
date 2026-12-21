@@ -1964,7 +1964,10 @@ pub fn record_blank_variants(
     while i < n {
         let letter = placed[i].0;
         let start = i;
+        let mut cheapest = 0i32;
         while i < n && placed[i].0 == letter {
+            cheapest += placed[i].1;
+            placed[i].1 = cheapest;
             i += 1;
         }
         let count = i - start;
@@ -1983,6 +1986,27 @@ pub fn record_blank_variants(
         return Ok(());
     }
     let leftover = num_blanks_eff - total_forced;
+    let steps = lat.steps();
+
+    // what runs[..ri] add to the rank and take off the score when they hold
+    // only their forced blanks and every leftover blank is chosen above them
+    let mut chain_rank = [0usize; MAX_LETTERS + 1];
+    let mut chain_drop = [0i32; MAX_LETTERS + 1];
+    let mut real_from = 0usize;
+    for (ri, &(letter, start, count, forced)) in runs[..num_runs].iter().enumerate().rev() {
+        let real = usize::from(count - forced);
+        real_from += real;
+        chain_rank[ri + 1] = steps.of(letter.into(), real_from.saturating_sub(leftover), real);
+        chain_drop[ri + 1] = if forced == 0 {
+            0
+        } else {
+            placed[usize::from(start + forced) - 1].1
+        };
+    }
+    for ri in 0..num_runs {
+        chain_rank[ri + 1] += chain_rank[ri];
+        chain_drop[ri + 1] += chain_drop[ri];
+    }
 
     // the runs taken from the last letter back
     struct Ctx<'a> {
@@ -1993,70 +2017,88 @@ pub fn record_blank_variants(
         size_start: usize,
         sheet: &'a mut [i32],
         real_score: i32,
+        leftover: usize,
+        total_forced: usize,
+        chain_rank: &'a [usize],
+        chain_drop: &'a [i32],
+        spent_key: usize,
     }
     impl Ctx<'_> {
-        // runs[..ri] still to choose, with the blanks chosen so far, the real
-        // tiles from runs[ri] on, and what their letters add to the rank
-        fn rec(
+        // the walk from runs[ri - 1] down, with leftover blanks still to
+        // choose (at least one), the real tiles from runs[ri] on, what their
+        // letters add to the rank, and what their blanks take off. A run given
+        // no more blanks is passed in the loop
+        fn walk(
             &mut self,
-            ri: usize,
+            mut ri: usize,
             leftover: usize,
-            blanks_total: usize,
-            real_after: usize,
-            rank: usize,
-            drop_acc: i32,
+            mut real_after: usize,
+            mut rank: usize,
+            mut drop_acc: i32,
         ) {
-            if ri == 0 {
-                let key = self.size_start + self.steps.of(0, self.size, blanks_total) + rank;
-                let slot = &mut self.sheet[key];
-                let val = self.real_score - drop_acc;
-                if val > *slot {
-                    *slot = val;
-                }
-                return;
-            }
-            let (letter, start, count, forced) = self.runs[ri - 1];
-            let (letter, start, count, forced) = (
-                letter as usize,
-                start as usize,
-                count as usize,
-                forced as usize,
-            );
-            let max_extra = (count - forced).min(leftover);
-
-            let mut drop_run = 0i32;
-            for e in &self.placed[start..start + forced] {
-                drop_run += e.1;
-            }
-            for extra in 0..=max_extra {
-                if extra > 0 {
-                    drop_run += self.placed[start + forced + extra - 1].1;
-                }
-                let b = forced + extra;
-                let real = count - b;
-                let from_here = real_after + real;
-                self.rec(
-                    ri - 1,
-                    leftover - extra,
-                    blanks_total + b,
-                    from_here,
-                    rank + self.steps.of(letter, from_here, real),
-                    drop_acc + drop_run,
+            while ri > 0 {
+                let (letter, start, count, forced) = self.runs[ri - 1];
+                let (letter, start, count, forced) = (
+                    letter as usize,
+                    start as usize,
+                    count as usize,
+                    forced as usize,
                 );
+                for extra in 1..=(count - forced).min(leftover) {
+                    let real = count - forced - extra;
+                    let from_here = real_after + real;
+                    let rank_here = rank + self.steps.of(letter, from_here, real);
+                    let drop_here = drop_acc + self.placed[start + forced + extra - 1].1;
+                    if extra == leftover {
+                        self.spent(ri - 1, rank_here, drop_here);
+                    } else {
+                        self.walk(ri - 1, leftover - extra, from_here, rank_here, drop_here);
+                    }
+                }
+                let real = count - forced;
+                real_after += real;
+                rank += self.steps.of(letter, real_after, real);
+                drop_acc += self.chain_drop[ri] - self.chain_drop[ri - 1];
+                ri -= 1;
             }
+            let blanks = self.total_forced + self.leftover - leftover;
+            let key = self.size_start + self.steps.of(0, self.size, blanks) + rank;
+            let slot = &mut self.sheet[key];
+            *slot = (*slot).max(self.real_score - drop_acc);
+        }
+
+        fn start(&mut self, num_runs: usize) {
+            if self.leftover == 0 {
+                self.spent(num_runs, 0, 0);
+            } else {
+                self.walk(num_runs, self.leftover, 0, 0, 0);
+            }
+        }
+
+        // every blank is chosen above runs[..ri], which hold only forced ones
+        fn spent(&mut self, ri: usize, rank: usize, drop_acc: i32) {
+            let key = self.spent_key + rank + self.chain_rank[ri];
+            let slot = &mut self.sheet[key];
+            *slot = (*slot).max(self.real_score - drop_acc - self.chain_drop[ri]);
         }
     }
 
+    let size_start = lat.size_start(n);
     Ctx {
         runs: &runs[..num_runs],
         placed,
-        steps: lat.steps(),
+        steps,
         size: n,
-        size_start: lat.size_start(n),
+        size_start,
         sheet,
         real_score: real_score.raw(),
+        leftover,
+        total_forced,
+        chain_rank: &chain_rank,
+        chain_drop: &chain_drop,
+        spent_key: size_start + steps.of(0, n, total_forced + leftover),
     }
-    .rec(num_runs, leftover, 0, 0, 0, 0);
+    .start(num_runs);
     Ok(())
 }
 
