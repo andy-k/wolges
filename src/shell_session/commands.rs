@@ -354,7 +354,9 @@ pub(crate) enum DrawStep {
 // the commands of the jobs, and the memory they take
 #[derive(Clone, clap::Subcommand)]
 pub(crate) enum JobCommand {
-    Pause,
+    Pause {
+        n: Option<usize>,
+    },
     Progress {
         #[arg(value_name = "on|off")]
         on: OnOff,
