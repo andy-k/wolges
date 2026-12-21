@@ -2644,6 +2644,8 @@ fn gen_woadwage_cross_set<'a, N: kwg::Node, L: kwg::Node>(
     let mut wp = output_strider.base() as usize;
     let kwg = board_snapshot.vocab.words();
     let alphabet = board_snapshot.game_config.alphabet();
+    let mut roots = [0i32; MAX_ALPHABET_LEN];
+    woadwage::roots(kwg, alphabet.len(), &mut roots);
     for i in 0..len {
         let b = board_strip[i];
         if b != 0 {
@@ -2671,7 +2673,7 @@ fn gen_woadwage_cross_set<'a, N: kwg::Node, L: kwg::Node>(
         let mut prefix = Some(woadwage::StackedStep::new());
         for &t in &board_strip[j..i] {
             score += alphabet.scaled_score(t).raw();
-            prefix = prefix.and_then(|state| state.step(kwg, stack, t & 0x7f));
+            prefix = prefix.and_then(|state| state.step(kwg, &roots, stack, t & 0x7f));
         }
         for &t in &board_strip[i + 1..k] {
             score += alphabet.scaled_score(t).raw();
@@ -2680,9 +2682,9 @@ fn gen_woadwage_cross_set<'a, N: kwg::Node, L: kwg::Node>(
         if let Some(prefix) = prefix {
             let mark = stack.len();
             for letter in 1..alphabet.len() {
-                let mut state = prefix.step(kwg, stack, letter);
+                let mut state = prefix.step(kwg, &roots, stack, letter);
                 for &t in &board_strip[i + 1..k] {
-                    state = state.and_then(|state| state.step(kwg, stack, t & 0x7f));
+                    state = state.and_then(|state| state.step(kwg, &roots, stack, t & 0x7f));
                 }
                 if state.is_some_and(|state| state.accepts(kwg, stack)) {
                     bits |= 1u64 << letter;
@@ -9914,6 +9916,7 @@ fn gen_woadwage_place_moves<
         num_played: u8,
         idx_left: i8,
         left_bounds: &'a [i32], // best bound at each left edge, then up to it
+        roots: [i32; MAX_ALPHABET_LEN],
     }
     struct Accumulator {
         main_score: i32,
@@ -10006,7 +10009,9 @@ fn gen_woadwage_place_moves<
         let b = env.params.board_strip[idx as usize];
         if b != 0 {
             let mark = env.params.woadwage.stack.len();
-            if let Some(next) = state.step(kwg, &mut env.params.woadwage.stack, b & 0x7f) {
+            if let Some(next) =
+                state.step(kwg, &env.roots, &mut env.params.woadwage.stack, b & 0x7f)
+            {
                 let acc = Accumulator {
                     main_score: acc.main_score + env.params.face_value_scores_strip[idx as usize],
                     ..*acc
@@ -10039,7 +10044,8 @@ fn gen_woadwage_place_moves<
             let tile = candidates.trailing_zeros() as u8;
             candidates &= candidates - 1;
             let mark = env.params.woadwage.stack.len();
-            let Some(next) = state.step(kwg, &mut env.params.woadwage.stack, tile) else {
+            let Some(next) = state.step(kwg, &env.roots, &mut env.params.woadwage.stack, tile)
+            else {
                 continue;
             };
             for (spent, written) in [(tile, tile), (0, tile | 0x80)] {
@@ -10092,7 +10098,13 @@ fn gen_woadwage_place_moves<
         num_played: 0,
         idx_left: 0,
         left_bounds,
+        roots: [0i32; MAX_ALPHABET_LEN],
     };
+    woadwage::roots(
+        env.params.board_snapshot.vocab.words(),
+        alphabet.len(),
+        &mut env.roots,
+    );
     let mut empties = 0u8;
     let mut idx_l = anchor;
     while idx_l >= leftmost {
