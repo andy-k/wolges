@@ -417,6 +417,12 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         Ok(sim)
     }
 
+    // the threads its rollouts run on from its next step
+    #[cfg(not(target_family = "wasm"))]
+    pub fn use_threads(&mut self, threads: usize) {
+        self.engine.use_threads(threads);
+    }
+
     // the sim begun again as new begins one, on its rules, graphs, leaves,
     // threads, and rollouts' play, with no candidates; refused, the sim is
     // left with none

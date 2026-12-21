@@ -797,8 +797,8 @@ pub enum Event {
 // runs), whether a stop says nothing, the line it runs and its command (none
 // before its first), its session's pause flag, its session's flag that lets a
 // bot job go, when it is to be stopped (timeout), whether it was stopped,
-// which thread it last ran on (counted by its session's spawned), and its
-// session, on its thread or held
+// the threads it runs on, which thread it last ran on (counted by its
+// session's spawned), and its session, on its thread or held
 struct JobSlot {
     number: usize,
     kind: &'static str,
@@ -811,6 +811,7 @@ struct JobSlot {
     dropped: Flag,
     deadline: Option<std::time::Instant>,
     stopped: bool,
+    threads: usize,
     spawn: u64,
     run: Option<JobRun>,
 }
@@ -1830,6 +1831,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "stop the current job where it is, saying what it found so far: the same command again goes on where it stopped",
             ),
             (
+                "threads [N]",
+                "the threads the shell runs on in all (N, or 0 for every core, or -N for every core less N), shared among the running jobs, a sim going on where it stopped when its share changes; alone, say them",
+            ),
+            (
                 "progress on|off",
                 "print a line a second while a sim or an endgame runs (on, unless the shell began with --quiet), or not",
             ),
@@ -2344,6 +2349,7 @@ impl Session {
                     .filter(|&n| self.job_running(n))
                     .ok_or("nothing runs in the background")?;
                 self.stop_job(n)?;
+                self.share_threads(None)?;
                 Ok(Some(n))
             }
             Command::Analysis(commands::AnalysisCommand::Sim {
@@ -2458,6 +2464,7 @@ impl Session {
         if self.job_running(n) {
             self.stop_job(n)?;
         }
+        self.share_threads(Some(n))?;
         self.spawn_job(n, line, command)?;
         Ok(n)
     }
@@ -2517,6 +2524,7 @@ impl Session {
             dropped: session.dropped.clone(),
             deadline: None,
             stopped: false,
+            threads: 0,
             spawn: 0,
             run: Some(JobRun::Held(session)),
         });
@@ -2807,6 +2815,78 @@ impl Session {
                 at += 1;
             }
         }
+        self.share_threads(None)
+    }
+
+    // the threads this shell runs on, in all: a foreground command runs on
+    // that many, and the running jobs share them, each at least one, a sim
+    // stopped and gone on where it stopped when its share changes
+    pub fn use_threads(&mut self, requested: i64) -> error::Returns<()> {
+        self.threads = parallelism::requested(requested);
+        self.share_threads(None)
+    }
+
+    // the threads shared among the running jobs and job starting, if it is
+    // one: the first of them the one more where they do not divide evenly
+    fn share_threads(&mut self, starting: Option<usize>) -> error::Returns<()> {
+        let sharing = |job: &JobSlot| starting == Some(job.number) || runs(job);
+        let jobs = self.jobs.iter().filter(|job| sharing(job)).count();
+        if jobs == 0 {
+            return Ok(());
+        }
+        let (each, extra) = (self.threads / jobs, self.threads % jobs);
+        let mut rank = 0;
+        for at in 0..self.jobs.len() {
+            let job = &self.jobs[at];
+            if !sharing(job) {
+                continue;
+            }
+            let share = (each + usize::from(rank < extra)).max(1);
+            rank += 1;
+            if job.threads == share {
+                continue;
+            }
+            let (n, goes_on) = (job.number, runs(job) && job.kind == Work::Sim.kind());
+            if goes_on {
+                self.stop_job(n)?;
+            }
+            let slot = self.job_slot(n)?;
+            slot.threads = share;
+            let ran = slot.ran.clone();
+            if let Some(JobRun::Held(session)) = &mut slot.run {
+                session.use_threads_of_job(share);
+            }
+            if let (true, Some((line, command))) = (goes_on, ran) {
+                self.spawn_job(n, &line, &command)?;
+            }
+        }
+        Ok(())
+    }
+
+    // what a job's sim, inference, and pre-endgame run on from here on
+    fn use_threads_of_job(&mut self, threads: usize) {
+        self.threads = threads;
+        if let Some(sim) = &mut self.sim {
+            sim.sim.use_threads(threads);
+        }
+        if let Some((_, sim)) = &mut self.sim_kept {
+            sim.use_threads(threads);
+        }
+    }
+
+    // threads, and threads N: the threads in all, and each running job's share
+    pub(super) fn threads_command(
+        &mut self,
+        requested: Option<i64>,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        if let Some(requested) = requested {
+            self.use_threads(requested)?;
+        }
+        writeln!(out, "threads {}", self.threads)?;
+        for job in self.jobs.iter().filter(|job| runs(job)) {
+            writeln!(out, "job {}: {} threads", job.number, job.threads)?;
+        }
         Ok(())
     }
 
@@ -2862,7 +2942,7 @@ impl Session {
         {
             self.bot_job_kept = self.bot_job.take();
         }
-        Ok(())
+        self.share_threads(None)
     }
 
     // job n made the current one, which sim and endgame commands act on
@@ -3778,6 +3858,7 @@ impl Session {
         let n = self.add_job(&Work::Bot, session)?;
         job.number = Some(n);
         self.bot_job = Some(job);
+        self.share_threads(Some(n))?;
         self.spawn_work(n, Session::bot_job_move)
     }
 
@@ -4935,6 +5016,9 @@ impl Session {
             }
             Command::Job(commands::JobCommand::Memory { cap }) => {
                 return self.memory_command(cap.as_ref(), &mut std::io::stdout());
+            }
+            Command::Job(commands::JobCommand::Threads { n }) => {
+                return self.threads_command(*n, &mut std::io::stdout());
             }
             Command::Job(commands::JobCommand::Evict { what }) => return self.evict_command(what),
             Command::Analysis(commands::AnalysisCommand::Threats(asked)) => {

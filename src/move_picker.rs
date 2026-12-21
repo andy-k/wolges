@@ -1420,6 +1420,12 @@ impl<
         self.decision_seed = seed;
     }
 
+    // the threads its next parallel step runs on
+    #[cfg(not(target_family = "wasm"))]
+    pub fn use_threads(&mut self, threads: usize) {
+        self.sim_threads = threads;
+    }
+
     // reseeded as a seed typed says: a Short one as reseed does; a Long one
     // seeds the generator whole, and the decisions (each rollout's draws
     // reseeded from 64 bits) by its words mixed (Seed::mix64)
