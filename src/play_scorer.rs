@@ -814,6 +814,126 @@ pub fn score_and_blank_deltas<N: kwg::Node, L: kwg::Node>(
     recounted_score
 }
 
+// for each square a play along a lane could place a tile on, the word
+// multiplier its cross word would have (0 where it has none), and the face
+// value of the tiles that word would join: the squares of across plays, then
+// those of down plays
+#[inline]
+pub fn fill_cross_words<N: kwg::Node, L: kwg::Node>(
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    cross: &mut Vec<(u8, i32)>,
+) {
+    let game_config = board_snapshot.game_config;
+    let alphabet = game_config.alphabet();
+    let board_layout = game_config.board_layout();
+    let premiums = board_layout.premiums();
+    let dim = board_layout.dim();
+    let board_tiles = board_snapshot.board_tiles;
+    let num_squares = board_tiles.len();
+    cross.clear();
+    cross.resize(2 * num_squares, (0, 0));
+    for down in [false, true] {
+        let num_lanes = if down { dim.cols } else { dim.rows };
+        for lane in 0..num_lanes {
+            let strider = dim.lane(down, lane);
+            for i in 0..strider.len() {
+                let square = strider.at_in_lane(i);
+                if board_tiles[square] != 0 {
+                    continue;
+                }
+                let perpendicular_strider = dim.lane(!down, i);
+                let len = perpendicular_strider.len();
+                let mut from = lane;
+                while from > 0 && board_tiles[perpendicular_strider.at_in_lane(from - 1)] != 0 {
+                    from -= 1;
+                }
+                let mut to = lane + 1;
+                while to < len && board_tiles[perpendicular_strider.at_in_lane(to)] != 0 {
+                    to += 1;
+                }
+                if to == lane + 1 && from == lane {
+                    continue;
+                }
+                let mut face = 0i32;
+                for j in from..to {
+                    if j != lane {
+                        face += alphabet
+                            .scaled_score(board_tiles[perpendicular_strider.at_in_lane(j)])
+                            .raw();
+                    }
+                }
+                cross[usize::from(down) * num_squares + square] =
+                    (premiums[square].word_multiplier as u8, face);
+            }
+        }
+    }
+}
+
+// score_and_blank_deltas with the cross words read from fill_cross_words'
+// entries in place of found on the board; the deltas go to placed, which
+// holds at least a tile for each of word's, and the second is how many tiles
+// word places
+#[inline(always)]
+pub fn score_and_blank_deltas_crossed<N: kwg::Node, L: kwg::Node>(
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    cross: &[(u8, i32)],
+    down: bool,
+    lane: i8,
+    idx: i8,
+    word: &[u8],
+    placed: &mut [(u8, i32)],
+) -> (i32, usize) {
+    let game_config = board_snapshot.game_config;
+    let alphabet = game_config.alphabet();
+    let board_layout = game_config.board_layout();
+    let premiums = board_layout.premiums();
+    let dim = board_layout.dim();
+    let strider = dim.lane(down, lane);
+    let blank_scaled = alphabet.scaled_score(0).raw();
+    let cross = &cross[usize::from(down) * board_snapshot.board_tiles.len()..];
+
+    let mut word_multiplier = 1;
+    for (i, &tile) in (idx..).zip(word.iter()) {
+        if tile != 0 {
+            word_multiplier *= i32::from(premiums[strider.at_in_lane(i)].word_multiplier);
+        }
+    }
+
+    let mut recounted_score = 0;
+    let mut word_score = 0i32;
+    let mut num_played = 0;
+    for (i, &tile) in (idx..).zip(word.iter()) {
+        let square = strider.at_in_lane(i);
+        if tile != 0 {
+            let premium = &premiums[square];
+            let tile_multiplier = i32::from(premium.tile_multiplier);
+            let (cross_multiplier, cross_face) = cross[square];
+            let cross_multiplier = i32::from(cross_multiplier);
+            let letter = tile & 0x7f;
+            let face_value = alphabet.scaled_score(letter).raw();
+            word_score += face_value * tile_multiplier;
+            recounted_score += (cross_face + face_value * tile_multiplier) * cross_multiplier;
+            placed[num_played] = (
+                letter,
+                (face_value - blank_scaled)
+                    * tile_multiplier
+                    * (word_multiplier + cross_multiplier),
+            );
+            num_played += 1;
+        } else {
+            word_score += alphabet
+                .scaled_score(board_snapshot.board_tiles[square])
+                .raw();
+        }
+    }
+    recounted_score += word_score * word_multiplier;
+
+    let num_played_bonus = game_config.num_played_bonus(num_played as u8);
+    recounted_score += i32::from(num_played_bonus) * equity::SCALE;
+
+    (recounted_score, num_played)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

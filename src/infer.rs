@@ -188,6 +188,11 @@ pub fn build_sheet_spell_once<
         pass_policy: movegen::PassPolicy::OnlyWhenForced,
         dynamic_leaves: None,
     };
+    play_scorer::fill_cross_words(board_snapshot, blank_deltas);
+    let num_crossed = blank_deltas.len();
+    let dim = game_config.board_layout().dim();
+    blank_deltas.resize(num_crossed + dim.rows.max(dim.cols) as usize, (0, 0));
+    let (cross, placed) = blank_deltas.split_at_mut(num_crossed);
     // the snapshot holds no tables, so the lean arm alone runs it
     move_generator.gen_census_sheet_lean(
         &params,
@@ -205,19 +210,20 @@ pub fn build_sheet_spell_once<
                             return false;
                         }
                     };
-                let real_score = play_scorer::score_and_blank_deltas(
+                let (real_score, num_placed) = play_scorer::score_and_blank_deltas_crossed(
                     board_snapshot,
+                    cross,
                     down,
                     lane,
                     idx,
                     word,
-                    blank_deltas,
-                ) + adjustment;
+                    placed,
+                );
                 if let Err(error) = census::record_blank_variants(
                     lat,
                     sheet,
-                    equity::Equity::new(real_score),
-                    blank_deltas,
+                    equity::Equity::new(real_score + adjustment),
+                    &mut placed[..num_placed],
                     unseen_tally,
                     num_blanks_eff,
                 ) {
