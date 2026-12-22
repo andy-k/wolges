@@ -117,6 +117,21 @@ impl StackedStep {
         }
         bits
     }
+    // the tiles a step can take that leave a word, a bit each
+    #[inline(always)]
+    pub fn accepting<N: Node>(&self, graph: &Kwg<N>, root_bits: u64, stack: &[i32]) -> u64 {
+        let mut bits = 0;
+        if self.first >= 0 {
+            bits |= arc_accepting_bits(graph, self.first);
+        }
+        if self.first > 0 && graph.node_in_run(self.first).accepts() {
+            bits |= root_bits;
+        }
+        for &p in &stack[self.lo..] {
+            bits |= arc_accepting_bits(graph, p);
+        }
+        bits
+    }
 }
 
 // the tiles seek finds from p, a bit each
@@ -128,6 +143,24 @@ fn arc_bits<N: Node>(graph: &Kwg<N>, p: i32) -> u64 {
         loop {
             let node = graph.node_in_run(at);
             bits |= 1u64.wrapping_shl(node.tile().into());
+            if node.is_end() {
+                break;
+            }
+            at += 1;
+        }
+    }
+    bits
+}
+
+// the same for the tiles whose arcs end a word
+#[inline(always)]
+fn arc_accepting_bits<N: Node>(graph: &Kwg<N>, p: i32) -> u64 {
+    let mut bits = 0u64;
+    let mut at = graph.node_in_run(p).arc_index();
+    if at > 0 {
+        loop {
+            let node = graph.node_in_run(at);
+            bits |= u64::from(node.accepts()) << (node.tile() & 63);
             if node.is_end() {
                 break;
             }

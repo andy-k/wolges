@@ -10045,6 +10045,7 @@ fn gen_woadwage_place_moves<
         left_bounds: &'a [i32], // best bound at each left edge, then up to it
         roots: [i32; MAX_ALPHABET_LEN],
         root_bits: u64,
+        root_accepting_bits: u64,
     }
     struct Accumulator {
         main_score: i32,
@@ -10154,6 +10155,18 @@ fn gen_woadwage_place_moves<
         }
         let allowed = env.params.allowed_strip[idx as usize];
         let is_unique = is_unique || allowed & 1 == 0;
+        let next = idx + 1;
+        let leaf = next >= env.params.rightmost
+            || (env.params.board_strip[next as usize] == 0
+                && (env.num_played + 1 >= env.params.num_max_played
+                    || env.params.allowed_strip[next as usize] & !1 == 0));
+        if leaf
+            && !(next > env.params.anchor
+                && next - env.idx_left >= 2
+                && env.num_played + 1 > !is_unique as u8)
+        {
+            return;
+        }
         let mut candidates = allowed
             & !1
             & if env.params.rack_tally[0] > 0 {
@@ -10163,7 +10176,11 @@ fn gen_woadwage_place_moves<
             };
         if candidates != 0 {
             let stack = &env.params.woadwage.stack;
-            candidates &= state.reach(kwg, env.root_bits, stack);
+            candidates &= if leaf {
+                state.accepting(kwg, env.root_accepting_bits, stack)
+            } else {
+                state.reach(kwg, env.root_bits, stack)
+            };
         }
         let word_multiplier =
             acc.word_multiplier * env.params.remaining_word_multipliers_strip[idx as usize] as i32;
@@ -10176,9 +10193,14 @@ fn gen_woadwage_place_moves<
             let tile = candidates.trailing_zeros() as u8;
             candidates &= candidates - 1;
             let mark = env.params.woadwage.stack.len();
-            let Some(next) = state.step(kwg, &env.roots, &mut env.params.woadwage.stack, tile)
-            else {
-                continue;
+            let stepped = if leaf {
+                None
+            } else {
+                let stack = &mut env.params.woadwage.stack;
+                let Some(child) = state.step(kwg, &env.roots, stack, tile) else {
+                    continue;
+                };
+                Some(child)
             };
             for (spent, written) in [(tile, tile), (0, tile | 0x80)] {
                 // the census spells each word once, a blank only past the
@@ -10206,7 +10228,16 @@ fn gen_woadwage_place_moves<
                 };
                 env.params.rack_tally[spent as usize] -= 1;
                 env.params.word_strip_buffer[idx as usize] = written;
-                extend::<LEAVES, BAG_TERM, _, _, _>(env, &acc, &next, idx + 1, is_unique);
+                match &stepped {
+                    Some(child) => {
+                        extend::<LEAVES, BAG_TERM, _, _, _>(env, &acc, child, next, is_unique)
+                    }
+                    None => {
+                        if !stops_walk(env.params.threshold) {
+                            record::<LEAVES, BAG_TERM, _, _, _>(env, &acc, next);
+                        }
+                    }
+                }
                 env.params.rack_tally[spent as usize] += 1;
             }
             env.params.woadwage.stack.truncate(mark);
@@ -10232,6 +10263,7 @@ fn gen_woadwage_place_moves<
         left_bounds,
         roots: [0i32; MAX_ALPHABET_LEN],
         root_bits: 0,
+        root_accepting_bits: 0,
     };
     woadwage::roots(
         env.params.board_snapshot.vocab.words(),
@@ -10239,8 +10271,11 @@ fn gen_woadwage_place_moves<
         &mut env.roots,
     );
     let num_tiles = alphabet.len() as usize;
+    let kwg = env.params.board_snapshot.vocab.words();
     for (tile, &root) in env.roots[..num_tiles].iter().enumerate() {
         env.root_bits |= u64::from(root > 0) << tile;
+        let accepts = root > 0 && kwg.node_in_run(root).accepts();
+        env.root_accepting_bits |= u64::from(accepts) << tile;
     }
     let mut empties = 0u8;
     let mut idx_l = anchor;
