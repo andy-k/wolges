@@ -1945,17 +1945,7 @@ pub fn record_blank_variants(
         return Ok(());
     }
 
-    check_letters(lat.num_letters())?;
-    if sheet.len() != lat.len()
-        || unseen_tally.len() != lat.num_letters()
-        || placed
-            .iter()
-            .any(|&(tile, _)| usize::from(tile) >= unseen_tally.len())
-    {
-        crate::return_error!("blank variant inputs do not match the lattice".to_string());
-    }
-
-    placed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    placed.sort_unstable();
 
     let mut runs = [(0u8, 0u8, 0u8, 0u8); MAX_LETTERS];
     let mut num_runs = 0;
