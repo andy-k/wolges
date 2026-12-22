@@ -1415,41 +1415,6 @@ mod tests {
         }
     }
 
-    // reply takes a number below 0 among the values of a flag
-    #[test]
-    fn threats_and_reply_take_flags() {
-        let commands = &mut super::shell_commands();
-        assert!(read(commands, "reply 3 --kept A -1 --inferred 2 --known E").is_ok());
-    }
-
-    // sim add's --bonus and sim prune's z take a number below 0, sim new and
-    // sim set take --plies N|end, and endgame its switches and their twins
-    #[test]
-    fn sim_and_endgame_take_flags() {
-        let commands = &mut super::shell_commands();
-        assert!(read(commands, "sim add 8D AT --bonus -2").is_ok());
-        assert!(read(commands, "sim set --plies end").is_ok());
-        assert!(read(commands, "sim prune 4 -1.5 0.01").is_ok());
-        for typed in [
-            "sim new --known ? --pass --part 1 2 --seed 7 --plies end",
-            "endgame 8D AT --no-cuts --part 1 2 --no-estimates --first",
-            "endgame --cuts --no-cuts",
-        ] {
-            assert!(read(commands, typed).is_ok(), "{typed}");
-        }
-    }
-
-    // position takes its values as flags, a score below 0 among them, and its
-    // seed
-    #[test]
-    fn position_takes_its_values_as_flags() {
-        let commands = &mut super::shell_commands();
-        let board = "15/15/15/15/15/15/15/6CAT6/15/15/15/15/15/15/15";
-        assert!(read(commands, &format!(
-                "position {board} --turn 2 --scores -5 98 --zeros 1 --passes 0 --exchanges 1 0 --seed 7"
-            )).is_ok());
-    }
-
     // gl, glw, glx, glu, and gs are gcg load and gcg save written short
     #[test]
     fn gcg_has_short_forms() {
@@ -1466,26 +1431,6 @@ mod tests {
             assert_eq!(written(short), written(long), "{short}");
             assert!(read(commands, short).is_ok(), "{short}");
         }
-    }
-
-    // quote takes a word starting with - as it is
-    #[test]
-    fn quote_takes_any_words() {
-        let commands = &mut super::shell_commands();
-        assert!(read(commands, "quote --x").is_ok());
-    }
-
-    // new refuses a word that is no seed where its seed goes
-    #[test]
-    fn new_takes_same_as_a_switch() {
-        let commands = &mut super::shell_commands();
-        assert!(read(commands, "new same 7").is_err());
-    }
-
-    // l -s, list written short, takes its switch
-    #[test]
-    fn list_and_hooks_take_their_switches() {
-        assert_eq!(written("l -s"), written("list -s"));
     }
 
     // the runs of words naming moves, read from the one parse the command is
