@@ -1958,7 +1958,7 @@ fn choose_next(ways: u64, factor: u64, divisor: u64) -> error::Returns<u64> {
 
 // the working arrays of record_blank_variants, kept from one play to the
 // next: a play fills what it reads, but for the first of each
-pub struct BlankScratch {
+pub struct BlankScratch<'a> {
     runs: [(u8, u8, u8, u8); MAX_LETTERS],
     chain_rank: [usize; MAX_LETTERS + 1],
     chain_drop: [i32; MAX_LETTERS + 1],
@@ -1966,11 +1966,12 @@ pub struct BlankScratch {
     last_rank: [usize; MAX_LETTERS],
     last_drop: [i32; MAX_LETTERS],
     num_below: [usize; MAX_LETTERS + 1],
+    floors: &'a mut [(u8, i32)],
 }
 
-impl BlankScratch {
+impl<'a> BlankScratch<'a> {
     #[inline(always)]
-    pub fn empty() -> Self {
+    pub fn new(floors: &'a mut [(u8, i32)]) -> Self {
         Self {
             runs: [(0, 0, 0, 0); MAX_LETTERS],
             chain_rank: [0; MAX_LETTERS + 1],
@@ -1979,6 +1980,7 @@ impl BlankScratch {
             last_rank: [0; MAX_LETTERS],
             last_drop: [0; MAX_LETTERS],
             num_below: [0; MAX_LETTERS + 1],
+            floors,
         }
     }
 }
@@ -2028,7 +2030,7 @@ fn sort_placed(placed: &mut [(u8, i32)]) {
 }
 
 #[inline]
-pub fn record_blank_variants(
+pub fn record_blank_variants<const FLOORED: bool>(
     lat: &MultisetLattice,
     sheet: &mut [i32],
     real_score: equity::Equity,
@@ -2056,6 +2058,7 @@ pub fn record_blank_variants(
         last_rank,
         last_drop,
         num_below,
+        floors,
     } = scratch;
     let mut num_runs = 0;
     let mut total_forced = 0usize;
@@ -2086,6 +2089,25 @@ pub fn record_blank_variants(
     }
     let leftover = num_blanks_eff - total_forced;
     let steps = lat.steps();
+    let size_start = lat.size_start(n);
+
+    // a play of tiles that need no blank offers nothing its tiles' best
+    // earlier play, less what its blanks cost it, already holds in each cell
+    let floor_at = (FLOORED && total_forced == 0).then(|| {
+        let mut at = size_start;
+        let mut left = n;
+        for &(letter, _, count, _) in &runs[..num_runs] {
+            at += steps.of(letter.into(), left, count.into());
+            left -= usize::from(count);
+        }
+        at
+    });
+
+    if let Some(at) = floor_at
+        && real_score.raw() <= floors[at].1
+    {
+        return Ok(());
+    }
 
     // what runs[..ri] add to the rank and take off the score when they hold
     // only their forced blanks and every leftover blank is chosen above them
@@ -2231,7 +2253,6 @@ pub fn record_blank_variants(
         }
     }
 
-    let size_start = lat.size_start(n);
     Ctx {
         runs: &runs[..num_runs],
         placed,
@@ -2252,6 +2273,18 @@ pub fn record_blank_variants(
         spent_key: size_start + steps.of(0, n, total_forced + leftover),
     }
     .start(num_runs);
+    if let Some(at) = floor_at {
+        let dearest = runs[..num_runs]
+            .iter()
+            .map(|&(_, start, count, _)| {
+                let last = usize::from(start + count) - 1;
+                placed[last].1 - if count > 1 { placed[last - 1].1 } else { 0 }
+            })
+            .max()
+            .unwrap_or(0);
+        let floor = real_score.raw() - dearest * leftover.min(n) as i32;
+        floors[at].1 = floors[at].1.max(floor);
+    }
     Ok(())
 }
 
@@ -2476,14 +2509,14 @@ mod tests {
                     let tally = vec![0u8; 27];
                     let value = leave_value_by_draw(&lat, &best, &unseen, &tally).unwrap();
                     let mut placed = vec![(1u8, 5i32), (2, 7), (3, 9)];
-                    record_blank_variants(
+                    record_blank_variants::<true>(
                         &lat,
                         &mut sheet,
                         equity::Equity::new(40_000),
                         &mut placed,
                         &unseen,
                         1,
-                        &mut BlankScratch::empty(),
+                        &mut BlankScratch::new(&mut vec![(0, i32::MIN); lat.len()]),
                     )
                     .unwrap();
                     (best[lat.full_rack_start()], value)
@@ -2963,7 +2996,6 @@ mod tests {
         let mut fast = vec![0i32; lat.len()];
         let mut plain = vec![0i32; lat.len()];
         let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(0);
-        let mut scratch = BlankScratch::empty();
         for _ in 0..3000 {
             let unseen = (0..6).map(|_| rng.random_range(0..5u8)).collect::<Vec<_>>();
             let num_blanks_eff = rng.random_range(0..4usize);
@@ -2979,14 +3011,14 @@ mod tests {
                 &unseen,
                 num_blanks_eff,
             );
-            record_blank_variants(
+            record_blank_variants::<true>(
                 &lat,
                 &mut fast,
                 real_score,
                 &mut placed,
                 &unseen,
                 num_blanks_eff,
-                &mut scratch,
+                &mut BlankScratch::new(&mut vec![(0, i32::MIN); lat.len()]),
             )
             .unwrap();
         }
@@ -3003,15 +3035,14 @@ mod tests {
         let run = |placed: &mut [(u8, i32)], unseen: &[u8], blanks: usize, real_score: i32| {
             let mut sheet = vec![0i32; lat.len()];
             let real_score = equity::Equity::new(real_score);
-            let mut scratch = BlankScratch::empty();
-            record_blank_variants(
+            record_blank_variants::<true>(
                 &lat,
                 &mut sheet,
                 real_score,
                 placed,
                 unseen,
                 blanks,
-                &mut scratch,
+                &mut BlankScratch::new(&mut vec![(0, i32::MIN); lat.len()]),
             )
             .unwrap();
             sheet
@@ -3043,24 +3074,26 @@ mod tests {
         assert_eq!(sheet[key(&[2, 0, 0, 0])], 0);
 
         let mut sheet = vec![0i32; lat.len()];
-        record_blank_variants(
+        let mut floors = vec![(0, i32::MIN); lat.len()];
+        let mut scratch = BlankScratch::new(&mut floors);
+        record_blank_variants::<true>(
             &lat,
             &mut sheet,
             equity::Equity::new(100),
             &mut [(1, 10), (1, 4)],
             &[0, 2, 0, 0],
             1,
-            &mut BlankScratch::empty(),
+            &mut scratch,
         )
         .unwrap();
-        record_blank_variants(
+        record_blank_variants::<true>(
             &lat,
             &mut sheet,
             equity::Equity::new(120),
             &mut [(1, 10), (1, 4)],
             &[0, 2, 0, 0],
             1,
-            &mut BlankScratch::empty(),
+            &mut scratch,
         )
         .unwrap();
         // {A,A} from the better word
