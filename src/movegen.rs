@@ -7740,11 +7740,8 @@ fn gen_jumbled_place_moves_walk<
             }
             let (class, k) = (cell / num_values, cell % num_values);
             let most = s.class_left[class].min(s.value_left[k]);
-            let least = if k + 1 == num_values {
-                s.class_left[class]
-            } else {
-                0
-            };
+            let later = s.value_left[k + 1..].iter().sum::<u8>();
+            let least = s.class_left[class].saturating_sub(later);
             if least > most {
                 return;
             }
