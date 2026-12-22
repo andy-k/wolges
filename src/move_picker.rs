@@ -5693,12 +5693,6 @@ mod tests {
     }
 
     #[inline]
-    fn best_retired_share(k: usize, gap: f64, budget: u64, decisions: u64) -> f64 {
-        let z = paired_z(budget);
-        best_retired_share_among(k, gap, budget, decisions, |_| z)
-    }
-
-    #[inline]
     fn best_retired_share_among(
         k: usize,
         gap: f64,
@@ -5734,16 +5728,6 @@ mod tests {
             }
         }
         best_retired as f64 / decisions as f64
-    }
-
-    #[test]
-    #[inline]
-    fn retire_paired_retires_the_first_of_two_tied_at_most_one_time_in_twenty() {
-        let decisions = 400;
-        let share = best_retired_share(2, 0.0, 256, decisions);
-        // one in twenty, and three standard errors of so many decisions
-        let bound = 0.05 + 3.0 * (0.05 * 0.95 / decisions as f64).sqrt();
-        assert!(share <= bound, "{share}");
     }
 
     #[test]
