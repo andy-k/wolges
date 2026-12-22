@@ -613,6 +613,9 @@ pub(crate) enum Sim {
     Show {
         n: usize,
     },
+    Fresh {
+        iterations: u64,
+    },
     // its values, or off for none
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Prune {

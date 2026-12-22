@@ -1728,6 +1728,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("sim show N", "show the sim's N best candidates"),
             (
+                "sim fresh ITERS",
+                "run the candidates still running, and no others, ITERS more iterations unpruned, then list them best first by what those iterations alone found",
+            ),
+            (
                 "sim stop",
                 "end the sim (at a terminal, the current sim job)",
             ),
@@ -5189,7 +5193,7 @@ impl Session {
             }
             Command::Shell(commands::ShellCommand::Cgp { what }) => return self.cgp_command(what),
             Command::Analysis(commands::AnalysisCommand::Sim { iterations, what }) => match what {
-                None => return self.sim_run(iterations.ok_or("sim ITERS")?),
+                None => return self.sim_run(iterations.ok_or("sim ITERS")?, false),
                 // sim endgame, sim emptying, and sim exact are settings,
                 // logged
                 Some(what) => {
