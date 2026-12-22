@@ -4,8 +4,8 @@ use super::{PlayerKind, Session, commands, completed, coordinates};
 use std::fmt::Write as _;
 use std::io::Write;
 use wolges::{
-    display, equity, error, game_config, game_state, glance, klv, kwg, movegen, notation, opponent,
-    text,
+    display, equity, error, game_config, game_state, glance, klv, kwg, move_filter, move_picker,
+    movegen, notation, opponent, sim, text,
 };
 
 type Question = wolges::threats::Threats<u128, true, true>;
@@ -48,6 +48,80 @@ impl HeldThreats {
 }
 
 impl Session {
+    pub(super) fn sim_cut_bingo_add(
+        &mut self,
+        made: &mut super::rollouts::SimBox,
+        field: &mut movegen::KurniaMoveGenerator,
+    ) -> error::Returns<()> {
+        let Some((most, millis)) = self.sim_cut_bingo else {
+            return Ok(());
+        };
+        let (tally, rack) = (
+            &mut self.infer_scratch.unseen,
+            &self.state.current_player().rack,
+        );
+        self.game_config
+            .tiles_off_board_into(&self.state.board_tiles, tally)?;
+        if !self.public_view {
+            self.game_config.take_rack(tally, rack)?;
+        }
+        let (vocab, klv) = (self.vocab()?, self.klv.clone());
+        move_picker::gen_simmer_candidates(
+            &mut move_filter::GenMoves::Unfiltered,
+            field,
+            &movegen::BoardSnapshot::new(&self.state.board_tiles, &self.game_config, &vocab, &klv),
+            &self.state.current_player().rack,
+            self.state.current_player().num_exchanges,
+            usize::MAX,
+        )?;
+        let rules = std::sync::Arc::clone(&self.game_config);
+        let walk = self.walk_vocab()?;
+        let no_leaves = self.klvs_read[&super::no_leaves()].clone();
+        let tables = wolges::threats::ThreatsTables {
+            game_config: &rules,
+            vocab: &walk,
+            no_leaves: &no_leaves,
+        };
+        let seed = self.position_seed().cast();
+        let mut room = (self.threats_room.take()).unwrap_or_else(|| Room::new(None));
+        let (mut board, mut chances) = (Vec::new(), Vec::new());
+        let t0 = std::time::Instant::now();
+        let now = || t0.elapsed().as_secs_f64() * 1000.0;
+        let cut = wolges::threats::cut_bingo(
+            &tables,
+            &mut room,
+            wolges::threats::CutBingo {
+                board_tiles: &self.state.board_tiles,
+                unseen: &self.infer_scratch.unseen,
+                plays: &field.plays,
+                most: most.get(),
+                millis,
+                seed,
+            },
+            (&mut board, &mut chances),
+            &now,
+        );
+        self.threats_room = Some(room);
+        let inexact = cut?;
+        if inexact > 0 {
+            let total = field.plays.len();
+            writeln!(
+                self.out(),
+                "sim cutbingo: {inexact} of {total} plays weighed by racks drawn, not all counted"
+            )?;
+        }
+        for &(_, at) in &chances {
+            let valued = &field.plays[at];
+            let held = sim::HeldPlay {
+                play: valued.play.clone(),
+                static_equity: f64::from(valued.equity.raw()) / f64::from(equity::SCALE),
+                challenged_off: false,
+            };
+            made.change(sim::SimChange::Add, &held);
+        }
+        Ok(())
+    }
+
     // how a threats answer is listed: count N plays, --square SQUARE (a
     // coordinate, as 8H or H8), --squares, and --grid
     fn read_listing(

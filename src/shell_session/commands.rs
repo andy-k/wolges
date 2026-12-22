@@ -666,6 +666,17 @@ pub(crate) enum Sim {
         #[arg(value_name = "on|off")]
         on: OnOff,
     },
+    // its count, or off for none
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    #[command(name = "cutbingo")]
+    CutBingo {
+        #[arg(required = true)]
+        most: Option<std::num::NonZeroUsize>,
+        #[arg(long, value_name = "MS")]
+        ms: Option<f64>,
+        #[command(subcommand)]
+        off: Option<Off>,
+    },
 }
 
 // a setting's values taken away
