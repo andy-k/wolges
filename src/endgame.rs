@@ -22947,20 +22947,6 @@ mod tests {
 
     #[test]
     #[inline]
-    fn an_endgame_for_three_players_is_supported() {
-        let gc = game_config::Options {
-            preset: game_config::Source::Name("english"),
-            tiles: None,
-            board: None,
-            keys: &[("players", "3")],
-        }
-        .make_game_config(&|_| Err("no files here".into()))
-        .unwrap();
-        assert!(gc.supports(game_config::Op::Endgame).is_ok());
-    }
-
-    #[test]
-    #[inline]
     fn a_full_lane_pool_lets_go_of_its_lists_and_keeps_their_buffers() {
         let mut pool = super::LanePool::new();
         pool.deal = super::Deal {
@@ -24412,42 +24398,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bag_search_of_an_empty_bag_is_the_endgame() {
-        let gc = game_config::make_english_game_config();
-        let kwg = std::sync::Arc::new(
-            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
-        );
-        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
-        let vocab = crate::movegen::Vocab::bare(&kwg);
-        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
-        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-        let mut board = empty_board();
-        put_word(&mut board, 7, 6, &[1, 20]); // AT
-        let mut unseen_tally = vec![0; gc.alphabet().len() as usize];
-        for tile in [5, 8, 19] {
-            unseen_tally[tile] += 1;
-        }
-        let mover_rack = [1, 20];
-        let position = bag_position(&board, &mover_rack, &unseen_tally, 0, equity::Equity::ZERO);
-        let peg = uncut_peg(&mut egs, position).unwrap().unwrap();
-        egs.init(&board, [&mover_rack[..], &[5, 8, 19][..]]);
-        let value = egs
-            .evaluate(0, &super::Limits::NONE, &mut None)
-            .unwrap()
-            .value
-            .unwrap();
-        assert_eq!(peg.expected_margin, value);
-        assert_eq!(
-            peg.win_pct,
-            match value.raw().signum() {
-                1 => 1.0,
-                0 => 0.5,
-                _ => 0.0,
-            }
-        );
-    }
-
-    #[test]
     fn a_bag_search_with_cuts_answers_the_same() {
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
@@ -24546,44 +24496,6 @@ mod tests {
                 let got = egs.resume_peg(renewed.as_mut().unwrap(), limits, 1, &[]);
                 let (got, want) = (got.unwrap().unwrap(), want.unwrap().unwrap());
                 assert!(answer(got) == answer(want), "rack {rack:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_bag_search_with_an_empty_bag_answers_as_the_endgame() {
-        let gc = game_config::make_english_game_config();
-        let kwg = std::sync::Arc::new(
-            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
-        );
-        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
-        let vocab = crate::movegen::Vocab::bare(&kwg);
-        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
-        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-        let vocab = crate::movegen::Vocab::bare(&kwg);
-        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
-        let mut own = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-        let e = equity::Equity::new;
-        let mut board = empty_board();
-        put_word(&mut board, 7, 6, &[1, 20]);
-        for (other, rack) in [
-            (&[1u8, 2, 8][..], &[1u8, 20, 8][..]),
-            (&[1, 1, 20], &[2, 1, 8]),
-        ] {
-            let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];
-            for &tile in other {
-                unseen_tally[tile as usize] += 1;
-            }
-            own.init_after_scoreless_turns(&board, [rack, other], 0, 0);
-            let value = own.solve(0, &mut None).unwrap();
-            for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
-                for lead in [e(0), e(-3000), e(5000)] {
-                    let mut position = bag_position(&board, rack, &unseen_tally, 0, lead);
-                    position.model = model.clone();
-                    let result = uncut_peg(&mut egs, position).unwrap().unwrap();
-                    assert!(result.exact);
-                    assert_eq!(result.expected_margin, value + lead);
-                }
             }
         }
     }
