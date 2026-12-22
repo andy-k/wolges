@@ -3114,12 +3114,13 @@ pub struct Solved {
 }
 
 // where a solve in parts (EndgameSolver::solve_to_depth_in_parts) stopped: the
-// depth of its last pass, whether a limit stopped that pass partway, and the
-// value of the last pass it finished
+// depth of its last pass, whether a limit stopped that pass partway, the
+// value of the last pass it finished, and whether its passes go by twos
 pub struct SolvePart {
     depth: i8,
     searching: bool,
     last: Option<equity::Equity>,
+    by_twos: bool,
 }
 
 // how far a solve has got, sent to its listener at every node, and at each
@@ -5342,6 +5343,55 @@ where
         (2 * (mine + theirs) + usize::from(mine == 1) - 3).min(COMPLETE as usize - 1)
     }
 
+    // whether holder holds a tile that none of their moves on the board as it
+    // stands places
+    fn stuck(&mut self, holder: u8) -> error::Returns<bool> {
+        if !TWO_PLAYERS {
+            return Ok(false);
+        }
+        self.reset_position();
+        let work_buffer = &mut self.work_buffer;
+        let limit = work_buffer
+            .memory_limit
+            .as_ref()
+            .map(|limit| movegen::HeldBytes {
+                memory: limit.clone(),
+                kept: work_buffer.held_kept,
+            });
+        let rack = &work_buffer.racks[holder as usize];
+        let cut = gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+            &mut work_buffer.movegen,
+            work_buffer.run_letter_bits.as_deref(),
+            &movegen::BoardSnapshot::new(
+                &work_buffer.board_tiles,
+                &self.game_config,
+                &self.graphs,
+                &self.klv,
+            ),
+            rack,
+            !0,
+            !0,
+            limit,
+        )?;
+        if cut {
+            return Ok(false);
+        }
+        let slots = RackSlots::of(rack);
+        let mut places = 0u32;
+        for valued in work_buffer.movegen.plays.iter() {
+            if let movegen::Play::Place { word, .. } = &valued.play {
+                places |= slots.places(word, false);
+            }
+        }
+        Ok((0..rack.len())
+            .any(|slot| (slot == 0 || rack[slot - 1] != rack[slot]) && places >> slot & 1 == 0))
+    }
+
+    // whether either player holds a tile none of their moves places
+    fn either_stuck(&mut self, player_idx: u8) -> error::Returns<bool> {
+        Ok(self.stuck(player_idx)? || self.stuck(player_idx ^ 1)?)
+    }
+
     // start a search of the position to solve within the limits, on the clock
     // as it stands
     #[inline(always)]
@@ -5409,6 +5459,10 @@ where
         // after the second goes two plies deeper, up to the deepest pass
         let limited = limits.is_limited();
         let every_depth = limits.time.is_some() || limits.states.is_some();
+        // an odd deepest pass with a tile of either player's stuck goes by
+        // twos from the first
+        let by_twos =
+            !every_depth && deepest > 2 && deepest % 2 == 1 && self.either_stuck(player_idx)?;
         let mut max_depth = 0i8;
         // deepening on from a depth a solve before it finished on this table,
         // with the value found there: short of the deepest pass, to search it
@@ -5424,7 +5478,7 @@ where
         let mut look_from =
             1 + u64::from(self.work_buffer.resumable && self.work_buffer.pending.is_some());
         while (max_depth as usize) < deepest {
-            max_depth = if every_depth || max_depth < 2 {
+            max_depth = if every_depth || max_depth == 0 || (max_depth == 1 && !by_twos) {
                 max_depth + 1
             } else {
                 (max_depth + 2).min(deepest as i8)
@@ -6118,6 +6172,7 @@ where
                     depth: 0,
                     searching: false,
                     last: None,
+                    by_twos: deepest > 2 && deepest % 2 == 1 && self.either_stuck(player_idx)?,
                 }
             }
         };
@@ -6132,7 +6187,7 @@ where
                 if at.depth as usize >= deepest {
                     break;
                 }
-                at.depth = if at.depth < 2 {
+                at.depth = if at.depth == 0 || (at.depth == 1 && !at.by_twos) {
                     at.depth + 1
                 } else {
                     (at.depth + 2).min(deepest as i8)
