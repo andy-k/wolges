@@ -1983,6 +1983,50 @@ impl BlankScratch {
     }
 }
 
+// placed in order, by letter and then by delta: as sort_unstable, but a
+// rack's worth of tiles go through a sorting network on one key each
+#[inline(always)]
+fn sort_placed(placed: &mut [(u8, i32)]) {
+    const NETWORK: [(usize, usize); 19] = [
+        (0, 2),
+        (1, 3),
+        (4, 6),
+        (5, 7),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
+        (0, 1),
+        (2, 3),
+        (4, 5),
+        (6, 7),
+        (2, 4),
+        (3, 5),
+        (1, 4),
+        (3, 6),
+        (1, 2),
+        (3, 4),
+        (5, 6),
+    ];
+    const WIDTH: usize = 8;
+    if placed.len() > WIDTH {
+        placed.sort_unstable();
+        return;
+    }
+    let mut keys = [u64::MAX; WIDTH];
+    for (key, &(letter, delta)) in keys.iter_mut().zip(placed.iter()) {
+        *key = (u64::from(letter) << 32) | u64::from(delta as u32 ^ 0x8000_0000);
+    }
+    for (a, b) in NETWORK {
+        let (low, high) = (keys[a].min(keys[b]), keys[a].max(keys[b]));
+        keys[a] = low;
+        keys[b] = high;
+    }
+    for (slot, &key) in placed.iter_mut().zip(&keys) {
+        *slot = ((key >> 32) as u8, (key as u32 ^ 0x8000_0000) as i32);
+    }
+}
+
 #[inline]
 pub fn record_blank_variants(
     lat: &MultisetLattice,
@@ -2002,7 +2046,7 @@ pub fn record_blank_variants(
         return Ok(());
     }
 
-    placed.sort_unstable();
+    sort_placed(placed);
 
     let BlankScratch {
         runs,
