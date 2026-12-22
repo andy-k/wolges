@@ -197,6 +197,7 @@ pub fn build_sheet_spell_once<
     let dim = game_config.board_layout().dim();
     blank_deltas.resize(num_crossed + dim.rows.max(dim.cols) as usize, (0, 0));
     let (cross, placed) = blank_deltas.split_at_mut(num_crossed);
+    let mut variants = census::BlankScratch::empty();
     // the snapshot holds no tables, so the lean arm alone runs it
     move_generator.gen_census_sheet_lean(
         &params,
@@ -230,6 +231,7 @@ pub fn build_sheet_spell_once<
                     &mut placed[..num_placed],
                     unseen_tally,
                     num_blanks_eff,
+                    &mut variants,
                 ) {
                     failure = Some(error);
                 }

@@ -1956,6 +1956,33 @@ fn choose_next(ways: u64, factor: u64, divisor: u64) -> error::Returns<u64> {
     )?)
 }
 
+// the working arrays of record_blank_variants, kept from one play to the
+// next: a play fills what it reads, but for the first of each
+pub struct BlankScratch {
+    runs: [(u8, u8, u8, u8); MAX_LETTERS],
+    chain_rank: [usize; MAX_LETTERS + 1],
+    chain_drop: [i32; MAX_LETTERS + 1],
+    one_rank: [usize; MAX_LETTERS + 1],
+    last_rank: [usize; MAX_LETTERS],
+    last_drop: [i32; MAX_LETTERS],
+    num_below: [usize; MAX_LETTERS + 1],
+}
+
+impl BlankScratch {
+    #[inline(always)]
+    pub fn empty() -> Self {
+        Self {
+            runs: [(0, 0, 0, 0); MAX_LETTERS],
+            chain_rank: [0; MAX_LETTERS + 1],
+            chain_drop: [0; MAX_LETTERS + 1],
+            one_rank: [0; MAX_LETTERS + 1],
+            last_rank: [0; MAX_LETTERS],
+            last_drop: [0; MAX_LETTERS],
+            num_below: [0; MAX_LETTERS + 1],
+        }
+    }
+}
+
 #[inline]
 pub fn record_blank_variants(
     lat: &MultisetLattice,
@@ -1964,6 +1991,7 @@ pub fn record_blank_variants(
     placed: &mut [(u8, i32)],
     unseen_tally: &[u8],
     num_blanks_eff: usize,
+    scratch: &mut BlankScratch,
 ) -> crate::error::Returns<()> {
     let n = placed.len();
     if n == 0 {
@@ -1976,7 +2004,15 @@ pub fn record_blank_variants(
 
     placed.sort_unstable();
 
-    let mut runs = [(0u8, 0u8, 0u8, 0u8); MAX_LETTERS];
+    let BlankScratch {
+        runs,
+        chain_rank,
+        chain_drop,
+        one_rank,
+        last_rank,
+        last_drop,
+        num_below,
+    } = scratch;
     let mut num_runs = 0;
     let mut total_forced = 0usize;
     let mut i = 0;
@@ -2009,16 +2045,10 @@ pub fn record_blank_variants(
 
     // what runs[..ri] add to the rank and take off the score when they hold
     // only their forced blanks and every leftover blank is chosen above them
-    let mut chain_rank = [0usize; MAX_LETTERS + 1];
-    let mut chain_drop = [0i32; MAX_LETTERS + 1];
     // the same with one leftover blank still to choose above them
-    let mut one_rank = [0usize; MAX_LETTERS + 1];
     // a run's rank and drop when it is given the last leftover blank, the
     // runs below it holding only forced blanks, for the runs that can be
     // given one in order, and how many such runs lie below runs[ri]
-    let mut last_rank = [0usize; MAX_LETTERS];
-    let mut last_drop = [0i32; MAX_LETTERS];
-    let mut num_below = [0usize; MAX_LETTERS + 1];
     let mut real_from = 0usize;
     for (ri, &(letter, start, count, forced)) in runs[..num_runs].iter().enumerate().rev() {
         let real = usize::from(count - forced);
@@ -2168,12 +2198,12 @@ pub fn record_blank_variants(
         real_score: real_score.raw(),
         leftover,
         total_forced,
-        chain_rank: &chain_rank,
-        chain_drop: &chain_drop,
-        one_rank: &one_rank,
-        last_rank: &last_rank,
-        last_drop: &last_drop,
-        num_below: &num_below,
+        chain_rank,
+        chain_drop,
+        one_rank,
+        last_rank,
+        last_drop,
+        num_below,
         last_key: size_start + steps.of(0, n, total_forced + leftover.saturating_sub(1)),
         spent_key: size_start + steps.of(0, n, total_forced + leftover),
     }
@@ -2409,6 +2439,7 @@ mod tests {
                         &mut placed,
                         &unseen,
                         1,
+                        &mut BlankScratch::empty(),
                     )
                     .unwrap();
                     (best[lat.full_rack_start()], value)
@@ -2888,6 +2919,7 @@ mod tests {
         let mut fast = vec![0i32; lat.len()];
         let mut plain = vec![0i32; lat.len()];
         let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(0);
+        let mut scratch = BlankScratch::empty();
         for _ in 0..3000 {
             let unseen = (0..6).map(|_| rng.random_range(0..5u8)).collect::<Vec<_>>();
             let num_blanks_eff = rng.random_range(0..4usize);
@@ -2910,6 +2942,7 @@ mod tests {
                 &mut placed,
                 &unseen,
                 num_blanks_eff,
+                &mut scratch,
             )
             .unwrap();
         }
@@ -2926,7 +2959,17 @@ mod tests {
         let run = |placed: &mut [(u8, i32)], unseen: &[u8], blanks: usize, real_score: i32| {
             let mut sheet = vec![0i32; lat.len()];
             let real_score = equity::Equity::new(real_score);
-            record_blank_variants(&lat, &mut sheet, real_score, placed, unseen, blanks).unwrap();
+            let mut scratch = BlankScratch::empty();
+            record_blank_variants(
+                &lat,
+                &mut sheet,
+                real_score,
+                placed,
+                unseen,
+                blanks,
+                &mut scratch,
+            )
+            .unwrap();
             sheet
         };
 
@@ -2963,6 +3006,7 @@ mod tests {
             &mut [(1, 10), (1, 4)],
             &[0, 2, 0, 0],
             1,
+            &mut BlankScratch::empty(),
         )
         .unwrap();
         record_blank_variants(
@@ -2972,6 +3016,7 @@ mod tests {
             &mut [(1, 10), (1, 4)],
             &[0, 2, 0, 0],
             1,
+            &mut BlankScratch::empty(),
         )
         .unwrap();
         // {A,A} from the better word
