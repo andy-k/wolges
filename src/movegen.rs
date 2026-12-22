@@ -7718,31 +7718,38 @@ fn gen_jumbled_place_moves_walk<
 
     fn share_classes(
         s: &mut JumbledSplits,
-        cell: usize,
+        mut cell: usize,
         score: i32,
         penalty: i32,
         leave_value: i32,
     ) {
         let num_values = s.values.len();
-        if cell == s.matrix.len() {
-            debug_assert!(s.members.len() < s.members.capacity());
-            let offset = s.member_data.len();
-            s.member_data.extend_from_slice(&s.blanks);
-            s.member_data.extend_from_slice(&s.matrix);
-            s.members
-                .push((score, score + leave_value + penalty, leave_value, offset));
-            return;
-        }
-        let (class, k) = (cell / num_values, cell % num_values);
-        let most = s.class_left[class].min(s.value_left[k]);
-        let least = if k + 1 == num_values {
-            s.class_left[class]
-        } else {
-            0
+        // a cell that can hold no tile holds none, and the next is taken
+        let (class, k, most, least) = loop {
+            if cell == s.matrix.len() {
+                debug_assert!(s.members.len() < s.members.capacity());
+                let offset = s.member_data.len();
+                s.member_data.extend_from_slice(&s.blanks);
+                s.member_data.extend_from_slice(&s.matrix);
+                s.members
+                    .push((score, score + leave_value + penalty, leave_value, offset));
+                return;
+            }
+            let (class, k) = (cell / num_values, cell % num_values);
+            let most = s.class_left[class].min(s.value_left[k]);
+            let least = if k + 1 == num_values {
+                s.class_left[class]
+            } else {
+                0
+            };
+            if least > most {
+                return;
+            }
+            if most != 0 {
+                break (class, k, most, least);
+            }
+            cell += 1;
         };
-        if least > most {
-            return;
-        }
         let (value, vowel) = s.values[k];
         for count in least..=most {
             s.matrix[cell] = count;
