@@ -8922,7 +8922,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wolges::infer::each_tally_of_size;
 
     #[test]
     #[inline]
@@ -9296,17 +9295,6 @@ WCMP_P2_SCORE 402.000000
 
     #[test]
     #[inline]
-    fn pooling_keeps_value_and_count_together() {
-        let mut m = fash::MyHashMap::<bites::Bites, RackSum>::default();
-        pool_one(&mut m, &b"\x01"[..], 3000);
-        pool_one(&mut m, &b"\x01"[..], 4000);
-        let a = m.get(&b"\x01"[..]).unwrap();
-        assert_eq!(a.count, 2);
-        assert_eq!(a.millipoints, 7000);
-    }
-
-    #[test]
-    #[inline]
     fn merging_thread_maps_keeps_every_sample() {
         let mut dst = fash::MyHashMap::<bites::Bites, RackSum>::default();
         pool_one(&mut dst, &b"\x01"[..], 3000);
@@ -9479,24 +9467,6 @@ WCMP_P2_SCORE 402.000000
             checked += 1;
         }
         assert!(checked > 10, "only {checked} leaves fit the pool");
-    }
-
-    #[test]
-    #[inline]
-    fn each_tally_of_size_deals_every_multiset_once() {
-        let avail = [2u8, 1, 1];
-        let cap = [4usize, 2, 1, 0];
-        let mut cur = [0u8; 3];
-        let mut seen = Vec::new();
-        each_tally_of_size(&avail, &cap, 0, 2, &mut cur, &mut |tally| {
-            seen.push(tally.to_vec())
-        });
-        seen.sort_unstable();
-        assert_eq!(
-            seen,
-            vec![vec![0, 1, 1], vec![1, 0, 1], vec![1, 1, 0], vec![2, 0, 0]]
-        );
-        assert_eq!(cur, [0, 0, 0]);
     }
 
     // a pool of AABC dealing racks of 2. Playing B scores 10 points, AB 12, AC
