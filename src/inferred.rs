@@ -207,6 +207,84 @@ impl Inferred {
         }
     }
 
+    // what the inference says of two tiles together, as tile_chances says it
+    // of one: the chance that the opponent's rack, after the move and its
+    // draw, holds one or more of each (one tile given twice, one or more of
+    // it), then the same chance with the whole rack dealt from the tiles
+    // unseen. unseen, rack, and left are as tile_chances takes them; refused
+    // where a tile, or one a leave holds, is outside unseen's tiles
+    pub fn pair_chance(
+        &self,
+        unseen: &[u8],
+        rack: usize,
+        (a, b): (usize, usize),
+        left: &mut Vec<u8>,
+    ) -> error::Returns<(f64, f64)> {
+        if a.max(b) >= unseen.len() {
+            return_error!("tile: outside the tiles unseen".into());
+        }
+        let total = unseen.iter().map(|&count| count as usize).sum::<usize>();
+        // the chance a rack of more tiles dealt from left (n tiles) holds tile
+        let dealt = |left: &[u8], n: usize, more: usize, tile: usize| {
+            let others = n.saturating_sub(left[tile] as usize);
+            1.0 - choose(others, more) / choose(n, more)
+        };
+        // the chance it holds both: 1 less the chance of no a, less the chance
+        // of no b, plus the chance of neither
+        let both = |left: &[u8], n: usize, more: usize| {
+            let without = |others: usize| choose(others, more) / choose(n, more);
+            let (la, lb) = (left[a] as usize, left[b] as usize);
+            1.0 - without(n.saturating_sub(la)) - without(n.saturating_sub(lb))
+                + without(n.saturating_sub(if a == b { la } else { la + lb }))
+        };
+        let prior = both(unseen, total, rack.min(total));
+        if let Some(racks) = &self.racks {
+            if a.max(b) >= racks.pool().len() {
+                return_error!("tile: outside the tiles the racks are of".into());
+            }
+            let (mut held, mut weight_sum) = (0.0, 0.0);
+            racks.each_rack(|_, counts, weight| {
+                weight_sum += weight;
+                if counts[a] > 0 && counts[b] > 0 {
+                    held += weight;
+                }
+            });
+            let held = if weight_sum > 0.0 {
+                held / weight_sum
+            } else {
+                prior
+            };
+            return Ok((held, prior));
+        }
+        let leaves = &self.leaves;
+        if leaves.is_empty() {
+            return Ok((prior, prior));
+        }
+        left.clear();
+        left.resize(unseen.len(), 0);
+        let mut held = 0.0;
+        for i in 0..leaves.len() {
+            let (leave, weight) = (leaves.leave(i), leaves.weight(i));
+            left.copy_from_slice(unseen);
+            for &tile in leave {
+                match left.get_mut(tile as usize) {
+                    Some(count) => *count = count.saturating_sub(1),
+                    None => return_error!("leave: a tile outside the tiles unseen".into()),
+                }
+            }
+            let n = total - leave.len().min(total);
+            let more = rack.saturating_sub(leave.len()).min(n);
+            held += weight
+                * match (leave.contains(&(a as u8)), leave.contains(&(b as u8))) {
+                    (true, true) => 1.0,
+                    (true, false) => dealt(left, n, more, b),
+                    (false, true) => dealt(left, n, more, a),
+                    (false, false) => both(left, n, more),
+                };
+        }
+        Ok((held, prior))
+    }
+
     // the places of the n likeliest leaves (every one, if there are no more),
     // into at, the likeliest first, those of equal weight in the order of
     // their tiles: found by a selection, so that a few of millions are not a
