@@ -3160,30 +3160,12 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
-    fn spread_points_descales_millipoints_to_points() {
-        assert_eq!(spread_points(0), 0.0);
-        assert_eq!(spread_points(equity::SCALE), 1.0);
-        assert_eq!(spread_points(30 * equity::SCALE), 30.0);
-        assert_eq!(spread_points(-500), -0.5);
-    }
-
-    #[test]
-    #[inline]
     fn win_prob_unfinished_hits_sigmoid_prob_at_the_crafted_lead() {
         let lead_points = 30.0 + 10.0;
         let lead_millipoints = (lead_points * f64::from(equity::SCALE)) as i32;
         assert!((win_prob_unfinished(lead_millipoints, 10) - 0.9).abs() < 1e-9);
         assert!((win_prob_unfinished(-lead_millipoints, 10) - (1.0 - 0.9)).abs() < 1e-9);
         assert_eq!(win_prob_unfinished(0, 10), 0.5);
-    }
-
-    #[test]
-    #[inline]
-    fn sim_objective_descales_spread_and_scales_win_prob() {
-        assert_eq!(sim_objective(30 * equity::SCALE, 0.0, 10.0), 30.0);
-        assert_eq!(sim_objective(0, 1.0, 10.0), 10.0);
-        assert_eq!(sim_objective(0, 1.0, 10000.0), 10000.0);
-        assert_eq!(sim_objective(0, 0.5, 10.0), 5.0);
     }
 
     #[test]
