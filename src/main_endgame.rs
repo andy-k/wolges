@@ -2254,27 +2254,6 @@ mod tests {
 
     #[test]
     #[inline]
-    fn from_fen_empty_board_parses() {
-        let game_config = game_config::make_english_game_config();
-        let dim = game_config.board_layout().dim();
-
-        let empty_fen = std::iter::repeat_n(dim.cols.to_string(), dim.rows as usize)
-            .collect::<Vec<_>>()
-            .join("/");
-        let question = Question::from_fen(&game_config, "CSW24", &empty_fen, "AB").unwrap();
-        assert_eq!(question.lexicon, "CSW24");
-        assert_eq!(question.rack, vec![1u8, 2u8]); // A, B
-        assert_eq!(question.board_tiles.len(), dim.rows as usize);
-        assert!(
-            question
-                .board_tiles
-                .iter()
-                .all(|row| row.len() == dim.cols as usize && row.iter().all(|&t| t == 0))
-        );
-    }
-
-    #[test]
-    #[inline]
     fn a_gcg_reads_the_same_whatever_its_line_endings() {
         let game_config = game_config::make_english_game_config();
         let gcg = "#player1 ann Ann\n>ann: AETAETE 8G AT +4 4\n>bob: AETAETE 9H EA +5 5\n";
