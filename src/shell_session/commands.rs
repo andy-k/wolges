@@ -78,11 +78,20 @@ pub(crate) enum SetupCommand {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
     },
+    #[command(arg(wolges::twin!(racks_build, "no-krt-build")))]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     Klv {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         racks: Option<std::path::PathBuf>,
+        #[arg(
+            long = "krt-build",
+            conflicts_with = "racks",
+            help = "make the rack table the leaves make (leave racks) from them in place of reading one"
+        )]
+        #[arg(overrides_with = "racks_build_twin")]
+        racks_build: bool,
     },
     // preset takes the programs' game options, a bundled preset's name a word
     // of its own and --file for --preset-file, each file named from ~ or ~user
@@ -1048,11 +1057,20 @@ pub(crate) enum Evict {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
     },
+    #[command(arg(wolges::twin!(racks_build, "no-krt-build")))]
+    #[command(after_help = wolges::flags::TWINS_HELP)]
     Klv {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         racks: Option<std::path::PathBuf>,
+        #[arg(
+            long = "krt-build",
+            conflicts_with = "racks",
+            help = "make the rack table the leaves make (leave racks) from them in place of reading one"
+        )]
+        #[arg(overrides_with = "racks_build_twin")]
+        racks_build: bool,
     },
 }
 

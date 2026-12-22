@@ -1019,7 +1019,19 @@ type VocabsBuilt = fash::MyHashMap<std::path::PathBuf, fash::MyHashMap<usize, Vo
 type Graph = std::sync::Arc<kwg::Kwg<kwg::Node24>>;
 
 // leaves as klv read them: their file, and the rack table's read with them
-type KlvRead = (std::path::PathBuf, Option<std::path::PathBuf>);
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum RackSource {
+    File(std::path::PathBuf),
+    Build,
+}
+
+type KlvRead = (std::path::PathBuf, Option<RackSource>);
+
+fn rack_source(file: &Option<std::path::PathBuf>, build: bool) -> Option<RackSource> {
+    file.clone()
+        .map(RackSource::File)
+        .or(build.then_some(RackSource::Build))
+}
 
 // the leaves of none (klv -), read from no file
 fn no_leaves() -> KlvRead {
@@ -1355,8 +1367,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "use the word graph in FILE (a kwg or a kad, for any rules)",
             ),
             (
-                "klv FILE [RACKS]",
-                "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks)",
+                "klv FILE [RACKS] [--krt-build]",
+                "use the leave values in FILE (a klv2), or none for -; with RACKS, the rack table they make (leave racks), or with --krt-build, that table made from them",
             ),
             (
                 "preset NAME [flags]",
@@ -1905,7 +1917,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "forget a word graph read before, with what was built of it, its memory given back once nothing uses it (the one in use once another is)",
             ),
             (
-                "evict klv FILE [RACKS]",
+                "evict klv FILE [RACKS] [--krt-build]",
                 "forget leaves read so before, the same",
             ),
         ],
@@ -4050,10 +4062,14 @@ impl Session {
                 self.use_kwg(path, kwg)?;
                 String::new()
             }
-            Command::Setup(commands::SetupCommand::Klv { file: path, racks }) => {
+            Command::Setup(commands::SetupCommand::Klv {
+                file: path,
+                racks,
+                racks_build,
+            }) => {
                 // a rack table is read with its leaves, so it can only ever
                 // serve the leaves it came in with
-                let read_as = (path.clone(), racks.clone());
+                let read_as = (path.clone(), rack_source(racks, *racks_build));
                 let klv = match self.klvs_read.get(&read_as) {
                     Some(klv) => klv.clone(),
                     None => {
@@ -4062,13 +4078,17 @@ impl Session {
                         } else {
                             klv::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(path)?)?
                         };
-                        let klv = match racks {
+                        let klv = match &read_as.1 {
                             None => klv,
-                            Some(racks) => {
+                            Some(RackSource::File(racks)) => {
                                 let table = racks::RackTable::from_krt(
                                     &klv,
                                     &wolges::whole_file::read_whole(racks)?,
                                 );
+                                klv.with_racks(table)
+                            }
+                            Some(RackSource::Build) => {
+                                let table = racks::RackTable::from_klv(&klv, &self.game_config)?;
                                 klv.with_racks(table)
                             }
                         };

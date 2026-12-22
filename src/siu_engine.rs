@@ -179,6 +179,7 @@ impl Engine {
                 let command = Command::Setup(shell_session::commands::SetupCommand::Klv {
                     file: path,
                     racks: None,
+                    racks_build: false,
                 });
                 self.run(&line, &command)
                     .map_err(|e| format!("data-not-found {value} {e}"))?;
