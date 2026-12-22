@@ -6475,6 +6475,8 @@ struct CutScratch {
     parts: Vec<CutPart>,
     entries: Vec<CutEntry>,
     by_tiles: crate::fash::MyHashMap<CutTiles, usize>,
+    best: Vec<i32>, // cut_place's best worth of each set of holes filled
+    last: Vec<u8>,  // and the hole that set's best fill ends in
 }
 
 impl CutScratch {
@@ -6485,6 +6487,8 @@ impl CutScratch {
             parts: Vec::new(),
             entries: Vec::new(),
             by_tiles: crate::fash::MyHashMap::default(),
+            best: Vec::new(),
+            last: Vec::new(),
         }
     }
 }
@@ -9195,18 +9199,21 @@ fn cut_place(
     // the best assignment of tiles to holes, a tile at a time over the sets of
     // holes filled
     let full = (1usize << n) - 1;
-    let mut best = [i32::MIN; 1 << CUT_TILES];
-    let mut last = [0u8; 1 << CUT_TILES];
+    let (best, last) = (&mut c.best, &mut c.last);
+    best.clear();
+    best.resize(full + 1, i32::MIN);
+    last.clear();
+    last.resize(full + 1, 0);
     best[0] = 0;
     for mask in 0..full {
         if best[mask] == i32::MIN {
             continue;
         }
         let k = mask.count_ones() as usize;
-        for j in 0..n {
-            if mask & (1 << j) != 0 {
-                continue;
-            }
+        let mut open = !mask & full;
+        while open != 0 {
+            let j = open.trailing_zeros() as usize;
+            open &= open - 1;
             if let Some(worth) = worth(k, j) {
                 let next = mask | (1 << j);
                 if best[mask] + worth > best[next] {
