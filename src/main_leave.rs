@@ -708,6 +708,24 @@ struct Winpct {
 }
 
 #[derive(clap::Args)]
+struct WinpctQuery {
+    #[arg(allow_negative_numbers = true)]
+    #[arg(help = "the side to move's score less the other's, in points")]
+    spread: i32,
+    #[arg(help = "the tiles in the bag")]
+    bag: usize,
+    #[arg(help = "the tiles on the side to move's rack")]
+    my: usize,
+    #[arg(help = "the tiles on the other side's rack")]
+    opp: usize,
+    #[arg(long, allow_negative_numbers = true)]
+    #[arg(help = "also the win% at this spread, in points")]
+    changed: Option<i32>,
+    #[arg(long, help = "the win% table to read (the sigmoid if omitted)")]
+    table: Option<String>,
+}
+
+#[derive(clap::Args)]
 #[command(arg(wolges::twin!(lean, "no-lean")))]
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
@@ -847,6 +865,8 @@ enum Task {
     Position(Position),
     #[command(about = "record an empirical win% table from hasty self-play")]
     Winpct(Winpct),
+    #[command(about = "say the win% at a spread from a win% table, or from the sigmoid")]
+    WinpctQuery(WinpctQuery),
     #[command(about = "score a win% table and the simmer's sigmoid by Brier (lower is better)")]
     WinpctEval(WinpctEval),
     #[command(about = "combine winpct raw tables by summing their histograms")]
@@ -1226,6 +1246,19 @@ fn run(
                     lean: a.lean,
                     quiet: a.quiet,
                 },
+            )
+        }
+        Task::WinpctQuery(a) => {
+            let table = match &a.table {
+                Some(path) => Some(win_pct::WinPctTable::from_csv(make_reader(path)?)?),
+                None => None,
+            };
+            let mut out = std::io::stdout();
+            win_pct::say(
+                &mut out,
+                table.as_ref(),
+                (a.spread, a.changed),
+                (a.bag, a.my, a.opp),
             )
         }
         Task::WinpctCombine(a) => {
