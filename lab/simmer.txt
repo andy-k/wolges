@@ -204,6 +204,12 @@ draw counting half). A candidate retires only when its chance to win is shown
 behind the leader's, iteration by iteration; among the rest, it plays the move
 of the best mean spread, then the first of its candidates.
 
+A simmer player can pick by fresh rollouts: with --p1-fresh N (--p2-fresh N
+for p2, --fresh N for a shell bot) it runs the candidates still in after its
+usual rollouts N more rollouts, none retired, forgets what it had found of
+them, and picks by those N alone, so that a candidate's early good fortune
+does not carry into the pick. Left out, every rollout decides the pick.
+
 
 OPTIONAL DETERMINISTIC PARALLEL ROLLOUTS
 

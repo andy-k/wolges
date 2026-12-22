@@ -233,6 +233,7 @@ fn do_it(
             exact_emptying: false,
             to_win: false,
             infer_leaves: None,
+            fresh: None,
         },
     )?));
     if true {

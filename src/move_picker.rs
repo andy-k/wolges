@@ -523,6 +523,7 @@ pub struct Simmer<
     ticked: u64,
     infer: Option<(infer::InferTables, movegen::KurniaMoveGenerator)>,
     infer_leaves: Option<&'a infer::InferLeaves>, // what infer's tables share
+    fresh: Option<u64>,                           // the pick's rollouts
     inferred: std::sync::Arc<infer::PackedLeaves>, // opponent's kept leaves
     exchanged: Option<std::sync::Arc<infer::ExchangeRacks>>,
     rollout_klv: std::sync::Arc<klv::Klv<L>>,
@@ -1207,6 +1208,7 @@ pub struct OpenRun<'a> {
     pub exact_emptying: bool,
     pub to_win: bool,
     pub infer_leaves: Option<&'a infer::InferLeaves>, // none: its own
+    pub fresh: Option<u64>,
 }
 
 pub struct SimmerParams<'a> {
@@ -1224,6 +1226,7 @@ pub struct SimmerParams<'a> {
     pub exact_emptying: bool, // simmer::RolloutPolicy's
     pub to_win: bool,         // wins first, then the spread
     pub infer_leaves: Option<&'a infer::InferLeaves>, // none: its own
+    pub fresh: Option<u64>,   // none: every iteration decides the pick
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
@@ -1273,6 +1276,7 @@ impl<
             exact_emptying,
             to_win,
             infer_leaves,
+            fresh,
         } = params;
         let run = OpenRun {
             sim_threads,
@@ -1287,6 +1291,7 @@ impl<
             exact_emptying,
             to_win,
             infer_leaves,
+            fresh,
         };
         Self::made(
             (game_config, vocab, klv),
@@ -1360,6 +1365,7 @@ impl<
             ticked: 0,
             infer: None,
             infer_leaves: params.infer_leaves,
+            fresh: params.fresh,
             inferred: std::sync::Arc::default(),
             exchanged: None,
             rollout_klv: std::sync::Arc::clone(klv),
@@ -4326,6 +4332,33 @@ impl<
     // done so far of these and the candidates still in, so that a caller
     // watching the sim need not resume it a look at a time (a run on threads
     // starts them once for all its looks)
+    // the candidates still in, their results forgotten, run count more
+    // iterations unpruned, so that the pick is of those iterations alone
+    #[inline]
+    pub fn fresh_stage(
+        &mut self,
+        move_generator: &movegen::KurniaMoveGenerator,
+        count: u64,
+    ) -> error::Returns<()> {
+        if self.candidates.len() < 2 {
+            return Ok(());
+        }
+        for c in &mut self.candidates {
+            c.stats = stats::Stats::new();
+            c.equity_stats = stats::Stats::new();
+            c.win_rate_stats = stats::Stats::new();
+        }
+        let looks = Looks {
+            prune: Prune::Off,
+            cadence: PRUNE_CADENCE,
+            least: 2,
+        };
+        let budget = self.num_sim_iters;
+        self.run_iterations(move_generator, (budget, count), &looks, &mut |_, _| {
+            Ok(std::time::Duration::ZERO)
+        })
+    }
+
     #[inline]
     pub fn resume_looking(
         &mut self,
@@ -4603,6 +4636,9 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                 };
                 simmer.turn_clock = None;
                 result?;
+                if let Some(count) = simmer.fresh {
+                    simmer.fresh_stage(move_generator, count)?;
+                }
                 if !simmer.quiet
                     && let Some(t0) = t0
                 {
@@ -4803,6 +4839,7 @@ pub fn player_picker<
         exact_emptying,
         to_win,
         infer_leaves,
+        fresh,
     } = simmer_params;
     match (picker.clone(), positional) {
         (PlayerPicker::Hasty, None) => MovePicker::Hasty,
@@ -4840,6 +4877,7 @@ pub fn player_picker<
                     exact_emptying,
                     to_win,
                     infer_leaves,
+                    fresh,
                 },
                 simmer::DefaultRng::seed_from_u64(0),
             );
@@ -4940,6 +4978,12 @@ pub struct BotArgs {
         help = "the player's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
     )]
     pub tilt: Option<i8>,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "the player's simmer, after its rollouts, runs the candidates left N more rollouts and picks by those alone"
+    )]
+    pub fresh: Option<u64>,
 }
 
 impl BotArgs {
@@ -4959,6 +5003,7 @@ impl BotArgs {
             positional: None,
             endgame: None,
             tilt: None,
+            fresh: None,
         }
     }
 }
@@ -5077,6 +5122,7 @@ impl BotArgs {
                     exact_emptying: false,
                     to_win: self.to_win,
                     infer_leaves: tables.infer_leaves,
+                    fresh: self.fresh,
                 },
                 deft_window: self.deft_window()?,
             },
@@ -5176,6 +5222,9 @@ impl BotArgs {
         }
         if let Some(level) = self.tilt {
             add("tilt", Some(level.to_string()));
+        }
+        if let Some(count) = self.fresh {
+            add("fresh", Some(count.to_string()));
         }
         words
     }
@@ -5913,6 +5962,7 @@ mod tests {
                     exact_emptying: false,
                     to_win: false,
                     infer_leaves: None,
+                    fresh: None,
                 },
             )
             .unwrap();
@@ -6036,6 +6086,7 @@ mod tests {
                     exact_emptying: false,
                     to_win: false,
                     infer_leaves: None,
+                    fresh: None,
                 },
             )
             .unwrap();
@@ -6113,6 +6164,7 @@ mod tests {
                     exact_emptying: false,
                     to_win: false,
                     infer_leaves: None,
+                    fresh: None,
                 },
             )
             .unwrap();
@@ -6198,6 +6250,7 @@ mod tests {
                 exact_emptying: false,
                 to_win: false,
                 infer_leaves: None,
+                fresh: None,
             },
         )
         .unwrap();
@@ -6294,6 +6347,7 @@ mod tests {
                     exact_emptying: false,
                     to_win: false,
                     infer_leaves: None,
+                    fresh: None,
                 },
             )
             .unwrap();
@@ -6410,6 +6464,7 @@ mod tests {
                     exact_emptying: false,
                     to_win: false,
                     infer_leaves: None,
+                    fresh: None,
                 },
             )
             .unwrap();
@@ -6540,6 +6595,7 @@ mod tests {
                     exact_emptying: false,
                     to_win: false,
                     infer_leaves: None,
+                    fresh: None,
                 },
             )
             .unwrap();
@@ -6617,6 +6673,7 @@ mod tests {
                     exact_emptying: false,
                     to_win: false,
                     infer_leaves: None,
+                    fresh: None,
                 },
             )
             .unwrap();
@@ -6718,6 +6775,7 @@ mod tests {
                     exact_emptying: false,
                     to_win: false,
                     infer_leaves: None,
+                    fresh: None,
                 },
             )
             .unwrap();
@@ -6800,6 +6858,7 @@ mod tests {
                 exact_emptying: false,
                 to_win: false,
                 infer_leaves: None,
+                fresh: None,
             },
         )
         .unwrap();
@@ -6979,6 +7038,7 @@ mod tests {
                 exact_emptying: false,
                 to_win: false,
                 infer_leaves: None,
+                fresh: None,
             },
         )
         .unwrap();
@@ -7071,6 +7131,7 @@ mod tests {
             exact_emptying: false,
             to_win: false,
             infer_leaves: None,
+            fresh: None,
         };
 
         // the leaves are the inference's own, as the shell asks for them
@@ -7199,6 +7260,7 @@ mod tests {
             exact_emptying: false,
             to_win: false,
             infer_leaves: None,
+            fresh: None,
         };
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut pickers = [0, 1].map(|_| {
@@ -8903,6 +8965,7 @@ mod tests {
             exact_emptying: false,
             to_win: false,
             infer_leaves: None,
+            fresh: None,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let vocab_view =
@@ -8981,6 +9044,7 @@ mod tests {
                 exact_emptying: false,
                 to_win: false,
                 infer_leaves: None,
+                fresh: None,
             };
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut simmer =
