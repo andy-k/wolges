@@ -3,8 +3,10 @@
 #
 # A profile-guided build of leave for this machine, by hand only (CI and the
 # release stay plain): an instrumented build, a training run on both arms (1000
-# pairs each; the super board, 300 pairs; one thread), and, given --krt, a rack
-# table made from that klv (leave racks KLV KRT), one on the tables arm
+# pairs each; the super board, 300 pairs; one thread), a pair between simmer
+# players, a pair of players that solve each endgame, 1000 pairs picking
+# pre-empty, and, given --krt, a rack table made from that klv (leave racks KLV
+# KRT), one on the tables arm
 # reading it (1000 pairs), the profiles merged with rustup's llvm-profdata
 # (rustup component add llvm-tools), then the final build. It writes only
 # under target/, over the profiles an earlier run left in target/pgo-raw.
@@ -50,6 +52,9 @@ RUSTFLAGS="-C target-cpu=native -Cprofile-generate=${raw}" \
 target/pgo-gen/release/leave --threads 1 compare "$kwg" "$klv" "$klv" 1000 --seed 1
 target/pgo-gen/release/leave --threads 1 --preset super-english compare "$kwg" "$klv" "$klv" 300 --seed 1
 target/pgo-gen/release/leave --threads 1 compare --lean "$kwg" "$klv" "$klv" 1000 --seed 1
+target/pgo-gen/release/leave --threads 1 compare --p1-picker simmer --p2-picker simmer --p1-preempty-final "$kwg" "$klv" "$klv" 1 --seed 1
+target/pgo-gen/release/leave --threads 1 compare --p1-endgame solve --p2-endgame solve "$kwg" "$klv" "$klv" 1 --seed 1
+target/pgo-gen/release/leave --threads 1 compare --p1-preempty --p2-preempty "$kwg" "$klv" "$klv" 1000 --seed 1
 if [ -n "$krt" ]; then
   target/pgo-gen/release/leave --threads 1 compare --krt "$krt" "$kwg" "$klv" "$klv" 1000 --seed 1
 fi
