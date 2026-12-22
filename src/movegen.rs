@@ -9284,17 +9284,24 @@ fn cut_place(
         }
         i = end;
     }
-    let worth = |k: usize, j: usize| -> Option<i32> {
+    // the holes each tile may fill, and what it is worth in each
+    let mut fits = [0u8; CUT_TILES];
+    let mut worths = [[0i32; CUT_TILES]; CUT_TILES];
+    for k in 0..n {
         let tile = tiles[k] & 0x7f;
-        (place.allowed[j] & (1 << tile) != 0).then(|| {
-            scores[k] * place.weights[j]
-                - if place.danger[j] && alphabet.is_vowel(tile) {
-                    equity::OPENING_HOTSPOT_PENALTY
-                } else {
-                    0
-                }
-        })
-    };
+        let vowel = alphabet.is_vowel(tile);
+        for j in 0..n {
+            if place.allowed[j] & (1 << tile) != 0 {
+                fits[k] |= 1 << j;
+                worths[k][j] = scores[k] * place.weights[j]
+                    - if place.danger[j] && vowel {
+                        equity::OPENING_HOTSPOT_PENALTY
+                    } else {
+                        0
+                    };
+            }
+        }
+    }
     // the best assignment of tiles to holes, a tile at a time over the sets of
     // holes filled
     let full = (1usize << n) - 1;
@@ -9309,16 +9316,15 @@ fn cut_place(
             continue;
         }
         let k = mask.count_ones() as usize;
-        let mut open = !mask & full;
+        let mut open = !mask & full & usize::from(fits[k]);
         while open != 0 {
             let j = open.trailing_zeros() as usize;
             open &= open - 1;
-            if let Some(worth) = worth(k, j) {
-                let next = mask | (1 << j);
-                if best[mask] + worth > best[next] {
-                    best[next] = best[mask] + worth;
-                    last[next] = j as u8;
-                }
+            let next = mask | (1 << j);
+            let value = best[mask] + worths[k][j];
+            if value > best[next] {
+                best[next] = value;
+                last[next] = j as u8;
             }
         }
     }
