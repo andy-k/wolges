@@ -10044,6 +10044,7 @@ fn gen_woadwage_place_moves<
         idx_left: i8,
         left_bounds: &'a [i32], // best bound at each left edge, then up to it
         roots: [i32; MAX_ALPHABET_LEN],
+        root_bits: u64,
     }
     struct Accumulator {
         main_score: i32,
@@ -10160,6 +10161,10 @@ fn gen_woadwage_place_moves<
             } else {
                 env.params.rack_bits
             };
+        if candidates != 0 {
+            let stack = &env.params.woadwage.stack;
+            candidates &= state.reach(kwg, env.root_bits, stack);
+        }
         let word_multiplier =
             acc.word_multiplier * env.params.remaining_word_multipliers_strip[idx as usize] as i32;
         let tile_multiplier = env.params.remaining_tile_multipliers_strip[idx as usize] as i32;
@@ -10226,12 +10231,17 @@ fn gen_woadwage_place_moves<
         idx_left: 0,
         left_bounds,
         roots: [0i32; MAX_ALPHABET_LEN],
+        root_bits: 0,
     };
     woadwage::roots(
         env.params.board_snapshot.vocab.words(),
         alphabet.len(),
         &mut env.roots,
     );
+    let num_tiles = alphabet.len() as usize;
+    for (tile, &root) in env.roots[..num_tiles].iter().enumerate() {
+        env.root_bits |= u64::from(root > 0) << tile;
+    }
     let mut empties = 0u8;
     let mut idx_l = anchor;
     while idx_l >= leftmost {
