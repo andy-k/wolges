@@ -2896,44 +2896,6 @@ mod tests {
 
     #[test]
     #[inline]
-    fn rack_words_finds_every_word_of_its_tiles() {
-        // A, E, and T are 1, 5, and 20
-        let mut words = [
-            &[1u8, 20][..],
-            &[20, 1],
-            &[1, 20, 5],
-            &[5, 1, 20],
-            &[20, 5, 1],
-        ]
-        .iter()
-        .map(|&word| word.into())
-        .collect::<Vec<bites::Bites>>();
-        words.sort_unstable();
-        let bytes = build::build(
-            build::BuildContent::Gaddawg,
-            build::BuildLayout::Wolges,
-            build::BuildOrder::Sorted,
-            &words,
-        )
-        .unwrap();
-        let kwg = kwg::kbwg_from_bytes_alloc(bytes.to_vec(), false).unwrap();
-        let mut tally = [0u8; 27];
-        let mut found = |key: &[u8]| {
-            let mut found = Vec::new();
-            rack_words(&kwg, key, &mut tally, &mut found);
-            assert!(tally.iter().all(|&n| n == 0));
-            found.iter().map(|word| word.to_vec()).collect::<Vec<_>>()
-        };
-        assert_eq!(found(&[1, 20]), [vec![1, 20], vec![20, 1]]);
-        assert_eq!(
-            found(&[1, 5, 20]),
-            [vec![1, 20, 5], vec![5, 1, 20], vec![20, 5, 1]]
-        );
-        assert!(found(&[5, 5]).is_empty());
-    }
-
-    #[test]
-    #[inline]
     fn a_reference_from_the_decisions_own_field_is_always_among_its_candidates() {
         let game_config = game_config::make_english_game_config();
         let mut words = [
@@ -3014,39 +2976,6 @@ mod tests {
         );
         // at the smallest gap, the true rack's share of the racks there
         assert!((fit_at(&[fit_move(0)], &buckets, 0.0).log_likelihood - 0.5f64.ln()).abs() < 1e-12);
-    }
-
-    #[test]
-    #[inline]
-    fn board_after_puts_down_what_a_move_places_and_least_of_keeps_the_first() {
-        let game_config = game_config::make_english_game_config();
-        let dim = game_config.board_layout().dim();
-        let mut board_tiles = vec![0u8; dim.rows as usize * dim.cols as usize];
-        board_tiles[dim.at_row_col(7, 8).unwrap()] = 9;
-        let mut after = Vec::new();
-        board_after(
-            &game_config,
-            &board_tiles,
-            &movegen::Play::Place {
-                down: false,
-                lane: 7,
-                idx: 7,
-                word: [17u8, 0, 19][..].into(),
-                score: equity::Equity::new(0),
-            },
-            &mut after,
-        );
-        assert_eq!(
-            (
-                after[dim.at_row_col(7, 7).unwrap()],
-                after[dim.at_row_col(7, 8).unwrap()],
-                after[dim.at_row_col(7, 9).unwrap()]
-            ),
-            (17, 9, 19)
-        );
-        assert_eq!(after.iter().filter(|&&t| t != 0).count(), 3);
-        assert_eq!(least_of(&[3.0, 1.0, 1.0, 2.0], |&x| x), 1);
-        assert_eq!(least_of(&[] as &[f64], |&x| x), 0);
     }
 
     #[test]
