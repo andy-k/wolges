@@ -1971,6 +1971,11 @@ pub struct BlankScratch<'a> {
 
 impl<'a> BlankScratch<'a> {
     #[inline(always)]
+    pub fn floor(&self, at: usize) -> i32 {
+        self.floors[at].1
+    }
+
+    #[inline(always)]
     pub fn new(floors: &'a mut [(u8, i32)]) -> Self {
         Self {
             runs: [(0, 0, 0, 0); MAX_LETTERS],
@@ -2091,8 +2096,6 @@ pub fn record_blank_variants<const FLOORED: bool>(
     let steps = lat.steps();
     let size_start = lat.size_start(n);
 
-    // a play of tiles that need no blank offers nothing its tiles' best
-    // earlier play, less what its blanks cost it, already holds in each cell
     let floor_at = (FLOORED && total_forced == 0).then(|| {
         let mut at = size_start;
         let mut left = n;
@@ -2102,12 +2105,6 @@ pub fn record_blank_variants<const FLOORED: bool>(
         }
         at
     });
-
-    if let Some(at) = floor_at
-        && real_score.raw() <= floors[at].1
-    {
-        return Ok(());
-    }
 
     // what runs[..ri] add to the rank and take off the score when they hold
     // only their forced blanks and every leftover blank is chosen above them
