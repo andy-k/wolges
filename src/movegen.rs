@@ -7855,14 +7855,36 @@ fn gen_jumbled_place_moves_walk<
         s.group.truncate(to);
     }
 
+    // whether the narrowed squares in the set bits of left can each be given
+    // a tile, the one with the fewest letters to take first
     fn assignable<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kwg::Node>(
         env: &Env<'_, CallbackType, N, L>,
         s: &mut JumbledSplits,
-        at: usize,
+        left: u64,
         from: usize,
     ) -> bool {
-        if at == s.narrowed.len() {
+        if left == 0 {
             return true;
+        }
+        let held = s
+            .letters
+            .iter()
+            .fold(0u64, |held, &letter| held | 1 << letter);
+        let mut fewest = u32::MAX;
+        let mut at = 0;
+        let mut rest = left;
+        while rest != 0 {
+            let this = rest.trailing_zeros() as usize;
+            rest &= rest - 1;
+            let pos = s.narrowed[this] as usize;
+            let letters = (env.params.allowed_strip[s.squares[pos] as usize] & held).count_ones();
+            if letters < fewest {
+                fewest = letters;
+                at = this;
+            }
+        }
+        if fewest == 0 {
+            return false;
         }
         let pos = s.narrowed[at] as usize;
         let class = s.square_classes[pos] as usize;
@@ -7876,7 +7898,7 @@ fn gen_jumbled_place_moves_walk<
                 {
                     continue;
                 }
-                let found = assignable(env, s, at + 1, to);
+                let found = assignable(env, s, left & !(1 << at), to);
                 untake(s, class, j, blank, to);
                 if found {
                     return true;
@@ -7903,6 +7925,7 @@ fn gen_jumbled_place_moves_walk<
         let class = s.square_classes[pos] as usize;
         let bits = env.params.allowed_strip[idx];
         let narrowed_after = s.narrowed.partition_point(|&p| p as usize <= pos);
+        let narrowed_left = ((1u64 << s.narrowed.len()) - 1) & (!0u64 << narrowed_after);
         let to = s.group.len();
         for blank in [false, true] {
             for j in 0..s.letters.len() {
@@ -7913,7 +7936,7 @@ fn gen_jumbled_place_moves_walk<
                 {
                     continue;
                 }
-                let meets = assignable(env, s, narrowed_after, to);
+                let meets = assignable(env, s, narrowed_left, to);
                 if meets {
                     env.params.word_strip_buffer[idx] = if blank { letter | 0x80 } else { letter };
                 }
