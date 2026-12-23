@@ -103,7 +103,7 @@ pub fn run_stamp() -> String {
     let d = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let ticks = (d.as_secs() << 16) | (u64::from(d.subsec_nanos()) * 65536 / 1_000_000_000);
+    let ticks = (d.as_secs() << 16) | (u64::from(d.subsec_nanos()) * 65536 / 1000000000);
     format!("{ticks:012x}")
 }
 
