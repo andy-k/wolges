@@ -3797,24 +3797,24 @@ mod tests {
         // a rack of AAB keeping one: B is worth 3.105 points more than A
         let lat = census::MultisetLattice::new(3, 3).unwrap();
         let mut leave = vec![0i32; lat.len()];
-        leave[lat.rank(&[0, 1, 0]).unwrap() as usize] = 1_000;
-        leave[lat.rank(&[0, 0, 1]).unwrap() as usize] = 4_105;
+        leave[lat.rank(&[0, 1, 0]).unwrap() as usize] = 1000;
+        leave[lat.rank(&[0, 0, 1]).unwrap() as usize] = 4105;
         let mut keeps = Vec::new();
         each_keep(
             &lat,
             &leave,
             (&[0, 2, 1], &mut [0u8; 3], &mut [0usize; 4]),
-            4_112,
+            4112,
             1,
             &mut |kept, gap| keeps.push((lat.tally(kept as usize).unwrap(), gap)),
         );
         keeps.sort_unstable();
-        assert_eq!(keeps, [(vec![0, 0, 1], 7), (vec![0, 1, 0], 3_112)]);
+        assert_eq!(keeps, [(vec![0, 0, 1], 7), (vec![0, 1, 0], 3112)]);
         let mut weighed = Vec::new();
         weights_by_keep(
             &lat,
             &leave,
-            &[(lat.rank(&[0, 2, 1]).unwrap(), 4_112, 0.0)],
+            &[(lat.rank(&[0, 2, 1]).unwrap(), 4112, 0.0)],
             (1, 7, equity_fuzz(3.105).unwrap()),
             &mut KeepScratch::default(),
             &mut weighed,
@@ -4970,7 +4970,7 @@ mod tests {
             1 => MoveTiles::Placed(&none),
             _ => MoveTiles::Exchanged(which * 3 - 5),
         };
-        for (which, value) in [(0, 2_000), (1, 0), (2, 0), (4, 0)] {
+        for (which, value) in [(0, 2000), (1, 0), (2, 0), (4, 0)] {
             let mut by_sheet = Vec::new();
             weigh_racks(
                 &is,
@@ -5057,9 +5057,9 @@ mod tests {
         let mut sheet = vec![0i32; lat.len()];
         let mut leave = vec![0i32; lat.len()];
         for (idx, (s, l)) in sheet.iter_mut().zip(leave.iter_mut()).enumerate() {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
-            *s = h.rem_euclid(30_000) - 10_000;
-            *l = h.wrapping_mul(2_246_822_519u32 as i32).rem_euclid(8_000) - 4_000;
+            let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
+            *s = h.rem_euclid(30000) - 10000;
+            *l = h.wrapping_mul(2246822519u32 as i32).rem_euclid(8000) - 4000;
         }
         let pool = [9u8, 8, 8, 7, 7, 7, 6, 6, 5];
         let ln_binom = LnBinom::new(pool.iter().map(|&c| c as usize).sum());
@@ -5076,7 +5076,7 @@ mod tests {
             1 => MoveTiles::Placed(&none[..]),
             _ => MoveTiles::Exchanged(3),
         };
-        for (which, value, left) in [(0, 1_234, 5), (1, 0, 7), (2, 0, 7)] {
+        for (which, value, left) in [(0, 1234, 5), (1, 0, 7), (2, 0, 7)] {
             let mut avail = pool;
             if which == 0 {
                 for (a, &p) in avail.iter_mut().zip(&placed) {
@@ -5247,7 +5247,7 @@ mod tests {
         assert_eq!(binom(5, 2), 10);
         assert_eq!(binom(0, 0), 1);
         assert_eq!(binom(3, 5), 0);
-        assert_eq!(binom(100, 7), 16_007_560_800);
+        assert_eq!(binom(100, 7), 16007560800);
     }
 
     // every word of two or three tiles from A, E, and T, and one of ten that
