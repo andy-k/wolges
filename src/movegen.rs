@@ -28324,7 +28324,7 @@ pub(crate) mod tests {
                     let lat = crate::census::MultisetLattice::new(num_letters, rack_size).unwrap();
                     let add = crate::census::AddTable::new(&lat, false);
                     let full_v = (0..lat.len() as i32)
-                        .map(|idx| idx.wrapping_mul(-1_640_531_535).rem_euclid(20_000) - 5_000)
+                        .map(|idx| idx.wrapping_mul(-1640531535).rem_euclid(20000) - 5000)
                         .collect::<Vec<_>>();
                     (lat, add, full_v, min_keep)
                 })

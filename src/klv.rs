@@ -2822,7 +2822,7 @@ mod tests {
             empty.leave_range(),
             (equity::Equity::new(0), equity::Equity::new(0))
         );
-        let leaves = Box::new([-2_500, 700, 12_345, -9]);
+        let leaves = Box::new([-2500, 700, 12345, -9]);
         let klv = Klv::<kwg::Node22> {
             kwg: empty.kwg,
             counts: empty.counts,
