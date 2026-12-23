@@ -2132,9 +2132,9 @@ pub fn record_blank_variants<const FLOORED: bool>(
     // what runs[..ri] add to the rank and take off the score when they hold
     // only their forced blanks and every leftover blank is chosen above them
     // the same with one leftover blank still to choose above them
-    // a run's rank and drop when it is given the last leftover blank, the
-    // runs below it holding only forced blanks, for the runs that can be
-    // given one in order, and how many such runs lie below runs[ri]
+    // a run's rank and drop when it is given the last leftover blank, the runs
+    // below it holding only forced blanks, for the runs that can be given one
+    // in order, and how many such runs lie below runs[ri]
     let mut real_from = 0usize;
     for (ri, &(letter, start, count, forced)) in runs[..num_runs].iter().enumerate().rev() {
         let real = usize::from(count - forced);
