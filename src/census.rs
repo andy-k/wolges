@@ -2040,8 +2040,11 @@ fn sort_placed(placed: &mut [(u8, i32)]) {
         return;
     }
     let mut keys = [u64::MAX; WIDTH];
+    // a key holds the letter above delta with its sign bit (i32::MIN)
+    // flipped, which puts the deltas in signed order as unsigned numbers; the
+    // flip is undone when the keys are put back
     for (key, &(letter, delta)) in keys.iter_mut().zip(placed.iter()) {
-        *key = (u64::from(letter) << 32) | u64::from(delta as u32 ^ 0x8000_0000);
+        *key = (u64::from(letter) << 32) | u64::from((delta ^ i32::MIN) as u32);
     }
     for (a, b) in NETWORK {
         let (low, high) = (keys[a].min(keys[b]), keys[a].max(keys[b]));
@@ -2049,7 +2052,7 @@ fn sort_placed(placed: &mut [(u8, i32)]) {
         keys[b] = high;
     }
     for (slot, &key) in placed.iter_mut().zip(&keys) {
-        *slot = ((key >> 32) as u8, (key as u32 ^ 0x8000_0000) as i32);
+        *slot = ((key >> 32) as u8, key as i32 ^ i32::MIN);
     }
 }
 
