@@ -6455,6 +6455,7 @@ struct CutEntry {
     raw: i32,
     value: i32,
     blanks: u8,
+    real: u64,
 }
 
 // a part (left..right) of a span, weighed under the span's word multiplier,
@@ -8970,6 +8971,12 @@ fn cut_span<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
         + perpendicular
         + i32::from(game_config.num_played_bonus(num_played as u8)) * equity::SCALE;
     let pool_blanks = params.rack_tally[0];
+    let scarce = params.rack_tally[1..game_config.alphabet().len() as usize]
+        .iter()
+        .enumerate()
+        .fold(0u64, |bits, (letter, &have)| {
+            bits | u64::from(usize::from(have) < num_played) << (letter + 1)
+        });
     let mut counts = [0u8; MAX_ALPHABET_LEN];
     let mut going = true;
     for cut in idx_left + 1..idx_right {
@@ -9002,20 +9009,22 @@ fn cut_span<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
                     continue;
                 }
                 let tiles = &two.tiles[..holes_second.len()];
-                let mut held = true;
-                for &tile in tiles {
-                    if tile & 0x80 == 0 {
-                        counts[tile as usize] += 1;
-                        held &= counts[tile as usize] <= params.rack_tally[tile as usize];
+                if one.real & two.real & scarce != 0 {
+                    let mut held = true;
+                    for &tile in tiles {
+                        if tile & 0x80 == 0 {
+                            counts[tile as usize] += 1;
+                            held &= counts[tile as usize] <= params.rack_tally[tile as usize];
+                        }
                     }
-                }
-                for &tile in tiles {
-                    if tile & 0x80 == 0 {
-                        counts[tile as usize] -= 1;
+                    for &tile in tiles {
+                        if tile & 0x80 == 0 {
+                            counts[tile as usize] -= 1;
+                        }
                     }
-                }
-                if !held {
-                    continue;
+                    if !held {
+                        continue;
+                    }
                 }
                 let seen = params.jumbled.seen;
                 params.jumbled.seen += 1;
@@ -9102,6 +9111,7 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
                 raw: 0,
                 value: 0,
                 blanks: 0,
+                real: 0,
             });
         }
     } else {
@@ -9305,11 +9315,15 @@ fn cut_place(
         raw += scores[k] * place.weights[j];
         mask ^= 1 << j;
     }
+    let real = placed[..n].iter().fold(0u64, |bits, &tile| {
+        bits | u64::from(tile & 0x80 == 0) << (tile & 0x3f)
+    });
     let entry = CutEntry {
         tiles: placed,
         raw,
         value: best[full],
         blanks: num_blanks,
+        real,
     };
     match c.by_tiles.get(&(naturals, num_blanks)) {
         Some(&at) => {
