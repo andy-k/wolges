@@ -19700,7 +19700,7 @@ mod tests {
                 let mut table = None;
                 let mut finished = None;
                 for step in 0.. {
-                    assert!(step < 100_000, "[{name}] mover {mover}: no end");
+                    assert!(step < 100000, "[{name}] mover {mover}: no end");
                     let vocab = crate::movegen::Vocab::bare(&kwg);
                     let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
                     let mut solver =
@@ -20567,7 +20567,7 @@ mod tests {
                 let mut table = None;
                 let mut finished = None;
                 for step in 0.. {
-                    assert!(step < 100_000, "{what}: no end");
+                    assert!(step < 100000, "{what}: no end");
                     let vocab = crate::movegen::Vocab::bare(&kwg);
                     let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
                     let mut solver =
@@ -23964,7 +23964,7 @@ mod tests {
         // nothing, AT plays out for 4 and twice the B: the line is the pass,
         // then AT, and the game goes on past the pass
         let (value, line) = line_after_scoreless_turns([&[1, 20], &[2]], 1, 0, 1);
-        assert_eq!(value, equity::Equity::new(-10_000));
+        assert_eq!(value, equity::Equity::new(-10000));
         assert_eq!(line, vec![vec![], vec![1, 20]]);
     }
 
@@ -23976,7 +23976,7 @@ mod tests {
         // nothing, passes, which answers it and ends the game, each losing
         // their rack (the A and the T are 2, the B 3)
         let (value, line) = line_after_scoreless_turns([&[1, 20], &[2]], 1, 1, 1);
-        assert_eq!(value, equity::Equity::new(-1_000));
+        assert_eq!(value, equity::Equity::new(-1000));
         assert_eq!(line, vec![Vec::<u8>::new()]);
     }
 
@@ -23988,12 +23988,12 @@ mod tests {
         // the T are 2, the B 3), before AT can be played; one more pass to the
         // count, and a seventh never comes
         let (value, line) = line_after_scoreless_turns([&[1, 20], &[2]], 1, 5, 5);
-        assert_eq!(value, equity::Equity::new(-1_000));
+        assert_eq!(value, equity::Equity::new(-1000));
         assert_eq!(line, vec![Vec::<u8>::new()]);
         // with four, the last of them no pass, B's pass leaves AT to be played
         // out: as after the phony
         let (value, line) = line_after_scoreless_turns([&[1, 20], &[2]], 1, 0, 4);
-        assert_eq!(value, equity::Equity::new(-10_000));
+        assert_eq!(value, equity::Equity::new(-10000));
         assert_eq!(line, vec![vec![], vec![1, 20]]);
     }
 
@@ -26286,7 +26286,7 @@ mod tests {
         position.model = super::PegModel::InfoSets;
         let few = super::Limits {
             time: None,
-            states: Some(20_000),
+            states: Some(20000),
             memory: None,
             clock: None,
             stop: None,
@@ -27309,7 +27309,7 @@ mod tests {
         let mut unseen = vec![0; gc.alphabet().len() as usize];
         unseen[8] = 1;
         unseen[20] = 1;
-        let lead = 2_147_483_000;
+        let lead = 2147483000;
         let e = equity::Equity::new;
         for model in [super::PegModel::InfoSets, super::PegModel::RandomDraws] {
             for (lead, outcomes, win) in [
