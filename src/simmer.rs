@@ -1607,6 +1607,13 @@ where
             .push((play.clone(), row.map(std::sync::Arc::new)));
     }
 
+    // a valuation over every deal that stopped: the deals valued so far, and
+    // all of them
+    #[inline]
+    pub fn exact_progress(&self) -> Option<(usize, usize)> {
+        (self.exact_part.as_ref()).map(|(row, from)| (*from, row.deals))
+    }
+
     // the play's value over every deal (emptying_deals), each rolled out once
     // by roll (giving the rollout's objective, its change in spread, and its
     // chance to win, as a sim's iteration rolls one out), kept on the simmer,
