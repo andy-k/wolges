@@ -492,9 +492,9 @@ impl RackTable {
     }
 
     // the table write_krt's .krt of these leaves holds, made in memory by up
-    // to this many threads (the caller's included), each taking the racks of
-    // a part of the walk: the parts are cut finer until none holds more than
-    // an even share of the subracks
+    // to this many threads (the caller's included), each taking the racks of a
+    // part of the walk: the parts are cut finer until none holds more than an
+    // even share of the subracks
     pub fn from_klv<L: kwg::Node + Sync>(
         klv: &klv::Klv<L>,
         game_config: &game_config::GameConfig,
