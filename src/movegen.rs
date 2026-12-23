@@ -10174,9 +10174,13 @@ fn gen_woadwage_place_moves<
         let b = env.params.board_strip[idx as usize];
         if b != 0 {
             let mark = env.params.woadwage.stack.len();
-            if let Some(next) =
-                state.step(kwg, &env.roots, &mut env.params.woadwage.stack, b & 0x7f)
-            {
+            let stack = &mut env.params.woadwage.stack;
+            let stepped = if FAST {
+                state.step_in(kwg, &env.arcs, &env.roots, stack, b & 0x7f)
+            } else {
+                state.step(kwg, &env.roots, stack, b & 0x7f)
+            };
+            if let Some(next) = stepped {
                 let acc = Accumulator {
                     main_score: acc.main_score + env.params.face_value_scores_strip[idx as usize],
                     ..*acc
@@ -10236,7 +10240,12 @@ fn gen_woadwage_place_moves<
                 None
             } else {
                 let stack = &mut env.params.woadwage.stack;
-                let Some(child) = state.step(kwg, &env.roots, stack, tile) else {
+                let child = if FAST {
+                    state.step_in(kwg, &env.arcs, &env.roots, stack, tile)
+                } else {
+                    state.step(kwg, &env.roots, stack, tile)
+                };
+                let Some(child) = child else {
                     continue;
                 };
                 Some(child)
@@ -10315,7 +10324,8 @@ fn gen_woadwage_place_moves<
         && matches!(
             env.params.board_snapshot.game_config.game_rules(),
             game_config::GameRules::Woadwage
-        );
+        )
+        && !env.params.woadwage.arcs.is_empty();
     if fast {
         env.arcs = std::mem::take(&mut env.params.woadwage.arcs);
         env.accepting = std::mem::take(&mut env.params.woadwage.accepting);
@@ -14063,6 +14073,9 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                 .vocab
                 .words()
                 .fill_run_bits(&mut w.arcs, &mut w.accepting);
+            if !params.board_snapshot.vocab.words().runs_ascend() {
+                w.arcs.clear();
+            }
         }
         self.working_buffer.is_census = is_census;
         self.working_buffer.no_leaves = no_leaves;
