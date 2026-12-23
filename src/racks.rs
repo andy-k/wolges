@@ -47,13 +47,7 @@ impl Ranked {
     // index. The empty and the full subrack are each alone in their bucket, so
     // their leaves are not looked up
     #[inline(always)]
-    fn order(
-        &self,
-        rack_size: usize,
-        states: &[u64],
-        buckets: &mut [Vec<u64>],
-        orders: &mut Vec<u8>,
-    ) {
+    fn order(&self, rack_size: usize, states: &[u64], buckets: &mut [Vec<u64>], orders: &mut [u8]) {
         let last = states.len() - 1;
         for (leave_idx, &state) in states.iter().enumerate() {
             let value = if leave_idx == 0 || leave_idx == last {
@@ -64,9 +58,13 @@ impl Ranked {
             buckets[rack_size - (state >> SIZE_SHIFT) as usize]
                 .push(u64::from(!(value as u32 ^ i32::MIN as u32)) << u8::BITS | leave_idx as u64);
         }
+        let mut at = 0;
         for bucket in buckets {
             bucket.sort_unstable();
-            orders.extend(bucket.iter().map(|&key| key as u8));
+            for (to, &key) in orders[at..].iter_mut().zip(bucket.iter()) {
+                *to = key as u8;
+            }
+            at += bucket.len();
             bucket.clear();
         }
     }
@@ -372,7 +370,9 @@ impl RackTable {
                 let mut buckets = vec![Vec::new(); rack_size + 1];
                 table.walk(&steps, |_, states| {
                     ns.push((states.len() - 1) as u8);
-                    ranked.order(rack_size, states, &mut buckets, &mut orders);
+                    let from = orders.len();
+                    orders.resize(from + states.len(), 0);
+                    ranked.order(rack_size, states, &mut buckets, &mut orders[from..]);
                 });
             }
             None => {
@@ -590,18 +590,16 @@ impl RackTable {
                             let n = states.len();
                             match &ranked {
                                 Some(ranked) => {
-                                    orders.clear();
-                                    ranked.order(rack_size, states, &mut buckets, &mut orders);
-                                    for (to, &state) in setups[at..]
-                                        .as_chunks_mut::<LEAVE_BYTES>()
-                                        .0
-                                        .iter_mut()
-                                        .zip(&states[..n - 1])
+                                    let (row, order) = setups[at..at + n * SUBRACK_BYTES]
+                                        .split_at_mut(n * LEAVE_BYTES);
+                                    ranked.order(rack_size, states, &mut buckets, order);
+                                    let (row, full) = row.split_at_mut((n - 1) * LEAVE_BYTES);
+                                    for (to, &state) in
+                                        row.as_chunks_mut::<LEAVE_BYTES>().0.iter_mut().zip(states)
                                     {
                                         to.copy_from_slice(&ranked.leave(state).to_ne_bytes());
                                     }
-                                    setups[at + (n - 1) * LEAVE_BYTES..at + n * LEAVE_BYTES]
-                                        .copy_from_slice(&ranked.full[rank + r].to_ne_bytes());
+                                    full.copy_from_slice(&ranked.full[rank + r].to_ne_bytes());
                                 }
                                 None => {
                                     multi_leaves.init_for_rack_table(tally, klv);
@@ -619,10 +617,10 @@ impl RackTable {
                                     {
                                         to.copy_from_slice(&value.to_ne_bytes());
                                     }
+                                    setups[at + n * LEAVE_BYTES..at + n * SUBRACK_BYTES]
+                                        .copy_from_slice(&orders);
                                 }
                             }
-                            setups[at + n * LEAVE_BYTES..at + n * SUBRACK_BYTES]
-                                .copy_from_slice(&orders);
                             at += n * SUBRACK_BYTES;
                             index[r * 8..r * 8 + 8]
                                 .copy_from_slice(&(end + at as u64).to_ne_bytes());
