@@ -1971,8 +1971,8 @@ fn choose_next(ways: u64, factor: u64, divisor: u64) -> error::Returns<u64> {
     )?)
 }
 
-// the working arrays of record_blank_variants, kept from one play to the
-// next: a play fills what it reads, but for the first of each
+// the working arrays of record_blank_variants, kept from one play to the next:
+// a play fills what it reads, but for the first of each
 pub struct BlankScratch<'a> {
     runs: [(u8, u8, u8, u8); MAX_LETTERS],
     chain_rank: [usize; MAX_LETTERS + 1],
