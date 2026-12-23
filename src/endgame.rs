@@ -14191,7 +14191,13 @@ struct BagValued {
 // where a position's moves were valued to when a limit stopped it (node_best):
 // its moves asked, the place in them reached, the best so far, and whether
 // what was valued before that place is exact
-type NodePaused = (usize, usize, (f64, usize), bool);
+struct NodePaused {
+    moves: Vec<movegen::Play>,
+    asked: Vec<usize>,
+    done: usize,
+    best: (f64, usize),
+    exact: bool,
+}
 
 // where a line's endgame's solve stopped (line_to_end), by the endgame's key:
 // the deepest depth it finished, with the value found there, and the pass it
@@ -15369,30 +15375,62 @@ where
         let was_exact = std::mem::replace(&mut self.exact, true);
         // the moves, and the order they are asked in, in the ply's room
         let mut lists = self.arena.take_lists(self.ply);
-        in_bag_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-            self.gc,
-            self.graphs,
-            self.klv,
-            self.mg,
-            pos,
-            (&mut lists, self.limits),
-        )?;
-        let PlyLists { moves, asked, .. } = &mut lists;
-        asked.clear();
-        self.limits.room(asked, moves.len())?;
-        asked.extend(0..moves.len());
-        asked.sort_unstable_by_key(|&i| match &moves[i] {
-            play if first.as_ref() == Some(play) => {
-                (false, std::cmp::Reverse(equity::Equity::INFINITY), i)
+        let at = (key, self.limits.depth.get());
+        let (slot, paused) = self.valued.node_pauses.start(&at, self.limits)?;
+        let resume = match paused {
+            Some(paused) => {
+                lists.moves = paused.moves;
+                lists.asked = paused.asked;
+                Some((paused.done, paused.best, paused.exact))
             }
-            movegen::Play::Place { score, .. } => (true, std::cmp::Reverse(*score), i),
-            _ => (true, std::cmp::Reverse(equity::Equity::NEG_INFINITY), i),
-        });
+            None => {
+                let made = in_bag_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+                    self.gc,
+                    self.graphs,
+                    self.klv,
+                    self.mg,
+                    pos,
+                    (&mut lists, self.limits),
+                );
+                let PlyLists { moves, asked, .. } = &mut lists;
+                let made = made.and_then(|()| {
+                    asked.clear();
+                    self.limits.room(asked, moves.len())
+                });
+                if let Err(e) = made {
+                    self.valued.node_pauses.finish(slot, at, None);
+                    return Err(e);
+                }
+                asked.extend(0..moves.len());
+                asked.sort_unstable_by_key(|&i| match &moves[i] {
+                    play if first.as_ref() == Some(play) => {
+                        (false, std::cmp::Reverse(equity::Equity::INFINITY), i)
+                    }
+                    movegen::Play::Place { score, .. } => (true, std::cmp::Reverse(*score), i),
+                    _ => (true, std::cmp::Reverse(equity::Equity::NEG_INFINITY), i),
+                });
+                None
+            }
+        };
+        let PlyLists { moves, asked, .. } = &mut lists;
         let limits = self.limits;
-        let found = (self.node_best(pos, key, moves, asked)).and_then(|(value, i)| {
-            let _copies = limits.reserve(2 * play_bytes(&moves[i]))?;
-            Ok((value, moves[i].clone(), moves[i].clone()))
-        });
+        let mut reached = None;
+        let found =
+            (self.node_best(pos, moves, asked, resume, &mut reached)).and_then(|(value, i)| {
+                let _copies = limits.reserve(2 * play_bytes(&moves[i]))?;
+                Ok((value, moves[i].clone(), moves[i].clone()))
+            });
+        let paused = match (&found, reached) {
+            (Err(_), Some((done, best, exact))) if limits.stopped.get() => Some(NodePaused {
+                moves: std::mem::take(&mut lists.moves),
+                asked: std::mem::take(&mut lists.asked),
+                done,
+                best,
+                exact,
+            }),
+            _ => None,
+        };
+        self.valued.node_pauses.finish(slot, at, paused);
         self.arena.give_lists(self.ply, lists);
         let (value, play, kept) = found?;
         let exact = self.exact;
@@ -15410,23 +15448,20 @@ where
     fn node_best(
         &mut self,
         pos: &mut InBag,
-        key: u64,
         moves: &[movegen::Play],
         asked: &[usize],
+        resume: Option<(usize, (f64, usize), bool)>,
+        reached: &mut Option<(usize, (f64, usize), bool)>,
     ) -> error::Returns<(f64, usize)> {
         let bag_len = pos.bag_len();
-        let at = (key, self.limits.depth.get());
-        let (slot, paused) = self.valued.node_pauses.start(&at, self.limits)?;
         let mut best = (f64::NEG_INFINITY, usize::MAX);
         let mut from = 0;
-        if let Some((moves_asked, done, kept, exact)) = paused
-            && moves_asked == asked.len()
-        {
+        if let Some((done, kept, exact)) = resume {
             (from, best) = (done, kept);
             self.exact &= exact;
         }
         for (k, &i) in asked.iter().enumerate().skip(from) {
-            let exact = self.exact;
+            *reached = Some((k, best, self.exact));
             let value = (|| -> error::Returns<Option<f64>> {
                 Ok(match &moves[i] {
                     movegen::Play::Place { word, score, .. }
@@ -15451,25 +15486,13 @@ where
                     play => Some(self.move_value(pos, play)?),
                 })
             })();
-            let value = match value {
-                Ok(value) => value,
-                Err(e) => {
-                    let paused = self
-                        .limits
-                        .stopped
-                        .get()
-                        .then_some((asked.len(), k, best, exact));
-                    self.valued.node_pauses.finish(slot, at, paused);
-                    return Err(e);
-                }
-            };
+            let value = value?;
             if let Some(value) = value
                 && (value > best.0 || (value == best.0 && i < best.1))
             {
                 best = (value, i);
             }
         }
-        self.valued.node_pauses.finish(slot, at, None);
         Ok(best)
     }
 
