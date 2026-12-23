@@ -10060,6 +10060,8 @@ fn gen_woadwage_place_moves<
         roots: [i32; MAX_ALPHABET_LEN],
         root_bits: u64,
         root_accepting_bits: u64,
+        kwg: &'a kwg::Kwg<N>,
+        any_tile: u64,
     }
     struct Accumulator {
         main_score: i32,
@@ -10136,7 +10138,7 @@ fn gen_woadwage_place_moves<
         if stops_walk(env.params.threshold) {
             return;
         }
-        let kwg = env.params.board_snapshot.vocab.words();
+        let kwg = env.kwg;
         let ends = idx >= env.params.rightmost || env.params.board_strip[idx as usize] == 0;
         if ends
             && idx > env.params.anchor
@@ -10184,7 +10186,7 @@ fn gen_woadwage_place_moves<
         let mut candidates = allowed
             & !1
             & if env.params.rack_tally[0] > 0 {
-                (u64::MAX >> (64 - env.alphabet.len() as u32)) & !1
+                env.any_tile
             } else {
                 env.params.rack_bits
             };
@@ -10259,6 +10261,7 @@ fn gen_woadwage_place_moves<
         env.num_played -= 1;
     }
 
+    let kwg = params.board_snapshot.vocab.words();
     let alphabet = params.board_snapshot.game_config.alphabet();
     let anchor = params.anchor;
     let leftmost = params.leftmost;
@@ -10278,6 +10281,8 @@ fn gen_woadwage_place_moves<
         roots: [0i32; MAX_ALPHABET_LEN],
         root_bits: 0,
         root_accepting_bits: 0,
+        kwg,
+        any_tile: (u64::MAX >> (64 - alphabet.len() as u32)) & !1,
     };
     woadwage::roots(
         env.params.board_snapshot.vocab.words(),
