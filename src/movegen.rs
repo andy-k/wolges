@@ -6832,8 +6832,8 @@ impl Clone for JumbledSplits {
 }
 
 impl JumbledSplits {
-    // whether each of the letters' tiles can be given a square of its own
-    // that allows its letter
+    // whether each of the letters' tiles can be given a square of its own that
+    // allows its letter
     fn tiles_fit(&mut self, allowed_strip: &[u64]) -> bool {
         let num_tiles = self.letter_counts.iter().map(|&count| count as usize).sum();
         self.adjacent.clear();
