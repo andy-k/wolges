@@ -6480,13 +6480,16 @@ struct CutPart {
 // past them) and how many blanks
 type CutTiles = ([u8; CUT_TILES], u8);
 
+// cut_designate's best worth of each set of holes is that of the set filled
 struct CutScratch {
     holes: Vec<i8>,
     parts: Vec<CutPart>,
     entries: Vec<CutEntry>,
     by_tiles: crate::fash::MyHashMap<CutTiles, usize>,
-    best: Vec<i32>, // cut_place's best worth of each set of holes filled
-    last: Vec<u8>,  // and the hole that set's best fill ends in
+    best: Vec<i32>,     // cut_designate's best worth of each set of holes
+    last: Vec<u8>,      // and the hole that set's best fill ends in
+    pop: Vec<usize>,    // the sets of holes, fewest holes first, by number
+    pop_at: Vec<usize>, // where each number of holes starts in pop
 }
 
 impl CutScratch {
@@ -6499,6 +6502,8 @@ impl CutScratch {
             by_tiles: crate::fash::MyHashMap::default(),
             best: Vec::new(),
             last: Vec::new(),
+            pop: Vec::new(),
+            pop_at: Vec::new(),
         }
     }
 }
@@ -9166,6 +9171,21 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
             hole_danger[k] = danger.is_some_and(|danger| danger[idx]);
         }
         c.by_tiles.clear();
+        let full = (1usize << num_holes) - 1;
+        c.best.clear();
+        c.best.resize(full + 1, i32::MIN);
+        c.last.clear();
+        c.last.resize(full + 1, 0);
+        c.best[0] = 0;
+        c.pop.clear();
+        c.pop_at.clear();
+        for ones in 0..=num_holes + 1 {
+            c.pop_at.push(c.pop.len());
+            if ones <= num_holes {
+                c.pop
+                    .extend((0..=full).filter(|mask| mask.count_ones() as usize == ones));
+            }
+        }
         for which in params.jumbled.list(lists + num_holes) {
             let at = params.jumbled.by_size[which];
             let fill = CutFill {
@@ -9176,7 +9196,14 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
                 rack_tally: params.rack_tally,
                 letters: &params.jumbled.multisets[at..at + num_holes],
             };
-            if !cut_designate(c, &fill, &mut [0u8; CUT_TILES], 0, 0) {
+            let mut st = CutTilesSoFar {
+                tiles: [0; CUT_TILES],
+                scores: [0; CUT_TILES],
+                naturals: [0; CUT_TILES],
+                fits: [0; CUT_TILES],
+                worths: [[0; CUT_TILES]; CUT_TILES],
+            };
+            if !cut_designate(c, &fill, &mut st, 0, 0, 0) {
                 return None;
             }
         }
@@ -9205,20 +9232,33 @@ struct CutFill<'a> {
     letters: &'a [u8],
 }
 
+// the tiles of the letters so far, a run's blanks first, each one's score, the
+// holes it fits, and what it is worth in each
+struct CutTilesSoFar {
+    tiles: [u8; CUT_TILES],
+    scores: [i32; CUT_TILES],
+    naturals: [u8; CUT_TILES],
+    fits: [u8; CUT_TILES],
+    worths: [[i32; CUT_TILES]; CUT_TILES],
+}
+
 // each choice of blanks for the runs of letters from from on: a run's letters
 // past the pool's own are blanks, and more may be while the pool has blanks
-// left; blanks[i] counts those of the run starting at i. each choice goes to
-// cut_place. false when out of memory
+// left. A run's tiles take their best worth in each set of holes filled a
+// level of tiles at a time, so choices alike up to a run share the levels
+// below it; best holds the levels done, level by level. Each full choice goes
+// to cut_finish. false when out of memory
 fn cut_designate(
     c: &mut CutScratch,
     fill: &CutFill<'_>,
-    blanks: &mut [u8; CUT_TILES],
+    st: &mut CutTilesSoFar,
     from: usize,
     blanks_used: u8,
+    num_naturals: usize,
 ) -> bool {
     let letters = fill.letters;
     if from == letters.len() {
-        return cut_place(c, fill, blanks, blanks_used);
+        return cut_finish(c, fill, st, blanks_used, num_naturals);
     }
     let letter = letters[from];
     let mut end = from;
@@ -9227,12 +9267,63 @@ fn cut_designate(
     }
     let count = (end - from) as u8;
     let fewest = count.saturating_sub(fill.rack_tally[letter as usize]);
+    let n = letters.len();
+    let full = (1usize << n) - 1;
+    let vowel = fill.alphabet.is_vowel(letter);
     for blank in fewest..=count {
         if blanks_used + blank > fill.rack_tally[0] {
             break;
         }
-        blanks[from] = blank;
-        if !cut_designate(c, fill, blanks, end, blanks_used + blank) {
+        let mut num_naturals = num_naturals;
+        for k in from..end {
+            let is_blank = k - from < usize::from(blank);
+            st.tiles[k] = if is_blank { letter | 0x80 } else { letter };
+            st.scores[k] = fill
+                .alphabet
+                .scaled_score(if is_blank { 0 } else { letter })
+                .raw();
+            if !is_blank {
+                st.naturals[num_naturals] = letter;
+                num_naturals += 1;
+            }
+            st.fits[k] = 0;
+            for j in 0..n {
+                if fill.allowed[j] & (1 << letter) != 0 {
+                    st.fits[k] |= 1 << j;
+                    st.worths[k][j] = st.scores[k] * fill.weights[j]
+                        - if fill.danger[j] && vowel {
+                            equity::OPENING_HOTSPOT_PENALTY
+                        } else {
+                            0
+                        };
+                }
+            }
+            // tile k fills one more hole in each set of holes k have filled
+            let lo = c.pop_at[k + 1];
+            let hi = c.pop_at[k + 2];
+            for m in lo..hi {
+                let mask = c.pop[m];
+                c.best[mask] = i32::MIN;
+            }
+            for m in c.pop_at[k]..lo {
+                let mask = c.pop[m];
+                if c.best[mask] == i32::MIN {
+                    continue;
+                }
+                let mut open = !mask & full & usize::from(st.fits[k]);
+                while open != 0 {
+                    let j = open.trailing_zeros() as usize;
+                    open &= open - 1;
+                    let next = mask | (1 << j);
+                    let value = c.best[mask] + st.worths[k][j];
+                    if value > c.best[next] {
+                        c.best[next] = value;
+                        c.last[next] = j as u8;
+                    }
+                }
+            }
+        }
+        if !cut_designate(c, fill, st, end, blanks_used + blank, num_naturals) {
             return false;
         }
     }
@@ -9241,93 +9332,26 @@ fn cut_designate(
 
 // one blank choice's best arrangement in the holes, kept if it is its tiles'
 // best so far; false when out of memory
-fn cut_place(
+fn cut_finish(
     c: &mut CutScratch,
     fill: &CutFill<'_>,
-    blanks: &[u8; CUT_TILES],
+    st: &CutTilesSoFar,
     num_blanks: u8,
+    num_naturals: usize,
 ) -> bool {
-    let (alphabet, letters) = (fill.alphabet, fill.letters);
-    let place = fill;
-    let n = letters.len();
-    // the tiles, a run's blanks first, and each one's score
-    let mut tiles = [0u8; CUT_TILES];
-    let mut scores = [0i32; CUT_TILES];
-    let mut naturals = [0u8; CUT_TILES];
-    let mut num_naturals = 0;
-    let mut i = 0;
-    while i < n {
-        let letter = letters[i];
-        let mut end = i;
-        while end < n && letters[end] == letter {
-            end += 1;
-        }
-        for k in i..end {
-            let blank = k - i < usize::from(blanks[i]);
-            tiles[k] = if blank { letter | 0x80 } else { letter };
-            scores[k] = alphabet.scaled_score(if blank { 0 } else { letter }).raw();
-            if !blank {
-                naturals[num_naturals] = letter;
-                num_naturals += 1;
-            }
-        }
-        i = end;
-    }
-    // the holes each tile may fill, and what it is worth in each
-    let mut fits = [0u8; CUT_TILES];
-    let mut worths = [[0i32; CUT_TILES]; CUT_TILES];
-    for k in 0..n {
-        let tile = tiles[k] & 0x7f;
-        let vowel = alphabet.is_vowel(tile);
-        for j in 0..n {
-            if place.allowed[j] & (1 << tile) != 0 {
-                fits[k] |= 1 << j;
-                worths[k][j] = scores[k] * place.weights[j]
-                    - if place.danger[j] && vowel {
-                        equity::OPENING_HOTSPOT_PENALTY
-                    } else {
-                        0
-                    };
-            }
-        }
-    }
-    // the best assignment of tiles to holes, a tile at a time over the sets of
-    // holes filled
+    let n = fill.letters.len();
     let full = (1usize << n) - 1;
-    let (best, last) = (&mut c.best, &mut c.last);
-    best.clear();
-    best.resize(full + 1, i32::MIN);
-    last.clear();
-    last.resize(full + 1, 0);
-    best[0] = 0;
-    for mask in 0..full {
-        if best[mask] == i32::MIN {
-            continue;
-        }
-        let k = mask.count_ones() as usize;
-        let mut open = !mask & full & usize::from(fits[k]);
-        while open != 0 {
-            let j = open.trailing_zeros() as usize;
-            open &= open - 1;
-            let next = mask | (1 << j);
-            let value = best[mask] + worths[k][j];
-            if value > best[next] {
-                best[next] = value;
-                last[next] = j as u8;
-            }
-        }
-    }
-    if best[full] == i32::MIN {
+    if c.best[full] == i32::MIN {
         return true;
     }
     let mut placed = [0u8; CUT_TILES];
     let mut raw = 0;
     let mut mask = full;
     while mask != 0 {
-        let j = usize::from(last[mask]);
+        let j = usize::from(c.last[mask]);
         let k = mask.count_ones() as usize - 1;
-        placed[j] = tiles[k];
-        raw += scores[k] * place.weights[j];
+        placed[j] = st.tiles[k];
+        raw += st.scores[k] * fill.weights[j];
         mask ^= 1 << j;
     }
     let real = placed[..n].iter().fold(0u64, |bits, &tile| {
@@ -9336,10 +9360,12 @@ fn cut_place(
     let entry = CutEntry {
         tiles: placed,
         raw,
-        value: best[full],
+        value: c.best[full],
         blanks: num_blanks,
         real,
     };
+    let mut naturals = [0u8; CUT_TILES];
+    naturals[..num_naturals].copy_from_slice(&st.naturals[..num_naturals]);
     match c.by_tiles.get(&(naturals, num_blanks)) {
         Some(&at) => {
             if entry.value > c.entries[at].value {
