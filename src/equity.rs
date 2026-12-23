@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(-e(3), e(-3));
         assert_eq!(-inf, neg_inf);
         assert_eq!(-neg_inf, inf);
-        for v in [e(0), e(1), e(-16_777_216), e(16_777_216)] {
+        for v in [e(0), e(1), e(-16777216), e(16777216)] {
             assert_eq!(inf + v, inf);
             assert_eq!(v + inf, inf);
             assert_eq!(neg_inf - v, neg_inf);
