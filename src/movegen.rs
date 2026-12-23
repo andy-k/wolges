@@ -18990,7 +18990,8 @@ fn letters_between<N: kwg::Node>(kwg: &kwg::Kwg<N>, before: &[u8], after: &[u8])
 }
 
 // the walk of lone_words: by depth and letter, the shapes that take the letter
-// at that depth, a bit each in chunks words
+// at that depth, a bit each in chunks words; the words it finds go to out,
+// each its length then its tiles, in the order found
 struct LoneWalk<'a, N: kwg::Node> {
     kwg: &'a kwg::Kwg<N>,
     available: &'a mut [u8], // the tiles not on the board, a blank at 0
@@ -19000,9 +19001,31 @@ struct LoneWalk<'a, N: kwg::Node> {
     longest: usize,
     active: &'a mut [u64], // by depth, the shapes the word so far fits
     word: &'a mut Vec<u8>,
-    found: &'a mut FoundWords,
-    bits: &'a mut Vec<u64>, // by word of found, whether it is a lone word
-    memory: Option<&'a endgame::MemoryLimit>, // found's and bits' limit
+    out: &'a mut Vec<u8>,
+    last: Option<usize>, // where the word found last starts in out
+    ascending: bool,     // whether each word found is above the one before it
+    refused: bool,       // whether a memory limit has refused out a growth
+    memory: Option<&'a endgame::MemoryLimit>, // out's limit
+}
+
+// the word being walked, put at the end of out
+#[inline(always)]
+fn lone_found<N: kwg::Node>(walk: &mut LoneWalk<'_, N>) {
+    let Ok(len) = u8::try_from(walk.word.len()) else {
+        walk.refused = true;
+        return;
+    };
+    if walk.refused || endgame::room_in(walk.memory, walk.out, 1 + walk.word.len()).is_err() {
+        walk.refused = true;
+        return;
+    }
+    if let Some(last) = walk.last {
+        let before = &walk.out[last + 1..last + 1 + usize::from(walk.out[last])];
+        walk.ascending &= before < &walk.word[..];
+    }
+    walk.last = Some(walk.out.len());
+    walk.out.push(len);
+    walk.out.extend_from_slice(walk.word);
 }
 
 fn walk_lone_words<N: kwg::Node>(walk: &mut LoneWalk<'_, N>, mut p: i32, depth: usize) {
@@ -19023,11 +19046,8 @@ fn walk_lone_words<N: kwg::Node>(walk: &mut LoneWalk<'_, N>, mut p: i32, depth: 
             if any != 0 {
                 walk.available[from] -= 1;
                 walk.word.push(tile as u8);
-                if depth > 0
-                    && node.accepts()
-                    && let Some(index) = walk.found.insert(walk.word, walk.memory)
-                {
-                    walk.found.mark(walk.bits, index, walk.memory);
+                if depth > 0 && node.accepts() {
+                    lone_found(walk);
                 }
                 let next_p = node.arc_index();
                 if next_p != 0 && depth + 1 < walk.longest {
@@ -19047,26 +19067,31 @@ fn walk_lone_words<N: kwg::Node>(walk: &mut LoneWalk<'_, N>, mut p: i32, depth: 
 // the words of two letters or more the tiles not on the board spell alone, a
 // blank as any letter, that fit a shape from its first square on: a shape is a
 // run of squares of takes, (first, len), and the longest comes first. Each
-// word is added to found and marked in bits. The walk's tables are kept in
-// buffers from one prune to the next; each growth is taken within memory, if
-// given
+// word is put in the buffers' out as the walk finds it, each its length then
+// its tiles; true when each is above the one before it, as a graph of sorted
+// runs has them. The walk's tables are kept in buffers from one prune to the
+// next; each growth is taken within memory, if given
 fn lone_words<N: kwg::Node>(
     kwg: &kwg::Kwg<N>,
     available: &mut [u8],
     LoneGeometry { takes, shapes }: LoneGeometry<'_>,
-    found: &mut FoundWords,
-    bits: &mut Vec<u64>,
     buffers: &mut LoneBuffers,
     memory: Option<&endgame::MemoryLimit>,
-) -> error::Returns<()> {
+) -> error::Returns<bool> {
+    buffers.out.clear();
     let root = kwg.node_in_run(0).arc_index();
     let Some(&(_, longest)) = shapes.first() else {
-        return Ok(());
+        return Ok(true);
     };
     if root == 0 {
-        return Ok(());
+        return Ok(true);
     }
-    let LoneBuffers { fits, active, word } = buffers;
+    let LoneBuffers {
+        fits,
+        active,
+        word,
+        out,
+    } = buffers;
     let alphabet_len = available.len();
     let chunks = shapes.len().div_ceil(64);
     fits.clear();
@@ -19089,24 +19114,36 @@ fn lone_words<N: kwg::Node>(
     }
     word.clear();
     endgame::room_in(memory, word, longest)?;
-    walk_lone_words(
-        &mut LoneWalk {
-            kwg,
-            available,
-            fits,
-            alphabet_len,
-            chunks,
-            longest,
-            active,
-            word,
-            found,
-            bits,
-            memory,
-        },
-        root,
-        0,
-    );
-    found.refused()
+    let mut walk = LoneWalk {
+        kwg,
+        available,
+        fits,
+        alphabet_len,
+        chunks,
+        longest,
+        active,
+        word,
+        out,
+        last: None,
+        ascending: true,
+        refused: false,
+        memory,
+    };
+    walk_lone_words(&mut walk, root, 0);
+    if walk.refused {
+        return Err(endgame::Refused.into());
+    }
+    Ok(walk.ascending)
+}
+
+// the words of lone_words' out, each in turn, as put there
+fn each_lone(out: &[u8], mut each: impl FnMut(&[u8])) {
+    let mut at = 0;
+    while at < out.len() {
+        let len = usize::from(out[at]);
+        each(&out[at + 1..at + 1 + len]);
+        at += 1 + len;
+    }
 }
 
 struct LoneGeometry<'a> {
@@ -19121,17 +19158,19 @@ struct LoneBuffers {
     fits: Vec<u64>,
     active: Vec<u64>,
     word: Vec<u8>,
+    out: Vec<u8>, // the words found, each its length then its tiles
 }
 
 // what the word prune fills, kept by a generator's working buffer from one
-// prune to the next
+// prune to the next; order holds the words kept, by head and index in found,
+// as they ascend
 #[derive(Clone, Default)]
 struct PruneBuffers {
     found: FoundWords,
-    kept: Vec<u64>,       // by word of found, whether the prune keeps it
-    order: Vec<u32>,      // the words kept, by index in found, as they ascend
-    required: Vec<u8>,    // a jumbled run's tiles still to place
-    lone_takes: Vec<u64>, // what a jumbled lone word's squares take
+    kept: Vec<u64>,         // by word of found, whether the prune keeps it
+    order: Vec<(u64, u32)>, // the words kept, in order
+    required: Vec<u8>,      // a jumbled run's tiles still to place
+    lone_takes: Vec<u64>,   // what a jumbled lone word's squares take
     takes: Vec<u64>,
     has_tiles: Vec<bool>,
     to_walk: Vec<bool>,
@@ -19309,26 +19348,56 @@ impl FoundWords {
         Ok(())
     }
 
-    // the words keep says, by index, to found_word, in ascending order; order
-    // is kept from one prune to the next, grown within memory, if given
+    // a word's first eight tiles, in the order words sort in, as a number: a
+    // shorter word's missing tiles count as none, which no tile of a word is
+    #[inline(always)]
+    fn head(&self, index: usize) -> u64 {
+        let word = self.word(index);
+        let mut head = [0u8; 8];
+        let len = word.len().min(head.len());
+        head[..len].copy_from_slice(&word[..len]);
+        u64::from_be_bytes(head)
+    }
+
+    // the words keep says, by index, and the words of lone (each its length
+    // then its tiles, ascending, as lone_words puts them), to found_word, in
+    // ascending order, a word in both once; order is kept from one prune to
+    // the next, grown within memory, if given
     #[inline(always)]
     fn each_kept(
         &self,
         keep: impl Fn(usize) -> bool,
-        order: &mut Vec<u32>,
-        found_word: impl FnMut(&[u8]),
+        order: &mut Vec<(u64, u32)>,
+        lone: &[u8],
+        mut found_word: impl FnMut(&[u8]),
         memory: Option<&endgame::MemoryLimit>,
     ) -> error::Returns<()> {
         order.clear();
         endgame::room_in(memory, order, self.len())?;
         for index in (0..self.len()).filter(|&index| keep(index)) {
-            order.push(u32::try_from(index)?);
+            order.push((self.head(index), u32::try_from(index)?));
         }
-        order.sort_unstable_by(|&a, &b| self.word(a as usize).cmp(self.word(b as usize)));
-        order
-            .iter()
-            .map(|&index| self.word(index as usize))
-            .for_each(found_word);
+        order.sort_unstable_by(|&(a_head, a), &(b_head, b)| {
+            a_head
+                .cmp(&b_head)
+                .then_with(|| self.word(a as usize).cmp(self.word(b as usize)))
+        });
+        let mut at = 0;
+        for &(_, index) in order.iter() {
+            let word = self.word(index as usize);
+            while at < lone.len() {
+                let len = usize::from(lone[at]);
+                let next = &lone[at + 1..at + 1 + len];
+                match next.cmp(word) {
+                    std::cmp::Ordering::Less => found_word(next),
+                    std::cmp::Ordering::Equal => {}
+                    std::cmp::Ordering::Greater => break,
+                }
+                at += 1 + len;
+            }
+            found_word(word);
+        }
+        each_lone(&lone[at..], found_word);
         Ok(())
     }
 }
@@ -19425,7 +19494,6 @@ fn gen_remaining_jumbled_words<
     let dim = game_config.board_layout().dim();
     let PruneBuffers {
         found,
-        kept,
         required,
         lone_takes,
         lone,
@@ -19484,7 +19552,6 @@ fn gen_remaining_jumbled_words<
     lone_takes.clear();
     endgame::room_in(memory, lone_takes, longest)?;
     lone_takes.resize(longest, !1);
-    kept.clear();
     lone_words(
         board_snapshot.vocab.words(),
         &mut working_buffer.used_letters_tally,
@@ -19492,11 +19559,13 @@ fn gen_remaining_jumbled_words<
             takes: lone_takes,
             shapes: &[(0, longest)],
         },
-        found,
-        kept,
         lone,
         memory,
-    )
+    )?;
+    each_lone(&lone.out, |word| {
+        found.insert(word, memory);
+    });
+    found.refused()
 }
 
 fn gen_remaining_woadwage_words<
@@ -19737,12 +19806,12 @@ fn gen_remaining_words<
         game_config::GameRules::Woadwage | game_config::GameRules::JumbledWoadwage => {
             gen_remaining_woadwage_words(board_snapshot, working_buffer, memory)?;
             let PruneBuffers { found, order, .. } = &mut working_buffer.prune;
-            return found.each_kept(|_| true, order, found_word, memory);
+            return found.each_kept(|_| true, order, &[], found_word, memory);
         }
         game_config::GameRules::Jumbled => {
             gen_remaining_jumbled_words(board_snapshot, working_buffer, memory)?;
             let PruneBuffers { found, order, .. } = &mut working_buffer.prune;
-            return found.each_kept(|_| true, order, found_word, memory);
+            return found.each_kept(|_| true, order, &[], found_word, memory);
         }
     }
     let rows = dim.rows as usize;
@@ -19926,18 +19995,25 @@ fn gen_remaining_words<
         }
     }
     kept.clear();
-    lone_words(
+    // words found in any order join the others in found, and are kept there
+    if !lone_words(
         board_snapshot.vocab.words(),
         available,
         LoneGeometry {
             takes,
             shapes: kept_shapes,
         },
-        found,
-        kept,
         lone,
         memory,
-    )?;
+    )? {
+        each_lone(&lone.out, |word| {
+            if let Some(index) = found.insert(word, memory) {
+                found.mark(kept, index, memory);
+            }
+        });
+        found.refused()?;
+        lone.out.clear();
+    }
     let num_chunks = found.len().div_ceil(64);
     endgame::room_in(memory, kept, num_chunks.saturating_sub(kept.len()))?;
     kept.resize(num_chunks, 0);
@@ -19949,6 +20025,7 @@ fn gen_remaining_words<
     found.each_kept(
         |index| kept[index / 64] & (1 << (index % 64)) != 0,
         order,
+        &lone.out,
         found_word,
         memory,
     )
