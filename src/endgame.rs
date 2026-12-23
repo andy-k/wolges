@@ -14185,7 +14185,13 @@ struct BagValued {
     heap_pauses: BagWork<BagNeed, BagHeap>,
     split_pauses: BagWork<(movegen::Play, usize), SplitWalked>, // by move, split
     line_pauses: BagWork<u64, LinePaused>,
+    node_pauses: BagWork<(u64, i8), NodePaused>, // by position, depth
 }
+
+// where a position's moves were valued to when a limit stopped it (node_best):
+// its moves asked, the place in them reached, the best so far, and whether
+// what was valued before that place is exact
+type NodePaused = (usize, usize, (f64, usize), bool);
 
 // where a line's endgame's solve stopped (line_to_end), by the endgame's key:
 // the deepest depth it finished, with the value found there, and the pass it
@@ -14596,6 +14602,7 @@ impl BagValued {
         self.pauses.clear();
         self.heap_pauses.clear();
         self.split_pauses.clear();
+        self.node_pauses.clear();
     }
 
     // nothing valued, as new makes it, each shard emptied in place where no
@@ -15382,7 +15389,7 @@ where
             _ => (true, std::cmp::Reverse(equity::Equity::NEG_INFINITY), i),
         });
         let limits = self.limits;
-        let found = (self.node_best(pos, moves, asked)).and_then(|(value, i)| {
+        let found = (self.node_best(pos, key, moves, asked)).and_then(|(value, i)| {
             let _copies = limits.reserve(2 * play_bytes(&moves[i]))?;
             Ok((value, moves[i].clone(), moves[i].clone()))
         });
@@ -15403,32 +15410,58 @@ where
     fn node_best(
         &mut self,
         pos: &mut InBag,
+        key: u64,
         moves: &[movegen::Play],
         asked: &[usize],
     ) -> error::Returns<(f64, usize)> {
         let bag_len = pos.bag_len();
+        let at = (key, self.limits.depth.get());
+        let (slot, paused) = self.valued.node_pauses.start(&at, self.limits)?;
         let mut best = (f64::NEG_INFINITY, usize::MAX);
-        for &i in asked {
-            let value = match &moves[i] {
-                movegen::Play::Place { word, score, .. }
-                    if best.1 != usize::MAX
-                        && word.iter().filter(|&&tile| tile != 0).count() >= bag_len =>
-                {
-                    // the best so far, or a tie with it coming first, needs
-                    // the next mover's endgame worth score - best at most
-                    let room = f64::from(score.raw()) - best.0;
-                    let most = if i < best.1 {
-                        room.floor()
-                    } else {
-                        room.ceil() - 1.0
-                    };
-                    (self.after_emptying(pos, &moves[i], |this, next| {
-                        this.endgame_below(next, most + 1.0)
-                    })?)
-                    .map(|theirs| f64::from(score.raw()) - theirs)
+        let mut from = 0;
+        if let Some((moves_asked, done, kept, exact)) = paused
+            && moves_asked == asked.len()
+        {
+            (from, best) = (done, kept);
+            self.exact &= exact;
+        }
+        for (k, &i) in asked.iter().enumerate().skip(from) {
+            let exact = self.exact;
+            let value = (|| -> error::Returns<Option<f64>> {
+                Ok(match &moves[i] {
+                    movegen::Play::Place { word, score, .. }
+                        if best.1 != usize::MAX
+                            && word.iter().filter(|&&tile| tile != 0).count() >= bag_len =>
+                    {
+                        // the best so far, or a tie with it coming first,
+                        // needs the next mover's endgame worth score - best at
+                        // most
+                        let room = f64::from(score.raw()) - best.0;
+                        let most = if i < best.1 {
+                            room.floor()
+                        } else {
+                            room.ceil() - 1.0
+                        };
+                        (self.after_emptying(pos, &moves[i], |this, next| {
+                            this.endgame_below(next, most + 1.0)
+                        })?)
+                        .map(|theirs| f64::from(score.raw()) - theirs)
+                    }
+                    play if best.1 != usize::MAX && self.cannot_beat(pos, play, best, i)? => None,
+                    play => Some(self.move_value(pos, play)?),
+                })
+            })();
+            let value = match value {
+                Ok(value) => value,
+                Err(e) => {
+                    let paused = self
+                        .limits
+                        .stopped
+                        .get()
+                        .then_some((asked.len(), k, best, exact));
+                    self.valued.node_pauses.finish(slot, at, paused);
+                    return Err(e);
                 }
-                play if best.1 != usize::MAX && self.cannot_beat(pos, play, best, i)? => None,
-                play => Some(self.move_value(pos, play)?),
             };
             if let Some(value) = value
                 && (value > best.0 || (value == best.0 && i < best.1))
@@ -15436,6 +15469,7 @@ where
                 best = (value, i);
             }
         }
+        self.valued.node_pauses.finish(slot, at, None);
         Ok(best)
     }
 
