@@ -7842,8 +7842,8 @@ fn gen_jumbled_place_moves_walk<
         s.group.truncate(to);
     }
 
-    // whether the narrowed squares in the set bits of left can each be given
-    // a tile, the one with the fewest letters to take first
+    // whether the narrowed squares in the set bits of left can each be given a
+    // tile, the one with the fewest letters to take first
     fn assignable<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kwg::Node>(
         env: &Env<'_, CallbackType, N, L>,
         s: &mut JumbledSplits,
