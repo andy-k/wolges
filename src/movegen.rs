@@ -7410,6 +7410,10 @@ fn gen_jumbled_place_moves_walk<
             }
         }
         let num_letters = s.letters.len();
+        let held = s
+            .letters
+            .iter()
+            .fold(0u64, |held, &letter| held | 1 << letter);
         let by_tiles = WALK == JUMBLED_ONCE_PER_RACK_TILES;
         s.sort_by_value(alphabet);
         s.values.clear();
@@ -7505,7 +7509,7 @@ fn gen_jumbled_place_moves_walk<
             if !hold_group(&mut s) {
                 break;
             }
-            if place_smallest(env, &mut s, 0, 0) {
+            if place_smallest(env, &mut s, held, 0, 0) {
                 env.params.threshold = (env.params.callback)(
                     env.idx_left,
                     &env.params.word_strip_buffer[env.idx_left as usize..env.idx_right as usize],
@@ -7543,6 +7547,10 @@ fn gen_jumbled_place_moves_walk<
         s.blanks_used.resize(num_letters, 0);
         s.reals_used.clear();
         s.reals_used.resize(num_letters, 0);
+        let held = s
+            .letters
+            .iter()
+            .fold(0u64, |held, &letter| held | 1 << letter);
         s.starts.push(s.members.len());
         for d in 1..s.starts.len() {
             let (from, to) = (s.starts[d - 1], s.starts[d]);
@@ -7575,7 +7583,7 @@ fn gen_jumbled_place_moves_walk<
                 if !hold_group(s) {
                     return;
                 }
-                if place_smallest(env, s, 0, 0) {
+                if place_smallest(env, s, held, 0, 0) {
                     env.params.threshold = (env.params.callback)(
                         env.idx_left,
                         &env.params.word_strip_buffer
@@ -7830,16 +7838,13 @@ fn gen_jumbled_place_moves_walk<
     fn assignable<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kwg::Node>(
         env: &Env<'_, CallbackType, N, L>,
         s: &mut JumbledSplits,
+        held: u64,
         left: u64,
         from: usize,
     ) -> bool {
         if left == 0 {
             return true;
         }
-        let held = s
-            .letters
-            .iter()
-            .fold(0u64, |held, &letter| held | 1 << letter);
         let mut fewest = u32::MAX;
         let mut at = 0;
         let mut rest = left;
@@ -7868,7 +7873,7 @@ fn gen_jumbled_place_moves_walk<
                 {
                     continue;
                 }
-                let found = assignable(env, s, left & !(1 << at), to);
+                let found = assignable(env, s, held, left & !(1 << at), to);
                 untake(s, class, j, blank, to);
                 if found {
                     return true;
@@ -7885,6 +7890,7 @@ fn gen_jumbled_place_moves_walk<
     >(
         env: &mut Env<'_, CallbackType, N, L>,
         s: &mut JumbledSplits,
+        held: u64,
         pos: usize,
         from: usize,
     ) -> bool {
@@ -7906,11 +7912,11 @@ fn gen_jumbled_place_moves_walk<
                 {
                     continue;
                 }
-                let meets = assignable(env, s, narrowed_left, to);
+                let meets = assignable(env, s, held, narrowed_left, to);
                 if meets {
                     env.params.word_strip_buffer[idx] = if blank { letter | 0x80 } else { letter };
                 }
-                let found = meets && place_smallest(env, s, pos + 1, to);
+                let found = meets && place_smallest(env, s, held, pos + 1, to);
                 untake(s, class, j, blank, to);
                 if found {
                     return true;
