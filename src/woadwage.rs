@@ -72,17 +72,12 @@ impl StackedStep {
     ) -> Option<Self> {
         let hi = stack.len();
         let lo = self.lo;
-        let keep = |stack: &mut Vec<i32>, p: i32| {
-            if p > 0 && !stack[hi..].contains(&p) {
-                stack.push(p);
-            }
-        };
         for i in lo..hi {
             let p = graph.seek(stack[i], tile);
-            keep(stack, p);
+            keep(stack, hi, p);
         }
         if self.first > 0 && graph.node_in_run(self.first).accepts() {
-            keep(stack, roots[tile as usize]);
+            keep(stack, hi, roots[tile as usize]);
         }
         let first = if self.first >= 0 {
             graph.seek(self.first, tile)
@@ -169,6 +164,13 @@ fn arc_accepting_bits<N: Node>(graph: &Kwg<N>, p: i32) -> u64 {
     }
     bits
 }
+#[inline(always)]
+fn keep(stack: &mut Vec<i32>, hi: usize, p: i32) {
+    if p > 0 && !stack[hi..].contains(&p) {
+        stack.push(p);
+    }
+}
+
 // each tile's arc from the root, as seek gives it
 #[inline(always)]
 pub fn roots<N: Node>(graph: &Kwg<N>, alphabet_len: u8, roots: &mut [i32]) {
