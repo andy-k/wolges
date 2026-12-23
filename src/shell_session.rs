@@ -14352,8 +14352,8 @@ pub(crate) mod tests {
     fn review_solves_once_a_turn() {
         // a turn's review is one solve, of the position before the move, the
         // move played searched first: a solve not quiet says each pass as it
-        // ends, so whatever the move, the passes said start at depth 1 once
-        // and only deepen. The move played as the best's first move gains what
+        // ends, so whatever the move, the passes said start once and only
+        // deepen. The move played as the best's first move gains what
         // the best does; any other move gains what a solve after it finds
         // (played_endgame), solved to the end
         let mut session = session();
@@ -14375,8 +14375,7 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>()
         };
         let lines = || said.lock().unwrap().len();
-        let once =
-            |depths: Vec<i8>| depths.first() == Some(&1) && depths.is_sorted_by(|a, b| a < b);
+        let once = |depths: Vec<i8>| !depths.is_empty() && depths.is_sorted_by(|a, b| a < b);
         let mut solver = session.take_endgame_solver::<true>(&state, true).unwrap();
         let limits = endgame::Limits::NONE;
         let solved = solve_endgame(&mut solver, &state, &limits, false, Some(&printer));

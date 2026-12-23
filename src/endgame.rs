@@ -5478,7 +5478,10 @@ where
         let mut look_from =
             1 + u64::from(self.work_buffer.resumable && self.work_buffer.pending.is_some());
         while (max_depth as usize) < deepest {
-            max_depth = if every_depth || max_depth == 0 || (max_depth == 1 && !by_twos) {
+            max_depth = if max_depth == 0 && !limited {
+                // with no limit, the first pass needs no value to fall back on
+                (if by_twos { 3 } else { 2 }).min(deepest as i8)
+            } else if every_depth || max_depth == 0 || (max_depth == 1 && !by_twos) {
                 max_depth + 1
             } else {
                 (max_depth + 2).min(deepest as i8)
@@ -6187,7 +6190,9 @@ where
                 if at.depth as usize >= deepest {
                     break;
                 }
-                at.depth = if at.depth == 0 || (at.depth == 1 && !at.by_twos) {
+                at.depth = if at.depth == 0 && !limited {
+                    (if at.by_twos { 3 } else { 2 }).min(deepest as i8)
+                } else if at.depth == 0 || (at.depth == 1 && !at.by_twos) {
                     at.depth + 1
                 } else {
                     (at.depth + 2).min(deepest as i8)
@@ -21924,7 +21929,7 @@ mod tests {
 
             // each depth a solve finishes under a limit never reached (an
             // unlimited one skips some), with its value and table size; its
-            // answer is the unlimited one's, at most a depth sooner
+            // answer is the unlimited one's, no later than it
             let finished = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
@@ -21949,10 +21954,8 @@ mod tests {
                 .unwrap();
             let finished = finished.lock().unwrap();
             assert!(
-                every.exact
-                    && every.value == full.value
-                    && (full.depth - 1..=full.depth).contains(&every.depth),
-                "[{name}] a limit never reached answers the unlimited value, a depth sooner at most"
+                every.exact && every.value == full.value && every.depth <= full.depth,
+                "[{name}] a limit never reached answers the unlimited value, no later than it"
             );
             assert_eq!(
                 finished.last().map(|&(d, v, _)| (d, v)),
@@ -23682,10 +23685,10 @@ mod tests {
     #[test]
     #[inline]
     fn an_unlimited_solve_deepens_by_two() {
-        // a solve with no limit, or a memory limit alone, finishes depth 1,
-        // depth 2, and then every second depth (perhaps an odd one last); a
-        // time or state limit makes it finish each depth; the two agree on the
-        // value
+        // a solve with no limit finishes depth 2 (3 where a tile is stuck) and
+        // then every second depth (perhaps an odd one last); with a memory
+        // limit alone it finishes depth 1 first; a time or state limit makes
+        // it finish each depth; they agree on the value
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -23746,22 +23749,33 @@ mod tests {
                     "[{name}] the values differ: {values:?}"
                 );
                 let free = &depths[0];
-                assert_eq!(&depths[1], free, "[{name}] a memory limit alone as none");
+                let held = &depths[1];
                 for every in &depths[2..] {
                     assert!(
                         every.iter().enumerate().all(|(i, &d)| d as usize == i + 1),
                         "[{name}] with a time or state limit, every depth: {every:?}"
                     );
                 }
+                assert!(
+                    free.first().is_none_or(|first| (1..=3).contains(first)),
+                    "[{name}] with no limit: {free:?}"
+                );
                 for (i, pair) in free.windows(2).enumerate() {
                     let step = pair[1] - pair[0];
                     assert!(
-                        if i == 0 {
-                            pair == [1, 2]
-                        } else {
-                            step == 2 || (step == 1 && i + 2 == free.len())
-                        },
+                        step == 2 || (step == 1 && i + 2 == free.len()),
                         "[{name}] with no limit: {free:?}"
+                    );
+                }
+                for (i, pair) in held.windows(2).enumerate() {
+                    let step = pair[1] - pair[0];
+                    assert!(
+                        if i == 0 {
+                            pair == [1, 2] || pair == [1, 3]
+                        } else {
+                            step == 2 || (step == 1 && i + 2 == held.len())
+                        },
+                        "[{name}] with a memory limit alone: {held:?}"
                     );
                 }
                 skipped += usize::from(free.len() < depths[2].len());
@@ -23776,9 +23790,11 @@ mod tests {
         // a solve no deeper than a depth makes the passes the whole solve
         // makes up to it and answers the value of the last, not exact, as the
         // whole solve went on past it; from the whole solve's last pass on, it
-        // is the whole solve. Under a state limit never reached every depth is
-        // a pass; under none, the depths past the second are every other one,
-        // and a depth between two of them is no pass of the whole solve
+        // is the whole solve (its value and whether exact, where no limit
+        // makes every depth a pass). Under a state limit never reached every
+        // depth is a pass; under none, the depths past the first are every
+        // other one, and a depth between two of them is no pass of the whole
+        // solve
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -23829,7 +23845,11 @@ mod tests {
                         let got = (to.value, to.depth, to.exact);
                         let case = format!("[{name}] mover {mover}, to depth {depth}");
                         if depth >= last {
-                            assert_eq!(got, (whole.value, whole.depth, whole.exact), "{case}");
+                            if limits.states.is_some() {
+                                assert_eq!(got, (whole.value, whole.depth, whole.exact), "{case}");
+                            } else {
+                                assert_eq!((got.0, got.2), (whole.value, whole.exact), "{case}");
+                            }
                             whole_again += 1;
                         } else if let Some(&(_, value)) = passes.iter().find(|&&(d, _)| d == depth)
                         {
