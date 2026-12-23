@@ -870,9 +870,9 @@ pub fn fill_cross_words<N: kwg::Node, L: kwg::Node>(
 }
 
 // score_and_blank_deltas with the cross words read from fill_cross_words'
-// entries in place of found on the board; the deltas go to placed, which
-// holds at least a tile for each of word's, and the second is how many tiles
-// word places
+// entries in place of found on the board; the deltas go to placed, which holds
+// at least a tile for each of word's, and the second is how many tiles word
+// places
 #[inline(always)]
 pub fn score_and_blank_deltas_crossed<N: kwg::Node, L: kwg::Node>(
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
