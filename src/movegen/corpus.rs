@@ -340,6 +340,7 @@ fn check_arm<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, N: kwg::Node,
 
 // a 64-bit FNV-1a of a list's lines, each ended by a newline, as given in
 // https://datatracker.ietf.org/doc/html/draft-eastlake-fnv
+// https://en.wikipedia.org/wiki/Fowler-Noll-Vo_hash_function
 #[inline]
 fn hash_of(list: &[Listed]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
