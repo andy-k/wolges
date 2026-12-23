@@ -20423,7 +20423,7 @@ pub(crate) mod tests {
             .unwrap();
         let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
         let mut fen_parser = display::BoardFenParser::new(gc.alphabet(), gc.board_layout());
-        for max_gen in [1usize, 5, 100_000] {
+        for max_gen in [1usize, 5, 100000] {
             for fen in boards {
                 let board_tiles = fen_parser.parse(fen).unwrap().to_vec();
                 for rack in racks {
@@ -26933,8 +26933,8 @@ pub(crate) mod tests {
             &rack,
             false,
         );
-        assert!(plays.contains(&(false, 0, 9, vec![0, 19], 6_000)));
-        assert!(plays.contains(&(false, 0, 7, vec![19, 5, 0, 20], 108_000)));
+        assert!(plays.contains(&(false, 0, 9, vec![0, 19], 6000)));
+        assert!(plays.contains(&(false, 0, 7, vec![19, 5, 0, 20], 108000)));
     }
 
     // each play as text: its equity, then the play
@@ -27808,13 +27808,13 @@ pub(crate) mod tests {
                         for sign in [1, -1] {
                             let why = format!("arm {arm}, {dense} {num_played} {sign}");
                             let mut values = vec![0i32; 8];
-                            values[7 - num_played as usize] = sign * 500_000;
+                            values[7 - num_played as usize] = sign * 500000;
                             let term = BagTerm::new(BAG_TERM_BAG - 7, values);
                             let all = plays(Some(term.clone()), usize::MAX);
                             assert_eq!(all.len(), without.len(), "{why}");
                             for (text, equity, n) in &all {
                                 let moved = if *n == Some(num_played) {
-                                    sign * 500_000
+                                    sign * 500000
                                 } else {
                                     0
                                 };
@@ -27839,7 +27839,7 @@ pub(crate) mod tests {
             // a term that sinks every placement: the bound on exchanges must
             // not carry it, or the exchanges are cut off by the placements'
             // threshold
-            let term = BagTerm::new(BAG_TERM_BAG - 7, vec![-500_000; 8]);
+            let term = BagTerm::new(BAG_TERM_BAG - 7, vec![-500000; 8]);
             for (dense, lean) in [(true, false), (false, false), (true, true), (false, true)] {
                 for max_gen in [1, 2, 5] {
                     let top = bag_term_plays(Some(term.clone()), "AAEESTT", max_gen, dense, lean);
@@ -27880,7 +27880,7 @@ pub(crate) mod tests {
                         let why = format!("arm {arm}, {dense} {max_gen}");
                         assert!(plain.iter().any(|p| p.2.is_some()), "{why}");
                         for sign in [1, -1] {
-                            let term = BagTerm::new(EMPTY_BAG - 7, vec![sign * 1_000_000; 15]);
+                            let term = BagTerm::new(EMPTY_BAG - 7, vec![sign * 1000000; 15]);
                             assert_eq!(plays(Some(term)), plain, "{sign} {why}");
                         }
                     }
@@ -27913,7 +27913,7 @@ pub(crate) mod tests {
             let gc = game_config::make_english_game_config();
             let klv = klv::Klv::<kwg::Node24>::empty().unwrap();
             let wide = BagTerm::parse("1 1e6\n").unwrap();
-            assert_eq!(wide.at(1), 1_000_000_000);
+            assert_eq!(wide.at(1), 1000000000);
             assert!(KurniaMoveGenerator::with_bag_term(&gc, wide, &klv).is_ok());
             let past = BagTerm::parse("1 2147483\n").unwrap();
             assert!(KurniaMoveGenerator::with_bag_term(&gc, past, &klv).is_err());
