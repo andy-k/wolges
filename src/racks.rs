@@ -406,9 +406,61 @@ impl RackTable {
         klv: &klv::Klv<L>,
         game_config: &game_config::GameConfig,
     ) -> error::Returns<Self> {
-        let mut krt = Vec::new();
-        Self::write_krt(klv, game_config, &mut krt)?;
-        Ok(Self::from_krt(klv, &krt))
+        game_config.supports(game_config::Op::Tables)?;
+        let alphabet = game_config.alphabet();
+        let mut table = Self::of_bag(
+            game_config.rack_size(),
+            (0..alphabet.len())
+                .map(|tile| alphabet.freq(tile))
+                .collect(),
+        );
+        let rack_size = table.rack_size as usize;
+        let num_subracks =
+            usize::try_from(Self::ways_of::<true>(&table.counts, table.rack_size)[rack_size])?;
+        let data_start = table.num_racks()? * 8;
+        let mut data = Vec::with_capacity(data_start + num_subracks * SUBRACK_BYTES);
+        data.resize(data_start, 0);
+        let (mut rank, mut end) = (0, 0u64);
+        let steps = table.steps();
+        match table.ranked(klv) {
+            Some(ranked) => {
+                let mut buckets = vec![Vec::new(); rack_size + 1];
+                let mut orders = Vec::new();
+                let mut row = [[0u8; LEAVE_BYTES]; 1 << MAX_RACK_SIZE];
+                table.walk(&steps, |_, states| {
+                    let n = states.len();
+                    orders.clear();
+                    ranked.order(rack_size, states, &mut buckets, &mut orders);
+                    for (to, &state) in row.iter_mut().zip(&states[..n - 1]) {
+                        *to = ranked.leave(state).to_ne_bytes();
+                    }
+                    row[n - 1] = ranked.full[rank].to_ne_bytes();
+                    data.extend_from_slice(row[..n].as_flattened());
+                    data.extend_from_slice(&orders);
+                    end += (n * SUBRACK_BYTES) as u64;
+                    data[rank * 8..rank * 8 + 8].copy_from_slice(&end.to_ne_bytes());
+                    rank += 1;
+                });
+            }
+            None => {
+                let mut multi_leaves = klv::MultiLeaves::new();
+                let (mut keys, mut order) = (Vec::new(), Vec::new());
+                table.walk(&steps, |tally, states| {
+                    multi_leaves.init_for_rack_table(tally, klv);
+                    movegen::subrack_order(&multi_leaves, tally, &mut keys, &mut order);
+                    for value in multi_leaves.leave_values() {
+                        data.extend_from_slice(&value.to_ne_bytes());
+                    }
+                    data.extend_from_slice(&order);
+                    end += (states.len() * SUBRACK_BYTES) as u64;
+                    data[rank * 8..rank * 8 + 8].copy_from_slice(&end.to_ne_bytes());
+                    rank += 1;
+                });
+            }
+        }
+        table.data = data.into_boxed_slice();
+        table.data_start = data_start;
+        Ok(table)
     }
 
     // the table a .krt holds, its leaves gathered from klv, the leaves it was
