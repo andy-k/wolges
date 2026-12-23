@@ -1967,6 +1967,7 @@ pub struct BlankScratch<'a> {
     last_drop: [i32; MAX_LETTERS],
     num_below: [usize; MAX_LETTERS + 1],
     floors: &'a mut [(u8, i32)],
+    taken: [u8; MAX_LETTERS],
 }
 
 impl<'a> BlankScratch<'a> {
@@ -1986,6 +1987,7 @@ impl<'a> BlankScratch<'a> {
             last_drop: [0; MAX_LETTERS],
             num_below: [0; MAX_LETTERS + 1],
             floors,
+            taken: [0; MAX_LETTERS],
         }
     }
 }
@@ -2064,6 +2066,7 @@ pub fn record_blank_variants<const FLOORED: bool>(
         last_drop,
         num_below,
         floors,
+        taken,
     } = scratch;
     let mut num_runs = 0;
     let mut total_forced = 0usize;
@@ -2271,15 +2274,22 @@ pub fn record_blank_variants<const FLOORED: bool>(
     }
     .start(num_runs);
     if let Some(at) = floor_at {
-        let dearest = runs[..num_runs]
-            .iter()
-            .map(|&(_, start, count, _)| {
-                let last = usize::from(start + count) - 1;
-                placed[last].1 - if count > 1 { placed[last - 1].1 } else { 0 }
-            })
-            .max()
-            .unwrap_or(0);
-        let floor = real_score.raw() - dearest * leftover.min(n) as i32;
+        taken[..num_runs].fill(0);
+        let mut dearest = 0;
+        for _ in 0..leftover.min(n) {
+            let mut best = (i32::MIN, 0);
+            for (ri, &(_, start, count, _)) in runs[..num_runs].iter().enumerate() {
+                let left = count - taken[ri];
+                if left != 0 {
+                    let last = usize::from(start + left) - 1;
+                    let delta = placed[last].1 - if left > 1 { placed[last - 1].1 } else { 0 };
+                    best = best.max((delta, ri));
+                }
+            }
+            dearest += best.0;
+            taken[best.1] += 1;
+        }
+        let floor = real_score.raw() - dearest;
         floors[at].1 = floors[at].1.max(floor);
     }
     Ok(())
