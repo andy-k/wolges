@@ -676,6 +676,31 @@ impl<N: Node> Kwg<N> {
         bits
     }
 
+    // by node, the tiles from it to the end of its run, and those among them
+    // whose arcs end a word, into arcs and accepting, their memory kept
+    #[inline(always)]
+    pub fn fill_run_bits(&self, arcs: &mut Vec<u64>, accepting: &mut Vec<u64>) {
+        let len = self.0.len();
+        arcs.clear();
+        arcs.resize(len, 0);
+        accepting.clear();
+        accepting.resize(len, 0);
+        let mut all_acc = 0u64;
+        let mut accept_acc = 0u64;
+        for i in (0..len).rev() {
+            let node = self.0[i];
+            if node.is_end() {
+                all_acc = 0;
+                accept_acc = 0;
+            }
+            let tile_bit = 1u64 << node.tile();
+            all_acc |= tile_bit;
+            accept_acc |= tile_bit & (-i64::from(node.accepts())) as u64;
+            arcs[i] = all_acc;
+            accepting[i] = accept_acc;
+        }
+    }
+
     #[inline(always)]
     pub fn compute_letter_bits(&self) -> LetterBits {
         let len = self.0.len();

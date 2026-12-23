@@ -112,6 +112,48 @@ impl StackedStep {
         }
         bits
     }
+    // reach from the run letters of the graph's nodes (Kwg::fill_run_bits)
+    #[inline(always)]
+    pub fn reach_in<N: Node>(
+        &self,
+        graph: &Kwg<N>,
+        arcs: &[u64],
+        root_bits: u64,
+        stack: &[i32],
+    ) -> u64 {
+        let mut bits = 0;
+        if self.first >= 0 {
+            bits |= run_below(graph, arcs, self.first);
+        }
+        if self.first > 0 && graph.node_in_run(self.first).accepts() {
+            bits |= root_bits;
+        }
+        for &p in &stack[self.lo..] {
+            bits |= run_below(graph, arcs, p);
+        }
+        bits
+    }
+    // accepting from the same
+    #[inline(always)]
+    pub fn accepting_in<N: Node>(
+        &self,
+        graph: &Kwg<N>,
+        accepting: &[u64],
+        root_bits: u64,
+        stack: &[i32],
+    ) -> u64 {
+        let mut bits = 0;
+        if self.first >= 0 {
+            bits |= run_below(graph, accepting, self.first);
+        }
+        if self.first > 0 && graph.node_in_run(self.first).accepts() {
+            bits |= root_bits;
+        }
+        for &p in &stack[self.lo..] {
+            bits |= run_below(graph, accepting, p);
+        }
+        bits
+    }
     // the tiles a step can take that leave a word, a bit each
     #[inline(always)]
     pub fn accepting<N: Node>(&self, graph: &Kwg<N>, root_bits: u64, stack: &[i32]) -> u64 {
@@ -127,6 +169,14 @@ impl StackedStep {
         }
         bits
     }
+}
+
+// the tiles a run's nodes hold, from the run letters of its first node, for
+// the arcs below p
+#[inline(always)]
+fn run_below<N: Node>(graph: &Kwg<N>, bits: &[u64], p: i32) -> u64 {
+    let at = graph.node_in_run(p).arc_index();
+    if at > 0 { bits[at as usize] } else { 0 }
 }
 
 // the tiles seek finds from p, a bit each

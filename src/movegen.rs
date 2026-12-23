@@ -6431,6 +6431,8 @@ struct WoadwageScratch {
     placed: Vec<u8>,
     subsets: SubsetScratch,
     cuts: CutScratch,
+    arcs: Vec<u64>,
+    accepting: Vec<u64>,
 }
 
 impl WoadwageScratch {
@@ -6445,6 +6447,8 @@ impl WoadwageScratch {
             placed: Vec::new(),
             subsets: SubsetScratch::new(),
             cuts: CutScratch::new(),
+            arcs: Vec::new(),
+            accepting: Vec::new(),
         }
     }
 }
@@ -10074,6 +10078,8 @@ fn gen_woadwage_place_moves<
         kwg: &'a kwg::Kwg<N>,
         any_tile: u64,
         leaves: bool,
+        arcs: Vec<u64>,
+        accepting: Vec<u64>,
     }
     struct Accumulator {
         main_score: i32,
@@ -10138,6 +10144,7 @@ fn gen_woadwage_place_moves<
     fn extend<
         const LEAVES: bool,
         const BAG_TERM: bool,
+        const FAST: bool,
         CallbackType: FnMut(i8, &[u8], i32, i32) -> i32,
         N: kwg::Node,
         L: kwg::Node,
@@ -10174,7 +10181,7 @@ fn gen_woadwage_place_moves<
                     main_score: acc.main_score + env.params.face_value_scores_strip[idx as usize],
                     ..*acc
                 };
-                extend::<LEAVES, BAG_TERM, _, _, _>(env, &acc, &next, idx + 1, is_unique);
+                extend::<LEAVES, BAG_TERM, FAST, _, _, _>(env, &acc, &next, idx + 1, is_unique);
                 env.params.woadwage.stack.truncate(mark);
             }
             return;
@@ -10205,10 +10212,13 @@ fn gen_woadwage_place_moves<
             };
         if candidates != 0 {
             let stack = &env.params.woadwage.stack;
-            candidates &= if leaf {
-                state.accepting(kwg, env.root_accepting_bits, stack)
-            } else {
-                state.reach(kwg, env.root_bits, stack)
+            candidates &= match (leaf, FAST) {
+                (true, true) => {
+                    state.accepting_in(kwg, &env.accepting, env.root_accepting_bits, stack)
+                }
+                (true, false) => state.accepting(kwg, env.root_accepting_bits, stack),
+                (false, true) => state.reach_in(kwg, &env.arcs, env.root_bits, stack),
+                (false, false) => state.reach(kwg, env.root_bits, stack),
             };
         }
         let word_multiplier =
@@ -10259,7 +10269,7 @@ fn gen_woadwage_place_moves<
                 env.params.word_strip_buffer[idx as usize] = written;
                 match &stepped {
                     Some(child) => {
-                        extend::<LEAVES, BAG_TERM, _, _, _>(env, &acc, child, next, is_unique)
+                        extend::<LEAVES, BAG_TERM, FAST, _, _, _>(env, &acc, child, next, is_unique)
                     }
                     None => {
                         if !stops_walk(env.params.threshold) {
@@ -10298,7 +10308,18 @@ fn gen_woadwage_place_moves<
         kwg,
         any_tile: (u64::MAX >> (64 - alphabet.len() as u32)) & !1,
         leaves,
+        arcs: Vec::new(),
+        accepting: Vec::new(),
     };
+    let fast = env.params.is_census
+        && matches!(
+            env.params.board_snapshot.game_config.game_rules(),
+            game_config::GameRules::Woadwage
+        );
+    if fast {
+        env.arcs = std::mem::take(&mut env.params.woadwage.arcs);
+        env.accepting = std::mem::take(&mut env.params.woadwage.accepting);
+    }
     woadwage::roots(
         env.params.board_snapshot.vocab.words(),
         alphabet.len(),
@@ -10333,18 +10354,32 @@ fn gen_woadwage_place_moves<
         {
             env.idx_left = idx_l;
             env.params.woadwage.stack.clear();
-            extend::<LEAVES, BAG_TERM, _, _, _>(
-                &mut env,
-                &start,
-                &woadwage::StackedStep::new(),
-                idx_l,
-                single_tile_plays,
-            );
+            if fast {
+                extend::<LEAVES, BAG_TERM, true, _, _, _>(
+                    &mut env,
+                    &start,
+                    &woadwage::StackedStep::new(),
+                    idx_l,
+                    single_tile_plays,
+                );
+            } else {
+                extend::<LEAVES, BAG_TERM, false, _, _, _>(
+                    &mut env,
+                    &start,
+                    &woadwage::StackedStep::new(),
+                    idx_l,
+                    single_tile_plays,
+                );
+            }
             if stops_walk(env.params.threshold) {
-                return;
+                break;
             }
         }
         idx_l -= 1;
+    }
+    if fast {
+        env.params.woadwage.arcs = env.arcs;
+        env.params.woadwage.accepting = env.accepting;
     }
 }
 
@@ -14016,6 +14051,19 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             }
             None => params,
         };
+        if is_census
+            && matches!(
+                params.board_snapshot.game_config.game_rules(),
+                game_config::GameRules::Woadwage
+            )
+        {
+            let w = &mut self.working_buffer.woadwage;
+            params
+                .board_snapshot
+                .vocab
+                .words()
+                .fill_run_bits(&mut w.arcs, &mut w.accepting);
+        }
         self.working_buffer.is_census = is_census;
         self.working_buffer.no_leaves = no_leaves;
         // a census walk counts its placements from its first (SpellPart)
