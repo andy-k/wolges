@@ -124,6 +124,7 @@ pub fn build_sheet_spell_once<
     }
     let mut n_cand = 0u64;
     let mut failure = None;
+    let opening = phase == BoardPhase::Opening;
     let vocab_view = graphs.with_tables(None);
     let board_snapshot = &movegen::BoardSnapshot::new(board_tiles, game_config, &vocab_view, klv);
     // jumbled, a multiset's arrangements on a span differ only in score and in
@@ -152,14 +153,17 @@ pub fn build_sheet_spell_once<
                 if failure.is_some() {
                     return;
                 }
-                let adjustment =
+                let adjustment = if opening {
                     match opening_adjustment(phase.clone(), game_config, down, idx, word) {
                         Ok(value) => value,
                         Err(error) => {
                             failure = Some(error);
                             return;
                         }
-                    };
+                    }
+                } else {
+                    0
+                };
                 n_cand += 1;
                 let score = score + adjustment;
                 let mut present = 0u64;
@@ -214,12 +218,16 @@ pub fn build_sheet_spell_once<
                 return false;
             }
             n_cand += 1;
-            let adjustment = match opening_adjustment(phase.clone(), game_config, down, idx, word) {
-                Ok(value) => value,
-                Err(error) => {
-                    failure = Some(error);
-                    return false;
+            let adjustment = if opening {
+                match opening_adjustment(phase.clone(), game_config, down, idx, word) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        failure = Some(error);
+                        return false;
+                    }
                 }
+            } else {
+                0
             };
             if walk_scores {
                 let mut present = 0u64;
