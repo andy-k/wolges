@@ -15270,8 +15270,12 @@ where
         let key = pos.key();
         let found = self.valued.read(key, |shard| {
             shard.nodes.get(key).map(|entry| match entry {
-                &BagEntry::Valued(value, _, exact) => Ok((value, exact)),
-                BagEntry::First(play) => Err(play.clone()),
+                &BagEntry::Valued(value, _, exact)
+                    if exact || self.limits.depth.get() != COMPLETE =>
+                {
+                    Ok((value, exact))
+                }
+                BagEntry::Valued(_, play, _) | BagEntry::First(play) => Err(play.clone()),
             })
         });
         let first = match found {
@@ -15299,8 +15303,12 @@ where
         let key = pos.key();
         let found = self.valued.read(key, |shard| {
             shard.nodes.get(key).map(|entry| match entry {
-                BagEntry::Valued(_, play, exact) => (play.clone(), Some(*exact)),
-                BagEntry::First(play) => (play.clone(), None),
+                BagEntry::Valued(_, play, exact)
+                    if *exact || self.limits.depth.get() != COMPLETE =>
+                {
+                    (play.clone(), Some(*exact))
+                }
+                BagEntry::Valued(_, play, _) | BagEntry::First(play) => (play.clone(), None),
             })
         });
         let first = match found {
@@ -15533,7 +15541,9 @@ where
         }
         let key = pos.key();
         let found = (self.valued).read(key, |shard| shard.endgames.get(key).copied().flatten());
-        if let Some((value, exact)) = found {
+        if let Some((value, exact)) = found
+            && (exact || self.limits.depth.get() != COMPLETE)
+        {
             self.exact &= exact;
             return Ok(value);
         }
@@ -15574,7 +15584,9 @@ where
         }
         let key = pos.key();
         let found = (self.valued).read(key, |shard| shard.endgames.get(key).copied().flatten());
-        if let Some((value, exact)) = found {
+        if let Some((value, exact)) = found
+            && (exact || self.limits.depth.get() != COMPLETE)
+        {
             self.exact &= exact;
             return Ok((value < beta).then_some(value));
         }
@@ -17681,8 +17693,12 @@ where
         let key = info.key();
         let found = self.valued.read(key, |shard| {
             shard.infos.get(key).map(|entry| match entry {
-                &BagEntry::Valued(value, _, exact) => Ok((value, exact)),
-                BagEntry::First(play) => Err(play.clone()),
+                &BagEntry::Valued(value, _, exact)
+                    if exact || self.limits.depth.get() != COMPLETE =>
+                {
+                    Ok((value, exact))
+                }
+                BagEntry::Valued(_, play, _) | BagEntry::First(play) => Err(play.clone()),
             })
         });
         let first = match found {
