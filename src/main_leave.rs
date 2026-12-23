@@ -87,16 +87,17 @@ fn read_klv_pair_with_racks(
     path1: &str,
     racks0: Option<RackSource>,
     racks1: Option<RackSource>,
+    threads: usize,
 ) -> error::Returns<KlvPair> {
     if racks0.is_none() && racks1.is_none() {
         return read_klv_pair(game_config, path0, path1);
     }
     let same = path1 == path0 && racks1 == racks0;
-    let klv0 = std::sync::Arc::new(read_klv_with_racks(game_config, path0, racks0)?);
+    let klv0 = std::sync::Arc::new(read_klv_with_racks(game_config, path0, racks0, threads)?);
     let klv1 = if same {
         std::sync::Arc::clone(&klv0)
     } else {
-        std::sync::Arc::new(read_klv_with_racks(game_config, path1, racks1)?)
+        std::sync::Arc::new(read_klv_with_racks(game_config, path1, racks1, threads)?)
     };
     Ok((klv0, klv1))
 }
@@ -106,6 +107,7 @@ fn read_klv_with_racks(
     game_config: &game_config::GameConfig,
     path: &str,
     racks: Option<RackSource>,
+    threads: usize,
 ) -> error::Returns<klv::Klv<kwg::Node24>> {
     let klv = read_klv(game_config, path)?;
     Ok(match racks {
@@ -115,7 +117,7 @@ fn read_klv_with_racks(
             klv.with_racks(table)
         }
         Some(RackSource::Build) => {
-            let table = racks::RackTable::from_klv(&klv, game_config)?;
+            let table = racks::RackTable::from_klv(&klv, game_config, threads)?;
             klv.with_racks(table)
         }
     })
@@ -1091,6 +1093,7 @@ fn run(
                     a.racks.as_deref(),
                     a.racks_build,
                 ),
+                threads,
             )?;
             generate_autoplay_logs::<true, false, _, _>(
                 game_config,
@@ -1128,6 +1131,7 @@ fn run(
                     a.racks.as_deref(),
                     a.racks_build,
                 ),
+                threads,
             )?;
             generate_autoplay_logs::<true, true, _, _>(
                 game_config,
@@ -1165,6 +1169,7 @@ fn run(
                     a.racks.as_deref(),
                     a.racks_build,
                 ),
+                threads,
             )?;
             generate_autoplay_logs::<false, true, _, _>(
                 game_config,
@@ -1202,6 +1207,7 @@ fn run(
                     a.racks.as_deref(),
                     a.racks_build,
                 ),
+                threads,
             )?;
             generate_gilles_summary(
                 game_config,
@@ -1287,6 +1293,7 @@ fn run(
                     a.racks.as_deref(),
                     a.racks_build,
                 ),
+                threads,
             )?;
             let hasty_only = bots.iter().all(|bot| {
                 bot.hasty_throughout()
@@ -1336,6 +1343,7 @@ fn run(
                 &game_config,
                 &a.leave,
                 rack_source(None, false, a.racks.as_deref(), a.racks_build),
+                threads,
             )?;
             harvest_boards(
                 game_config,
@@ -10222,7 +10230,7 @@ WCMP_P2_SCORE 402.000000
                 harvest_boards(
                     game_config.clone(),
                     kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
-                    read_klv_with_racks(&game_config, &leaves_path, racks).unwrap(),
+                    read_klv_with_racks(&game_config, &leaves_path, racks, 1).unwrap(),
                     &boards_path,
                     HarvestParams {
                         num_games: 4,
@@ -10246,7 +10254,7 @@ WCMP_P2_SCORE 402.000000
             harvest_boards(
                 game_config.clone(),
                 kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
-                read_klv_with_racks(&game_config, &leaves_path, None).unwrap(),
+                read_klv_with_racks(&game_config, &leaves_path, None, 1).unwrap(),
                 &boards_path,
                 HarvestParams {
                     num_games: 4,
