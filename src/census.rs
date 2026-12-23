@@ -1968,6 +1968,7 @@ pub struct BlankScratch<'a> {
     num_below: [usize; MAX_LETTERS + 1],
     floors: &'a mut [(u8, i32)],
     taken: [u8; MAX_LETTERS],
+    pub at: Option<usize>,
 }
 
 impl<'a> BlankScratch<'a> {
@@ -1988,6 +1989,7 @@ impl<'a> BlankScratch<'a> {
             num_below: [0; MAX_LETTERS + 1],
             floors,
             taken: [0; MAX_LETTERS],
+            at: None,
         }
     }
 }
@@ -2067,6 +2069,7 @@ pub fn record_blank_variants<const FLOORED: bool>(
         num_below,
         floors,
         taken,
+        at,
     } = scratch;
     let mut num_runs = 0;
     let mut total_forced = 0usize;
@@ -2100,13 +2103,15 @@ pub fn record_blank_variants<const FLOORED: bool>(
     let size_start = lat.size_start(n);
 
     let floor_at = (FLOORED && total_forced == 0).then(|| {
-        let mut at = size_start;
-        let mut left = n;
-        for &(letter, _, count, _) in &runs[..num_runs] {
-            at += steps.of(letter.into(), left, count.into());
-            left -= usize::from(count);
-        }
-        at
+        at.take().unwrap_or_else(|| {
+            let mut at = size_start;
+            let mut left = n;
+            for &(letter, _, count, _) in &runs[..num_runs] {
+                at += steps.of(letter.into(), left, count.into());
+                left -= usize::from(count);
+            }
+            at
+        })
     });
 
     // what runs[..ri] add to the rank and take off the score when they hold

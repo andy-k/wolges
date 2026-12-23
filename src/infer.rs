@@ -242,6 +242,7 @@ pub fn build_sheet_spell_once<
                 {
                     return false;
                 }
+                variants.at = (!blanked).then_some(at);
             }
             let (real_score, num_placed) = play_scorer::score_and_blank_deltas_crossed(
                 board_snapshot,
