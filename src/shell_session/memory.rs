@@ -105,7 +105,7 @@ mod tests {
             ]
         );
         assert_eq!(session.table_reserve, 64 << 20);
-        assert_eq!(session.sim_memory.as_ref().unwrap().bytes, 1_500_000_000);
+        assert_eq!(session.sim_memory.as_ref().unwrap().bytes, 1500000000);
         run(&mut session, "memory sim 0").unwrap();
         assert!(session.sim_memory.is_none());
         assert!(super::read_cap(-1.0).is_err());
@@ -149,7 +149,7 @@ mod tests {
         }
         let n = typed.new_job(&super::super::Work::Sim).unwrap();
         let job = super::super::tests::job_after(&mut typed, n);
-        assert_eq!(job.sim_memory.as_ref().unwrap().bytes, 1_500_000_000);
+        assert_eq!(job.sim_memory.as_ref().unwrap().bytes, 1500000000);
         assert_eq!(job.table_reserve, 4 << 20);
         assert_eq!(job.infer_fuzz, 0.0);
         assert!(job.weigh_passes);
