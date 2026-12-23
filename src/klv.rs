@@ -2114,28 +2114,28 @@ mod tests {
     #[test]
     #[inline]
     fn a_value_is_written_in_full_with_a_point() {
-        assert_eq!(value_text(8.344_65e-7_f32), "0.000000834465");
-        assert_eq!(value_text(-1.5e-5_f32), "-0.000015");
-        assert_eq!(value_text(100.0_f32), "100.0");
-        assert_eq!(value_text(-2.025_417_3_f32), "-2.0254173");
-        assert_eq!(value_text(0.0_f32), "0.0");
-        assert_eq!(value_text(2_147_483.5_f32), "2147483.5");
+        assert_eq!(value_text(8.34465e-7f32), "0.000000834465");
+        assert_eq!(value_text(-1.5e-5f32), "-0.000015");
+        assert_eq!(value_text(100.0f32), "100.0");
+        assert_eq!(value_text(-2.0254173f32), "-2.0254173");
+        assert_eq!(value_text(0.0f32), "0.0");
+        assert_eq!(value_text(2147483.5f32), "2147483.5");
         // exactly halfway between two shortest forms: the even one
-        assert_eq!(value_text(5517.0_f32 / 128.0), "43.101562");
-        assert_eq!(value_text(1e16_f64), "10000000000000000.0");
+        assert_eq!(value_text(5517.0f32 / 128.0), "43.101562");
+        assert_eq!(value_text(1e16f64), "10000000000000000.0");
         assert_eq!(
-            value_text(-3.4e38_f32),
+            value_text(-3.4e38f32),
             "-340000000000000000000000000000000000000.0"
         );
-        assert_eq!(value_text(0.1_f64), "0.1");
-        assert_eq!(value_text(-3.0_f64), "-3.0");
+        assert_eq!(value_text(0.1f64), "0.1");
+        assert_eq!(value_text(-3.0f64), "-3.0");
         assert_eq!(value_text(f32::NAN), "NaN");
         assert_eq!(value_text(f32::NEG_INFINITY), "-inf");
         // each reads back as the same number
         for v in [
-            8.344_65e-7_f32,
-            27.360_924,
-            -2.025_417_3,
+            8.34465e-7f32,
+            27.360924,
+            -2.0254173,
             1e-30,
             3.4e38,
             5517.0 / 128.0,
@@ -2456,32 +2456,32 @@ mod tests {
             f32::NAN,
             f32::INFINITY,
             f32::NEG_INFINITY,
-            2_200_000.0,
-            -2_200_000.0,
+            2200000.0,
+            -2200000.0,
         ] {
             let bin = make_klv2(&[(&[1], 1.0), (&[2], bad)]);
             assert!(Klv::<kwg::Node22>::from_bytes_alloc(&bin).is_err(), "{bad}");
         }
-        let bin = make_klv2(&[(&[1], 2_100_000.0), (&[2], -2_100_000.0)]);
+        let bin = make_klv2(&[(&[1], 2100000.0), (&[2], -2100000.0)]);
         let klv = Klv::<kwg::Node22>::from_bytes_alloc(&bin).unwrap();
         assert_eq!(
             klv.leave_range(),
             (
-                equity::Equity::new(-2_100_000_000),
-                equity::Equity::new(2_100_000_000)
+                equity::Equity::new(-2100000000),
+                equity::Equity::new(2100000000)
             )
         );
 
         // read_leaves_alloc refuses the same, and hands the rest on as they
         // are
-        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 2_200_000.0] {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 2200000.0] {
             let bin = make_klv2(&[(&[1], 1.0), (&[2], bad)]);
             assert!(read_leaves_alloc::<kwg::Node22>(&bin).is_err(), "{bad}");
         }
-        let bin = make_klv2(&[(&[1], 2_147_483.5)]);
+        let bin = make_klv2(&[(&[1], 2147483.5)]);
         assert_eq!(
             read_leaves_alloc::<kwg::Node22>(&bin).unwrap()[0].1,
-            2_147_483.5
+            2147483.5
         );
     }
 
@@ -2524,8 +2524,8 @@ mod tests {
 
         let mut full_v = vec![0i32; lat.len()];
         for (idx, slot) in full_v.iter_mut().enumerate() {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
-            *slot = h.rem_euclid(20_000) - 5_000;
+            let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
+            *slot = h.rem_euclid(20000) - 5000;
         }
 
         let statics: Vec<i32> = (0..6i32).map(|i| -100 - i).collect();
@@ -2652,8 +2652,8 @@ mod tests {
         let add = census::AddTable::new(&lat, false);
         let mut full_v = vec![0i32; lat.len()];
         for (idx, slot) in full_v.iter_mut().enumerate() {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
-            *slot = h.rem_euclid(20_000) - 5_000;
+            let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
+            *slot = h.rem_euclid(20000) - 5000;
         }
         let ml = MultiLeaves {
             unique_tiles: vec![0u8, 1u8],
@@ -2832,7 +2832,7 @@ mod tests {
         };
         assert_eq!(
             klv.leave_range(),
-            (equity::Equity::new(-2_500), equity::Equity::new(12_345))
+            (equity::Equity::new(-2500), equity::Equity::new(12345))
         );
     }
 
