@@ -305,7 +305,7 @@ impl clap::Subcommand for Task {
 
 struct Cli {
     kbwg: bool,
-    threads: Option<std::num::NonZeroUsize>,
+    threads: Option<i64>,
     task: Task,
     game: game_args::GameArgs,
 }
@@ -315,9 +315,7 @@ impl clap::FromArgMatches for Cli {
     fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
         Ok(Self {
             kbwg: matches.get_flag("kbwg"),
-            threads: matches
-                .get_one::<std::num::NonZeroUsize>("threads")
-                .copied(),
+            threads: matches.get_one::<i64>("threads").copied(),
             task: clap::FromArgMatches::from_arg_matches(matches)?,
             game: clap::FromArgMatches::from_arg_matches(matches)?,
         })
@@ -347,8 +345,9 @@ impl clap::CommandFactory for Cli {
                 clap::Arg::new("threads")
                     .long("threads")
                     .value_name("THREADS")
-                    .value_parser(clap::value_parser!(std::num::NonZeroUsize))
-                    .help("worker threads [default: every core]"),
+                    .value_parser(clap::value_parser!(i64))
+                    .allow_negative_numbers(true)
+                    .help(wolges::parallelism::THREADS_HELP),
             );
         let command = <Task as clap::Subcommand>::augment_subcommands(command)
             .subcommand_required(true)
@@ -476,9 +475,10 @@ fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     let t0 = std::time::Instant::now();
     let game_config = cli.game.make_game_config()?;
-    let threads = cli
-        .threads
-        .map_or_else(wolges::parallelism::available, std::num::NonZeroUsize::get);
+    let threads = cli.threads.map_or_else(
+        wolges::parallelism::available,
+        wolges::parallelism::requested,
+    );
     run(cli.task, game_config, threads, cli.kbwg)?;
     writeln!(boxed_stdout_or_stderr(), "time taken: {:?}", t0.elapsed())?;
     Ok(())

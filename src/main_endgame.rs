@@ -633,8 +633,8 @@ struct Cli {
     #[arg(long, help = "generate with the lean arm")]
     #[arg(overrides_with = "lean_twin")]
     lean: bool,
-    #[arg(long, help = "worker threads [default: every core]")]
-    threads: Option<std::num::NonZeroUsize>,
+    #[arg(long, allow_negative_numbers = true, help = parallelism::THREADS_HELP)]
+    threads: Option<i64>,
     #[arg(
         long,
         value_name = "MIB",
@@ -828,7 +828,7 @@ fn main() -> error::MainReturns {
             stop: None,
         },
         reserve_table_bytes: (cli.reserve_table_mb).map_or(0, |mb| mb.saturating_mul(1 << 20)),
-        threads: (cli.threads).map_or_else(parallelism::available, std::num::NonZeroUsize::get),
+        threads: (cli.threads).map_or_else(parallelism::available, parallelism::requested),
         quiet: cli.quiet,
         scoreless: [cli.passes, cli.zeros],
         exchanges: cli.exchanges_made,

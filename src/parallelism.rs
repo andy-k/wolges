@@ -15,6 +15,22 @@ pub fn available() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
 }
 
+// the help of every --threads
+pub const THREADS_HELP: &str =
+    "worker threads: N of them, 0 every core, -N every core less N [default: every core]";
+
+// the worker threads a --threads value is: N of them, 0 every core, -N every
+// core less N (at least 1)
+#[inline]
+pub fn requested(n: i64) -> usize {
+    let all = available();
+    match n.signum() {
+        1 => n.unsigned_abs() as usize,
+        0 => all,
+        _ => all.saturating_sub(n.unsigned_abs() as usize).max(1),
+    }
+}
+
 // the active processors of the groups this program's threads may run in, or
 // None when Windows will not say, as under Wine
 #[cfg(windows)]
