@@ -43,7 +43,6 @@ impl Squares {
 
     // a square past the words in place, in the rest grown to hold it
     #[cold]
-    #[inline(never)]
     fn set_past(&mut self, w: usize, bit: usize) {
         let rest = self.rest.get_or_insert_with(|| Box::new(Rest(Vec::new())));
         let rest = &mut rest.0;

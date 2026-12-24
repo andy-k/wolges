@@ -531,8 +531,6 @@ fn wmp_read_bit_rack(
     }
 }
 
-// inlining it slows the dump
-#[inline(never)]
 fn check_wmp_buckets(
     bytes: &[u8],
     ofs: usize,
