@@ -53,23 +53,47 @@ fn read_klv_pair(
     Ok((klv0, klv1))
 }
 
-// as read_klv_pair, and with a rack table (a .krt the racks command wrote) for
-// each player that names one, racks0 player 0's and racks1 player 1's. Players
-// that read the same leaves with the same table (or none) share them, as
-// read_klv_pair shares leaves
+// where a player's rack table comes from: a .krt the racks command wrote, or
+// the player's leaves
+#[derive(PartialEq)]
+enum RackSource<'a> {
+    File(&'a str),
+    Build,
+}
+
+// a player's own file, else its own build, else the file both players' take,
+// else the build both take
+#[inline]
+fn rack_source<'a>(
+    own_file: Option<&'a str>,
+    own_build: bool,
+    file: Option<&'a str>,
+    build: bool,
+) -> Option<RackSource<'a>> {
+    own_file
+        .map(RackSource::File)
+        .or(own_build.then_some(RackSource::Build))
+        .or(file.map(RackSource::File))
+        .or(build.then_some(RackSource::Build))
+}
+
+// as read_klv_pair, and with a rack table for each player that has a source,
+// racks0 player 0's and racks1 player 1's. Players that read the same leaves
+// with the same table (or none) share them, as read_klv_pair shares leaves
 #[inline]
 fn read_klv_pair_with_racks(
     game_config: &game_config::GameConfig,
     path0: &str,
     path1: &str,
-    racks0: Option<&str>,
-    racks1: Option<&str>,
+    racks0: Option<RackSource>,
+    racks1: Option<RackSource>,
 ) -> error::Returns<KlvPair> {
     if racks0.is_none() && racks1.is_none() {
         return read_klv_pair(game_config, path0, path1);
     }
+    let same = path1 == path0 && racks1 == racks0;
     let klv0 = std::sync::Arc::new(read_klv_with_racks(game_config, path0, racks0)?);
-    let klv1 = if path1 == path0 && racks1 == racks0 {
+    let klv1 = if same {
         std::sync::Arc::clone(&klv0)
     } else {
         std::sync::Arc::new(read_klv_with_racks(game_config, path1, racks1)?)
@@ -81,13 +105,17 @@ fn read_klv_pair_with_racks(
 fn read_klv_with_racks(
     game_config: &game_config::GameConfig,
     path: &str,
-    racks: Option<&str>,
+    racks: Option<RackSource>,
 ) -> error::Returns<klv::Klv<kwg::Node24>> {
     let klv = read_klv(game_config, path)?;
     Ok(match racks {
         None => klv,
-        Some(racks) => {
+        Some(RackSource::File(racks)) => {
             let table = racks::RackTable::from_krt(&klv, &wolges::whole_file::read_whole(racks)?);
+            klv.with_racks(table)
+        }
+        Some(RackSource::Build) => {
+            let table = racks::RackTable::from_klv(&klv, game_config)?;
             klv.with_racks(table)
         }
     })
@@ -97,6 +125,9 @@ fn read_klv_with_racks(
 #[command(arg(wolges::twin!(lean, "no-lean")))]
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
 #[command(arg(wolges::twin!(no_games_log, "logs")))]
+#[command(arg(wolges::twin!(racks_build, "no-krt-build")))]
+#[command(arg(wolges::twin!(racks0_build, "no-p1-krt-build")))]
+#[command(arg(wolges::twin!(racks1_build, "no-p2-krt-build")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct SelfPlay {
     #[arg(help = "the word graph (- for stdin)")]
@@ -148,6 +179,27 @@ struct SelfPlay {
         help = "the rack table the players' leaves make (leave racks), read for each full rack in place of walking the leaves: player 2's"
     )]
     racks1: Option<String>,
+    #[arg(
+        long = "krt-build",
+        conflicts_with = "racks",
+        help = "make the rack table the players' leaves make (leave racks) from them at the start in place of reading one: both players', each but where --p1-krt-build or --p2-krt-build gives its own"
+    )]
+    #[arg(overrides_with = "racks_build_twin")]
+    racks_build: bool,
+    #[arg(
+        long = "p1-krt-build",
+        conflicts_with = "racks0",
+        help = "make the rack table the players' leaves make (leave racks) from them at the start in place of reading one: player 1's"
+    )]
+    #[arg(overrides_with = "racks0_build_twin")]
+    racks0_build: bool,
+    #[arg(
+        long = "p2-krt-build",
+        conflicts_with = "racks1",
+        help = "make the rack table the players' leaves make (leave racks) from them at the start in place of reading one: player 2's"
+    )]
+    #[arg(overrides_with = "racks1_build_twin")]
+    racks1_build: bool,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
@@ -162,6 +214,9 @@ struct SelfPlay {
 #[derive(clap::Args)]
 #[command(arg(wolges::twin!(lean, "no-lean")))]
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(arg(wolges::twin!(racks_build, "no-krt-build")))]
+#[command(arg(wolges::twin!(racks0_build, "no-p1-krt-build")))]
+#[command(arg(wolges::twin!(racks1_build, "no-p2-krt-build")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Gilles {
     #[arg(help = "the word graph (- for stdin)")]
@@ -214,6 +269,27 @@ struct Gilles {
         help = "the rack table the players' leaves make (leave racks), read for each full rack in place of walking the leaves: player 2's"
     )]
     racks1: Option<String>,
+    #[arg(
+        long = "krt-build",
+        conflicts_with = "racks",
+        help = "make the rack table the players' leaves make (leave racks) from them at the start in place of reading one: both players', each but where --p1-krt-build or --p2-krt-build gives its own"
+    )]
+    #[arg(overrides_with = "racks_build_twin")]
+    racks_build: bool,
+    #[arg(
+        long = "p1-krt-build",
+        conflicts_with = "racks0",
+        help = "make the rack table the players' leaves make (leave racks) from them at the start in place of reading one: player 1's"
+    )]
+    #[arg(overrides_with = "racks0_build_twin")]
+    racks0_build: bool,
+    #[arg(
+        long = "p2-krt-build",
+        conflicts_with = "racks1",
+        help = "make the rack table the players' leaves make (leave racks) from them at the start in place of reading one: player 2's"
+    )]
+    #[arg(overrides_with = "racks1_build_twin")]
+    racks1_build: bool,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
@@ -294,6 +370,9 @@ struct Racks {
 #[command(arg(wolges::twin!(p0_to_win, "no-p1-to-win")))]
 #[command(arg(wolges::twin!(p1_to_win, "no-p2-to-win")))]
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(arg(wolges::twin!(racks_build, "no-krt-build")))]
+#[command(arg(wolges::twin!(racks0_build, "no-p1-krt-build")))]
+#[command(arg(wolges::twin!(racks1_build, "no-p2-krt-build")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Compare {
     #[arg(help = "the word graph (- for stdin)")]
@@ -327,6 +406,27 @@ struct Compare {
         help = "read a full rack's subracks' order from this .krt the racks command wrote from the players' leaves: player 2's"
     )]
     racks1: Option<String>,
+    #[arg(
+        long = "krt-build",
+        conflicts_with = "racks",
+        help = "make a full rack's subracks' order from the players' leaves at the start in place of reading it from a file: both players'"
+    )]
+    #[arg(overrides_with = "racks_build_twin")]
+    racks_build: bool,
+    #[arg(
+        long = "p1-krt-build",
+        conflicts_with = "racks0",
+        help = "make a full rack's subracks' order from the players' leaves at the start in place of reading it from a file: player 1's"
+    )]
+    #[arg(overrides_with = "racks0_build_twin")]
+    racks0_build: bool,
+    #[arg(
+        long = "p2-krt-build",
+        conflicts_with = "racks1",
+        help = "make a full rack's subracks' order from the players' leaves at the start in place of reading it from a file: player 2's"
+    )]
+    #[arg(overrides_with = "racks1_build_twin")]
+    racks1_build: bool,
     #[arg(
         long = "p1-picker",
         value_name = "PICKER",
@@ -561,6 +661,7 @@ impl Compare {
 #[command(arg(wolges::twin!(lean, "no-lean")))]
 #[command(arg(wolges::twin!(digest, "no-digest")))]
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
+#[command(arg(wolges::twin!(racks_build, "no-krt-build")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct HarvestBoards {
     #[arg(help = "the word graph (- for stdin)")]
@@ -588,6 +689,13 @@ struct HarvestBoards {
         help = "read a full rack's subracks' order from this .krt the racks command wrote from the leaves"
     )]
     racks: Option<String>,
+    #[arg(
+        long = "krt-build",
+        conflicts_with = "racks",
+        help = "make a full rack's subracks' order from the leaves at the start in place of reading it from a file"
+    )]
+    #[arg(overrides_with = "racks_build_twin")]
+    racks_build: bool,
     #[arg(
         long,
         help = "write no fens, only one line: the boards, games, plies (all, then game by game), and the FNV-1a 64 of the fens"
@@ -971,8 +1079,18 @@ fn run(
                 &game_config,
                 &a.leave0,
                 &a.leave1,
-                a.racks0.as_deref().or(a.racks.as_deref()),
-                a.racks1.as_deref().or(a.racks.as_deref()),
+                rack_source(
+                    a.racks0.as_deref(),
+                    a.racks0_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
+                rack_source(
+                    a.racks1.as_deref(),
+                    a.racks1_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
             )?;
             generate_autoplay_logs::<true, false, _, _>(
                 game_config,
@@ -998,8 +1116,18 @@ fn run(
                 &game_config,
                 &a.leave0,
                 &a.leave1,
-                a.racks0.as_deref().or(a.racks.as_deref()),
-                a.racks1.as_deref().or(a.racks.as_deref()),
+                rack_source(
+                    a.racks0.as_deref(),
+                    a.racks0_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
+                rack_source(
+                    a.racks1.as_deref(),
+                    a.racks1_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
             )?;
             generate_autoplay_logs::<true, true, _, _>(
                 game_config,
@@ -1025,8 +1153,18 @@ fn run(
                 &game_config,
                 &a.leave0,
                 &a.leave1,
-                a.racks0.as_deref().or(a.racks.as_deref()),
-                a.racks1.as_deref().or(a.racks.as_deref()),
+                rack_source(
+                    a.racks0.as_deref(),
+                    a.racks0_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
+                rack_source(
+                    a.racks1.as_deref(),
+                    a.racks1_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
             )?;
             generate_autoplay_logs::<false, true, _, _>(
                 game_config,
@@ -1052,8 +1190,18 @@ fn run(
                 &game_config,
                 &a.leave0,
                 &a.leave1,
-                a.racks0.as_deref().or(a.racks.as_deref()),
-                a.racks1.as_deref().or(a.racks.as_deref()),
+                rack_source(
+                    a.racks0.as_deref(),
+                    a.racks0_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
+                rack_source(
+                    a.racks1.as_deref(),
+                    a.racks1_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
             )?;
             generate_gilles_summary(
                 game_config,
@@ -1127,8 +1275,18 @@ fn run(
                 &game_config,
                 &a.klv0,
                 &a.klv1,
-                a.racks0.as_deref().or(a.racks.as_deref()),
-                a.racks1.as_deref().or(a.racks.as_deref()),
+                rack_source(
+                    a.racks0.as_deref(),
+                    a.racks0_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
+                rack_source(
+                    a.racks1.as_deref(),
+                    a.racks1_build,
+                    a.racks.as_deref(),
+                    a.racks_build,
+                ),
             )?;
             let hasty_only = bots.iter().all(|bot| {
                 bot.hasty_throughout()
@@ -1174,7 +1332,11 @@ fn run(
         }
         Task::HarvestBoards(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
-            let klv = read_klv_with_racks(&game_config, &a.leave, a.racks.as_deref())?;
+            let klv = read_klv_with_racks(
+                &game_config,
+                &a.leave,
+                rack_source(None, false, a.racks.as_deref(), a.racks_build),
+            )?;
             harvest_boards(
                 game_config,
                 kwg,
@@ -10056,7 +10218,7 @@ WCMP_P2_SCORE 402.000000
         std::fs::write(&racks_path, table).unwrap();
         let boards_path = format!("{dir}/boards");
         for lean in [false, true] {
-            let boards = |racks: Option<&str>| {
+            let boards = |racks: Option<RackSource>| {
                 harvest_boards(
                     game_config.clone(),
                     kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),
@@ -10076,7 +10238,11 @@ WCMP_P2_SCORE 402.000000
             };
             let walked = boards(None);
             assert!(walked.contains(char::is_alphabetic), "lean {lean}");
-            assert_eq!(boards(Some(racks_path.as_str())), walked, "lean {lean}");
+            assert_eq!(
+                boards(Some(RackSource::File(racks_path.as_str()))),
+                walked,
+                "lean {lean}"
+            );
             harvest_boards(
                 game_config.clone(),
                 kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap(),

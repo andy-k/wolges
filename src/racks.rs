@@ -401,6 +401,16 @@ impl RackTable {
         done
     }
 
+    // the table write_krt's .krt of these leaves holds, made in memory
+    pub fn from_klv<L: kwg::Node>(
+        klv: &klv::Klv<L>,
+        game_config: &game_config::GameConfig,
+    ) -> error::Returns<Self> {
+        let mut krt = Vec::new();
+        Self::write_krt(klv, game_config, &mut krt)?;
+        Ok(Self::from_krt(klv, &krt))
+    }
+
     // the table a .krt holds, its leaves gathered from klv, the leaves it was
     // written from
     pub fn from_krt<L: kwg::Node>(klv: &klv::Klv<L>, krt: &[u8]) -> Self {
