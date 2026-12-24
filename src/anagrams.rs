@@ -2,8 +2,8 @@
 
 use super::{alphagram, error, game_config, kwg};
 
-const FILTER_BLOCK_BITS: usize = 512;
-const FILTER_BLOCK_WORDS: usize = FILTER_BLOCK_BITS / 64;
+const FILTER_BLOCK_BITS: usize = crate::CACHE_LINE_BYTES * u8::BITS as usize;
+const FILTER_BLOCK_WORDS: usize = FILTER_BLOCK_BITS / u64::BITS as usize;
 const FILTER_BLOCK_SHIFT: u32 = FILTER_BLOCK_BITS.trailing_zeros();
 // two probes a key: fewer cost more in false hits, more cost more to probe
 const FILTER_PROBES: usize = 2;
