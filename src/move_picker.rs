@@ -168,7 +168,7 @@ fn rollout_objective<
     graphs: &'_ movegen::Vocab<N>,
     klv: &klv::Klv<L>,
     (play, challenged_off): (&movegen::Play, bool),
-    table: Option<&win_pct::WinPctTable>,
+    (table, to_win): (Option<&win_pct::WinPctTable>, bool),
 ) -> error::Returns<(f64, i32, f64)> {
     let game_ended = match (LEAN, challenged_off) {
         (true, true) => simmer.simulate_lean_challenged_off(game_config, graphs, klv)?,
@@ -177,7 +177,7 @@ fn rollout_objective<
         (false, false) => simmer.simulate(game_config, graphs, klv, play)?,
     };
     let final_spread = simmer.final_equity_spread()?;
-    let win_prob = if simmer.wants_win_prob() {
+    let win_prob = if to_win || simmer.wants_win_prob() {
         simmer.compute_win_prob(game_ended, final_spread, table)?
     } else {
         0.0
@@ -185,7 +185,11 @@ fn rollout_objective<
     let sim_spread = final_spread
         .checked_sub(simmer.initial_score_spread)
         .ok_or("score overflow")?;
-    let objective = simmer::sim_objective(sim_spread, win_prob, simmer.win_prob_weightage());
+    let objective = if to_win {
+        win_prob
+    } else {
+        simmer::sim_objective(sim_spread, win_prob, simmer.win_prob_weightage())
+    };
 
     Ok((objective, sim_spread, win_prob))
 }
@@ -516,6 +520,7 @@ pub struct Simmer<
     behind: Vec<bool>,     // scratch its looks and changes use
     spare_state: game_state::GameState,
     spare_packed: Vec<simmer::KeptLeaves>,
+    to_win: bool, // wins first, then the spread
 }
 
 // what a sim's late graph is pruned with, kept from one decision to the next:
@@ -582,6 +587,7 @@ struct Job {
     lean: bool,
     plies: usize,
     memory: Option<endgame::MemoryLimit>,
+    to_win: bool,
 }
 
 // a sim thread: where its jobs go, where it says each is done, and what it
@@ -653,15 +659,16 @@ impl SimRows {
         &mut self,
         memory: Option<&endgame::MemoryLimit>,
         size: usize,
+        to_win: bool,
     ) -> bool {
         let room = |list: &mut Vec<f64>| {
             endgame::room_in(memory, list, size.saturating_sub(list.len())).is_ok()
         };
         let num_plies = size.saturating_sub(self.num_plies.len());
         room(&mut self.objective)
+            && (!(OBSERVE || to_win) || room(&mut self.equity))
             && (!OBSERVE
-                || (room(&mut self.equity)
-                    && room(&mut self.win_rate)
+                || (room(&mut self.win_rate)
                     && room(&mut self.points)
                     && room(&mut self.leaves)
                     && endgame::room_in(memory, &mut self.num_plies, num_plies).is_ok()))
@@ -699,6 +706,7 @@ struct RowsOf<'a, 'g, N: kwg::Node, L: kwg::Node> {
     memory: Option<endgame::MemoryLimit>, // what the program stays within
     plies: usize,                         // the most plies a row lists
     part: (u64, u64),                     // which part of how many the sim is
+    to_win: bool,                         // its objective the chance to win
 }
 
 impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
@@ -718,7 +726,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 late,
                 self.klv,
                 (play, false),
-                self.win_pct_table,
+                (self.win_pct_table, self.to_win),
             ),
             None => rollout_objective::<LEAN, _, _, _>(
                 simmer,
@@ -726,7 +734,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 self.graphs,
                 self.klv,
                 (play, false),
-                self.win_pct_table,
+                (self.win_pct_table, self.to_win),
             ),
         })
     }
@@ -776,8 +784,10 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 && let Some(Some(row)) = simmer.exact_row(play)
             {
                 rows.objective.push(row.objective);
-                if OBSERVE {
+                if OBSERVE || self.to_win {
                     rows.equity.push(row.equity);
+                }
+                if OBSERVE {
                     rows.win_rate.push(row.win_rate);
                     rows.points.push(row.points);
                     rows.leaves.push(row.leaves);
@@ -792,7 +802,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                     late,
                     self.klv,
                     (play, challenged_off),
-                    self.win_pct_table,
+                    (self.win_pct_table, self.to_win),
                 )?,
                 None => rollout_objective::<LEAN, _, _, _>(
                     simmer,
@@ -800,12 +810,14 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                     self.graphs,
                     self.klv,
                     (play, challenged_off),
-                    self.win_pct_table,
+                    (self.win_pct_table, self.to_win),
                 )?,
             };
             rows.objective.push(value);
-            if OBSERVE {
+            if OBSERVE || self.to_win {
                 rows.equity.push(simmer::spread_points(sim_spread));
+            }
+            if OBSERVE {
                 rows.win_rate.push(win_prob);
                 let (points, leaves) = simmer.final_spread_and_leaves()?;
                 let points =
@@ -848,7 +860,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
     ) -> error::Returns<()> {
         rows.clear();
         let size = (hi - lo) as usize * plays.len();
-        if !rows.room_for::<OBSERVE>(self.memory.as_ref(), size) {
+        if !rows.room_for::<OBSERVE>(self.memory.as_ref(), size, self.to_win) {
             return Err(out_of_memory());
         }
         simmer.begin_within(self.memory.clone());
@@ -914,7 +926,7 @@ pub fn is_out_of_memory(e: &error::BoxAnyError) -> bool {
 fn take_rows<const OBSERVE: bool>(
     candidates: &mut [Candidate],
     rows: &SimRows,
-    (iterations, rack_size): (usize, usize),
+    (iterations, rack_size, to_win): (usize, usize, bool),
     memory: Option<&endgame::MemoryLimit>,
     offsets: &mut Vec<usize>,
 ) -> error::Returns<()> {
@@ -950,8 +962,10 @@ fn take_rows<const OBSERVE: bool>(
         for k in (candidate_index..size).step_by(num_candidates) {
             candidate.stats.update(rows.objective[k]);
             candidate.objectives.push(rows.objective[k]);
-            if OBSERVE {
+            if OBSERVE || to_win {
                 candidate.equity_stats.update(rows.equity[k]);
+            }
+            if OBSERVE {
                 candidate.win_rate_stats.update(rows.win_rate[k]);
                 candidate.wins.push(rows.win_rate[k]);
                 candidate.equities.push(rows.equity[k]);
@@ -1166,6 +1180,7 @@ pub struct OpenRun<'a> {
     pub endgame_search: Option<simmer::EndgameSearch>,
     pub emptying_search: Option<simmer::EmptyingSearch>,
     pub exact_emptying: bool,
+    pub to_win: bool,
 }
 
 pub struct SimmerParams<'a> {
@@ -1181,6 +1196,7 @@ pub struct SimmerParams<'a> {
     pub endgame_search: Option<simmer::EndgameSearch>,
     pub emptying_search: Option<simmer::EmptyingSearch>,
     pub exact_emptying: bool, // simmer::RolloutPolicy's
+    pub to_win: bool,         // wins first, then the spread
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
@@ -1228,6 +1244,7 @@ impl<
             endgame_search,
             emptying_search,
             exact_emptying,
+            to_win,
         } = params;
         let run = OpenRun {
             sim_threads,
@@ -1240,6 +1257,7 @@ impl<
             endgame_search,
             emptying_search,
             exact_emptying,
+            to_win,
         };
         Self::made(
             (game_config, vocab, klv),
@@ -1339,6 +1357,7 @@ impl<
             behind: Vec::new(),
             spare_state: game_state::GameState::new(game_config),
             spare_packed: Vec::new(),
+            to_win: params.to_win,
         }
     }
 
@@ -1726,6 +1745,21 @@ fn best_first(
 #[inline(always)]
 fn top_candidate_play_index_by_mean(candidates: &[Candidate]) -> usize {
     candidates[leading(candidates)].play_index
+}
+
+// the play of the most wins, then the best mean spread, then the first, of
+// those rolled out; else the first's
+#[inline(always)]
+fn top_candidate_play_index_to_win(candidates: &[Candidate]) -> usize {
+    let ahead = |a: &Candidate, b: &Candidate| {
+        (a.stats.mean().total_cmp(&b.stats.mean()))
+            .then(a.equity_stats.mean().total_cmp(&b.equity_stats.mean()))
+            .is_gt()
+    };
+    (candidates.iter().filter(|c| rolled_out(c)))
+        .reduce(|top, c| if ahead(c, top) { c } else { top })
+        .unwrap_or(&candidates[0])
+        .play_index
 }
 
 #[inline(always)]
@@ -3165,6 +3199,7 @@ impl<
             memory: memory.clone(),
             plies: self.num_sim_plies.unwrap_or(usize::MAX),
             part: (self.part, self.parts),
+            to_win: self.to_win,
         };
         let rack_size = usize::from(self.game_config.rack_size());
         let result = (|| -> error::Returns<()> {
@@ -3183,7 +3218,7 @@ impl<
                 take_rows::<OBSERVE>(
                     &mut candidates,
                     &rows,
-                    (1, rack_size),
+                    (1, rack_size, self.to_win),
                     memory.as_ref(),
                     &mut self.ply_offsets,
                 )?;
@@ -3326,6 +3361,7 @@ impl<
             memory: self.memory.clone(),
             plies: self.num_sim_plies.unwrap_or(usize::MAX),
             part: (self.part, self.parts),
+            to_win: self.to_win,
         }
     }
 
@@ -3357,6 +3393,7 @@ impl<
                 .map(|candidate| candidate.play_index)
                 .eq(block.plays.iter().copied())
             || rows.objective.len() != size
+            || ((OBSERVE || self.to_win) && rows.equity.len() != size)
             || (OBSERVE
                 && (rows.equity.len() != size
                     || rows.win_rate.len() != size
@@ -3372,7 +3409,7 @@ impl<
         take_rows::<OBSERVE>(
             &mut self.candidates,
             rows,
-            (more, rack_size),
+            (more, rack_size, self.to_win),
             self.memory.as_ref(),
             &mut self.ply_offsets,
         )?;
@@ -3422,6 +3459,7 @@ impl<
                 memory: self.memory.clone(),
                 plies: self.num_sim_plies.unwrap_or(usize::MAX),
                 part: (self.part, self.parts),
+                to_win: self.to_win,
             };
             for candidate in &self.candidates {
                 let play = &move_generator.plays[candidate.play_index].play;
@@ -3479,6 +3517,7 @@ impl<
                         lean: self.lean,
                         plies: self.num_sim_plies.unwrap_or(usize::MAX),
                         memory: self.memory.clone(),
+                        to_win: self.to_win,
                     };
                     if job_tx.send(job).is_err() {
                         broken = true;
@@ -3502,7 +3541,10 @@ impl<
                 // first's next rows replace them all), within the memory limit
                 let mut first = workers[0].2.lock().map_err(|_| stopped())?;
                 let size = (block.hi - block.lo) as usize * block.plays.len();
-                if !first.1.room_for::<OBSERVE>(self.memory.as_ref(), size) {
+                if !first
+                    .1
+                    .room_for::<OBSERVE>(self.memory.as_ref(), size, self.to_win)
+                {
                     return Err(out_of_memory());
                 }
                 for (_, _, later, ..) in &workers[1..] {
@@ -3574,6 +3616,7 @@ impl<
                         memory: job.memory,
                         plies: job.plies,
                         part: job.part,
+                        to_win: job.to_win,
                     };
                     let (lo, hi) = (job.lo, job.hi);
                     if job.lean {
@@ -4524,6 +4567,8 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                 }
                 let winner_play_index = if simmer.turn_time.is_some() && simmer.iters_done == 0 {
                     0
+                } else if simmer.to_win {
+                    top_candidate_play_index_to_win(&simmer.candidates)
                 } else {
                     top_candidate_play_index_by_mean(&simmer.candidates)
                 };
@@ -4695,6 +4740,7 @@ pub fn player_picker<
         endgame_search,
         emptying_search,
         exact_emptying,
+        to_win,
     } = simmer_params;
     match (picker.clone(), positional) {
         (PlayerPicker::Hasty, None) => MovePicker::Hasty,
@@ -4730,6 +4776,7 @@ pub fn player_picker<
                     endgame_search,
                     emptying_search,
                     exact_emptying,
+                    to_win,
                 },
                 simmer::DefaultRng::seed_from_u64(0),
             );
@@ -4957,6 +5004,7 @@ impl BotArgs {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    to_win: false,
                 },
                 deft_window: self.deft_window()?,
             },
@@ -5484,6 +5532,22 @@ mod tests {
         candidate
     }
 
+    #[test]
+    #[inline]
+    fn to_win_takes_the_most_wins_then_the_best_spread_then_the_first() {
+        let candidates = [(1.0, 5.0), (1.0, 9.0), (0.5, 50.0), (1.0, 9.0)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(wins, spread))| {
+                let mut candidate = candidate_from(i, &[wins, wins]);
+                candidate.equity_stats = stats_from(&[spread, spread]);
+                candidate
+            })
+            .chain([candidate_from(4, &[])])
+            .collect::<Vec<_>>();
+        assert_eq!(top_candidate_play_index_to_win(&candidates), 1);
+    }
+
     #[inline]
     fn best_retired_share(k: usize, gap: f64, budget: u64, decisions: u64) -> f64 {
         let z = paired_z(budget);
@@ -5752,6 +5816,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    to_win: false,
                 },
             )
             .unwrap();
@@ -5873,6 +5938,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    to_win: false,
                 },
             )
             .unwrap();
@@ -5948,6 +6014,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    to_win: false,
                 },
             )
             .unwrap();
@@ -6031,6 +6098,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                to_win: false,
             },
         )
         .unwrap();
@@ -6125,6 +6193,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    to_win: false,
                 },
             )
             .unwrap();
@@ -6239,6 +6308,7 @@ mod tests {
                         plies,
                     }),
                     exact_emptying: false,
+                    to_win: false,
                 },
             )
             .unwrap();
@@ -6367,6 +6437,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    to_win: false,
                 },
             )
             .unwrap();
@@ -6442,6 +6513,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    to_win: false,
                 },
             )
             .unwrap();
@@ -6541,6 +6613,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    to_win: false,
                 },
             )
             .unwrap();
@@ -6621,6 +6694,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                to_win: false,
             },
         )
         .unwrap();
@@ -6798,6 +6872,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                to_win: false,
             },
         )
         .unwrap();
@@ -6888,6 +6963,7 @@ mod tests {
             endgame_search: None,
             emptying_search: None,
             exact_emptying: false,
+            to_win: false,
         };
 
         // the leaves are the inference's own, as the shell asks for them
@@ -7014,6 +7090,7 @@ mod tests {
             endgame_search: None,
             emptying_search: None,
             exact_emptying: false,
+            to_win: false,
         };
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut pickers = [0, 1].map(|_| {
@@ -8716,6 +8793,7 @@ mod tests {
             endgame_search: None,
             emptying_search: None,
             exact_emptying: false,
+            to_win: false,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let vocab_view =
@@ -8792,6 +8870,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                to_win: false,
             };
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut simmer =
@@ -9003,6 +9082,7 @@ mod tests {
             memory: None,
             plies: usize::MAX,
             part: (0, 1),
+            to_win: false,
         };
         let policy = |exact_emptying| simmer::RolloutPolicy {
             positional: None,
@@ -9135,7 +9215,7 @@ mod tests {
                         &graphs,
                         &klv,
                         (play, false),
-                        None,
+                        (None, false),
                     )
                     .unwrap();
                     match one.final_equity_spread().unwrap().signum() {
