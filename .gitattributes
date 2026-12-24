@@ -1,3 +1,4 @@
+.github/*.sh text eol=lf
 src/alphabets/english.txt text eol=lf
 src/movegen-corpus-baseline.txt text eol=lf
 src/movegen-sweep-baseline.txt text eol=lf
