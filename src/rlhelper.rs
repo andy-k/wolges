@@ -50,7 +50,7 @@ impl MyHelper {
         }
         if from == start {
             pairs.append(&mut paths);
-            pairs.sort_by(|a, b| a.display.cmp(&b.display));
+            pairs.sort_unstable_by(|a, b| a.display.cmp(&b.display));
             pairs.dedup_by(|a, b| a.display == b.display);
         }
         Ok((start, pairs))
