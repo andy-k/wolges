@@ -63,8 +63,7 @@ impl<S: AsRef<str>> std::fmt::Display for Quoted<S> {
     }
 }
 
-// a word as sh reads it back: as it is when every byte is a letter, a digit,
-// or one of _-./,:+@%=, else in double quotes, a backslash before each \, ",
+// a word as sh reads it back: in double quotes, a backslash before each \, ",
 // $, and `, every other character as it is, and a byte that is not UTF-8
 // written $'\xhh' between the quoted runs; "" for no word at all
 pub struct ShellWord<S>(pub S);
@@ -75,10 +74,6 @@ impl<S: AsRef<std::ffi::OsStr>> std::fmt::Display for ShellWord<S> {
         let bytes = self.0.as_ref().as_encoded_bytes();
         if bytes.is_empty() {
             return f.write_str("\"\"");
-        }
-        let plain = |b: u8| b.is_ascii_alphanumeric() || b"_-./,:+@%=".contains(&b);
-        if bytes.iter().all(|&b| plain(b)) {
-            return bytes.iter().try_for_each(|&b| f.write_char(char::from(b)));
         }
         let mut quoted = false;
         for chunk in bytes.utf8_chunks() {
@@ -137,10 +132,10 @@ mod tests {
     use super::ShellWord;
 
     #[test]
-    fn a_shell_word_is_quoted_only_where_sh_needs_it() {
+    fn a_shell_word_is_always_quoted() {
         let shown = |word: &str| ShellWord(word).to_string();
-        assert_eq!(shown("ann"), "ann");
-        assert_eq!(shown("dir/a-1.txt"), "dir/a-1.txt");
+        assert_eq!(shown("ann"), r#""ann""#);
+        assert_eq!(shown("dir/a-1.txt"), r#""dir/a-1.txt""#);
         assert_eq!(shown(""), r#""""#);
         assert_eq!(shown("Ann Lee"), r#""Ann Lee""#);
         assert_eq!(shown("a'b"), r#""a'b""#);

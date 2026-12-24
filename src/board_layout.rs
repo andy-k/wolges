@@ -1491,7 +1491,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("super is not a readable file"),
+            unread.starts_with("\"super\" is not a readable file"),
             "{unread}"
         );
         let unparsed =
@@ -1499,6 +1499,6 @@ mod tests {
                 .err()
                 .unwrap()
                 .to_string();
-        assert!(unparsed.starts_with("starless.txt: "), "{unparsed}");
+        assert!(unparsed.starts_with("\"starless.txt\": "), "{unparsed}");
     }
 }

@@ -1867,7 +1867,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "quote TEXT",
-                "print TEXT, the rest of the line as typed, as one word the shell (and sh) reads back whole, to copy into a command: as it is if every character is a letter, a digit, or one of _-./,:+@%=, else in double quotes with a backslash before each \\, \", $, and ` (quote C:\\some dir\\r1.gcg prints \"C:\\\\some dir\\\\r1.gcg\")",
+                "print TEXT, the rest of the line as typed, as one word the shell (and sh) reads back whole, to copy into a command: in double quotes with a backslash before each \\, \", $, and ` (quote C:\\some dir\\r1.gcg prints \"C:\\\\some dir\\\\r1.gcg\")",
             ),
             ("pwd", "say the shell's current directory"),
             (
@@ -9068,8 +9068,9 @@ pub fn quote_text(line: &str) -> Option<&str> {
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())
 }
 
-// words as a line holds them for the shell to split back into them, each
-// quoted as error::ShellWord quotes it, a space between them
+// words as a line holds them for the shell to split back into them, a space
+// between them: each as it is where every byte is a letter, a digit, or one of
+// _-./,:+@%=, else quoted as error::ShellWord quotes it
 pub(crate) fn line_of(words: &[String]) -> String {
     use std::fmt::Write as _;
     let mut line = String::new();
@@ -9077,7 +9078,12 @@ pub(crate) fn line_of(words: &[String]) -> String {
         if !line.is_empty() {
             line.push(' ');
         }
-        write!(line, "{}", error::ShellWord(word)).ok();
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"_-./,:+@%=".contains(&b);
+        if !word.is_empty() && word.bytes().all(plain) {
+            line.push_str(word);
+        } else {
+            write!(line, "{}", error::ShellWord(word)).ok();
+        }
     }
     line
 }
@@ -9841,10 +9847,13 @@ pub(crate) mod tests {
         run(&mut session, "preset").unwrap();
         assert!(std::sync::Arc::ptr_eq(&session.game_config, &english));
         for (line, why) in [
-            ("preset --file english", "english is not a readable file"),
+            (
+                "preset --file english",
+                "\"english\" is not a readable file",
+            ),
             (
                 "preset --file=english --rules jumbled",
-                "english is not a readable file",
+                "\"english\" is not a readable file",
             ),
             (
                 "preset no-such-file-of-wolges.txt",
@@ -9856,7 +9865,7 @@ pub(crate) mod tests {
             ),
             (
                 "preset english --tiles-file english",
-                "english is not a readable file",
+                "\"english\" is not a readable file",
             ),
             (
                 "preset english --tiles ~no-such-file-of-wolges.txt",
@@ -9864,7 +9873,7 @@ pub(crate) mod tests {
             ),
             (
                 "preset english --board-file super",
-                "super is not a readable file",
+                "\"super\" is not a readable file",
             ),
             (
                 "preset english --board round",
@@ -12356,8 +12365,8 @@ pub(crate) mod tests {
         assert_eq!(
             log_of(&second)[1..3],
             [
-                r#"nick 1 "player 1" --nick p1"#,
-                r#"nick 2 "player 2" --nick p2"#
+                r#"nick 1 "player 1" --nick "p1""#,
+                r#"nick 2 "player 2" --nick "p2""#
             ]
         );
         assert_eq!(log_of(&second).len(), 3 + 2 * 5 + 2);
@@ -16600,7 +16609,7 @@ pub(crate) mod tests {
             ),
             (
                 &format!("preset super-english --tiles-file {tiles}")[..],
-                format!("tiles-file {tiles}"),
+                format!("tiles-file {}", error::ShellWord(&tiles)),
             ),
         ]
         .into_iter()

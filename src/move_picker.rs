@@ -5192,15 +5192,17 @@ mod tests {
             "deft --window 2.5",
             "simmer --iters 500 --endgame solve",
             concat!(
-                "simmer-dynamic-root --winpct w.csv --plies 2 --iters 9 --time-ms 5",
+                "simmer-dynamic-root --winpct \"w.csv\" --plies 2 --iters 9 --time-ms 5",
                 " --rollout-pool --preempty --preempty-final",
-                " --positional v.txt --endgame hasty --tilt -5",
+                " --positional \"v.txt\" --endgame hasty --tilt -5",
             ),
         ] {
-            let parsed = bot(&words.split(' ').collect::<Vec<_>>()).unwrap();
+            let split = |line: &str| shell_words::split(line).unwrap();
+            let parsed = bot(&split(words).iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
             assert_eq!(parsed.words(), words);
+            let again = split(&parsed.words());
             assert_eq!(
-                bot(&parsed.words().split(' ').collect::<Vec<_>>())
+                bot(&again.iter().map(String::as_str).collect::<Vec<_>>())
                     .unwrap()
                     .words(),
                 parsed.words()
