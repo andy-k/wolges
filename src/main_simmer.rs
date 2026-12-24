@@ -3,7 +3,7 @@
 use std::io::Write;
 use wolges::{
     alphabet, bites, build, display, equity, error, fash, game_config, game_state, klv, kwg,
-    move_picker, movegen, racks, simmer,
+    move_picker, movegen, racks, simmer, text,
 };
 
 // its counting allocator and --max-memory; its endgame watching goes unused
@@ -261,18 +261,22 @@ fn simulate(
     let expected_dim = game_config.board_layout().dim();
     if question.board_tiles.len() != expected_dim.rows as usize {
         wolges::return_error!(format!(
-            "board: need {} rows, found {} rows",
+            "board: need {} {}, found {} {}",
             expected_dim.rows,
+            text::plural(expected_dim.rows, "row", "rows"),
             question.board_tiles.len(),
+            text::plural(question.board_tiles.len(), "row", "rows"),
         ));
     }
     for (row_num, row) in (0..).zip(question.board_tiles.iter()) {
         if row.len() != expected_dim.cols as usize {
             wolges::return_error!(format!(
-                "board row {} (0-based): need {} cols, found {} cols",
+                "board row {} (0-based): need {} {}, found {} {}",
                 row_num,
                 expected_dim.cols,
+                text::plural(expected_dim.cols, "col", "cols"),
                 row.len(),
+                text::plural(row.len(), "col", "cols"),
             ));
         }
     }
@@ -355,8 +359,9 @@ fn simulate(
     )?;
     writeln!(
         std::io::stdout(),
-        "word_prune: {} words",
-        set_of_words.len()
+        "word_prune: {} {}",
+        set_of_words.len(),
+        text::plural(set_of_words.len(), "word", "words")
     )?;
     let mut vec_of_words = set_of_words.into_iter().collect::<Vec<_>>();
     vec_of_words.sort_unstable();

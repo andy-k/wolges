@@ -4,7 +4,7 @@ use rand::prelude::*;
 use std::io::Write;
 use wolges::{
     display, equity, error, game_config, game_state, kibitzer, klv, kwg, move_filter, move_picker,
-    movegen, play_scorer,
+    movegen, play_scorer, text,
 };
 
 mod game_args;
@@ -307,7 +307,12 @@ fn answer<N: kwg::Node + Send + Sync + 'static>(
             &game_state.current_player().rack,
         )?;
         let plays = &move_generator.plays;
-        writeln!(std::io::stdout(), "found {} moves", plays.len())?;
+        writeln!(
+            std::io::stdout(),
+            "found {} {}",
+            plays.len(),
+            text::plural(plays.len(), "move", "moves")
+        )?;
         for play in plays.iter() {
             writeln!(
                 std::io::stdout(),
@@ -328,7 +333,12 @@ fn answer<N: kwg::Node + Send + Sync + 'static>(
     })?;
     let plays = &move_generator.plays;
 
-    writeln!(std::io::stdout(), "found {} moves", plays.len())?;
+    writeln!(
+        std::io::stdout(),
+        "found {} {}",
+        plays.len(),
+        text::plural(plays.len(), "move", "moves")
+    )?;
     let mut ps = play_scorer::PlayScorer::new();
     for play in plays.iter() {
         writeln!(

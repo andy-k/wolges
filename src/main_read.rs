@@ -2122,7 +2122,8 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             write_out(&out, &ret)?;
             writeln!(
                 boxed_stdout_or_stderr(),
-                "each bucket has at most {max_bucket_size} values"
+                "each bucket has at most {max_bucket_size} {}",
+                text::plural(max_bucket_size, "value", "values")
             )?;
             Ok(())
         }
@@ -3034,8 +3035,11 @@ fn kwg_hitcheck(
 
     writeln!(
         ret,
-        "cache: {} misses, {} prefetches",
-        c.misses, c.prefetches
+        "cache: {} {}, {} {}",
+        c.misses,
+        text::plural(c.misses, "miss", "misses"),
+        c.prefetches,
+        text::plural(c.prefetches, "prefetch", "prefetches")
     )?;
 
     Ok(())

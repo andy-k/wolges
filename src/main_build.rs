@@ -372,7 +372,8 @@ fn refuse_a_wider_graph<N: kwg::Node>(
         return Ok(());
     }
     wolges::return_error!(format!(
-        "{kwg_path} has tiles past these {alphabet_len} tiles",
+        "{kwg_path} has tiles past these {alphabet_len} {}",
+        text::plural(alphabet_len, "tile", "tiles"),
     ));
 }
 
@@ -855,7 +856,8 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             let mut out = make_writer(&args.out)?;
             writeln!(
                 boxed_stdout_or_stderr(),
-                "blended {in_both} leaves at weight {weight}, kept {} found only in {} and {} found only in {}",
+                "blended {in_both} {} at weight {weight}, kept {} found only in {} and {} found only in {}",
+                text::plural(in_both, "leave", "leaves"),
                 num_a - in_both,
                 args.a,
                 num_b - in_both,
