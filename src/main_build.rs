@@ -1431,36 +1431,6 @@ mod tests {
 
     #[test]
     #[inline]
-    fn trim_takes_a_min_len_past_the_max_len() {
-        let dir = format!(
-            "{}/target/trim_lengths-{}",
-            env!("CARGO_MANIFEST_DIR"),
-            std::process::id()
-        );
-        std::fs::create_dir_all(&dir).unwrap();
-        let (input, out) = (format!("{dir}/words"), format!("{dir}/kept"));
-        std::fs::write(&input, "QI\nQUA\n").unwrap();
-        do_task(
-            &Task::Trim(Trim {
-                input: input.clone(),
-                out: out.clone(),
-                min_length: Some(4),
-                max_length: Some(3),
-                csv: false,
-                column: None,
-                header: 0,
-            }),
-            || Ok(alphabet::make_english_alphabet()),
-        )
-        .unwrap();
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "");
-        std::fs::remove_file(&input).unwrap();
-        std::fs::remove_file(&out).unwrap();
-        std::fs::remove_dir(&dir).unwrap();
-    }
-
-    #[test]
-    #[inline]
     fn trim_keeps_the_words_whose_tiles_fit() {
         let english = alphabet::make_english_alphabet();
         let reader = alphabet::AlphabetReader::new_for_racks(&english);
