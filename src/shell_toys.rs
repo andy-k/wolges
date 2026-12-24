@@ -138,15 +138,16 @@ mod rustyline_toy {
         let ctx = rustyline::Context::new(&history);
         assert_eq!(helper.hint("bon", 3, &ctx).as_deref(), Some("us 5"));
         assert_eq!(helper.hint("x", 1, &ctx), None);
-        // files completed from the crate's directory, where tests run
-        let (start, pairs) = helper.complete("cat src/shell_to", 16, &ctx).unwrap();
+        // files completed from the crate's directory, where tests run; a path
+        // is split at the platform's separator
+        let sep = std::path::MAIN_SEPARATOR;
+        let line = format!("cat src{sep}shell_to");
+        let (start, pairs) = helper.complete(&line, line.len(), &ctx).unwrap();
         let pairs = (pairs.iter())
             .map(|pair| (pair.display(), pair.replacement()))
             .collect::<Vec<_>>();
-        assert_eq!(
-            (start, pairs),
-            (4, vec![("shell_toys.rs", "src/shell_toys.rs")])
-        );
+        let want = format!("src{sep}shell_toys.rs");
+        assert_eq!((start, pairs), (4, vec![("shell_toys.rs", &want[..])]));
         let pair = rustyline::completion::Pair {
             display: "d".into(),
             replacement: "r".into(),
