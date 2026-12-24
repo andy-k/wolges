@@ -4,7 +4,6 @@ use wolges::{error, text};
 mod endgame_watch;
 mod game_args;
 mod rlhelper;
-mod run_line;
 mod shell_session;
 #[cfg(test)]
 mod shell_toys;
@@ -24,8 +23,6 @@ use std::io::{IsTerminal, Write};
 #[command(arg(wolges::twin!(siu, "no-siu")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
-    #[command(flatten)]
-    digest: run_line::DigestArgs,
     #[arg(long, help = "print no progress (until progress on)")]
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
@@ -90,7 +87,6 @@ static TERMINAL_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
-    cli.digest.apply();
     if cli.siu {
         return Ok(siu_engine::run(
             cli.game.make_game_config()?,

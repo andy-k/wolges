@@ -4,7 +4,7 @@
 // themselves, which save writes out and source replays to build the same state
 // again
 
-use crate::{endgame_watch, run_line};
+use crate::endgame_watch;
 use rand::{RngExt, SeedableRng};
 use std::io::Write;
 use wolges::streams::Streams as _;
@@ -3490,15 +3490,10 @@ impl Session {
                         // a .kbwg is in the layout the engine works in; a kwg
                         // is repacked into it as it loads
                         let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-                            run_line::read_input(path)?,
+                            wolges::whole_file::read_whole(path)?,
                             path.as_os_str().as_encoded_bytes().ends_with(b".kbwg"),
                         )?);
                         self.kwgs_read.insert(path.clone(), kwg.clone());
-                        writeln!(
-                            self.out(),
-                            "{}",
-                            run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-                        )?;
                         kwg
                     }
                 };
@@ -3520,24 +3515,21 @@ impl Session {
                         let klv = if read_as.0 == no_leaves().0 {
                             klv::Klv::<kwg::Node24>::empty()?
                         } else {
-                            klv::kbwg_from_bytes_alloc(run_line::read_input(path)?)?
+                            klv::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(path)?)?
                         };
                         let klv = match racks {
                             None => klv,
                             Some(racks) => {
-                                let table =
-                                    racks::RackTable::from_krt(&klv, &run_line::read_input(racks)?);
+                                let table = racks::RackTable::from_krt(
+                                    &klv,
+                                    &wolges::whole_file::read_whole(racks)?,
+                                );
                                 klv.with_racks(table)
                             }
                         };
                         self.game_config.check_klv(&klv)?;
                         let klv = std::sync::Arc::new(klv);
                         self.klvs_read.insert(read_as, klv.clone());
-                        writeln!(
-                            self.out(),
-                            "{}",
-                            run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-                        )?;
                         klv
                     }
                 };
