@@ -61,6 +61,7 @@ impl Session {
                 let mut out = self.out();
                 self.sim_show(*n, &mut out)?;
             }
+            commands::Sim::Fresh { iterations } => self.sim_run(*iterations, true)?,
             commands::Sim::Against(held) => self.sim_against(held)?,
             commands::Sim::Prune {
                 every, z, decided, ..
@@ -454,7 +455,7 @@ impl Session {
     // pause flag is raised, while a candidate runs (pruned by the budget,
     // while two do), a line a second (unless quiet) on how far it is; then
     // what it found
-    pub(super) fn sim_run(&mut self, iterations: u64) -> error::Returns<()> {
+    pub(super) fn sim_run(&mut self, iterations: u64, fresh: bool) -> error::Returns<()> {
         if self.sim.is_none() {
             self.sim_started()?;
         }
@@ -462,7 +463,9 @@ impl Session {
         let (quiet, pause, memory) = (self.quiet, self.pause.clone(), self.sim_memory.clone());
         let (how_far, printer) = (self.how_far.clone(), self.printer.clone());
         let shell_sim = self.sim_mut()?;
+        let after = shell_sim.sim.iterations();
         let prune = match (&shell_sim.pruning, shell_sim.budget) {
+            _ if fresh => move_picker::Prune::Off,
             (Some(pruning), _) => move_picker::Prune::Every(pruning),
             (None, true) => move_picker::Prune::Budget,
             (None, false) => move_picker::Prune::Off,
@@ -496,9 +499,76 @@ impl Session {
         )?;
         self.sim_left = iterations - stepped;
         if self.said_on_stop() {
-            let found = self.sim_found(iterations, stepped, t0)?;
-            write!(self.out(), "{found}")?;
+            if fresh {
+                let mut out = self.out();
+                self.sim_fresh_show(after, (iterations, stepped), t0, &mut out)?;
+            } else {
+                let found = self.sim_found(iterations, stepped, t0)?;
+                write!(self.out(), "{found}")?;
+            }
         }
+        Ok(())
+    }
+
+    // the survivors, the leader first by the objective of the iterations after
+    // the first after of the sim's alone, listed for their numbers: each one's
+    // state, its iterations after those, its chance to win, its equity, its
+    // objective (each a mean and a standard deviation), and its static equity
+    fn sim_fresh_show(
+        &mut self,
+        after: u64,
+        (iterations, stepped): (u64, u64),
+        t0: std::time::Instant,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let walk = self.walk_vocab()?;
+        let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
+        let snapshot = movegen::BoardSnapshot::new(
+            &self.state.board_tiles,
+            &self.game_config,
+            &walk,
+            &self.klv,
+        );
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
+        write!(
+            out,
+            "sim fresh: {stepped} of {iterations} more {}, after iteration {after}, {ms:.0} ms",
+            text::plural(&iterations, "iteration", "iterations")
+        )?;
+        if shell_sim.sim.out_of_memory() {
+            write!(out, ", the memory limit stopped it")?;
+        }
+        writeln!(out)?;
+        let mut fresh = shell_sim.sim.fresh(after).collect::<Vec<_>>();
+        fresh.sort_unstable_by(|a, b| (b.1.objective.mean()).total_cmp(&a.1.objective.mean()));
+        self.listed_moves.clear();
+        for (rank, (c, f)) in fresh.iter().enumerate() {
+            let stat = |stats: &wolges::stats::Stats| {
+                format!("{:.3} sd {:.3}", stats.mean(), stats.standard_deviation())
+            };
+            writeln!(
+                out,
+                "{:>3}. {}{} [{}{}] n {}: win% {}, equity {}, objective {}, static {:.3}",
+                rank + 1,
+                coordinates::shown_text(
+                    coordinates::written(c.play.fmt(&snapshot)?.to_string()),
+                    flipped,
+                    dim
+                ),
+                if c.challenged_off { " withdrawn" } else { "" },
+                c.state.name(),
+                if c.pinned { ", pinned" } else { "" },
+                f.objective.count(),
+                stat(&f.win),
+                stat(&f.equity),
+                stat(&f.objective),
+                c.static_equity,
+            )?;
+            (self.listed_moves).push((c.play.clone(), c.challenged_off));
+        }
+        drop(fresh);
+        self.list_here();
         Ok(())
     }
 
