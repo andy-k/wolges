@@ -85,6 +85,15 @@ fn advance(steps: &[u64], width: usize, c: usize, before: &[u64], next: &mut Vec
     }
 }
 
+// a point in the walk of the full racks, as walk_from takes it
+struct WalkPoint {
+    t: usize,
+    left: usize,
+    level: usize,
+    tally: Box<[u8]>,
+    states: Vec<u64>,
+}
+
 impl RackTable {
     // count the racks of each size, or the subracks in all their setups.
     fn ways_of<const SUBRACKS: bool>(counts: &[u8], rack_size: u8) -> Box<[u64]> {
@@ -421,10 +430,71 @@ impl RackTable {
         done
     }
 
-    // the table write_krt's .krt of these leaves holds, made in memory
-    pub fn from_klv<L: kwg::Node>(
+    // the points the walk reaches when level tiles are chosen, or where a rack
+    // is complete before then, in the order the walk reaches them
+    fn walk_points(&self, steps: &[u64], level_limit: usize) -> Vec<WalkPoint> {
+        struct Points<'a> {
+            table: &'a RackTable,
+            steps: &'a [u64],
+            level_limit: usize,
+            levels: Box<[Vec<u64>]>,
+            tally: Box<[u8]>,
+            out: Vec<WalkPoint>,
+        }
+
+        impl Points<'_> {
+            fn go(&mut self, t: usize, left: usize, level: usize) {
+                let table = self.table;
+                let width = table.rack_size as usize + 1;
+                if left > 0 && table.ways[t * width + left] == 0 {
+                    return;
+                }
+                if left == 0 || level == self.level_limit {
+                    self.out.push(WalkPoint {
+                        t,
+                        left,
+                        level,
+                        tally: self.tally.clone(),
+                        states: self.levels[level].clone(),
+                    });
+                    return;
+                }
+                self.go(t + 1, left, level);
+                let steps = self.steps;
+                let steps = &steps[t * width * width..(t + 1) * width * width];
+                for c in 1..=(table.counts[t] as usize).min(left) {
+                    let (before, after) = self.levels.split_at_mut(level + 1);
+                    advance(steps, width, c, &before[level], &mut after[0]);
+                    self.tally[t] = c as u8;
+                    self.go(t + 1, left - c, level + 1);
+                }
+                self.tally[t] = 0;
+            }
+        }
+
+        let rack_size = self.rack_size as usize;
+        let mut levels = (0..=rack_size).map(|_| Vec::new()).collect::<Box<[_]>>();
+        levels[0].push(0);
+        let mut points = Points {
+            table: self,
+            steps,
+            level_limit,
+            levels,
+            tally: vec![0; self.counts.len()].into(),
+            out: Vec::new(),
+        };
+        points.go(0, rack_size, 0);
+        points.out
+    }
+
+    // the table write_krt's .krt of these leaves holds, made in memory by up
+    // to this many threads (the caller's included), each taking the racks of
+    // a part of the walk: the parts are cut finer until none holds more than
+    // an even share of the subracks
+    pub fn from_klv<L: kwg::Node + Sync>(
         klv: &klv::Klv<L>,
         game_config: &game_config::GameConfig,
+        threads: usize,
     ) -> error::Returns<Self> {
         game_config.supports(game_config::Op::Tables)?;
         let alphabet = game_config.alphabet();
@@ -435,48 +505,139 @@ impl RackTable {
                 .collect(),
         );
         let rack_size = table.rack_size as usize;
-        let num_subracks =
-            usize::try_from(Self::ways_of::<true>(&table.counts, table.rack_size)[rack_size])?;
+        let width = rack_size + 1;
+        let subracks = Self::ways_of::<true>(&table.counts, table.rack_size);
+        let num_subracks = usize::try_from(subracks[rack_size])?;
         let data_start = table.num_racks()? * 8;
-        let mut data = Vec::with_capacity(data_start + num_subracks * SUBRACK_BYTES);
-        data.resize(data_start, 0);
-        let (mut rank, mut end) = (0, 0u64);
         let steps = table.steps();
-        match table.ranked(klv) {
-            Some(ranked) => {
+        let ranked = table.ranked(klv);
+        let mut level_limit = 0;
+        let parts = loop {
+            let parts = table
+                .walk_points(&steps, level_limit)
+                .into_iter()
+                .map(|point| {
+                    let racks = table.ways[point.t * width + point.left] as usize;
+                    let prefix = point
+                        .tally
+                        .iter()
+                        .map(|&c| u64::from(c) + 1)
+                        .product::<u64>();
+                    let setups = (prefix * subracks[point.t * width + point.left]) as usize;
+                    (point, racks, setups)
+                })
+                .collect::<Vec<_>>();
+            if level_limit == rack_size
+                || parts
+                    .iter()
+                    .all(|&(_, _, setups)| setups * threads <= num_subracks)
+            {
+                break parts;
+            }
+            level_limit += 1;
+        };
+        let mut data = vec![0u8; data_start + num_subracks * SUBRACK_BYTES];
+        {
+            struct Part<'a> {
+                point: WalkPoint,
+                rank: usize,
+                end: u64,
+                index: &'a mut [u8],
+                setups: &'a mut [u8],
+            }
+
+            let (mut index, mut setups) = data.split_at_mut(data_start);
+            let (mut rank, mut end) = (0, 0u64);
+            let mut queue = Vec::with_capacity(parts.len());
+            for (point, racks, subracks) in parts {
+                let (part_index, later) = std::mem::take(&mut index).split_at_mut(racks * 8);
+                index = later;
+                let (part_setups, later) =
+                    std::mem::take(&mut setups).split_at_mut(subracks * SUBRACK_BYTES);
+                setups = later;
+                queue.push(Part {
+                    point,
+                    rank,
+                    end,
+                    index: part_index,
+                    setups: part_setups,
+                });
+                rank += racks;
+                end += (subracks * SUBRACK_BYTES) as u64;
+            }
+            let queue = std::sync::Mutex::new(queue.into_iter());
+            let work = || {
                 let mut buckets = vec![Vec::new(); rack_size + 1];
                 let mut orders = Vec::new();
-                let mut row = [[0u8; LEAVE_BYTES]; 1 << MAX_RACK_SIZE];
-                table.walk(&steps, |_, states| {
-                    let n = states.len();
-                    orders.clear();
-                    ranked.order(rack_size, states, &mut buckets, &mut orders);
-                    for (to, &state) in row.iter_mut().zip(&states[..n - 1]) {
-                        *to = ranked.leave(state).to_ne_bytes();
-                    }
-                    row[n - 1] = ranked.full[rank].to_ne_bytes();
-                    data.extend_from_slice(row[..n].as_flattened());
-                    data.extend_from_slice(&orders);
-                    end += (n * SUBRACK_BYTES) as u64;
-                    data[rank * 8..rank * 8 + 8].copy_from_slice(&end.to_ne_bytes());
-                    rank += 1;
-                });
-            }
-            None => {
                 let mut multi_leaves = klv::MultiLeaves::new();
-                let (mut keys, mut order) = (Vec::new(), Vec::new());
-                table.walk(&steps, |tally, states| {
-                    multi_leaves.init_for_rack_table(tally, klv);
-                    movegen::subrack_order(&multi_leaves, tally, &mut keys, &mut order);
-                    for value in multi_leaves.leave_values() {
-                        data.extend_from_slice(&value.to_ne_bytes());
-                    }
-                    data.extend_from_slice(&order);
-                    end += (states.len() * SUBRACK_BYTES) as u64;
-                    data[rank * 8..rank * 8 + 8].copy_from_slice(&end.to_ne_bytes());
-                    rank += 1;
-                });
-            }
+                let mut keys = Vec::new();
+                while let Some(part) = queue.lock().ok().and_then(|mut queue| queue.next()) {
+                    let (mut r, mut at) = (0, 0);
+                    let Part {
+                        point,
+                        rank,
+                        end,
+                        index,
+                        setups,
+                    } = part;
+                    let point_at = (point.t, point.left, point.level);
+                    table.walk_from(
+                        &steps,
+                        point_at,
+                        &point.tally,
+                        &point.states,
+                        |tally, states| {
+                            let n = states.len();
+                            match &ranked {
+                                Some(ranked) => {
+                                    orders.clear();
+                                    ranked.order(rack_size, states, &mut buckets, &mut orders);
+                                    for (to, &state) in setups[at..]
+                                        .as_chunks_mut::<LEAVE_BYTES>()
+                                        .0
+                                        .iter_mut()
+                                        .zip(&states[..n - 1])
+                                    {
+                                        to.copy_from_slice(&ranked.leave(state).to_ne_bytes());
+                                    }
+                                    setups[at + (n - 1) * LEAVE_BYTES..at + n * LEAVE_BYTES]
+                                        .copy_from_slice(&ranked.full[rank + r].to_ne_bytes());
+                                }
+                                None => {
+                                    multi_leaves.init_for_rack_table(tally, klv);
+                                    movegen::subrack_order(
+                                        &multi_leaves,
+                                        tally,
+                                        &mut keys,
+                                        &mut orders,
+                                    );
+                                    for (to, value) in setups[at..]
+                                        .as_chunks_mut::<LEAVE_BYTES>()
+                                        .0
+                                        .iter_mut()
+                                        .zip(multi_leaves.leave_values())
+                                    {
+                                        to.copy_from_slice(&value.to_ne_bytes());
+                                    }
+                                }
+                            }
+                            setups[at + n * LEAVE_BYTES..at + n * SUBRACK_BYTES]
+                                .copy_from_slice(&orders);
+                            at += n * SUBRACK_BYTES;
+                            index[r * 8..r * 8 + 8]
+                                .copy_from_slice(&(end + at as u64).to_ne_bytes());
+                            r += 1;
+                        },
+                    );
+                }
+            };
+            std::thread::scope(|scope| -> error::Returns<()> {
+                for _ in 1..threads {
+                    std::thread::Builder::new().spawn_scoped(scope, work)?;
+                }
+                work();
+                Ok(())
+            })?;
         }
         table.data = data.into_boxed_slice();
         table.data_start = data_start;

@@ -4088,7 +4088,11 @@ impl Session {
                                 klv.with_racks(table)
                             }
                             Some(RackSource::Build) => {
-                                let table = racks::RackTable::from_klv(&klv, &self.game_config)?;
+                                let table = racks::RackTable::from_klv(
+                                    &klv,
+                                    &self.game_config,
+                                    self.threads,
+                                )?;
                                 klv.with_racks(table)
                             }
                         };

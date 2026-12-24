@@ -146,7 +146,7 @@ fn main() -> error::MainReturns {
             klv.with_racks(table)
         }
         (None, true) => {
-            let table = racks::RackTable::from_klv(&klv, &game_config)?;
+            let table = racks::RackTable::from_klv(&klv, &game_config, 1)?;
             klv.with_racks(table)
         }
         (None, false) => klv,
