@@ -1066,6 +1066,7 @@ pub struct Session {
     line_words: [LineWords; 2], // read's words as it rewrites them
     line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
     commands: clap::Command, // the commands read reads a line's words as
+    kept_scratch: infer::PackedLeaves, // kept_leaves_into's, kept for the next
     play_text: String, // a play's text, kept for the next
     anagram_kept: (Vec<u8>, word_anagrams::Walker), // anagram's rack and walk
     leaves_kept: LeavesKept, // value-'s and value+'s, kept for the next
@@ -2081,6 +2082,7 @@ impl Session {
             line_words: std::array::from_fn(|_| LineWords::empty()),
             line_runs: Vec::new(),
             commands: commands::shell_commands(),
+            kept_scratch: infer::PackedLeaves::new(),
             play_text: String::new(),
             anagram_kept: (Vec::new(), word_anagrams::Walker::empty()),
             leaves_kept: (
@@ -6547,7 +6549,7 @@ impl Session {
     // reply over every rack they could hold, weighed by the leaves kept they
     // hold (none: every rack as it is dealt): its mean, its spread, its chance
     // to play a whole rack, and the move's equity less the mean
-    fn best_replies(&mut self, n: usize, kept: &[(Vec<u8>, f64)]) -> error::Returns<()> {
+    fn best_replies(&mut self, n: usize, kept: &infer::PackedLeaves) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -6907,17 +6909,24 @@ impl Session {
     // an exchange, the whole racks its mover may hold now
     fn kept_leaves(&mut self) -> error::Returns<Vec<(Vec<u8>, f64)>> {
         let mut leaves = infer::PackedLeaves::new();
-        let Some((_, carried)) = self.infer_last_into(&mut leaves)? else {
-            return Ok(Vec::new());
+        self.kept_leaves_into(&mut leaves)?;
+        Ok((0..leaves.len())
+            .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
+            .collect())
+    }
+
+    // as kept_leaves, packed into leaves
+    fn kept_leaves_into(&mut self, leaves: &mut infer::PackedLeaves) -> error::Returns<()> {
+        let Some((_, carried)) = self.infer_last_into(leaves)? else {
+            leaves.clear();
+            return Ok(());
         };
         // after an exchange, the whole racks its mover may hold now in place
         // of the keeps (the draw came before the tiles thrown back went in),
         // so that what deals from them deals no tile thrown back
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
-        infer::exchange_racks_into(tables, &carried, &mut leaves)?;
-        Ok((0..leaves.len())
-            .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
-            .collect())
+        infer::exchange_racks_into(tables, &carried, leaves)?;
+        Ok(())
     }
 
     // as kept_leaves, packed for a sim, not listed: after an exchange, the
@@ -7034,13 +7043,17 @@ impl Session {
             .last()
             .is_some_and(|last| last.player == next)
         {
-            let mut kept = self.kept_leaves()?;
-            self.faced_listed(&mut kept)?;
-            for (leave, weight) in kept {
-                if weight > 0.0 && holds_known(&leave, &known) {
-                    held.push((leave, weight));
+            let mut leaves = std::mem::take(&mut self.kept_scratch);
+            let kept = (self.kept_leaves_into(&mut leaves))
+                .and_then(|()| self.faced_packed(&mut leaves, None).map(|_| ()));
+            for i in 0..leaves.len() {
+                let (leave, weight) = (leaves.leave(i), leaves.weight(i));
+                if weight > 0.0 && holds_known(leave, &known) {
+                    held.push((leave.to_vec(), weight));
                 }
             }
+            self.kept_scratch = leaves;
+            kept?;
         }
         if held.is_empty() {
             held.push((known, 1.0));

@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, commands};
-use wolges::{error, opponent};
+use wolges::{error, infer, opponent};
 
 // what a command is told of the opponent's rack: the tiles known to be on it,
 // the leaves they may have kept with their weights, and the inference job
@@ -16,27 +16,45 @@ pub(super) const TOLD: &str = "--known TILES, --inferred N (a job's inference), 
 
 // an inference's leaves listed with their weights, or after an exchange the
 // whole racks it holds, each with its weight, none weighing 0
-fn listed(made: &wolges::inferred::Inferred) -> Vec<(Vec<u8>, f64)> {
-    let mut leaves = Vec::new();
+fn listed(
+    made: &wolges::inferred::Inferred,
+    leaves: &mut infer::PackedLeaves,
+    rack: &mut Vec<u8>,
+) -> error::Returns<()> {
+    leaves.clear();
     match &made.racks {
-        Some(racks) => racks.each_rack(|_, counts, weight| {
-            if weight > 0.0 {
-                let rack = (0u8..).zip(counts);
-                let rack =
-                    rack.flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize));
-                leaves.push((rack.collect(), weight));
-            }
-        }),
+        Some(racks) => {
+            let mut pushed = Ok(());
+            racks.each_rack(|_, counts, weight| {
+                if weight > 0.0 && pushed.is_ok() {
+                    rack.clear();
+                    for (tile, &count) in (0u8..).zip(counts) {
+                        rack.extend(std::iter::repeat_n(tile, count as usize));
+                    }
+                    pushed = leaves.push(rack, weight);
+                }
+            });
+            pushed
+        }
         None => {
             for i in 0..made.leaves.len() {
                 let weight = made.leaves.weight(i);
                 if weight > 0.0 {
-                    leaves.push((made.leaves.leave(i).to_vec(), weight));
+                    leaves.push(made.leaves.leave(i), weight)?;
                 }
             }
+            Ok(())
         }
     }
-    leaves
+}
+
+// the leaves listed, packed into leaves
+fn packed(listed: &[(Vec<u8>, f64)], leaves: &mut infer::PackedLeaves) -> error::Returns<()> {
+    leaves.clear();
+    for (leave, weight) in listed {
+        leaves.push(leave, *weight)?;
+    }
+    Ok(())
 }
 
 impl Session {
@@ -78,8 +96,12 @@ impl Session {
     // them), and the leaves they may have kept (as told, else the inference of
     // their last moves): the leaves holding the known tiles, else the known
     // tiles alone; with nothing told and no tiles known, the inference's
-    // leaves as they are (faced_listed's)
-    pub(super) fn reply_leaves(&mut self, told: Told) -> error::Returns<Vec<(Vec<u8>, f64)>> {
+    // leaves as they are (faced_packed's)
+    pub(super) fn reply_leaves(
+        &mut self,
+        told: Told,
+        leaves: &mut infer::PackedLeaves,
+    ) -> error::Returns<()> {
         let next = (self.state.turn as usize + 1) % self.players.len();
         let known = match told.known {
             Some(known) => known,
@@ -98,21 +120,23 @@ impl Session {
                 kept: told.kept.unwrap_or_default(),
                 inferred: Some((n as u32, &made)),
             };
-            return Ok(
-                match opponent::opponent_leaves(rack, opponent_rack, unseen)? {
-                    opponent::OpponentLeaves::Listed(leaves) => leaves,
-                    opponent::OpponentLeaves::Inferred(made) => listed(&made),
-                },
-            );
+            return match opponent::opponent_leaves(rack, opponent_rack, unseen)? {
+                opponent::OpponentLeaves::Listed(listed) => packed(&listed, leaves),
+                opponent::OpponentLeaves::Inferred(made) => {
+                    listed(&made, leaves, &mut self.infer_scratch.tiles)
+                }
+            };
         }
         let kept = match told.kept {
             Some(kept) => kept,
+            None if known.is_empty() => {
+                self.kept_leaves_into(leaves)?;
+                self.faced_packed(leaves, None)?;
+                return Ok(());
+            }
             None => {
                 let mut kept = self.kept_leaves()?;
                 self.faced_listed(&mut kept)?;
-                if known.is_empty() {
-                    return Ok(kept);
-                }
                 kept
             }
         };
@@ -121,7 +145,10 @@ impl Session {
         (self.game_config).take_rack(unseen, &self.state.current_player().rack)?;
         let opponent_rack = (self.game_config.rack_size() as usize)
             .min(unseen.iter().map(|&count| count as usize).sum());
-        opponent::kept_leaves_of(known, kept, opponent_rack, unseen)
+        packed(
+            &opponent::kept_leaves_of(known, kept, opponent_rack, unseen)?,
+            leaves,
+        )
     }
 
     // reply N [--known TILES] [--inferred N] [--kept LEAVE WEIGHT ...]: the
@@ -132,8 +159,11 @@ impl Session {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
-        let kept = self.reply_leaves(told)?;
-        self.best_replies(n, &kept)
+        let mut kept = std::mem::take(&mut self.kept_scratch);
+        let replied =
+            (self.reply_leaves(told, &mut kept)).and_then(|()| self.best_replies(n, &kept));
+        self.kept_scratch = kept;
+        replied
     }
 }
 
@@ -159,7 +189,11 @@ mod tests {
             Err(Refused::Help(text) | Refused::Error(text)) => return Err(text.into()),
         };
         let told = session.read_told(&told)?;
-        session.reply_leaves(told)
+        let mut leaves = super::infer::PackedLeaves::new();
+        session.reply_leaves(told, &mut leaves)?;
+        Ok((0..leaves.len())
+            .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
+            .collect())
     }
 
     fn played(first: &str) -> super::Session {
