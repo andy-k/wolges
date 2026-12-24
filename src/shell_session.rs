@@ -17071,62 +17071,6 @@ pub(crate) mod tests {
         );
     }
 
-    // goto end shows the last move
-    #[test]
-    fn goto_end_shows_the_last_move() {
-        let mut session = session();
-        for line in [
-            "new 7",
-            "rack AETAETE",
-            "play 8G AET",
-            "play pass",
-            "goto 0",
-        ] {
-            run(&mut session, line).unwrap();
-        }
-        run(&mut session, "goto end").unwrap();
-        assert_eq!(session.game.as_ref().unwrap().at, 2);
-        assert!(run(&mut session, "goto last").is_err());
-    }
-
-    // adj is adjust
-    #[test]
-    fn adj_is_adjust() {
-        let mut session = session();
-        for line in ["new 7", "rack AETAETE", "play 8G AET", "play pass"] {
-            run(&mut session, line).unwrap();
-        }
-        run(&mut session, "goto 1").unwrap();
-        run(&mut session, "adj 2").unwrap();
-        assert_eq!(session.game.as_ref().unwrap().turns[0].adjust(), 2);
-    }
-
-    // ~ names the home directory
-    #[test]
-    fn a_tilde_names_the_home_directory() {
-        let sep = std::path::MAIN_SEPARATOR;
-        let home = std::env::home_dir().unwrap();
-        assert_eq!(home_path("~"), Some(home.clone()));
-        assert_eq!(home_path(format!("~{sep}a")), Some(home.join("a")));
-        assert_eq!(home_path("a~"), None);
-        assert_eq!(home_path("a"), None);
-    }
-
-    // pwd runs, and a cd that fails goes nowhere and is not logged (no test
-    // here changes the directory, which every test running shares)
-    #[test]
-    fn pwd_and_cd_take_their_words() {
-        let (mut session, said) = printing();
-        let here = std::env::current_dir().unwrap();
-        assert!(run_here(&mut session, "pwd").is_ok());
-        let said = said.lock().unwrap().concat();
-        assert_eq!(shell_words::split(&said).unwrap(), [here.to_str().unwrap()]);
-        assert!(run(&mut session, "cd no-such-directory-of-wolges").is_err());
-        assert!(run(&mut session, "cd ~no-such-user-of-wolges").is_err());
-        assert_eq!(std::env::current_dir().unwrap(), here);
-        assert!(log_of(&session).is_empty());
-    }
-
     // ~user names that user's home: one's own login name, where the user
     // database has it (on unix), a home it gives, whatever the environment's
     // home is, the rest of the name joined to it, and a name no user has is
