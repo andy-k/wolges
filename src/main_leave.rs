@@ -497,6 +497,18 @@ struct Compare {
         help = "player 2's own move generation finds only the words a tilt at this level lets it (move_filter::Tilt), drawn again each turn"
     )]
     p1_tilt: Option<i8>,
+    #[arg(
+        long = "p1-fresh",
+        value_name = "N",
+        help = "player 1's simmer, after its rollouts, runs the candidates left N more rollouts and picks by those alone"
+    )]
+    p0_fresh: Option<u64>,
+    #[arg(
+        long = "p2-fresh",
+        value_name = "N",
+        help = "player 2's simmer, after its rollouts, runs the candidates left N more rollouts and picks by those alone"
+    )]
+    p1_fresh: Option<u64>,
     #[arg(long, default_value = "1", help = "rollout threads a player")]
     sim_threads: std::num::NonZeroUsize,
     #[arg(long, help = "print no progress")]
@@ -523,6 +535,7 @@ impl Compare {
                 positional: self.p0_positional.clone().map(Into::into),
                 endgame: self.p0_endgame.clone(),
                 tilt: self.p0_tilt,
+                fresh: self.p0_fresh,
             },
             BotArgs {
                 picker: self.p1_picker.clone(),
@@ -538,6 +551,7 @@ impl Compare {
                 positional: self.p1_positional.clone().map(Into::into),
                 endgame: self.p1_endgame.clone(),
                 tilt: self.p1_tilt,
+                fresh: self.p1_fresh,
             },
         ]
     }
