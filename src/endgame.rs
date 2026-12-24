@@ -2171,6 +2171,7 @@ where
     held_kept: usize,   // the bytes a generated play holds beyond its list
     check_limits: bool, // from the second pass on, when a limit is set
     nodes: u64,         // this pass's nodes, to space the looks at the clock
+    look_from: u64,     // the first of them looked at
     searched: u64,      // this solve's nodes, for progress
     cut_short: bool,    // a limit stopped this pass
     movegen_cut: bool,
@@ -2253,6 +2254,7 @@ where
             held_kept,
             check_limits: false,
             nodes: 0,
+            look_from: 1,
             searched: 0,
             cut_short: false,
             movegen_cut: false,
@@ -2321,6 +2323,7 @@ where
             stop_limit,
             check_limits,
             nodes,
+            look_from,
             searched,
             cut_short,
             movegen_cut,
@@ -2361,6 +2364,7 @@ where
         *stop_limit = None;
         *check_limits = false;
         *nodes = 0;
+        *look_from = 1;
         *searched = 0;
         *cut_short = false;
         *movegen_cut = false;
@@ -3188,6 +3192,15 @@ pub struct Solved {
     pub out_of_memory_in_moves: bool,
 }
 
+// where a solve in parts (EndgameSolver::solve_to_depth_in_parts) stopped: the
+// depth of its last pass, whether a limit stopped that pass partway, and the
+// value of the last pass it finished
+pub struct SolvePart {
+    depth: i8,
+    searching: bool,
+    last: Option<equity::Equity>,
+}
+
 // how far a solve has got, sent to its listener at every node, and at each
 // finished depth with that depth's value (and its best move, while the solver
 // names passes: EndgameSolver::naming_passes); with a tile in the bag, at
@@ -3777,7 +3790,19 @@ where
             )?;
             return made.ok_or_else(|| Box::new(MemoryRefused) as error::BoxAnyError);
         };
-        let mut own = Self {
+        let mut own = Self::of_kept(game_config, graphs, run_letters, helper);
+        own.renew();
+        Ok(own)
+    }
+
+    // a kept solver made whole again with what it borrows, as it was kept
+    fn of_kept(
+        game_config: &Rules<'a>,
+        graphs: &movegen::Vocab<N>,
+        run_letters: &kwg::RunBits,
+        helper: Helper<L, G, JUMPS, ANY_SIDE, LEAN>,
+    ) -> Self {
+        Self {
             game_config: game_config.clone(),
             graphs: graphs.clone(),
             run_letters: run_letters.clone(),
@@ -3797,9 +3822,7 @@ where
             kept_peg: None,
             kept_reply: None,
             their_words: None,
-        };
-        own.renew();
-        Ok(own)
+        }
     }
 
     // the solver taken apart from what it borrows, for a caller that keeps no
@@ -3840,6 +3863,22 @@ where
         run_letters: kwg::RunLetters<'_>,
         kept: KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>,
     ) -> error::Returns<Self> {
+        let mut own = Self::with_kept_stopped(game_config, graphs, run_letters, kept, [0, 0])?;
+        own.renew();
+        Ok(own)
+    }
+
+    // as with_kept, the solver as a solve in parts (solve_to_depth_in_parts) a
+    // limit stopped left it, nothing renewed, its position's scoreless turns
+    // as init_after_scoreless_turns was given them: the next part goes on from
+    // there
+    pub fn with_kept_stopped(
+        game_config: &'a game_config::GameConfig,
+        graphs: &movegen::Vocab<N>,
+        run_letters: kwg::RunLetters<'_>,
+        kept: KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>,
+        [passes, zeros]: [u16; 2],
+    ) -> error::Returns<Self> {
         let made_with = [
             std::ptr::from_ref(game_config).addr(),
             std::ptr::from_ref(graphs.words()).addr(),
@@ -3849,14 +3888,14 @@ where
             return Err("a kept solver is given back only to its own tables".into());
         }
         run_letters.of(graphs.words())?;
-        let mut own = Self::of_helper(
+        let mut own = Self::of_kept(
             &Rules::Borrowed(game_config),
             graphs,
             run_letters.run_bits(),
-            Some(kept.own),
-            (None, None),
-        )?;
+            kept.own,
+        );
         own.helpers = kept.helpers;
+        own.scoreless = scoreless_counts([passes, zeros]);
         Ok(own)
     }
 
@@ -6109,6 +6148,175 @@ where
         })
     }
 
+    // solve_within_to_depth in parts, its passes deepening as with no limit
+    // whatever the limits: where a limit but the memory's stops it, none, part
+    // then saying where, for the next call on the solver as that left it
+    // (with_kept_stopped) to go on as if it was never stopped; part none
+    // starts the solve. The memory limit ends it as solve_within_to_depth
+    pub fn solve_to_depth_in_parts(
+        &mut self,
+        player_idx: u8,
+        depth: NonZeroU8,
+        limits: &Limits,
+        part: &mut Option<SolvePart>,
+    ) -> error::Returns<Option<Solved>> {
+        if limits.time.is_some() {
+            self.start_clock(limits);
+        }
+        self.work_buffer.deepest = i8::try_from(depth.get()).unwrap_or(COMPLETE);
+        let solved = self.run_in_parts(player_idx, limits, part);
+        self.work_buffer.deepest = COMPLETE;
+        self.work_buffer.resumable = false;
+        solved
+    }
+
+    // run_id_loop_below's passes, each to be stopped and gone on with
+    fn run_in_parts(
+        &mut self,
+        player_idx: u8,
+        limits: &Limits,
+        part: &mut Option<SolvePart>,
+    ) -> error::Returns<Option<Solved>> {
+        let longest = self.longest_line(player_idx);
+        let deepest = longest.min(self.work_buffer.deepest as usize);
+        let mut at = match part.take() {
+            // the limits set again, and the rest as the stopped part left it
+            Some(at) => {
+                let work_buffer = &mut self.work_buffer;
+                work_buffer.time_limit = limits.time;
+                work_buffer.state_limit = limits.states;
+                work_buffer.limit_memory(limits.memory.clone());
+                work_buffer.stop_limit = limits.stop.clone();
+                at
+            }
+            None => {
+                self.begin_search(limits);
+                SolvePart {
+                    depth: 0,
+                    searching: false,
+                    last: None,
+                }
+            }
+        };
+        self.work_buffer.resumable = true;
+        let limited = limits.is_limited();
+        let mut complete = false;
+        // a part going on with a stopped pass searches its first node whatever
+        // the time, so that every part gets on
+        let mut look_from = 1 + u64::from(at.searching);
+        loop {
+            if !at.searching {
+                if at.depth as usize >= deepest {
+                    break;
+                }
+                at.depth = if at.depth < 2 {
+                    at.depth + 1
+                } else {
+                    (at.depth + 2).min(deepest as i8)
+                };
+                self.work_buffer.proven = None;
+                at.searching = true;
+            }
+            let max_depth = at.depth;
+            self.work_buffer.max_depth = max_depth;
+            self.work_buffer.check_limits = max_depth > 1 && limited;
+            self.work_buffer.nodes = 0;
+            self.work_buffer.look_from = look_from;
+            look_from = 1;
+            self.work_buffer.cut_short = false;
+            let searched = if let Err(e) = self.value_first(player_idx, max_depth) {
+                Err(e)
+            } else if let Some(last) = at.last
+                && max_depth > 1
+            {
+                self.aspiration_search(
+                    player_idx,
+                    max_depth,
+                    last,
+                    DEFAULT_ASPIRATION_WINDOW_POINTS,
+                )
+            } else {
+                self.root_search(
+                    player_idx,
+                    max_depth,
+                    equity::Equity::NEG_INFINITY,
+                    equity::Equity::INFINITY,
+                )
+            };
+            let searched = match searched {
+                Ok(searched) => searched,
+                Err(_)
+                    if self.work_buffer.cut_short
+                        && !self.work_buffer.memory_cut
+                        && !self.work_buffer.movegen_cut =>
+                {
+                    *part = Some(at);
+                    return Ok(None);
+                }
+                // as run_id_loop_below answers a solve the memory stopped
+                Err(_) if self.work_buffer.cut_short => {
+                    let work_buffer = &mut self.work_buffer;
+                    let best = (work_buffer.root_best != NO_PLAY)
+                        .then_some(work_buffer.root_best)
+                        .zip(at.last);
+                    work_buffer.answer = work_buffer.proven.or(best);
+                    return Ok(Some(Solved {
+                        value: work_buffer.answer.map(|(_, v)| v).or(at.last),
+                        depth: work_buffer.finished,
+                        exact: false,
+                        partway: work_buffer.proven.map(|_| max_depth),
+                        out_of_memory: work_buffer.movegen_cut || work_buffer.memory_cut,
+                        out_of_memory_in_moves: work_buffer.movegen_cut
+                            && work_buffer.finished == 0,
+                    }));
+                }
+                Err(e) => return Err(e),
+            };
+            at.searching = false;
+            at.last = Some(searched.value);
+            self.work_buffer.finished = if searched.complete {
+                COMPLETE
+            } else {
+                max_depth
+            };
+            self.work_buffer.root_best = self.work_buffer.pass_best;
+            if self.work_buffer.in_bag.is_none() {
+                let best = if self.names_passes && self.progress.is_some() {
+                    self.first_of_pv_rooted(player_idx)?
+                } else {
+                    None
+                };
+                self.report(Some(searched.value), best)?;
+            }
+            complete = searched.complete;
+            if complete {
+                break;
+            }
+            if (max_depth as usize) < deepest && self.past_a_limit() {
+                if !self.work_buffer.memory_cut {
+                    *part = Some(at);
+                    return Ok(None);
+                }
+                return Ok(Some(Solved {
+                    value: Some(searched.value),
+                    depth: max_depth,
+                    exact: false,
+                    partway: None,
+                    out_of_memory: self.work_buffer.memory_cut,
+                    out_of_memory_in_moves: false,
+                }));
+            }
+        }
+        Ok(Some(Solved {
+            value: at.last,
+            depth: self.work_buffer.max_depth,
+            exact: complete || deepest == longest,
+            partway: None,
+            out_of_memory: false,
+            out_of_memory_in_moves: false,
+        }))
+    }
+
     // a table of as many buckets as fit in this many bytes from the start, in
     // place of a smaller one holding nothing; false, the table as it was,
     // otherwise. A table grown from one bucket replaces positions while it is
@@ -6431,10 +6639,11 @@ where
         if self.work_buffer.check_limits {
             let work_buffer = &mut self.work_buffer;
             work_buffer.nodes += 1;
-            if work_buffer
-                .state_limit
-                .is_some_and(|limit| work_buffer.table.held >= limit)
-                || work_buffer.time_or_memory_passed()
+            if work_buffer.nodes >= work_buffer.look_from
+                && (work_buffer
+                    .state_limit
+                    .is_some_and(|limit| work_buffer.table.held >= limit)
+                    || work_buffer.time_or_memory_passed())
             {
                 work_buffer.cut_short = true;
                 work_buffer.pending = Some(Pending::Node(node, root));
