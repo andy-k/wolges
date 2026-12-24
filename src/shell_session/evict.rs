@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{KlvRead, Session, commands, no_leaves};
+use super::{KlvRead, Session, commands, no_leaves, rack_source};
 use wolges::error;
 
 impl Session {
@@ -15,9 +15,11 @@ impl Session {
     pub(super) fn evict_command(&mut self, what: &commands::Evict) -> error::Returns<()> {
         match what {
             commands::Evict::Kwg { file } => self.evict_lexicon(file),
-            commands::Evict::Klv { file, racks } => {
-                self.evict_leaves((file.clone(), racks.clone()))
-            }
+            commands::Evict::Klv {
+                file,
+                racks,
+                racks_build,
+            } => self.evict_leaves((file.clone(), rack_source(racks, *racks_build))),
         }
     }
 

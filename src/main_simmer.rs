@@ -77,6 +77,7 @@ impl Question {
     version = wolges::VERSION
 )]
 #[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
+#[command(arg(wolges::twin!(racks_build, "no-krt-build")))]
 #[command(arg(wolges::twin!(lean, "no-lean")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
@@ -107,6 +108,13 @@ struct Cli {
         help = "the rack table the leaves make (leave racks), read for each full rack in place of walking the leaves"
     )]
     racks: Option<String>,
+    #[arg(
+        long = "krt-build",
+        conflicts_with = "racks",
+        help = "make the rack table the leaves make (leave racks) from them at the start in place of reading one"
+    )]
+    #[arg(overrides_with = "racks_build_twin")]
+    racks_build: bool,
     #[arg(
         long,
         value_name = "PLIES",
@@ -160,12 +168,16 @@ fn main() -> error::MainReturns {
     } else {
         klv::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(&cli.klv)?)?
     };
-    let klv = std::sync::Arc::new(match &cli.racks {
-        None => klv,
-        Some(path) => {
+    let klv = std::sync::Arc::new(match (&cli.racks, cli.racks_build) {
+        (Some(path), _) => {
             let table = racks::RackTable::from_krt(&klv, &wolges::whole_file::read_whole(path)?);
             klv.with_racks(table)
         }
+        (None, true) => {
+            let table = racks::RackTable::from_klv(&klv, &game_config)?;
+            klv.with_racks(table)
+        }
+        (None, false) => klv,
     });
     game_config.check_klv(&klv)?;
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
