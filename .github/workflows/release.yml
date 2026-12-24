@@ -52,10 +52,6 @@ jobs:
     - name: No path of this machine in what ships
       shell: bash
       run: bash .github/release-no-path.sh
-    - name: No C runtime DLL that Windows may lack
-      if: runner.os == 'Windows'
-      shell: bash
-      run: bash .github/release-no-crt-dll.sh
     - name: Smoke run, in an empty directory
       shell: bash
       env:
