@@ -240,7 +240,7 @@ fn main() -> error::MainReturns {
                     }
                 }
             }
-            Some(shell_session::Event::Done) => session.reap_jobs()?,
+            Some(shell_session::Event::Done(n, spawn)) => session.job_ended(n, spawn)?,
             Some(shell_session::Event::Interrupt) => {
                 pause.store(false, std::sync::atomic::Ordering::SeqCst);
                 shell.interrupted(&mut session)?;
