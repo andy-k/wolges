@@ -333,7 +333,7 @@ impl Session {
     }
 
     // the question weighed to its end in one step, how far it has got said
-    // each REPORT_EVERY (for ps); the pause flag (a job stopped, or Ctrl-C in
+    // each REPORT_EVERY (for ps); the pause flag (a job stopped, or Ctrl+C in
     // a file sourced) stops it where it is, its answer then not exact
     fn weigh_threats(&mut self, held: &mut HeldThreats) -> error::Returns<()> {
         if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
