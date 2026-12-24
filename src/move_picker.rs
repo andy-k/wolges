@@ -285,7 +285,7 @@ pub fn paired_z(budget: u64) -> f64 {
 // Iterations at least 1, alpha above 0 and below 1
 #[inline]
 pub fn stitched_z(iterations: u64, alpha: f64) -> f64 {
-    1.7 * ((2.0 * iterations as f64).ln().ln() + 0.72 * (5.2 / alpha).ln()).sqrt()
+    1.7 * ((2.0 * iterations as f64).ln().ln() + 0.72 * (10.4 / 2.0 / alpha).ln()).sqrt()
 }
 
 // a candidate's objective minus the leader's on each iteration both were
