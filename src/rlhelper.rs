@@ -567,15 +567,17 @@ mod tests {
         assert_eq!(pairs[0].replacement, "--model");
         // with no commands, Tab completes files as it did
         let files = new_helper(clap::Command::new("shell"), &[]);
+        // the file completer splits a path at the platform's separator only
         let here = env!("CARGO_MANIFEST_DIR");
-        let line = format!("{here}/Cargo.to");
+        let sep = std::path::MAIN_SEPARATOR;
+        let line = format!("{here}{sep}Cargo.to");
         let (start, pairs) = files.complete_at(&line, line.len()).unwrap();
         assert_eq!((start, pairs.len()), (0, 1));
-        assert!(pairs[0].replacement.ends_with("/Cargo.toml"));
+        assert!(pairs[0].replacement.ends_with(&format!("{sep}Cargo.toml")));
         // a file the file completer starts after an = is offered from there
-        let line = format!("gcg load x={here}/Cargo.to");
+        let line = format!("gcg load x={here}{sep}Cargo.to");
         let (start, pairs) = helper.complete_at(&line, line.len()).unwrap();
         assert_eq!((start, pairs.len()), (11, 1));
-        assert!(pairs[0].replacement.ends_with("/Cargo.toml"));
+        assert!(pairs[0].replacement.ends_with(&format!("{sep}Cargo.toml")));
     }
 }
