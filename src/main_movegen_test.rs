@@ -1,5 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
+use std::io::Write as _;
 use wolges::{alphabet, display, error, fash, game_config, klv, kwg, movegen, return_error, text};
 
 mod game_args;
@@ -30,13 +31,44 @@ fn write_out(filename: &str, bytes: &[u8]) -> std::io::Result<()> {
     out.done()
 }
 
+enum StdoutOrStderr {
+    Out(std::io::Stdout),
+    Err(std::io::Stderr),
+}
+
+impl std::io::Write for StdoutOrStderr {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Out(out) => out.write(buf),
+            Self::Err(err) => err.write(buf),
+        }
+    }
+
+    #[inline]
+    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+        match self {
+            Self::Out(out) => out.write_fmt(args),
+            Self::Err(err) => err.write_fmt(args),
+        }
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Out(out) => out.flush(),
+            Self::Err(err) => err.flush(),
+        }
+    }
+}
+
 // when using "-" as output filename, print things to stderr.
 #[inline]
-fn boxed_stdout_or_stderr() -> Box<dyn std::io::Write> {
+fn stdout_or_stderr() -> StdoutOrStderr {
     if USED_STDOUT.load(std::sync::atomic::Ordering::Relaxed) {
-        Box::new(std::io::stderr()) as Box<dyn std::io::Write>
+        StdoutOrStderr::Err(std::io::stderr())
     } else {
-        Box::new(std::io::stdout())
+        StdoutOrStderr::Out(std::io::stdout())
     }
 }
 
@@ -255,23 +287,29 @@ static TEST_CASES: &[TestCase] = &[
 ];
 
 #[inline(always)]
-fn lexicon_line(what: &str, bytes: &[u8]) -> String {
+fn lexicon_line(out: &mut String, what: &str, bytes: &[u8]) {
+    use std::fmt::Write;
     use std::hash::Hasher;
     let mut hasher = fash::MyHasher::default();
     hasher.write(bytes);
-    format!(
+    writeln!(
+        out,
         "=== lexicon: {what} {} {}, hash {:016x} ===",
         bytes.len(),
         text::plural(bytes.len(), "byte", "bytes"),
         hasher.finish()
     )
+    .unwrap();
 }
 
 #[inline(always)]
-fn parse_rack(alphabet: &alphabet::Alphabet, rack_str: &str) -> error::Returns<Vec<u8>> {
-    let reader = alphabet::AlphabetReader::new_for_racks(alphabet);
+fn parse_rack(
+    reader: &alphabet::AlphabetReader,
+    rack_str: &str,
+    rack: &mut Vec<u8>,
+) -> error::Returns<()> {
     let sb = rack_str.as_bytes();
-    let mut rack = Vec::new();
+    rack.clear();
     let mut ix = 0;
     while ix < sb.len() {
         if let Some((tile, next_ix)) = reader.next_tile(sb, ix) {
@@ -284,7 +322,7 @@ fn parse_rack(alphabet: &alphabet::Alphabet, rack_str: &str) -> error::Returns<V
             ));
         }
     }
-    Ok(rack)
+    Ok(())
 }
 
 #[derive(clap::Args)]
@@ -383,8 +421,8 @@ fn run(
     };
 
     let mut output = String::new();
-    writeln!(output, "{}", lexicon_line("kwg", kwg_bytes)).unwrap();
-    writeln!(output, "{}", lexicon_line("klv", klv_bytes)).unwrap();
+    lexicon_line(&mut output, "kwg", kwg_bytes);
+    lexicon_line(&mut output, "klv", klv_bytes);
     let mut total_moves = 0usize;
 
     let anagrams = wolges::anagrams::Anagrams::build_for_config(kwg, game_config)?
@@ -408,11 +446,15 @@ fn run(
         ("lean bare", &lean_vocab, false),
     ];
     let mut disagreements = 0usize;
+    let reader = alphabet::AlphabetReader::new_for_racks(alphabet);
+    let (mut rack, mut lean, mut list, mut line) =
+        (Vec::new(), String::new(), String::new(), String::new());
+    let mut differs = Vec::new();
     for (case_idx, case) in TEST_CASES.iter().enumerate() {
         let board_tiles = fen_parser.parse(case.fen)?;
-        let rack = parse_rack(alphabet, case.rack)?;
+        parse_rack(&reader, case.rack, &mut rack)?;
 
-        let mut lean = String::new();
+        lean.clear();
         for (arm, table) in [(" lean", None), ("", Some(&layout))] {
             let board_snapshot = movegen::BoardSnapshot::new(
                 board_tiles,
@@ -435,7 +477,7 @@ fn run(
                 move_generator.gen_moves_unfiltered_lean(&params)?;
             }
 
-            let mut list = String::new();
+            list.clear();
             for play in move_generator.plays.iter() {
                 writeln!(
                     list,
@@ -446,17 +488,17 @@ fn run(
                 .unwrap();
             }
             writeln!(
-                boxed_stdout_or_stderr(),
+                stdout_or_stderr(),
                 "Case {case_idx}{arm}: {} {}",
                 move_generator.plays.len(),
                 text::plural(move_generator.plays.len(), "move", "moves")
             )?;
             total_moves += move_generator.plays.len();
             if table.is_none() {
-                lean = list;
+                std::mem::swap(&mut lean, &mut list);
             } else if list != lean {
                 writeln!(
-                    boxed_stdout_or_stderr(),
+                    stdout_or_stderr(),
                     "Case {case_idx}: the arms generate different plays"
                 )?;
                 disagreements += 1;
@@ -468,7 +510,7 @@ fn run(
         } || rack.len() <= game_config.rack_size() as usize;
         if !every_way {
             writeln!(
-                boxed_stdout_or_stderr(),
+                stdout_or_stderr(),
                 "Case {case_idx}: not asked every way: under jumbled rules every arrangement of {} {}, past a rack's {}, is a play",
                 rack.len(),
                 text::plural(rack.len(), "tile", "tiles"),
@@ -480,12 +522,14 @@ fn run(
         let mut first_all = None;
         for &(arm, vocab, tables) in &every_arm {
             let board_snapshot = movegen::BoardSnapshot::new(board_tiles, game_config, vocab, klv);
-            let digest = |g: &movegen::KurniaMoveGenerator, head: usize| -> error::Returns<_> {
+            let digest = |g: &movegen::KurniaMoveGenerator,
+                          head: usize,
+                          line: &mut String|
+             -> error::Returns<_> {
                 use std::hash::{Hash, Hasher};
                 let mut ordered = fash::MyHasher::default();
                 let mut head_ordered = fash::MyHasher::default();
                 let mut unordered = 0u64;
-                let mut line = String::new();
                 for (i, p) in g.plays.iter().enumerate() {
                     line.clear();
                     write!(line, "{}", p.play.fmt(&board_snapshot)?).unwrap();
@@ -504,7 +548,7 @@ fn run(
                     head_ordered.finish(),
                 ))
             };
-            let generate = |g: &mut movegen::KurniaMoveGenerator, max_gen: usize| {
+            let mut generate = |g: &mut movegen::KurniaMoveGenerator, max_gen: usize| {
                 let params = movegen::GenMovesParams {
                     board_snapshot: &board_snapshot,
                     rack: &rack,
@@ -518,13 +562,13 @@ fn run(
                 } else {
                     g.gen_moves_unfiltered_lean(&params)?;
                 }
-                digest(g, case.max_gen)
+                digest(g, case.max_gen, &mut line)
             };
             let all = every_way
                 .then(|| generate(&mut move_generator, usize::MAX))
                 .transpose()?;
             let capped = generate(&mut move_generator, case.max_gen)?;
-            let mut differs = Vec::new();
+            differs.clear();
             if let Some(all) = &all {
                 if tables {
                     move_generator.gen_moves_raw_all_unsorted(
@@ -541,7 +585,7 @@ fn run(
                         case.pass_policy.clone(),
                     )?;
                 }
-                let raw = digest(&move_generator, 0)?;
+                let raw = digest(&move_generator, 0, &mut line)?;
                 if (capped.0, capped.1) != (case.max_gen.min(all.0), all.3) {
                     differs.push("capped is not the head of all");
                 }
@@ -559,7 +603,7 @@ fn run(
                 }
             }
             for what in &differs {
-                writeln!(boxed_stdout_or_stderr(), "Case {case_idx}, {arm}: {what}")?;
+                writeln!(stdout_or_stderr(), "Case {case_idx}, {arm}: {what}")?;
             }
             if !differs.is_empty() {
                 disagreements += 1;
@@ -575,7 +619,7 @@ fn run(
     }
 
     writeln!(
-        boxed_stdout_or_stderr(),
+        stdout_or_stderr(),
         "Total: {total_moves} {}",
         text::plural(total_moves, "move", "moves")
     )?;
@@ -589,16 +633,16 @@ fn run(
 
     if let Some(baseline) = &baseline {
         if output == *baseline {
-            writeln!(boxed_stdout_or_stderr(), "PASS: output matches baseline")?;
+            writeln!(stdout_or_stderr(), "PASS: output matches baseline")?;
         } else {
             for (mine, theirs) in output.lines().zip(baseline.lines()).take(LEXICON_LINES) {
                 if mine != theirs {
                     writeln!(
-                        boxed_stdout_or_stderr(),
+                        stdout_or_stderr(),
                         "lexicon differs from the one the baseline was written with"
                     )?;
-                    writeln!(boxed_stdout_or_stderr(), "  baseline: {theirs}")?;
-                    writeln!(boxed_stdout_or_stderr(), "  this run: {mine}")?;
+                    writeln!(stdout_or_stderr(), "  baseline: {theirs}")?;
+                    writeln!(stdout_or_stderr(), "  this run: {mine}")?;
                 }
             }
             return_error!("output differs from baseline".into());
