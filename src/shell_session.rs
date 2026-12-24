@@ -6839,11 +6839,84 @@ impl Session {
             return Ok(Vec::new());
         };
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
+        let racks = infer::ExchangeRacks::of(tables, &carried);
+        let racks = self.faced_packed(&mut leaves, racks)?;
         Ok(vec![simmer::KeptLeaves {
             player: mover as u8,
             leaves: std::sync::Arc::new(leaves),
-            racks: infer::ExchangeRacks::of(tables, &carried).map(std::sync::Arc::new),
+            racks: racks.map(std::sync::Arc::new),
         }])
+    }
+
+    // the tiles the side to move does not see, a count a letter, into the
+    // scratch's unseen: those off the board less its rack
+    fn unseen_by_side_to_move(&mut self) -> error::Returns<()> {
+        let unseen = &mut self.infer_scratch.unseen;
+        (self.game_config).tiles_off_board_into(&self.state.board_tiles, unseen)?;
+        (self.game_config).take_rack(unseen, &self.state.current_player().rack)?;
+        Ok(())
+    }
+
+    // of the leaves listed, under the public view (which weighed the side to
+    // move's rack as unseen), only those among the tiles it does not see
+    fn faced_listed(&mut self, leaves: &mut Vec<(Vec<u8>, f64)>) -> error::Returns<()> {
+        if self.public_view {
+            self.unseen_by_side_to_move()?;
+            let inference::InferScratch {
+                tiles: left,
+                unseen,
+                ..
+            } = &mut self.infer_scratch;
+            leaves.retain(|(leave, _)| among_unseen(leave, unseen, left));
+        }
+        Ok(())
+    }
+
+    // as faced_listed, for leaves packed and the racks after an exchange: of
+    // those, the racks among the tiles it does not see weigh as they did, the
+    // rest 0
+    fn faced_packed(
+        &mut self,
+        leaves: &mut infer::PackedLeaves,
+        racks: Option<infer::ExchangeRacks>,
+    ) -> error::Returns<Option<infer::ExchangeRacks>> {
+        if !self.public_view {
+            return Ok(racks);
+        }
+        self.unseen_by_side_to_move()?;
+        let inference::InferScratch {
+            spare,
+            tiles: left,
+            unseen,
+            ..
+        } = &mut self.infer_scratch;
+        spare.clear();
+        for i in 0..leaves.len() {
+            if among_unseen(leaves.leave(i), unseen, left) {
+                spare.push(leaves.leave(i), leaves.weight(i))?;
+            }
+        }
+        std::mem::swap(leaves, spare);
+        let Some(racks) = racks else {
+            return Ok(None);
+        };
+        let mut weights = Vec::new();
+        weights.try_reserve_exact(racks.weights().len())?;
+        weights.extend_from_slice(racks.weights());
+        racks.each_rack(|i, counts, _| {
+            if !counts
+                .iter()
+                .zip(unseen.iter())
+                .all(|(have, can)| have <= can)
+            {
+                weights[i] = 0.0;
+            }
+        });
+        Ok(Some(infer::ExchangeRacks::from_weights(
+            unseen.clone(),
+            racks.rack_size(),
+            weights,
+        )?))
     }
 
     // the leaves a sim deals the player after the mover: packed_kept's, but
@@ -6871,7 +6944,9 @@ impl Session {
             .last()
             .is_some_and(|last| last.player == next)
         {
-            for (leave, weight) in self.kept_leaves()? {
+            let mut kept = self.kept_leaves()?;
+            self.faced_listed(&mut kept)?;
+            for (leave, weight) in kept {
                 if weight > 0.0 && holds_known(&leave, &known) {
                     held.push((leave, weight));
                 }
@@ -9369,6 +9444,22 @@ fn keep_typed(typed: &mut Vec<u8>, leave: &[u8]) {
         *left -= kept as usize;
         kept
     });
+}
+
+// whether a leave is all among the tiles unseen (a count a letter), counted
+// off in left
+fn among_unseen(leave: &[u8], unseen: &[u8], left: &mut Vec<u8>) -> bool {
+    left.clear();
+    left.extend_from_slice(unseen);
+    leave
+        .iter()
+        .all(|&tile| match left.get_mut(usize::from(tile)) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                true
+            }
+            _ => false,
+        })
 }
 
 // draw a dealt rack up to full from the bag (never past full)
@@ -14704,6 +14795,26 @@ pub(crate) mod tests {
         assert!(!session.public_view);
         assert_eq!(session.kept_leaves().unwrap(), mover);
         assert!(run(&mut session, "infer both").is_err());
+    }
+
+    #[test]
+    #[inline]
+    fn a_sim_of_a_public_inference_deals_only_leaves_the_mover_can_face() {
+        for opening in ["play 8G AT", "play exch EE"] {
+            let mut session = small_bag_session();
+            for line in [
+                "new 7",
+                "rack AETAETE",
+                opening,
+                "rack ??EEEEE",
+                "infer public",
+                "infer show 1",
+                "sim 1",
+            ] {
+                run(&mut session, line).unwrap();
+            }
+            assert!(session.sim.is_some());
+        }
     }
 
     #[test]
