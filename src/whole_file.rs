@@ -515,6 +515,18 @@ mod tests {
         assert!(!names("/dev").iter().any(|name| name.starts_with("null.")));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn nul_is_written_in_place() {
+        for path in ["NUL", r"\\.\NUL"] {
+            write_whole(path, false, |file| {
+                file.write_all(b"gone\n")?;
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_to_a_file_is_refused_and_the_file_left_untouched() {
