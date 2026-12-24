@@ -9269,6 +9269,10 @@ struct SubsetScratch {
     jumbles: crate::fash::MyHashMap<[u8; MAX_ALPHABET_LEN], bool>,
     bound: Vec<i32>,
     scores: Vec<i32>,
+    digits: Vec<u8>, // each state's count of each kind
+    num_states: usize,
+    cut_epoch: u64,      // the solve whose answers cut_known holds
+    cut_known: Vec<u64>, // cut, state, then side: epoch * 2 + whether a jumble
 }
 
 impl SubsetScratch {
@@ -9291,6 +9295,10 @@ impl SubsetScratch {
             jumbles: crate::fash::MyHashMap::default(),
             bound: Vec::new(),
             scores: Vec::new(),
+            digits: Vec::new(),
+            num_states: 0,
+            cut_epoch: 0,
+            cut_known: Vec::new(),
         }
     }
 }
@@ -9545,7 +9553,7 @@ fn subset_faces<
 
 #[inline(always)]
 fn subset_digit(s: &SubsetScratch, state: usize, kind: usize) -> usize {
-    (state / s.strides[kind]) % (s.kinds[kind].2 as usize + 1)
+    s.digits[state * s.kinds.len() + kind] as usize
 }
 
 fn subset_jumble<N: kwg::Node, L: kwg::Node>(
@@ -9571,13 +9579,33 @@ fn subset_cuts<N: kwg::Node, L: kwg::Node>(
     before: usize,
     after: usize,
 ) -> bool {
+    let at = (cut * s.num_states + before) * 2;
+    let known = s.cut_known[at];
+    let left_is = if known >> 1 == s.cut_epoch {
+        known & 1 != 0
+    } else {
+        let left = s.old_left[cut];
+        let is = subset_jumble(s, board_snapshot, left, before);
+        s.cut_known[at] = s.cut_epoch << 1 | u64::from(is);
+        is
+    };
+    if !left_is {
+        return false;
+    }
+    let at = (cut * s.num_states + after) * 2 + 1;
+    let known = s.cut_known[at];
+    if known >> 1 == s.cut_epoch {
+        return known & 1 != 0;
+    }
     let left = s.old_left[cut];
     let all = *s.old_left.last().unwrap();
     let mut right = [0u8; MAX_ALPHABET_LEN];
     for (r, (&a, &l)) in right.iter_mut().zip(all.iter().zip(left.iter())) {
         *r = a - l;
     }
-    subset_jumble(s, board_snapshot, left, before) && subset_jumble(s, board_snapshot, right, after)
+    let is = subset_jumble(s, board_snapshot, right, after);
+    s.cut_known[at] = s.cut_epoch << 1 | u64::from(is);
+    is
 }
 
 fn subset_solve<
@@ -9611,6 +9639,30 @@ fn subset_solve<
     for &(_, _, count) in &s.kinds {
         s.strides.push(num_states);
         num_states *= count as usize + 1;
+    }
+    s.num_states = num_states;
+    s.digits.clear();
+    s.digits.resize(num_kinds, 0);
+    for state in 1..num_states {
+        let mut carry = true;
+        for kind in 0..num_kinds {
+            let digit = s.digits[(state - 1) * num_kinds + kind];
+            let next = if !carry {
+                digit
+            } else if digit == s.kinds[kind].2 {
+                0
+            } else {
+                carry = false;
+                digit + 1
+            };
+            s.digits.push(next);
+        }
+    }
+    s.cut_epoch += 1;
+    let span_len = (span.idx_right - span.idx_left) as usize;
+    let known_len = (span_len + 1) * num_states * 2;
+    if s.cut_known.len() < known_len {
+        s.cut_known.resize(known_len, 0);
     }
     s.sizes.clear();
     s.sizes.push(0);
@@ -9673,7 +9725,6 @@ fn subset_solve<
             s.right = table;
         }
     }
-    let span_len = (span.idx_right - span.idx_left) as usize;
     let num_naturals = s.naturals.len();
     for full in 0..num_states {
         if s.sizes[full] as usize != num_played
