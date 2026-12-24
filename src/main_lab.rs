@@ -15,7 +15,7 @@ use wolges::infer::{
 use wolges::simmer::CopyState;
 use wolges::{
     alphabet, bites, census, equity, error, fash, game_config, game_state, klv, kwg, move_filter,
-    move_picker, movegen,
+    move_picker, movegen, text,
 };
 
 mod game_args;
@@ -709,16 +709,19 @@ fn study_lists<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         let wins = halves as f64 / 2.0;
         writeln!(
             boxed_stdout_or_stderr(),
-            "size {size}: {name}: {words} words, {wins} of {games} games, {:.2}%",
+            "size {size}: {name}: {words} {}, {wins} of {games} {}, {:.2}%",
+            text::plural(words, "word", "words"),
+            text::plural(games, "game", "games"),
             100.0 * wins / games.max(1) as f64
         )?;
         csv_out.serialize((size, name, words, games, wins))?;
     }
+    let secs = t0.elapsed().as_secs();
     writeln!(
         boxed_stdout_or_stderr(),
-        "After {} seconds, played {} pairs for study-{run_identifier}",
-        t0.elapsed().as_secs(),
-        num_tasks
+        "After {secs} {}, played {num_tasks} {} for study-{run_identifier}",
+        text::plural(secs, "second", "seconds"),
+        text::plural(num_tasks, "pair", "pairs")
     )?;
     Ok(())
 }
@@ -942,7 +945,8 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         if !quiet && secs > prev {
                             writeln!(
                                 boxed_stdout_or_stderr(),
-                                "After {secs}s: {done} of {num_tasks} pairs"
+                                "After {secs}s: {done} of {num_tasks} {}",
+                                text::plural(num_tasks, "pair", "pairs")
                             )
                             .ok();
                         }
@@ -1108,9 +1112,11 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                 reported_secs = secs;
                 writeln!(
                     boxed_stdout_or_stderr(),
-                    "After {secs} seconds, have decided {} of {} positions",
+                    "After {secs} {}, have decided {} of {} {}",
+                    text::plural(secs, "second", "seconds"),
                     tally.len(),
-                    a.positions
+                    a.positions,
+                    text::plural(a.positions, "position", "positions")
                 )?;
             }
         }
@@ -1158,8 +1164,15 @@ fn print_sim_recall(tally: &[RecallOne], a: &SimRecall) -> error::Returns<()> {
     };
     writeln!(
         out,
-        "decision: {} moves, {} iterations; reference: {} moves, {} iterations",
-        a.field, a.iters, a.reference_field, a.reference_iters
+        "decision: {} {}, {} {}; reference: {} {}, {} {}",
+        a.field,
+        text::plural(a.field, "move", "moves"),
+        a.iters,
+        text::plural(a.iters, "iteration", "iterations"),
+        a.reference_field,
+        text::plural(a.reference_field, "move", "moves"),
+        a.reference_iters,
+        text::plural(a.reference_iters, "iteration", "iterations")
     )?;
     line(
         &mut out,
@@ -1349,16 +1362,21 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
     });
     writeln!(
         std::io::stdout(),
-        "infer-fit: the mover {}{}, the watcher hasty; {num_games} games{}",
+        "infer-fit: the mover {}{}, the watcher hasty; {num_games} {}{}",
         picker_name(mover.clone()),
         if matches!(
             mover,
             PlayerPicker::Simmer | PlayerPicker::SimmerDynamicRoot
         ) {
-            format!(" ({} rollouts a move)", num_sim_iters.unwrap_or_default())
+            let iters = num_sim_iters.unwrap_or_default();
+            format!(
+                " ({iters} {} a move)",
+                text::plural(iters, "rollout", "rollouts")
+            )
         } else {
             String::new()
         },
+        text::plural(num_games, "game", "games"),
         if lean { " with the lean arm" } else { "" },
     )?;
     let t0 = std::time::Instant::now();
@@ -1578,11 +1596,14 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                         num_turns += 1;
                         let secs = t0.elapsed().as_secs();
                         if !quiet && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs {
+                            let weighed = weighed.load(std::sync::atomic::Ordering::Relaxed);
                             writeln!(
                                 boxed_stdout_or_stderr(),
-                                "After {secs} seconds, have played {} of {num_games} games, weighed {} moves",
+                                "After {secs} {}, have played {} of {num_games} {}, weighed {weighed} {}",
+                                text::plural(secs, "second", "seconds"),
                                 finished_games.load(std::sync::atomic::Ordering::Relaxed),
-                                weighed.load(std::sync::atomic::Ordering::Relaxed),
+                                text::plural(num_games, "game", "games"),
+                                text::plural(weighed, "move", "moves"),
                             )
                             .ok();
                         }
@@ -1619,12 +1640,14 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
         wolges::return_error!("no move leaving tiles in the bag: play more games".to_string());
     }
     let count_of = |kind: MoveKind| moves.iter().filter(|m| m.kind == kind).count();
+    let (exchanged, passed) = (count_of(MoveKind::Exchanged), count_of(MoveKind::Passed));
     writeln!(
         std::io::stdout(),
-        "{n} moves leaving tiles in the bag ({} placing, {} exchanges, {} passes) in {:?}",
+        "{n} {} leaving tiles in the bag ({} placing, {exchanged} {}, {passed} {}) in {:?}",
+        text::plural(n, "move", "moves"),
         count_of(MoveKind::Placed),
-        count_of(MoveKind::Exchanged),
-        count_of(MoveKind::Passed),
+        text::plural(exchanged, "exchange", "exchanges"),
+        text::plural(passed, "pass", "passes"),
         t0.elapsed(),
     )?;
     let zero = moves.iter().filter(|m| m.true_gap <= 0).count();
@@ -1644,7 +1667,8 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
     let short_moves = moves.iter().filter(|m| m.num_short > 0).count();
     writeln!(
         std::io::stdout(),
-        "  racks whose best is below the move itself: {num_short} in {short_moves} moves"
+        "  racks whose best is below the move itself: {num_short} in {short_moves} {}",
+        text::plural(short_moves, "move", "moves")
     )?;
     let prior_only: f64 = moves
         .iter()
@@ -1875,11 +1899,14 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         num_turns += 1;
                         let secs = t0.elapsed().as_secs();
                         if !quiet && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs {
+                            let weighed = weighed.load(std::sync::atomic::Ordering::Relaxed);
                             writeln!(
                                 boxed_stdout_or_stderr(),
-                                "After {secs} seconds, have begun {} of {num_games} games, weighed {} positions",
+                                "After {secs} {}, have begun {} of {num_games} {}, weighed {weighed} {}",
+                                text::plural(secs, "second", "seconds"),
                                 claimed_games.load(std::sync::atomic::Ordering::Relaxed).min(num_games),
-                                weighed.load(std::sync::atomic::Ordering::Relaxed),
+                                text::plural(num_games, "game", "games"),
+                                text::plural(weighed, "position", "positions"),
                             )
                             .ok();
                         }
@@ -1912,20 +1939,23 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     positions.sort_unstable_by_key(|&(at, ..)| at);
     let n = positions.len();
     if n == 0 {
+        let within = f64::from(window) / f64::from(equity::SCALE);
         writeln!(
             std::io::stdout(),
-            "0 positions with 2 to {num_candidates} candidates within {} points of the best, in {:?}",
-            f64::from(window) / f64::from(equity::SCALE),
+            "0 positions with 2 to {num_candidates} candidates within {within} {} of the best, in {:?}",
+            text::plural(within, "point", "points"),
             t0.elapsed(),
         )?;
         return Ok(());
     }
     let points = f64::from(equity::SCALE);
     let num_cands: usize = positions.iter().map(|&(_, start, end)| end - start).sum();
+    let within = f64::from(window) / points;
     writeln!(
         std::io::stdout(),
-        "{n} positions with 2 to {num_candidates} candidates within {} points of the best ({:.2} a position), in {:?}",
-        f64::from(window) / points,
+        "{n} {} with 2 to {num_candidates} candidates within {within} {} of the best ({:.2} a position), in {:?}",
+        text::plural(n, "position", "positions"),
+        text::plural(within, "point", "points"),
         num_cands as f64 / n as f64,
         t0.elapsed(),
     )?;
@@ -2299,7 +2329,11 @@ impl PositionalColumns {
         } else if j == self.exchange() {
             "an exchange or a pass".to_string()
         } else if j <= premium + rack_size {
-            format!("{} tiles placed", j - premium)
+            format!(
+                "{} {} placed",
+                j - premium,
+                text::plural(j - premium, "tile", "tiles")
+            )
         } else {
             let after = j as i64 - premium as i64 - 2 * rack_size as i64;
             format!("{after} in the bag after")
@@ -2529,11 +2563,14 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     let secs = t0.elapsed().as_secs();
                     if !quiet && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs
                     {
+                        let weighed = weighed.load(std::sync::atomic::Ordering::Relaxed);
                         writeln!(
                             boxed_stdout_or_stderr(),
-                            "After {secs} seconds, have begun {} of {total_games} games, weighed {} positions",
+                            "After {secs} {}, have begun {} of {total_games} {}, weighed {weighed} {}",
+                            text::plural(secs, "second", "seconds"),
                             claimed.load(std::sync::atomic::Ordering::Relaxed).min(total_games),
-                            weighed.load(std::sync::atomic::Ordering::Relaxed),
+                            text::plural(total_games, "game", "games"),
+                            text::plural(weighed, "position", "positions"),
                         )
                         .ok();
                     }
@@ -2572,9 +2609,13 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let points = equity::SCALE as f64;
     writeln!(
         boxed_stdout_or_stderr(),
-        "{num_games} games on each of {num_seeds} seeds from {seed}: {} positions, {} moves, in {:?}",
+        "{num_games} {} on each of {num_seeds} {} from {seed}: {} {}, {} {}, in {:?}",
+        text::plural(num_games, "game", "games"),
+        text::plural(num_seeds, "seed", "seeds"),
         pooled.positions,
+        text::plural(pooled.positions, "position", "positions"),
         pooled.rows,
+        text::plural(pooled.rows, "move", "moves"),
         t0.elapsed(),
     )?;
     writeln!(
@@ -2605,7 +2646,11 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
             if theirs.len() as u64 == num_seeds {
                 String::new()
             } else {
-                format!(" ({} of the seeds' fits vary it)", theirs.len())
+                format!(
+                    " ({} of the seeds' fits {} it)",
+                    theirs.len(),
+                    text::plural(theirs.len(), "varies", "vary")
+                )
             },
         )?;
     }
@@ -2617,15 +2662,17 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         match fit_within(part) {
             Err(column) => writeln!(
                 boxed_stdout_or_stderr(),
-                "with {lo} to {hi} in the bag before the move: {} positions, no fit: {}",
+                "with {lo} to {hi} in the bag before the move: {} {}, no fit: {}",
                 part.positions,
+                text::plural(part.positions, "position", "positions"),
                 sum_of_before(&columns, column),
             )?,
             Ok(band_fit) => {
                 writeln!(
                     boxed_stdout_or_stderr(),
-                    "with {lo} to {hi} in the bag before the move: {} positions; the premium weights in points by reach, 1 to {rack_size}",
+                    "with {lo} to {hi} in the bag before the move: {} {}; the premium weights in points by reach, 1 to {rack_size}",
                     part.positions,
+                    text::plural(part.positions, "position", "positions"),
                 )?;
                 for (k, &(word, letter)) in columns.kinds.iter().enumerate() {
                     let mut line = format!("  {word} {letter}");
