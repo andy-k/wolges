@@ -204,61 +204,82 @@ pub fn build_sheet_spell_once<
     let (cross, rest) = blank_deltas.split_at_mut(num_crossed);
     let (placed, floors) = rest.split_at_mut(num_placed);
     let mut variants = census::BlankScratch::new(floors);
+    let mut tally = [0u8; census::MAX_LETTERS];
+    let tally = &mut tally[..unseen_tally.len()];
     // the snapshot holds no tables, so the lean arm alone runs it
     move_generator.gen_census_sheet_lean(
         &params,
-        movegen::PlacePredicate::Dyn(
-            &mut |down, lane, idx, word: &[u8], _score: equity::Equity| {
-                if failure.is_some() {
+        movegen::PlacePredicate::Dyn(&mut |down, lane, idx, word: &[u8], score: equity::Equity| {
+            if failure.is_some() {
+                return false;
+            }
+            n_cand += 1;
+            let adjustment = match opening_adjustment(phase.clone(), game_config, down, idx, word) {
+                Ok(value) => value,
+                Err(error) => {
+                    failure = Some(error);
                     return false;
                 }
-                n_cand += 1;
-                let adjustment =
-                    match opening_adjustment(phase.clone(), game_config, down, idx, word) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            failure = Some(error);
-                            return false;
-                        }
-                    };
-                let (real_score, num_placed) = play_scorer::score_and_blank_deltas_crossed(
-                    board_snapshot,
-                    cross,
-                    down,
-                    lane,
-                    idx,
-                    word,
-                    placed,
-                );
-                let real_score = equity::Equity::new(real_score + adjustment);
-                let placed = &mut placed[..num_placed];
-                let recorded = if walk_scores {
-                    census::record_blank_variants::<true>(
-                        lat,
-                        sheet,
-                        real_score,
-                        placed,
-                        unseen_tally,
-                        num_blanks_eff,
-                        &mut variants,
-                    )
-                } else {
-                    census::record_blank_variants::<false>(
-                        lat,
-                        sheet,
-                        real_score,
-                        placed,
-                        unseen_tally,
-                        num_blanks_eff,
-                        &mut variants,
-                    )
-                };
-                if let Err(error) = recorded {
-                    failure = Some(error);
+            };
+            if walk_scores {
+                let mut present = 0u64;
+                let mut size = 0;
+                let mut blanked = false;
+                for &tile in word {
+                    if tile != 0 {
+                        let letter = tile & 0x7f;
+                        tally[usize::from(letter)] += 1;
+                        present |= 1 << letter;
+                        size += 1;
+                        blanked |= tile != letter;
+                    }
                 }
-                false // never keep the move
-            },
-        ),
+                let at = lat.rank_present_in_lattice(present, tally, size) as usize;
+                // a play of no blank offers nothing its tiles' best earlier
+                // play, less what its blanks cost it, already holds in each
+                // cell
+                if !blanked && (size > rack_size || score.raw() + adjustment <= variants.floor(at))
+                {
+                    return false;
+                }
+            }
+            let (real_score, num_placed) = play_scorer::score_and_blank_deltas_crossed(
+                board_snapshot,
+                cross,
+                down,
+                lane,
+                idx,
+                word,
+                placed,
+            );
+            let real_score = equity::Equity::new(real_score + adjustment);
+            let placed = &mut placed[..num_placed];
+            let recorded = if walk_scores {
+                census::record_blank_variants::<true>(
+                    lat,
+                    sheet,
+                    real_score,
+                    placed,
+                    unseen_tally,
+                    num_blanks_eff,
+                    &mut variants,
+                )
+            } else {
+                census::record_blank_variants::<false>(
+                    lat,
+                    sheet,
+                    real_score,
+                    placed,
+                    unseen_tally,
+                    num_blanks_eff,
+                    &mut variants,
+                )
+            };
+            if let Err(error) = recorded {
+                failure = Some(error);
+            }
+            false // never keep the move
+        }),
         klv::AdjustLeave::Identity,
         movegen::EquityPredicate::RejectAll,
     )?;
