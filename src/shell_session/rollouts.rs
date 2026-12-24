@@ -215,7 +215,7 @@ impl Session {
             if self.game.is_none() {
                 return Err("no game: new first".into());
             }
-            let (kept, packed) = self.sim_leaves(false)?;
+            let (kept, packed) = self.sim_leaves()?;
             let next = (usize::from(self.state.turn) + 1) % self.players.len();
             let inferred = (packed.into_iter())
                 .find(|held| usize::from(held.player) == next)

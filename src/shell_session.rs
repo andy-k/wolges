@@ -1305,7 +1305,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "player N bot [PICKER] [SETTINGS]",
-                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --fuzz-by-bag, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
+                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
             ),
             (
                 "nick N NAME [--nick NICK]",
@@ -6590,7 +6590,7 @@ impl Session {
         let mut end = bot.end_picker::<kwg::Node24, kwg::Node24>()?;
         let sims = bot.simmer() && !(bag_empty && end.is_some());
         let (kept, packed) = if sims {
-            self.sim_leaves(bot.fuzz_by_bag)?
+            self.sim_leaves()?
         } else {
             (Vec::new(), Vec::new())
         };
@@ -6816,14 +6816,8 @@ impl Session {
     // turn from what the one before carried; none before the first move; after
     // an exchange, the whole racks its mover may hold now
     fn kept_leaves(&mut self) -> error::Returns<Vec<(Vec<u8>, f64)>> {
-        self.kept_leaves_with(false)
-    }
-
-    // as kept_leaves, by the bag each move was made from if by_bag says so
-    // (infer_last_into)
-    fn kept_leaves_with(&mut self, by_bag: bool) -> error::Returns<Vec<(Vec<u8>, f64)>> {
         let mut leaves = infer::PackedLeaves::new();
-        let Some((_, carried)) = self.infer_last_into(&mut leaves, by_bag)? else {
+        let Some((_, carried)) = self.infer_last_into(&mut leaves)? else {
             return Ok(Vec::new());
         };
         // after an exchange, the whole racks its mover may hold now in place
@@ -6839,9 +6833,9 @@ impl Session {
     // as kept_leaves, packed for a sim, not listed: after an exchange, the
     // racks its mover may hold now are drawn in place from what the inference
     // carried, never listed
-    fn packed_kept(&mut self, by_bag: bool) -> error::Returns<Vec<simmer::KeptLeaves>> {
+    fn packed_kept(&mut self) -> error::Returns<Vec<simmer::KeptLeaves>> {
         let mut leaves = infer::PackedLeaves::new();
-        let Some((mover, carried)) = self.infer_last_into(&mut leaves, by_bag)? else {
+        let Some((mover, carried)) = self.infer_last_into(&mut leaves)? else {
             return Ok(Vec::new());
         };
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
@@ -6857,10 +6851,8 @@ impl Session {
     // keeps that hold what is known, listed, or what is known alone when none
     // does, so that it is dealt on every iteration; and packed with them, for
     // a given mover short of a full rack while the bag holds tiles, what it is
-    // known to hold, so that the rest of its rack is dealt on every iteration;
-    // each inferred by the bag its move was made from if by_bag says so
-    // (infer_last_into)
-    fn sim_leaves(&mut self, by_bag: bool) -> error::Returns<SimLeaves> {
+    // known to hold, so that the rest of its rack is dealt on every iteration
+    fn sim_leaves(&mut self) -> error::Returns<SimLeaves> {
         let mover = self.state.turn as usize;
         let rack = &self.state.players[mover].rack;
         let short = rack.len() < self.game_config.rack_size() as usize;
@@ -6869,7 +6861,7 @@ impl Session {
         let next = (self.state.turn as usize + 1) % self.players.len();
         let known = self.state.players[next].rack.clone();
         if !self.racks_given[next] || known.is_empty() {
-            let mut packed = self.packed_kept(by_bag)?;
+            let mut packed = self.packed_kept()?;
             packed.extend(mover_kept);
             return Ok((Vec::new(), packed));
         }
@@ -6879,7 +6871,7 @@ impl Session {
             .last()
             .is_some_and(|last| last.player == next)
         {
-            for (leave, weight) in self.kept_leaves_with(by_bag)? {
+            for (leave, weight) in self.kept_leaves()? {
                 if weight > 0.0 && holds_known(&leave, &known) {
                     held.push((leave, weight));
                 }
@@ -6896,14 +6888,10 @@ impl Session {
     // and what its last move carried, or none before the first move. A move
     // taken back is inferred as the play it placed, and carries nothing to the
     // next; the last move taken back, each leave holds its tiles as well, back
-    // on the rack. By the bag, each move is inferred with the fuzz and the
-    // prior mix fitted for the bag it was made from (infer::fitted_fuzz, as
-    // the leave program's simmer player infers with --fuzz-by-bag); else with
-    // the session's fuzz and no prior mix
+    // on the rack
     fn infer_last_into(
         &mut self,
         leaves: &mut infer::PackedLeaves,
-        by_bag: bool,
     ) -> error::Returns<Option<(usize, infer::Carried)>> {
         let Some(last) = self.moves_shown.last() else {
             return Ok(None);
@@ -6920,73 +6908,54 @@ impl Session {
         // move, and whether they are known (an exchange no one saw is not)
         let mut put_back = Vec::new();
         let mut known = true;
-        // the bag at the game's start: the tiles less every full rack
-        let start_bag = usize::try_from(infer::bag_size(&[], &self.game_config)).unwrap_or(0);
-        let walked = (|| -> error::Returns<()> {
-            for (at, shown) in self.moves_shown.iter().enumerate() {
-                if shown.player != mover {
-                    if let movegen::Play::Exchange { tiles } = &shown.play
-                        && !self.public_view
-                    {
-                        known &= !shown.hidden;
-                        put_back.extend_from_slice(tiles);
-                    }
-                    continue;
+        for (at, shown) in self.moves_shown.iter().enumerate() {
+            if shown.player != mover {
+                if let movegen::Play::Exchange { tiles } = &shown.play
+                    && !self.public_view
+                {
+                    known &= !shown.hidden;
+                    put_back.extend_from_slice(tiles);
                 }
-                let watcher: &[u8] = if self.public_view {
-                    &[]
-                } else if at == last_at {
-                    &self.state.current_player().rack
-                } else {
-                    &shown.racks[watcher_player]
-                };
-                let held = if known {
-                    infer::Held::Kept(&carried, &put_back)
-                } else {
-                    infer::Held::Any
-                };
-                let play = withdrawn(at).map_or(&shown.play, |turn| &turn.play);
-                let (fuzz, mix) = if by_bag {
-                    let bag = infer::bag_size(&shown.board_before, &self.game_config);
-                    infer::fitted_fuzz(
-                        usize::try_from(bag).unwrap_or(0),
-                        start_bag,
-                        matches!(play, movegen::Play::Exchange { tiles } if !tiles.is_empty()),
-                    )
-                } else {
-                    (self.infer_fuzz, 0.0)
-                };
-                tables.set_prior_mix(mix);
-                infer::kept_leaves_carried_into(
-                    tables,
-                    &mut self.infer_generator,
-                    &movegen::BoardSnapshot::new(
-                        &shown.board_before,
-                        &self.game_config,
-                        walk,
-                        &self.klv,
-                    ),
-                    watcher,
-                    (play, held),
-                    infer::InferOptions {
-                        fuzz,
-                        threads: self.threads,
-                        weigh_passes: self.weigh_passes,
-                    },
-                    (&mut *leaves, Some(&mut next)),
-                )?;
-                if withdrawn(at).is_some() {
-                    next.clear();
-                }
-                std::mem::swap(&mut carried, &mut next);
-                put_back.clear();
-                known = true;
+                continue;
             }
-            Ok(())
-        })();
-        // the tables' other users weigh with no prior mix
-        tables.set_prior_mix(0.0);
-        walked?;
+            let watcher: &[u8] = if self.public_view {
+                &[]
+            } else if at == last_at {
+                &self.state.current_player().rack
+            } else {
+                &shown.racks[watcher_player]
+            };
+            let held = if known {
+                infer::Held::Kept(&carried, &put_back)
+            } else {
+                infer::Held::Any
+            };
+            let play = withdrawn(at).map_or(&shown.play, |turn| &turn.play);
+            infer::kept_leaves_carried_into(
+                tables,
+                &mut self.infer_generator,
+                &movegen::BoardSnapshot::new(
+                    &shown.board_before,
+                    &self.game_config,
+                    walk,
+                    &self.klv,
+                ),
+                watcher,
+                (play, held),
+                infer::InferOptions {
+                    fuzz: self.infer_fuzz,
+                    threads: self.threads,
+                    weigh_passes: self.weigh_passes,
+                },
+                (&mut *leaves, Some(&mut next)),
+            )?;
+            if withdrawn(at).is_some() {
+                next.clear();
+            }
+            std::mem::swap(&mut carried, &mut next);
+            put_back.clear();
+            known = true;
+        }
         if let Some(turn) = withdrawn(last_at) {
             let scratch = &mut self.infer_scratch;
             wolges::inferred::placed_tiles(&turn.play, &mut scratch.placed);
@@ -10929,7 +10898,6 @@ pub(crate) mod tests {
         for bad in [
             "bot hasty --window 2",
             "bot deft --time-ms 9",
-            "bot hasty --fuzz-by-bag",
             "bot hasty --winpct no-such-table.csv",
         ] {
             assert!(run(&mut first, bad).is_err(), "{bad}");
@@ -10982,30 +10950,6 @@ pub(crate) mod tests {
             let parsed = move_picker::BotArgs::try_parse_from(&words[2..]).unwrap();
             assert_eq!(parsed.words(), bot.words(), "{line}");
         }
-    }
-
-    #[test]
-    #[inline]
-    fn a_bots_fuzz_by_bag_weighs_the_inferred_racks_by_the_bag() {
-        let mut session = session();
-        for line in &GAME[..3] {
-            run(&mut session, line).unwrap();
-        }
-        let plain = session.kept_leaves_with(false).unwrap();
-        let by_bag = session.kept_leaves_with(true).unwrap();
-        assert!(!plain.is_empty());
-        assert!(plain != by_bag);
-        // the session's inference is as it was, the tables' prior mix put back
-        assert_eq!(session.kept_leaves().unwrap(), plain);
-        let (_, packed) = session.sim_leaves(true).unwrap();
-        let leaves = &packed[0].leaves;
-        let weights = (0..leaves.len())
-            .map(|i| leaves.weight(i))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            weights,
-            by_bag.iter().map(|(_, weight)| *weight).collect::<Vec<_>>()
-        );
     }
 
     #[test]
@@ -11682,7 +11626,7 @@ pub(crate) mod tests {
         run(&mut session, "rack EEE").unwrap();
         run(&mut session, "play H8 TEEE").unwrap();
         run(&mut session, "challenge").unwrap();
-        let (kept, packed) = session.sim_leaves(false).unwrap();
+        let (kept, packed) = session.sim_leaves().unwrap();
         assert!(packed.is_empty());
         assert!(!kept.is_empty());
         assert!(kept.iter().all(|(leave, _)| holds_known(leave, &[5, 5, 5])));
@@ -11735,7 +11679,7 @@ pub(crate) mod tests {
         let filled = session.filled_state();
         assert_eq!(filled.players[0].rack.len(), 7);
         assert_eq!(filled.bag.len() + 5, session.state.bag.len());
-        let (kept, packed) = session.sim_leaves(false).unwrap();
+        let (kept, packed) = session.sim_leaves().unwrap();
         assert!(packed.iter().any(|kept| kept.player == 0));
         let mut simmer = simmer::Simmer::new(
             &session.game_config,
@@ -11780,14 +11724,14 @@ pub(crate) mod tests {
             run(&mut typed, line).unwrap();
         }
         assert_eq!(typed.filled_state().players[0].rack, [1, 20]);
-        let (_, packed) = typed.sim_leaves(false).unwrap();
+        let (_, packed) = typed.sim_leaves().unwrap();
         assert!(!packed.iter().any(|kept| kept.player == 0));
         // nor to a given player known to hold a full rack
         let mut full = self::session();
         for line in ["player 1 given", "new 7", "rack AETAETE"] {
             run(&mut full, line).unwrap();
         }
-        let (_, packed) = full.sim_leaves(false).unwrap();
+        let (_, packed) = full.sim_leaves().unwrap();
         assert!(!packed.iter().any(|kept| kept.player == 0));
         assert_eq!(
             full.filled_state().players[0].rack,
