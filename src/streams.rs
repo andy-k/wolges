@@ -312,7 +312,7 @@ mod tests {
         let drawn = (0..4)
             .map(|k| Xoshiro::from_stream(&long, k).next_u64())
             .chain([long.rng().next_u64()])
-            .collect::<std::collections::HashSet<_>>();
+            .collect::<crate::fash::MyHashSet<_>>();
         assert_eq!(drawn.len(), 5);
         let chacha = Seed::<ChaCha>::Long(counting::<ChaCha>());
         let mut want = ChaCha::from_seed(counting::<ChaCha>());
