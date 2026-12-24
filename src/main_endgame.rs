@@ -504,6 +504,7 @@ fn run_batch<N: kwg::Node>(
     let mut solver_generator = movegen::KurniaMoveGenerator::new(&game_config);
     let players = usize::from(game_config.num_players());
     let mut racks = vec![Vec::new(); players];
+    let mut off_board = Vec::new();
     // each line's prune: its words, the builder of its graph, and the graph,
     // kept from line to line (the graph is refilled before it is read)
     let mut vec_of_words = Vec::<bites::Bites>::new();
@@ -536,7 +537,7 @@ fn run_batch<N: kwg::Node>(
         let player_str = fields
             .next()
             .ok_or_else(|| error::new(format!("line {line_number}: missing player to move")))?;
-        let board_tiles = fen_parser.parse(fen_str)?.to_vec();
+        let board_tiles = fen_parser.parse(fen_str)?;
         let player = player_to_move(player_str, players)
             .map_err(|e| error::new(format!("line {line_number}: {e}")))?;
         if racks.iter().any(|rack| rack.is_empty()) {
@@ -557,7 +558,7 @@ fn run_batch<N: kwg::Node>(
                 })?;
             }
         }
-        let mut off_board = game_config.tiles_off_board(&board_tiles)?;
+        game_config.tiles_off_board_into(board_tiles, &mut off_board)?;
         for rack in &racks {
             game_config
                 .take_rack(&mut off_board, rack)
@@ -566,7 +567,7 @@ fn run_batch<N: kwg::Node>(
 
         vec_of_words.clear();
         move_generator.gen_remaining_words(
-            &movegen::BoardSnapshot::new(&board_tiles, &game_config, graphs, &empty_klv),
+            &movegen::BoardSnapshot::new(board_tiles, &game_config, graphs, &empty_klv),
             |word: &[u8]| vec_of_words.push(word.into()),
         )?;
         builder.refill_graph_for_game(&mut smaller_graph, &game_config, &vec_of_words)?;
@@ -580,7 +581,7 @@ fn run_batch<N: kwg::Node>(
                 solver_tables(solving.lean),
             )?,
             run_letters: smaller_graph.run_letters(),
-            board_tiles: &board_tiles,
+            board_tiles,
             racks: &racks,
             scoreless,
             player,
@@ -593,33 +594,21 @@ fn run_batch<N: kwg::Node>(
         }?;
         solver_generator = generator;
         let elapsed = t0.elapsed();
+        match solved.value {
+            Some(value) => write!(out, "{line_number}\t{value}")?,
+            None => write!(out, "{line_number}\t-")?,
+        }
         if solved.exact {
-            writeln!(
-                out,
-                "{line_number}\t{}\t{elapsed:?}",
-                solved
-                    .value
-                    .map_or_else(|| "-".to_string(), |v| v.to_string())
-            )?;
+            writeln!(out, "\t{elapsed:?}")?;
         } else if let Some(partway) = solved.partway {
             writeln!(
                 out,
-                "{line_number}\t{}\t{elapsed:?}\tcut short after depth {}; a move in depth \
-                 {partway} beat its best",
-                solved
-                    .value
-                    .map_or_else(|| "-".to_string(), |v| v.to_string()),
+                "\t{elapsed:?}\tcut short after depth {}; a move in depth {partway} beat its \
+                 best",
                 solved.depth,
             )?;
         } else {
-            writeln!(
-                out,
-                "{line_number}\t{}\t{elapsed:?}\tcut short after depth {}",
-                solved
-                    .value
-                    .map_or_else(|| "-".to_string(), |v| v.to_string()),
-                solved.depth,
-            )?;
+            writeln!(out, "\t{elapsed:?}\tcut short after depth {}", solved.depth)?;
         }
     }
     out.done()?;
