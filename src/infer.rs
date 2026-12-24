@@ -5,7 +5,7 @@
 // move falls short of that rack's best play, valued the way the census sheet
 // values a board
 
-use super::{census, equity, error, game_config, klv, kwg, movegen, play_scorer};
+use super::{bites, census, equity, error, game_config, klv, kwg, movegen, play_scorer};
 
 // how far, in points of equity, a sim takes the opponent's last move to fall
 // short of their best when it weighs the racks that could have made it
@@ -1460,9 +1460,9 @@ pub struct ExchangeRacks {
     lat: std::sync::Arc<census::MultisetLattice>,
     start: usize,
     shift: u32,
-    pool: Vec<u8>,
+    pool: bites::Bites,
     weights: std::sync::Arc<Vec<f64>>,
-    sums: Vec<f64>,
+    sums: Box<[f64]>,
 }
 
 // racks a block, as a power of 2: 64, the fewest draw time over the sums'
@@ -1482,7 +1482,7 @@ impl ExchangeRacks {
         }
         Some(Self::with_weights(
             tables.lat.clone(),
-            carried.pool.clone(),
+            &carried.pool,
             carried.weights.clone(),
             shift,
         ))
@@ -1495,11 +1495,7 @@ impl ExchangeRacks {
     // their count is not that of every rack of rack_size over pool's letters,
     // or a weight is not finite or not a number, or those above 0 sum past
     // f64's finite range
-    pub fn from_weights(
-        pool: Vec<u8>,
-        rack_size: usize,
-        weights: Vec<f64>,
-    ) -> error::Returns<Self> {
+    pub fn from_weights(pool: &[u8], rack_size: usize, weights: Vec<f64>) -> error::Returns<Self> {
         let lat = census::MultisetLattice::new(pool.len(), rack_size)?;
         let want = lat.size_start(rack_size + 1) - lat.size_start(rack_size);
         if weights.len() != want {
@@ -1529,7 +1525,7 @@ impl ExchangeRacks {
 
     fn with_weights(
         lat: std::sync::Arc<census::MultisetLattice>,
-        pool: Vec<u8>,
+        pool: &[u8],
         weights: std::sync::Arc<Vec<f64>>,
         shift: u32,
     ) -> Self {
@@ -1556,9 +1552,9 @@ impl ExchangeRacks {
             start: lat.size_start(lat.rack_size()),
             lat,
             shift,
-            pool,
+            pool: pool.into(),
             weights,
-            sums,
+            sums: sums.into_boxed_slice(),
         }
     }
 
@@ -4443,12 +4439,9 @@ mod tests {
         // number, is refused
         let racks = ExchangeRacks::of(&tables, &carried).unwrap();
         assert_eq!(racks.pool(), &carried.pool[..]);
-        let again = ExchangeRacks::from_weights(
-            racks.pool().to_vec(),
-            racks.rack_size(),
-            racks.weights().to_vec(),
-        )
-        .unwrap();
+        let again =
+            ExchangeRacks::from_weights(racks.pool(), racks.rack_size(), racks.weights().to_vec())
+                .unwrap();
         assert_eq!(again.total().to_bits(), racks.total().to_bits());
         let (mut one, mut two) = (
             vec![0u8; racks.num_letters()],
@@ -4460,7 +4453,7 @@ mod tests {
             assert_eq!(one, two, "{at}");
         }
         let refused = |weights: Vec<f64>| {
-            ExchangeRacks::from_weights(racks.pool().to_vec(), racks.rack_size(), weights).is_err()
+            ExchangeRacks::from_weights(racks.pool(), racks.rack_size(), weights).is_err()
         };
         let mut short = racks.weights().to_vec();
         short.pop();
@@ -4473,8 +4466,7 @@ mod tests {
         let mut below = racks.weights().to_vec();
         let at = below.iter().position(|&weight| weight == 0.0).unwrap();
         below[at] = -1e-18;
-        let below =
-            ExchangeRacks::from_weights(racks.pool().to_vec(), racks.rack_size(), below).unwrap();
+        let below = ExchangeRacks::from_weights(racks.pool(), racks.rack_size(), below).unwrap();
         assert_eq!(below.total().to_bits(), racks.total().to_bits());
         for &at in &ats {
             racks.pick_into(at, &mut one);

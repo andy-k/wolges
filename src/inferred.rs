@@ -325,7 +325,7 @@ impl Inferred {
                         .map(|w| f64::from_le_bytes(*w)),
                 );
                 Some(std::sync::Arc::new(infer::ExchangeRacks::from_weights(
-                    pool.to_vec(),
+                    pool,
                     *rack_size as usize,
                     weights,
                 )?))
@@ -485,7 +485,7 @@ mod tests {
     // is not finite, are refused
     #[test]
     fn an_inference_comes_back_whole_from_its_bytes() {
-        let racks = infer::ExchangeRacks::from_weights(vec![1, 1], 1, vec![0.25, 0.75]).unwrap();
+        let racks = infer::ExchangeRacks::from_weights(&[1, 1], 1, vec![0.25, 0.75]).unwrap();
         let made = Inferred {
             leaves: std::sync::Arc::new(packed(&[(&[E, S], 0.5), (&[], 0.5)])),
             racks: Some(std::sync::Arc::new(racks)),

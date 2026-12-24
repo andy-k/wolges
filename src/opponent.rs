@@ -203,9 +203,8 @@ pub fn opponent_leaves(
         if !any {
             return Ok(OpponentLeaves::Listed(vec![(known, 1.0)]));
         }
-        let held =
-            infer::ExchangeRacks::from_weights(racks.pool().to_vec(), racks.rack_size(), weights)
-                .map_err(|e| format!("inferred: {e}"))?;
+        let held = infer::ExchangeRacks::from_weights(racks.pool(), racks.rack_size(), weights)
+            .map_err(|e| format!("inferred: {e}"))?;
         return Ok(OpponentLeaves::Inferred(inferred::Inferred {
             leaves: inferred.leaves.clone(),
             racks: Some(std::sync::Arc::new(held)),
