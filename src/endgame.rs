@@ -291,8 +291,12 @@ const GROW_AT_ONCE: usize = 1 << 14;
 const EMPTY_PIECE: usize = 1 << 12;
 const MOVE_PIECE: usize = 1 << 10;
 
+const _: () = assert!(size_of::<[u64; 8]>() == crate::CACHE_LINE_BYTES);
+
 impl Table {
     const DEPTH_SHIFT: u32 = u32::BITS + u16::BITS;
+    // a bucket's entries, two words each
+    const SLOTS: usize = crate::CACHE_LINE_BYTES / (2 * size_of::<u64>());
 
     // a bucket to start with; the table grows as the search fills it
     #[inline(always)]
@@ -503,7 +507,7 @@ impl Table {
         let generation = self.generation & 0x3f;
         let index = self.bucket(key);
         let bucket = &mut self.buckets[index];
-        let slot = (0..4)
+        let slot = (0..Self::SLOTS)
             .find(|&slot| bucket[2 * slot] == key && (bucket[2 * slot + 1] >> 56) & 3 != 0)?;
         let word = &mut bucket[2 * slot + 1];
         *word = *word & !(0x3f << 58) | generation << 58;
@@ -523,7 +527,7 @@ impl Table {
         let bucket = &mut self.buckets[index];
         let mut victim = 0;
         let mut victim_rank = i32::MAX;
-        for slot in 0..4 {
+        for slot in 0..Self::SLOTS {
             let old = bucket[2 * slot + 1];
             if (old >> 56) & 3 == 0 {
                 bucket[2 * slot] = key;
@@ -639,7 +643,7 @@ impl Table {
     #[inline(always)]
     fn move_bucket(&mut self, index: usize) {
         let bucket = std::mem::take(&mut self.old[index]);
-        for slot in 0..4 {
+        for slot in 0..Self::SLOTS {
             let word = bucket[2 * slot + 1];
             if (word >> 56) & 3 != 0 {
                 self.held -= 1;
@@ -656,7 +660,7 @@ impl Table {
         let bucket = &mut self.buckets[index];
         let mut victim = 0;
         let mut victim_depth = i8::MAX;
-        for slot in 0..4 {
+        for slot in 0..Self::SLOTS {
             let old = bucket[2 * slot + 1];
             if (old >> 56) & 3 == 0 {
                 bucket[2 * slot] = key;
@@ -21835,7 +21839,7 @@ mod tests {
             .buckets
             .iter()
             .flat_map(|bucket| {
-                (0..4)
+                (0..super::Table::SLOTS)
                     .filter(|&slot| (bucket[2 * slot + 1] >> 56) & 3 != 0)
                     .map(|slot| bucket[2 * slot])
             })
