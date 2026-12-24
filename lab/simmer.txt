@@ -198,6 +198,11 @@ leave compare can give each simmer player its own table (--p1-winpct /
 --p2-winpct), or none for the sigmoid, to weigh the sigmoid against the
 empirical table directly, player against player.
 
+A simmer player can play for the game rather than the spread: with --p1-to-win
+(--p2-to-win for p2) each of its rollouts counts only its chance to win, and it
+plays the move of the most wins (a draw counting half), then of the best mean
+spread, then the first of its candidates.
+
 
 OPTIONAL DETERMINISTIC PARALLEL ROLLOUTS
 

@@ -285,6 +285,8 @@ struct Racks {
 #[command(arg(wolges::twin!(p1_preempty, "no-p2-preempty")))]
 #[command(arg(wolges::twin!(p0_preempty_final, "no-p1-preempty-final")))]
 #[command(arg(wolges::twin!(p1_preempty_final, "no-p2-preempty-final")))]
+#[command(arg(wolges::twin!(p0_to_win, "no-p1-to-win")))]
+#[command(arg(wolges::twin!(p1_to_win, "no-p2-to-win")))]
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Compare {
@@ -424,6 +426,18 @@ struct Compare {
     #[arg(overrides_with = "p1_preempty_final_twin")]
     p1_preempty_final: bool,
     #[arg(
+        long = "p1-to-win",
+        help = "player 1's simmer plays the move of the most wins, then of the best mean spread"
+    )]
+    #[arg(overrides_with = "p0_to_win_twin")]
+    p0_to_win: bool,
+    #[arg(
+        long = "p2-to-win",
+        help = "player 2's simmer plays the move of the most wins, then of the best mean spread"
+    )]
+    #[arg(overrides_with = "p1_to_win_twin")]
+    p1_to_win: bool,
+    #[arg(
         long = "p1-window",
         value_name = "POINTS",
         help = "player 1, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
@@ -498,6 +512,7 @@ impl Compare {
                 rollout_pool: self.p0_rollout_pool,
                 preempty: self.p0_preempty,
                 preempty_final: self.p0_preempty_final,
+                to_win: self.p0_to_win,
                 window: self.p0_window,
                 positional: self.p0_positional.clone().map(Into::into),
                 endgame: self.p0_endgame.clone(),
@@ -512,6 +527,7 @@ impl Compare {
                 rollout_pool: self.p1_rollout_pool,
                 preempty: self.p1_preempty,
                 preempty_final: self.p1_preempty_final,
+                to_win: self.p1_to_win,
                 window: self.p1_window,
                 positional: self.p1_positional.clone().map(Into::into),
                 endgame: self.p1_endgame.clone(),

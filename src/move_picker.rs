@@ -4793,6 +4793,7 @@ pub fn player_picker<
 #[command(arg(crate::twin!(rollout_pool, "no-rollout-pool")))]
 #[command(arg(crate::twin!(preempty, "no-preempty")))]
 #[command(arg(crate::twin!(preempty_final, "no-preempty-final")))]
+#[command(arg(crate::twin!(to_win, "no-to-win")))]
 #[command(after_help = crate::flags::TWINS_HELP)]
 pub struct BotArgs {
     #[arg(value_enum, default_value_t = PlayerPicker::Hasty, help = "how the player picks its moves")]
@@ -4841,6 +4842,12 @@ pub struct BotArgs {
     pub preempty_final: bool,
     #[arg(
         long,
+        help = "the player's simmer plays the move of the most wins, then of the best mean spread"
+    )]
+    #[arg(overrides_with = "to_win_twin")]
+    pub to_win: bool,
+    #[arg(
+        long,
         value_name = "POINTS",
         help = "the player, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
     )]
@@ -4884,6 +4891,7 @@ impl BotArgs {
             rollout_pool: false,
             preempty: false,
             preempty_final: false,
+            to_win: false,
             window: None,
             positional: None,
             endgame: None,
@@ -5004,7 +5012,7 @@ impl BotArgs {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
-                    to_win: false,
+                    to_win: self.to_win,
                 },
                 deft_window: self.deft_window()?,
             },
