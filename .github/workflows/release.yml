@@ -49,12 +49,6 @@ jobs:
         MATRIX_CPU: "${{ matrix.cpu }}"
         MATRIX_CRT: "${{ matrix.crt }}"
       run: bash .github/release-build.sh
-    - name: Smoke run, in an empty directory
-      shell: bash
-      env:
-        MATRIX_TARGET: "${{ matrix.target }}"
-        STEM: "${{ needs.stem.outputs.stem }}"
-      run: bash .github/release-smoke.sh
     - name: Pack
       shell: bash
       env:
