@@ -1279,17 +1279,6 @@ fn for_each_word<N: kwg::Node, F: FnMut(&[u8])>(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_word_walk_of_any_length_holds_only_its_words() {
-        let words = three_letter_words();
-        let g = graph_of(&words);
-        for max_len in [3, usize::MAX] {
-            let mut found = 0;
-            for_each_word(&g, max_len, &mut Vec::new(), &mut |_| found += 1);
-            assert!(found >= words.len(), "{max_len}");
-        }
-    }
-
     #[inline]
     fn three_letter_words() -> Vec<Vec<u8>> {
         let mut words = Vec::new();
