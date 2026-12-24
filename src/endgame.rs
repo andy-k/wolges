@@ -2161,6 +2161,7 @@ where
     table: Table,
     spare_table: Option<Box<Table>>, // the box of the table last given back
     can_grow: bool,                  // the table may still grow this solve
+    paced: [(u64, u64); 2],          // buckets moved, made empty, with ns
     max_depth: i8,                   // this pass's depth, for progress
     finished: i8,                    // the deepest pass this solve finished
     time_limit: Option<std::time::Duration>,
@@ -2242,6 +2243,7 @@ where
             table: Table::new(),
             spare_table: None,
             can_grow: true,
+            paced: [(0, 0); 2],
             max_depth: 0,
             finished: 0,
             time_limit: None,
@@ -2404,22 +2406,49 @@ where
                 .flatten();
             self.can_grow = room.is_some() && self.table.grow(buckets);
             drop(room);
+            self.paced = [(0, 0); 2];
             self.grow_in_time();
         }
     }
 
-    // the table's growing advanced a bucket at a time until it ends or the
-    // time limit passes
+    // the table's growing advanced until it ends or the time limit passes, the
+    // clock read before and after: as many buckets as the time left holds at
+    // the time this growth's buckets of the same kind (made empty, or moved)
+    // took so far, or, before they show a time, as many as they are (one at
+    // first). Each kind stops at its end, the next timed on its own
     #[inline(always)]
     fn grow_in_time(&mut self) {
-        while self.table.growing() {
-            if let (Some(limit), Some(t0)) = (self.time_limit, self.t0.as_ref())
-                && t0.elapsed() >= limit
-            {
-                return;
-            }
-            self.table.advance();
+        if !self.table.growing() {
+            return;
         }
+        let (Some(limit), Some(t0)) = (self.time_limit, self.t0.as_ref()) else {
+            while self.table.growing() {
+                self.table.advance();
+            }
+            return;
+        };
+        let began = t0.elapsed();
+        let Some(left) = limit.checked_sub(began).filter(|left| !left.is_zero()) else {
+            return;
+        };
+        let emptying = self.table.target != 0;
+        let kind = usize::from(emptying);
+        let (buckets, nanos) = self.paced[kind];
+        let ahead = if nanos == 0 {
+            buckets.max(1)
+        } else {
+            let fit = u128::from(buckets) * left.as_nanos() / u128::from(nanos);
+            u64::try_from(fit).unwrap_or(u64::MAX).max(1)
+        };
+        let same = |table: &Table| table.growing() && (table.target != 0) == emptying;
+        let mut advanced = 0;
+        while advanced < ahead && same(&self.table) {
+            self.table.advance();
+            advanced += 1;
+        }
+        let took = t0.elapsed().saturating_sub(began).as_nanos();
+        let took = u64::try_from(took).unwrap_or(u64::MAX);
+        self.paced[kind] = (buckets.saturating_add(advanced), nanos.saturating_add(took));
     }
 
     #[inline(always)]
