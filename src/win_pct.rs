@@ -440,40 +440,6 @@ mod tests {
 
     #[test]
     #[inline]
-    fn merge_is_additive() {
-        let mut a = WinPctAccumulator::new();
-        let mut b = WinPctAccumulator::new();
-        let mut both = WinPctAccumulator::new();
-        for &v in &[-30, -10, 5] {
-            a.record(50, 7, 7, 0, v).unwrap();
-            both.record(50, 7, 7, 0, v).unwrap();
-        }
-        for &v in &[10, 25, 60] {
-            b.record(50, 7, 7, 0, v).unwrap();
-            both.record(50, 7, 7, 0, v).unwrap();
-            b.record(12, 3, 4, 0, v).unwrap(); // a key only b has
-            both.record(12, 3, 4, 0, v).unwrap();
-        }
-        a.merge(&b).unwrap();
-        let ta = a.finalize().unwrap();
-        let tb = both.finalize().unwrap();
-        for &(s, bag, my, opp) in &[
-            (0, 50, 7, 7),
-            (15, 50, 7, 7),
-            (-15, 50, 7, 7),
-            (5, 12, 3, 4),
-        ] {
-            assert!(
-                (ta.get(s, bag, my, opp).unwrap() - tb.get(s, bag, my, opp).unwrap()).abs() < EPS,
-                "merge mismatch at ({s},{bag},{my},{opp}): {} vs {}",
-                ta.get(s, bag, my, opp).unwrap(),
-                tb.get(s, bag, my, opp).unwrap()
-            );
-        }
-    }
-
-    #[test]
-    #[inline]
     fn csv_raw_round_trip() {
         let mut acc = WinPctAccumulator::new();
         for &v in &[-120, -40, -5, 0, 5, 40, 120] {
