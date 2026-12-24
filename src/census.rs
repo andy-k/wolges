@@ -1992,11 +1992,27 @@ pub fn record_blank_variants(
     // only their forced blanks and every leftover blank is chosen above them
     let mut chain_rank = [0usize; MAX_LETTERS + 1];
     let mut chain_drop = [0i32; MAX_LETTERS + 1];
+    // the same with one leftover blank still to choose above them
+    let mut one_rank = [0usize; MAX_LETTERS + 1];
+    // a run's rank and drop when it is given the last leftover blank, the
+    // runs below it holding only forced blanks, for the runs that can be
+    // given one in order, and how many such runs lie below runs[ri]
+    let mut last_rank = [0usize; MAX_LETTERS];
+    let mut last_drop = [0i32; MAX_LETTERS];
+    let mut num_below = [0usize; MAX_LETTERS + 1];
     let mut real_from = 0usize;
     for (ri, &(letter, start, count, forced)) in runs[..num_runs].iter().enumerate().rev() {
         let real = usize::from(count - forced);
         real_from += real;
         chain_rank[ri + 1] = steps.of(letter.into(), real_from.saturating_sub(leftover), real);
+        one_rank[ri + 1] = steps.of(
+            letter.into(),
+            real_from.saturating_sub(leftover.saturating_sub(1)),
+            real,
+        );
+        if real != 0 {
+            last_rank[ri] = steps.of(letter.into(), real_from.saturating_sub(leftover), real - 1);
+        }
         chain_drop[ri + 1] = if forced == 0 {
             0
         } else {
@@ -2006,7 +2022,21 @@ pub fn record_blank_variants(
     for ri in 0..num_runs {
         chain_rank[ri + 1] += chain_rank[ri];
         chain_drop[ri + 1] += chain_drop[ri];
+        one_rank[ri + 1] += one_rank[ri];
     }
+    let mut num_last = 0;
+    for (ri, &(_, start, count, forced)) in runs[..num_runs].iter().enumerate() {
+        num_below[ri] = num_last;
+        if count != forced {
+            last_rank[num_last] = last_rank[ri]
+                .wrapping_add(chain_rank[ri])
+                .wrapping_sub(one_rank[ri + 1]);
+            last_drop[num_last] =
+                placed[usize::from(start + forced)].1 - (chain_drop[ri + 1] - chain_drop[ri]);
+            num_last += 1;
+        }
+    }
+    num_below[num_runs] = num_last;
 
     // the runs taken from the last letter back
     struct Ctx<'a> {
@@ -2021,6 +2051,11 @@ pub fn record_blank_variants(
         total_forced: usize,
         chain_rank: &'a [usize],
         chain_drop: &'a [i32],
+        one_rank: &'a [usize],
+        last_rank: &'a [usize],
+        last_drop: &'a [i32],
+        num_below: &'a [usize],
+        last_key: usize,
         spent_key: usize,
     }
     impl Ctx<'_> {
@@ -2051,6 +2086,8 @@ pub fn record_blank_variants(
                     let drop_here = drop_acc + self.placed[start + forced + extra - 1].1;
                     if extra == leftover {
                         self.spent(ri - 1, rank_here, drop_here);
+                    } else if leftover - extra == 1 {
+                        self.last(ri - 1, rank_here, drop_here);
                     } else {
                         self.walk(ri - 1, leftover - extra, from_here, rank_here, drop_here);
                     }
@@ -2068,10 +2105,28 @@ pub fn record_blank_variants(
         }
 
         fn start(&mut self, num_runs: usize) {
-            if self.leftover == 0 {
-                self.spent(num_runs, 0, 0);
-            } else {
-                self.walk(num_runs, self.leftover, 0, 0, 0);
+            match self.leftover {
+                0 => self.spent(num_runs, 0, 0),
+                1 => self.last(num_runs, 0, 0),
+                _ => self.walk(num_runs, self.leftover, 0, 0, 0),
+            }
+        }
+
+        // the walk with one leftover blank still to choose: the runs below
+        // runs[ri] take it or not, one cell each
+        #[inline(always)]
+        fn last(&mut self, ri: usize, rank: usize, drop_acc: i32) {
+            let rank = rank + self.one_rank[ri];
+            let value = self.real_score - drop_acc - self.chain_drop[ri];
+            let slot = &mut self.sheet[self.last_key + rank];
+            *slot = (*slot).max(value);
+            let base = self.spent_key.wrapping_add(rank);
+            for (&add, &sub) in self.last_rank[..self.num_below[ri]]
+                .iter()
+                .zip(&self.last_drop[..self.num_below[ri]])
+            {
+                let slot = &mut self.sheet[base.wrapping_add(add)];
+                *slot = (*slot).max(value - sub);
             }
         }
 
@@ -2096,6 +2151,11 @@ pub fn record_blank_variants(
         total_forced,
         chain_rank: &chain_rank,
         chain_drop: &chain_drop,
+        one_rank: &one_rank,
+        last_rank: &last_rank,
+        last_drop: &last_drop,
+        num_below: &num_below,
+        last_key: size_start + steps.of(0, n, total_forced + leftover.saturating_sub(1)),
         spent_key: size_start + steps.of(0, n, total_forced + leftover),
     }
     .start(num_runs);
