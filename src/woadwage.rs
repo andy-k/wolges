@@ -63,7 +63,13 @@ impl StackedStep {
         Self { first: 0, lo: 0 }
     }
     #[inline(always)]
-    pub fn step<N: Node>(&self, graph: &Kwg<N>, stack: &mut Vec<i32>, tile: u8) -> Option<Self> {
+    pub fn step<N: Node>(
+        &self,
+        graph: &Kwg<N>,
+        roots: &[i32],
+        stack: &mut Vec<i32>,
+        tile: u8,
+    ) -> Option<Self> {
         let hi = stack.len();
         let lo = self.lo;
         let keep = |stack: &mut Vec<i32>, p: i32| {
@@ -76,7 +82,7 @@ impl StackedStep {
             keep(stack, p);
         }
         if self.first > 0 && graph.node_in_run(self.first).accepts() {
-            keep(stack, graph.seek(0, tile));
+            keep(stack, roots[tile as usize]);
         }
         let first = if self.first >= 0 {
             graph.seek(self.first, tile)
@@ -97,6 +103,14 @@ impl StackedStep {
                 .any(|&p| graph.node_in_run(p).accepts())
     }
 }
+// each tile's arc from the root, as seek gives it
+#[inline(always)]
+pub fn roots<N: Node>(graph: &Kwg<N>, alphabet_len: u8, roots: &mut [i32]) {
+    for tile in 0..alphabet_len {
+        roots[tile as usize] = graph.seek(0, tile);
+    }
+}
+
 impl Default for StackedStep {
     #[inline(always)]
     fn default() -> Self {
