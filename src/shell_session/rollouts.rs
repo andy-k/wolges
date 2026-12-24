@@ -45,8 +45,8 @@ pub(super) enum SimVerb {
 
 impl Session {
     // a sim command but a sim of so many iterations: whether it was a setting
-    // (sim endgame, sim emptying, or sim exact), which ends the sim and the
-    // one kept for the next
+    // (sim endgame, sim emptying, sim exact, or sim cutbingo), which ends the
+    // sim and the one kept for the next
     pub(super) fn sim_command(&mut self, what: &commands::Sim) -> error::Returns<bool> {
         match what {
             commands::Sim::New(new) => self.sim_new(new)?,
@@ -87,12 +87,16 @@ impl Session {
                 };
             }
             commands::Sim::Exact { on } => self.sim_exact = *on == commands::OnOff::On,
+            commands::Sim::CutBingo { most, ms, .. } => {
+                self.sim_cut_bingo = most.map(|most| (most, *ms));
+            }
         }
         let setting = matches!(
             what,
             commands::Sim::Endgame { .. }
                 | commands::Sim::Emptying { .. }
                 | commands::Sim::Exact { .. }
+                | commands::Sim::CutBingo { .. }
         );
         if setting {
             self.end_sim();
@@ -251,8 +255,13 @@ impl Session {
                     made.change_at(sim::SimChange::Add, None, None, held);
                 }
             }
+            let cut = match made_field.is_ok() {
+                true => self.sim_cut_bingo_add(&mut made, &mut field),
+                false => Ok(()),
+            };
             self.sim_generator = Some(field);
             made_field?;
+            cut?;
             self.sim = Some(ShellSim {
                 sim: made,
                 budget: true,

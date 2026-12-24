@@ -1081,6 +1081,7 @@ pub struct Session {
     sim_endgame: Option<simmer::EndgameSearch>, // set by sim endgame
     sim_emptying: Option<simmer::EmptyingSearch>, // set by sim emptying
     sim_exact: bool,   // set by sim exact
+    sim_cut_bingo: Option<(std::num::NonZeroUsize, Option<f64>)>, // cutbingo
     printing: bool,    // false while a file's game is read in
     saved: Line,       // the game last saved or loaded, for exit
     log: Log,
@@ -1747,6 +1748,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "sim exact on|off",
                 "end the sim; in each sim after it, a candidate that empties the bag is rolled out once on each rack the opponent can hold, weighed by its chance, in place of a draw each iteration (on), or drawn each iteration (off, as at first)",
             ),
+            (
+                "sim cutbingo N [--ms MS]",
+                "end the sim; in each sim after it that starts by itself, the N plays that leave the opponent the least chance of a play of a whole rack (over every rack it may hold, counted exactly, or with --ms MS, in MS milliseconds a play, the rest drawn; the plays so weighed said) join its candidates too; sim cutbingo off adds none, as at first",
+            ),
         ],
     ),
     (
@@ -2126,6 +2131,7 @@ impl Session {
             sim_endgame: None,
             sim_emptying: None,
             sim_exact: false,
+            sim_cut_bingo: None,
             printing: true,
             log: Log::default(),
             saved: Line {
@@ -2385,7 +2391,8 @@ impl Session {
                 }
                 commands::Sim::Endgame { .. }
                 | commands::Sim::Emptying { .. }
-                | commands::Sim::Exact { .. } => Ok(None),
+                | commands::Sim::Exact { .. }
+                | commands::Sim::CutBingo { .. } => Ok(None),
                 _ => {
                     let adds = matches!(what, commands::Sim::Add(_) | commands::Sim::Pin(_));
                     let n = match self.current_of(&Work::Sim) {
@@ -2600,6 +2607,7 @@ impl Session {
             plies: search.plies,
         });
         self.sim_exact = other.sim_exact;
+        self.sim_cut_bingo = other.sim_cut_bingo;
         self.quiet = other.quiet;
         self.memory.clone_from(&other.memory);
         self.sim_memory.clone_from(&other.sim_memory);
@@ -5194,8 +5202,8 @@ impl Session {
             Command::Shell(commands::ShellCommand::Cgp { what }) => return self.cgp_command(what),
             Command::Analysis(commands::AnalysisCommand::Sim { iterations, what }) => match what {
                 None => return self.sim_run(iterations.ok_or("sim ITERS")?, false),
-                // sim endgame, sim emptying, and sim exact are settings,
-                // logged
+                // sim endgame, sim emptying, sim exact, and sim cutbingo are
+                // settings, logged
                 Some(what) => {
                     if !self.sim_command(what)? {
                         return Ok(());
