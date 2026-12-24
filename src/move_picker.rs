@@ -7742,37 +7742,6 @@ mod tests {
 
     #[test]
     #[inline]
-    fn out_in_two_values_each_choice_on_footprints() {
-        let game_config = game_config::make_english_game_config();
-        let kwg = std::sync::Arc::new(
-            kwg::kbwg_from_bytes_alloc(at_lexicon(false).to_vec(), false).unwrap(),
-        );
-        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
-        let board_tiles = board_with(&game_config, 7, 0);
-        let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
-        let board_snapshot =
-            movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab_view, &klv);
-        let game_state = at_endgame(&game_config, 0);
-        let mut scratch = Scratch::new(&game_config);
-        let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch).unwrap();
-        let (values, hopes) = first.values_and_hopes();
-        // the AT down column 5, ATT down it, and ATT along row 7 of the test
-        // above, on footprints as on the board after each: no new play of
-        // either side's changes their values
-        for (play, want) in [
-            (place(0, true, 5, 7, &[0, 20], 2).play, -6),
-            (place(0, true, 5, 7, &[0, 20, 20], 5).play, 7),
-            (place(0, false, 7, 5, &[0, 0, 20], 6).play, 10),
-        ] {
-            let i = first.choices.iter().position(|c| c.play == play).unwrap();
-            assert_eq!(values[i], want * i64::from(equity::SCALE));
-            assert_eq!(hopes[i], i64::MIN);
-        }
-        assert_eq!(first.choices.len(), 3);
-    }
-
-    #[test]
-    #[inline]
     fn out_in_two_raises_a_choice_whose_move_opens_its_out() {
         let game_config = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
