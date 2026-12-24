@@ -3295,7 +3295,8 @@ impl Session {
                     orders.len() - 1
                 });
                 let results = &mut orders[at];
-                let done = solver.peg_orders(search, &play, from..to, &limits, results);
+                let done = (solver.peg_orders(search, &play, from..to, &limits, results))
+                    .map(|done| matches!(done, Ok(true)));
                 self.keep_endgame_solver(solver)?;
                 let mut listed = Vec::new();
                 search.class_orders(class, from, |place, first, rest, told, deals| {
