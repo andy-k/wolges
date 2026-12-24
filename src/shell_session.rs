@@ -3275,7 +3275,8 @@ impl Session {
         let mut out = self.out();
         writeln!(
             out,
-            "{class} tiles drawn first: {total} grouped {}",
+            "{class} {} drawn first: {total} grouped {}",
+            text::plural(class, "tile", "tiles"),
             text::plural(total, "order", "orders")
         )?;
         // the bag orders won under each reply model, a tie half
