@@ -6731,6 +6731,9 @@ struct JumbledSplits {
     blank_value: i32,
     starts: Vec<usize>,
     out_of_memory: bool,
+    fits: bool,         // whether the multiset's tiles can fill the squares
+    adjacent: Vec<u64>, // each square's tiles it allows, a bit a tile
+    matched: Vec<u8>,   // each tile's square so far, u8::MAX for none
 }
 
 // copied field by field, a copy into a held value made in place
@@ -6767,6 +6770,9 @@ impl Clone for JumbledSplits {
             blank_value: self.blank_value,
             starts: self.starts.clone(),
             out_of_memory: self.out_of_memory,
+            fits: self.fits,
+            adjacent: self.adjacent.clone(),
+            matched: self.matched.clone(),
         }
     }
 
@@ -6801,6 +6807,9 @@ impl Clone for JumbledSplits {
         self.blank_value = source.blank_value;
         self.starts.clone_from(&source.starts);
         self.out_of_memory = source.out_of_memory;
+        self.fits = source.fits;
+        self.adjacent.clone_from(&source.adjacent);
+        self.matched.clone_from(&source.matched);
     }
 }
 
@@ -6821,6 +6830,45 @@ fn arrangements(counts: &[u8]) -> usize {
 }
 
 impl JumbledSplits {
+    // whether each of the letters' tiles can be given a square of its own
+    // that allows its letter
+    fn tiles_fit(&mut self, allowed_strip: &[u64]) -> bool {
+        let num_tiles = self.letter_counts.iter().map(|&count| count as usize).sum();
+        self.adjacent.clear();
+        for &idx in &self.squares {
+            let bits = allowed_strip[idx as usize];
+            let mut tiles = 0u64;
+            let mut at = 0u32;
+            for (&letter, &count) in self.letters.iter().zip(&self.letter_counts) {
+                if bits & (1 << letter) != 0 {
+                    tiles |= ((1u64 << count) - 1) << at;
+                }
+                at += u32::from(count);
+            }
+            self.adjacent.push(tiles);
+        }
+        self.matched.clear();
+        self.matched.resize(num_tiles, u8::MAX);
+        (0..self.squares.len()).all(|square| self.give_square(square, &mut 0))
+    }
+
+    // a tile for the square, another's moved to a square elsewhere if need be
+    fn give_square(&mut self, square: usize, visited: &mut u64) -> bool {
+        loop {
+            let open = self.adjacent[square] & !*visited;
+            if open == 0 {
+                return false;
+            }
+            let tile = open.trailing_zeros() as usize;
+            *visited |= 1 << tile;
+            let held = self.matched[tile];
+            if held == u8::MAX || self.give_square(held as usize, visited) {
+                self.matched[tile] = square as u8;
+                return true;
+            }
+        }
+    }
+
     // room for a start for each way of designating the multiset's blanks, and
     // one past the last; false, with out_of_memory set, where it is refused.
     // Apart from the walk, as sort_by_value
@@ -7422,6 +7470,7 @@ fn gen_jumbled_place_moves_walk<
             env.params.jumbled.splits = s;
             return;
         }
+        s.fits = s.tiles_fit(env.params.allowed_strip);
         designate_blanks::<BAG_TERM, _, _, _>(env, &mut s, 0, env.params.rack_tally[0], fixed);
         if WALK == JUMBLED_BEST_PER_RACK_TILES {
             walk_best_splits(env, &mut s, cells, num_letters);
@@ -7594,6 +7643,9 @@ fn gen_jumbled_place_moves_walk<
                     return;
                 }
                 jumbled.budget -= 1;
+            }
+            if !s.fits {
+                return;
             }
             let mut leave_idx = env.params.multi_leaves.pass_leave_idx();
             for j in 0..s.letters.len() {
