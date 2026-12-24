@@ -24,7 +24,6 @@ pub mod board_layout;
 pub mod build;
 pub mod census;
 pub mod cgp;
-pub mod digest;
 pub mod display;
 pub mod endgame;
 pub mod equity;
