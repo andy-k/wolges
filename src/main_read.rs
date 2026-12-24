@@ -1756,16 +1756,11 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             graph_file,
             out,
             graph,
-            blanks,
         } => {
-            if blanks && matches!(graph, Graph::Gaddag) {
-                return Err("--blanks reads a dawg: tile 0 is the gaddag's separator".into());
-            }
             let alphabet = make_alphabet()?;
-            let (initial_node_idx, blank_str) = match (graph, blanks) {
-                (Graph::Dawg, false) => (0, None),
-                (Graph::Dawg, true) => (0, alphabet.of_rack(0)),
-                (Graph::Gaddag, _) => (1, Some("@")),
+            let (initial_node_idx, blank_str) = match graph {
+                Graph::Dawg => (0, alphabet.of_rack(0)),
+                Graph::Gaddag => (1, Some("@")),
             };
             do_wg_dawg(
                 &graph_file.load(Some(&alphabet))?,
@@ -3174,7 +3169,6 @@ enum Task {
         out: String,
     },
     #[command(about = "read kwg/kad file (dawg, or gaddag)")]
-    #[command(arg(wolges::twin!(blanks, "no-blanks")))]
     #[command(after_help = wolges::flags::TWINS_HELP)]
     Kwg {
         #[command(flatten)]
@@ -3183,12 +3177,6 @@ enum Task {
         out: String,
         #[arg(long, value_enum, default_value = "dawg", help = "the half to read")]
         graph: Graph,
-        #[arg(
-            long,
-            help = "allow ? (tile 0), such as for klv-kwg-extract's output (dawg only)"
-        )]
-        #[arg(overrides_with = "blanks_twin")]
-        blanks: bool,
     },
     #[command(about = "read kwg file for human inspection")]
     #[command(arg(wolges::twin!(blanks, "no-blanks")))]
