@@ -676,17 +676,19 @@ enum Task {
     version = wolges::VERSION,
     arg_required_else_help = true,
     after_help = concat!(
-        "a task that reads tiles takes them by --tiles, bundled tiles such as
-english, french, super-english, or hex, as in --tiles english kwg words.txt
-words.kwg, or by --tiles-file, a file in the form of src/alphabets/*.txt.
-input/output files can be \"-\" (not advisable for binary files)",
+        "input/output files can be \"-\" (not advisable for binary files)",
         "\n\n",
         wolges::twins_help!()
     )
 )]
 struct Cli {
-    #[arg(long, value_name = "NAME", help = "bundled tiles, by their name")]
-    tiles: Option<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        default_value = "english",
+        help = "bundled tiles, by their name"
+    )]
+    tiles: String,
     #[arg(
         long,
         value_name = "FILE",
@@ -989,7 +991,7 @@ fn main() -> error::MainReturns {
     let t0 = std::time::Instant::now();
     do_task(&cli.task, || {
         alphabet::make_alphabet_named_or_from_file(
-            cli.tiles.as_deref(),
+            &cli.tiles,
             cli.tiles_file.as_deref().map(std::path::Path::new),
             &|path| Ok(std::fs::read_to_string(path)?),
         )
