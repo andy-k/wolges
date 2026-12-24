@@ -1128,10 +1128,11 @@ where
     }
 
     // the rollouts' searches (endgame_search, emptying_search) from here on
-    // stopped once clock reads until, if given: a rollout one stops is paused,
-    // its results not to be read, and the next rollout (or value_every_deal)
-    // asked of the simmer must be the same, the simmer as it left it, to go on
-    // with it as if it was never stopped, unless drop_paused lets it go
+    // stopped once clock reads until, if given, and value_every_deal between
+    // its deals: a rollout one stops is paused, its results not to be read,
+    // and the next rollout (or value_every_deal) asked of the simmer must be
+    // the same, the simmer as it left it, to go on with it as if it was never
+    // stopped, unless drop_paused lets it go
     #[inline(always)]
     pub fn search_until(&mut self, until: Option<(endgame::Clock, std::time::Duration)>) {
         self.searcher.until = until;
@@ -1589,7 +1590,8 @@ where
     // has none. A deal's game is lost or tied by the sign of the spread it
     // ends with (final_equity_spread), as compute_win_prob reads an ended one.
     // A deal's rollout paused (search_until) pauses it there, nothing kept,
-    // and its next call, for the same play, goes on from that deal
+    // as does until reached before a deal past this call's first; its next
+    // call, for the same play, goes on from that deal
     pub fn value_every_deal(
         &mut self,
         game_config: &game_config::GameConfig,
@@ -1618,7 +1620,14 @@ where
                 0,
             ),
         };
+        let until = self.searcher.until;
         for i in from..deals {
+            if i > from && until.is_some_and(|(clock, at)| clock() >= at) {
+                self.searcher.found.clear();
+                self.searcher.paused = true;
+                self.exact_part = Some((row, i));
+                return Ok(());
+            }
             self.restore_prepared(pristine);
             let chance = self.deal_listed(i)?;
             let (value, sim_spread, win_prob) = roll(self)?;
