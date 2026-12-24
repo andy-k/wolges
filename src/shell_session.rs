@@ -7078,20 +7078,25 @@ impl Session {
         let mut solved = None;
         if bag_empty && bot.solves() {
             let endgame_state = self.endgame_state();
-            let limits = endgame::Limits {
-                time: bot.turn_time()?,
-                states: None,
-                memory: self.memory.clone(),
-                clock: None,
-                stop: Some(self.pause.clone()),
-            };
+            // the bot's time, less what its solves so far took (none of it
+            // while the job waited)
+            let (turn_time, mut spent) = (bot.turn_time()?, std::time::Duration::ZERO);
             let mut renew = true;
             loop {
+                let limits = endgame::Limits {
+                    time: turn_time.map(|time| time.saturating_sub(spent)),
+                    states: None,
+                    memory: self.memory.clone(),
+                    clock: None,
+                    stop: Some(self.pause.clone()),
+                };
+                let began = std::time::Instant::now();
                 let play = if endgame_state.players.len() == 2 {
                     self.solved_move::<true>(&endgame_state, &limits, renew)
                 } else {
                     self.solved_move::<false>(&endgame_state, &limits, renew)
                 }?;
+                spent += began.elapsed();
                 if !job || !hold.load(seq_cst) {
                     solved = play;
                     break;
@@ -7184,19 +7189,21 @@ impl Session {
         let t0 = std::time::Instant::now();
         let (quiet, iterations) = (self.quiet, bot.iters);
         // a bot job says its progress through the printer, and how far it has
-        // got for ps; stopped by pause, it waits at the next look
+        // got for ps; stopped by pause, it waits at the next look, the time it
+        // waited (paused) counted by no clock
         let printer = self.printer.clone().filter(|_| job);
         let how_far = self.how_far.clone();
+        let mut paused = std::time::Duration::ZERO;
         // the candidates in play over each block run: those the sim began
         // with, counted once it has run, over the first
         let (mut done, mut in_play, mut rollouts, mut first, mut ticked) = (0, None, 0, 0, 0);
-        let mut look = |now: u64, left: usize| -> error::Returns<()> {
+        let mut look = |now: u64, left: usize| -> error::Returns<std::time::Duration> {
             match in_play {
                 None => first = now - done,
                 Some(in_play) => rollouts += (now - done) as usize * in_play,
             }
             (done, in_play) = (now, Some(left));
-            let secs = t0.elapsed().as_secs();
+            let secs = (t0.elapsed() - paused).as_secs();
             let noun = text::plural(&iterations, "iteration", "iterations");
             if job {
                 use std::fmt::Write as _;
@@ -7212,10 +7219,16 @@ impl Session {
                     None => writeln!(std::io::stderr(), "{line}, {secs} s")?,
                 }
             }
-            if job && hold.load(seq_cst) && held(&hold, &dropped) {
+            if !job || !hold.load(seq_cst) {
+                return Ok(std::time::Duration::ZERO);
+            }
+            let waited = std::time::Instant::now();
+            if held(&hold, &dropped) {
                 return Err("let go".into());
             }
-            Ok(())
+            let waited = waited.elapsed();
+            paused += waited;
+            Ok(waited)
         };
         driver.pick_a_move_with_preempty(
             &mut gen_moves,
@@ -7238,7 +7251,7 @@ impl Session {
                 text::plural(&done, "iteration", "iterations"),
                 text::plural(&rollouts, "rollout", "rollouts"),
                 simmer.active_stream_ids().count(),
-                t0.elapsed().as_secs_f64() * 1000.0,
+                (t0.elapsed() - paused).as_secs_f64() * 1000.0,
             )?;
         }
         Ok(self.move_generator.plays[0].play.clone())

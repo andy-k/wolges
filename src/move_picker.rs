@@ -1190,8 +1190,9 @@ fn budget_look(
 }
 
 // what a sim's caller does at a look (Simmer::resume_looking): given the
-// iterations done so far of those asked for and the candidates still in
-pub type Look<'l> = dyn FnMut(u64, usize) -> error::Returns<()> + 'l;
+// iterations done so far of those asked for and the candidates still in, the
+// time it held the run, which a turn's clock does not count
+pub type Look<'l> = dyn FnMut(u64, usize) -> error::Returns<std::time::Duration> + 'l;
 
 // how a sim runs but for its budget and plies, as SimmerParams says
 pub struct OpenRun<'a> {
@@ -3268,7 +3269,10 @@ impl<
                     || sim_iter == start + count
                     || out_of_time
                 {
-                    look(sim_iter - start, candidates.len())?;
+                    let held = look(sim_iter - start, candidates.len())?;
+                    if let Some((began, _)) = &mut self.turn_clock {
+                        *began += held;
+                    }
                     if candidates.len() < looks.least || out_of_time {
                         break;
                     }
@@ -3596,7 +3600,10 @@ impl<
                 self.absorb_block_by(&block, &first.1, looks)?;
                 drop(first);
                 self.spare_plays = block.plays;
-                look(block.hi - start, self.candidates.len())?;
+                let held = look(block.hi - start, self.candidates.len())?;
+                if let Some((began, _)) = &mut self.turn_clock {
+                    *began += held;
+                }
             }
             Ok(())
         })();
@@ -4011,7 +4018,9 @@ impl<
         self.ticked = 0;
         let budget = self.num_sim_iters;
         let looks = &BUDGET_LOOKS;
-        self.run_iterations(move_generator, (budget, iters), looks, &mut |_, _| Ok(()))
+        self.run_iterations(move_generator, (budget, iters), looks, &mut |_, _| {
+            Ok(std::time::Duration::ZERO)
+        })
     }
 
     // no candidates, in or out, and nothing run
@@ -4308,7 +4317,9 @@ impl<
         move_generator: &movegen::KurniaMoveGenerator,
         extra_iters: u64,
     ) -> error::Returns<()> {
-        self.resume_looking(move_generator, extra_iters, &mut |_, _| Ok(()))
+        self.resume_looking(move_generator, extra_iters, &mut |_, _| {
+            Ok(std::time::Duration::ZERO)
+        })
     }
 
     // as resume, calling look at each look and at the end with the iterations
