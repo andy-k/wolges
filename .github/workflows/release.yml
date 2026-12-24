@@ -47,10 +47,9 @@ jobs:
       run: cargo version
     - name: The toolchain builds for this row's target
       shell: bash
-      run: |
-        host="$(rustc -vV | sed -n 's/^host: //p')"
-        echo "$host"
-        [ "$host" = "${{ matrix.target }}" ]
+      env:
+        MATRIX_TARGET: "${{ matrix.target }}"
+      run: bash .github/release-host.sh
     - name: Build
       shell: bash
       run: |
