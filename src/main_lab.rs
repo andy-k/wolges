@@ -20,11 +20,10 @@ use wolges::{
 
 mod game_args;
 mod leave_shared;
-mod run_line;
 use leave_shared::{
     BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,
     claim_output_path, compare_hasty_params, lexicon_holds, make_reader, read_klv, read_kwg,
-    run_stamp, seed_or_random, use_writer, write_run_line, write_whole,
+    run_stamp, seed_or_random, use_writer, write_whole,
 };
 use wolges::move_picker::{
     PlayerParams, PlayerPicker, checked_rounded_millipoints, picker_name, player_picker,
@@ -305,7 +304,6 @@ impl clap::Subcommand for Task {
 }
 
 struct Cli {
-    digest: run_line::DigestArgs,
     kbwg: bool,
     threads: Option<std::num::NonZeroUsize>,
     task: Task,
@@ -316,7 +314,6 @@ struct Cli {
 impl clap::FromArgMatches for Cli {
     fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
         Ok(Self {
-            digest: clap::FromArgMatches::from_arg_matches(matches)?,
             kbwg: matches.get_flag("kbwg"),
             threads: matches
                 .get_one::<std::num::NonZeroUsize>("threads")
@@ -337,8 +334,7 @@ impl clap::CommandFactory for Cli {
         let command = clap::Command::new(env!("CARGO_PKG_NAME"))
             .about("research and fitting measurements")
             .version(wolges::VERSION)
-            .after_help(wolges::flags::TWINS_HELP);
-        let command = <run_line::DigestArgs as clap::Args>::augment_args(command)
+            .after_help(wolges::flags::TWINS_HELP)
             .arg(
                 clap::Arg::new("kbwg")
                     .long("kbwg")
@@ -477,17 +473,13 @@ fn run(
 }
 
 fn main() -> error::MainReturns {
-    let args = std::env::args_os().collect::<Vec<_>>();
-    let cli: Cli = clap::Parser::parse_from(&args);
-    cli.digest.apply();
+    let cli: Cli = clap::Parser::parse();
     let t0 = std::time::Instant::now();
     let game_config = cli.game.make_game_config()?;
     let threads = cli
         .threads
         .map_or_else(wolges::parallelism::available, std::num::NonZeroUsize::get);
-    let ran = run(cli.task, game_config, threads, cli.kbwg);
-    write_run_line(&args)?;
-    ran?;
+    run(cli.task, game_config, threads, cli.kbwg)?;
     writeln!(boxed_stdout_or_stderr(), "time taken: {:?}", t0.elapsed())?;
     Ok(())
 }

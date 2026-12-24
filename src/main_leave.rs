@@ -19,13 +19,11 @@ use wolges::{
 
 mod game_args;
 mod leave_shared;
-mod run_line;
 use leave_shared::{
     BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,
     claim_output_path, compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv,
-    read_kwg, run_stamp, seed_or_random, use_writer, write_run_line, write_whole, write_whole_by,
+    read_kwg, run_stamp, seed_or_random, use_writer, write_whole, write_whole_by,
 };
-use run_line::read_input;
 use wolges::move_picker::{BotArgs, BotTables, EndPicker, PlayerPicker, picker_name};
 use wolges::streams::{Streams, census_mix64};
 
@@ -89,7 +87,7 @@ fn read_klv_with_racks(
     Ok(match racks {
         None => klv,
         Some(racks) => {
-            let table = racks::RackTable::from_krt(&klv, &read_input(racks)?);
+            let table = racks::RackTable::from_krt(&klv, &wolges::whole_file::read_whole(racks)?);
             klv.with_racks(table)
         }
     })
@@ -908,8 +906,6 @@ when low disk space, note that in bash:
 )]
 #[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
 struct Cli {
-    #[command(flatten)]
-    digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
     #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
@@ -1073,7 +1069,7 @@ fn run(
                     Some(path) => {
                         // its name as the leave program's flags give it, text
                         let path = path.to_string_lossy().into_owned();
-                        let text = String::from_utf8(read_input(&path)?)?;
+                        let text = String::from_utf8(wolges::whole_file::read_whole(&path)?)?;
                         let term = move_picker::PositionalTerm::parse(&text)?;
                         Ok(Some((path, term)))
                     }
@@ -1328,9 +1324,7 @@ fn run(
 }
 
 fn main() -> error::MainReturns {
-    let args = std::env::args_os().collect::<Vec<_>>();
-    let cli: Cli = clap::Parser::parse_from(&args);
-    cli.digest.apply();
+    let cli: Cli = clap::Parser::parse();
     let t0 = std::time::Instant::now();
     let game_config = cli.game.make_game_config()?;
     if cli.task.needs_two_players() && game_config.num_players() != 2 {
@@ -1339,9 +1333,7 @@ fn main() -> error::MainReturns {
     let threads = cli
         .threads
         .map_or_else(wolges::parallelism::available, std::num::NonZeroUsize::get);
-    let ran = run(cli.task, game_config, threads, cli.kbwg);
-    write_run_line(&args)?;
-    ran?;
+    run(cli.task, game_config, threads, cli.kbwg)?;
     writeln!(boxed_stdout_or_stderr(), "time taken: {:?}", t0.elapsed())?;
     Ok(())
 }

@@ -2,7 +2,6 @@
 
 // what the leave and lab programs both use
 
-use crate::run_line::{self, note_input, read_input, run_line};
 use std::io::Write as _;
 use wolges::{error, game_config, game_state, klv, kwg, movegen};
 
@@ -155,47 +154,13 @@ pub fn boxed_stdout_or_stderr() -> Box<dyn std::io::Write> {
     }
 }
 
-struct DigestReader<R: std::io::Read> {
-    path: String,
-    inner: R,
-    len: usize,
-    digest: Option<wolges::digest::Digest>,
-}
-
-impl<R: std::io::Read> std::io::Read for DigestReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        if let Some(digest) = &mut self.digest {
-            digest.write(&buf[..n]);
-        }
-        self.len += n;
-        Ok(n)
-    }
-}
-
-impl<R: std::io::Read> Drop for DigestReader<R> {
-    fn drop(&mut self) {
-        note_input(&self.path, self.len, self.digest.as_ref());
-    }
-}
-
-#[inline]
-fn digest_reader<R: std::io::Read + 'static>(path: &str, inner: R) -> Box<dyn std::io::Read> {
-    Box::new(DigestReader {
-        path: path.to_owned(),
-        inner,
-        len: 0,
-        digest: run_line::digests().then(wolges::digest::Digest::default),
-    })
-}
-
 // support "-" to mean stdin.
 #[inline]
 pub fn make_reader(filename: &str) -> Result<Box<dyn std::io::Read>, std::io::Error> {
     Ok(if filename == "-" {
-        digest_reader(filename, std::io::stdin())
+        Box::new(std::io::stdin())
     } else {
-        digest_reader(filename, std::fs::File::open(filename)?)
+        Box::new(std::fs::File::open(filename)?)
     })
 }
 
@@ -241,15 +206,10 @@ pub fn read_klv(
     let klv = if path == "-" {
         klv::Klv::<kwg::Node24>::empty()?
     } else {
-        klv::kbwg_from_bytes_alloc(read_input(path)?)?
+        klv::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(path)?)?
     };
     game_config.check_klv(&klv)?;
     Ok(klv)
-}
-
-pub fn write_run_line(args: &[std::ffi::OsString]) -> error::Returns<()> {
-    writeln!(boxed_stdout_or_stderr(), "{}", run_line(args))?;
-    Ok(())
 }
 
 // whether the lexicon holds the word; a jumbled lexicon holds alphagrams.
