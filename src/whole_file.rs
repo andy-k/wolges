@@ -171,6 +171,12 @@ impl std::io::Write for Output {
     }
 }
 
+// the bytes of path; the error names the file it could not read
+pub fn read_whole(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    let path = path.as_ref();
+    std::fs::read(path).map_err(|e| said(path, e))
+}
+
 // the error of a path that exists, which a write that does not replace refuses
 fn exists(path: &Path) -> std::io::Error {
     std::io::Error::new(
