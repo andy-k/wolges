@@ -1676,6 +1676,62 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
     }
 }
 
+pub struct CutBingo<'a> {
+    pub board_tiles: &'a [u8],
+    pub unseen: &'a [u8], // the mover's unseen tiles, a count each tile
+    pub plays: &'a [movegen::ValuedMove],
+    pub most: usize,         // plays kept: the least chance of a bingo
+    pub millis: Option<f64>, // time a play's racks are counted, none: all
+    pub seed: crate::streams::Seed<rand::rngs::ChaCha20Rng>,
+}
+
+pub fn cut_bingo<
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+    N: kwg::Node,
+    L: kwg::Node,
+>(
+    tables: &ThreatsTables<'_, N, L>,
+    room: &mut ThreatsRoom<G, JUMPS, ANY_SIDE>,
+    cut: CutBingo<'_>,
+    (board, chances): (&mut Vec<u8>, &mut Vec<(f64, usize)>), // work, result
+    now: &impl Fn() -> f64,
+) -> error::Returns<usize> {
+    // plays whose chance is not exact
+    chances.clear();
+    chances.try_reserve(cut.plays.len())?;
+    let mut inexact = 0;
+    for (at, valued) in cut.plays.iter().enumerate() {
+        crate::glance::board_after(tables.game_config, cut.board_tiles, &valued.play, board);
+        let mut question = Threats::new(
+            tables.game_config,
+            room,
+            ThreatsQuestion {
+                board_tiles: board,
+                unseen: cut.unseen,
+                opponent: opponent::OpponentRack {
+                    known: Vec::new(),
+                    kept: Vec::new(),
+                    inferred: None,
+                },
+                count: Some(0),
+                seed: cut.seed.clone(),
+            },
+        )?;
+        let deadline = cut.millis.map(|millis| now() + millis);
+        let chance = (question.once(tables, (deadline, None), now)).map(|answer| {
+            inexact += usize::from(!answer.exact || answer.out_of_memory);
+            answer.bingo.unwrap_or(0.0)
+        });
+        *room = question.free();
+        chances.push((chance?, at));
+    }
+    chances.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    chances.truncate(cut.most);
+    Ok(inexact)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
