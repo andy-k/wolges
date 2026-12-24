@@ -781,7 +781,7 @@ enum Advance {
 // generates gets a serial none of those has
 struct Stopped {
     frames: Vec<Frame>,
-    pending: (Enter, bool),
+    pending: Pending,
     pass: (u64, u8, i8, equity::Equity, equity::Equity),
     proven: Option<(u16, equity::Equity)>,
     lists: Vec<Vec<Candidate>>,
@@ -792,6 +792,21 @@ struct Stopped {
     serials: Vec<u64>,
     siblings: Vec<Siblings>,
     generated: u64,
+    two_tile_plays: Vec<movegen::ValuedMove>, // the plays a stopped bound made
+}
+
+// where a limit stopped a pass
+enum Pending {
+    Node(Enter, bool), // a node to enter, and whether it is the root
+    Bound(BoundWork),  // the top frame's next move, inside its bound
+}
+
+// a move's bound stopped partway: its steps done (one_tile_bound's first; or
+// two_tiles_bound's unchanged plays, its generation, then each play) and the
+// best found so far
+struct BoundWork {
+    done: usize,
+    best: i64,
 }
 
 // a line collect_pv read, what it was read for (the position's key, the mover,
@@ -2166,7 +2181,7 @@ where
     proven: Option<(u16, equity::Equity)>, // a move proved to beat the first
     answer: Option<(u16, equity::Equity)>, // a stopped solve's move and value
     frames: Vec<Frame>,  // the search's stack, root first
-    pending: Option<(Enter, bool)>, // the node a limit stopped at, root or not
+    pending: Option<Pending>, // where a limit stopped
     resumable: bool,     // a limit stops a pass without unwinding it
     stopped: Option<(u64, u8, i8, equity::Equity, equity::Equity)>,
     resumed: u64,            // passes resumed from an earlier step
@@ -2488,6 +2503,33 @@ where
         }
         self.memory_cut = self.memory_passed();
         self.memory_cut
+    }
+
+    // after a step of a move's bound, done steps in with best found: past a
+    // limit, the bound stops there, to go on from at the next step
+    fn stop_in_bound(&mut self, done: usize, best: i64) -> error::Returns<()> {
+        if self.check_limits
+            && (self
+                .state_limit
+                .is_some_and(|limit| self.table.held >= limit)
+                || self.time_or_memory_passed())
+        {
+            self.cut_short = true;
+            self.pending = Some(Pending::Bound(BoundWork { done, best }));
+            return Err(Box::new(LimitStopped));
+        }
+        Ok(())
+    }
+
+    // the bound a limit stopped partway, taken to go on with
+    fn take_bound(&mut self) -> Option<BoundWork> {
+        match self.pending.take() {
+            Some(Pending::Bound(work)) => Some(work),
+            pending => {
+                self.pending = pending;
+                None
+            }
+        }
     }
 }
 
@@ -4315,6 +4357,7 @@ where
         ply: usize,
         player_idx: u8,
         need: equity::Equity,
+        resume: Option<BoundWork>,
     ) -> error::Returns<equity::Equity> {
         let (rows, cols) = self.work_buffer.zones[ply];
         let work_buffer = &mut self.work_buffer;
@@ -4322,48 +4365,53 @@ where
         let out_bonus = 2 * work_buffer.rack_scores[player_idx as usize ^ 1];
         let mut best = work_buffer.rack_scores[player_idx as usize ^ 1]
             - work_buffer.rack_scores[player_idx as usize];
-        // not set aside with a stopped pass's lists, so grown on its own
-        if work_buffer.singles.len() <= ply {
-            work_buffer.singles.resize_with(ply + 1, Default::default);
-        }
-        let list = &work_buffer.lists[ply];
-        let (of, singles) = &mut work_buffer.singles[ply];
-        if *of != work_buffer.serials[ply] {
-            singles.clear();
-            for (index, candidate) in list.iter().enumerate() {
-                if candidate.placed == 1 {
-                    singles.push(u32::try_from(index)?);
+        if let Some(work) = resume {
+            best = i32::try_from(work.best)?;
+        } else {
+            // not set aside with a stopped pass's lists, so grown on its own
+            if work_buffer.singles.len() <= ply {
+                work_buffer.singles.resize_with(ply + 1, Default::default);
+            }
+            let list = &work_buffer.lists[ply];
+            let (of, singles) = &mut work_buffer.singles[ply];
+            if *of != work_buffer.serials[ply] {
+                singles.clear();
+                for (index, candidate) in list.iter().enumerate() {
+                    if candidate.placed == 1 {
+                        singles.push(u32::try_from(index)?);
+                    }
+                }
+                *of = work_buffer.serials[ply];
+                // highest score first, so the read stops at the first it takes
+                singles.sort_unstable_by_key(|&at| {
+                    std::cmp::Reverse(match &list[at as usize].play {
+                        movegen::Play::Place { score, .. } => *score,
+                        movegen::Play::Exchange { .. } => equity::Equity::NEG_INFINITY,
+                    })
+                });
+            }
+            for &at in singles.iter() {
+                let candidate = &list[at as usize];
+                // a move placing one tile, whose word alone is read for it
+                if let movegen::Play::Place {
+                    down,
+                    lane,
+                    word,
+                    score,
+                    ..
+                } = &candidate.play
+                    && (if *down { cols } else { rows }) >> lane & 1 == 0
+                    && let Some(&tile) = word.iter().find(|&&t| t != 0)
+                    && held_tile(tile) == left
+                {
+                    best = best.max(score.raw() + out_bonus);
+                    break;
                 }
             }
-            *of = work_buffer.serials[ply];
-            // highest score first, so the read stops at the first it takes
-            singles.sort_unstable_by_key(|&at| {
-                std::cmp::Reverse(match &list[at as usize].play {
-                    movegen::Play::Place { score, .. } => *score,
-                    movegen::Play::Exchange { .. } => equity::Equity::NEG_INFINITY,
-                })
-            });
-        }
-        for &at in singles.iter() {
-            let candidate = &list[at as usize];
-            // a move placing one tile, whose word alone is read for it
-            if let movegen::Play::Place {
-                down,
-                lane,
-                word,
-                score,
-                ..
-            } = &candidate.play
-                && (if *down { cols } else { rows }) >> lane & 1 == 0
-                && let Some(&tile) = word.iter().find(|&&t| t != 0)
-                && held_tile(tile) == left
-            {
-                best = best.max(score.raw() + out_bonus);
-                break;
+            if equity::Equity::new(best) > need {
+                return Ok(equity::Equity::new(best));
             }
-        }
-        if equity::Equity::new(best) > need {
-            return Ok(equity::Equity::new(best));
+            work_buffer.stop_in_bound(1, i64::from(best))?;
         }
         self.generate_bound_plays(player_idx, rows, cols, None)?;
         for valued in &self.work_buffer.movegen.plays {
@@ -4419,6 +4467,7 @@ where
         ply: usize,
         player_idx: u8,
         need: i64,
+        resume: Option<BoundWork>,
     ) -> error::Returns<Option<i64>> {
         let best = self.pass_spread(player_idx);
         let start = Scoreless::Counted {
@@ -4436,7 +4485,7 @@ where
             changed,
             kept: [rack[0], rack[1]],
         };
-        let bounded = self.pair_against_passes(player_idx, &prior, best, need);
+        let bounded = self.pair_against_passes(player_idx, &prior, best, need, resume);
         self.work_buffer.lists[ply] = before;
         bounded
     }
@@ -4461,37 +4510,50 @@ where
         prior: &TwoTilePlays<'_>,
         best: i64,
         need: i64,
+        resume: Option<BoundWork>,
     ) -> error::Returns<Option<i64>> {
-        let out = 2 * i64::from(self.work_buffer.rack_scores[usize::from(player_idx ^ 1)]);
-        let alphabet = self.game_config.alphabet();
-        for play in prior.unchanged() {
-            let movegen::Play::Place { word, score, .. } = play else {
-                unreachable!();
-            };
-            let mut tiles = word.iter().copied().filter(|&tile| tile != 0);
-            let first = tiles.next().unwrap();
-            let tail = if tiles.next().is_some() {
-                out
-            } else {
-                best + i64::from(alphabet.scaled_score(held_tile(first)).raw())
-            };
-            let spread = i64::from(score.raw()) + tail;
-            if spread > need {
-                return Ok(Some(spread));
+        let done = resume.as_ref().map_or(0, |work| work.done);
+        if done == 0 {
+            let out = 2 * i64::from(self.work_buffer.rack_scores[usize::from(player_idx ^ 1)]);
+            let alphabet = self.game_config.alphabet();
+            for play in prior.unchanged() {
+                let movegen::Play::Place { word, score, .. } = play else {
+                    unreachable!();
+                };
+                let mut tiles = word.iter().copied().filter(|&tile| tile != 0);
+                let first = tiles.next().unwrap();
+                let tail = if tiles.next().is_some() {
+                    out
+                } else {
+                    best + i64::from(alphabet.scaled_score(held_tile(first)).raw())
+                };
+                let spread = i64::from(score.raw()) + tail;
+                if spread > need {
+                    return Ok(Some(spread));
+                }
             }
+            self.work_buffer.stop_in_bound(1, best)?;
         }
-        let (rows, cols) = prior.changed;
-        if self.generate_bound_plays(player_idx, rows, cols, self.bound_memory())? {
-            return Ok(None);
+        if done <= 1 {
+            let (rows, cols) = prior.changed;
+            if self.generate_bound_plays(player_idx, rows, cols, self.bound_memory())? {
+                return Ok(None);
+            }
+            let work_buffer = &mut self.work_buffer;
+            std::mem::swap(
+                &mut work_buffer.two_tile_plays,
+                &mut work_buffer.movegen.plays,
+            );
+            work_buffer.stop_in_bound(2, best)?;
         }
-        let mut spare = std::mem::take(&mut self.work_buffer.two_tile_plays);
-        std::mem::swap(&mut spare, &mut self.work_buffer.movegen.plays);
+        let spare = std::mem::take(&mut self.work_buffer.two_tile_plays);
         let plays = || {
             prior
                 .unchanged()
                 .chain(spare.iter().map(|placed| &placed.play))
         };
-        let bounded = self.best_against_passes(player_idx, plays, best, need);
+        let best = resume.map_or(best, |work| work.best);
+        let bounded = self.best_against_passes(player_idx, plays, done.max(2), best, need);
         self.work_buffer.two_tile_plays = spare;
         bounded
     }
@@ -4500,6 +4562,7 @@ where
         &mut self,
         player_idx: u8,
         plays: impl Fn() -> I,
+        done: usize,
         mut best: i64,
         need: i64,
     ) -> error::Returns<Option<i64>> {
@@ -4508,7 +4571,7 @@ where
             passes: 0,
             zeros: 0,
         };
-        for play in plays() {
+        for (at, play) in (2..).zip(plays()).skip(done - 2) {
             let movegen::Play::Place { word, score, .. } = play else {
                 continue;
             };
@@ -4561,6 +4624,9 @@ where
                     }
                 }
                 self.unplace(player_idx, play);
+                if best <= need {
+                    self.work_buffer.stop_in_bound(at + 1, best)?;
+                }
             }
             if best > need {
                 break;
@@ -5533,10 +5599,14 @@ where
                 }
             }
             self.work_buffer.resumed += 1;
-            self.work_buffer
-                .pending
-                .take()
-                .map(|(node, root)| (node, Some(root)))
+            // a bound stopped partway is left for advance_top to go on with
+            match self.work_buffer.pending.take() {
+                Some(Pending::Node(node, root)) => Some((node, Some(root))),
+                bound => {
+                    self.work_buffer.pending = bound;
+                    None
+                }
+            }
         } else {
             self.work_buffer.frames.clear();
             self.work_buffer.pending = None;
@@ -6331,7 +6401,7 @@ where
                 || work_buffer.time_or_memory_passed()
             {
                 work_buffer.cut_short = true;
-                work_buffer.pending = Some((node, root));
+                work_buffer.pending = Some(Pending::Node(node, root));
                 return Err(Box::new(LimitStopped));
             }
         }
@@ -6376,7 +6446,7 @@ where
         if self.work_buffer.movegen_cut {
             let work_buffer = &mut self.work_buffer;
             work_buffer.cut_short = true;
-            work_buffer.pending = Some((node, root));
+            work_buffer.pending = Some(Pending::Node(node, root));
             return Err(Box::new(LimitStopped));
         }
         let table_first =
@@ -6544,6 +6614,8 @@ where
         } = frame.node;
         if matches!(frame.child, Child::Moves) {
             let (root, table_first, mut next) = (frame.root, frame.table_first, frame.next);
+            // a bound a limit stopped goes on in the first move reached
+            let mut stopped = self.work_buffer.take_bound();
             // use the reply's alternatives when there is only one first play.
             let split = TWO_PLAYERS
                 && self.work_buffer.threads > 1
@@ -6556,6 +6628,7 @@ where
             while next < moves {
                 let i = next;
                 next += 1;
+                let resume = stopped.take();
                 let work_buffer = &mut self.work_buffer;
                 if i == 1 && !table_first {
                     order(
@@ -6659,10 +6732,10 @@ where
                     let need = subtract_window_bound(alpha, score);
                     match self.work_buffer.racks[usize::from(player_idx)].len() {
                         1 => self
-                            .one_tile_bound(ply, player_idx, need)
+                            .one_tile_bound(ply, player_idx, need, resume)
                             .map(|v| score + v),
                         2 if self.work_buffer.in_bag.is_none() && need.is_finite() => self
-                            .two_tiles_bound(ply, player_idx, i64::from(need.raw()))
+                            .two_tiles_bound(ply, player_idx, i64::from(need.raw()), resume)
                             .map(|spread| Self::cap_with_spread(score, spread)),
                         _ => Ok(equity::Equity::INFINITY),
                     }
@@ -6673,6 +6746,7 @@ where
                     Ok(bound) => bound,
                     Err(error) => {
                         self.unplace_listed(player_idx, ply, found);
+                        self.work_buffer.frames[t].next = i;
                         return Err(error);
                     }
                 };
@@ -7646,6 +7720,7 @@ where
             serials: std::mem::take(&mut work_buffer.serials),
             siblings: std::mem::take(&mut work_buffer.siblings),
             generated: work_buffer.generated,
+            two_tile_plays: std::mem::take(&mut work_buffer.two_tile_plays),
         })
     }
 
@@ -7670,6 +7745,7 @@ where
         work_buffer.serials = stopped.serials;
         work_buffer.siblings = stopped.siblings;
         work_buffer.generated = work_buffer.generated.max(stopped.generated);
+        work_buffer.two_tile_plays = stopped.two_tile_plays;
         // its plays out were not set aside, and those held are of other lists
         work_buffer.outs.clear();
     }
@@ -20838,7 +20914,7 @@ mod tests {
                         egs.work_buffer.zones[0] = egs.zone_lanes(&play);
                         egs.place(mover, &play);
                         let bound = egs
-                            .one_tile_bound(0, mover, equity::Equity::INFINITY)
+                            .one_tile_bound(0, mover, equity::Equity::INFINITY, None)
                             .unwrap();
                         afresh.init(
                             &egs.work_buffer.board_tiles,
@@ -20856,7 +20932,7 @@ mod tests {
                             "[{name}] lean={lean} the bound after move {i}"
                         );
                         let unreached = egs
-                            .one_tile_bound(0, mover, equity::Equity::NEG_INFINITY)
+                            .one_tile_bound(0, mover, equity::Equity::NEG_INFINITY, None)
                             .unwrap();
                         zoned += usize::from(unreached < whole);
                         checked += 1;
@@ -20935,7 +21011,7 @@ mod tests {
                         );
                         afresh.reset_position();
                         let want = through_passes(&mut afresh, mover);
-                        let got = solver.two_tiles_bound(0, mover, i64::MAX).unwrap();
+                        let got = solver.two_tiles_bound(0, mover, i64::MAX, None).unwrap();
                         assert_eq!(
                             got,
                             Some(i64::from(want.raw())),
@@ -20966,7 +21042,10 @@ mod tests {
         solver.generate(0, 1, false).unwrap();
         solver.work_buffer.zones[0] = (!0, !0);
         solver.work_buffer.rack_scores[0] = i32::MAX;
-        let spread = solver.two_tiles_bound(0, 1, i64::MAX).unwrap().unwrap();
+        let spread = solver
+            .two_tiles_bound(0, 1, i64::MAX, None)
+            .unwrap()
+            .unwrap();
         assert!(spread > i64::from(i32::MAX));
         assert_eq!(
             EndgameSolver::<kwg::Node24, kwg::Node24>::cap_with_spread(
