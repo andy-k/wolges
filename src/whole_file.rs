@@ -12,7 +12,9 @@ use std::path::Path;
 // directory (WholeFile), flushed to the disk, then moved to path in one step.
 // Unless replace, a path that exists is refused (an error of kind
 // AlreadyExists), before write runs and again by the move, and left untouched;
-// with replace, it is replaced. On any failure the temporary file is removed
+// with replace, it is replaced. On any failure the temporary file is removed.
+// A path that opens as a character device (such as /dev/null) or a pipe is
+// written in place, with or without replace
 pub fn write_whole<T>(
     path: impl AsRef<Path>,
     replace: bool,
@@ -29,9 +31,10 @@ pub fn write_whole<T>(
 // flushed to the disk and moved into place in one step, and the directory
 // flushed; a move the system refuses is said as the system says it, after the
 // path. Dropped before done, the temporary file is removed and the path left
-// as it was
+// as it was. A path that opens as a character device or a pipe is written in
+// place, with no temporary file
 pub struct WholeFile {
-    temp: std::path::PathBuf,
+    temp: Option<std::path::PathBuf>, // none when written in place
     target: std::path::PathBuf,
     replace: bool,
     file: Option<std::fs::File>, // none once done
@@ -42,6 +45,14 @@ impl WholeFile {
     // refused (an error of kind AlreadyExists)
     pub fn create(path: impl AsRef<Path>, replace: bool) -> std::io::Result<Self> {
         let target = path.as_ref();
+        if let Some(file) = device(target) {
+            return Ok(Self {
+                temp: None,
+                target: target.to_path_buf(),
+                replace,
+                file: Some(file),
+            });
+        }
         if !replace && std::fs::symlink_metadata(target).is_ok() {
             return Err(exists(target));
         }
@@ -62,7 +73,7 @@ impl WholeFile {
             {
                 Ok(file) => {
                     return Ok(Self {
-                        temp,
+                        temp: Some(temp),
                         target: target.to_path_buf(),
                         replace,
                         file: Some(file),
@@ -87,19 +98,23 @@ impl WholeFile {
     }
 
     // what was written flushed to the disk and moved into place, and the
-    // directory flushed; on a failure the temporary file is removed
+    // directory flushed; on a failure the temporary file is removed. Written
+    // in place, there is nothing to move
     pub fn done(mut self) -> std::io::Result<()> {
+        let Some(temp) = &self.temp else {
+            return Ok(());
+        };
         let done = (|| {
             // the file closed before the move, let go as this line ends
             (self.file.take().expect("done once")).sync_all()?;
             let target = &self.target;
-            move_into_place(&self.temp, target, self.replace).map_err(|e| said(target, e))?;
+            move_into_place(temp, target, self.replace).map_err(|e| said(target, e))?;
             sync_directory(target)
         })();
         if done.is_err() {
             // the failure is what is said; the temporary file may be gone
             // already, so a failure to remove it is not
-            let _ = std::fs::remove_file(&self.temp);
+            let _ = std::fs::remove_file(temp);
         }
         done
     }
@@ -123,8 +138,8 @@ impl Drop for WholeFile {
     fn drop(&mut self) {
         // the file closed (taken and let go) before it is removed
         let open = self.file.take().is_some();
-        if open {
-            let _ = std::fs::remove_file(&self.temp);
+        if open && let Some(temp) = &self.temp {
+            let _ = std::fs::remove_file(temp);
         }
     }
 }
@@ -202,6 +217,43 @@ fn sync_directory(path: &Path) -> std::io::Result<()> {
         directory.sync_all()?;
     }
     Ok(())
+}
+
+// path, if it is there and opens to write (a link followed, nothing made,
+// nothing cut), kept when what opened is a character device or a pipe; else
+// none, the handle let go untouched
+#[cfg(unix)]
+fn device(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::FileTypeExt;
+    let file = std::fs::OpenOptions::new().write(true).open(path).ok()?;
+    let kind = file.metadata().ok()?.file_type();
+    (kind.is_char_device() || kind.is_fifo()).then_some(file)
+}
+
+// on Windows, where a device such as NUL reads as a file to std, the same by
+// what GetFileType says of the opened handle
+// https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletype
+#[cfg(windows)]
+fn device(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::io::AsRawHandle;
+    // safety: the declaration is the system's own, that of GetFileType in
+    // kernel32: a handle, answering a 32-bit word
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileType(file: std::os::windows::io::RawHandle) -> u32;
+    }
+    const FILE_TYPE_CHAR: u32 = 0x0002;
+    const FILE_TYPE_PIPE: u32 = 0x0003;
+    let file = std::fs::OpenOptions::new().write(true).open(path).ok()?;
+    // safety: the handle is that of file, open until file is let go
+    let kind = unsafe { GetFileType(file.as_raw_handle()) };
+    matches!(kind, FILE_TYPE_CHAR | FILE_TYPE_PIPE).then_some(file)
+}
+
+// elsewhere no device is written in place
+#[cfg(not(any(unix, windows)))]
+fn device(_path: &Path) -> Option<std::fs::File> {
+    None
 }
 
 // temp moved to target in one step: with replace, by a rename, which replaces
@@ -432,5 +484,54 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new\n");
         assert_eq!(names(&dir), ["out.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_is_written_in_place() {
+        write_whole("/dev/null", false, |file| {
+            file.write_all(b"gone\n")?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!names("/dev").iter().any(|name| name.starts_with("null.")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_is_refused_and_the_file_left_untouched() {
+        let dir = dir("link");
+        let (file, link) = (format!("{dir}/file"), format!("{dir}/link"));
+        std::fs::write(&file, b"old\n").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let refused = write_whole(&link, false, |out| {
+            out.write_all(b"new\n")?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(kind(&refused), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&file).unwrap(), b"old\n");
+        assert_eq!(names(&dir), ["file", "link"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_written_in_place() {
+        let dir = dir("pipe");
+        let path = format!("{dir}/pipe");
+        let c_path = std::ffi::CString::new(path.as_str()).unwrap();
+        // safety: a string that ends in a zero byte, which mkfifo only reads
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let reader = {
+            let path = path.clone();
+            std::thread::spawn(move || std::fs::read(path).unwrap())
+        };
+        write_whole(&path, false, |file| {
+            file.write_all(b"through\n")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(reader.join().unwrap(), b"through\n");
+        assert_eq!(names(&dir), ["pipe"]);
     }
 }
