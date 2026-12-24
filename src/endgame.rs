@@ -2089,7 +2089,7 @@ where
     can_grow: bool,                  // the table may still grow this solve
     paced: (u64, u64),               // buckets split, with ns
     max_depth: i8,                   // this pass's depth, for progress
-    finished: i8,                    // the deepest pass this solve finished
+    finished: i8,                    // deepest pass done, whole game if exact
     time_limit: Option<std::time::Duration>,
     state_limit: Option<usize>,
     memory_limit: Option<MemoryLimit>,
@@ -5492,7 +5492,11 @@ where
                 Err(e) => return Err(e),
             };
             last_valuation = Some(searched.value);
-            self.work_buffer.finished = max_depth;
+            self.work_buffer.finished = if searched.complete {
+                COMPLETE
+            } else {
+                max_depth
+            };
             self.work_buffer.root_best = self.work_buffer.pass_best;
             if self.work_buffer.in_bag.is_none() {
                 // the depth's best move, read as a verbose solve reads its
