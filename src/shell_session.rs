@@ -1827,8 +1827,8 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
         "Jobs",
         &[
             (
-                "pause",
-                "stop the current job where it is, saying what it found so far: the same command again goes on where it stopped",
+                "pause [N]",
+                "stop job N, or the current job, where it is, saying what it found so far: the same command again goes on where it stopped",
             ),
             (
                 "threads [N]",
@@ -2344,10 +2344,12 @@ impl Session {
                 what: Some(commands::Infer::Show { .. } | commands::Infer::Import { .. }),
                 ..
             }) => self.start_job(Work::Infer, line, command).map(Some),
-            Command::Job(commands::JobCommand::Pause) => {
-                let n = (self.current)
-                    .filter(|&n| self.job_running(n))
-                    .ok_or("nothing runs in the background")?;
+            Command::Job(commands::JobCommand::Pause { n }) => {
+                let n = match n {
+                    Some(n) => Some(*n).filter(|&n| self.job_running(n)),
+                    None => (self.current).filter(|&n| self.job_running(n)),
+                }
+                .ok_or("nothing runs in the background")?;
                 self.stop_job(n)?;
                 self.share_threads(None)?;
                 Ok(Some(n))
@@ -4967,7 +4969,7 @@ impl Session {
             Command::View(commands::ViewCommand::Show) => return self.show(),
             Command::View(commands::ViewCommand::Board) => return self.board(),
             Command::View(commands::ViewCommand::List { sheet }) => return self.list(*sheet),
-            Command::Job(commands::JobCommand::Pause) => {
+            Command::Job(commands::JobCommand::Pause { .. }) => {
                 return Err("nothing runs in the background".into());
             }
             Command::View(commands::ViewCommand::Hooks { grid }) => {
