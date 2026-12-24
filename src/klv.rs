@@ -143,11 +143,17 @@ impl AdjustLeave {
     }
 }
 
+// the lowest and highest of leaves, 0 among them
+#[inline]
+fn range_of(leaves: &[i32]) -> (i32, i32) {
+    (leaves.iter()).fold((0, 0), |(lo, hi), &leave| (lo.min(leave), hi.max(leave)))
+}
+
 pub struct Klv<L: kwg::Node> {
     kwg: kwg::Kwg<L>,
     counts: Box<[u32]>,
     leaves: Box<[i32]>, // millipoints, converted from f32 at load time
-    range: std::sync::OnceLock<(i32, i32)>,
+    range: (i32, i32),
     racks: Option<Box<racks::RackTable>>, // full racks' setups, if given
 }
 
@@ -478,8 +484,8 @@ impl<L: kwg::Node> Klv<L> {
         Ok(Klv {
             kwg,
             counts,
+            range: range_of(&leaves),
             leaves: leaves.into_boxed_slice(),
-            range: std::sync::OnceLock::new(),
             racks: None,
         })
     }
@@ -538,7 +544,7 @@ impl<L: kwg::Node> Klv<L> {
             kwg: kwg::Kwg(nodes),
             counts: counts.into_boxed_slice(),
             leaves: Box::new([]),
-            range: std::sync::OnceLock::new(),
+            range: (0, 0),
             racks: None,
         })
     }
@@ -550,9 +556,7 @@ impl<L: kwg::Node> Klv<L> {
 
     #[inline]
     pub fn leave_range(&self) -> (equity::Equity, equity::Equity) {
-        let &(lo, hi) = self.range.get_or_init(|| {
-            (self.leaves.iter()).fold((0, 0), |(lo, hi), &leave| (lo.min(leave), hi.max(leave)))
-        });
+        let (lo, hi) = self.range;
         (equity::Equity::new(lo), equity::Equity::new(hi))
     }
 
@@ -635,9 +639,9 @@ impl<L: kwg::Node> Klv<L> {
         Self {
             kwg: kwg::Kwg(self.kwg.0.clone()),
             counts: self.counts.clone(),
+            range: range_of(&leaves),
             leaves,
             racks: None,
-            range: std::sync::OnceLock::new(),
         }
     }
 
@@ -2819,11 +2823,12 @@ mod tests {
             empty.leave_range(),
             (equity::Equity::new(0), equity::Equity::new(0))
         );
+        let leaves = Box::new([-2_500, 700, 12_345, -9]);
         let klv = Klv::<kwg::Node22> {
             kwg: empty.kwg,
             counts: empty.counts,
-            leaves: Box::new([-2_500, 700, 12_345, -9]),
-            range: std::sync::OnceLock::new(),
+            range: super::range_of(&*leaves),
+            leaves,
             racks: None,
         };
         assert_eq!(
