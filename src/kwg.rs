@@ -363,7 +363,7 @@ impl<N: Node> Kwg<N> {
         if kwg_len == 0 || !len.is_multiple_of(4) {
             return Err(format!(
                 "a word graph of {len} {} is not whole nodes",
-                crate::text::plural(len, "byte", "bytes")
+                crate::text::plural(&len, "byte", "bytes")
             )
             .into());
         }
@@ -392,7 +392,7 @@ impl<N: Node> Kwg<N> {
         if max_arc_index as usize >= kwg_len {
             return Err(format!(
                 "the word graph points to node {max_arc_index}, past its {kwg_len} {}",
-                crate::text::plural(kwg_len, "node", "nodes")
+                crate::text::plural(&kwg_len, "node", "nodes")
             )
             .into());
         }
@@ -426,7 +426,7 @@ impl<N: Node> Kwg<N> {
         if len == 0 || !len.is_multiple_of(4) {
             return Err(format!(
                 "a word graph of {len} {} is not whole nodes",
-                crate::text::plural(len, "byte", "bytes")
+                crate::text::plural(&len, "byte", "bytes")
             )
             .into());
         }

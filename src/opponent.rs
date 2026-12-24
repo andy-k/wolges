@@ -16,7 +16,7 @@ pub fn check_known(
         return_error!(format!(
             "{what}: {} {}, but the opponent's rack holds {opponent_rack}",
             known.len(),
-            crate::text::plural(known.len(), "tile", "tiles"),
+            crate::text::plural(&known.len(), "tile", "tiles"),
         ));
     }
     left.clear();
@@ -157,7 +157,7 @@ pub fn opponent_leaves(
             return_error!(format!(
                 "inferred: leave {i} has {} {}, but the opponent's rack holds {opponent_rack}",
                 leave.len(),
-                crate::text::plural(leave.len(), "tile", "tiles")
+                crate::text::plural(&leave.len(), "tile", "tiles")
             ));
         }
         left.copy_from_slice(unseen);

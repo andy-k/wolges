@@ -839,7 +839,7 @@ impl RootMoves {
         if plays.is_empty() {
             return Err(format!(
                 "root_moves: expected 1 to {PASS_PLAY} {}",
-                crate::text::plural(PASS_PLAY, "play", "plays")
+                crate::text::plural(&PASS_PLAY, "play", "plays")
             )
             .into());
         }
@@ -887,7 +887,7 @@ impl RootMoves {
         if checked.len() > PASS_PLAY as usize {
             return Err(format!(
                 "root_moves: expected 1 to {PASS_PLAY} {}",
-                crate::text::plural(PASS_PLAY, "play", "plays")
+                crate::text::plural(&PASS_PLAY, "play", "plays")
             )
             .into());
         }
@@ -2599,7 +2599,7 @@ fn cells_of<T: Clone>(n: Option<usize>, value: T) -> error::Returns<Vec<T>> {
         error::new(format!(
             "a bag search needs {} {} for its moves and splits, more than it can hold",
             n.map_or("too many".to_string(), |n| n.to_string()),
-            n.map_or("cells", |n| crate::text::plural(n, "cell", "cells"))
+            n.map_or("cells", |n| crate::text::plural(&n, "cell", "cells"))
         ))
         .into()
     };
@@ -3227,7 +3227,7 @@ impl std::fmt::Display for ProgressLine<'_> {
             write!(
                 f,
                 "{endgames} {} searched, now ",
-                crate::text::plural(endgames, "endgame", "endgames")
+                crate::text::plural(&endgames, "endgame", "endgames")
             )?;
         }
         match p.value {
@@ -3238,7 +3238,7 @@ impl std::fmt::Display for ProgressLine<'_> {
             write!(
                 f,
                 ", {valued} of {of} {} valued",
-                crate::text::plural(of, "move", "moves")
+                crate::text::plural(&of, "move", "moves")
             )?;
         }
         write!(
@@ -3247,9 +3247,9 @@ impl std::fmt::Display for ProgressLine<'_> {
             self.elapsed,
             p.movegen,
             p.nodes,
-            crate::text::plural(p.nodes, "node", "nodes"),
+            crate::text::plural(&p.nodes, "node", "nodes"),
             p.held,
-            crate::text::plural(p.held, "position", "positions"),
+            crate::text::plural(&p.held, "position", "positions"),
             p.room,
         )
     }
@@ -9876,7 +9876,7 @@ where
         if position.bag_size > unseen {
             return Err(format!(
                 "bag_size: at most the {unseen} {} the mover cannot see, found {}",
-                crate::text::plural(unseen, "tile", "tiles"),
+                crate::text::plural(&unseen, "tile", "tiles"),
                 position.bag_size
             )
             .into());
@@ -9888,7 +9888,7 @@ where
             return Err(format!(
                 "mover_unknown: at most the {} {} off the opponent's rack, found {unknown}",
                 position.bag_size,
-                crate::text::plural(position.bag_size, "tile", "tiles")
+                crate::text::plural(&position.bag_size, "tile", "tiles")
             )
             .into());
         }

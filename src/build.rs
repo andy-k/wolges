@@ -1856,7 +1856,7 @@ impl Builder {
             return_error!(format!(
                 "this format cannot have {} {}",
                 states_defragger.num_written,
-                crate::text::plural(states_defragger.num_written, "node", "nodes")
+                crate::text::plural(&states_defragger.num_written, "node", "nodes")
             ));
         }
 

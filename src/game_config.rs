@@ -1321,7 +1321,7 @@ impl GameConfig {
                     return_error!(format!(
                         "a rack table holds racks of at most {} {}",
                         racks::MAX_RACK_SIZE,
-                        crate::text::plural(racks::MAX_RACK_SIZE, "tile", "tiles")
+                        crate::text::plural(&racks::MAX_RACK_SIZE, "tile", "tiles")
                     ));
                 }
                 Ok(())
@@ -1424,7 +1424,7 @@ impl GameConfig {
         if most.saturating_mul(equity::SCALE as u128) > i32::MAX as u128 {
             return_error!(format!(
                 "one play here can score {most} {}, past what a score holds",
-                crate::text::plural(most, "point", "points")
+                crate::text::plural(&most, "point", "points")
             ));
         }
         Ok(())
@@ -1448,7 +1448,7 @@ impl GameConfig {
         {
             return_error!(format!(
                 "leaves from {min_leave} to {max_leave} {} can take an equity past what it holds",
-                crate::text::plural(max_leave, "millipoint", "millipoints")
+                crate::text::plural(&max_leave, "millipoint", "millipoints")
             ));
         }
         Ok(())

@@ -710,8 +710,8 @@ fn study_lists<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         writeln!(
             boxed_stdout_or_stderr(),
             "size {size}: {name}: {words} {}, {wins} of {games} {}, {:.2}%",
-            text::plural(words, "word", "words"),
-            text::plural(games, "game", "games"),
+            text::plural(&words, "word", "words"),
+            text::plural(&games, "game", "games"),
             100.0 * wins / games.max(1) as f64
         )?;
         csv_out.serialize((size, name, words, games, wins))?;
@@ -720,8 +720,8 @@ fn study_lists<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     writeln!(
         boxed_stdout_or_stderr(),
         "After {secs} {}, played {num_tasks} {} for study-{run_identifier}",
-        text::plural(secs, "second", "seconds"),
-        text::plural(num_tasks, "pair", "pairs")
+        text::plural(&secs, "second", "seconds"),
+        text::plural(&num_tasks, "pair", "pairs")
     )?;
     Ok(())
 }
@@ -946,7 +946,7 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                             writeln!(
                                 boxed_stdout_or_stderr(),
                                 "After {secs}s: {done} of {num_tasks} {}",
-                                text::plural(num_tasks, "pair", "pairs")
+                                text::plural(&num_tasks, "pair", "pairs")
                             )
                             .ok();
                         }
@@ -1115,10 +1115,10 @@ fn sim_recall<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
                 writeln!(
                     boxed_stdout_or_stderr(),
                     "After {secs} {}, have decided {} of {} {}",
-                    text::plural(secs, "second", "seconds"),
+                    text::plural(&secs, "second", "seconds"),
                     tally.len(),
                     a.positions,
-                    text::plural(a.positions, "position", "positions")
+                    text::plural(&a.positions, "position", "positions")
                 )?;
             }
         }
@@ -1168,13 +1168,13 @@ fn print_sim_recall(tally: &[RecallOne], a: &SimRecall) -> error::Returns<()> {
         out,
         "decision: {} {}, {} {}; reference: {} {}, {} {}",
         a.field,
-        text::plural(a.field, "move", "moves"),
+        text::plural(&a.field, "move", "moves"),
         a.iters,
-        text::plural(a.iters, "iteration", "iterations"),
+        text::plural(&a.iters, "iteration", "iterations"),
         a.reference_field,
-        text::plural(a.reference_field, "move", "moves"),
+        text::plural(&a.reference_field, "move", "moves"),
         a.reference_iters,
-        text::plural(a.reference_iters, "iteration", "iterations")
+        text::plural(&a.reference_iters, "iteration", "iterations")
     )?;
     line(
         &mut out,
@@ -1373,12 +1373,12 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
             let iters = num_sim_iters.unwrap_or_default();
             format!(
                 " ({iters} {} a move)",
-                text::plural(iters, "rollout", "rollouts")
+                text::plural(&iters, "rollout", "rollouts")
             )
         } else {
             String::new()
         },
-        text::plural(num_games, "game", "games"),
+        text::plural(&num_games, "game", "games"),
         if lean { " with the lean arm" } else { "" },
     )?;
     let t0 = std::time::Instant::now();
@@ -1605,10 +1605,10 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             writeln!(
                                 boxed_stdout_or_stderr(),
                                 "After {secs} {}, have played {} of {num_games} {}, weighed {weighed} {}",
-                                text::plural(secs, "second", "seconds"),
+                                text::plural(&secs, "second", "seconds"),
                                 finished_games.load(std::sync::atomic::Ordering::Relaxed),
-                                text::plural(num_games, "game", "games"),
-                                text::plural(weighed, "move", "moves"),
+                                text::plural(&num_games, "game", "games"),
+                                text::plural(&weighed, "move", "moves"),
                             )
                             .ok();
                         }
@@ -1649,10 +1649,10 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
     writeln!(
         std::io::stdout(),
         "{n} {} leaving tiles in the bag ({} placing, {exchanged} {}, {passed} {}) in {:?}",
-        text::plural(n, "move", "moves"),
+        text::plural(&n, "move", "moves"),
         count_of(MoveKind::Placed),
-        text::plural(exchanged, "exchange", "exchanges"),
-        text::plural(passed, "pass", "passes"),
+        text::plural(&exchanged, "exchange", "exchanges"),
+        text::plural(&passed, "pass", "passes"),
         t0.elapsed(),
     )?;
     let zero = moves.iter().filter(|m| m.true_gap <= 0).count();
@@ -1673,7 +1673,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
     writeln!(
         std::io::stdout(),
         "  racks whose best is below the move itself: {num_short} in {short_moves} {}",
-        text::plural(short_moves, "move", "moves")
+        text::plural(&short_moves, "move", "moves")
     )?;
     let prior_only: f64 = moves
         .iter()
@@ -1722,10 +1722,10 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
     writeln!(
         std::io::stdout(),
         "fuzz {fuzz:.3} {} the likeliest{within}: {nats:.4} {} a move, against {:.4} for the pool alone; the move tells {bits:.3} {} of the rack",
-        text::plural(fuzz, "point is", "points is"),
-        text::plural(nats, "nat", "nats"),
+        text::plural(&fuzz, "point is", "points is"),
+        text::plural(&nats, "nat", "nats"),
         prior_only / n as f64,
-        text::plural(bits, "bit", "bits"),
+        text::plural(&bits, "bit", "bits"),
     )?;
     if lo == 0f64.to_bits() {
         writeln!(
@@ -1911,10 +1911,10 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                             writeln!(
                                 boxed_stdout_or_stderr(),
                                 "After {secs} {}, have begun {} of {num_games} {}, weighed {weighed} {}",
-                                text::plural(secs, "second", "seconds"),
+                                text::plural(&secs, "second", "seconds"),
                                 claimed_games.load(std::sync::atomic::Ordering::Relaxed).min(num_games),
-                                text::plural(num_games, "game", "games"),
-                                text::plural(weighed, "position", "positions"),
+                                text::plural(&num_games, "game", "games"),
+                                text::plural(&weighed, "position", "positions"),
                             )
                             .ok();
                         }
@@ -1951,8 +1951,8 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         writeln!(
             std::io::stdout(),
             "0 positions with 2 to {num_candidates} {} within {within} {} of the best, in {:?}",
-            text::plural(num_candidates, "candidate", "candidates"),
-            text::plural(within, "point", "points"),
+            text::plural(&num_candidates, "candidate", "candidates"),
+            text::plural(&within, "point", "points"),
             t0.elapsed(),
         )?;
         return Ok(());
@@ -1963,9 +1963,9 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     writeln!(
         std::io::stdout(),
         "{n} {} with 2 to {num_candidates} {} within {within} {} of the best ({:.2} a position), in {:?}",
-        text::plural(n, "position", "positions"),
-        text::plural(num_candidates, "candidate", "candidates"),
-        text::plural(within, "point", "points"),
+        text::plural(&n, "position", "positions"),
+        text::plural(&num_candidates, "candidate", "candidates"),
+        text::plural(&within, "point", "points"),
         num_cands as f64 / n as f64,
         t0.elapsed(),
     )?;
@@ -2002,7 +2002,7 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
             "  the opponent's {name}: spread {:.3} a position; the least open candidate leaves {:.3} less than the best by equity, for {cost:.3} {} of equity",
             spread / n as f64,
             saved / n as f64,
-            text::plural(cost, "point", "points"),
+            text::plural(&cost, "point", "points"),
         )?;
     }
     // over every pair of candidates in a position, how often a count orders
@@ -2343,7 +2343,7 @@ impl PositionalColumns {
             format!(
                 "{} {} placed",
                 j - premium,
-                text::plural(j - premium, "tile", "tiles")
+                text::plural(&(j - premium), "tile", "tiles")
             )
         } else {
             let after = j as i64 - premium as i64 - 2 * rack_size as i64;
@@ -2578,10 +2578,10 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         writeln!(
                             boxed_stdout_or_stderr(),
                             "After {secs} {}, have begun {} of {total_games} {}, weighed {weighed} {}",
-                            text::plural(secs, "second", "seconds"),
+                            text::plural(&secs, "second", "seconds"),
                             claimed.load(std::sync::atomic::Ordering::Relaxed).min(total_games),
-                            text::plural(total_games, "game", "games"),
-                            text::plural(weighed, "position", "positions"),
+                            text::plural(&total_games, "game", "games"),
+                            text::plural(&weighed, "position", "positions"),
                         )
                         .ok();
                     }
@@ -2621,12 +2621,12 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     writeln!(
         boxed_stdout_or_stderr(),
         "{num_games} {} on each of {num_seeds} {} from {seed}: {} {}, {} {}, in {:?}",
-        text::plural(num_games, "game", "games"),
-        text::plural(num_seeds, "seed", "seeds"),
+        text::plural(&num_games, "game", "games"),
+        text::plural(&num_seeds, "seed", "seeds"),
         pooled.positions,
-        text::plural(pooled.positions, "position", "positions"),
+        text::plural(&pooled.positions, "position", "positions"),
         pooled.rows,
-        text::plural(pooled.rows, "move", "moves"),
+        text::plural(&pooled.rows, "move", "moves"),
         t0.elapsed(),
     )?;
     writeln!(
@@ -2660,7 +2660,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                 format!(
                     " ({} of the seeds' fits {} it)",
                     theirs.len(),
-                    text::plural(theirs.len(), "varies", "vary")
+                    text::plural(&theirs.len(), "varies", "vary")
                 )
             },
         )?;
@@ -2675,7 +2675,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                 boxed_stdout_or_stderr(),
                 "with {lo} to {hi} in the bag before the move: {} {}, no fit: {}",
                 part.positions,
-                text::plural(part.positions, "position", "positions"),
+                text::plural(&part.positions, "position", "positions"),
                 sum_of_before(&columns, column),
             )?,
             Ok(band_fit) => {
@@ -2683,7 +2683,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     boxed_stdout_or_stderr(),
                     "with {lo} to {hi} in the bag before the move: {} {}; the premium weights in points by reach, 1 to {rack_size}",
                     part.positions,
-                    text::plural(part.positions, "position", "positions"),
+                    text::plural(&part.positions, "position", "positions"),
                 )?;
                 for (k, &(word, letter)) in columns.kinds.iter().enumerate() {
                     let mut line = format!("  {word} {letter}");

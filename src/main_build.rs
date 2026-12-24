@@ -374,7 +374,7 @@ fn refuse_a_wider_graph<N: kwg::Node>(
     wolges::return_error!(format!(
         "{} has tiles past these {alphabet_len} {}",
         error::ShellWord(kwg_path),
-        text::plural(alphabet_len, "tile", "tiles"),
+        text::plural(&alphabet_len, "tile", "tiles"),
     ));
 }
 
@@ -858,7 +858,7 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
             writeln!(
                 boxed_stdout_or_stderr(),
                 "blended {in_both} {} at weight {weight}, kept {} found only in {} and {} found only in {}",
-                text::plural(in_both, "leave", "leaves"),
+                text::plural(&in_both, "leave", "leaves"),
                 num_a - in_both,
                 args.a,
                 num_b - in_both,
@@ -1347,7 +1347,7 @@ fn old_main() -> error::Returns<()> {
             std::io::stdout(),
             "only counting {} {}",
             word_counts.len(),
-            text::plural(word_counts.len(), "node", "nodes")
+            text::plural(&word_counts.len(), "node", "nodes")
         )?;
         let v_csw24_bits = std::fs::read("lexbin/all-CSW24.kwi")?;
         let v_nwl23_bits = std::fs::read("lexbin/all-NWL23.kwi")?;

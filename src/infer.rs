@@ -1565,7 +1565,7 @@ impl ExchangeRacks {
             return_error!(format!(
                 "an exchange's racks: {} {}, not {want}",
                 weights.len(),
-                crate::text::plural(weights.len(), "weight", "weights")
+                crate::text::plural(&weights.len(), "weight", "weights")
             ));
         }
         if !weights.iter().all(|weight| weight.is_finite())
@@ -3149,7 +3149,7 @@ pub fn reply_to<
             return_error!(format!(
                 "the racks were dealt {} {}, not the pool's {deals}",
                 sums.deals,
-                crate::text::plural(sums.deals, "way", "ways")
+                crate::text::plural(&sums.deals, "way", "ways")
             ));
         }
         Ok(sums.reply(deals))

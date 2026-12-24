@@ -296,7 +296,7 @@ fn lexicon_line(out: &mut String, what: &str, bytes: &[u8]) {
         out,
         "=== lexicon: {what} {} {}, hash {:016x} ===",
         bytes.len(),
-        text::plural(bytes.len(), "byte", "bytes"),
+        text::plural(&bytes.len(), "byte", "bytes"),
         hasher.finish()
     )
     .unwrap();
@@ -491,7 +491,7 @@ fn run(
                 stdout_or_stderr(),
                 "Case {case_idx}{arm}: {} {}",
                 move_generator.plays.len(),
-                text::plural(move_generator.plays.len(), "move", "moves")
+                text::plural(&move_generator.plays.len(), "move", "moves")
             )?;
             total_moves += move_generator.plays.len();
             if table.is_none() {
@@ -513,7 +513,7 @@ fn run(
                 stdout_or_stderr(),
                 "Case {case_idx}: not asked every way: under jumbled rules every arrangement of {} {}, past a rack's {}, is a play",
                 rack.len(),
-                text::plural(rack.len(), "tile", "tiles"),
+                text::plural(&rack.len(), "tile", "tiles"),
                 game_config.rack_size()
             )?;
         }
@@ -621,13 +621,13 @@ fn run(
     writeln!(
         stdout_or_stderr(),
         "Total: {total_moves} {}",
-        text::plural(total_moves, "move", "moves")
+        text::plural(&total_moves, "move", "moves")
     )?;
 
     if disagreements != 0 {
         return_error!(format!(
             "the arms disagree on {disagreements} {}",
-            text::plural(disagreements, "case", "cases")
+            text::plural(&disagreements, "case", "cases")
         ));
     }
 

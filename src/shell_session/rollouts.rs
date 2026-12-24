@@ -475,7 +475,7 @@ impl Session {
                 ticked = secs;
                 let line = format!(
                     "sim: {done} of {iterations} more {}, {left} left in, {secs} s\n",
-                    text::plural(iterations, "iteration", "iterations")
+                    text::plural(&iterations, "iteration", "iterations")
                 );
                 say_on(printer.as_ref(), line)?;
             }
@@ -484,7 +484,7 @@ impl Session {
             write!(
                 how_far,
                 "{done} of {iterations} {}, {left} left in",
-                text::plural(iterations, "iteration", "iterations")
+                text::plural(&iterations, "iteration", "iterations")
             )?;
             Ok(())
         };
@@ -514,13 +514,13 @@ impl Session {
             write!(
                 found,
                 "sim: {stepped} of {iterations} more {}, {ms:.0} ms",
-                text::plural(iterations, "iteration", "iterations")
+                text::plural(&iterations, "iteration", "iterations")
             )?;
         } else {
             write!(
                 found,
                 "sim: {iterations} more {}, {ms:.0} ms",
-                text::plural(iterations, "iteration", "iterations")
+                text::plural(&iterations, "iteration", "iterations")
             )?;
         }
         let walk = self.walk_vocab()?;
@@ -567,7 +567,7 @@ impl Session {
         writeln!(
             out,
             "{iterations} {}",
-            text::plural(iterations, "iteration", "iterations")
+            text::plural(&iterations, "iteration", "iterations")
         )?;
         let plies = shell_sim.sim.listed_plies();
         let mut candidates = shell_sim.sim.candidates().collect::<Vec<_>>();
@@ -691,7 +691,7 @@ impl Session {
         writeln!(
             self.out(),
             "z {z:.6} at {iterations} {}",
-            text::plural(iterations, "iteration", "iterations")
+            text::plural(&iterations, "iteration", "iterations")
         )?;
         Ok(())
     }

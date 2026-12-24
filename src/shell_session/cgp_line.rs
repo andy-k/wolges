@@ -45,7 +45,7 @@ impl Session {
             return Err(format!(
                 "the position has {} {}, the shell {players}",
                 read.racks.len(),
-                text::plural(read.racks.len(), "player", "players")
+                text::plural(&read.racks.len(), "player", "players")
             )
             .into());
         }

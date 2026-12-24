@@ -267,8 +267,8 @@ fn split_klv(buf: &[u8]) -> error::Returns<KlvParts<'_>> {
         return Err(format!(
             "klv has {} {} for its {lv_len} leave {}",
             values.len(),
-            crate::text::plural(values.len(), "byte", "bytes"),
-            crate::text::plural(lv_len, "value", "values")
+            crate::text::plural(&values.len(), "byte", "bytes"),
+            crate::text::plural(&lv_len, "value", "values")
         )
         .into());
     };
@@ -386,8 +386,8 @@ fn load_leaves_graph<L: kwg::Node>(
     if num_leaves as usize != lv_len {
         return Err(format!(
             "klv has {lv_len} leave {} for {num_leaves} {}",
-            crate::text::plural(lv_len, "value", "values"),
-            crate::text::plural(num_leaves, "leave", "leaves")
+            crate::text::plural(&lv_len, "value", "values"),
+            crate::text::plural(&num_leaves, "leave", "leaves")
         )
         .into());
     }
@@ -444,8 +444,8 @@ impl<L: kwg::Node> Klv<L> {
         } else {
             return Err(format!(
                 "klv has {values_len} {} for its {lv_len} leave {}",
-                crate::text::plural(values_len, "byte", "bytes"),
-                crate::text::plural(lv_len, "value", "values")
+                crate::text::plural(&values_len, "byte", "bytes"),
+                crate::text::plural(&lv_len, "value", "values")
             )
             .into());
         };
@@ -456,8 +456,8 @@ impl<L: kwg::Node> Klv<L> {
         if num_leaves as usize != lv_len {
             return Err(format!(
                 "klv has {lv_len} leave {} for {num_leaves} {}",
-                crate::text::plural(lv_len, "value", "values"),
-                crate::text::plural(num_leaves, "leave", "leaves")
+                crate::text::plural(&lv_len, "value", "values"),
+                crate::text::plural(&num_leaves, "leave", "leaves")
             )
             .into());
         }

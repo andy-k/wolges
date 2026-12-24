@@ -2968,7 +2968,7 @@ impl Session {
                 0 => String::new(),
                 n => format!(
                     ", for its rack topped up with {n} unknown {}",
-                    text::plural(n, "tile", "tiles")
+                    text::plural(&n, "tile", "tiles")
                 ),
             };
             let best = match &solved.best_move {
@@ -3074,9 +3074,9 @@ impl Session {
             out,
             "{} of {total} {} valued, over {splits} {} of {deals} {}",
             rows.len(),
-            text::plural(total, "move", "moves"),
-            text::plural(splits, "split", "splits"),
-            text::plural(deals.clone(), "deal", "deals")
+            text::plural(&total, "move", "moves"),
+            text::plural(&splits, "split", "splits"),
+            text::plural(&deals, "deal", "deals")
         )?;
         for (at, row) in rows.iter().enumerate() {
             let margin = (row.expected_margin).map_or_else(|| "-".to_string(), |m| m.to_string());
@@ -3229,7 +3229,7 @@ impl Session {
                 "{:>3}. opponent {}: {ways} {}, margin {margin}, win% {:.4}",
                 at + 1,
                 self.rack_text(1 - mover, tiles),
-                text::plural(ways.clone(), "deal", "deals"),
+                text::plural(ways, "deal", "deals"),
                 rows.wins[at] * 100.0,
             )?;
             for draw in rows.draws.get(at).into_iter().flatten() {
@@ -3238,7 +3238,7 @@ impl Session {
                     "       draws {}: {} {}, margin {}, win% {:.4}",
                     self.rack_text(mover, &draw.tiles),
                     draw.ways,
-                    text::plural(draw.ways.clone(), "deal", "deals"),
+                    text::plural(&draw.ways, "deal", "deals"),
                     draw.margin,
                     draw.win * 100.0,
                 )?;
@@ -3332,8 +3332,8 @@ impl Session {
         writeln!(
             out,
             "{class} {} drawn first: {total} grouped {}",
-            text::plural(class, "tile", "tiles"),
-            text::plural(total, "order", "orders")
+            text::plural(&class, "tile", "tiles"),
+            text::plural(&total, "order", "orders")
         )?;
         // the bag orders won under each reply model, a tie half
         let halved = |halves: u64| match halves % 2 {
@@ -3344,7 +3344,7 @@ impl Session {
             writeln!(
                 out,
                 "of {bag_orders} bag {}: won {} adversarial, {} cooperative",
-                text::plural(bag_orders.clone(), "order", "orders"),
+                text::plural(&bag_orders, "order", "orders"),
                 halved(adversarial),
                 halved(cooperative),
             )?;
@@ -4276,7 +4276,7 @@ impl Session {
                         k + 1,
                         branch,
                         ahead,
-                        text::plural(ahead, "move", "moves"),
+                        text::plural(&ahead, "move", "moves"),
                         if other.start == game.start {
                             ""
                         } else {
@@ -5387,7 +5387,7 @@ impl Session {
                 if n == 0 || n > counted {
                     return Err(format!(
                         "exch 1 to {counted} {}",
-                        text::plural(counted, "tile", "tiles")
+                        text::plural(&counted, "tile", "tiles")
                     )
                     .into());
                 }
@@ -6791,7 +6791,7 @@ impl Session {
                 writeln!(
                     std::io::stderr(),
                     "sim: {done} of {iterations} {}, {left} left in, {secs} s",
-                    text::plural(iterations, "iteration", "iterations")
+                    text::plural(&iterations, "iteration", "iterations")
                 )?;
             }
             Ok(())
@@ -6813,9 +6813,9 @@ impl Session {
             writeln!(
                 self.out(),
                 "sim: {num_candidates} {}, {done} {}, {rollouts} {}, {} left in, {:.0} ms",
-                text::plural(num_candidates, "candidate", "candidates"),
-                text::plural(done, "iteration", "iterations"),
-                text::plural(rollouts, "rollout", "rollouts"),
+                text::plural(&num_candidates, "candidate", "candidates"),
+                text::plural(&done, "iteration", "iterations"),
+                text::plural(&rollouts, "rollout", "rollouts"),
                 simmer.active_stream_ids().count(),
                 t0.elapsed().as_secs_f64() * 1000.0,
             )?;
@@ -8442,7 +8442,7 @@ fn how_solved(solved: &endgame::Solved, plies: i8) -> String {
 
 // a depth said as moves deep, a depth of 1 as one move
 fn moves_deep(depth: i8) -> String {
-    format!("{depth} {} deep", text::plural(depth, "move", "moves"))
+    format!("{depth} {} deep", text::plural(&depth, "move", "moves"))
 }
 
 struct PreEndgame {
@@ -8548,7 +8548,7 @@ fn solve_pre_endgame(
                 t0.elapsed(),
                 name(best)?,
                 win_pct * 100.0,
-                text::plural(moves, "move", "moves"),
+                text::plural(&moves, "move", "moves"),
             ),
         )
     };

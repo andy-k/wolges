@@ -409,9 +409,9 @@ fn write_answer(
         "{}: {} {}, {} {}, expected best {:.2}",
         coordinates::shown_text(held.of.clone(), flipped, dim),
         answer.racks,
-        text::plural(answer.racks, "rack", "racks"),
+        text::plural(&answer.racks, "rack", "racks"),
         answer.count,
-        text::plural(answer.count, "play", "plays"),
+        text::plural(&answer.count, "play", "plays"),
         answer.expected_best
     )?;
     if let Some(bingo) = answer.bingo {
@@ -426,7 +426,7 @@ fn write_answer(
             100.0 * answer.walked,
             100.0 * answer.covered,
             answer.samples,
-            text::plural(answer.samples, "rack", "racks")
+            text::plural(&answer.samples, "rack", "racks")
         )?;
     }
     if answer.out_of_memory {

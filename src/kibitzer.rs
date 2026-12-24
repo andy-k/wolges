@@ -291,9 +291,9 @@ impl Kibitzer {
             return_error!(format!(
                 "board: need {} {}, found {} {}",
                 expected_dim.rows,
-                crate::text::plural(expected_dim.rows, "row", "rows"),
+                crate::text::plural(&expected_dim.rows, "row", "rows"),
                 signed_board_tiles.len(),
-                crate::text::plural(signed_board_tiles.len(), "row", "rows")
+                crate::text::plural(&signed_board_tiles.len(), "row", "rows")
             ));
         }
         for (row_num, row) in (0..).zip(signed_board_tiles.iter()) {
@@ -302,9 +302,9 @@ impl Kibitzer {
                     "board row {} (0-based): need {} {}, found {} {}",
                     row_num,
                     expected_dim.cols,
-                    crate::text::plural(expected_dim.cols, "col", "cols"),
+                    crate::text::plural(&expected_dim.cols, "col", "cols"),
                     row.len(),
-                    crate::text::plural(row.len(), "col", "cols")
+                    crate::text::plural(&row.len(), "col", "cols")
                 ));
             }
         }

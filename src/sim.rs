@@ -129,7 +129,7 @@ fn check_known(
             "{}: {} {}, but the opponent's rack holds {opponent_rack}",
             what(),
             known.len(),
-            crate::text::plural(known.len(), "tile", "tiles"),
+            crate::text::plural(&known.len(), "tile", "tiles"),
         )
         .into());
     }
@@ -246,7 +246,7 @@ fn opponent_leaves(
             return Err(format!(
                 "inferred: leave {i} has {} {}, but the opponent's rack holds {opponent_rack}",
                 leave.len(),
-                crate::text::plural(leave.len(), "tile", "tiles")
+                crate::text::plural(&leave.len(), "tile", "tiles")
             )
             .into());
         }
@@ -447,9 +447,9 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         if rack.len() > rack_size {
             return Err(format!(
                 "rack: max {rack_size} {}, found {} {}",
-                crate::text::plural(rack_size, "tile", "tiles"),
+                crate::text::plural(&rack_size, "tile", "tiles"),
                 rack.len(),
-                crate::text::plural(rack.len(), "tile", "tiles")
+                crate::text::plural(&rack.len(), "tile", "tiles")
             )
             .into());
         }
@@ -469,7 +469,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
             return Err(format!(
                 "board: {} {}, found {}",
                 game_state.board_tiles.len(),
-                crate::text::plural(game_state.board_tiles.len(), "square", "squares"),
+                crate::text::plural(&game_state.board_tiles.len(), "square", "squares"),
                 board_tiles.len()
             )
             .into());
@@ -579,7 +579,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
                 .ok_or_else(|| {
                     format!(
                         "bonus: {bonus} {} the score",
-                        crate::text::plural(bonus, "point overflows", "points overflow")
+                        crate::text::plural(&bonus, "point overflows", "points overflow")
                     )
                 })?
         };
