@@ -9625,7 +9625,7 @@ pub(crate) mod tests {
     }
 
     // a session's log, as a list of its lines
-    fn log_of(session: &Session) -> Vec<String> {
+    pub(crate) fn log_of(session: &Session) -> Vec<String> {
         session.log.lines().map(str::to_string).collect()
     }
 
