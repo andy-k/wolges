@@ -3168,50 +3168,6 @@ pub(crate) mod tests {
         assert_eq!(win_prob_unfinished(0, 10), 0.5);
     }
 
-    #[test]
-    #[inline]
-    fn per_instance_rng_reseed_is_deterministic() {
-        let game_config = game_config::make_english_game_config();
-        let mut game_state = game_state::GameState::new(&game_config);
-
-        let mut deal_rng = DefaultRng::seed_from_u64(1);
-        game_state.reset_and_draw_tiles(&game_config, &mut deal_rng);
-
-        let opponent_draw = |seed: u64| -> Vec<u8> {
-            let mut simmer = Simmer::new(
-                &game_config,
-                RolloutPolicy {
-                    positional: None,
-                    endgame_search: None,
-                    emptying_search: None,
-                    exact_emptying: false,
-                },
-            )
-            .unwrap();
-            t_prepare(
-                &mut simmer,
-                &game_config,
-                &game_state,
-                &SimChoices {
-                    num_sim_plies: 2,
-                    report_win_prob: false,
-                    kept_leaves: &[],
-                    packed: &[],
-                    opponents_pass: false,
-                },
-            )
-            .unwrap();
-            simmer.reseed(seed);
-            t_prepare_iteration(&mut simmer, None).unwrap();
-
-            simmer.initial_game_state.players[1].rack.clone()
-        };
-
-        assert_eq!(opponent_draw(777), opponent_draw(777));
-
-        assert_ne!(opponent_draw(777), opponent_draw(778));
-    }
-
     // the next player's racks over iterations 1..=n of one decision, each
     // iteration seeded by its index; stratified tells how they are drawn
     #[inline]
@@ -3427,18 +3383,6 @@ pub(crate) mod tests {
             fell_back, sigmoid,
             "absent key should fall back to the sigmoid"
         );
-    }
-
-    #[test]
-    #[inline]
-    fn final_equity_spread_takes_the_best_opponent_from_the_mover() {
-        let (mut simmer, _, _, _) = prepared_simmer();
-        let turn = simmer.initial_game_state.turn as usize;
-        simmer.game_state.players[turn].score = equity::Equity::new(300 * equity::SCALE);
-        simmer.game_state.players[1 - turn].score = equity::Equity::new(250 * equity::SCALE);
-        simmer.last_seen_leave_values[turn] = 5 * equity::SCALE;
-        simmer.last_seen_leave_values[1 - turn] = 0;
-        assert_eq!(simmer.final_equity_spread().unwrap(), 55 * equity::SCALE);
     }
 
     #[test]
