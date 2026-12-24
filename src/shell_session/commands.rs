@@ -380,6 +380,11 @@ pub(crate) enum JobCommand {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    Threads {
+        #[arg(allow_negative_numbers = true)]
+        #[arg(value_name = "N")]
+        n: Option<i64>,
+    },
     Memory {
         #[command(subcommand)]
         cap: Option<Memory>,

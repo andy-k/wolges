@@ -34,6 +34,8 @@ struct Cli {
                 endgame's table grows only while it fits"
     )]
     max_memory: f64,
+    #[arg(long, allow_negative_numbers = true, help = wolges::parallelism::THREADS_HELP)]
+    threads: Option<i64>,
     #[arg(
         long,
         help = "speak SIU on the standard input and output in place of the shell, an engine for \
@@ -130,6 +132,9 @@ fn main() -> error::MainReturns {
         printer,
         commands,
     )?;
+    if let Some(threads) = cli.threads {
+        session.use_threads(threads)?;
+    }
     session.name_parts(&cli.game)?;
     // Ctrl+C never ends the shell (ctrl_c): it stops the command of a line
     // typed that runs here, a wait or a sleep typed, and a file sourced with
