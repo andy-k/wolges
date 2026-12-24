@@ -8512,7 +8512,7 @@ impl Session {
                     let gcg = |extension: &std::ffi::OsStr| extension.eq_ignore_ascii_case("gcg");
                     file.extension().is_some_and(gcg)
                 });
-                found.sort_unstable();
+                found.sort_unstable_by(|a, b| natural_path_cmp(a, b));
                 files.extend(found);
             } else {
                 files.push(path.clone());
@@ -8767,6 +8767,61 @@ fn write_phonies(
         return Err("a tile has no name".into());
     }
     Ok(())
+}
+
+// the order of two names for people: letters compared without case, and each
+// run of digits as the number it spells, however long, so that G2 comes before
+// G10; equal where only case or leading zeros differ
+fn natural_name_cmp(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    let digits = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
+            let (m, n) = (digits(&a[i..]), digits(&b[j..]));
+            let x = &a[i..i + m];
+            let y = &b[j..j + n];
+            let x = &x[x.iter().take_while(|&&c| c == b'0').count()..];
+            let y = &y[y.iter().take_while(|&&c| c == b'0').count()..];
+            let by_number = x.len().cmp(&y.len()).then_with(|| x.cmp(y));
+            if by_number.is_ne() {
+                return by_number;
+            }
+            i += m;
+            j += n;
+        } else {
+            let by_letter = a[i].to_ascii_lowercase().cmp(&b[j].to_ascii_lowercase());
+            if by_letter.is_ne() {
+                return by_letter;
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    (a.len() - i).cmp(&(b.len() - j))
+}
+
+// the order of two paths for people: their parts one by one, each part by
+// natural_name_cmp, so that a subfolder's files keep the same order; paths
+// equal in that way are told apart by their bytes
+fn natural_path_cmp(a: &std::path::Path, b: &std::path::Path) -> std::cmp::Ordering {
+    let mut b_parts = b.components();
+    for x in a.components() {
+        let Some(y) = b_parts.next() else {
+            return std::cmp::Ordering::Greater;
+        };
+        let by_part = natural_name_cmp(
+            x.as_os_str().as_encoded_bytes(),
+            y.as_os_str().as_encoded_bytes(),
+        );
+        if by_part.is_ne() {
+            return by_part;
+        }
+    }
+    if b_parts.next().is_some() {
+        std::cmp::Ordering::Less
+    } else {
+        a.cmp(b)
+    }
 }
 
 // sorted tiles shown grouped by letter, a space between letters, and each
