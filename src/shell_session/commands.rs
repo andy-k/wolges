@@ -279,6 +279,18 @@ pub(crate) enum ViewCommand {
         #[arg(value_name = "RACK")]
         racks: Vec<String>,
     },
+    Winpct {
+        #[arg(allow_negative_numbers = true)]
+        spread: i32,
+        bag: usize,
+        my: usize,
+        opp: usize,
+        #[arg(long, value_name = "SPREAD", allow_negative_numbers = true)]
+        changed: Option<i32>,
+        #[arg(long, value_name = "TABLE", value_parser = path())]
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        table: Option<std::path::PathBuf>,
+    },
     #[command(arg(wolges::twin!(grid, "no-grid")))]
     Hooks {
         #[arg(long)]

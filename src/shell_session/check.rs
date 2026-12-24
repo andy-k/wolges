@@ -2,7 +2,7 @@
 
 use super::Session;
 use std::io::Write;
-use wolges::{alphabet, error, game_config, woadwage, word_anagrams};
+use wolges::{alphabet, error, game_config, win_pct, woadwage, word_anagrams};
 
 impl Session {
     // each word as the game's rules take it: a word of the lexicon (classic),
@@ -55,6 +55,24 @@ impl Session {
             }
             writeln!(out)?;
         }
+        Ok(())
+    }
+
+    // the side to move's win% at each spread (in points) with these tiles in
+    // the bag and on its rack and the other's: from the table in the file if
+    // it has the row, else from the sigmoid, a line a spread saying which
+    pub(super) fn winpct(
+        &mut self,
+        (spread, changed): (i32, Option<i32>),
+        counts: (usize, usize, usize),
+        table: Option<&std::path::Path>,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let table = match table {
+            Some(path) => Some(win_pct::WinPctTable::from_csv(std::fs::File::open(path)?)?),
+            None => None,
+        };
+        win_pct::say(out, table.as_ref(), (spread, changed), counts)?;
         Ok(())
     }
 

@@ -1582,6 +1582,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "say how the rules take each word: yes or no, or under woadwage rules each way it reads as two words joined (A+B)",
             ),
             (
+                "winpct SPREAD BAG MY OPP [--changed SPREAD] [--table FILE]",
+                "say the side to move's win% at a spread (its score less the other's, in points) with BAG tiles in the bag and MY and OPP tiles on the side to move's and the other's racks, and at the changed spread too if given: from the win% table in FILE, else (none given, or no row for those counts) from the sigmoid, each line saying which",
+            ),
+            (
                 "value TILES...",
                 "say each leave's value in the leave values read",
             ),
@@ -4981,6 +4985,21 @@ impl Session {
             }
             Command::View(commands::ViewCommand::Check { words }) => {
                 return self.check(words, &mut std::io::stdout());
+            }
+            Command::View(commands::ViewCommand::Winpct {
+                spread,
+                bag,
+                my,
+                opp,
+                changed,
+                table,
+            }) => {
+                return self.winpct(
+                    (*spread, *changed),
+                    (*bag, *my, *opp),
+                    table.as_deref(),
+                    &mut std::io::stdout(),
+                );
             }
             Command::View(commands::ViewCommand::Value { tiles }) => {
                 return self.value(tiles, &mut std::io::stdout());
