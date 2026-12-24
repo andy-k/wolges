@@ -425,6 +425,27 @@ fn limit_surviving_candidates(
     }
 }
 
+// the cut of a sim playing to win, whose retirement by the chance to win
+// leaves those it cannot tell apart: the lowest bound of the mean spread first
+#[inline(always)]
+fn limit_surviving_to_win(
+    candidates: &mut Vec<Candidate>,
+    retired: &mut Vec<Candidate>,
+    z: f64,
+    max_candidates_allowed: usize,
+) {
+    while candidates.len() > max_candidates_allowed {
+        let Some((idx, _)) = (candidates.iter().enumerate())
+            .filter(|(_, candidate)| !candidate.pinned)
+            .map(|(i, candidate)| (i, candidate.equity_stats.ci_max(-z)))
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        else {
+            break;
+        };
+        retired.push(candidates.swap_remove(idx));
+    }
+}
+
 // whether a decision builds its late graph, the graph of the words the board
 // can still take. The build costs in proportion to the words it keeps (they
 // grow fast with the bag, more so with a blank to place) while the graph saves
@@ -1106,12 +1127,13 @@ fn stitched_look(candidates: &mut Vec<Candidate>, retired: &mut Vec<Candidate>, 
     retire_paired(candidates, retired, stitched_z(at, BEST_RETIRED / others));
 }
 
-// at a look at iterations, as looks says, by the budget if any
+// at a look at iterations, as looks says, by the budget if any, to win if
+// asked
 #[inline(always)]
 fn look_at(
     looks: &Looks<'_>,
     (candidates, retired, behind): (&mut Vec<Candidate>, &mut Vec<Candidate>, &mut Vec<bool>),
-    budget: Option<u64>,
+    (budget, to_win): (Option<u64>, bool),
     at: u64,
 ) {
     if !at.is_multiple_of(looks.cadence) {
@@ -1119,7 +1141,7 @@ fn look_at(
     }
     match looks.prune {
         Prune::Budget => match budget {
-            Some(budget) => budget_look(candidates, retired, budget, at),
+            Some(budget) => budget_look((candidates, retired), (budget, to_win), at),
             None => stitched_look(candidates, retired, at),
         },
         Prune::Every(pruning) => pruning_look(candidates, retired, pruning, behind),
@@ -1147,21 +1169,20 @@ pub struct Opening<'o> {
 // looks left can tell apart
 #[inline(always)]
 fn budget_look(
-    candidates: &mut Vec<Candidate>,
-    retired: &mut Vec<Candidate>,
-    budget: u64,
+    (candidates, retired): (&mut Vec<Candidate>, &mut Vec<Candidate>),
+    (budget, to_win): (u64, bool),
     at: u64,
 ) {
     const Z: f64 = 1.96; // 95% confidence interval
     let z = paired_z_among(budget, candidates.len());
     retire_paired(candidates, retired, z);
     let prune_periods_remaining = budget.saturating_sub(at) / PRUNE_CADENCE;
-    limit_surviving_candidates(
-        candidates,
-        retired,
-        Z,
-        1 + 2 * prune_periods_remaining as usize,
-    );
+    let allowed = 1 + 2 * prune_periods_remaining as usize;
+    if to_win {
+        limit_surviving_to_win(candidates, retired, Z, allowed);
+    } else {
+        limit_surviving_candidates(candidates, retired, Z, allowed);
+    }
 }
 
 // what a sim's caller does at a look (Simmer::resume_looking): given the
@@ -1747,14 +1768,12 @@ fn top_candidate_play_index_by_mean(candidates: &[Candidate]) -> usize {
     candidates[leading(candidates)].play_index
 }
 
-// the play of the most wins, then the best mean spread, then the first, of
-// those rolled out; else the first's
+// the play of the best mean spread, then the first, of those rolled out and
+// not retired by the chance to win; else the first's
 #[inline(always)]
 fn top_candidate_play_index_to_win(candidates: &[Candidate]) -> usize {
     let ahead = |a: &Candidate, b: &Candidate| {
-        (a.stats.mean().total_cmp(&b.stats.mean()))
-            .then(a.equity_stats.mean().total_cmp(&b.equity_stats.mean()))
-            .is_gt()
+        (a.equity_stats.mean().total_cmp(&b.equity_stats.mean())).is_gt()
     };
     (candidates.iter().filter(|c| rolled_out(c)))
         .reduce(|top, c| if ahead(c, top) { c } else { top })
@@ -3231,7 +3250,7 @@ impl<
                     candidates.len(),
                 );
                 let held = (&mut candidates, &mut retired, &mut self.behind);
-                look_at(looks, held, budget, sim_iter);
+                look_at(looks, held, (budget, self.to_win), sim_iter);
                 let out_of_time =
                     (self.turn_clock).is_some_and(|(began, time)| began.elapsed() >= time);
                 if sim_iter.is_multiple_of(looks.cadence)
@@ -3423,7 +3442,7 @@ impl<
             self.candidates.len(),
         );
         let held = (&mut self.candidates, &mut self.retired, &mut self.behind);
-        look_at(looks, held, budget, block.hi);
+        look_at(looks, held, (budget, self.to_win), block.hi);
         Ok(())
     }
 
@@ -4842,7 +4861,7 @@ pub struct BotArgs {
     pub preempty_final: bool,
     #[arg(
         long,
-        help = "the player's simmer plays the move of the most wins, then of the best mean spread"
+        help = "the player's simmer plays for the most wins, then the best mean spread"
     )]
     #[arg(overrides_with = "to_win_twin")]
     pub to_win: bool,
@@ -5542,8 +5561,8 @@ mod tests {
 
     #[test]
     #[inline]
-    fn to_win_takes_the_most_wins_then_the_best_spread_then_the_first() {
-        let candidates = [(1.0, 5.0), (1.0, 9.0), (0.5, 50.0), (1.0, 9.0)]
+    fn to_win_takes_the_best_spread_then_the_first() {
+        let candidates = [(1.0, 5.0), (1.0, 9.0), (0.5, 1.0), (1.0, 9.0)]
             .iter()
             .enumerate()
             .map(|(i, &(wins, spread))| {
@@ -5554,6 +5573,28 @@ mod tests {
             .chain([candidate_from(4, &[])])
             .collect::<Vec<_>>();
         assert_eq!(top_candidate_play_index_to_win(&candidates), 1);
+    }
+
+    #[inline]
+    fn to_win_candidates(of: &[(&[f64], f64)]) -> Vec<Candidate> {
+        (of.iter().enumerate())
+            .map(|(i, &(wins, spread))| {
+                let mut candidate = candidate_from(i, wins);
+                candidate.equity_stats = stats_from(&[spread, spread]);
+                candidate
+            })
+            .collect()
+    }
+
+    #[test]
+    #[inline]
+    fn to_win_cuts_equal_wins_by_the_spread() {
+        let mut candidates =
+            to_win_candidates(&[(&[1.0, 1.0], 9.0), (&[1.0, 1.0], 1.0), (&[1.0, 1.0], 5.0)]);
+        let mut retired = Vec::new();
+        limit_surviving_to_win(&mut candidates, &mut retired, 1.96, 1);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].play_index, 0);
     }
 
     #[inline]
