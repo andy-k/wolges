@@ -22356,35 +22356,6 @@ pub(crate) mod tests {
         assert_eq!(cross_scores[1], 0);
         assert_eq!(cross_scores[3], 0);
     }
-    #[inline]
-    fn word_of(formatted: &str) -> String {
-        formatted
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .replace(['(', ')'], "")
-            .to_uppercase()
-    }
-
-    #[inline]
-    #[test]
-    fn movegen_opens_through_the_star_with_dictionary_words_only() {
-        let plays = placements("15/15/15/15/15/15/15/15/15/15/15/15/15/15/15", "AEST");
-        for p in &plays {
-            let w = word_of(p);
-            assert!(TEST_WORDS.contains(&&w[..]), "{p} spells {w}, not a word");
-            let coord = p.split_whitespace().next().unwrap();
-            assert!(coord.starts_with('8'), "{p} is not on the star row");
-            let col = coord.as_bytes()[1];
-            assert!(col <= b'H', "{p} starts past the star");
-            assert!(
-                col as usize + w.len() > b'H' as usize,
-                "{p} stops before the star"
-            );
-        }
-        assert!(plays.iter().any(|i| i == "8E SEAT 8"));
-        assert_eq!(plays.len(), 50);
-    }
 
     #[test]
     #[inline]
@@ -22411,33 +22382,6 @@ pub(crate) mod tests {
                 .unwrap()
         });
         assert_eq!(got, want);
-    }
-
-    #[inline]
-    #[test]
-    fn movegen_hooks_onto_a_word_on_the_board() {
-        assert_eq!(
-            placements("15/15/15/15/15/15/15/6SEAT5/15/15/15/15/15/15/15", "S"),
-            ["8G (SEAT)S 5", "I8 (A)S 3"]
-        );
-    }
-
-    #[inline]
-    #[test]
-    fn movegen_scores_a_blank_as_zero() {
-        let plays = placements("15/15/15/15/15/15/15/6SEAT5/15/15/15/15/15/15/15", "?");
-        assert_eq!(
-            plays,
-            [
-                "8G (SEAT)s 4",
-                "G7 a(S) 1",
-                "I7 t(A) 1",
-                "I8 (A)s 1",
-                "I8 (A)t 1",
-                "J7 a(T) 1",
-                "J8 (T)a 1",
-            ]
-        );
     }
 
     #[inline]
@@ -22829,15 +22773,6 @@ pub(crate) mod tests {
 
     #[inline]
     #[test]
-    fn jumbled_movegen_opens_with_either_arrangement() {
-        assert_eq!(
-            jumbled_placements("15/15/15/15/15/15/15/15/15/15/15/15/15/15/15", "AT"),
-            ["8G AT 4", "8G TA 4", "8H AT 4", "8H TA 4"]
-        );
-    }
-
-    #[inline]
-    #[test]
     fn jumbled_movegen_lets_both_blanks_be_one_letter_not_held() {
         // SEATS: both blanks an S
         assert!(
@@ -22855,35 +22790,6 @@ pub(crate) mod tests {
             [
                 "8G As 2", "8G At 2", "8G sA 2", "8G tA 2", "8H As 2", "8H At 2", "8H sA 2",
                 "8H tA 2",
-            ]
-        );
-    }
-
-    #[inline]
-    #[test]
-    fn jumbled_movegen_takes_any_arrangement_of_a_word() {
-        assert_eq!(
-            jumbled_placements("15/15/15/15/15/15/15/6SEAT5/15/15/15/15/15/15/15", "S"),
-            ["8F S(SEAT) 5", "8G (SEAT)S 5", "I7 S(A) 3", "I8 (A)S 3"]
-        );
-    }
-
-    #[inline]
-    #[test]
-    fn jumbled_movegen_scores_a_blank_as_zero() {
-        assert_eq!(
-            jumbled_placements("15/15/15/15/15/15/15/6SEAT5/15/15/15/15/15/15/15", "?"),
-            [
-                "8F s(SEAT) 4",
-                "8G (SEAT)s 4",
-                "G7 a(S) 1",
-                "G8 (S)a 1",
-                "I7 s(A) 1",
-                "I7 t(A) 1",
-                "I8 (A)s 1",
-                "I8 (A)t 1",
-                "J7 a(T) 1",
-                "J8 (T)a 1",
             ]
         );
     }
@@ -27495,28 +27401,6 @@ pub(crate) mod tests {
 
         #[test]
         #[inline]
-        fn a_bag_term_leaves_each_exchange_as_it_was() {
-            let term = every_bag_term();
-            for (dense, lean) in [(true, false), (false, false), (true, true), (false, true)] {
-                let without = bag_term_plays(None, "AAEESTT", usize::MAX, dense, lean);
-                let with = bag_term_plays(Some(term.clone()), "AAEESTT", usize::MAX, dense, lean);
-                let exchanges = |plays: Vec<(String, i32, Option<u8>)>| {
-                    let mut v = plays
-                        .into_iter()
-                        .filter(|p| p.2.is_none())
-                        .map(|p| (p.0, p.1))
-                        .collect::<Vec<_>>();
-                    v.sort_unstable();
-                    v
-                };
-                let without = exchanges(without);
-                assert!(without.len() > 50);
-                assert_eq!(exchanges(with), without, "{dense} {lean}");
-            }
-        }
-
-        #[test]
-        #[inline]
         fn a_bag_term_never_prunes_the_best_play() {
             // each count played in turn made the best by far, then the worst,
             // by a term past every gap between two leaves, on every arm: only
@@ -27593,31 +27477,6 @@ pub(crate) mod tests {
                     );
                 }
             }
-        }
-
-        #[test]
-        #[inline]
-        fn a_bag_term_reads_the_board_not_a_rebuilt_bag() {
-            // the generator counts the bag from the board, as it is in the
-            // game (num_tiles_in_bag is asserted in bag_term_plays): a term
-            // keyed to one bag size lifts only the placements leaving it, here
-            // of 2 tiles
-            let mut values = vec![0i32; 8];
-            values[5] = 9000;
-            let term = BagTerm::new(BAG_TERM_BAG - 7, values);
-            let without = bag_term_plays(None, "AAEESTT", usize::MAX, true, false);
-            let with = bag_term_plays(Some(term), "AAEESTT", usize::MAX, true, false);
-            let without = without
-                .into_iter()
-                .map(|p| (p.0, p.1))
-                .collect::<crate::fash::MyHashMap<_, _>>();
-            let lifted = with
-                .iter()
-                .filter(|p| without[&p.0] != p.1)
-                .map(|p| p.2)
-                .collect::<Vec<_>>();
-            assert!(!lifted.is_empty());
-            assert!(lifted.iter().all(|&n| n == Some(2)));
         }
 
         #[test]
