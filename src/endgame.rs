@@ -8966,7 +8966,8 @@ where
         let (order, moves) = (&state.order, &state.moves);
         // each task's hand-over (HandOver), and how many tasks that hand the
         // turn over are still being valued
-        let hand_overs = (0..tasks).map(|_| HandOver::new()).collect::<Vec<_>>();
+        let idle = Idle::new();
+        let hand_overs = (0..tasks).map(|_| HandOver::new(&idle)).collect::<Vec<_>>();
         let handing = AtomicUsize::new(0);
         // a thread's share: each move and split it valued (by its task, the
         // move's place in the rest of the order times the splits, plus the
@@ -8975,6 +8976,7 @@ where
         type Share = (Vec<(usize, f64, f64, bool, std::time::Duration)>, bool);
         let stopped_by = |limits: &BagLimits| {
             stop.store(true, Relaxed);
+            idle.wake();
             refused.fetch_or(limits.refused.get(), Relaxed);
             memory_stopped.fetch_or(limits.memory_stopped.get(), Relaxed);
         };
@@ -9012,7 +9014,9 @@ where
                 let valued = value_root_split(search, split, at, play, score_diff, None);
                 if hands_over {
                     search.hand_over = None;
-                    handing.fetch_sub(1, Relaxed);
+                    if handing.fetch_sub(1, Relaxed) == 1 {
+                        idle.wake();
+                    }
                 }
                 match valued.and_then(|found| limits.room(&mut mine, 1).map(|()| found)) {
                     Ok((value, win)) => {
@@ -9035,6 +9039,7 @@ where
                     }
                     Err(e) => {
                         stop.store(true, Relaxed);
+                        idle.wake();
                         return Err(e);
                     }
                 }
@@ -9045,8 +9050,7 @@ where
                 let open = (hand_overs.iter())
                     .filter_map(|help| {
                         let work = help.opened()?;
-                        let back = help.back.load(Relaxed);
-                        let left = back.saturating_sub(help.forward.load(Relaxed) + 1);
+                        let left = help.left();
                         (left > 0).then_some((help, work, left))
                     })
                     .max_by_key(|(_, _, left)| *left);
@@ -9054,7 +9058,11 @@ where
                     if handing.load(Relaxed) == 0 {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    idle.wait_while(|| {
+                        handing.load(Relaxed) != 0
+                            && !stop.load(Relaxed)
+                            && !(hand_overs.iter()).any(|help| help.is_open() && help.left() > 0)
+                    });
                     continue;
                 };
                 let Some(j) = help.take_back() else {
@@ -9077,6 +9085,7 @@ where
                     }
                     Err(e) => {
                         stop.store(true, Relaxed);
+                        idle.wake();
                         return Err(e);
                     }
                 }
@@ -13904,7 +13913,8 @@ impl BagValued {
 // helper values moves from the end into the shared table, so the task finds
 // them there; the task still values every move itself, so what it finds is
 // what it would find alone
-struct HandOver {
+struct HandOver<'i> {
+    idle: &'i Idle,
     work: std::sync::Mutex<Option<std::sync::Arc<HandOverWork>>>,
     open: std::sync::atomic::AtomicBool,
     forward: std::sync::atomic::AtomicUsize,
@@ -13916,9 +13926,36 @@ type HandOverWork = (InfoSet, Vec<movegen::Play>, Vec<(Vec<u8>, Vec<u8>, u64)>);
 
 const NO_FLOOR: u64 = u64::MAX;
 
-impl HandOver {
+// what a thread with no task waits on: a hand-over opened, the last task that
+// hands the turn over finished, or the stop set
+struct Idle {
+    lock: std::sync::Mutex<()>,
+    woken: std::sync::Condvar,
+}
+
+impl Idle {
     fn new() -> Self {
         Self {
+            lock: std::sync::Mutex::new(()),
+            woken: std::sync::Condvar::new(),
+        }
+    }
+
+    fn wake(&self) {
+        drop(self.lock.lock());
+        self.woken.notify_all();
+    }
+
+    fn wait_while(&self, waits: impl Fn() -> bool) {
+        let held = (self.lock.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(self.woken.wait_while(held, |()| waits()));
+    }
+}
+
+impl<'i> HandOver<'i> {
+    fn new(idle: &'i Idle) -> Self {
+        Self {
+            idle,
             work: std::sync::Mutex::new(None),
             open: Default::default(),
             forward: Default::default(),
@@ -13935,12 +13972,23 @@ impl HandOver {
             self.back.store(work.1.len(), Relaxed);
             *kept = Some(std::sync::Arc::new(work));
             self.open.store(true, Release);
+            self.idle.wake();
         }
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    // the moves left for helpers, past the task's place
+    fn left(&self) -> usize {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.back.load(Relaxed)).saturating_sub(self.forward.load(Relaxed) + 1)
     }
 
     // the work, once opened
     fn opened(&self) -> Option<std::sync::Arc<HandOverWork>> {
-        if !self.open.load(std::sync::atomic::Ordering::Acquire) {
+        if !self.is_open() {
             return None;
         }
         self.work.lock().unwrap().clone()
@@ -14112,7 +14160,7 @@ struct BagSearch<
     limits: &'s BagLimits,
     model: PegModel,
     exact: bool, // cleared by an endgame a limit cut short
-    hand_overs: &'s [HandOver],
+    hand_overs: &'s [HandOver<'s>],
     hand_over: Option<usize>,
     ply: usize, // the index into the arena's scratch
     arena: &'s mut BagArena,
