@@ -125,6 +125,7 @@ impl Session {
                 .map(|game| game.turns[at].clone())
                 .ok_or("no game: new first")?;
             let mover = self.state.turn as usize;
+            writeln!(out)?;
             if let Some((gap, by)) =
                 self.review_move(at, &turn, options, (&mut missed[mover], out))?
             {
