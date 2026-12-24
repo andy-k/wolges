@@ -226,8 +226,10 @@ fn split_klv(buf: &[u8]) -> error::Returns<KlvParts<'_>> {
         false
     } else {
         return Err(format!(
-            "klv has {} bytes for its {lv_len} leave values",
-            values.len()
+            "klv has {} {} for its {lv_len} leave {}",
+            values.len(),
+            crate::text::plural(values.len(), "byte", "bytes"),
+            crate::text::plural(lv_len, "value", "values")
         )
         .into());
     };
@@ -343,7 +345,12 @@ fn load_leaves_graph<L: kwg::Node>(
     let root = kwg.node_in_run(0).arc_index();
     let num_leaves = if root != 0 { counts[root as usize] } else { 0 };
     if num_leaves as usize != lv_len {
-        return Err(format!("klv has {lv_len} leave values for {num_leaves} leaves").into());
+        return Err(format!(
+            "klv has {lv_len} leave {} for {num_leaves} {}",
+            crate::text::plural(lv_len, "value", "values"),
+            crate::text::plural(num_leaves, "leave", "leaves")
+        )
+        .into());
     }
     Ok((kwg, counts))
 }
@@ -396,14 +403,24 @@ impl<L: kwg::Node> Klv<L> {
         } else if lv_len.checked_mul(2) == Some(values_len) {
             false
         } else {
-            return Err(format!("klv has {values_len} bytes for its {lv_len} leave values").into());
+            return Err(format!(
+                "klv has {values_len} {} for its {lv_len} leave {}",
+                crate::text::plural(values_len, "byte", "bytes"),
+                crate::text::plural(lv_len, "value", "values")
+            )
+            .into());
         };
         let kwg = kwg::Kwg::<L>::from_pieces::<Old>(4, kwg_bytes_len, piece_len, read)?;
         let counts = kwg.count_words_alloc()?;
         let root = kwg.node_in_run(0).arc_index();
         let num_leaves = if root != 0 { counts[root as usize] } else { 0 };
         if num_leaves as usize != lv_len {
-            return Err(format!("klv has {lv_len} leave values for {num_leaves} leaves").into());
+            return Err(format!(
+                "klv has {lv_len} leave {} for {num_leaves} {}",
+                crate::text::plural(lv_len, "value", "values"),
+                crate::text::plural(num_leaves, "leave", "leaves")
+            )
+            .into());
         }
         let mut leaves = Vec::with_capacity(lv_len);
         let mut buf = vec![0u8; piece_len.min(values_len)];

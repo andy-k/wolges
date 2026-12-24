@@ -22,7 +22,10 @@ pub fn check_play(
         movegen::Play::Exchange { tiles } => {
             let rack_size = game_config.rack_size() as usize;
             if tiles.len() > rack_size {
-                return_error!(format!("play: at most {rack_size} tiles can be exchanged"));
+                return_error!(format!(
+                    "play: at most {rack_size} {} can be exchanged",
+                    crate::text::plural(rack_size, "tile", "tiles")
+                ));
             }
         }
         movegen::Play::Place {

@@ -5826,9 +5826,10 @@ fn gen_classic_place_moves<
                 ($score:expr) => {
                     debug_assert!(
                         $score + leave_value <= env.bound,
-                        "found {} when the bound for {} tiles was {}",
+                        "found {} when the bound for {} {} was {}",
                         $score + leave_value,
                         env.num_played,
+                        crate::text::plural(env.num_played, "tile", "tiles"),
                         env.bound,
                     );
                 };
@@ -6382,9 +6383,10 @@ fn gen_classic_place_moves<
         if i == letters.len() {
             debug_assert!(
                 score + leave_value <= env.bound,
-                "found {} when the bound for {} tiles was {}",
+                "found {} when the bound for {} {} was {}",
                 score + leave_value,
                 env.num_played,
+                crate::text::plural(env.num_played, "tile", "tiles"),
                 env.bound,
             );
             env.params.threshold = (env.params.callback)(

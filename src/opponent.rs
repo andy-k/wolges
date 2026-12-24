@@ -14,8 +14,9 @@ pub fn check_known(
 ) -> error::Returns<()> {
     if known.len() > opponent_rack {
         return_error!(format!(
-            "{what}: {} tiles, but the opponent's rack holds {opponent_rack}",
+            "{what}: {} {}, but the opponent's rack holds {opponent_rack}",
             known.len(),
+            crate::text::plural(known.len(), "tile", "tiles"),
         ));
     }
     left.clear();
@@ -154,8 +155,9 @@ pub fn opponent_leaves(
         let leave = leaves.leave(i);
         if leave.len() > opponent_rack {
             return_error!(format!(
-                "inferred: leave {i} has {} tiles, but the opponent's rack holds {opponent_rack}",
-                leave.len()
+                "inferred: leave {i} has {} {}, but the opponent's rack holds {opponent_rack}",
+                leave.len(),
+                crate::text::plural(leave.len(), "tile", "tiles")
             ));
         }
         left.copy_from_slice(unseen);

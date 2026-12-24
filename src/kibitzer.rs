@@ -289,18 +289,22 @@ impl Kibitzer {
         let expected_dim = game_config.board_layout().dim();
         if signed_board_tiles.len() != expected_dim.rows as usize {
             return_error!(format!(
-                "board: need {} rows, found {} rows",
+                "board: need {} {}, found {} {}",
                 expected_dim.rows,
-                signed_board_tiles.len()
+                crate::text::plural(expected_dim.rows, "row", "rows"),
+                signed_board_tiles.len(),
+                crate::text::plural(signed_board_tiles.len(), "row", "rows")
             ));
         }
         for (row_num, row) in (0..).zip(signed_board_tiles.iter()) {
             if row.len() != expected_dim.cols as usize {
                 return_error!(format!(
-                    "board row {} (0-based): need {} cols, found {} cols",
+                    "board row {} (0-based): need {} {}, found {} {}",
                     row_num,
                     expected_dim.cols,
-                    row.len()
+                    crate::text::plural(expected_dim.cols, "col", "cols"),
+                    row.len(),
+                    crate::text::plural(row.len(), "col", "cols")
                 ));
             }
         }

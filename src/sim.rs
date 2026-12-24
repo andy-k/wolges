@@ -126,9 +126,10 @@ fn check_known(
 ) -> error::Returns<()> {
     if known.len() > opponent_rack {
         return Err(format!(
-            "{}: {} tiles, but the opponent's rack holds {opponent_rack}",
+            "{}: {} {}, but the opponent's rack holds {opponent_rack}",
             what(),
             known.len(),
+            crate::text::plural(known.len(), "tile", "tiles"),
         )
         .into());
     }
@@ -243,8 +244,9 @@ fn opponent_leaves(
         let leave = leaves.leave(i);
         if leave.len() > opponent_rack {
             return Err(format!(
-                "inferred: leave {i} has {} tiles, but the opponent's rack holds {opponent_rack}",
-                leave.len()
+                "inferred: leave {i} has {} {}, but the opponent's rack holds {opponent_rack}",
+                leave.len(),
+                crate::text::plural(leave.len(), "tile", "tiles")
             )
             .into());
         }
@@ -442,7 +444,12 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         let num_players = game_config.num_players() as usize;
         let rack_size = game_config.rack_size() as usize;
         if rack.len() > rack_size {
-            return Err(format!("rack: max {rack_size} tiles, found {} tiles", rack.len()).into());
+            return Err(format!(
+                "rack: max {rack_size} {}, found {} tiles",
+                crate::text::plural(rack_size, "tile", "tiles"),
+                rack.len()
+            )
+            .into());
         }
         if usize::from(turn) >= num_players {
             return Err(format!("turn: must be >= 0 and < {num_players}, found {turn}").into());
@@ -458,8 +465,9 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         game_state.reset();
         if board_tiles.len() != game_state.board_tiles.len() {
             return Err(format!(
-                "board: {} squares, found {}",
+                "board: {} {}, found {}",
                 game_state.board_tiles.len(),
+                crate::text::plural(game_state.board_tiles.len(), "square", "squares"),
                 board_tiles.len()
             )
             .into());
