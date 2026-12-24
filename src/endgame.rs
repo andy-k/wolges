@@ -10757,33 +10757,55 @@ where
         found.clear();
         search.limits.room(found, splits.len())?;
         let (mut wins, mut marg, mut total) = ([0.0; REPLY_MODELS], 0.0, 0.0);
-        let mut halves = [0u64; REPLY_MODELS];
+        let mut halves: [BigInt; REPLY_MODELS] = std::array::from_fn(|_| BigInt::zero());
         let mut next = 0;
-        for (_, bag, _) in splits {
-            let count = class_count_of(bag, class, group);
+        for (_, bag, ways) in splits {
             let (mut w, mut m, mut t) = ([0.0; REPLY_MODELS], 0.0, 0.0);
-            let results = res[next..next + count].iter();
-            for (item, res) in items[next..next + count].iter().zip(results) {
-                for ((w, h), &(outcome, _)) in w.iter_mut().zip(&mut halves).zip(res) {
-                    *w += item.weight * f64::from(outcome_worth(outcome)) / 2.0;
-                    *h += item.weight as u64 * u64::from(outcome_worth(outcome));
+            // the orders of each group of the class's first group, each with
+            // the told-apart orders it stands for (as reply_items weighs it)
+            let apart = (bag.iter()).fold(1u64, |told, &n| {
+                (1..=u64::from(n)).fold(told, u64::saturating_mul)
+            });
+            let mut told_halves = [0i128; REPLY_MODELS];
+            let mut more = first_group(bag, class.min(bag_len_of(bag)), group);
+            while more {
+                let count = orders_left(bag, group);
+                let told = i128::from((orders_of(group) as u64).saturating_mul(apart));
+                let mut worth = [0i128; REPLY_MODELS];
+                let results = res[next..next + count].iter();
+                for (item, res) in items[next..next + count].iter().zip(results) {
+                    for ((w, h), &(outcome, _)) in w.iter_mut().zip(&mut worth).zip(res) {
+                        *w += item.weight * f64::from(outcome_worth(outcome)) / 2.0;
+                        *h += i128::from(outcome_worth(outcome));
+                    }
+                    m += item.weight * f64::from(res[model].1);
+                    t += item.weight;
                 }
-                m += item.weight * f64::from(res[model].1);
-                t += item.weight;
+                for (told_halves, worth) in told_halves.iter_mut().zip(worth) {
+                    *told_halves += told * worth;
+                }
+                next += count;
+                more = next_group(bag, group);
+            }
+            for (halves, told_halves) in halves.iter_mut().zip(told_halves) {
+                halves.add(&BigInt::product(ways, told_halves));
             }
             found.push((m / f64::max(t, 1.0), w[model] / f64::max(t, 1.0)));
             for (wins, w) in wins.iter_mut().zip(w) {
                 *wins += w;
             }
             (marg, total) = (marg + m, total + t);
-            next += count;
         }
         Ok((wins, halves, marg, total))
     });
     search.arena.walk = room;
     let (wins, halves, marg, total) = summed?;
     let total = f64::max(total, 1.0);
-    *shares = Some(std::array::from_fn(|m| (wins[m] / total, halves[m])));
+    let mut kept = wins.map(|wins| (wins / total, BigInt::zero()));
+    for (kept, halves) in kept.iter_mut().zip(halves) {
+        kept.1 = halves;
+    }
+    *shares = Some(kept);
     let marg = marg / total;
     Ok(PegBagValue {
         win: wins[model] / total,
@@ -11235,20 +11257,18 @@ impl<P> PegBagState<P> {
     fn shares_of(&self, i: usize, model: usize) -> Option<f64> {
         self.shares
             .get(i)
-            .copied()
-            .flatten()
+            .and_then(|wins| wins.as_ref())
             .map(|wins| wins[model].0)
     }
 
     // the orders the move at i wins under a reply model, counted in halves, as
     // shares_of
     #[inline(always)]
-    fn halves_of(&self, i: usize, model: usize) -> Option<u64> {
+    fn halves_of(&self, i: usize, model: usize) -> Option<BigInt> {
         self.shares
             .get(i)
-            .copied()
-            .flatten()
-            .map(|wins| wins[model].1)
+            .and_then(|wins| wins.as_ref())
+            .map(|wins| wins[model].1.clone())
     }
 
     // as Default makes it, for another search, its lists emptied in place
@@ -11893,7 +11913,7 @@ type ReplyAsks = [Option<bool>; REPLY_MODELS];
 // a move's share of the told-apart orders it wins under each reply model
 // (value_root_reply), in the models' order, with those orders counted exactly
 // in halves (a win two, a tie one); none where not valued under a reply model
-type ReplyShares = Option<[(f64, u64); REPLY_MODELS]>;
+type ReplyShares = Option<[(f64, BigInt); REPLY_MODELS]>;
 
 // an order's reply so far under a model at the opponent's turn
 // (BagSearch::reply_node): its place in its rack's moves (none yet:
@@ -12124,8 +12144,8 @@ pub struct PegBagMove {
     pub cut: bool,
     pub adversarial_win_pct: Option<f64>,
     pub cooperative_win_pct: Option<f64>,
-    pub adversarial_won_halves: Option<u64>,
-    pub cooperative_won_halves: Option<u64>,
+    pub adversarial_won_halves: Option<BigInt>,
+    pub cooperative_won_halves: Option<BigInt>,
 }
 
 // the leader and coverage of a completed pass before the next pass starts.
@@ -25468,9 +25488,12 @@ mod tests {
                         assert!((share - given.unwrap()).abs() < 1e-9, "{share} {given:?}");
                     }
                     // the orders won counted exactly, in halves
-                    let halves = [valued.adversarial_won_halves, valued.cooperative_won_halves];
+                    let halves = [
+                        valued.adversarial_won_halves.clone(),
+                        valued.cooperative_won_halves.clone(),
+                    ];
                     for (won, halves) in wins.iter().zip(halves) {
-                        assert_eq!(halves.map(|halves| halves as f64 / 2.0), Some(*won));
+                        assert_eq!(halves.map(|halves| halves.as_f64() / 2.0), Some(*won));
                     }
                     let both = [results.adversarial, results.cooperative]
                         .map(|model| (model.outcomes, model.leads));
