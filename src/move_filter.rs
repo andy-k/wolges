@@ -106,7 +106,7 @@ pub struct Tilt<'a> {
 }
 
 pub const TILT_DENOM: i32 = 1024;
-pub const LEAVE_SCALE_DENOM: i32 = 1024;
+pub const LEAVE_SCALE_DENOM: i32 = TILT_DENOM;
 
 impl<'a> Tilt<'a> {
     #[inline(always)]
