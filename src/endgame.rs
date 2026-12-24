@@ -24061,6 +24061,60 @@ mod tests {
     }
 
     #[test]
+    fn every_move_of_a_bag_search_with_an_empty_bag_is_the_endgames() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
+        let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let mut own = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
+        let e = equity::Equity::new;
+        let models = [
+            super::PegModel::InfoSets,
+            super::PegModel::Determinized,
+            super::PegModel::RandomDraws,
+            super::PegModel::Adversarial,
+            super::PegModel::Cooperative,
+        ];
+        for (name, pos) in all_positions().into_iter().step_by(4) {
+            let [rack, other] = [&pos.racks[0][..], &pos.racks[1][..]];
+            let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];
+            for &tile in other {
+                unseen_tally[tile as usize] += 1;
+            }
+            own.init_after_scoreless_turns(&pos.board, [rack, other], 0, 0);
+            let value = own.solve(0, &mut None).unwrap();
+            let first = (own.value_first_moves(0, &super::Limits::NONE, &mut None, &[])).unwrap();
+            for model in &models {
+                for lead in [e(0), e(-1500)] {
+                    let mut position = bag_position(&pos.board, rack, &unseen_tally, 0, lead);
+                    position.model = model.clone();
+                    let result = uncut_peg(&mut egs, position).unwrap().unwrap();
+                    let margin = value + lead;
+                    let win = (1.0 + f64::from(margin.raw().signum())) / 2.0;
+                    assert!(result.exact, "{name}");
+                    assert_eq!(result.expected_margin, margin, "{name}");
+                    assert_eq!(result.win_pct, win, "{name}");
+                    assert_eq!(result.moves.len(), first.len(), "{name}");
+                    for valued in &result.moves {
+                        let found = first.iter().find(|f| f.play == valued.play).unwrap();
+                        let margin = found.value.unwrap() + lead;
+                        let win = (1.0 + f64::from(margin.raw().signum())) / 2.0;
+                        assert_eq!(valued.expected_margin, Some(margin), "{name}");
+                        assert_eq!(valued.win_pct, win, "{name}");
+                    }
+                    let best = result.best_move.as_ref().unwrap();
+                    let found = first.iter().find(|f| &f.play == best).unwrap();
+                    assert_eq!(found.value, Some(value), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_bag_search_over_one_split_answers_the_same_with_cuts() {
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
