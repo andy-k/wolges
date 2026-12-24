@@ -283,6 +283,25 @@ pub fn win_prob(
     ))
 }
 
+// a line a spread (in points) saying the mover's win% there and what gave it
+pub fn say<W: std::io::Write>(
+    out: &mut W,
+    table: Option<&WinPctTable>,
+    spreads: (i32, Option<i32>),
+    (bag, my, opp): (usize, usize, usize),
+) -> crate::error::Returns<()> {
+    let (spread, changed) = spreads;
+    for points in std::iter::once(spread).chain(changed) {
+        let scaled = points
+            .checked_mul(crate::equity::SCALE)
+            .ok_or("score overflow")?;
+        let (win, from_table) = win_prob(table, scaled, bag, my, opp)?;
+        let source = if from_table { "table" } else { "sigmoid" };
+        writeln!(out, "spread {points}: win% {:.4} ({source})", win * 100.0)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
