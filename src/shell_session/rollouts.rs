@@ -489,8 +489,11 @@ impl Session {
             Ok(())
         };
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
-        let stepped =
-            (shell_sim.sim).step::<false>((iterations, prune, memory), stop, &mut look)?;
+        let stepped = (shell_sim.sim).step::<false>(
+            (iterations, prune, memory, Some(&pause)),
+            stop,
+            &mut look,
+        )?;
         self.sim_left = iterations - stepped;
         if self.said_on_stop() {
             let found = self.sim_found(iterations, stepped, t0)?;

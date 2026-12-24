@@ -530,16 +530,17 @@ pub struct Simmer<
     late_board: Box<[u8]>, // the board the late graph was pruned for
     late_prune: LatePrune, // what each late graph is pruned with
     memory: Option<endgame::MemoryLimit>, // what the program stays within
+    pause: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(not(target_family = "wasm"))]
     thread_kept: Vec<SimWorker<R>>, // the sim's threads, kept for its life
     spare_plays: Vec<usize>, // the last block's plays, for the next
-    serial_rows: SimRows,  // an iteration's rows, run on no thread
+    serial_rows: SimRows,    // an iteration's rows, run on no thread
     ply_offsets: Vec<usize>, // where each row's plies start
-    part: u64,             // a sim begin_open began: its part
-    parts: u64,            // of how many parts
-    open: bool,            // whether begin_open began it
-    lean: bool,            // whether its rollouts take the lean arm
-    behind: Vec<bool>,     // scratch its looks and changes use
+    part: u64,               // a sim begin_open began: its part
+    parts: u64,              // of how many parts
+    open: bool,              // whether begin_open began it
+    lean: bool,              // whether its rollouts take the lean arm
+    behind: Vec<bool>,       // scratch its looks and changes use
     spare_state: game_state::GameState,
     spare_packed: Vec<simmer::KeptLeaves>,
     to_win: bool, // wins first, then the spread
@@ -599,7 +600,7 @@ type LateGraph = (
 
 // a sim thread's job: the iterations after lo up to hi, the decision's seed,
 // which part of how many the sim is, whether its rollouts take the lean arm,
-// the most plies a row lists, and the memory limit
+// the most plies a row lists, the memory limit, and the pause
 #[cfg(not(target_family = "wasm"))]
 struct Job {
     lo: u64,
@@ -610,6 +611,7 @@ struct Job {
     plies: usize,
     memory: Option<endgame::MemoryLimit>,
     to_win: bool,
+    pause: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 // a sim thread: where its jobs go, where it says each is done, and what it
@@ -726,9 +728,10 @@ struct RowsOf<'a, 'g, N: kwg::Node, L: kwg::Node> {
     decision_seed: u64,
     late_graph: Option<&'g LateGraph>,
     memory: Option<endgame::MemoryLimit>, // what the program stays within
-    plies: usize,                         // the most plies a row lists
-    part: (u64, u64),                     // which part of how many the sim is
-    to_win: bool,                         // its objective the chance to win
+    pause: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    plies: usize,     // the most plies a row lists
+    part: (u64, u64), // which part of how many the sim is
+    to_win: bool,     // its objective the chance to win
 }
 
 impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
@@ -885,7 +888,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         if !rows.room_for::<OBSERVE>(self.memory.as_ref(), size, self.to_win) {
             return Err(out_of_memory());
         }
-        simmer.begin_within(self.memory.clone());
+        simmer.begin_within(self.memory.clone(), self.pause.clone());
         let late = self.late_graph.map(|(late, tables, kad)| {
             movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
         });
@@ -1363,6 +1366,7 @@ impl<
             late_graph: None,
             late_board: Box::default(),
             memory: params.memory,
+            pause: None,
             late_prune: LatePrune {
                 generator: None,
                 words: Vec::new(),
@@ -3210,7 +3214,7 @@ impl<
         let mut rows = std::mem::replace(&mut self.serial_rows, SimRows::new());
         let start = self.iters_done;
         let memory = self.memory.clone();
-        self.simmer.begin_within(memory.clone());
+        self.simmer.begin_within(memory.clone(), self.pause.clone());
         let late = self.late_graph.as_ref().map(|(late, tables, kad)| {
             movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
         });
@@ -3222,6 +3226,7 @@ impl<
             decision_seed: self.decision_seed,
             late_graph: None,
             memory: memory.clone(),
+            pause: self.pause.clone(),
             plies: self.num_sim_plies.unwrap_or(usize::MAX),
             part: (self.part, self.parts),
             to_win: self.to_win,
@@ -3384,6 +3389,7 @@ impl<
             decision_seed: self.decision_seed,
             late_graph,
             memory: self.memory.clone(),
+            pause: self.pause.clone(),
             plies: self.num_sim_plies.unwrap_or(usize::MAX),
             part: (self.part, self.parts),
             to_win: self.to_win,
@@ -3482,11 +3488,13 @@ impl<
                 decision_seed: self.decision_seed,
                 late_graph: None,
                 memory: self.memory.clone(),
+                pause: self.pause.clone(),
                 plies: self.num_sim_plies.unwrap_or(usize::MAX),
                 part: (self.part, self.parts),
                 to_win: self.to_win,
             };
-            self.simmer.begin_within(self.memory.clone());
+            self.simmer
+                .begin_within(self.memory.clone(), self.pause.clone());
             for candidate in &self.candidates {
                 let play = &move_generator.plays[candidate.play_index].play;
                 if !candidate.challenged_off
@@ -3547,6 +3555,7 @@ impl<
                         plies: self.num_sim_plies.unwrap_or(usize::MAX),
                         memory: self.memory.clone(),
                         to_win: self.to_win,
+                        pause: self.pause.clone(),
                     };
                     if job_tx.send(job).is_err() {
                         broken = true;
@@ -3643,6 +3652,7 @@ impl<
                         decision_seed: job.decision_seed,
                         late_graph: late.as_ref(),
                         memory: job.memory,
+                        pause: job.pause,
                         plies: job.plies,
                         part: job.part,
                         to_win: job.to_win,
@@ -4077,16 +4087,22 @@ impl<
     }
 
     // the sim run up to count more iterations, until stop says so before a
-    // look, within the memory given (none: no limit), its rollouts by the lean
-    // arm or the other, pruning as prune says: by the budget, until one
-    // candidate is left; else while a candidate runs; look called as
-    // resume_looking calls it. The iterations run, and whether it ran out of
-    // memory (it then stops where it was)
+    // look or the pause given is raised in a search, within the memory given
+    // (none: no limit), its rollouts by the lean arm or the other, pruning as
+    // prune says: by the budget, until one candidate is left; else while a
+    // candidate runs; look called as resume_looking calls it. The iterations
+    // run, and whether it ran out of memory (it then stops where it was)
     #[inline]
     pub fn run_open(
         &mut self,
         move_generator: &movegen::KurniaMoveGenerator,
-        (count, prune, memory, lean): (u64, Prune<'_>, Option<endgame::MemoryLimit>, bool),
+        (count, prune, memory, lean, pause): (
+            u64,
+            Prune<'_>,
+            Option<endgame::MemoryLimit>,
+            bool,
+            Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        ),
         mut stop: impl FnMut() -> bool,
         look: &mut Look<'_>,
     ) -> error::Returns<(u64, bool)> {
@@ -4104,6 +4120,7 @@ impl<
             Prune::Budget => BUDGET_LOOKS,
         };
         self.memory = memory;
+        self.pause = pause.cloned();
         self.lean = lean;
         let start = self.iters_done;
         let end = start.saturating_add(count);
@@ -4117,6 +4134,7 @@ impl<
             match self.run_iterations(move_generator, (budget, step), &looks, look) {
                 Ok(()) => {}
                 Err(e) if is_out_of_memory(&e) => return Ok((self.iters_done - start, true)),
+                Err(e) if simmer::is_paused(&e) => break,
                 Err(e) => return Err(e),
             }
         }
@@ -9161,6 +9179,7 @@ mod tests {
             decision_seed: 0,
             late_graph: None,
             memory: None,
+            pause: None,
             plies: usize::MAX,
             part: (0, 1),
             to_win: false,

@@ -335,7 +335,12 @@ impl Session {
         let pause = self.pause.clone();
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
         let stepped = made.step::<false>(
-            (iterations, move_picker::Prune::Off, self.sim_memory.clone()),
+            (
+                iterations,
+                move_picker::Prune::Off,
+                self.sim_memory.clone(),
+                Some(&pause),
+            ),
             stop,
             &mut |_, _| Ok(()),
         );
