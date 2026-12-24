@@ -395,7 +395,12 @@ impl Session {
             best_bingo = (bingo, best);
         }
         let rack_size = self.game_config.rack_size();
-        if best_bingo.0 && (withdrawn || !takes_whole_rack(&turn.play, rack_size)) {
+        // a play that cost nothing (a tie with the best) missed nothing
+        let cost = match graded.1 {
+            Graded::EndgameResult(lost) => lost > 0.0 || graded.0 > 0.0,
+            _ => graded.0 > 0.0,
+        };
+        if best_bingo.0 && cost && (withdrawn || !takes_whole_rack(&turn.play, rack_size)) {
             missed.push((at, format!("{as_played}{withdrawn_text}"), best_bingo.1));
         }
         Ok(Some(graded))
