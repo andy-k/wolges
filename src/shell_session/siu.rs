@@ -6,7 +6,8 @@
 // is the protocol's: its code, a space, and what went wrong
 
 use super::{
-    ChallengeRule, Session, commands, pre_endgame_progress, rollouts::ShellSim, same_move,
+    ChallengeRule, REPORT_EVERY, Session, commands, pre_endgame_progress, rollouts::ShellSim,
+    same_move,
 };
 use std::sync::atomic::Ordering::SeqCst;
 use wolges::{cgp, endgame, equity, error, game_state, move_filter, move_picker, movegen, stats};
@@ -545,8 +546,6 @@ impl Session {
         let top = go.top.unwrap_or(usize::MAX);
         let limit = go.iterations.unwrap_or(u64::MAX);
         let (mut done, mut chunk, mut said_at) = (0u64, 1u64, t0);
-        // the SIU spec's info progress, about once a second
-        let report_every = std::time::Duration::from_secs(1);
         let reason = loop {
             if self.pause.load(SeqCst) {
                 break "stop";
@@ -571,10 +570,10 @@ impl Session {
             // SIU spec's info progress, about once a second): the steps double
             // while one ends sooner, so a report may come later than a second
             // after the last, by as long as a step takes
-            if said_at.elapsed() < report_every {
+            if said_at.elapsed() < REPORT_EVERY {
                 chunk = chunk.saturating_mul(2);
             }
-            if said_at.elapsed() >= report_every {
+            if said_at.elapsed() >= REPORT_EVERY {
                 said_at = std::time::Instant::now();
                 let rows = self.siu_sim_rows()?;
                 let rollouts = rows.iter().map(|row| row.iterations).sum::<f64>();
