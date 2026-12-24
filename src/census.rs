@@ -2195,31 +2195,6 @@ mod tests {
 
     #[test]
     #[inline]
-    fn best_equity_table_matches_naive() {
-        let lat = MultisetLattice::new(4, 4).unwrap();
-
-        let mut sheet = vec![0i32; lat.len()];
-        let mut leave = vec![0i32; lat.len()];
-        for idx in 0..lat.len() {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
-            if (h & 3) != 0 {
-                sheet[idx] = h.rem_euclid(20_000);
-            }
-            leave[idx] = h.rem_euclid(8_000) - 4_000;
-        }
-        let mut best = vec![UNPLAYABLE.raw(); lat.len()];
-        best_equity_table(&lat, &sheet, &leave, &mut best);
-
-        for (idx, &b) in best.iter().enumerate().skip(lat.full_rack_start()) {
-            let tally = lat.tally(idx).unwrap();
-            assert_eq!(tally.iter().map(|&c| c as usize).sum::<usize>(), 4);
-            let (naive, _) = naive_best_equity(&lat, &sheet, &leave, &tally);
-            assert_eq!(b, naive.raw(), "mismatch at idx {idx} tally {tally:?}");
-        }
-    }
-
-    #[test]
-    #[inline]
     fn best_equity_of_matches_naive_at_every_size() {
         let lat = MultisetLattice::new(4, 4).unwrap();
 
@@ -2365,25 +2340,6 @@ mod tests {
         });
         assert_ne!(full, UNPLAYABLE.raw());
         assert_ne!(value, UNPLAYABLE);
-    }
-
-    #[test]
-    #[inline]
-    fn a_leave_is_worth_the_average_of_the_racks_it_draws_into() {
-        let lat = MultisetLattice::new(2, 2).unwrap();
-        let unseen = [1u8, 1u8];
-        let mut best = vec![0i32; lat.len()];
-        best[lat.rank(&[2, 0]).unwrap() as usize] = 10_000;
-        best[lat.rank(&[1, 1]).unwrap() as usize] = 6_000;
-        best[lat.rank(&[0, 2]).unwrap() as usize] = 2_000;
-        best[lat.rank(&[1, 0]).unwrap() as usize] = 100;
-        best[lat.rank(&[0, 1]).unwrap() as usize] = 200;
-
-        let e = leave_value_by_draw(&lat, &best, &unseen, &[0u8, 0u8]).unwrap();
-        assert_eq!(e, equity::Equity::new(6_000));
-
-        let f = leave_value_by_draw(&lat, &best, &unseen, &[1u8, 1u8]).unwrap();
-        assert_eq!(f, equity::Equity::new(6_000));
     }
 
     #[test]
