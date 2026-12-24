@@ -4,7 +4,7 @@ use super::{
     Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move, takes_whole_rack,
 };
 use std::io::Write;
-use wolges::{endgame, error, move_picker, movegen, sim, text};
+use wolges::{endgame, equity, error, move_picker, movegen, sim, text};
 
 const USAGE: &str = "review [--sim N] [--endgame [SECONDS]]";
 
@@ -25,6 +25,8 @@ struct ReviewTotal {
     gap: f64,
     by_sim: usize,
     by_endgame: usize,
+    results: usize, // the endgame moves that changed the game's result
+    win_lost: f64,  // the chance to win those lost
 }
 
 impl ReviewTotal {
@@ -35,6 +37,8 @@ impl ReviewTotal {
             gap: 0.0,
             by_sim: 0,
             by_endgame: 0,
+            results: 0,
+            win_lost: 0.0,
         }
     }
 }
@@ -46,11 +50,18 @@ type Missed = (usize, String, String);
 // the best move as written, and whether it took a whole rack
 type Best = (String, bool);
 
-// what graded a move: its rank by equity, a sim, or an endgame's solve
+// an endgame's best (Best), and the chance to win the move played lost where
+// it changed the game's result
+type EndgameBest = (String, bool, Option<f64>);
+
+// what graded a move: its rank by equity, a sim, or an endgame's solve, by
+// points lost, or where the move changed the game's result, by the chance to
+// win lost
 enum Graded {
     Static,
     Sim,
     Endgame,
+    EndgameResult,
 }
 
 impl Session {
@@ -119,11 +130,21 @@ impl Session {
             {
                 let total = &mut totals[mover];
                 total.graded += 1;
-                total.gap += gap;
                 match by {
-                    Graded::Static => {}
-                    Graded::Sim => total.by_sim += 1,
-                    Graded::Endgame => total.by_endgame += 1,
+                    Graded::Static => total.gap += gap,
+                    Graded::Sim => {
+                        total.gap += gap;
+                        total.by_sim += 1;
+                    }
+                    Graded::Endgame => {
+                        total.gap += gap;
+                        total.by_endgame += 1;
+                    }
+                    Graded::EndgameResult => {
+                        total.win_lost += gap;
+                        total.results += 1;
+                        total.by_endgame += 1;
+                    }
                 }
             }
         }
@@ -140,6 +161,15 @@ impl Session {
                     out,
                     ", {} by sim and {} by endgame",
                     total.by_sim, total.by_endgame
+                )?;
+            }
+            if options.endgame {
+                write!(
+                    out,
+                    ", {} {} the result, {:.3} chance to win lost",
+                    total.results,
+                    text::plural(&total.results, "move changing", "moves changing"),
+                    total.win_lost
                 )?;
             }
             writeln!(out)?;
@@ -237,15 +267,26 @@ impl Session {
             best_bingo = (bingo, best);
         }
         if options.endgame
-            && let Some((gains, gap, (best, bingo), how)) =
+            && let Some((gains, gap, (best, bingo, changed), how)) =
                 self.review_endgame(&turn.play, withdrawn, options.endgame_time)?
         {
-            writeln!(
-                out,
-                "     endgame: gains {gains}, gap {:.3}, best {best}{how}",
-                gap
-            )?;
-            graded = (gap, Graded::Endgame);
+            match changed {
+                None => {
+                    writeln!(
+                        out,
+                        "     endgame: gains {gains}, gap {:.3}, best {best}{how}",
+                        gap
+                    )?;
+                    graded = (gap, Graded::Endgame);
+                }
+                Some(lost) => {
+                    writeln!(
+                        out,
+                        "     endgame: gains {gains}, the result changed, chance to win lost {lost:.3}, best {best}{how}"
+                    )?;
+                    graded = (lost, Graded::EndgameResult);
+                }
+            }
             best_bingo = (bingo, best);
         }
         let rack_size = self.game_config.rack_size();
@@ -353,7 +394,7 @@ impl Session {
         play: &movegen::Play,
         withdrawn: bool,
         time: Option<std::time::Duration>,
-    ) -> error::Returns<Option<(String, f64, Best, String)>> {
+    ) -> error::Returns<Option<(String, f64, EndgameBest, String)>> {
         let state = self.endgame_state();
         if !state.bag.is_empty() || state.players.len() != 2 {
             return Ok(None);
@@ -401,6 +442,19 @@ impl Session {
             );
         }
         let bingo = takes_whole_rack(best_play, self.game_config.rack_size());
-        Ok(Some((gains.to_string(), gap, (best_text, bingo), how)))
+        // the game's result each gives the side to move, as a chance to win (a
+        // draw half), from the spread as it stands
+        let turn = usize::from(state.turn);
+        let spread = i64::from(state.players[turn].score.raw())
+            - i64::from(state.players[1 - turn].score.raw());
+        let result = |gains: equity::Equity| (spread + i64::from(gains.raw())).signum();
+        let (kept, made) = (result(best), result(gains));
+        let changed = (kept != made).then(|| (kept - made) as f64 / 2.0);
+        Ok(Some((
+            gains.to_string(),
+            gap,
+            (best_text, bingo, changed),
+            how,
+        )))
     }
 }
