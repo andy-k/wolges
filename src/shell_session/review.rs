@@ -56,12 +56,12 @@ type EndgameBest = (String, bool, Option<f64>);
 
 // what graded a move: its rank by equity, a sim, or an endgame's solve, by
 // points lost, or where the move changed the game's result, by the chance to
-// win lost
+// win lost, ties broken by points lost
 enum Graded {
     Static,
     Sim,
     Endgame,
-    EndgameResult,
+    EndgameResult(f64), // the chance to win lost
 }
 
 impl Session {
@@ -141,8 +141,9 @@ impl Session {
                         total.gap += gap;
                         total.by_endgame += 1;
                     }
-                    Graded::EndgameResult => {
-                        total.win_lost += gap;
+                    Graded::EndgameResult(lost) => {
+                        total.gap += gap;
+                        total.win_lost += lost;
                         total.results += 1;
                         total.by_endgame += 1;
                     }
@@ -283,9 +284,9 @@ impl Session {
                 Some(lost) => {
                     writeln!(
                         out,
-                        "     endgame: gains {gains}, the result changed, chance to win lost {lost:.3}, best {best}{how}"
+                        "     endgame: gains {gains}, the result changed, chance to win lost {lost:.3}, gap {gap:.3}, best {best}{how}"
                     )?;
-                    graded = (lost, Graded::EndgameResult);
+                    graded = (gap, Graded::EndgameResult(lost));
                 }
             }
             best_bingo = (bingo, best);
