@@ -5708,16 +5708,18 @@ where
         root_moves: &mut Option<RootMoves>,
     ) -> error::Returns<Solved> {
         let t0 = Started::now(limits.clock);
-        self.solve_within_since(player_idx, limits, t0, root_moves)
+        self.solve_within_since(player_idx, limits, t0, None, root_moves)
     }
 
-    // solve_within, its time limit counted from t0
+    // solve_within, its time limit counted from t0, deepening on from finished
+    // as solve_within_after does where given
     #[inline(always)]
     fn solve_within_since(
         &mut self,
         player_idx: u8,
         limits: &Limits,
         t0: Started,
+        finished: Option<(i8, equity::Equity)>,
         root_moves: &mut Option<RootMoves>,
     ) -> error::Returns<Solved> {
         self.rooted(root_moves, |solver| {
@@ -5726,7 +5728,7 @@ where
                 player_idx,
                 false,
                 limits,
-                None,
+                finished,
                 true,
                 DEFAULT_ASPIRATION_WINDOW_POINTS,
             )
@@ -7398,6 +7400,9 @@ where
                 } else {
                     self.generate(0, player_idx, false)?;
                 }
+                if self.work_buffer.movegen_cut {
+                    break;
+                }
                 if self.work_buffer.lists[0].is_empty() {
                     cost = 0;
                 }
@@ -7408,6 +7413,9 @@ where
                     self.generate_root(player_idx, false)?;
                 } else {
                     self.generate(0, player_idx, false)?;
+                }
+                if self.work_buffer.movegen_cut {
+                    break;
                 }
                 let work_buffer = &mut self.work_buffer;
                 order(
@@ -13821,7 +13829,13 @@ struct BagValued {
     pauses: BagWork<BagDepth, Stopped>,
     heap_pauses: BagWork<BagNeed, BagHeap>,
     split_pauses: BagWork<(movegen::Play, usize), SplitWalked>, // by move, split
+    line_pauses: BagWork<u64, LinePaused>,
 }
+
+// where a line's endgame's solve stopped (line_to_end), by the endgame's key:
+// the deepest depth it finished, with the value found there, and the pass it
+// stopped in
+type LinePaused = (Option<(i8, equity::Equity)>, Option<Stopped>);
 
 // where a root split's walk of its grouped orders stopped (Determinized,
 // value_root_split), to go on from there: the draw of the root mover's
@@ -14221,6 +14235,7 @@ impl BagValued {
         self.pauses.clear();
         self.heap_pauses.clear();
         self.split_pauses.clear();
+        self.line_pauses.clear();
     }
 
     // nothing valued, as new makes it, each shard emptied in place where no
@@ -17048,7 +17063,8 @@ where
     // plays pushed on plays, from what each player has gained so far: what
     // each has gained at the end. Solved again from where a line read from the
     // table stops short of the game's end (the table also holds values the
-    // passes searched less deep)
+    // passes searched less deep). A solve a limit stopped is kept, and goes on
+    // where it stopped when the line comes to it again
     fn line_to_end(
         &mut self,
         pos: &mut InBag,
@@ -17063,16 +17079,39 @@ where
                 u16::from(pos.passes),
                 u16::from(pos.zeros),
             );
+            let key = pos.key();
+            let (slot, paused) = self.valued.line_pauses.start(&key, self.limits)?;
+            let finished = paused.and_then(|(finished, stopped)| {
+                self.sub.restore_paused_depth(stopped);
+                finished
+            });
             let t0 = self.limits.t0.clone();
             let solved = self
                 .sub
-                .solve_within_since(pos.mover, limits, t0, &mut None)?;
-            if !solved.exact {
-                return Err("a line: a limit stopped the endgame's solve".into());
+                .solve_within_since(pos.mover, limits, t0, finished, &mut None);
+            match solved {
+                Ok(solved) if !solved.exact => {
+                    let finished = solved.value.map(|value| (solved.depth, value));
+                    let paused = (finished, self.sub.take_depth());
+                    self.valued.line_pauses.finish(slot, key, Some(paused));
+                    self.limits.stopped.set(true);
+                    let memory = &self.limits.memory_stopped;
+                    memory.set(memory.get() || solved.out_of_memory);
+                    return Err(Box::new(LimitStopped));
+                }
+                solved => {
+                    self.valued.line_pauses.finish(slot, key, None);
+                    solved?;
+                }
             }
             line.clear();
             self.sub.collect_pv(pos.mover, line, &mut None)?;
             if line.is_empty() {
+                if self.sub.work_buffer.movegen_cut {
+                    self.limits.stopped.set(true);
+                    self.limits.memory_stopped.set(true);
+                    return Err(Box::new(LimitStopped));
+                }
                 return Err("a line: the endgame's solve found no move".into());
             }
             for (_, play) in line.drain(..) {
