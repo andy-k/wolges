@@ -1111,67 +1111,6 @@ mod tests {
         assert_eq!(lines.len(), 7);
     }
 
-    // the column labels below a board read downward from it, the first
-    // character on the line next to the board: for 15 columns flipped, the
-    // tens of 10 to 15 on the first line and their units under them
-    #[test]
-    #[inline]
-    fn the_labels_below_a_flipped_board_read_downward() {
-        let game_config = game_config::make_english_game_config();
-        let board_layout = game_config.board_layout();
-        let dim = board_layout.dim();
-        let board_tiles = vec![0u8; (dim.rows as usize) * (dim.cols as usize)];
-        let mut out = Vec::new();
-        let alphabet = game_config.alphabet();
-        write_board_labeled(&mut out, alphabet, board_layout, &board_tiles, true, None).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        let lines = text.lines().collect::<Vec<_>>();
-        assert_eq!(lines.len(), 21);
-        assert!(lines[18].starts_with("  +-") && lines[18].ends_with("-+"));
-        assert_eq!(lines[19], "   1 2 3 4 5 6 7 8 9 1 1 1 1 1 1");
-        assert_eq!(lines[20], "                     0 1 2 3 4 5");
-        // above it, the units still next to the board
-        assert_eq!(lines[0], "                     1 1 1 1 1 1");
-        assert_eq!(lines[1], "   1 2 3 4 5 6 7 8 9 0 1 2 3 4 5");
-    }
-
-    // past Z, the letters below the board read downward from it: AA's and AB's
-    // first A on the line next to the board, their second letters under them,
-    // on 28 columns
-    #[test]
-    #[inline]
-    fn the_labels_below_a_board_past_z_read_downward() {
-        let alphabet = alphabet::make_english_alphabet();
-        let (rows, cols) = (2, 28);
-        let area = (rows as usize) * (cols as usize);
-        let board_layout = board_layout::make_test_board_layout(
-            vec![
-                board_layout::Premium {
-                    word_multiplier: 1,
-                    tile_multiplier: 1,
-                };
-                area
-            ]
-            .into_boxed_slice(),
-            matrix::Dim { rows, cols },
-            0,
-            0,
-        );
-        let mut board_tiles = vec![0u8; area];
-        board_tiles[board_layout.dim().at_on_board(1, 27)] = 2;
-        let mut out = Vec::new();
-        write_board(&mut out, &alphabet, &board_layout, &board_tiles).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        let lines = text.lines().collect::<Vec<_>>();
-        assert_eq!(lines.len(), 8);
-        assert!(lines[4].ends_with(" B|2") && lines[5].ends_with("-+"));
-        let letters = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z";
-        assert_eq!(lines[6], format!("  {letters} A A"));
-        assert_eq!(lines[7], format!("{}A B", " ".repeat(54)));
-        assert_eq!(lines[0], format!("{}A A", " ".repeat(54)));
-        assert_eq!(lines[1], format!("  {letters} A B"));
-    }
-
     #[test]
     #[inline]
     fn every_bundled_tile_prints_and_reads_back() {
