@@ -515,7 +515,7 @@ mod tests {
             .collect::<Vec<_>>();
         let Ok(super::super::commands::Command::Analysis(
             super::super::commands::AnalysisCommand::Threats(asked),
-        )) = super::super::commands::parse(&words)
+        )) = super::super::commands::parse(&mut session.commands, &words)
         else {
             panic!("not a threats command: {line}");
         };
