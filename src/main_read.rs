@@ -1694,17 +1694,6 @@ fn do_task<AlphabetMaker: FnOnce() -> error::Returns<alphabet::Alphabet>>(
     make_alphabet: AlphabetMaker,
 ) -> error::Returns<()> {
     match task {
-        Task::Hash { input } => {
-            let bytes = read_to_end(&mut make_reader(&input)?)?;
-            // an answer printed, as prob and kwg-check print theirs
-            writeln!(
-                std::io::stdout(),
-                "{input:?}[{} bytes {:016x}]",
-                bytes.len(),
-                wolges::digest::Digest::of(&bytes)
-            )?;
-            Ok(())
-        }
         Task::Klv { klv, leaves, out } => {
             // klv16: same as klv1, but scales by 8.0 instead of 256.0.
             // for use with olaugh/magpie-retro.
@@ -3157,11 +3146,6 @@ impl WordGraph {
 #[derive(clap::Subcommand)]
 #[command(defer = true)]
 enum Task {
-    #[command(about = "print a file's length and digest, as a run line prints them")]
-    Hash {
-        #[arg(help = "the file to hash (- for stdin)")]
-        input: String,
-    },
     #[command(about = "read klv/klv2 file")]
     Klv {
         #[arg(
