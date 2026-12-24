@@ -3020,7 +3020,12 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
             return Err("a summary line has fewer than 3 fields".into());
         }
         if playability && record.len() != 6 {
-            return Err(format!("a playability line has {} fields, not 6", record.len()).into());
+            return Err(format!(
+                "a playability line has {} {}, not 6",
+                record.len(),
+                text::plural(record.len(), "field", "fields")
+            )
+            .into());
         }
         parse_rack(&rack_reader, &record[0], &mut rack_bytes)?;
         let count = u64::from_str(&record[2])?;
@@ -6826,7 +6831,8 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
             let n = usize::from_str(n).map_err(|e| format!("{s}: {e}", s = error::Quoted(&s)))?;
             if !(1..=game_config.rack_size() as usize).contains(&n) {
                 wolges::return_error!(format!(
-                    "{s}: cannot exchange {n} tiles",
+                    "{s}: cannot exchange {n} {}",
+                    text::plural(n, "tile", "tiles"),
                     s = error::Quoted(&s)
                 ));
             }
@@ -6997,8 +7003,9 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
     let num_placed: usize = placed.iter().map(|&c| c as usize).sum();
     if num_placed > rack_size {
         wolges::return_error!(format!(
-            "{} places {num_placed} tiles, more than a rack holds",
-            error::Quoted(&params.play)
+            "{} places {num_placed} {}, more than a rack holds",
+            error::Quoted(&params.play),
+            text::plural(num_placed, "tile", "tiles")
         ));
     }
     if placed.iter().zip(&pool).any(|(&p, &u)| p > u) {
