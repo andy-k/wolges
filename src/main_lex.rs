@@ -360,11 +360,10 @@ struct Cli {
     #[arg(long, help = "the word graphs are kbwg")]
     #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
-    #[arg(long, default_value = "lexbin/CSW24.kwg", help = "the word graph")]
+    #[arg(long, help = "the word graph")]
     kwg: String,
     #[arg(
         long,
-        default_value = "lexbin/NWL23.kwg",
         help = "the word graph of the boards made from the other word list"
     )]
     kwg2: String,
