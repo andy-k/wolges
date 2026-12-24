@@ -885,15 +885,30 @@ impl AddTable {
             for (ci, add_chunk) in add.chunks_mut(chunk_rows * n).enumerate() {
                 let base = ci * chunk_rows;
                 s.spawn(move || {
+                    let steps = lat.steps();
                     let mut tally = vec![0u8; n];
+                    let mut left = vec![0usize; n];
+                    let mut after = vec![0usize; n + 1];
                     for (j, row) in add_chunk.chunks_exact_mut(n).enumerate() {
                         let idx = base + j;
                         lat.unrank_in_lattice(idx, &mut tally);
-                        for (t, slot) in row.iter_mut().enumerate() {
-                            tally[t] += 1;
-                            *slot = lat.rank_in_lattice(&tally);
-                            tally[t] -= 1;
+                        let size: usize = tally.iter().map(|&c| usize::from(c)).sum();
+                        let mut rem = size;
+                        for (t, &c) in tally.iter().enumerate().take(n - 1) {
+                            left[t] = rem;
+                            rem -= usize::from(c);
                         }
+                        for t in (0..n - 1).rev() {
+                            after[t] = after[t + 1] + steps.of(t, left[t], tally[t].into());
+                        }
+                        let mut before = lat.size_start(size + 1);
+                        for (t, slot) in row.iter_mut().enumerate().take(n - 1) {
+                            let c = usize::from(tally[t]);
+                            *slot =
+                                (before + steps.of(t, left[t] + 1, c + 1) + after[t + 1]) as u32;
+                            before += steps.of(t, left[t] + 1, c);
+                        }
+                        row[n - 1] = (before + after[n]) as u32;
                     }
                 });
             }
