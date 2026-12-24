@@ -295,11 +295,11 @@ fn time_rows(rows: &mut Vec<String>, turns: &[Turn], totals: &[i32], names: &[(S
 
 // a move as the moves list gives it: whether it is ahead of the one shown, its
 // number, its player's number and nickname, their rack as show prints it, its
-// coordinate (or Exch., or Pass), its tiles, its score, and its player's total
-// after it; what is said of it after the total (every other word it formed,
-// taken back, a challenge's bonus, a misscore); the words it formed that the
-// lexicon lacks; and its rows under it (notes, penalties, and the end of the
-// game)
+// coordinate (or Exch., or Pass), its tiles, what it added to its player's
+// total, and that total after it, before the penalties after it; what is said
+// of it after the total (a challenge's bonus, a misscore, every other word it
+// formed, taken back); the words it formed that the lexicon lacks; and its
+// rows under it (notes, penalties, and the end of the game)
 struct ListedMove {
     ahead: bool,
     number: usize,
@@ -308,7 +308,7 @@ struct ListedMove {
     rack: String,
     coordinate: String,
     tiles: String,
-    score: String,
+    score: i32,
     total: i32,
     said: Vec<String>,
     phonies: String,
@@ -326,7 +326,7 @@ impl ListedMove {
             printed_width(&self.rack),
             printed_width(&self.coordinate),
             printed_width(&self.tiles),
-            printed_width(&self.score),
+            shown_width(self.score),
             shown_width(self.total),
         ]
     }
@@ -5945,35 +5945,40 @@ impl Session {
                 Some(&mut also),
             )?;
             // the move as the library writes it (8D RAT 6, Exch. ABC, Pass),
-            // in its columns: a pass or an exchange scores 0
+            // in its columns, its score what it added to its player's total
             let (coordinate, rest) = shown.split_once(' ').unwrap_or((&shown, ""));
-            let (tiles, score) = match &turn.play {
-                movegen::Play::Place { .. } => rest.rsplit_once(' ').unwrap_or((rest, "")),
-                movegen::Play::Exchange { .. } => (rest, "0"),
+            let tiles = match &turn.play {
+                movegen::Play::Place { .. } => rest.rsplit_once(' ').map_or(rest, |(t, _)| t),
+                movegen::Play::Exchange { .. } => rest,
             };
-            // what is said after the total: every other word it formed (after
-            // its own), taken back, a challenge's bonus, and a score corrected
+            // what is said after the total: a challenge's bonus, the board's
+            // score where it was misscored, every other word it formed (after
+            // its own), and taken back
             let mut said = Vec::new();
+            if let Some(bonus) = turn.bonus() {
+                said.push(format!("includes {bonus:+} after a challenge"));
+            }
+            if turn.adjust() != 0 && !turn.withdrawn() {
+                // a pass or an exchange scores nothing on the board
+                let board = match &turn.play {
+                    movegen::Play::Place { score, .. } => score.descaled().raw(),
+                    movegen::Play::Exchange { .. } => 0,
+                };
+                said.push(format!("correct score is {board}"));
+            }
             if !also.is_empty() {
                 said.push(format!("also {also}"));
             }
             if turn.withdrawn() {
                 said.push("withdrawn".to_string());
             }
-            if let Some(bonus) = turn.bonus() {
-                said.push(format!("{bonus:+} after a challenge"));
-            }
-            if turn.adjust() != 0 {
-                // a pass or an exchange scores nothing on the board
-                let board = match &turn.play {
-                    movegen::Play::Place { score, .. } => score.descaled().raw(),
-                    movegen::Play::Exchange { .. } => 0,
-                };
-                said.push(format!("scored as {}", board + turn.adjust()));
-            }
+            let before = replay.state.players[mover].score.descaled().raw();
             replay.play_turn(&self.game_config, &mut rng, turn)?;
             let final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
-            let total = replay.state.players[mover].score.descaled().raw();
+            // its player's total before the penalties after it, which their
+            // rows give
+            let total = replay.state.players[mover].score.descaled().raw() + turn.penalty(mover);
+            let score = total - before;
             // its notes and its penalties (a challenge's under minus among
             // them), in their order, each penalty with its player's total as
             // it left it
@@ -6011,7 +6016,7 @@ impl Session {
                 rack,
                 coordinate: coordinate.to_string(),
                 tiles: tiles.to_string(),
-                score: score.to_string(),
+                score,
                 total,
                 said,
                 phonies,
