@@ -3,7 +3,7 @@
 use super::opponent_rack::Told;
 use super::{Session, commands, coordinates, say_on};
 use std::io::Write;
-use wolges::{equity, error, kwg, move_filter, move_picker, movegen, sim, simmer};
+use wolges::{equity, error, kwg, move_filter, move_picker, movegen, sim, simmer, text};
 
 // the sim of the position shown, as sim::Sim runs one: the sim, and how its
 // steps prune: by the move picker's budget, until one candidate is left (one
@@ -474,13 +474,18 @@ impl Session {
             if !quiet && secs > ticked {
                 ticked = secs;
                 let line = format!(
-                    "sim: {done} of {iterations} more iterations, {left} left in, {secs} s\n"
+                    "sim: {done} of {iterations} more {}, {left} left in, {secs} s\n",
+                    text::plural(iterations, "iteration", "iterations")
                 );
                 say_on(printer.as_ref(), line)?;
             }
             let mut how_far = how_far.lock().map_err(|_| "a job failed")?;
             how_far.clear();
-            write!(how_far, "{done} of {iterations} iterations, {left} left in")?;
+            write!(
+                how_far,
+                "{done} of {iterations} {}, {left} left in",
+                text::plural(iterations, "iteration", "iterations")
+            )?;
             Ok(())
         };
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
@@ -508,10 +513,15 @@ impl Session {
         if stepped < iterations {
             write!(
                 found,
-                "sim: {stepped} of {iterations} more iterations, {ms:.0} ms"
+                "sim: {stepped} of {iterations} more {}, {ms:.0} ms",
+                text::plural(iterations, "iteration", "iterations")
             )?;
         } else {
-            write!(found, "sim: {iterations} more iterations, {ms:.0} ms")?;
+            write!(
+                found,
+                "sim: {iterations} more {}, {ms:.0} ms",
+                text::plural(iterations, "iteration", "iterations")
+            )?;
         }
         let walk = self.walk_vocab()?;
         let snapshot = movegen::BoardSnapshot::new(
@@ -553,7 +563,12 @@ impl Session {
             &self.klv,
         );
         let shell_sim = self.sim.as_mut().ok_or("no sim: sim first")?;
-        writeln!(out, "{} iterations", shell_sim.sim.iterations())?;
+        let iterations = shell_sim.sim.iterations();
+        writeln!(
+            out,
+            "{iterations} {}",
+            text::plural(iterations, "iteration", "iterations")
+        )?;
         let plies = shell_sim.sim.listed_plies();
         let mut candidates = shell_sim.sim.candidates().collect::<Vec<_>>();
         candidates.sort_unstable_by(|a, b| (b.objective.mean()).total_cmp(&a.objective.mean()));
@@ -673,7 +688,11 @@ impl Session {
     fn sim_z(&mut self, alpha: f64) -> error::Returns<()> {
         let iterations = self.sim_mut()?.sim.iterations();
         let z = move_picker::stitched_z(iterations, alpha);
-        writeln!(self.out(), "z {z:.6} at {iterations} iterations")?;
+        writeln!(
+            self.out(),
+            "z {z:.6} at {iterations} {}",
+            text::plural(iterations, "iteration", "iterations")
+        )?;
         Ok(())
     }
 

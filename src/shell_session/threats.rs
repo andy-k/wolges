@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 use wolges::{
     display, equity, error, game_config, game_state, glance, klv, kwg, movegen, notation, opponent,
+    text,
 };
 
 type Question = wolges::threats::Threats<u128, true, true>;
@@ -405,10 +406,12 @@ fn write_answer(
         .step(&tables, step, &|| 0.0, &mut |_, _| Ok(()))?;
     write!(
         out,
-        "{}: {} racks, {} plays, expected best {:.2}",
+        "{}: {} {}, {} {}, expected best {:.2}",
         coordinates::shown_text(held.of.clone(), flipped, dim),
         answer.racks,
+        text::plural(answer.racks, "rack", "racks"),
         answer.count,
+        text::plural(answer.count, "play", "plays"),
         answer.expected_best
     )?;
     if let Some(bingo) = answer.bingo {
@@ -419,10 +422,11 @@ fn write_answer(
     } else {
         writeln!(
             out,
-            ", stopped: {:.1}% of the plays listed, {:.1}% of the racks' chance counted, {} racks drawn",
+            ", stopped: {:.1}% of the plays listed, {:.1}% of the racks' chance counted, {} {} drawn",
             100.0 * answer.walked,
             100.0 * answer.covered,
-            answer.samples
+            answer.samples,
+            text::plural(answer.samples, "rack", "racks")
         )?;
     }
     if answer.out_of_memory {
@@ -605,7 +609,7 @@ mod tests {
         );
         assert!(through.iter().all(|play| all.contains(play)), "{through:?}");
         let few = asked(&mut session, "threats --unseen AEET --count 10");
-        assert!(few[0].contains(": 1 racks, "), "{few:?}");
+        assert!(few[0].contains(": 1 rack, "), "{few:?}");
         assert!(
             few[1..].iter().all(|line| line.contains(" 100.000% ")),
             "{few:?}"

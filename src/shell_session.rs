@@ -2910,8 +2910,10 @@ impl Session {
             // on the line
             let topped_up = match unknown {
                 0 => String::new(),
-                1 => ", for its rack topped up with 1 unknown tile".to_string(),
-                n => format!(", for its rack topped up with {n} unknown tiles"),
+                n => format!(
+                    ", for its rack topped up with {n} unknown {}",
+                    text::plural(n, "tile", "tiles")
+                ),
             };
             let best = match &solved.best_move {
                 Some(play) => self.shown_play(
@@ -3014,8 +3016,11 @@ impl Session {
         let mut out = self.out();
         writeln!(
             out,
-            "{} of {total} moves valued, over {splits} splits of {deals} deals",
-            rows.len()
+            "{} of {total} {} valued, over {splits} {} of {deals} {}",
+            rows.len(),
+            text::plural(total, "move", "moves"),
+            text::plural(splits, "split", "splits"),
+            text::plural(deals, "deal", "deals")
         )?;
         for (at, row) in rows.iter().enumerate() {
             let margin = (row.expected_margin).map_or_else(|| "-".to_string(), |m| m.to_string());
@@ -3165,17 +3170,19 @@ impl Session {
         for (at, (tiles, ways, margin)) in rows.hypotheses.iter().enumerate() {
             writeln!(
                 out,
-                "{:>3}. opponent {}: {ways} deals, margin {margin}, win% {:.4}",
+                "{:>3}. opponent {}: {ways} {}, margin {margin}, win% {:.4}",
                 at + 1,
                 self.rack_text(1 - mover, tiles),
+                text::plural(*ways, "deal", "deals"),
                 rows.wins[at] * 100.0,
             )?;
             for draw in rows.draws.get(at).into_iter().flatten() {
                 writeln!(
                     out,
-                    "       draws {}: {} deals, margin {}, win% {:.4}",
+                    "       draws {}: {} {}, margin {}, win% {:.4}",
                     self.rack_text(mover, &draw.tiles),
                     draw.ways,
+                    text::plural(draw.ways, "deal", "deals"),
                     draw.margin,
                     draw.win * 100.0,
                 )?;
@@ -3264,7 +3271,11 @@ impl Session {
         let reply = !replies[0].0.is_empty();
         let mover = self.state.turn as usize;
         let mut out = self.out();
-        writeln!(out, "{class} tiles drawn first: {total} grouped orders")?;
+        writeln!(
+            out,
+            "{class} tiles drawn first: {total} grouped {}",
+            text::plural(total, "order", "orders")
+        )?;
         // the bag orders won under each reply model, a tie half
         let halved = |halves: u64| match halves % 2 {
             0 => format!("{}", halves / 2),
@@ -3273,7 +3284,8 @@ impl Session {
         if let Some((Some(adversarial), Some(cooperative))) = won {
             writeln!(
                 out,
-                "of {bag_orders} bag orders: won {} adversarial, {} cooperative",
+                "of {bag_orders} bag {}: won {} adversarial, {} cooperative",
+                text::plural(bag_orders, "order", "orders"),
                 halved(adversarial),
                 halved(cooperative),
             )?;
@@ -4195,11 +4207,11 @@ impl Session {
                     let ahead = other.turns.len() - branch;
                     writeln!(
                         out,
-                        "{:>3}. after move {}, {} move{}{}",
+                        "{:>3}. after move {}, {} {}{}",
                         k + 1,
                         branch,
                         ahead,
-                        if ahead == 1 { "" } else { "s" },
+                        text::plural(ahead, "move", "moves"),
                         if other.start == game.start {
                             ""
                         } else {
@@ -5306,7 +5318,11 @@ impl Session {
                 let n = n.parse::<usize>()?;
                 let counted = self.exchange_bag(&self.state);
                 if n == 0 || n > counted {
-                    return Err(format!("exch 1 to {counted} tiles").into());
+                    return Err(format!(
+                        "exch 1 to {counted} {}",
+                        text::plural(counted, "tile", "tiles")
+                    )
+                    .into());
                 }
                 tiles = self.state.bag.as_slice()[..n].to_vec();
                 args[1] = alphabet.fmt_rack(&tiles).to_string();
@@ -6677,7 +6693,8 @@ impl Session {
                 ticked = secs;
                 writeln!(
                     std::io::stderr(),
-                    "sim: {done} of {iterations} iterations, {left} left in, {secs} s"
+                    "sim: {done} of {iterations} {}, {left} left in, {secs} s",
+                    text::plural(iterations, "iteration", "iterations")
                 )?;
             }
             Ok(())
@@ -6698,7 +6715,10 @@ impl Session {
             rollouts += first as usize * num_candidates;
             writeln!(
                 self.out(),
-                "sim: {num_candidates} candidates, {done} iterations, {rollouts} rollouts, {} left in, {:.0} ms",
+                "sim: {num_candidates} {}, {done} {}, {rollouts} {}, {} left in, {:.0} ms",
+                text::plural(num_candidates, "candidate", "candidates"),
+                text::plural(done, "iteration", "iterations"),
+                text::plural(rollouts, "rollout", "rollouts"),
                 simmer.active_stream_ids().count(),
                 t0.elapsed().as_secs_f64() * 1000.0,
             )?;
@@ -8316,8 +8336,7 @@ fn how_solved(solved: &endgame::Solved, plies: i8) -> String {
 
 // a depth said as moves deep, a depth of 1 as one move
 fn moves_deep(depth: i8) -> String {
-    let moves = if depth == 1 { "move" } else { "moves" };
-    format!("{depth} {moves} deep")
+    format!("{depth} {} deep", text::plural(depth, "move", "moves"))
 }
 
 struct PreEndgame {
@@ -8419,10 +8438,11 @@ fn solve_pre_endgame(
         say_on(
             printer,
             format!(
-                "endgame: {depth} finished after {:?}: {}, win% {:.4}, expected game margin {margin}, {moves} moves valued\n",
+                "endgame: {depth} finished after {:?}: {}, win% {:.4}, expected game margin {margin}, {moves} {} valued\n",
                 t0.elapsed(),
                 name(best)?,
                 win_pct * 100.0,
+                text::plural(moves, "move", "moves"),
             ),
         )
     };

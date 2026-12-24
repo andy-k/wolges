@@ -3,7 +3,7 @@
 use super::{Session, commands};
 use crate::endgame_watch;
 use std::io::Write;
-use wolges::{endgame, error};
+use wolges::{endgame, error, text};
 
 const USAGE: &str =
     "memory, memory endgame GB, memory reserve MIB, or memory sim GB, GB and MIB 0 or more";
@@ -42,7 +42,8 @@ impl Session {
     ) -> error::Returns<()> {
         match cap {
             None => {
-                writeln!(out, "held {} bytes", endgame_watch::held_bytes())?;
+                let held = endgame_watch::held_bytes();
+                writeln!(out, "held {held} {}", text::plural(held, "byte", "bytes"))?;
                 write_cap(out, "endgame", &self.memory)?;
                 writeln!(
                     out,
