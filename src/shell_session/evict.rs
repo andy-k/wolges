@@ -29,7 +29,7 @@ impl Session {
         }
         self.endgame_solvers.remove(path);
         self.players_endgame_solvers.remove(path);
-        (self.vocabs_built.get_mut()).retain(|(built_of, _), _| built_of != path);
+        self.vocabs_built.get_mut().remove(path);
         // the graph read, and those made of it for rules that needed another
         // kind (use_kwg)
         let made = [false, true]
