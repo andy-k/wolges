@@ -1672,8 +1672,9 @@ fn prune_words(
     // stdout, or stderr while the word graph takes stdout
     writeln!(
         stdout_unless_dash(out_path),
-        "{} words the board can still take, {} bytes",
+        "{} {} the board can still take, {} bytes",
         words.len(),
+        text::plural(words.len(), "word", "words"),
         bytes.len()
     )?;
     Ok(())
@@ -1794,18 +1795,22 @@ fn solve_position<N: kwg::Node>(
     let expected_dim = game_config.board_layout().dim();
     if question.board_tiles.len() != expected_dim.rows as usize {
         wolges::return_error!(format!(
-            "board: need {} rows, found {} rows",
+            "board: need {} {}, found {} {}",
             expected_dim.rows,
+            text::plural(expected_dim.rows, "row", "rows"),
             question.board_tiles.len(),
+            text::plural(question.board_tiles.len(), "row", "rows"),
         ));
     }
     for (row_num, row) in (0..).zip(question.board_tiles.iter()) {
         if row.len() != expected_dim.cols as usize {
             wolges::return_error!(format!(
-                "board row {} (0-based): need {} cols, found {} cols",
+                "board row {} (0-based): need {} {}, found {} {}",
                 row_num,
                 expected_dim.cols,
+                text::plural(expected_dim.cols, "col", "cols"),
                 row.len(),
+                text::plural(row.len(), "col", "cols"),
             ));
         }
     }
@@ -1880,8 +1885,9 @@ fn solve_position<N: kwg::Node>(
     )?;
     writeln!(
         std::io::stdout(),
-        "word_prune: {} words",
-        vec_of_words.len()
+        "word_prune: {} {}",
+        vec_of_words.len(),
+        text::plural(vec_of_words.len(), "word", "words")
     )?;
     let smaller_kwg_bytes = build::build_for_game(game_config, &vec_of_words)?;
     writeln!(
@@ -1968,9 +1974,10 @@ fn solve_position<N: kwg::Node>(
                     |pass| {
                         writeln!(
                             std::io::stdout(),
-                            "peg: depth {} ranked all {} moves after {:.2?}; leader {}: win% {:.4}, expected game margin {}{}",
+                            "peg: depth {} ranked all {} {} after {:.2?}; leader {}: win% {:.4}, expected game margin {}{}",
                             pass.depth,
                             pass.moves,
+                            text::plural(pass.moves, "move", "moves"),
                             began.elapsed(),
                             named(&pass.leader.play)?,
                             pass.leader.win_pct * 100.0,
@@ -2021,18 +2028,24 @@ fn solve_position<N: kwg::Node>(
             if result.best_move.is_none() {
                 writeln!(
                     std::io::stdout(),
-                    "peg: {bag_size} tiles in the bag of {} unseen tiles (current score \
+                    "peg: {bag_size} {} in the bag of {} unseen {} (current score \
                      {score_diff:+}): no move valued yet",
+                    text::plural(bag_size, "tile", "tiles"),
                     oppo_rack.len(),
+                    text::plural(oppo_rack.len(), "tile", "tiles"),
                 )?;
                 return Ok(());
             }
             let (splits, deals) = progress.splits();
             writeln!(
                 std::io::stdout(),
-                "peg: {bag_size} tiles in the bag, {splits} distinct splits over {deals} deals of {} \
-                 unseen tiles (current score {score_diff:+})",
+                "peg: {bag_size} {} in the bag, {splits} distinct {} over {deals} {} of {} \
+                 unseen {} (current score {score_diff:+})",
+                text::plural(bag_size, "tile", "tiles"),
+                text::plural(splits, "split", "splits"),
+                text::plural(deals, "deal", "deals"),
                 oppo_rack.len(),
+                text::plural(oppo_rack.len(), "tile", "tiles"),
             )?;
             let best = result.best_move.as_ref().unwrap();
             let rows = egs.peg_bag_rows(&mut progress, best, 0..splits, &solving.limits)?;
@@ -2068,8 +2081,9 @@ fn solve_position<N: kwg::Node>(
             if let Some((_, total)) = progress.moves() {
                 writeln!(
                     std::io::stdout(),
-                    "peg: {} of {total} moves ranked, best first:",
+                    "peg: {} of {total} {} ranked, best first:",
                     result.moves.len(),
+                    text::plural(total, "move", "moves"),
                 )?;
             }
             for valued in &result.moves {
