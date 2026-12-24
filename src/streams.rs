@@ -52,7 +52,8 @@ impl<R: SeedableRng> std::str::FromStr for Seed<R> {
         };
         if hex.len() != digits || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(format!(
-                "a seed starting 0x takes {digits} hex digits, not {hex}",
+                "a seed starting 0x takes {digits} hex {}, not {hex}",
+                crate::text::plural(digits, "digit", "digits"),
                 hex = crate::error::Quoted(&hex)
             ));
         }
@@ -73,9 +74,10 @@ impl<R: SeedableRng> Seed<R> {
     // what a seed may be, as it is read, for every help of what takes one
     pub fn forms() -> String {
         format!(
-            "a number from 0 to {}, or 0x and {} hex digits for all of the generator's bits",
+            "a number from 0 to {}, or 0x and {} hex {} for all of the generator's bits",
             u64::MAX,
-            Self::hex_digits()
+            Self::hex_digits(),
+            crate::text::plural(Self::hex_digits(), "digit", "digits")
         )
     }
 

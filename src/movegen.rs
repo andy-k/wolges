@@ -11851,18 +11851,20 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         let dim = game_config.board_layout().dim();
         if dim.rows as u32 > G::BITS || dim.cols as u32 > G::BITS {
             return_error!(format!(
-                "a board of {} by {} is past this generator's {} lanes",
+                "a board of {} by {} is past this generator's {} {}",
                 dim.rows,
                 dim.cols,
-                G::BITS
+                G::BITS,
+                crate::text::plural(G::BITS, "lane", "lanes")
             ));
         }
         if S::SQUARES != 0 && dim.rows as usize * dim.cols as usize != S::SQUARES {
             return_error!(format!(
-                "a board of {} by {} is not this generator's {} squares",
+                "a board of {} by {} is not this generator's {} {}",
                 dim.rows,
                 dim.cols,
-                S::SQUARES
+                S::SQUARES,
+                crate::text::plural(S::SQUARES, "square", "squares")
             ));
         }
         if !ANY_SIDE && !(dim.rows == dim.cols && (dim.rows == 15 || dim.rows == 21)) {
