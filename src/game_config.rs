@@ -1370,23 +1370,37 @@ impl GameConfig {
                 (dim.rows, dim.cols)
             };
             for lane in 0..lanes {
-                let mut multipliers = (0..len)
-                    .map(|i| {
-                        let idx = if down {
-                            dim.at_on_board(i, lane)
-                        } else {
-                            dim.at_on_board(lane, i)
-                        };
-                        premiums[idx].word_multiplier.max(1) as u128
-                    })
-                    .collect::<Vec<_>>();
-                multipliers.sort_unstable_by(|a, b| b.cmp(a));
-                lane_word_multiplier = lane_word_multiplier.max(
-                    multipliers
-                        .iter()
-                        .take(self.rack_size() as usize)
-                        .fold(1u128, |product, &m| product.saturating_mul(m)),
-                );
+                let multiplier = |i| {
+                    let idx = if down {
+                        dim.at_on_board(i, lane)
+                    } else {
+                        dim.at_on_board(lane, i)
+                    };
+                    premiums[idx].word_multiplier.max(1) as u128
+                };
+                let mut product = 1u128;
+                let mut left = u32::from(self.rack_size());
+                let mut below = None;
+                while left > 0 {
+                    let (mut most, mut count) = (0u128, 0u32);
+                    for i in 0..len {
+                        let m = multiplier(i);
+                        if below.is_none_or(|below| m < below) {
+                            if m > most {
+                                (most, count) = (m, 0);
+                            }
+                            count += u32::from(m == most);
+                        }
+                    }
+                    if count == 0 {
+                        break;
+                    }
+                    let taken = count.min(left);
+                    product = product.saturating_mul(most.saturating_pow(taken));
+                    left -= taken;
+                    below = Some(most);
+                }
+                lane_word_multiplier = lane_word_multiplier.max(product);
             }
         }
         let face = dim.rows.max(dim.cols) as u128 * tile_score
