@@ -796,6 +796,8 @@ pub struct MultiLeaves {
     bag_terms: Vec<i32>,   // by tiles played, each placement's bag term
     pattern: Option<u8>,   // the key in RACK_PATTERNS that gave the digits
     adjust: AdjustLeave,   // init's, for a leave read from the klv
+    walked_kept: Vec<u8>,  // dynamic leaves kept, by unique_tiles' counts
+    walked_values: Vec<i32>, // their values, in that order
 }
 
 // the most leaves a rack's tiles may have for them to be kept as a table, each
@@ -939,6 +941,8 @@ impl Clone for MultiLeaves {
             bag_terms: self.bag_terms.clone(),
             pattern: self.pattern,
             adjust: self.adjust.clone(),
+            walked_kept: self.walked_kept.clone(),
+            walked_values: self.walked_values.clone(),
         }
     }
 
@@ -952,6 +956,8 @@ impl Clone for MultiLeaves {
         self.bag_terms.clone_from(&source.bag_terms);
         self.pattern = source.pattern;
         self.adjust.clone_from(&source.adjust);
+        self.walked_kept.clone_from(&source.walked_kept);
+        self.walked_values.clone_from(&source.walked_values);
     }
 }
 
@@ -964,7 +970,13 @@ impl MultiLeaves {
         self.digits.shrink_to_fit();
         self.num_playeds.clear();
         self.num_playeds.shrink_to_fit();
-        for list in [&mut self.leave_values, &mut self.bag_terms] {
+        self.walked_kept.clear();
+        self.walked_kept.shrink_to_fit();
+        for list in [
+            &mut self.leave_values,
+            &mut self.bag_terms,
+            &mut self.walked_values,
+        ] {
             list.clear();
             list.shrink_to_fit();
         }
@@ -987,6 +999,8 @@ impl MultiLeaves {
             bag_terms: Vec::new(),
             pattern: None,
             adjust: AdjustLeave::Identity,
+            walked_kept: Vec::new(),
+            walked_values: Vec::new(),
         }
     }
 
@@ -1027,6 +1041,133 @@ impl MultiLeaves {
         self.adjust.apply_validated(leave_value)
     }
 
+    // a walked rack's leave: the dynamic value walk_dynamic_leaves kept for
+    // it, else the klv's, adjusted
+    #[inline(always)]
+    pub(crate) fn walked_value<L: kwg::Node>(&self, klv: &Klv<L>, rack_tally: &[u8]) -> i32 {
+        if !self.walked_values.is_empty()
+            && let Some(value) = self.walked_dynamic_value(rack_tally)
+        {
+            return value;
+        }
+        self.adjusted(klv.leave_value_from_tally(rack_tally).raw())
+    }
+
+    fn walked_dynamic_value(&self, rack_tally: &[u8]) -> Option<i32> {
+        let width = self.unique_tiles.len();
+        let (mut low, mut high) = (0, self.walked_values.len());
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let kept = &self.walked_kept[mid * width..][..width];
+            match (kept.iter().zip(&self.unique_tiles))
+                .map(|(&count, &tile)| count.cmp(&rack_tally[tile as usize]))
+                .find(|order| order.is_ne())
+            {
+                None => return Some(self.walked_values[mid]),
+                Some(std::cmp::Ordering::Less) => low = mid + 1,
+                Some(_) => high = mid,
+            }
+        }
+        None
+    }
+
+    // every leave of a walked rack valued as apply_dynamic_leaves values a
+    // table's (by dyn_ref where it gives a value, else by the klv, adjusted),
+    // each count of tiles played's best into best_leave_values, and the
+    // dynamic values kept for walked_value. A bound must cover every leave,
+    // and a dynamic value comes from the lattice, not the klv's graph, so this
+    // finds one value a leave, as the table does: only the table's room is
+    // saved, the dynamic values kept being those of at most the lattice's
+    // racks
+    pub(crate) fn walk_dynamic_leaves<L: kwg::Node>(
+        &mut self,
+        klv: &Klv<L>,
+        dyn_ref: &DynamicLeavesRef<'_>,
+        live_pool: &[u8],
+        bag_size: usize,
+        rack_tally: &[u8],
+        best_leave_values: &mut Vec<i32>,
+    ) {
+        struct Env<'a, L: kwg::Node> {
+            klv: &'a Klv<L>,
+            dyn_ref: &'a DynamicLeavesRef<'a>,
+            live_pool: &'a [u8],
+            pool_size: usize,
+            bag_size: usize,
+            adjust: &'a AdjustLeave,
+            unique_tiles: &'a [u8],
+            rack_tally: &'a [u8],
+            kept_tally: [u8; MAX_LETTERS],
+            num_kept: usize,
+            num_tiles_on_rack: usize,
+            best_leave_values: &'a mut [i32],
+            walked_kept: &'a mut Vec<u8>,
+            walked_values: &'a mut Vec<i32>,
+        }
+        // each leave keeping kept_tally's tiles and up to the rack's count of
+        // each of unique_tiles[i..], in ascending order of those counts
+        fn walk<L: kwg::Node>(env: &mut Env<'_, L>, i: usize) {
+            let Some(&tile) = env.unique_tiles.get(i) else {
+                let dynamic = env.dyn_ref.value_of(
+                    &env.kept_tally,
+                    env.num_kept,
+                    env.live_pool,
+                    env.pool_size,
+                    env.bag_size,
+                );
+                let value = match dynamic {
+                    Some(value) => {
+                        (env.walked_kept)
+                            .extend(env.unique_tiles.iter().map(|&t| env.kept_tally[t as usize]));
+                        env.walked_values.push(value);
+                        value
+                    }
+                    None => env.adjust.apply_validated(
+                        (env.klv)
+                            .leave_value_from_tally(&env.kept_tally[..env.rack_tally.len()])
+                            .raw(),
+                    ),
+                };
+                let best = &mut env.best_leave_values[env.num_tiles_on_rack - env.num_kept];
+                *best = (*best).max(value);
+                return;
+            };
+            for count in 0..=env.rack_tally[tile as usize] {
+                env.kept_tally[tile as usize] = count;
+                env.num_kept += usize::from(count);
+                walk(env, i + 1);
+                env.num_kept -= usize::from(count);
+            }
+            env.kept_tally[tile as usize] = 0;
+        }
+        let num_tiles_on_rack = rack_tally.iter().map(|&count| usize::from(count)).sum();
+        best_leave_values.clear();
+        best_leave_values.resize(num_tiles_on_rack + 1, i32::MIN);
+        self.walked_kept.clear();
+        self.walked_values.clear();
+        walk(
+            &mut Env {
+                klv,
+                dyn_ref,
+                live_pool,
+                pool_size: (live_pool[..dyn_ref.lat.num_letters()].iter())
+                    .map(|&count| usize::from(count))
+                    .sum(),
+                bag_size,
+                adjust: &self.adjust,
+                unique_tiles: &self.unique_tiles,
+                rack_tally,
+                kept_tally: [0; MAX_LETTERS],
+                num_kept: 0,
+                num_tiles_on_rack,
+                best_leave_values,
+                walked_kept: &mut self.walked_kept,
+                walked_values: &mut self.walked_values,
+            },
+            0,
+        );
+    }
+
     // each leave of the table with its placement's bag term added
     #[inline(always)]
     pub fn add_bag_terms(&mut self) {
@@ -1062,6 +1203,8 @@ impl MultiLeaves {
             };
         }
         self.unique_tiles.clear();
+        self.walked_kept.clear();
+        self.walked_values.clear();
         if self.digits.len() != rack_tally.len() {
             self.digits.clear();
             self.digits.resize(
@@ -1721,8 +1864,8 @@ impl MultiLeaves {
         max_vec_len: usize,
     ) -> error::Returns<()> {
         let rack_tally_len = u8::try_from(rack_tally.len())?;
-        Self::gen_exchange_moves_via_klv_of_len(
-            klv,
+        Self::gen_exchange_moves_of_len(
+            |kept| klv.leave_value_from_tally(kept),
             found_exchange_move,
             rack_tally,
             rack_tally_len,
@@ -1732,13 +1875,14 @@ impl MultiLeaves {
         Ok(())
     }
 
+    // each exchange, its leave valued by leave_value of the tiles kept
     #[inline(always)]
-    pub(crate) fn gen_exchange_moves_via_klv_of_len<
+    pub(crate) fn gen_exchange_moves_of_len<
         'a,
+        LeaveValue: Fn(&[u8]) -> equity::Equity,
         FoundExchangeMove: FnMut(&[u8], equity::Equity),
-        L: kwg::Node,
     >(
-        klv: &Klv<L>,
+        leave_value: LeaveValue,
         found_exchange_move: FoundExchangeMove,
         rack_tally: &'a mut [u8],
         rack_tally_len: u8,
@@ -1746,20 +1890,27 @@ impl MultiLeaves {
         max_vec_len: usize,
     ) {
         exchange_buffer.clear();
-        struct ExchangeEnv<'a, FoundExchangeMove: FnMut(&[u8], equity::Equity), L: kwg::Node> {
+        struct ExchangeEnv<
+            'a,
+            LeaveValue: Fn(&[u8]) -> equity::Equity,
+            FoundExchangeMove: FnMut(&[u8], equity::Equity),
+        > {
             rack_tally_len: u8,
-            klv: &'a Klv<L>,
+            leave_value: LeaveValue,
             found_exchange_move: FoundExchangeMove,
             rack_tally: &'a mut [u8],
             exchange_buffer: &'a mut Vec<u8>,
             max_vec_len: usize,
         }
-        fn generate_exchanges<FoundExchangeMove: FnMut(&[u8], equity::Equity), L: kwg::Node>(
-            env: &mut ExchangeEnv<'_, FoundExchangeMove, L>,
+        fn generate_exchanges<
+            LeaveValue: Fn(&[u8]) -> equity::Equity,
+            FoundExchangeMove: FnMut(&[u8], equity::Equity),
+        >(
+            env: &mut ExchangeEnv<'_, LeaveValue, FoundExchangeMove>,
             tile_offset: u8,
         ) {
             if !env.exchange_buffer.is_empty() {
-                let leave_value = env.klv.leave_value_from_tally(env.rack_tally);
+                let leave_value = (env.leave_value)(env.rack_tally);
                 (env.found_exchange_move)(env.exchange_buffer, leave_value);
             }
             if env.exchange_buffer.len() < env.max_vec_len {
@@ -1778,7 +1929,7 @@ impl MultiLeaves {
         generate_exchanges(
             &mut ExchangeEnv {
                 rack_tally_len,
-                klv,
+                leave_value,
                 found_exchange_move,
                 rack_tally,
                 exchange_buffer,
@@ -2397,6 +2548,8 @@ mod tests {
             bag_terms: Vec::new(),
             pattern: None,
             adjust: AdjustLeave::Identity,
+            walked_kept: Vec::new(),
+            walked_values: Vec::new(),
         };
 
         let live_pool = [2u8, 2u8, 1u8]; // A, B, C still drawable
@@ -2467,6 +2620,8 @@ mod tests {
             bag_terms: Vec::new(),
             pattern: None,
             adjust: AdjustLeave::Identity,
+            walked_kept: Vec::new(),
+            walked_values: Vec::new(),
         };
         short_bag.apply_dynamic_leaves(&replacing, &live_pool, 1);
         let keep_one_a = 1usize; // idx = keptA + 3 * keptB
@@ -2519,6 +2674,8 @@ mod tests {
             bag_terms: Vec::new(),
             pattern: None,
             adjust: AdjustLeave::Identity,
+            walked_kept: Vec::new(),
+            walked_values: Vec::new(),
         };
         let dyn_ref = DynamicLeavesRef {
             lat: &lat,
@@ -2594,6 +2751,8 @@ mod tests {
             bag_terms: Vec::new(),
             pattern: None,
             adjust: AdjustLeave::Identity,
+            walked_kept: Vec::new(),
+            walked_values: Vec::new(),
         };
         let live_pool = [3u8, 2u8];
         let dyn_ref = DynamicLeavesRef {
