@@ -29,14 +29,6 @@ pub fn sim_objective(sim_spread: i32, win_prob: f64, weightage: f64) -> f64 {
     spread_points(sim_spread) + win_prob * weightage
 }
 
-// n choose k, from the smaller of k and n - k (a pre-endgame's draws, which
-// fit a u128)
-#[inline(always)]
-pub(crate) fn choose(n: u16, k: u16) -> u128 {
-    let k = k.min(n.saturating_sub(k));
-    (0..u128::from(k)).fold(1, |a, i| a * (u128::from(n) - i) / (i + 1))
-}
-
 // n choose k, exact, or none where it passes a u128: each step's product split
 // as a = q (i + 1) + r, so that only q (n - i), never more than the step's
 // choice, can overflow (r (n - i) is below 2^30, and divides by i + 1 as the
@@ -109,17 +101,10 @@ impl Ways {
     }
 }
 
-// what a draw's ways are kept as: u128 for a pre-endgame (exact, as its values
-// are), Ways for the rest
+// what a draw's ways are kept as: a BigInt for a pre-endgame (exact, as its
+// values are), Ways for the rest
 pub(crate) trait DrawWays: Clone {
     fn times_choose(self, n: u8, k: u8) -> Self;
-}
-
-impl DrawWays for u128 {
-    #[inline(always)]
-    fn times_choose(self, n: u8, k: u8) -> Self {
-        self * choose(u16::from(n), u16::from(k))
-    }
 }
 
 impl DrawWays for Ways {
@@ -2805,8 +2790,8 @@ pub(crate) mod tests {
             let (rack, chance) = simmer.listed_deal(usize::from(i));
             assert_eq!(rack, [0, 0, 255 - c, c]);
             // C(255, 255 - c) C(5, c), the bag's 5 - c C and c B unseen by it
-            let ways =
-                super::choose(255, u16::from(c)) as f64 * super::choose(5, u16::from(c)) as f64;
+            let ways = super::choose_checked(255, u16::from(c)).unwrap() as f64
+                * super::choose_checked(5, u16::from(c)).unwrap() as f64;
             assert!((chance - ways / all).abs() < 1e-12, "{c} {chance}");
             total += chance;
         }
