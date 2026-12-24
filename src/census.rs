@@ -144,6 +144,35 @@ impl MultisetLattice {
         self.size_offset[s] + within
     }
 
+    // rank_in_lattice of the s tiles tally holds, whose letters are the set
+    // bits of present, the tally's other counts being 0; the tally is left 0
+    #[inline(always)]
+    pub(crate) fn rank_present_in_lattice(
+        &self,
+        mut present: u64,
+        tally: &mut [u8],
+        s: usize,
+    ) -> u32 {
+        if s > self.rack_size() {
+            while present != 0 {
+                tally[present.trailing_zeros() as usize] = 0;
+                present &= present - 1;
+            }
+            return u32::MAX;
+        }
+        let mut within = 0;
+        let mut rem = s;
+        while present != 0 {
+            let t = present.trailing_zeros() as usize;
+            present &= present - 1;
+            let ct = usize::from(tally[t]);
+            tally[t] = 0;
+            within += self.steps.of(t, rem, ct);
+            rem -= ct;
+        }
+        (self.size_offset[s] as usize + within) as u32
+    }
+
     #[inline(always)]
     pub fn rank_sparse(&self, s: usize, items: &[(u8, u8)]) -> error::Returns<u32> {
         self.rank_sparse_iter(s, items.iter().copied())

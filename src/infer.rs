@@ -162,13 +162,17 @@ pub fn build_sheet_spell_once<
                     };
                 n_cand += 1;
                 let score = score + adjustment;
-                tally.fill(0);
+                let mut present = 0u64;
+                let mut size = 0;
                 for &tile in word {
                     if tile != 0 {
-                        tally[if tile & 0x80 != 0 { 0 } else { tile as usize }] += 1;
+                        let letter = if tile & 0x80 != 0 { 0 } else { tile };
+                        tally[usize::from(letter)] += 1;
+                        present |= 1 << letter;
+                        size += 1;
                     }
                 }
-                let slot = &mut sheet[lat.rank_in_lattice(tally) as usize];
+                let slot = &mut sheet[lat.rank_present_in_lattice(present, tally, size) as usize];
                 *slot = (*slot).max(score);
             },
         );
