@@ -219,20 +219,22 @@ struct Entry {
 // each, a cache line's size (not aligned to one). An entry is two words: the
 // position's key, then, from the low bits up, the value's bits, the best move,
 // the depth, the bound (none for an empty entry), and the generation of the
-// solve that stored it or last read it. While the table grows (grow), first
-// the bigger table, its room taken at once, is made empty a bucket at a time;
-// then, once it is the table, the old buckets are moved into it a bucket at a
-// time and as a key of theirs is read or stored (a moved bucket is left empty)
+// solve that stored it or last read it. The buckets are kept in segments:
+// segment 0 holds bucket 0, and segment k holds buckets 2^(k-1) to 2^k - 1,
+// never moved or freed as the table grows. With len buckets, 2^m <= len <
+// 2^(m+1), a key's bucket is its low m bits, or its low m + 1 bits where the
+// low m bits are below split (len - 2^m): those buckets are split. Growing
+// (grow) splits the bucket at split a step (advance), its entries whose bit m
+// is set moving to the bucket added at the end
 struct Table {
-    buckets: Vec<[u64; 8]>,
-    held: usize,                // entries in use, the old buckets' too
-    generation: u64,            // the solve storing now
-    next: Vec<[u64; 8]>,        // the bigger table while it is made empty
-    target: usize,              // its buckets then
-    old: Vec<[u64; 8]>,         // the old buckets while they are moved
-    moved: usize,               // the old buckets below this one are moved
-    spares: [Vec<[u64; 8]>; 2], // the biggest buffers let go, for a later one
-    keeping: bool,              // buffers let go become spares
+    segments: Vec<Vec<[u64; 8]>>, // each as long as the buckets made in it
+    len: usize,                   // buckets in the table
+    mask: u64,                    // 2^m - 1
+    split: u64,                   // the buckets below this one are split
+    held: usize,                  // entries in use
+    generation: u64,              // the solve storing now
+    target: usize,                // the buckets a growing is to reach, else 0
+    keeping: bool,                // room reserved past len is kept
 }
 
 // the error a search a limit stopped returns: a unit, so it is made with no
@@ -285,14 +287,13 @@ impl Table {
     #[inline(always)]
     fn new() -> Self {
         Self {
-            buckets: vec![[0; 8]],
+            segments: vec![vec![[0; 8]]],
+            len: 1,
+            mask: 0,
+            split: 0,
             held: 0,
             generation: 0,
-            next: Vec::new(),
             target: 0,
-            old: Vec::new(),
-            moved: 0,
-            spares: [Vec::new(), Vec::new()],
             keeping: true,
         }
     }
@@ -301,75 +302,57 @@ impl Table {
     // does and is not growing
     #[inline]
     fn renew(&mut self) {
-        if self.buckets.len() != 1 || self.growing() {
+        if self.len != 1 || self.growing() {
             self.remake_or_new(1);
             return;
         }
-        self.buckets[0] = [0; 8];
+        self.segments[0][0] = [0; 8];
         self.held = 0;
         self.generation = 0;
-        self.next.clear();
-        self.moved = 0;
     }
 
     // an empty table of this many buckets (at least one), else of as many as
     // it has, growing on from there as new's does: emptied in place where it
     // has that many, so a solver kept from one solve to the next keeps the
     // room its table grew to unless a size is asked. A table still growing
-    // becomes its bigger table first, its old buckets let go, as nothing in
-    // either is kept
+    // becomes empty at the size it was growing to, the room for it taken
     #[inline]
     fn empty_to(&mut self, buckets: Option<usize>) {
-        if self.target != 0 {
-            // the bigger table's room was taken whole when it began, so this
-            // takes no more memory
-            self.next.resize(self.target, [0; 8]);
-            let bigger = std::mem::take(&mut self.next);
-            let was = std::mem::replace(&mut self.buckets, bigger);
-            self.keep_spare(was);
-            self.target = 0;
-        }
-        let old = std::mem::take(&mut self.old);
-        self.keep_spare(old);
-        self.moved = 0;
-        let buckets = buckets.map_or(self.buckets.len(), |buckets| buckets.max(1));
-        if self.buckets.len() != buckets {
+        let buckets = buckets.map_or(self.len.max(self.target), |buckets| buckets.max(1));
+        if self.len != buckets || self.growing() {
             self.remake_or_new(buckets);
             return;
         }
-        self.buckets.fill([0; 8]);
+        for segment in &mut self.segments {
+            segment.fill([0; 8]);
+        }
         self.held = 0;
         self.generation = 0;
     }
 
     // an empty table of this many buckets (at least one), growing on from
-    // there as new's does, its buffers kept as spares and its new one a spare
-    // that fits where one does; false, the table as it was, where the buffer
-    // is refused
+    // there as new's does, the room it needs reserved first; false, the table
+    // as it was, where the room is refused
     fn remake(&mut self, buckets: usize) -> bool {
         let buckets = buckets.max(1);
-        let mut table = match self.take_spare(buckets) {
-            Some(table) => table,
-            None => {
-                let mut table = Vec::new();
-                if table.try_reserve_exact(buckets).is_err() {
-                    return false;
-                }
-                table
-            }
-        };
-        table.resize(buckets, [0; 8]);
-        for buffer in [
-            std::mem::replace(&mut self.buckets, table),
-            std::mem::take(&mut self.next),
-            std::mem::take(&mut self.old),
-        ] {
-            self.keep_spare(buffer);
+        if !self.reserve(buckets) {
+            return false;
         }
+        let keeping = self.keeping;
+        for (k, segment) in self.segments.iter_mut().enumerate() {
+            let made = Self::made(k, buckets);
+            segment.truncate(made);
+            segment.fill([0; 8]);
+            segment.resize(made, [0; 8]);
+            if !keeping {
+                segment.shrink_to_fit();
+            }
+        }
+        self.len = buckets;
+        self.set_split();
         self.held = 0;
         self.generation = 0;
         self.target = 0;
-        self.moved = 0;
         true
     }
 
@@ -384,64 +367,73 @@ impl Table {
         }
     }
 
-    // of the spares, the smaller that has room for this many buckets, emptied
+    // the buckets of segment k when the table has this many
     #[inline(always)]
-    fn take_spare(&mut self, buckets: usize) -> Option<Vec<[u64; 8]>> {
-        let fits = |spare: &Vec<[u64; 8]>| spare.capacity() >= buckets;
-        let [first, second] = &self.spares;
-        let at = match (fits(first), fits(second)) {
-            (true, true) => usize::from(second.capacity() < first.capacity()),
-            (true, false) => 0,
-            (false, true) => 1,
-            (false, false) => return None,
-        };
-        let mut spare = std::mem::take(&mut self.spares[at]);
-        spare.clear();
-        Some(spare)
+    fn made(k: usize, buckets: usize) -> usize {
+        let first = if k == 0 { 0 } else { 1 << (k - 1) };
+        buckets.clamp(first, 1usize.checked_shl(k as u32).unwrap_or(usize::MAX)) - first
     }
 
-    // a buffer let go, kept in place of the smaller spare where it is bigger,
-    // while the table keeps spares
+    // a bucket's segment and its place there
     #[inline(always)]
-    fn keep_spare(&mut self, buffer: Vec<[u64; 8]>) {
-        let smaller = usize::from(self.spares[1].capacity() < self.spares[0].capacity());
-        if self.keeping && buffer.capacity() > self.spares[smaller].capacity() {
-            self.spares[smaller] = buffer;
+    fn place(index: u64) -> (usize, usize) {
+        let k = (u64::BITS - index.leading_zeros()) as usize;
+        (k, (index & !((1 << k) >> 1)) as usize)
+    }
+
+    // mask and split for len buckets
+    #[inline(always)]
+    fn set_split(&mut self) {
+        let base = 1 << (usize::BITS - 1 - self.len.leading_zeros());
+        self.mask = base as u64 - 1;
+        self.split = (self.len - base) as u64;
+    }
+
+    // room reserved in the segments for this many buckets, the bigger segments
+    // first, as the memory is refused for a very big one soonest; false, the
+    // table as it was, where any is refused
+    fn reserve(&mut self, buckets: usize) -> bool {
+        let last = (u64::BITS - (buckets as u64 - 1).leading_zeros()) as usize;
+        if self.segments.len() <= last {
+            self.segments.resize_with(last + 1, Vec::new);
         }
+        for k in (0..=last).rev() {
+            let segment = &mut self.segments[k];
+            let more = Self::made(k, buckets).saturating_sub(segment.len());
+            if segment.try_reserve_exact(more).is_err() {
+                for segment in &mut self.segments[k + 1..=last] {
+                    segment.shrink_to_fit();
+                }
+                return false;
+            }
+        }
+        true
     }
 
-    // whether the table keeps spares, for a solve with no memory limit; else
-    // they are let go, and its buffers each held at its length (the bigger
-    // table's, while it is made empty, at its buckets) as a table that never
-    // kept one holds them, so the limit counts what it would have
+    // whether the table keeps room reserved for buckets it has not made, for a
+    // solve with no memory limit; else it is let go
     #[inline(always)]
     fn keep_spares(&mut self, keeping: bool) {
         self.keeping = keeping;
         if !keeping {
-            self.let_go_of_spares();
-        }
-    }
-
-    fn let_go_of_spares(&mut self) {
-        self.spares = [Vec::new(), Vec::new()];
-        self.buckets.shrink_to_fit();
-        self.old.shrink_to_fit();
-        if self.target != 0 {
-            self.next.shrink_to(self.target);
+            for segment in &mut self.segments {
+                segment.shrink_to_fit();
+            }
         }
     }
 
     // the positions the table has room for
     #[inline(always)]
     fn room(&self) -> usize {
-        4 * self.buckets.len()
+        4 * self.len
     }
 
-    // a key's bucket, by multiply-shift, so the table can have any number of
-    // buckets
+    // a key's bucket: its low bits, one more where those are below split
     #[inline(always)]
-    fn bucket(&self, key: u64) -> usize {
-        ((u128::from(key) * self.buckets.len() as u128) >> 64) as usize
+    fn bucket(segments: &mut [Vec<[u64; 8]>], mask: u64, split: u64, key: u64) -> &mut [u64; 8] {
+        let wide = u64::from(key & mask < split);
+        let (k, at) = Self::place(key & ((mask << wide) | wide));
+        &mut segments[k][at]
     }
 
     #[inline(always)]
@@ -484,10 +476,8 @@ impl Table {
     // before
     #[inline(always)]
     fn probe(&mut self, key: u64) -> Option<Entry> {
-        self.touch(key);
         let generation = self.generation & 0x3f;
-        let index = self.bucket(key);
-        let bucket = &mut self.buckets[index];
+        let bucket = Self::bucket(&mut self.segments, self.mask, self.split, key);
         let slot = (0..Self::SLOTS)
             .find(|&slot| bucket[2 * slot] == key && (bucket[2 * slot + 1] >> 56) & 3 != 0)?;
         let word = &mut bucket[2 * slot + 1];
@@ -501,11 +491,9 @@ impl Table {
     // whether it found the bucket full
     #[inline(always)]
     fn store(&mut self, key: u64, entry: Entry) -> bool {
-        self.touch(key);
         let word = self.word(entry.clone());
         let generation = self.generation & 0x3f;
-        let index = self.bucket(key);
-        let bucket = &mut self.buckets[index];
+        let bucket = Self::bucket(&mut self.segments, self.mask, self.split, key);
         let mut victim = 0;
         let mut victim_rank = i32::MAX;
         for slot in 0..Self::SLOTS {
@@ -537,114 +525,55 @@ impl Table {
     // whether the table is growing
     #[inline(always)]
     fn growing(&self) -> bool {
-        self.target != 0 || !self.old.is_empty()
+        self.target != 0
     }
 
-    // the bytes of the buckets a growing table leaves: its own while the
-    // bigger table is made empty, then the old ones until they are moved; none
-    // when it is not growing
-    #[inline(always)]
-    fn leaving(&self) -> usize {
-        let buckets = if self.target != 0 {
-            self.buckets.capacity()
-        } else {
-            self.old.capacity()
-        };
-        buckets * std::mem::size_of::<[u64; 8]>()
-    }
-
-    // begin moving the table to this many buckets, keeping every entry that
-    // fits, a bucket at each advance; false, the table as it was, when the
-    // memory for them is refused (as a wasm32 page's may be before any limit
-    // set here is reached)
+    // begin growing the table to this many buckets, keeping every entry, a
+    // bucket at each advance; false, the table as it was, when the memory for
+    // them is refused (as a wasm32 page's may be before any limit set here is
+    // reached)
     fn grow(&mut self, buckets: usize) -> bool {
-        let next = match self.take_spare(buckets) {
-            Some(next) => next,
-            None => {
-                let mut next = Vec::new();
-                if next.try_reserve_exact(buckets).is_err() {
-                    return false;
-                }
-                next
-            }
-        };
-        self.next = next;
+        if !self.reserve(buckets) {
+            return false;
+        }
         self.target = buckets;
         true
     }
 
-    // a bucket of the growing: an empty one added to the bigger table, which
-    // then becomes the table; or an old one moved into it, the old table freed
-    // once all are
+    // a bucket of the growing: one added at the end, and the bucket at split
+    // divided between that and itself by the key bit the new bucket adds
     #[inline(always)]
     fn advance(&mut self) {
-        if self.target != 0 {
-            self.next.push([0; 8]);
-            if self.next.len() == self.target {
-                self.old = std::mem::replace(&mut self.buckets, std::mem::take(&mut self.next));
-                self.target = 0;
-                self.moved = 0;
-            }
-            return;
-        }
-        self.move_bucket(self.moved);
-        self.moved += 1;
-        if self.moved == self.old.len() {
-            let old = std::mem::take(&mut self.old);
-            self.keep_spare(old);
-        }
-    }
-
-    // a key's old bucket moved, while the table grows, before the key is read
-    // or stored, so a position is only ever in the table it moved to
-    #[inline(always)]
-    fn touch(&mut self, key: u64) {
-        if !self.old.is_empty() {
-            let index = ((u128::from(key) * self.old.len() as u128) >> 64) as usize;
-            if index >= self.moved {
-                self.move_bucket(index);
-            }
-        }
-    }
-
-    // an old bucket's entries put into the table, and the bucket left empty
-    #[inline(always)]
-    fn move_bucket(&mut self, index: usize) {
-        let bucket = std::mem::take(&mut self.old[index]);
+        let bit = self.mask + 1;
+        let (k, at) = Self::place(self.split);
+        let bucket = self.segments[k][at];
+        let (mut stay, mut go) = ([0; 8], [0; 8]);
+        let (mut stays, mut goes) = (0, 0);
         for slot in 0..Self::SLOTS {
-            let word = bucket[2 * slot + 1];
-            if (word >> 56) & 3 != 0 {
-                self.held -= 1;
-                self.put(bucket[2 * slot], word);
+            let (key, word) = (bucket[2 * slot], bucket[2 * slot + 1]);
+            if (word >> 56) & 3 == 0 {
+                continue;
             }
+            let (to, n) = if key & bit == 0 {
+                (&mut stay, &mut stays)
+            } else {
+                (&mut go, &mut goes)
+            };
+            to[2 * *n] = key;
+            to[2 * *n + 1] = word;
+            *n += 1;
         }
-    }
-
-    // place a stored word of a position not in the table, as a growing keeps
-    // it: in an empty entry, else in place of the shallowest if it is deeper
-    #[inline(always)]
-    fn put(&mut self, key: u64, word: u64) {
-        let index = self.bucket(key);
-        let bucket = &mut self.buckets[index];
-        let mut victim = 0;
-        let mut victim_depth = i8::MAX;
-        for slot in 0..Self::SLOTS {
-            let old = bucket[2 * slot + 1];
-            if (old >> 56) & 3 == 0 {
-                bucket[2 * slot] = key;
-                bucket[2 * slot + 1] = word;
-                self.held += 1;
-                return;
-            }
-            let depth = Self::depth(old);
-            if depth < victim_depth {
-                victim = slot;
-                victim_depth = depth;
-            }
+        self.segments[k][at] = stay;
+        let (k, _) = Self::place(self.len as u64);
+        self.segments[k].push(go);
+        self.len += 1;
+        self.split += 1;
+        if self.split == bit {
+            self.mask = (self.mask << 1) | 1;
+            self.split = 0;
         }
-        if Self::depth(word) > victim_depth {
-            bucket[2 * victim] = key;
-            bucket[2 * victim + 1] = word;
+        if self.len == self.target {
+            self.target = 0;
         }
     }
 }
@@ -2158,7 +2087,7 @@ where
     table: Table,
     spare_table: Option<Box<Table>>, // the box of the table last given back
     can_grow: bool,                  // the table may still grow this solve
-    paced: [(u64, u64); 2],          // buckets moved, made empty, with ns
+    paced: (u64, u64),               // buckets split, with ns
     max_depth: i8,                   // this pass's depth, for progress
     finished: i8,                    // the deepest pass this solve finished
     time_limit: Option<std::time::Duration>,
@@ -2241,7 +2170,7 @@ where
             table: Table::new(),
             spare_table: None,
             can_grow: true,
-            paced: [(0, 0); 2],
+            paced: (0, 0),
             max_depth: 0,
             finished: 0,
             time_limit: None,
@@ -2388,35 +2317,38 @@ where
 
     // store a value, growing the table once a store finds its bucket full: to
     // twice its size from the power of two it is, or as big as the memory
-    // limit allows while the old table is still held, a bucket at a time until
-    // the time limit passes (none: to the end), the rest at later stores. Once
-    // the limit or the allocator refuses, the table keeps its size and stores
-    // replace other positions
+    // limit allows, a bucket at a time until the time limit passes (none: to
+    // the end), the rest at later stores. Once the limit or the allocator
+    // refuses, the table keeps its size and stores replace other positions
     #[inline(always)]
     fn store(&mut self, key: u64, entry: Entry) {
         self.grow_in_time();
         if self.table.store(key, entry) && self.can_grow && !self.table.growing() {
-            let now = self.table.buckets.len();
+            let now = self.table.len;
             let mut buckets = now.next_power_of_two().saturating_mul(2);
             let bucket = std::mem::size_of::<[u64; 8]>();
             if let Some(ref limit) = self.memory_limit {
-                buckets = buckets.min(limit.room() / bucket);
+                buckets = buckets.min(now.saturating_add(limit.room() / bucket));
             }
             let room = (buckets > now)
-                .then(|| reserve_in(self.memory_limit.as_ref(), buckets.saturating_mul(bucket)))
+                .then(|| {
+                    reserve_in(
+                        self.memory_limit.as_ref(),
+                        (buckets - now).saturating_mul(bucket),
+                    )
+                })
                 .flatten();
             self.can_grow = room.is_some() && self.table.grow(buckets);
             drop(room);
-            self.paced = [(0, 0); 2];
+            self.paced = (0, 0);
             self.grow_in_time();
         }
     }
 
     // the table's growing advanced until it ends or the time limit passes, the
     // clock read before and after: as many buckets as the time left holds at
-    // the time this growth's buckets of the same kind (made empty, or moved)
-    // took so far, or, before they show a time, as many as they are (one at
-    // first). Each kind stops at its end, the next timed on its own
+    // the time this growth's buckets took so far, or, before they show a time,
+    // as many as they are (one at first)
     #[inline(always)]
     fn grow_in_time(&mut self) {
         if !self.table.growing() {
@@ -2432,24 +2364,21 @@ where
         let Some(left) = limit.checked_sub(began).filter(|left| !left.is_zero()) else {
             return;
         };
-        let emptying = self.table.target != 0;
-        let kind = usize::from(emptying);
-        let (buckets, nanos) = self.paced[kind];
+        let (buckets, nanos) = self.paced;
         let ahead = if nanos == 0 {
             buckets.max(1)
         } else {
             let fit = u128::from(buckets) * left.as_nanos() / u128::from(nanos);
             u64::try_from(fit).unwrap_or(u64::MAX).max(1)
         };
-        let same = |table: &Table| table.growing() && (table.target != 0) == emptying;
         let mut advanced = 0;
-        while advanced < ahead && same(&self.table) {
+        while advanced < ahead && self.table.growing() {
             self.table.advance();
             advanced += 1;
         }
         let took = t0.elapsed().saturating_sub(began).as_nanos();
         let took = u64::try_from(took).unwrap_or(u64::MAX);
-        self.paced[kind] = (buckets.saturating_add(advanced), nanos.saturating_add(took));
+        self.paced = (buckets.saturating_add(advanced), nanos.saturating_add(took));
     }
 
     #[inline(always)]
@@ -2496,8 +2425,8 @@ where
         if let Some(limit) = &memory
             && self.table.held == 0
             && !self.table.growing()
-            && self.table.buckets.len() > 1
-            && limit.passed(0)
+            && self.table.len > 1
+            && limit.passed()
         {
             self.table.remake_or_new(1);
         }
@@ -2518,7 +2447,7 @@ where
     fn memory_passed(&self) -> bool {
         self.memory_limit
             .clone()
-            .is_some_and(|limit| limit.passed(self.table.leaving()))
+            .is_some_and(|limit| limit.passed())
     }
 
     // whether the time or the memory limit has passed, or the stop is set,
@@ -2620,12 +2549,10 @@ pub struct MemoryLimit {
 }
 
 impl MemoryLimit {
-    // whether the program holds its bytes, not counting leaving: the buckets a
-    // growing table leaves, freed as the growing ends. The growing took its
-    // room with them held, so a solve stops as if the table had grown at once
+    // whether the program holds its bytes
     #[inline(always)]
-    fn passed(&self, leaving: usize) -> bool {
-        (self.held)().saturating_sub(leaving) >= self.bytes
+    fn passed(&self) -> bool {
+        (self.held)() >= self.bytes
     }
 
     #[inline(always)]
@@ -3035,9 +2962,7 @@ impl BagLimits {
         if self.other_passed(table) {
             return true;
         }
-        let memory = (self.memory)
-            .as_ref()
-            .is_some_and(|memory| memory.passed(table.leaving()));
+        let memory = (self.memory).as_ref().is_some_and(|memory| memory.passed());
         self.memory_stopped.set(self.memory_stopped.get() | memory);
         memory
     }
@@ -4521,10 +4446,7 @@ where
     fn bound_memory(&self) -> Option<movegen::HeldBytes> {
         let work = &self.work_buffer;
         work.memory_limit.as_ref().map(|memory| movegen::HeldBytes {
-            memory: MemoryLimit {
-                bytes: memory.bytes.saturating_add(work.table.leaving()),
-                ..memory.clone()
-            },
+            memory: memory.clone(),
             kept: 0,
         })
     }
@@ -4961,15 +4883,11 @@ where
     fn generate(&mut self, ply: usize, player_idx: u8, keeps: bool) -> error::Returns<()> {
         let work_buffer = &mut self.work_buffer;
         work_buffer.begin_list(ply);
-        let leaving = work_buffer.table.leaving();
         let limit = work_buffer
             .memory_limit
             .as_ref()
             .map(|limit| movegen::HeldBytes {
-                memory: MemoryLimit {
-                    bytes: limit.bytes.saturating_add(leaving),
-                    ..limit.clone()
-                },
+                memory: limit.clone(),
                 kept: work_buffer.held_kept,
             });
         let kept_from = ply >= 2 && work_buffer.keeps[ply - 2];
@@ -7121,7 +7039,7 @@ where
         };
         let (t0, check_limits) = (work_buffer.t0.clone(), work_buffer.check_limits);
         let t0 = &t0;
-        let room = work_buffer.table.buckets.len() * std::mem::size_of::<[u64; 8]>();
+        let room = work_buffer.table.len * std::mem::size_of::<[u64; 8]>();
         let mut kept = std::mem::take(&mut self.work_buffer.helper_tables);
         kept.resize_with(threads, || None);
         let mut helpers = std::mem::take(&mut self.helpers);
@@ -19072,7 +18990,7 @@ mod tests {
             .helper_tables
             .iter()
             .flatten()
-            .map(|kept| kept.table.buckets.len() * std::mem::size_of::<[u64; 8]>())
+            .map(|kept| kept.table.len * std::mem::size_of::<[u64; 8]>())
             .sum::<usize>();
         assert!(bytes <= limit.room(), "{bytes} helper table bytes");
     }
@@ -22531,13 +22449,13 @@ mod tests {
         // it was, not the program stopped
         assert!(!table.grow(usize::MAX));
         assert!(!table.growing());
-        assert_eq!((table.buckets.len(), table.held), (2, 4));
+        assert_eq!((table.len, table.held), (2, 4));
         assert!((2..=5).all(|key| table.probe(key).is_some()));
     }
 
     // a table grown a bucket at a time, read and stored into as it grows, as a
     // search does: each position is in it once, with what was last stored of
-    // it, and the old buckets are freed at the end
+    // it, and no entry is lost to the growing
     #[test]
     #[inline]
     fn a_table_growing_a_bucket_at_a_time_keeps_each_position_once() {
@@ -22568,54 +22486,43 @@ mod tests {
             .filter(|&i| table.probe(key(i)).is_some())
             .collect::<Vec<_>>();
         assert_eq!(kept.len(), held);
-        // the bigger table is made empty a bucket at a time, then the old
-        // buckets move a bucket at a time
-        assert!(table.grow(2 * buckets));
-        table.advance();
-        assert!(table.growing() && table.old.is_empty());
-        while table.old.is_empty() {
-            table.advance();
-        }
-        // while they move: a stored position not yet moved keeps its deeper
-        // value, another is read where it is, and a new one is stored
-        let last = *kept.last().unwrap();
-        assert!(!table.store(key(last), entry(-1000, 3, super::Bound::Lower)));
-        assert_eq!(
-            table.probe(key(kept[0])).unwrap().value,
-            equity::Equity::new(kept[0] as i32)
-        );
-        table.store(key(positions), entry(-2000, 1, super::Bound::Upper));
-        table.advance();
-        assert!(table.growing(), "the old buckets moved at once");
+        // a growing to a number of buckets that is no power of two, read at
+        // every step
+        assert!(table.grow(2 * buckets + 5));
         while table.growing() {
             table.advance();
+            for &i in &kept {
+                assert_eq!(
+                    table.probe(key(i)).unwrap().value,
+                    equity::Equity::new(i as i32)
+                );
+            }
         }
-        assert!(table.old.is_empty() && table.old.capacity() == 0);
-        assert_eq!(table.buckets.len(), 2 * buckets);
-        assert_eq!(table.held, held + 1);
-        for &i in &kept {
-            assert_eq!(
-                table.probe(key(i)).unwrap().value,
-                equity::Equity::new(i as i32)
-            );
+        assert_eq!(table.len, 2 * buckets + 5);
+        assert_eq!(table.held, held);
+        let mut next = positions;
+        for _ in 0..buckets {
+            table.store(key(next), entry(-2000, 1, super::Bound::Upper));
+            next += 1;
         }
-        assert_eq!(
-            table.probe(key(positions)).unwrap().value,
-            equity::Equity::new(-2000)
-        );
+        let stored = (positions..next)
+            .filter(|&i| table.probe(key(i)).is_some())
+            .count();
+        assert!(stored > 0);
         let mut keys = table
-            .buckets
+            .segments
             .iter()
+            .flatten()
             .flat_map(|bucket| {
                 (0..super::Table::SLOTS)
                     .filter(|&slot| (bucket[2 * slot + 1] >> 56) & 3 != 0)
                     .map(|slot| bucket[2 * slot])
             })
             .collect::<Vec<_>>();
-        assert_eq!(keys.len(), held + 1);
+        assert_eq!(keys.len(), table.held);
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), held + 1, "a position is in the table twice");
+        assert_eq!(keys.len(), table.held, "a position is in the table twice");
     }
 
     // an untimed search's stores grow its table at once, each growing begun by
@@ -22641,14 +22548,14 @@ mod tests {
             splitmix64(&mut state)
         };
         let mut stores = 0;
-        while work_buffer.table.buckets.len() < 64 {
+        while work_buffer.table.len < 64 {
             work_buffer.store(key(stores), entry.clone());
             stores += 1;
             assert!(!work_buffer.table.growing(), "an untimed growing waited");
         }
         work_buffer.time_limit = Some(std::time::Duration::ZERO);
         work_buffer.t0 = Some(super::Started::now(None));
-        let buckets = work_buffer.table.buckets.len();
+        let buckets = work_buffer.table.len;
         while !work_buffer.table.growing() {
             work_buffer.store(key(stores), entry.clone());
             stores += 1;
@@ -22662,118 +22569,6 @@ mod tests {
                 .filter(|&i| work_buffer.table.probe(key(i)).is_some())
                 .count(),
             held
-        );
-    }
-
-    // the memory held as a counting allocator counts it: every bucket the
-    // table holds, with the rest. The limit lets the table double to 4 * n
-    // buckets, then grow to 6 * n of them, a growing that leaves no room, its
-    // time passed so it waits. An allocation then stops no solve while the old
-    // buckets wait to be moved: a stopped solve stores nothing more, so the
-    // growing would never end. One passing what they free stops a solve both
-    // while the table grows and after
-    #[test]
-    #[inline]
-    fn the_buckets_a_growing_table_leaves_stop_no_solve() {
-        // a limit reads one count here, its bytes moved by what is held, as
-        // the count would move under a fixed limit
-        const READ: usize = usize::MAX / 2;
-        let size = std::mem::size_of::<[u64; 8]>();
-        let at_once = 1 << 10;
-        let rest = at_once * size;
-        let bytes = rest + (4 + 6) * at_once * size + 1;
-        let limit = |held: usize| super::MemoryLimit {
-            bytes: bytes + READ - held,
-            held: || READ,
-            reserved: None,
-        };
-        let counted = |table: &super::Table| {
-            (table.buckets.capacity() + table.next.capacity() + table.old.capacity()) * size
-        };
-        let entry = super::Entry {
-            value: equity::Equity::ZERO,
-            play: 7,
-            depth: 5,
-            bound: super::Bound::Exact,
-        };
-        let key = |i: u64| {
-            let mut state = i;
-            splitmix64(&mut state)
-        };
-        // a store, its growing sized by what is held before it
-        let store = |work_buffer: &mut super::WorkBuffer<u128, true, true, false>,
-                     stores: &mut u64,
-                     rest: usize| {
-            work_buffer.memory_limit = Some(limit(counted(&work_buffer.table) + rest));
-            work_buffer.store(key(*stores), entry.clone());
-            *stores += 1;
-        };
-        // whether a solve stops with this much held, as a bag search does
-        let stops = |work_buffer: &mut super::WorkBuffer<u128, true, true, false>, held: usize| {
-            let limit = limit(held);
-            work_buffer.memory_limit = Some(limit.clone());
-            let bag_limits = super::BagLimits::new(
-                &super::Limits {
-                    time: None,
-                    states: None,
-                    memory: Some(limit),
-                    clock: None,
-                    stop: None,
-                },
-                None,
-            );
-            let one = work_buffer.memory_passed();
-            assert_eq!(
-                one,
-                bag_limits.passed(&work_buffer.table),
-                "a solve and a bag search disagree"
-            );
-            one
-        };
-        let gc = game_config::make_english_game_config();
-        let mut work_buffer = super::WorkBuffer::new(movegen::KurniaMoveGenerator::new(&gc), None);
-        work_buffer.table.generation = 1;
-        let mut stores = 0;
-        while work_buffer.table.buckets.len() < 4 * at_once {
-            assert!(stores < 1 << 22, "the table never grew to 4 * n");
-            store(&mut work_buffer, &mut stores, rest);
-        }
-        work_buffer.time_limit = Some(std::time::Duration::ZERO);
-        work_buffer.t0 = Some(super::Started::now(None));
-        while work_buffer.table.target != 6 * at_once {
-            assert!(stores < 1 << 22, "the table never grew to 6 * n");
-            store(&mut work_buffer, &mut stores, rest);
-        }
-        assert_eq!(work_buffer.table.buckets.len(), 4 * at_once);
-        let held = counted(&work_buffer.table) + rest;
-        assert!(!limit(held).passed(0), "the growing passed the limit");
-        // a bucket's bytes more held: past the limit, counting all
-        let rest = rest + size;
-        assert!(limit(held + size).passed(0));
-        let mut growing = 0;
-        while work_buffer.table.growing() {
-            let held = counted(&work_buffer.table) + rest;
-            assert!(
-                !stops(&mut work_buffer, held),
-                "the old buckets stopped a solve"
-            );
-            let leaving = work_buffer.table.leaving();
-            assert!(
-                stops(&mut work_buffer, held + leaving),
-                "passing what leaves stopped no solve"
-            );
-            store(&mut work_buffer, &mut stores, rest);
-            work_buffer.table.advance();
-            growing += 1;
-        }
-        assert!(growing > 1, "the growing took one store");
-        assert_eq!(work_buffer.table.buckets.len(), 6 * at_once);
-        assert_eq!(work_buffer.table.leaving(), 0);
-        let held = counted(&work_buffer.table) + rest;
-        assert!(!stops(&mut work_buffer, held));
-        assert!(
-            stops(&mut work_buffer, held + 4 * at_once * size),
-            "the rest passing the limit stopped no solve"
         );
     }
 
