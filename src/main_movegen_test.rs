@@ -3,7 +3,6 @@
 use wolges::{alphabet, display, error, fash, game_config, klv, kwg, movegen, return_error};
 
 mod game_args;
-mod run_line;
 
 const LEXICON_LINES: usize = 2;
 
@@ -317,8 +316,6 @@ enum Task {
 #[command(arg(wolges::twin!(kbwg, "no-kbwg")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
-    #[command(flatten)]
-    digest: run_line::DigestArgs,
     #[arg(long, help = "the word graph is a kbwg")]
     #[arg(overrides_with = "kbwg_twin")]
     kbwg: bool,
@@ -330,22 +327,16 @@ struct Cli {
 
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
-    cli.digest.apply();
     let (check_mode, files) = match &cli.task {
         Task::Check(files) => (true, files),
         Task::Write(files) => (false, files),
     };
-    let kwg_bytes = run_line::read_input(&files.kwg)?;
-    let klv_bytes = run_line::read_input(&files.klv)?;
+    let kwg_bytes = wolges::whole_file::read_whole(&files.kwg)?;
+    let klv_bytes = wolges::whole_file::read_whole(&files.klv)?;
     let klv = klv::kbwg_from_bytes_alloc(klv_bytes.clone())?;
     let game_config = cli.game.make_game_config()?;
     game_config.check_klv(&klv)?;
     let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.clone(), cli.kbwg)?);
-    writeln!(
-        boxed_stdout_or_stderr(),
-        "{}",
-        run_line::run_line(&std::env::args_os().collect::<Vec<_>>())
-    )?;
     Ok(run(
         &kwg,
         &klv,
