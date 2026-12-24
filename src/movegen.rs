@@ -894,6 +894,7 @@ struct WorkingBuffer<G: LaneBits, const BAG_TERM: bool, S: BoardStore> {
     rack_tally_shadowr: [u8; MAX_ALPHABET_LEN], // for shadow_play_right
     anagrams_fit_config: bool,
     is_census: bool,
+    no_leaves: bool,
     room: endgame::Room, // the request's limit, and any growth it refused
 }
 
@@ -999,6 +1000,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> Clone for WorkingBuffer<G
             rack_tally_shadowl: self.rack_tally_shadowl,
             rack_tally_shadowr: self.rack_tally_shadowr,
             is_census: self.is_census,
+            no_leaves: self.no_leaves,
             anagrams_fit_config: self.anagrams_fit_config,
             room: self.room.copied(),
         }
@@ -1111,6 +1113,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> Clone for WorkingBuffer<G
         self.rack_tally_shadowr
             .clone_from(&source.rack_tally_shadowr);
         self.is_census = source.is_census;
+        self.no_leaves = source.no_leaves;
         self.anagrams_fit_config = source.anagrams_fit_config;
     }
 }
@@ -1259,6 +1262,7 @@ impl<G: LaneBits, const BAG_TERM: bool, S: BoardStore> WorkingBuffer<G, BAG_TERM
             rack_tally_shadowl: [0u8; MAX_ALPHABET_LEN],
             rack_tally_shadowr: [0u8; MAX_ALPHABET_LEN],
             is_census: false,
+            no_leaves: false,
             anagrams_fit_config: false,
             room,
         }
@@ -4401,6 +4405,7 @@ struct GenPlaceMovesParams<
     woadwage: &'a mut WoadwageScratch,
     spell: &'a mut SpellPart,
     is_census: bool, // real-before-blank descent for spell-once sheets
+    no_leaves: bool,
     threshold: i32,
     best_leave_values: &'a [i32], // by tiles played, the bonus included
 }
@@ -10093,7 +10098,8 @@ fn gen_woadwage_place_moves<
                 .game_config
                 .num_played_bonus(env.num_played) as i32
                 * equity::SCALE;
-        let leave_value = if LEAVES {
+        let leaves = LEAVES && !(env.params.no_leaves && env.params.threshold == i32::MIN);
+        let leave_value = if leaves {
             leave_value_of::<BAG_TERM, _>(
                 env.params.multi_leaves,
                 env.params.board_snapshot.klv,
@@ -10107,7 +10113,7 @@ fn gen_woadwage_place_moves<
             0
         };
         debug_assert!(
-            !LEAVES
+            !leaves
                 || env.left_bounds.is_empty()
                 || score + leave_value <= env.left_bounds[env.idx_left as usize]
         );
@@ -11408,6 +11414,7 @@ fn gen_place_moves_at_lean<
         woadwage: &mut working_buffer.woadwage,
         spell: &mut working_buffer.spell,
         is_census: working_buffer.is_census,
+        no_leaves: working_buffer.no_leaves,
         threshold,
         best_leave_values: &working_buffer.best_leave_values,
     };
@@ -14001,6 +14008,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             None => params,
         };
         self.working_buffer.is_census = is_census;
+        self.working_buffer.no_leaves = no_leaves;
         // a census walk counts its placements from its first (SpellPart)
         self.working_buffer.spell.placements = 0;
         self.gen_moves_filtered_lean_by_side(
@@ -14011,6 +14019,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             None,
         );
         self.working_buffer.is_census = false;
+        self.working_buffer.no_leaves = false;
         self.empty_klvs = empty_klvs;
     }
 
@@ -15719,6 +15728,7 @@ fn walk_jumbled_star_lanes<
                 woadwage: &mut working_buffer.woadwage,
                 spell: &mut working_buffer.spell,
                 is_census: working_buffer.is_census,
+                no_leaves: working_buffer.no_leaves,
                 threshold: first_threshold,
                 best_leave_values: &working_buffer.best_leave_values,
             },
@@ -15832,6 +15842,7 @@ fn walk_woadwage_star_lanes<
             woadwage: &mut working_buffer.woadwage,
             spell: &mut working_buffer.spell,
             is_census: working_buffer.is_census,
+            no_leaves: working_buffer.no_leaves,
             threshold: first_threshold,
             best_leave_values: &working_buffer.best_leave_values,
         };
@@ -15947,6 +15958,7 @@ fn walk_jumbled_woadwage_star_lanes<
                 woadwage: &mut working_buffer.woadwage,
                 spell: &mut working_buffer.spell,
                 is_census: working_buffer.is_census,
+                no_leaves: working_buffer.no_leaves,
                 threshold: first_threshold,
                 best_leave_values: &working_buffer.best_leave_values,
             },
@@ -17338,6 +17350,7 @@ fn kurnia_gen_raw_place_moves<
                     woadwage: &mut working_buffer.woadwage,
                     spell: &mut working_buffer.spell,
                     is_census: working_buffer.is_census,
+                    no_leaves: working_buffer.no_leaves,
                     threshold: i32::MIN,
                     best_leave_values: &working_buffer.best_leave_values,
                 },
