@@ -291,6 +291,14 @@ pub(crate) enum ViewCommand {
         #[arg(value_hint = clap::ValueHint::FilePath)]
         table: Option<std::path::PathBuf>,
     },
+    #[command(name = "winpct-here")]
+    WinpctHere {
+        #[arg(long, value_name = "SPREAD", allow_negative_numbers = true)]
+        changed: Option<i32>,
+        #[arg(long, value_name = "TABLE", value_parser = path())]
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        table: Option<std::path::PathBuf>,
+    },
     #[command(arg(wolges::twin!(grid, "no-grid")))]
     Hooks {
         #[arg(long)]

@@ -1586,6 +1586,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "say the side to move's win% at a spread (its score less the other's, in points) with BAG tiles in the bag and MY and OPP tiles on the side to move's and the other's racks, and at the changed spread too if given: from the win% table in FILE, else (none given, or no row for those counts) from the sigmoid, each line saying which",
             ),
             (
+                "winpct-here [--changed SPREAD] [--table FILE]",
+                "say winpct's answer for the position shown: the side to move's score less the other's, and the tiles in the bag and on each rack; the win% table is FILE's, else the side to move's bot's if it holds one, else the sigmoid is used",
+            ),
+            (
                 "value TILES...",
                 "say each leave's value in the leave values read",
             ),
@@ -5000,6 +5004,9 @@ impl Session {
                     table.as_deref(),
                     &mut std::io::stdout(),
                 );
+            }
+            Command::View(commands::ViewCommand::WinpctHere { changed, table }) => {
+                return self.winpct_here(*changed, table.as_deref(), &mut std::io::stdout());
             }
             Command::View(commands::ViewCommand::Value { tiles }) => {
                 return self.value(tiles, &mut std::io::stdout());

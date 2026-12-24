@@ -76,6 +76,37 @@ impl Session {
         Ok(())
     }
 
+    // winpct for the position shown: the spread and the tiles counted from the
+    // game, the table the file's, else the side to move's bot's if it has one
+    pub(super) fn winpct_here(
+        &mut self,
+        changed: Option<i32>,
+        table: Option<&std::path::Path>,
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        if self.game.is_none() {
+            return Err("no game: new first".into());
+        }
+        let turn = self.state.turn as usize;
+        let [_, _] = &self.state.players[..] else {
+            return Err("winpct-here: the table is for two players".into());
+        };
+        let (mover, other) = (&self.state.players[turn], &self.state.players[1 - turn]);
+        let spread = mover.score.descaled().raw() - other.score.descaled().raw();
+        let counts = (self.state.bag.len(), mover.rack.len(), other.rack.len());
+        let read = match table {
+            Some(path) => Some(std::sync::Arc::new(win_pct::WinPctTable::from_csv(
+                std::fs::File::open(path)?,
+            )?)),
+            None => match &self.players[turn] {
+                super::PlayerKind::Bot(bot) => bot.files.0.clone(),
+                _ => None,
+            },
+        };
+        win_pct::say(out, read.as_deref(), (spread, changed), counts)?;
+        Ok(())
+    }
+
     // each leave's value in the leave values read (by leaves), a line a leave
     pub(super) fn value(&mut self, args: &[String], out: &mut impl Write) -> error::Returns<()> {
         let alphabet = self.game_config.alphabet();
