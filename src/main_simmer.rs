@@ -323,7 +323,11 @@ fn simulate(
     // rebuild game state
     let mut game_state = game_state::GameState::new(game_config);
     if game_state.players.len() < scores.len() {
-        wolges::return_error!(format!("the question scores {} players", scores.len()));
+        wolges::return_error!(format!(
+            "the question scores {} {}",
+            scores.len(),
+            text::plural(scores.len(), "player", "players")
+        ));
     }
     for (i, &score) in scores.iter().enumerate() {
         game_state.players[i].score = equity::Equity::new(score);
@@ -369,8 +373,9 @@ fn simulate(
     let smaller_kwg_bytes = build::build_for_game(game_config, &vec_of_words)?;
     writeln!(
         std::io::stdout(),
-        "word_prune: {} bytes kwg",
-        smaller_kwg_bytes.len()
+        "word_prune: {} {} kwg",
+        smaller_kwg_bytes.len(),
+        text::plural(smaller_kwg_bytes.len(), "byte", "bytes")
     )?;
     let smaller_kwg = std::sync::Arc::new(kwg::Kwg::<kwg::Node24>::from_bytes_alloc(
         &smaller_kwg_bytes,
