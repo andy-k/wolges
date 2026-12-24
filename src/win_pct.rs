@@ -260,6 +260,29 @@ impl WinPctTable {
     }
 }
 
+// the mover's chance to win at a spread (in scaled points) with these tiles in
+// the bag and on the two racks: the table's if it has the row, else the
+// sigmoid's; true if the table's
+#[inline(always)]
+pub fn win_prob(
+    table: Option<&WinPctTable>,
+    spread: i32,
+    bag: usize,
+    my: usize,
+    opp: usize,
+) -> crate::error::Returns<(f64, bool)> {
+    if let Some(table) = table {
+        let points = crate::equity::Equity::new(spread).descaled().raw();
+        if let Some(win_prob) = table.get_opt(points, bag, my, opp)? {
+            return Ok((f64::from(win_prob), true));
+        }
+    }
+    Ok((
+        crate::simmer::win_prob_unfinished(spread, bag + my + opp),
+        false,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

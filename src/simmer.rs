@@ -2860,21 +2860,10 @@ where
                 .map(|player| player.rack.len())
                 .sum::<usize>();
 
-            if let Some(table) = table {
-                let my = self.game_state.players[self.initial_game_state.turn as usize]
-                    .rack
-                    .len();
-                let opp = racks_total - my;
-                if let Some(win_prob) = table.get_opt(
-                    equity::Equity::new(final_spread).descaled().raw(),
-                    bag,
-                    my,
-                    opp,
-                )? {
-                    return Ok(f64::from(win_prob));
-                }
-            }
-            win_prob_unfinished(final_spread, bag + racks_total)
+            let my = self.game_state.players[self.initial_game_state.turn as usize]
+                .rack
+                .len();
+            win_pct::win_prob(table, final_spread, bag, my, racks_total - my)?.0
         })
     }
 
