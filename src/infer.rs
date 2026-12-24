@@ -195,9 +195,15 @@ pub fn build_sheet_spell_once<
     play_scorer::fill_cross_words(board_snapshot, blank_deltas);
     let num_crossed = blank_deltas.len();
     let dim = game_config.board_layout().dim();
-    blank_deltas.resize(num_crossed + dim.rows.max(dim.cols) as usize, (0, 0));
-    let (cross, placed) = blank_deltas.split_at_mut(num_crossed);
-    let mut variants = census::BlankScratch::empty();
+    let num_placed = dim.rows.max(dim.cols) as usize;
+    // only Woadwage's walk scores a play as the recount does, and only its
+    // plays are many enough to keep floors for
+    let walk_scores = matches!(game_config.game_rules(), game_config::GameRules::Woadwage);
+    let num_floors = if walk_scores { lat.len() } else { 0 };
+    blank_deltas.resize(num_crossed + num_placed + num_floors, (0, i32::MIN));
+    let (cross, rest) = blank_deltas.split_at_mut(num_crossed);
+    let (placed, floors) = rest.split_at_mut(num_placed);
+    let mut variants = census::BlankScratch::new(floors);
     // the snapshot holds no tables, so the lean arm alone runs it
     move_generator.gen_census_sheet_lean(
         &params,
@@ -224,15 +230,30 @@ pub fn build_sheet_spell_once<
                     word,
                     placed,
                 );
-                if let Err(error) = census::record_blank_variants(
-                    lat,
-                    sheet,
-                    equity::Equity::new(real_score + adjustment),
-                    &mut placed[..num_placed],
-                    unseen_tally,
-                    num_blanks_eff,
-                    &mut variants,
-                ) {
+                let real_score = equity::Equity::new(real_score + adjustment);
+                let placed = &mut placed[..num_placed];
+                let recorded = if walk_scores {
+                    census::record_blank_variants::<true>(
+                        lat,
+                        sheet,
+                        real_score,
+                        placed,
+                        unseen_tally,
+                        num_blanks_eff,
+                        &mut variants,
+                    )
+                } else {
+                    census::record_blank_variants::<false>(
+                        lat,
+                        sheet,
+                        real_score,
+                        placed,
+                        unseen_tally,
+                        num_blanks_eff,
+                        &mut variants,
+                    )
+                };
+                if let Err(error) = recorded {
                     failure = Some(error);
                 }
                 false // never keep the move
