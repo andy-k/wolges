@@ -2402,7 +2402,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         FootprintScratch { acc, t }: FootprintScratch<'_>,
     ) -> (i64, bool) {
         let c = score + self.other_twice;
-        let stuck = -i64::from(equity::ENDGAME_PENALTY_BASE) - left_twice;
+        let stuck = -i64::from(10 * equity::SCALE) - left_twice;
         let mut v = i64::MAX;
         for ((x, &o), &k) in t.0.iter_mut().zip(&self.going_out.0).zip(&changed.0) {
             *x = o & !k;
@@ -2497,7 +2497,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         {
             return None;
         }
-        let stuck = -i64::from(equity::ENDGAME_PENALTY_BASE) - kept_twice;
+        let stuck = -i64::from(10 * equity::SCALE) - kept_twice;
         let (rows, cols) = zone_lanes_on_board(dim, &choice.footprint.zone);
         // the mover's outs after it, best first, by score and zone
         outs.clear();
@@ -7565,7 +7565,7 @@ mod tests {
             return c;
         }
         let left_twice = twice(first.board_snapshot.game_config, first.left(choice));
-        let stuck = -i64::from(equity::ENDGAME_PENALTY_BASE) - left_twice;
+        let stuck = -i64::from(10 * equity::SCALE) - left_twice;
         let mut v = match outs.first() {
             Some(&(best, _)) => c + best,
             None => s_m + stuck,
@@ -7694,7 +7694,7 @@ mod tests {
             return Some(c);
         }
         let kept_twice = twice(game_config, &scratch.kept);
-        let stuck = -i64::from(equity::ENDGAME_PENALTY_BASE) - kept_twice;
+        let stuck = -i64::from(10 * equity::SCALE) - kept_twice;
         gen_plays(
             &mut scratch.generator,
             board_snapshot,

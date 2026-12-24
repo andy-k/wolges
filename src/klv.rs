@@ -1384,7 +1384,7 @@ impl MultiLeaves {
         alphabet_score: AlphabetScore,
         play_out_bonus: i32,
     ) {
-        self.leave_values[0] = -equity::ENDGAME_PENALTY_BASE;
+        self.leave_values[0] = -10 * equity::SCALE;
         for &tile in &self.unique_tiles {
             let penalty = -2 * i32::from(alphabet_score(tile)) * equity::SCALE;
             let &MultiLeavesDigit { count, place_value } = &self.digits[tile as usize];
