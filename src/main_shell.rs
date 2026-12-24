@@ -103,12 +103,22 @@ fn main() -> error::MainReturns {
     let terminal = std::io::stdin().is_terminal();
     let prompt = if terminal { ">> " } else { "" };
     // at a terminal, a sim or an endgame runs as a job, saying what it finds
-    // above the prompt, through the line editor
+    // above the prompt, through the line editor, on a thread of its own, in
+    // the order said: the editor takes it only while it reads a line, and the
+    // shell says a bot's move as it comes, whether or not a line is read
     let printer: Option<shell_session::Printer> = match terminal {
         true => {
             let mut printer = rl.create_external_printer()?;
+            let (said, to_say) = std::sync::mpsc::channel::<String>();
+            std::thread::spawn(move || {
+                for text in to_say {
+                    if printer.print(text).is_err() {
+                        break;
+                    }
+                }
+            });
             Some(std::sync::Arc::new(std::sync::Mutex::new(move |text| {
-                Ok(printer.print(text)?)
+                Ok(said.send(text)?)
             })))
         }
         false => None,
