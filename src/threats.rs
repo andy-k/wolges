@@ -238,40 +238,24 @@ impl ThreatLane {
 }
 
 enum ThreatPass<'f> {
-    Lanes(
-        (u128, u128),
-        std::ops::Range<u64>,
-        &'f mut movegen::PoolPart,
-    ),
+    Lanes((u128, u128)),
     Through(usize),
-    Top(
-        (u128, u128),
-        std::ops::Range<u64>,
-        &'f mut movegen::PoolFloor,
-    ),
+    Top((u128, u128), &'f mut movegen::PoolFloor),
 }
 
 // jumbled: the lanes walked twice, every play then the top count
 struct ThreatWalk {
     lane: usize,
-    from: u64,
-    size: u64,
-    seen: u64,
     top: ThreatTop,
     floor: movegen::PoolFloor,
-    part: movegen::PoolPart,
 }
 
 impl ThreatWalk {
     fn new(top: ThreatTop, lane: usize) -> Self {
         Self {
             lane,
-            from: 0,
-            size: 1,
-            seen: 0,
             top,
             floor: Default::default(),
-            part: Default::default(),
         }
     }
 }
@@ -1136,9 +1120,9 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
         tables: &ThreatsTables<'_, N, L>,
         pass: ThreatPass,
         top: &mut ThreatTop,
-    ) -> Option<u64> {
+    ) -> Option<()> {
         if self.pool.is_empty() {
-            return Some(0);
+            return Some(());
         }
         let board_snapshot = movegen::BoardSnapshot::new(
             &self.board_tiles,
@@ -1199,7 +1183,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                 held = top.offer((down, lane, idx, word), score, id);
             }
         };
-        let seen = match pass {
+        match pass {
             ThreatPass::Through(at) => {
                 self.move_generator.pool_plays_spans_through_top(
                     &board_snapshot,
@@ -1208,42 +1192,46 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                     most,
                     found,
                 );
-                0
             }
-            // a window of n multisets walks at most n blank choices
-            ThreatPass::Lanes(lanes, window, part) if jumbled && aggregate => {
-                let budget = window.end - window.start;
-                self.move_generator.pool_plays_best_part(
+            ThreatPass::Lanes(lanes) if jumbled && aggregate => {
+                self.move_generator.pool_plays_best_window(
                     &board_snapshot,
                     &self.pool,
-                    movegen::PoolWindow { lanes, window },
-                    budget,
-                    (&mut self.lists, part),
+                    lanes,
+                    0..u64::MAX,
+                    &mut self.lists,
                     found,
-                )
+                );
             }
-            ThreatPass::Lanes(lanes, window, _) => self.move_generator.pool_plays_window(
-                &board_snapshot,
-                &self.pool,
-                lanes,
-                window,
-                None,
-                found,
-            ),
-            ThreatPass::Top(lanes, window, floor) => self.move_generator.pool_plays_top_window(
-                &board_snapshot,
-                &self.pool,
-                movegen::PoolWindow { lanes, window },
-                most,
-                (&mut self.lists, floor),
-                found,
-            ),
-        };
-        (held && !self.move_generator.out_of_memory()).then_some(seen)
+            ThreatPass::Lanes(lanes) => {
+                self.move_generator.pool_plays_window(
+                    &board_snapshot,
+                    &self.pool,
+                    lanes,
+                    0..u64::MAX,
+                    None,
+                    found,
+                );
+            }
+            ThreatPass::Top(lanes, floor) => {
+                self.move_generator.pool_plays_top_window(
+                    &board_snapshot,
+                    &self.pool,
+                    movegen::PoolWindow {
+                        lanes,
+                        window: 0..u64::MAX,
+                    },
+                    most,
+                    (&mut self.lists, floor),
+                    found,
+                );
+            }
+        }
+        (held && !self.move_generator.out_of_memory()).then_some(())
     }
 
     // the walk under way, lane by lane, till the deadline (none: to its end),
-    // the clock read by now (in milliseconds) after each piece of a lane:
+    // the clock read by now (in milliseconds) after each lane:
     // where every play is listed, the reach of each multiset built, a lane at
     // a time; once the walk is done, the plays it kept. The time it reached,
     // none where there is no walk or no memory to go on
@@ -1345,13 +1333,6 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             } else {
                 (0, 1 << (lane - rows))
             };
-            let size = if deadline.is_some() {
-                walk.size
-            } else {
-                u64::MAX
-            };
-            let to = walk.from.saturating_add(size);
-            let before = at;
             let mut top = std::mem::replace(
                 &mut walk.top,
                 ThreatTop {
@@ -1361,60 +1342,46 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                 },
             );
             let pass = if walk.lane < self.lanes {
-                ThreatPass::Lanes(lanes, walk.from..to, &mut walk.part)
+                ThreatPass::Lanes(lanes)
             } else {
-                ThreatPass::Top(lanes, walk.from..to, &mut walk.floor)
+                ThreatPass::Top(lanes, &mut walk.floor)
             };
-            let seen = self.snapshot_walk(tables, pass, &mut top);
+            let walked_lane = self.snapshot_walk(tables, pass, &mut top);
             walk.top = top;
-            match seen {
-                Some(seen) => walk.seen = seen,
-                None => {
-                    self.out_of_memory = true;
-                    self.walk = Some(walk);
-                    break;
-                }
+            if walked_lane.is_none() {
+                self.out_of_memory = true;
+                self.walk = Some(walk);
+                break;
             }
             walked = true;
-            if let Some(deadline) = deadline {
+            if deadline.is_some() {
                 at = now();
-                let fits = (deadline - at).max(0.0) / 8.0 / (at - before).max(f64::MIN_POSITIVE);
-                walk.size =
-                    ((walk.size as f64 * fits) as u64).clamp(1, walk.size.saturating_mul(2));
             }
-            let stopped = walk.part.stopped_at();
-            if walk.seen <= to && stopped.is_none() {
-                if !self.all_listed && walk.lane < self.lanes {
-                    let cols = self.cols;
-                    let at = |along: usize| {
-                        if lane < rows {
-                            lane * cols + along
-                        } else {
-                            along * cols + (lane - rows)
-                        }
-                    };
-                    let stride = cols.max(rows);
-                    match self.lane.drained(at, stride) {
-                        Some(reached) if self.lanes_reach.try_reserve(1).is_ok() => {
-                            self.lanes_reach.push(reached);
-                        }
-                        _ => {
-                            self.out_of_memory = true;
-                            self.walk = Some(walk);
-                            break;
-                        }
+            if !self.all_listed && walk.lane < self.lanes {
+                let cols = self.cols;
+                let at = |along: usize| {
+                    if lane < rows {
+                        lane * cols + along
+                    } else {
+                        along * cols + (lane - rows)
+                    }
+                };
+                let stride = cols.max(rows);
+                match self.lane.drained(at, stride) {
+                    Some(reached) if self.lanes_reach.try_reserve(1).is_ok() => {
+                        self.lanes_reach.push(reached);
+                    }
+                    _ => {
+                        self.out_of_memory = true;
+                        self.walk = Some(walk);
+                        break;
                     }
                 }
-                walk.lane += 1;
-                walk.from = 0;
-                walk.seen = 0;
-                walk.size = 1;
-                // a lane's lists cleared, their room kept for the next: held
-                // end to end, that room is the largest one lane's lists
-                self.lists.clear();
-            } else {
-                walk.from = stopped.unwrap_or(to);
             }
+            walk.lane += 1;
+            // a lane's lists cleared, their room kept for the next: held end
+            // to end, that room is the largest one lane's lists
+            self.lists.clear();
             self.walk = Some(walk);
         }
         let to = if deadline.is_some() { at } else { now() };
@@ -1553,9 +1520,6 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
         let walked = match &self.walk {
             // every lane walked, reach not yet built
             Some(walk) if walk.lane == self.walk_passes() => 1.0 - 1e-9,
-            Some(walk) if walk.seen > 0 => {
-                (walk.lane as f64 + walk.from as f64 / walk.seen as f64) / passes
-            }
             Some(walk) => walk.lane as f64 / passes,
             None if !self.all_listed => 0.0,
             None => 1.0,
