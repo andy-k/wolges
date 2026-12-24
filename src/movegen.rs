@@ -11610,17 +11610,18 @@ fn designate(
 impl LaneCensus {
     #[inline(always)]
     fn new(nibbles: bool, lanes: usize) -> Self {
-        const SLOTS: usize = 1 << 10;
-        Self {
+        let mut census = Self {
             nibbles,
             lanes,
-            shift: 64 - SLOTS.trailing_zeros(),
-            keys: vec![0; SLOTS],
-            best: vec![NO_PLAY; SLOTS * lanes],
+            shift: 0,
+            keys: Vec::new(),
+            best: Vec::new(),
             used: 0,
             grown_from: (Vec::new(), Vec::new()),
             deltas: Vec::new(),
-        }
+        };
+        census.grow();
+        census
     }
 
     // emptied, for a census of these keys and lanes, its slots' memory kept
@@ -11669,10 +11670,11 @@ impl LaneCensus {
         *best = (*best).max(score);
     }
 
-    // twice the slots, each multiset moved to its slot there
+    // the fewest slots that keep one more multiset under half full, each
+    // multiset moved to its slot there
     #[inline(never)]
     fn grow(&mut self) {
-        let slots = self.keys.len() * 2;
+        let slots = (2 * (self.used + 1)).next_power_of_two();
         let (mut keys, mut best) = std::mem::take(&mut self.grown_from);
         std::mem::swap(&mut keys, &mut self.keys);
         std::mem::swap(&mut best, &mut self.best);
@@ -11680,7 +11682,7 @@ impl LaneCensus {
         self.keys.resize(slots, 0);
         self.best.clear();
         self.best.resize(slots * self.lanes, NO_PLAY);
-        self.shift -= 1;
+        self.shift = u64::BITS - slots.trailing_zeros();
         for (from, &key) in keys.iter().enumerate() {
             if key != 0 {
                 let at = self.slot_of(key);
