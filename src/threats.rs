@@ -659,13 +659,14 @@ pub struct Threats<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool
 }
 
 // a step of a question: when the racks stop being counted exactly and drawn
-// instead (none: never), when the step's time ends (none: no end), whether it
-// weighs at all, how many of the best plays its answer lists (none: as many as
-// the question was asked), and the square they all place a tile on, as its row
-// and column (none: any)
-pub struct ThreatsStep {
+// instead (none: never), when the step's time ends (none: no end), a flag that
+// stops it once set (none: none), whether it weighs at all, how many of the
+// best plays its answer lists (none: as many as the question was asked), and
+// the square they all place a tile on, as its row and column (none: any)
+pub struct ThreatsStep<'s> {
     pub half: Option<f64>,
     pub deadline: Option<f64>,
+    pub stop: Option<&'s std::sync::atomic::AtomicBool>,
     pub weigh: bool,
     pub count: Option<usize>,
     pub square: Option<[usize; 2]>,
@@ -1230,15 +1231,15 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
         (held && !self.move_generator.out_of_memory()).then_some(())
     }
 
-    // the walk under way, lane by lane, till the deadline (none: to its end),
-    // the clock read by now (in milliseconds) after each lane:
-    // where every play is listed, the reach of each multiset built, a lane at
-    // a time; once the walk is done, the plays it kept. The time it reached,
-    // none where there is no walk or no memory to go on
+    // the walk under way, lane by lane, till the deadline (none: to its end)
+    // or the stop is set, the clock read by now (in milliseconds) after each
+    // lane: where every play is listed, the reach of each multiset built, a
+    // lane at a time; once the walk is done, the plays it kept. The time it
+    // reached, none where there is no walk or no memory to go on
     pub fn walk_lanes<N: kwg::Node, L: kwg::Node>(
         &mut self,
         tables: &ThreatsTables<'_, N, L>,
-        deadline: Option<f64>,
+        (deadline, stop): (Option<f64>, Option<&std::sync::atomic::AtomicBool>),
         now: &impl Fn() -> f64,
     ) -> Option<f64> {
         if self.walk.is_none() || self.out_of_memory {
@@ -1250,7 +1251,10 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
         let mut at = from;
         let mut walked = false;
         while let Some(mut walk) = self.walk.take() {
-            if walked && deadline.is_some_and(|deadline| at >= deadline) {
+            if walked
+                && (deadline.is_some_and(|deadline| at >= deadline)
+                    || stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)))
+            {
                 self.walk = Some(walk);
                 break;
             }
@@ -1399,16 +1403,18 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
     pub fn step<N: kwg::Node, L: kwg::Node>(
         &mut self,
         tables: &ThreatsTables<'_, N, L>,
-        step: ThreatsStep,
+        step: ThreatsStep<'_>,
         now: &impl Fn() -> f64,
     ) -> error::Returns<ThreatsAnswer<'_>> {
         let ThreatsStep {
             half,
             deadline,
+            stop,
             weigh,
             count,
             square,
         } = step;
+        let stopped = || stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed));
         if let Some(page) = self.page.take() {
             self.retire_top(page);
         }
@@ -1438,12 +1444,13 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             self.new_walk(most, 0);
         }
         let walked_to = if weigh {
-            self.walk_lanes(tables, deadline, now)
+            self.walk_lanes(tables, (deadline, stop), now)
         } else {
             None
         };
-        let weigh =
-            weigh && walked_to.is_none_or(|to| deadline.is_none_or(|deadline| to < deadline));
+        let weigh = weigh
+            && !stopped()
+            && walked_to.is_none_or(|to| deadline.is_none_or(|deadline| to < deadline));
         let whole = self.all_listed && !self.jumbled && self.kept.len() as u64 == self.count;
         let mut refused = false;
         if self.all_listed {
@@ -1456,7 +1463,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                 rack_size: self.rack_size,
             };
             let from = self.counted;
-            while weigh && self.counted < self.racks.len() {
+            while weigh && self.counted < self.racks.len() && !stopped() {
                 let r = self.counted - from;
                 if r.is_multiple_of(16) && r > 0 && half.is_some_and(|half| now() >= half) {
                     break;
@@ -1492,6 +1499,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                     refused = true;
                 }
                 while rest_chance > 0.0
+                    && !stopped()
                     && !(samples.is_multiple_of(16)
                         && samples > 0
                         && deadline.is_some_and(|deadline| now() >= deadline))
@@ -1600,13 +1608,16 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
         now: &impl Fn() -> f64,
     ) -> error::Returns<ThreatsAnswer<'_>> {
         self.new_walk(self.count_asked.unwrap_or(usize::MAX), 0);
-        let listed = self.walk_lanes(tables, None, now).unwrap_or_else(now);
+        let listed = self
+            .walk_lanes(tables, (None, None), now)
+            .unwrap_or_else(now);
         let half = deadline.map(|deadline| listed + (deadline - listed).max(0.0) / 2.0);
         self.step(
             tables,
             ThreatsStep {
                 half,
                 deadline,
+                stop: None,
                 weigh: true,
                 count: None,
                 square,
@@ -2106,6 +2117,7 @@ mod tests {
                 let step = ThreatsStep {
                     half,
                     deadline,
+                    stop: None,
                     weigh,
                     count,
                     square,
@@ -2155,6 +2167,33 @@ mod tests {
     }
 
     type RackPlays = Vec<((bool, i8, i8, Vec<u8>), i32, f64)>;
+
+    // a step whose stop is set walks a lane and weighs nothing; the next, its
+    // stop clear, goes on to the answer once gives
+    #[test]
+    fn threats_step_stops_once_its_flag_is_set() {
+        let asked = Asked::new(&[S, S, B, D, F, G, H, I, J], &[0, 0, I, I, I, I, I]);
+        let mut whole = asked.threats(nothing_known(), None, 0).unwrap();
+        let whole = asked.with_tables(|tables| {
+            text_of(&whole.once(tables, (None, None), &|| 0.0).unwrap(), false)
+        });
+        let mut threats = asked.threats(nothing_known(), None, 0).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        asked.with_tables(|tables| {
+            let step = |stop| ThreatsStep {
+                half: None,
+                deadline: None,
+                stop,
+                weigh: true,
+                count: None,
+                square: None,
+            };
+            let stopped = threats.step(tables, step(Some(&stop)), &|| 0.0).unwrap();
+            assert!(!stopped.exact && stopped.walked < 1.0 && stopped.covered == 0.0);
+            let answer = threats.step(tables, step(None), &|| 0.0).unwrap();
+            assert_eq!(text_of(&answer, false), whole);
+        });
+    }
 
     // every rack the opponent may hold from the tiles unseen, each with its
     // chance, its plays found by the move generator rack by rack: each play's
