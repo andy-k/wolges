@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{bites, equity, error, fash, kwg, movegen, zone};
+use super::{bites, endgame::BigInt, equity, error, fash, kwg, movegen, zone};
 use crate::simmer::each_draw_with;
 
 #[inline(always)]
@@ -178,202 +178,6 @@ impl Threats {
     }
 }
 
-// an integer as wide as it needs to be: small while it fits an i128 (limbs
-// empty), else two's complement in u64 limbs, the least first, with no top
-// limb that only repeats the sign of the one below (small then 0)
-#[derive(PartialEq, Eq)]
-pub struct BigInt {
-    small: i128,
-    limbs: Vec<u64>,
-}
-
-impl Clone for BigInt {
-    fn clone(&self) -> Self {
-        Self {
-            small: self.small,
-            limbs: self.limbs.clone(),
-        }
-    }
-
-    fn clone_from(&mut self, source: &Self) {
-        self.small = source.small;
-        self.limbs.clone_from(&source.limbs);
-    }
-}
-
-impl From<i128> for BigInt {
-    fn from(small: i128) -> Self {
-        Self {
-            small,
-            limbs: Vec::new(),
-        }
-    }
-}
-
-impl Ord for BigInt {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        use std::cmp::Ordering::{Greater, Less};
-        match (self.limbs.is_empty(), other.limbs.is_empty()) {
-            (true, true) => self.small.cmp(&other.small),
-            (true, false) => [Less, Greater][(other.sign() & 1) as usize],
-            (false, true) => [Greater, Less][(self.sign() & 1) as usize],
-            (false, false) => {
-                let negative = self.sign();
-                let by_len = self.limbs.len().cmp(&other.limbs.len());
-                (other.sign().cmp(&negative))
-                    .then(if negative == 0 {
-                        by_len
-                    } else {
-                        by_len.reverse()
-                    })
-                    .then_with(|| self.limbs.iter().rev().cmp(other.limbs.iter().rev()))
-            }
-        }
-    }
-}
-
-impl PartialOrd for BigInt {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-// every bit set where limbs end negative, else none
-#[inline(always)]
-fn sign_of(limbs: &[u64]) -> u64 {
-    limbs.last().map_or(0, |&top| ((top as i64) >> 63) as u64)
-}
-
-impl BigInt {
-    fn zero() -> Self {
-        0.into()
-    }
-
-    // a times m
-    fn product(a: &Self, m: i128) -> Self {
-        let mut big = Self::zero();
-        big.add_product(a, m);
-        big
-    }
-
-    #[inline(always)]
-    fn sign(&self) -> u64 {
-        sign_of(&self.limbs)
-    }
-
-    // small moved into limbs, where it is not there already
-    fn spill(&mut self) {
-        if self.limbs.is_empty() {
-            let small = std::mem::take(&mut self.small);
-            self.limbs.extend([small as u64, (small >> 64) as u64]);
-        }
-    }
-
-    // the limbs with no top limb that repeats the sign below, back in small
-    // where they fit it
-    fn trim(&mut self) {
-        while let Some(&top) = self.limbs.last() {
-            let len = self.limbs.len();
-            if top != sign_of(&self.limbs[..len - 1]) {
-                break;
-            }
-            self.limbs.pop();
-        }
-        if self.limbs.len() <= 2 {
-            let high = self.limbs.get(1).map_or(self.sign(), |&high| high);
-            let low = self.limbs.first().map_or(0, |&low| low);
-            self.small = i128::from(high as i64) << 64 | i128::from(low);
-            self.limbs.clear();
-        }
-    }
-
-    // self plus a times m: in small while the checked product and sum fit,
-    // else in as many limbs as the sum can need, a part subtracted added as
-    // its complement plus one
-    fn add_product(&mut self, a: &Self, m: i128) {
-        if self.limbs.is_empty()
-            && a.limbs.is_empty()
-            && let Some(sum) = (a.small.checked_mul(m)).and_then(|p| self.small.checked_add(p))
-        {
-            self.small = sum;
-            return;
-        }
-        self.spill();
-        let a_small = [a.small as u64, (a.small >> 64) as u64];
-        let a_limbs = if a.limbs.is_empty() {
-            &a_small[..]
-        } else {
-            &a.limbs[..]
-        };
-        let len = self.limbs.len().max(a_limbs.len() + 2) + 1;
-        self.limbs.resize(len, self.sign());
-        let a_sign = sign_of(a_limbs);
-        let negative = m < 0;
-        let flip = 0u64.wrapping_sub(u64::from(negative));
-        let m = m.unsigned_abs();
-        for (shift, factor) in [(0, m as u64), (1, (m >> 64) as u64)] {
-            if factor == 0 {
-                continue;
-            }
-            let (mut carry, mut sum_carry) = (0u64, negative);
-            let from_a = a_limbs.iter().copied().chain(std::iter::repeat(a_sign));
-            for (to, limb) in self.limbs[shift..].iter_mut().zip(from_a) {
-                let wide = u128::from(limb) * u128::from(factor) + u128::from(carry);
-                carry = (wide >> 64) as u64;
-                let (sum, over) = to.overflowing_add(wide as u64 ^ flip);
-                let (sum, over_again) = sum.overflowing_add(u64::from(sum_carry));
-                *to = sum;
-                sum_carry = over | over_again;
-            }
-        }
-        self.trim();
-    }
-}
-
-// a draw's ways (never negative) times n choose k, as ways times n choose i
-// becomes ways times n choose i + 1 by times n - i, then over i + 1 (exact):
-// in small while the checked product fits, else in limbs
-impl crate::simmer::DrawWays for BigInt {
-    fn times_choose(mut self, n: u8, k: u8) -> Self {
-        let k = u64::from(k.min(n - k));
-        let mut i = 0;
-        while i < k && self.limbs.is_empty() {
-            match self.small.checked_mul(i128::from(u64::from(n) - i)) {
-                Some(product) => {
-                    self.small = product / i128::from(i + 1);
-                    i += 1;
-                }
-                None => self.spill(),
-            }
-        }
-        for i in i..k {
-            let mut carry = 0u64;
-            for limb in &mut self.limbs {
-                let wide = u128::from(*limb) * u128::from(u64::from(n) - i) + u128::from(carry);
-                *limb = wide as u64;
-                carry = (wide >> 64) as u64;
-            }
-            self.limbs.extend([carry, 0]);
-            let mut rest = 0u128;
-            for limb in self.limbs.iter_mut().rev() {
-                let wide = rest << 64 | u128::from(*limb);
-                *limb = (wide / u128::from(i + 1)) as u64;
-                rest = wide % u128::from(i + 1);
-            }
-            while self.limbs.len() > 2
-                && self.limbs.last() == Some(&0)
-                && self.limbs[self.limbs.len() - 2] >> 63 == 0
-            {
-                self.limbs.pop();
-            }
-        }
-        if !self.limbs.is_empty() {
-            self.trim();
-        }
-        self
-    }
-}
-
 // each draw of k tiles from tally (each_draw_with), with its ways, in out
 fn each_draw(
     tally: &[u8],
@@ -398,7 +202,7 @@ struct Draws {
 impl Draws {
     fn new(alphabet: &crate::alphabet::Alphabet, unseen: &[u8], bag_size: u8) -> Self {
         let mut each = Vec::new();
-        each_draw(unseen, bag_size, 0, &mut Vec::new(), 1.into(), &mut each);
+        each_draw(unseen, bag_size, 0, &mut Vec::new(), 1i8.into(), &mut each);
         let mut ways = BigInt::zero();
         for (_, w) in &each {
             ways.add_product(w, 1);
@@ -597,7 +401,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
             Draws {
                 each: Vec::new(),
                 theirs: Vec::new(),
-                ways: 1.into(),
+                ways: 1i8.into(),
                 scores: Vec::new(),
             }
         };
@@ -1001,9 +805,9 @@ mod tests {
     #[test]
     fn each_draw_counts_every_way() {
         let tally = [1u8, 3, 0, 2, 4];
-        for (k, want) in (0..).zip([1, 10, 45, 120, 210, 252, 210]) {
+        for (k, want) in (0..).zip([1i128, 10, 45, 120, 210, 252, 210]) {
             let mut out = Vec::new();
-            each_draw(&tally, k, 0, &mut Vec::new(), 1.into(), &mut out);
+            each_draw(&tally, k, 0, &mut Vec::new(), 1i8.into(), &mut out);
             let mut ways = BigInt::zero();
             for (_, w) in &out {
                 ways.add_product(w, 1);
@@ -1080,7 +884,7 @@ mod tests {
             let best = progress.step(usize::MAX).unwrap();
             let ways = ways.bytes().fold(BigInt::zero(), |sum, digit| {
                 let mut sum = BigInt::product(&sum, 10);
-                sum.add_product(&1.into(), (digit - b'0').into());
+                sum.add_product(&1i8.into(), (digit - b'0').into());
                 sum
             });
             let value = BigInt::product(&ways, top.equity.raw().into());
@@ -1158,7 +962,7 @@ mod tests {
             bag_size as u8,
             0,
             &mut Vec::new(),
-            1.into(),
+            1i8.into(),
             &mut each,
         );
         let mut ways = BigInt::zero();
@@ -1281,7 +1085,7 @@ mod tests {
         let unseen = f.tally(&[1, 20, 20]);
         let bag = 1;
         let draws = Draws::new(f.gc.alphabet(), &unseen, bag as u8);
-        assert!(draws.ways == 3.into());
+        assert!(draws.ways == 3i8.into());
         let (_, want) = every_play_valued(&f, &rack, &unseen, bag);
         gen_all(&mut mg, &snap, &rack, 0).unwrap();
         let mut plays = std::mem::take(&mut mg.plays);
@@ -1957,7 +1761,7 @@ mod tests {
         let vocab = f.vocab();
         let p = best_play(&mut mg, &f.snap(&vocab), &rack, 0, &unseen, 1).unwrap();
         assert!(p == plays[0].play);
-        let ways = BigInt::from(8);
+        let ways = BigInt::from(8i8);
         assert!(
             values
                 .iter()

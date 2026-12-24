@@ -3022,7 +3022,7 @@ impl Session {
             rows.len(),
             text::plural(total, "move", "moves"),
             text::plural(splits, "split", "splits"),
-            text::plural(deals, "deal", "deals")
+            text::plural(deals.clone(), "deal", "deals")
         )?;
         for (at, row) in rows.iter().enumerate() {
             let margin = (row.expected_margin).map_or_else(|| "-".to_string(), |m| m.to_string());
@@ -3175,7 +3175,7 @@ impl Session {
                 "{:>3}. opponent {}: {ways} {}, margin {margin}, win% {:.4}",
                 at + 1,
                 self.rack_text(1 - mover, tiles),
-                text::plural(*ways, "deal", "deals"),
+                text::plural(ways.clone(), "deal", "deals"),
                 rows.wins[at] * 100.0,
             )?;
             for draw in rows.draws.get(at).into_iter().flatten() {
@@ -3184,7 +3184,7 @@ impl Session {
                     "       draws {}: {} {}, margin {}, win% {:.4}",
                     self.rack_text(mover, &draw.tiles),
                     draw.ways,
-                    text::plural(draw.ways, "deal", "deals"),
+                    text::plural(draw.ways.clone(), "deal", "deals"),
                     draw.margin,
                     draw.win * 100.0,
                 )?;
@@ -3248,7 +3248,8 @@ impl Session {
                     if place >= to {
                         return false;
                     }
-                    listed.push((first.to_vec(), rest.to_vec(), told * deals, place));
+                    let orders = endgame::BigInt::product(deals, told.into());
+                    listed.push((first.to_vec(), rest.to_vec(), orders, place));
                     true
                 });
                 done.map(|done| (done, class, total, listed, (at, won, bag_orders)))
@@ -3288,7 +3289,7 @@ impl Session {
             writeln!(
                 out,
                 "of {bag_orders} bag {}: won {} adversarial, {} cooperative",
-                text::plural(bag_orders, "order", "orders"),
+                text::plural(bag_orders.clone(), "order", "orders"),
                 halved(adversarial),
                 halved(cooperative),
             )?;
@@ -14339,7 +14340,10 @@ pub(crate) mod tests {
             .sum::<u64>();
         let searches = &session.kept_endgame.as_ref().unwrap().searches;
         let (_, search) = searches.iter().find(|(its, _)| its.is_none()).unwrap();
-        assert_eq!(deals, search.splits().1, "{said}");
+        assert!(
+            endgame::BigInt::from(i128::from(deals)) == search.splits().1,
+            "{said}"
+        );
     }
 
     #[test]
@@ -14381,7 +14385,8 @@ pub(crate) mod tests {
         let (_, search) = searches.iter_mut().find(|(its, _)| its.is_none()).unwrap();
         let class = search.draw_class(&best);
         assert_eq!(told(&all).len(), search.class_count(class), "{all}");
-        assert_eq!(told(&all).iter().sum::<u64>(), search.bag_orders(), "{all}");
+        let orders = endgame::BigInt::from(i128::from(told(&all).iter().sum::<u64>()));
+        assert!(orders == search.bag_orders(), "{all}");
         assert!(!all.contains("not walked"), "{all}");
         said.lock().unwrap().clear();
         run_here(

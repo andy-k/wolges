@@ -2056,7 +2056,7 @@ fn solve_position<N: kwg::Node>(
                  unseen {} (current score {score_diff:+})",
                 text::plural(bag_size, "tile", "tiles"),
                 text::plural(splits, "split", "splits"),
-                text::plural(deals, "deal", "deals"),
+                text::plural(deals.clone(), "deal", "deals"),
                 oppo_rack.len(),
                 text::plural(oppo_rack.len(), "tile", "tiles"),
             )?;
