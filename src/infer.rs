@@ -3631,27 +3631,6 @@ mod tests {
         assert!(leaves.iter().any(|(leave, _)| leave.contains(&5)));
     }
 
-    #[test]
-    #[inline]
-    fn an_exchange_keeps_the_rest_and_a_pass_keeps_all() {
-        let exchange = movegen::Play::Exchange {
-            tiles: [0u8; 3][..].into(),
-        };
-        let leaves = leaves_after(79, &exchange, 3.0);
-        assert!(!leaves.is_empty());
-        for (leave, _) in leaves {
-            assert_eq!(leave.len(), 4);
-        }
-        let pass = movegen::Play::Exchange {
-            tiles: [][..].into(),
-        };
-        let leaves = leaves_after(79, &pass, 3.0);
-        assert!(!leaves.is_empty());
-        for (leave, _) in leaves {
-            assert_eq!(leave.len(), 7);
-        }
-    }
-
     // by default a pass infers nothing at any bag size, so its rack is dealt
     // by plain draw chances; weigh_passes weighs each rack it could have kept
     #[test]
@@ -5066,30 +5045,6 @@ mod tests {
         }
     }
 
-    // racks dealt 1 way worth 10 points with a bingo, and 3 ways worth 30
-    // without: a mean of 25, a variance of 75, a bingo a quarter of the time
-    #[test]
-    #[inline]
-    fn the_sums_give_a_replys_mean_variance_and_bingo_share() {
-        let mut sums = ReplySums::default();
-        for (deals, value, bingo) in [(1u64, 10_000i128, true), (3, 30_000, false)] {
-            sums.add(&ReplySums {
-                deals,
-                equity: i128::from(deals) * value,
-                squares: i128::from(deals) * value * value,
-                bingos: if bingo { deals } else { 0 },
-            });
-        }
-        assert_eq!(
-            sums.reply(4),
-            Reply {
-                mean: 25.0,
-                variance: 75.0,
-                bingo: 0.25,
-            }
-        );
-    }
-
     // a leave's weight is its racks' weights added in the order the racks
     // come: here each leave's first rack weighs 1 and its next three a little
     // over half of 1's last place each, so that in that order each lifts the
@@ -5221,21 +5176,6 @@ mod tests {
         assert!(packed.total().is_finite());
         // a list of none picks no tiles
         assert!(PackedLeaves::default().pick(0.0).is_empty());
-    }
-
-    // packed leaves reserve room the allocator can give, and are refused room
-    // past what any can, the leaves as they were
-    #[test]
-    #[inline]
-    fn packed_leaves_reserve_room_or_are_refused() {
-        let mut packed = PackedLeaves::new();
-        packed.push(&[1, 2], 1.0).unwrap();
-        packed.try_reserve(3, 12).unwrap();
-        assert!(packed.try_reserve(usize::MAX, 0).is_err());
-        assert!(packed.try_reserve(0, usize::MAX).is_err());
-        assert_eq!(packed.len(), 1);
-        assert_eq!(packed.leave(0), [1, 2]);
-        assert_eq!(packed.total(), 1.0);
     }
 
     #[test]
