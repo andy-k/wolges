@@ -1084,34 +1084,69 @@ type LeavesKept = (
 // leave's own value in the leave values read, as gen lists it beside the move:
 // "LE +2.614"; the value whatever the bag holds, so a leave reads the same in
 // every line
-fn kept_text(
-    alphabet: &alphabet::Alphabet,
-    klv: &klv::Klv<kwg::Node24>,
-    rack: &[u8],
-    play: &movegen::Play,
-) -> error::Returns<String> {
-    let mut leave = Vec::new();
-    leave_and_score(rack, play, &mut leave);
-    // a count a tile: the file formats number at most 64 tiles
-    let mut tally = [0u8; 64];
-    let tally = &mut tally[..alphabet.len() as usize];
-    for &tile in &leave {
-        if let Some(count) = tally.get_mut(tile as usize) {
-            *count = count.saturating_add(1);
-        }
+fn kept_text<'a>(
+    alphabet: &'a alphabet::Alphabet,
+    klv: &'a klv::Klv<kwg::Node24>,
+    rack: &'a [u8],
+    play: &'a movegen::Play,
+) -> KeptText<'a> {
+    KeptText {
+        alphabet,
+        klv,
+        rack,
+        play,
     }
-    let tiles = if leave.is_empty() {
-        "-".to_string()
-    } else {
-        (leave.iter())
-            .map(|&tile| alphabet.of_rack(tile))
-            .collect::<Option<String>>()
-            .ok_or("a tile has no name")?
-    };
-    Ok(format!(
-        "{tiles} {:+.3}",
-        klv.leave_value_from_tally(tally).as_f64()
-    ))
+}
+
+struct KeptText<'a> {
+    alphabet: &'a alphabet::Alphabet,
+    klv: &'a klv::Klv<kwg::Node24>,
+    rack: &'a [u8],
+    play: &'a movegen::Play,
+}
+
+impl std::fmt::Display for KeptText<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // a count a tile: the file formats number at most 64 tiles
+        let mut taken = [0u8; 64];
+        let mut take = |tile: u8| {
+            if let Some(count) = taken.get_mut(tile as usize) {
+                *count = count.saturating_add(1);
+            }
+        };
+        match self.play {
+            movegen::Play::Exchange { tiles } => tiles.iter().for_each(|&tile| take(tile)),
+            movegen::Play::Place { word, .. } => (word.iter())
+                .filter(|&&tile| tile != 0)
+                .for_each(|&tile| take(if tile & 0x80 != 0 { 0 } else { tile })),
+        }
+        // the rack's tiles less the first of each taken, as leave_and_score
+        // leaves them
+        let mut tally = [0u8; 64];
+        let tally = &mut tally[..self.alphabet.len() as usize];
+        let mut skipped = [0u8; 64];
+        let mut kept = 0;
+        for &tile in self.rack {
+            let at = tile as usize;
+            if skipped.get(at) < taken.get(at) {
+                skipped[at] += 1;
+                continue;
+            }
+            if let Some(count) = tally.get_mut(at) {
+                *count = count.saturating_add(1);
+            }
+            f.write_str(self.alphabet.of_rack(tile).ok_or(std::fmt::Error)?)?;
+            kept += 1;
+        }
+        if kept == 0 {
+            f.write_str("-")?;
+        }
+        write!(
+            f,
+            " {:+.3}",
+            self.klv.leave_value_from_tally(tally).as_f64()
+        )
+    }
 }
 
 // the tiles a move keeps of the rack, in the rack's order, put in leave, and
@@ -6181,7 +6216,7 @@ impl Session {
                 i + 1,
                 valued.equity.as_f64(),
                 self.shown_play(&valued.play, board_snapshot)?,
-                kept_text(alphabet, &self.klv, rack, &valued.play)?,
+                kept_text(alphabet, &self.klv, rack, &valued.play),
             )?;
         }
         self.list_here();
@@ -6302,7 +6337,7 @@ impl Session {
                         &self.klv,
                         &self.state.current_player().rack,
                         &best.play
-                    )?
+                    )
                 );
                 return Ok(Some(Ranked {
                     rank,
@@ -17016,7 +17051,7 @@ pub(crate) mod tests {
                         &rack,
                         &valued.play,
                     )
-                    .unwrap();
+                    .to_string();
                     let typed = session.play_text(&valued.play).unwrap();
                     (valued.equity.as_f64(), typed, shown, kept)
                 })
