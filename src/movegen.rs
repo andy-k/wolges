@@ -6816,22 +6816,6 @@ impl Clone for JumbledSplits {
     }
 }
 
-// the distinct orders of tiles in these counts: n! over each count's !
-fn arrangements(counts: &[u8]) -> usize {
-    let mut ways = 1u128;
-    let mut placed = 0u128;
-    for &count in counts {
-        for i in 1..=u128::from(count) {
-            placed += 1;
-            let Some(more) = ways.checked_mul(placed) else {
-                return usize::MAX;
-            };
-            ways = more / i;
-        }
-    }
-    usize::try_from(ways).unwrap_or(usize::MAX)
-}
-
 impl JumbledSplits {
     // whether each of the letters' tiles can be given a square of its own
     // that allows its letter
@@ -6884,24 +6868,6 @@ impl JumbledSplits {
             .starts
             .try_reserve(designations.saturating_add(1))
             .is_err()
-        {
-            self.out_of_memory = true;
-            return false;
-        }
-        true
-    }
-
-    // room for every way to share this designation's tiles among the classes,
-    // each a member: no more than the orders of its tiles by value, nor than
-    // their orders by class; false, with out_of_memory set, where it is
-    // refused. Apart from the walk, as sort_by_value
-    fn reserve_members(&mut self) -> bool {
-        let ways = arrangements(&self.value_left).min(arrangements(&self.class_sizes));
-        let stride = self.blanks.len() + self.matrix.len();
-        if self.members.try_reserve(ways).is_err()
-            || (self.member_data)
-                .try_reserve(ways.saturating_mul(stride))
-                .is_err()
         {
             self.out_of_memory = true;
             return false;
@@ -7694,9 +7660,6 @@ fn gen_jumbled_place_moves_walk<
             s.class_left.clone_from(&s.class_sizes);
             s.matrix.clear();
             s.matrix.resize(s.class_sizes.len() * s.values.len(), 0);
-            if !s.reserve_members() {
-                return;
-            }
             s.starts.push(s.members.len());
             share_classes(s, 0, fixed, 0, leave_value);
             return;
@@ -7730,7 +7693,11 @@ fn gen_jumbled_place_moves_walk<
         // a cell that can hold no tile holds none, and the next is taken
         let (class, k, most, least) = loop {
             if cell == s.matrix.len() {
-                debug_assert!(s.members.len() < s.members.capacity());
+                if s.members.try_reserve(1).is_err() || s.member_data.try_reserve(s.stride).is_err()
+                {
+                    s.out_of_memory = true;
+                    return;
+                }
                 let offset = s.member_data.len();
                 s.member_data.extend_from_slice(&s.blanks);
                 s.member_data.extend_from_slice(&s.matrix);
