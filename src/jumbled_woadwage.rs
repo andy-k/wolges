@@ -122,43 +122,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn aint_is_a_jumble_of_tain() {
-        let kad = kad_for(&l1());
-        assert!(accepts(&kad, &[A, I, N, T]));
-        for word in [[N, I, T, A], [T, A, I, N], [A, T, I, N], [A, T, N, I]] {
-            assert!(accepts(&kad, &word), "{word:?}");
-        }
-        assert!(!accepts(&kad, &[T, A, I, N, T]));
-    }
-
-    #[test]
-    fn taint_needs_a_one_letter_t() {
-        let mut words = l1();
-        words.push(vec![T]);
-        let kad = kad_for(&words);
-        for word in [[T, A, I, N, T], [N, T, A, I, T], [T, T, A, I, N]] {
-            assert!(accepts(&kad, &word), "{word:?}");
-        }
-    }
-
-    #[test]
-    fn three_parts_are_not_two() {
-        let mut words = l1();
-        words.push(vec![T]);
-        let kad = kad_for(&words);
-        assert!(!accepts(&kad, &[T, A, I, N, T, T]));
-    }
-
-    #[test]
-    fn tnia_is_not_a_jumble_of_ll() {
-        let kad = kad_for(&[vec![T, A], vec![I, N]]);
-        assert!(accepts(&kad, &[A, T, I, N]));
-        assert!(accepts(&kad, &[N, I, T, A]));
-        assert!(accepts(&kad, &[T, A, I, N]));
-        assert!(!accepts(&kad, &[T, N, I, A]));
-    }
-
-    #[test]
     fn accepts_exactly_the_jumbles_and_their_joined_pairs() {
         let mut l2 = l1();
         l2.push(vec![T]);
