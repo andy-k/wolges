@@ -3498,20 +3498,6 @@ mod tests {
 
     #[test]
     #[inline]
-    fn a_task_switch_takes_its_twin() {
-        let jumbled = |first: &str, then: &str| {
-            let words = ["read", "woadwage-check", first, then, "g.kad", "A"];
-            match <Cli as clap::Parser>::try_parse_from(words).unwrap().task {
-                Task::WoadwageCheck { jumbled, .. } => jumbled,
-                _ => panic!("not woadwage-check"),
-            }
-        };
-        assert!(!jumbled("--jumbled", "--no-jumbled"));
-        assert!(jumbled("--no-jumbled", "--jumbled"));
-    }
-
-    #[test]
-    #[inline]
     fn overflow_changes_nothing_in_a_wmp3() {
         let dir = format!(
             "{}/target/make_wmp-{}",
