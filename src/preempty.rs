@@ -1500,6 +1500,7 @@ mod tests {
                 emptying_search: None,
                 exact_emptying: false,
                 to_win: false,
+                infer_leaves: None,
             },
         )
         .unwrap();

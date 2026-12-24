@@ -279,6 +279,7 @@ fn answer<N: kwg::Node + Send + Sync + 'static>(
             emptying_search: None,
             exact_emptying: false,
             to_win: false,
+            infer_leaves: None,
         },
     )?));
     game_state

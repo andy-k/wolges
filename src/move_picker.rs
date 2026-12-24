@@ -522,6 +522,7 @@ pub struct Simmer<
     decision_t0: Option<std::time::Instant>, // set only when not quiet
     ticked: u64,
     infer: Option<(infer::InferTables, movegen::KurniaMoveGenerator)>,
+    infer_leaves: Option<&'a infer::InferLeaves>, // what infer's tables share
     inferred: std::sync::Arc<infer::PackedLeaves>, // opponent's kept leaves
     exchanged: Option<std::sync::Arc<infer::ExchangeRacks>>,
     rollout_klv: std::sync::Arc<klv::Klv<L>>,
@@ -1202,6 +1203,7 @@ pub struct OpenRun<'a> {
     pub emptying_search: Option<simmer::EmptyingSearch>,
     pub exact_emptying: bool,
     pub to_win: bool,
+    pub infer_leaves: Option<&'a infer::InferLeaves>, // none: its own
 }
 
 pub struct SimmerParams<'a> {
@@ -1218,6 +1220,7 @@ pub struct SimmerParams<'a> {
     pub emptying_search: Option<simmer::EmptyingSearch>,
     pub exact_emptying: bool, // simmer::RolloutPolicy's
     pub to_win: bool,         // wins first, then the spread
+    pub infer_leaves: Option<&'a infer::InferLeaves>, // none: its own
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const OBSERVE: bool> Simmer<'a, N, L, OBSERVE> {
@@ -1266,6 +1269,7 @@ impl<
             emptying_search,
             exact_emptying,
             to_win,
+            infer_leaves,
         } = params;
         let run = OpenRun {
             sim_threads,
@@ -1279,6 +1283,7 @@ impl<
             emptying_search,
             exact_emptying,
             to_win,
+            infer_leaves,
         };
         Self::made(
             (game_config, vocab, klv),
@@ -1351,6 +1356,7 @@ impl<
             decision_t0: None,
             ticked: 0,
             infer: None,
+            infer_leaves: params.infer_leaves,
             inferred: std::sync::Arc::default(),
             exchanged: None,
             rollout_klv: std::sync::Arc::clone(klv),
@@ -3704,7 +3710,10 @@ impl<
             infer @ None => {
                 self.game_config.supports(game_config::Op::Inference)?;
                 infer.insert((
-                    infer::InferTables::new(&self.game_config, &self.klv)?,
+                    match self.infer_leaves {
+                        Some(leaves) => infer::InferTables::sharing(&self.game_config, leaves),
+                        None => infer::InferTables::new(&self.game_config, &self.klv)?,
+                    },
                     movegen::KurniaMoveGenerator::new(&self.game_config),
                 ))
             }
@@ -4760,6 +4769,7 @@ pub fn player_picker<
         emptying_search,
         exact_emptying,
         to_win,
+        infer_leaves,
     } = simmer_params;
     match (picker.clone(), positional) {
         (PlayerPicker::Hasty, None) => MovePicker::Hasty,
@@ -4796,6 +4806,7 @@ pub fn player_picker<
                     emptying_search,
                     exact_emptying,
                     to_win,
+                    infer_leaves,
                 },
                 simmer::DefaultRng::seed_from_u64(0),
             );
@@ -5032,6 +5043,7 @@ impl BotArgs {
                     emptying_search: None,
                     exact_emptying: false,
                     to_win: self.to_win,
+                    infer_leaves: tables.infer_leaves,
                 },
                 deft_window: self.deft_window()?,
             },
@@ -5145,6 +5157,7 @@ pub struct BotTables<'a> {
     pub sim_threads: usize,
     pub quiet: bool,
     pub memory: Option<endgame::MemoryLimit>,
+    pub infer_leaves: Option<&'a infer::InferLeaves>,
 }
 
 #[cfg(test)]
@@ -5866,6 +5879,7 @@ mod tests {
                     emptying_search: None,
                     exact_emptying: false,
                     to_win: false,
+                    infer_leaves: None,
                 },
             )
             .unwrap();
@@ -5988,6 +6002,7 @@ mod tests {
                     emptying_search: None,
                     exact_emptying: false,
                     to_win: false,
+                    infer_leaves: None,
                 },
             )
             .unwrap();
@@ -6064,6 +6079,7 @@ mod tests {
                     emptying_search: None,
                     exact_emptying: false,
                     to_win: false,
+                    infer_leaves: None,
                 },
             )
             .unwrap();
@@ -6148,6 +6164,7 @@ mod tests {
                 emptying_search: None,
                 exact_emptying: false,
                 to_win: false,
+                infer_leaves: None,
             },
         )
         .unwrap();
@@ -6243,6 +6260,7 @@ mod tests {
                     emptying_search: None,
                     exact_emptying: false,
                     to_win: false,
+                    infer_leaves: None,
                 },
             )
             .unwrap();
@@ -6358,6 +6376,7 @@ mod tests {
                     }),
                     exact_emptying: false,
                     to_win: false,
+                    infer_leaves: None,
                 },
             )
             .unwrap();
@@ -6487,6 +6506,7 @@ mod tests {
                     emptying_search: None,
                     exact_emptying: false,
                     to_win: false,
+                    infer_leaves: None,
                 },
             )
             .unwrap();
@@ -6563,6 +6583,7 @@ mod tests {
                     emptying_search: None,
                     exact_emptying: false,
                     to_win: false,
+                    infer_leaves: None,
                 },
             )
             .unwrap();
@@ -6663,6 +6684,7 @@ mod tests {
                     emptying_search: None,
                     exact_emptying: false,
                     to_win: false,
+                    infer_leaves: None,
                 },
             )
             .unwrap();
@@ -6744,6 +6766,7 @@ mod tests {
                 emptying_search: None,
                 exact_emptying: false,
                 to_win: false,
+                infer_leaves: None,
             },
         )
         .unwrap();
@@ -6922,6 +6945,7 @@ mod tests {
                 emptying_search: None,
                 exact_emptying: false,
                 to_win: false,
+                infer_leaves: None,
             },
         )
         .unwrap();
@@ -7013,6 +7037,7 @@ mod tests {
             emptying_search: None,
             exact_emptying: false,
             to_win: false,
+            infer_leaves: None,
         };
 
         // the leaves are the inference's own, as the shell asks for them
@@ -7140,6 +7165,7 @@ mod tests {
             emptying_search: None,
             exact_emptying: false,
             to_win: false,
+            infer_leaves: None,
         };
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
         let mut pickers = [0, 1].map(|_| {
@@ -8843,6 +8869,7 @@ mod tests {
             emptying_search: None,
             exact_emptying: false,
             to_win: false,
+            infer_leaves: None,
         };
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let vocab_view =
@@ -8920,6 +8947,7 @@ mod tests {
                 emptying_search: None,
                 exact_emptying: false,
                 to_win: false,
+                infer_leaves: None,
             };
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
             let mut simmer =

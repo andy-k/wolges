@@ -8554,6 +8554,7 @@ where
                         sim_threads,
                         quiet: true,
                         memory: None,
+                        infer_leaves: None,
                     },
                 )?;
                 let mut driver_p1 = bots[1].move_picker(
@@ -8567,6 +8568,7 @@ where
                         sim_threads,
                         quiet: true,
                         memory: None,
+                        infer_leaves: None,
                     },
                 )?;
                 // each player's solver, made at its first solve
