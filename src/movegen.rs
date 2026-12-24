@@ -6731,9 +6731,10 @@ struct JumbledSplits {
     blank_value: i32,
     starts: Vec<usize>,
     out_of_memory: bool,
-    fits: bool,         // whether the multiset's tiles can fill the squares
-    adjacent: Vec<u64>, // each square's tiles it allows, a bit a tile
-    matched: Vec<u8>,   // each tile's square so far, u8::MAX for none
+    fits: bool,           // whether the multiset's tiles can fill the squares
+    adjacent: Vec<u64>,   // each square's tiles it allows, a bit a tile
+    matched: Vec<u8>,     // each tile's square so far, u8::MAX for none
+    can_blank: Vec<bool>, // the letters a member of the group blanks some of
 }
 
 // copied field by field, a copy into a held value made in place
@@ -6773,6 +6774,7 @@ impl Clone for JumbledSplits {
             fits: self.fits,
             adjacent: self.adjacent.clone(),
             matched: self.matched.clone(),
+            can_blank: self.can_blank.clone(),
         }
     }
 
@@ -6810,6 +6812,7 @@ impl Clone for JumbledSplits {
         self.fits = source.fits;
         self.adjacent.clone_from(&source.adjacent);
         self.matched.clone_from(&source.matched);
+        self.can_blank.clone_from(&source.can_blank);
     }
 }
 
@@ -7783,6 +7786,14 @@ fn gen_jumbled_place_moves_walk<
             s.out_of_memory = true;
             return false;
         }
+        let num_letters = s.letters.len();
+        s.can_blank.clear();
+        s.can_blank.resize(num_letters, false);
+        for &offset in &s.group {
+            for (can, &blanks) in s.can_blank.iter_mut().zip(&s.member_data[offset..]) {
+                *can |= blanks != 0;
+            }
+        }
         true
     }
 
@@ -7859,7 +7870,10 @@ fn gen_jumbled_place_moves_walk<
         let to = s.group.len();
         for blank in [false, true] {
             for j in 0..s.letters.len() {
-                if bits & (1 << s.letters[j]) == 0 || !take(s, class, j, blank, from) {
+                if bits & (1 << s.letters[j]) == 0
+                    || (blank && !s.can_blank[j])
+                    || !take(s, class, j, blank, from)
+                {
                     continue;
                 }
                 let found = assignable(env, s, at + 1, to);
@@ -7893,7 +7907,10 @@ fn gen_jumbled_place_moves_walk<
         for blank in [false, true] {
             for j in 0..s.letters.len() {
                 let letter = s.letters[j];
-                if bits & (1 << letter) == 0 || !take(s, class, j, blank, from) {
+                if bits & (1 << letter) == 0
+                    || (blank && !s.can_blank[j])
+                    || !take(s, class, j, blank, from)
+                {
                     continue;
                 }
                 let meets = assignable(env, s, narrowed_after, to);
