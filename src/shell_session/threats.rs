@@ -351,11 +351,14 @@ impl Session {
                 half: deadline,
                 deadline,
                 stop: None,
+                every: None,
                 weigh: true,
                 count: None,
                 square: None,
             };
-            let answer = held.question.step(&tables, step, &now)?;
+            let answer = held
+                .question
+                .step(&tables, step, &now, &mut |_, _| Ok(()))?;
             if answer.exact || answer.out_of_memory {
                 return Ok(());
             }
@@ -395,11 +398,14 @@ fn write_answer(
         half: None,
         deadline: None,
         stop: None,
+        every: None,
         weigh: false,
         count: listing.count,
         square: listing.square,
     };
-    let answer = held.question.step(&tables, step, &|| 0.0)?;
+    let answer = held
+        .question
+        .step(&tables, step, &|| 0.0, &mut |_, _| Ok(()))?;
     write!(
         out,
         "{}: {} racks, {} plays, expected best {:.2}",
