@@ -1713,12 +1713,15 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
     } else {
         String::new()
     };
+    let nats = ll / n as f64;
+    let bits = (ll - prior_only) / n as f64 / std::f64::consts::LN_2;
     writeln!(
         std::io::stdout(),
-        "fuzz {fuzz:.3} points is the likeliest{within}: {:.4} nats a move, against {:.4} for the pool alone; the move tells {:.3} bits of the rack",
-        ll / n as f64,
+        "fuzz {fuzz:.3} {} the likeliest{within}: {nats:.4} {} a move, against {:.4} for the pool alone; the move tells {bits:.3} {} of the rack",
+        text::plural(fuzz, "point is", "points is"),
+        text::plural(nats, "nat", "nats"),
         prior_only / n as f64,
-        (ll - prior_only) / n as f64 / std::f64::consts::LN_2,
+        text::plural(bits, "bit", "bits"),
     )?;
     if lo == 0f64.to_bits() {
         writeln!(
@@ -1943,7 +1946,8 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         let within = f64::from(window) / f64::from(equity::SCALE);
         writeln!(
             std::io::stdout(),
-            "0 positions with 2 to {num_candidates} candidates within {within} {} of the best, in {:?}",
+            "0 positions with 2 to {num_candidates} {} within {within} {} of the best, in {:?}",
+            text::plural(num_candidates, "candidate", "candidates"),
             text::plural(within, "point", "points"),
             t0.elapsed(),
         )?;
@@ -1954,8 +1958,9 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let within = f64::from(window) / points;
     writeln!(
         std::io::stdout(),
-        "{n} {} with 2 to {num_candidates} candidates within {within} {} of the best ({:.2} a position), in {:?}",
+        "{n} {} with 2 to {num_candidates} {} within {within} {} of the best ({:.2} a position), in {:?}",
         text::plural(n, "position", "positions"),
+        text::plural(num_candidates, "candidate", "candidates"),
         text::plural(within, "point", "points"),
         num_cands as f64 / n as f64,
         t0.elapsed(),
@@ -1987,12 +1992,13 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
             saved += labels[0] - labels[least];
             cost += f64::from(cands[0].0 - cands[least].0) / points;
         }
+        let cost = cost / n as f64;
         writeln!(
             std::io::stdout(),
-            "  the opponent's {name}: spread {:.3} a position; the least open candidate leaves {:.3} less than the best by equity, for {:.3} points of equity",
+            "  the opponent's {name}: spread {:.3} a position; the least open candidate leaves {:.3} less than the best by equity, for {cost:.3} {} of equity",
             spread / n as f64,
             saved / n as f64,
-            cost / n as f64,
+            text::plural(cost, "point", "points"),
         )?;
     }
     // over every pair of candidates in a position, how often a count orders
