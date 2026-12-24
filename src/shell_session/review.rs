@@ -4,7 +4,7 @@ use super::{
     Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move, takes_whole_rack,
 };
 use std::io::Write;
-use wolges::{endgame, equity, error, move_picker, movegen, sim, text};
+use wolges::{endgame, equity, error, move_picker, movegen, sim, simmer, text};
 
 const USAGE: &str = "review [--sim N] [--endgame [SECONDS]]";
 
@@ -53,6 +53,12 @@ type Best = (String, bool);
 // an endgame's best (Best), and the chance to win the move played lost where
 // it changed the game's result
 type EndgameBest = (String, bool, Option<f64>);
+
+// what a challenge that stood cost the challenger: points, or the game
+enum Lost {
+    Points(i32),
+    Game,
+}
 
 // what graded a move: its rank by equity, a sim, or an endgame's solve, by
 // points lost, or where the move changed the game's result, by the chance to
@@ -149,6 +155,20 @@ impl Session {
                     }
                 }
             }
+            let challenger = (mover + 1) % self.players.len();
+            let points = (turn.bonus().filter(|&bonus| bonus > 0).unwrap_or(0))
+                .checked_add(turn.penalty(challenger).max(0))
+                .ok_or("too many points")?;
+            let lost = if turn.withdrawn() {
+                None
+            } else if turn.loser() == Some(challenger) {
+                Some(Lost::Game)
+            } else {
+                (points > 0).then_some(Lost::Points(points))
+            };
+            if let Some(lost) = lost {
+                self.review_failed_challenge(at, (mover, lost), out)?;
+            }
         }
         for (player, total) in totals.iter().enumerate() {
             let (nickname, _) = self.gcg_name(player);
@@ -181,6 +201,89 @@ impl Session {
                 writeln!(out, "{:>5}. {as_played}, best {best}", at + 1)?;
             }
         }
+        Ok(())
+    }
+
+    // a challenge of the move at that stood, said in a line: what it cost the
+    // challenger (the player after the mover), the bonus its mover was given
+    // or the penalty the challenger was given (one a challenge that stood
+    // leaves, as challenge reads one), or the game, lost on it under triple;
+    // and the chance to win that cost it, as its chance to win without the
+    // loss less its chance with it, from the position after the move (the
+    // game's result if it is over, else the simmer's curve over the tiles
+    // unseen, as the sim reads one where it has no win% table). The curve is
+    // for two players: with more, only what it cost is said
+    fn review_failed_challenge(
+        &mut self,
+        at: usize,
+        (mover, lost): (usize, Lost),
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        self.change(|game| {
+            let game = game.as_mut().ok_or("no game: new first")?;
+            game.at = at + 1;
+            game.rack = None;
+            Ok(())
+        })?;
+        let players = self.players.len();
+        let challenger = (mover + 1) % players;
+        let (_, name) = self.gcg_name(challenger);
+        let cost = match lost {
+            Lost::Points(points) => {
+                format!("{points} {}", text::plural(&points, "point", "points"))
+            }
+            Lost::Game => "the game".to_string(),
+        };
+        if players != 2 {
+            writeln!(
+                out,
+                "     failed challenge: {name} lost {cost}, chance to win not graded with more than two players"
+            )?;
+            return Ok(());
+        }
+        // a game lost on the challenge is not over before it
+        let over = match lost {
+            Lost::Points(_) => self.final_scores.as_ref(),
+            Lost::Game => None,
+        };
+        let score = |player: usize| match over {
+            Some(scores) => scores[player],
+            None => self.state.players[player].score.raw(),
+        };
+        let with = score(challenger)
+            .checked_sub(score(mover))
+            .ok_or("score overflow")?;
+        let unseen = match over {
+            Some(_) => None,
+            None => Some(
+                self.state.bag.len()
+                    + (self.state.players.iter())
+                        .map(|player| player.rack.len())
+                        .sum::<usize>(),
+            ),
+        };
+        let chance = |spread: i32| match unseen {
+            Some(unseen) => simmer::win_prob_unfinished(spread, unseen),
+            None => match spread.signum() {
+                1 => 1.0,
+                -1 => 0.0,
+                _ => 0.5,
+            },
+        };
+        let (kept, left) = match lost {
+            Lost::Points(points) => {
+                let back = (equity::Points::new(points).checked_scaled())
+                    .and_then(|points| with.checked_add(points.raw()))
+                    .ok_or("score overflow")?;
+                (chance(back), chance(with))
+            }
+            Lost::Game => (chance(with), 0.0),
+        };
+        writeln!(
+            out,
+            "     failed challenge: {name} lost {cost}, {:.3} chance to win lost",
+            kept - left
+        )?;
         Ok(())
     }
 
