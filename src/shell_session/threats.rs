@@ -331,10 +331,13 @@ impl Session {
         Ok(play)
     }
 
-    // the question weighed to its end, how far it has got said each second
-    // (for ps); the pause flag (a job stopped, or Ctrl-C in a file sourced)
-    // stops it where it is, before its next step, its answer then not exact
+    // the question weighed to its end in one step, how far it has got said
+    // each REPORT_EVERY (for ps); the pause flag (a job stopped, or Ctrl-C in
+    // a file sourced) stops it where it is, its answer then not exact
     fn weigh_threats(&mut self, held: &mut HeldThreats) -> error::Returns<()> {
+        if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
         let tables = wolges::threats::ThreatsTables {
             game_config: &held.rules,
             vocab: &held.vocab,
@@ -342,35 +345,29 @@ impl Session {
         };
         let t0 = std::time::Instant::now();
         let now = || t0.elapsed().as_secs_f64() * 1000.0;
-        loop {
-            if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
-                return Ok(());
-            }
-            let deadline = Some(now() + 1000.0);
-            let step = wolges::threats::ThreatsStep {
-                half: deadline,
-                deadline,
-                stop: None,
-                every: None,
-                weigh: true,
-                count: None,
-                square: None,
-            };
-            let answer = held
-                .question
-                .step(&tables, step, &now, &mut |_, _| Ok(()))?;
-            if answer.exact || answer.out_of_memory {
-                return Ok(());
-            }
-            let mut how_far = self.how_far.lock().map_err(|_| "a job failed")?;
+        let step = wolges::threats::ThreatsStep {
+            half: None,
+            deadline: None,
+            stop: Some(&self.pause),
+            every: Some(super::REPORT_EVERY.as_secs_f64() * 1000.0),
+            weigh: true,
+            count: None,
+            square: None,
+        };
+        let how_far = &self.how_far;
+        let mut told = |walked: f64, covered: f64| -> error::Returns<()> {
+            let mut how_far = how_far.lock().map_err(|_| "a job failed")?;
             how_far.clear();
             write!(
                 how_far,
                 "{:.1}% of the plays listed, {:.1}% of the racks' chance counted",
-                100.0 * answer.walked,
-                100.0 * answer.covered
+                100.0 * walked,
+                100.0 * covered
             )?;
-        }
+            Ok(())
+        };
+        held.question.step(&tables, step, &now, &mut told)?;
+        Ok(())
     }
 }
 
