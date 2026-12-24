@@ -267,6 +267,58 @@ if [ ! "$census_blend" ]; then
   fi
 fi
 
+# a preset line's value as the game reads it: where it holds a quote or a
+# backslash, the one word sh reads in it, quotes and backslashes taken as sh
+# takes them (as the shell's preset save writes a file's name); else, or
+# where it is not one whole word, as written
+preset_value() {
+  local value="$1" word="" quote="" c i
+  case "$value" in
+    *[\'\"\\]*) ;;
+    *)
+      printf '%s\n' "$value"
+      return
+      ;;
+  esac
+  for ((i = 0; i < ${#value}; i++)); do
+    c="${value:i:1}"
+    if [ "$quote" = "'" ]; then
+      if [ "$c" = "'" ]; then quote=""; else word+="$c"; fi
+    elif [ "$quote" = '"' ]; then
+      if [ "$c" = '"' ]; then
+        quote=""
+      elif [ "$c" = '\' ] && [[ "${value:i+1:1}" == [\\\"\$\`] ]]; then
+        i=$((i + 1))
+        word+="${value:i:1}"
+      else
+        word+="$c"
+      fi
+    else
+      case "$c" in
+        \' | \") quote="$c" ;;
+        \\)
+          if [ $((i + 1)) -ge "${#value}" ]; then
+            printf '%s\n' "$value"
+            return
+          fi
+          i=$((i + 1))
+          word+="${value:i:1}"
+          ;;
+        [[:space:]])
+          printf '%s\n' "$value"
+          return
+          ;;
+        *) word+="$c" ;;
+      esac
+    fi
+  done
+  if [ "$quote" ]; then
+    printf '%s\n' "$value"
+  else
+    printf '%s\n' "$word"
+  fi
+}
+
 # buildlex reads the leaves with the game's tiles: --tiles or --tiles-file,
 # else the preset's (a bundled preset's tiles have its name, less a jumbled-
 # or woadwage- in front, those presets playing another game on the same
@@ -278,8 +330,8 @@ if [ "$tiles_file" ]; then
 elif [ "$tiles" ]; then
   buildlex_tiles=(--tiles "$tiles")
 elif [ "$preset_file" ]; then
-  preset_tiles="$(sed -n 's/^tiles //p' "$preset_file" | head -1)"
-  preset_tiles_file="$(sed -n 's/^tiles-file //p' "$preset_file" | head -1)"
+  preset_tiles="$(preset_value "$(sed -n 's/^tiles //p' "$preset_file" | head -1)")"
+  preset_tiles_file="$(preset_value "$(sed -n 's/^tiles-file //p' "$preset_file" | head -1)")"
   if [ "$preset_tiles_file" ]; then
     case "$preset_tiles_file" in
       /* | [A-Za-z]:[/\\]*) ;;
@@ -325,7 +377,7 @@ fi
 game_rules="$rules"
 if [ ! "$game_rules" ]; then
   if [ "$preset_file" ]; then
-    game_rules="$(sed -n 's/^rules //p' "$preset_file" | head -1)"
+    game_rules="$(preset_value "$(sed -n 's/^rules //p' "$preset_file" | head -1)")"
   elif [ "$preset" != "${preset#jumbled-}" ]; then
     game_rules="jumbled"
   fi
