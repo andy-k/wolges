@@ -3749,6 +3749,13 @@ where
         }
     }
 
+    // the solver's generator, for a caller that keeps it from one solve to the
+    // next where the solver is made for each graph (a batch's)
+    #[inline]
+    pub fn into_generator(self) -> movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE> {
+        self.work_buffer.movegen
+    }
+
     // a kept solver made whole again with what it borrows, as with_generator
     // makes one (renew), with the memory it holds kept; refused for any
     // game_config, kwg, or arm_tables but those it was made with, by address
