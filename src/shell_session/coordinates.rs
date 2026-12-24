@@ -165,8 +165,23 @@ impl Session {
         play: &movegen::Play,
         board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     ) -> error::Returns<String> {
-        let text = written(play.fmt(board_snapshot)?.to_string());
-        Ok(self.shown_text(text))
+        let mut text = String::new();
+        self.write_shown_play(play, board_snapshot, &mut text)?;
+        Ok(text)
+    }
+
+    // the same, written in text, whose room is kept
+    pub(super) fn write_shown_play<N: kwg::Node, L: kwg::Node>(
+        &self,
+        play: &movegen::Play,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        text: &mut String,
+    ) -> error::Returns<()> {
+        use std::fmt::Write as _;
+        text.clear();
+        write!(text, "{}", play.fmt(board_snapshot)?)?;
+        *text = self.shown_text(written(std::mem::take(text)));
+        Ok(())
     }
 
     // a line or a move's text written with standard coordinates, each word a
