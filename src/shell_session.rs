@@ -1365,7 +1365,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "player N bot [PICKER] [SETTINGS]",
-                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what their last move says they kept",
+                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl-C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what each of their moves says they kept, each read on from the one before",
             ),
             (
                 "nick N NAME [--nick NICK]",
@@ -6695,12 +6695,12 @@ impl Session {
 
     // the move a bot would make for the side to move, picked by the picker its
     // settings make (BotArgs::move_picker, as the leave program makes a
-    // player's): a sim draws the opponent's rack from what their last move
-    // says they kept (sim_leaves), seeded by the position shown
-    // (position_seed), on the session's sim memory and threads, and the tilt
-    // is drawn from that seed too. Once the bag is empty, a bot that solves
-    // plays the solved endgame's move, and one handing over to another picker
-    // picks as that one does
+    // player's): a sim draws the opponent's rack from what each of their moves
+    // says they kept, each read on from the one before (sim_leaves), seeded by
+    // the position shown (position_seed), on the session's sim memory and
+    // threads, and the tilt is drawn from that seed too. Once the bag is
+    // empty, a bot that solves plays the solved endgame's move, and one
+    // handing over to another picker picks as that one does
     fn bot_move(
         &mut self,
         bot: &move_picker::BotArgs,
