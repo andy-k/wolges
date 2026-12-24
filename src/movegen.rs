@@ -439,7 +439,7 @@ fn fill_multi_jumps<const D: usize>(
     }
 }
 
-const SHADOW_SCORES_INLINE: usize = 8;
+const SHADOW_SCORES_INLINE: usize = crate::racks::MAX_RACK_SIZE as usize;
 
 struct ShadowScores {
     inline: [i32; SHADOW_SCORES_INLINE],
