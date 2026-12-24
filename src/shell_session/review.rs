@@ -213,7 +213,7 @@ impl Session {
     ) -> error::Returns<Option<(f64, Graded)>> {
         let withdrawn = turn.withdrawn();
         let mover = self.state.turn as usize;
-        let (nickname, _) = self.gcg_name(mover);
+        let (_, name) = self.gcg_name(mover);
         let walk = self.walk_vocab()?;
         let board_snapshot = &movegen::BoardSnapshot::new(
             &self.state.board_tiles,
@@ -230,7 +230,7 @@ impl Session {
             let as_played = self.exchange_shown(mover, turn).unwrap_or(as_played);
             writeln!(
                 out,
-                "{:>3}. {nickname} {as_played}{withdrawn_text}: not graded, its rack not known whole",
+                "{:>3}. {name} {as_played}{withdrawn_text}: not graded, its rack not known whole",
                 at + 1,
             )?;
             return Ok(None);
@@ -241,7 +241,7 @@ impl Session {
         let Some(ranked) = self.ranked(&played)? else {
             writeln!(
                 out,
-                "{:>3}. {nickname} {as_played}{withdrawn_text}: not graded, its move not valued from its rack",
+                "{:>3}. {name} {as_played}{withdrawn_text}: not graded, its move not valued from its rack",
                 at + 1,
             )?;
             return Ok(None);
@@ -250,7 +250,7 @@ impl Session {
         let of = of.map_or_else(String::new, |of| format!(" of {of}"));
         writeln!(
             out,
-            "{:>3}. {nickname} {as_played}{withdrawn_text}: rank {rank}{of}, gap {gap:.3}, best {}",
+            "{:>3}. {name} {as_played}{withdrawn_text}: rank {rank}{of}, gap {gap:.3}, best {}",
             at + 1,
             ranked.best_text,
         )?;
