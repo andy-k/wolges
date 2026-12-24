@@ -356,15 +356,15 @@ impl<L: kwg::Node> Klv<L> {
     }
 
     // a klv or klv2 of len bytes whose leaves' graph is in Old's layout, read
-    // a piece at a time as kwg::Kwg::from_reader reads a graph, each value
-    // made the millipoints it is kept in as it comes: read(at, piece) fills
-    // piece with the file's bytes from at on
+    // whole as kwg::Kwg::from_reader reads a graph, each value made the
+    // millipoints it is kept in: read(at, piece) fills piece with the file's
+    // bytes from at on
     #[inline]
     pub fn from_reader<Old: kwg::Node>(
         len: usize,
         mut read: impl FnMut(usize, &mut [u8]),
     ) -> error::Returns<Self> {
-        Self::from_pieces::<Old>(len, kwg::READ_PIECE, &mut read)
+        Self::from_pieces::<Old>(len, len, &mut read)
     }
 
     // the same in pieces of piece_len, a whole number of nodes; its parts and
@@ -2136,7 +2136,7 @@ mod tests {
             klv1.extend_from_slice(&((value * 256.0).round() as i16).to_le_bytes());
         }
         for (bin, as_i16) in [(&klv2, false), (&klv1, true)] {
-            for piece_len in [4, 8, 12, 20, bin.len(), kwg::READ_PIECE] {
+            for piece_len in [4, 8, 12, 20, bin.len()] {
                 let mut read = |at: usize, piece: &mut [u8]| {
                     piece.copy_from_slice(&bin[at..at + piece.len()]);
                 };
