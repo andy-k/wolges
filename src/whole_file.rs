@@ -5,6 +5,7 @@
 // under its name, never part of one
 
 use super::error;
+use super::error::ShellWord;
 use std::io::Write;
 use std::path::Path;
 
@@ -59,7 +60,7 @@ impl WholeFile {
         let name = target.file_name().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                format!("{} names no file", target.display()),
+                format!("{} names no file", ShellWord(target)),
             )
         })?;
         for n in 0u64.. {
@@ -85,7 +86,7 @@ impl WholeFile {
         }
         Err(std::io::Error::other(format!(
             "{} has no free temporary name",
-            target.display()
+            ShellWord(target)
         )))
     }
 
@@ -196,13 +197,13 @@ pub fn read_whole(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
 fn exists(path: &Path) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::AlreadyExists,
-        format!("{} already exists", path.display()),
+        format!("{} already exists", ShellWord(path)),
     )
 }
 
 // an error of the system's about path, said after it, its kind kept
 fn said(path: &Path, e: std::io::Error) -> std::io::Error {
-    std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+    std::io::Error::new(e.kind(), format!("{}: {e}", ShellWord(path)))
 }
 
 // the directory of path flushed to the disk, so that the name moved into it
@@ -377,6 +378,7 @@ fn no_such_rename(e: &std::io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::write_whole;
+    use crate::error::ShellWord;
     use std::io::Write;
 
     // a directory of its own for each test, under target, so that what it
@@ -432,7 +434,10 @@ mod tests {
             Ok(())
         })
         .unwrap_err();
-        assert_eq!(refused.to_string(), format!("{path} already exists"));
+        assert_eq!(
+            refused.to_string(),
+            format!("{} already exists", ShellWord(&path))
+        );
         assert_eq!(kind(&refused), std::io::ErrorKind::AlreadyExists);
         assert!(!ran);
         assert_eq!(std::fs::read(&path).unwrap(), b"old\n");
@@ -452,12 +457,25 @@ mod tests {
         })
         .unwrap_err();
         assert!(
-            refused.to_string().starts_with(&format!("{path}: ")),
+            refused
+                .to_string()
+                .starts_with(&format!("{}: ", ShellWord(&path))),
             "{refused}"
         );
         assert_eq!(kind(&refused), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&path).unwrap(), b"theirs\n");
         assert_eq!(names(&dir), ["out.txt"]);
+    }
+
+    #[test]
+    fn a_refusal_names_its_path_as_sh_reads_it() {
+        let refused = super::WholeFile::create("it's \"a\" $b\n/..", true)
+            .err()
+            .unwrap();
+        assert_eq!(
+            refused.to_string(),
+            "\"it's \\\"a\\\" \\$b\n/..\" names no file"
+        );
     }
 
     #[test]

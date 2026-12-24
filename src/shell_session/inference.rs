@@ -180,7 +180,7 @@ impl Session {
         write!(
             out,
             "{}: {} {}",
-            path.display(),
+            error::ShellWord(path),
             made.leaves.len(),
             text::plural(made.leaves.len(), "leave", "leaves")
         )?;
@@ -301,7 +301,8 @@ mod tests {
             assert_eq!(imported.leaves.weight(i), made.leaves.weight(i));
         }
         let said = String::from_utf8(out).unwrap();
-        assert_eq!(said, format!("{path}: {} leaves\n", made.leaves.len()));
+        let shown = wolges::error::ShellWord(&path);
+        assert_eq!(said, format!("{shown}: {} leaves\n", made.leaves.len()));
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, b"not an inference").unwrap();
         assert!(

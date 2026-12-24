@@ -387,6 +387,7 @@ fn refuse_a_wider_graph<N: kwg::Node>(
     if kwg.fits_alphabet(alphabet_len) {
         return Ok(());
     }
+    let kwg_path = wolges::error::ShellWord(kwg_path);
     Err(format!("{kwg_path} has tiles past these tiles' {alphabet_len}").into())
 }
 

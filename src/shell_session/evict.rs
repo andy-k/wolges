@@ -23,7 +23,7 @@ impl Session {
 
     fn evict_lexicon(&mut self, path: &std::path::Path) -> error::Returns<()> {
         let kwg = (self.kwgs_read.remove(path))
-            .ok_or_else(|| format!("{} was not read", path.display()))?;
+            .ok_or_else(|| format!("{} was not read", error::ShellWord(path)))?;
         if self.kwg.as_ref().is_some_and(|(using, _, _)| using == path) {
             return Ok(());
         }
@@ -59,7 +59,7 @@ impl Session {
             return Ok(());
         }
         let klv = (self.klvs_read.remove(&read_as))
-            .ok_or_else(|| format!("{} was not read", read_as.0.display()))?;
+            .ok_or_else(|| format!("{} was not read", error::ShellWord(&read_as.0)))?;
         if std::sync::Arc::ptr_eq(&klv, &self.klv) {
             return Ok(());
         }

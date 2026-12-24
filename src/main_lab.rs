@@ -2703,7 +2703,11 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         }
     }
     let path = write_whole(&out, text.as_bytes())?;
-    writeln!(boxed_stdout_or_stderr(), "wrote {path}")?;
+    writeln!(
+        boxed_stdout_or_stderr(),
+        "wrote {}",
+        error::ShellWord(&path)
+    )?;
     Ok(())
 }
 

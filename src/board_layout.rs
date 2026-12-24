@@ -1310,11 +1310,11 @@ pub fn make_board_layout_from_file(
     let text = read_file(path).map_err(|e| {
         error::new(format!(
             "{} is not a readable file: {e}",
-            error::Quoted(path.to_string_lossy())
+            error::ShellWord(path)
         ))
     })?;
     Ok(BoardLayout::new_static_from_text(&text)
-        .map_err(|e| error::new(format!("{}: {e}", path.display())))?)
+        .map_err(|e| error::new(format!("{}: {e}", error::ShellWord(path))))?)
 }
 
 #[cfg(test)]
@@ -1464,7 +1464,7 @@ mod tests {
             match path.to_str().unwrap_or_default() {
                 "tiny.txt" => Ok("star 0 1\n|- |\n| '|\n".into()),
                 "starless.txt" => Ok("|- |\n| '|\n".into()),
-                _ => Err(format!("no file {}", path.display()).into()),
+                _ => Err(format!("no file {}", error::ShellWord(path)).into()),
             }
         };
         assert!(same_layout(
@@ -1491,7 +1491,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            unread.starts_with("\"super\" is not a readable file"),
+            unread.starts_with("super is not a readable file"),
             "{unread}"
         );
         let unparsed =

@@ -2572,9 +2572,10 @@ impl Session {
                 } => format!("--woogles {id}"),
                 commands::GcgLoad { xt: Some(n), .. } => format!("--xt {n}"),
                 commands::GcgLoad { url: Some(url), .. } => format!("--url {url}"),
-                commands::GcgLoad { file, .. } => {
-                    file.iter().map(|file| file.display().to_string()).collect()
-                }
+                commands::GcgLoad { file, .. } => file
+                    .iter()
+                    .map(|file| error::ShellWord(file).to_string())
+                    .collect(),
             };
             return self.start_gcg_load(line, command, &at).map(Some);
         }
@@ -3512,7 +3513,7 @@ impl Session {
                 };
                 let alphabet_len = self.game_config.alphabet().len();
                 if !kwg.fits_alphabet(alphabet_len) {
-                    let path = path.display();
+                    let path = error::ShellWord(path);
                     return Err(format!("{path} has tiles past these rules' {alphabet_len}").into());
                 }
                 self.use_kwg(path, kwg)?;
@@ -4536,7 +4537,7 @@ impl Session {
                     Some(dir) => std::path::PathBuf::from(dir),
                 };
                 std::env::set_current_dir(&dir)
-                    .map_err(|err| format!("cd {}: {err}", dir.display()))?;
+                    .map_err(|err| format!("cd {}: {err}", error::ShellWord(&dir)))?;
                 // logged, as the files named after it are found from where it
                 // goes, but it leaves the game and its analysis as they are
                 self.log.push(line);
@@ -7828,9 +7829,10 @@ impl Session {
             let mut stdout = self.out();
             for (k, file) in (1..).zip(&files) {
                 let name = file.display().to_string();
-                writeln!(stdout, "file {k} of {}: {name}", files.len())?;
+                let shown = error::ShellWord(file);
+                writeln!(stdout, "file {k} of {}: {shown}", files.len())?;
                 if let Err(e) = self.words_of_gcg(&name, std::fs::read(file), written)? {
-                    writeln!(stdout, "{name}: {e}; the moves before kept")?;
+                    writeln!(stdout, "{shown}: {e}; the moves before kept")?;
                 }
             }
             Ok(())
@@ -8636,7 +8638,7 @@ fn preset_parts_on(
             let text = std::fs::read_to_string(file).map_err(|e| {
                 error::new(format!(
                     "{} is not a readable file: {e}",
-                    error::Quoted(file.to_string_lossy())
+                    error::ShellWord(file)
                 ))
             })?;
             game_config::preset_file_parts(file, &text)?
@@ -9838,13 +9840,10 @@ pub(crate) mod tests {
         run(&mut session, "preset").unwrap();
         assert!(std::sync::Arc::ptr_eq(&session.game_config, &english));
         for (line, why) in [
-            (
-                "preset --file english",
-                "\"english\" is not a readable file",
-            ),
+            ("preset --file english", "english is not a readable file"),
             (
                 "preset --file=english --rules jumbled",
-                "\"english\" is not a readable file",
+                "english is not a readable file",
             ),
             (
                 "preset no-such-file-of-wolges.txt",
@@ -9856,7 +9855,7 @@ pub(crate) mod tests {
             ),
             (
                 "preset english --tiles-file english",
-                "\"english\" is not a readable file",
+                "english is not a readable file",
             ),
             (
                 "preset english --tiles ~no-such-file-of-wolges.txt",
@@ -9864,7 +9863,7 @@ pub(crate) mod tests {
             ),
             (
                 "preset english --board-file super",
-                "\"super\" is not a readable file",
+                "super is not a readable file",
             ),
             (
                 "preset english --board round",
@@ -9893,10 +9892,7 @@ pub(crate) mod tests {
         ] {
             let unread = failed(&mut session, &line);
             assert!(
-                unread.starts_with(&format!(
-                    "{} is not a readable file",
-                    error::Quoted(at.to_string_lossy())
-                )),
+                unread.starts_with(&format!("{} is not a readable file", error::ShellWord(&at))),
                 "{line}: {unread}"
             );
         }
@@ -16426,7 +16422,7 @@ pub(crate) mod tests {
             && let Ok(user) = std::env::var("USER")
             && let Some(home) = home_path(format!("~{user}"))
         {
-            assert!(home.is_absolute(), "{}", home.display());
+            assert!(home.is_absolute(), "{}", error::ShellWord(&home));
             assert_eq!(
                 home_path(format!("~{user}{sep}a{sep}b")),
                 Some(home.join("a").join("b"))
