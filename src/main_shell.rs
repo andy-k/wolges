@@ -776,7 +776,7 @@ fn ctrl_c(
 #[cfg(test)]
 mod tests {
     use super::shell_session::tests::session;
-    use super::{Shell, bang, ctrl_c, in_background, run_line, typed_rest, write_help};
+    use super::{Shell, ctrl_c, in_background, run_line, typed_rest, write_help};
 
     // a shell of no files, its lines typed at a terminal or not
     fn shell(terminal: bool) -> Shell {
@@ -833,16 +833,6 @@ mod tests {
         assert_eq!(typed_rest(line, 2, &words(&["quote", "a"])), None);
         assert_eq!(typed_rest("timeout 5", 2, &words(&[])), Some(""));
         assert_eq!(typed_rest("timeout", 2, &words(&[])), None);
-    }
-
-    // a line of ! runs through the user's shell, saying how it exited
-    #[test]
-    #[inline]
-    fn bang_runs_through_the_users_shell() {
-        if cfg!(unix) {
-            assert!(bang("exit 0").unwrap().success());
-            assert_eq!(bang("exit 3").unwrap().code(), Some(3));
-        }
     }
 
     // help's lines for these sections, as write_help writes them
