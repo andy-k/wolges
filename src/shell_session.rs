@@ -40,6 +40,21 @@ type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 // a game's seed as typed, or drawn whole from the system
 pub(crate) type GameSeed = wolges::streams::Seed<GameRng>;
 
+// what each of a game seed's streams (Streams) is for, apart from the seed's
+// own generator, which deals: the positions' seeds, and new --random's
+// rotation
+enum Stream {
+    Positions,
+    Rotation,
+}
+
+// a whole seed drawn from stream n of seed
+fn stream_seed(seed: &GameSeed, n: u64) -> GameSeed {
+    let mut bytes = <GameRng as SeedableRng>::Seed::default();
+    rand::Rng::fill_bytes(&mut GameRng::from_stream(seed, n), &mut bytes);
+    GameSeed::Long(bytes)
+}
+
 // the leaves a sim deals the player after the mover: listed, and packed (with
 // a given mover's own, sim_leaves)
 type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
@@ -4009,15 +4024,15 @@ impl Session {
                 // --rotate N: player N + 1 (N taken mod the players, never
                 // below 0) starts, every player moved on so that it is player
                 // 1; --swap is --rotate 1, --random a rotation drawn from the
-                // seed's stream 1 (Streams), the deal drawing from the seed
-                // itself, so that the tiles dealt are the same whatever the
-                // rotation
+                // seed's rotation stream (Stream), the deal drawing from the
+                // seed itself, so that the tiles dealt are the same whatever
+                // the rotation
                 let count = self.players.len();
                 let rotate = match (*rotate, *swap, *random) {
                     (Some(n), _, _) => n,
                     (None, true, _) => 1,
                     (None, false, true) => {
-                        let mut pick = GameRng::from_stream(&seed, 1);
+                        let mut pick = GameRng::from_stream(&seed, Stream::Rotation as u64);
                         pick.random_range(0..count) as i64
                     }
                     (None, false, false) => 0,
@@ -7325,18 +7340,14 @@ impl Session {
         }
     }
 
-    // a sim's seed for the position shown: a whole seed drawn from the game
-    // seed's stream of how many moves the board shows (Streams::from_stream),
+    // a sim's seed for the position shown: of the seed of the game seed's
+    // positions stream (Stream), the stream of how many moves the board shows,
     // so a sim of the same position repeats (the simmer scrambles its seed for
     // each iteration)
     fn position_seed(&self) -> GameSeed {
         self.game.as_ref().map_or(GameSeed::Short(0), |game| {
-            let mut bytes = <GameRng as SeedableRng>::Seed::default();
-            rand::Rng::fill_bytes(
-                &mut GameRng::from_stream(&game.seed, game.at as u64),
-                &mut bytes,
-            );
-            GameSeed::Long(bytes)
+            let positions = stream_seed(&game.seed, Stream::Positions as u64);
+            stream_seed(&positions, game.at as u64)
         })
     }
 
