@@ -21,6 +21,39 @@ impl DynamicLeavesRef<'_> {
             .min(bag_size)
     }
 
+    // the value of keeping kept_tally's kept_size tiles, from the tiles still
+    // drawable (pool_size of them) and the bag: none when it keeps fewer than
+    // min_keep, a letter past the lattice's, or more than its racks hold, or
+    // when no draw can follow it
+    #[inline(always)]
+    fn value_of(
+        &self,
+        kept_tally: &[u8],
+        kept_size: usize,
+        live_pool: &[u8],
+        pool_size: usize,
+        bag_size: usize,
+    ) -> Option<i32> {
+        let num_letters = self.lat.num_letters();
+        if kept_size < self.min_keep || kept_tally[num_letters..].iter().any(|&count| count != 0) {
+            return None;
+        }
+        let s_ridx = self.lat.rank_in_lattice(&kept_tally[..num_letters]);
+        if s_ridx == !0 {
+            return None;
+        }
+        let draw = self.draw_count(kept_size, pool_size, bag_size);
+        let dynamic = census::dynamic_leave_value(
+            self.lat,
+            self.add,
+            self.full_v,
+            live_pool,
+            s_ridx as usize,
+            draw,
+        );
+        (dynamic != census::UNPLAYABLE).then_some(dynamic.raw())
+    }
+
     // the tables' addresses and full_v's length, and min_keep
     #[inline(always)]
     fn identity(&self) -> [usize; 5] {
@@ -1550,9 +1583,7 @@ impl MultiLeaves {
         if self.leave_values.is_empty() {
             return;
         }
-        let (lat, add, full_v, min_keep) =
-            (dyn_ref.lat, dyn_ref.add, dyn_ref.full_v, dyn_ref.min_keep);
-        let num_letters = lat.num_letters();
+        let num_letters = dyn_ref.lat.num_letters();
         let pool_size: usize = live_pool[..num_letters].iter().map(|&c| c as usize).sum();
 
         let mut s_tally = [0u8; MAX_LETTERS];
@@ -1564,18 +1595,10 @@ impl MultiLeaves {
                 s_tally[tile as usize] = kept as u8;
                 s_size += kept as usize;
             }
-            if s_size < min_keep {
-                continue;
-            }
-            let s_ridx = lat.rank_in_lattice(&s_tally[..num_letters]);
-            if s_ridx == !0 {
-                continue;
-            }
-            let draw = dyn_ref.draw_count(s_size, pool_size, bag_size);
-            let dynamic =
-                census::dynamic_leave_value(lat, add, full_v, live_pool, s_ridx as usize, draw);
-            if dynamic != census::UNPLAYABLE {
-                self.leave_values[idx] = dynamic.raw();
+            if let Some(dynamic) =
+                dyn_ref.value_of(&s_tally, s_size, live_pool, pool_size, bag_size)
+            {
+                self.leave_values[idx] = dynamic;
             }
         }
     }
@@ -2536,6 +2559,60 @@ mod tests {
         let mut other = ml.clone();
         other.apply_dynamic_leaves_kept(&taking, &live_pool, 1, &mut kept);
         assert_eq!(other.leave_values, applied(1));
+    }
+
+    #[test]
+    #[inline]
+    fn a_leave_with_a_letter_past_the_lattice_keeps_its_value() {
+        // racks of 2 tiles of letters 0 and 1; the rack holds letter 1 and two
+        // of letter 2: only the leaves with no letter 2 are dynamic
+        let lat = census::MultisetLattice::new(2, 2).unwrap();
+        let add = census::AddTable::new(&lat, false);
+        let full_v = (0..lat.len() as i32)
+            .map(|i| 1000 * i - 2000)
+            .collect::<Vec<_>>();
+        let statics = (0..6i32).map(|i| -100 - i).collect::<Vec<_>>();
+        let mut ml = MultiLeaves {
+            unique_tiles: vec![1u8, 2u8],
+            digits: vec![
+                MultiLeavesDigit {
+                    count: 0,
+                    place_value: 0,
+                },
+                MultiLeavesDigit {
+                    count: 1,
+                    place_value: 1,
+                },
+                MultiLeavesDigit {
+                    count: 2,
+                    place_value: 2,
+                },
+            ],
+            leave_values: statics.clone(),
+            num_playeds: vec![3, 2, 2, 1, 1, 0],
+            dense_most: DENSE_LEAVES_MOST,
+            bag_terms: Vec::new(),
+            pattern: None,
+            adjust: AdjustLeave::Identity,
+        };
+        let live_pool = [3u8, 2u8];
+        let dyn_ref = DynamicLeavesRef {
+            lat: &lat,
+            add: &add,
+            full_v: &full_v,
+            min_keep: 0,
+            take_kept: false,
+        };
+        ml.apply_dynamic_leaves(&dyn_ref, &live_pool, 5);
+        let dynamic = |kept: &[u8], draw: usize| {
+            let ridx = lat.rank(kept).unwrap() as usize;
+            census::dynamic_leave_value(&lat, &add, &full_v, &live_pool, ridx, draw).raw()
+        };
+        assert_eq!(
+            ml.leave_values[..2],
+            [dynamic(&[0, 0], 2), dynamic(&[0, 1], 1)]
+        );
+        assert_eq!(ml.leave_values[2..], statics[2..]);
     }
 
     #[test]
