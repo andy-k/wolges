@@ -62,7 +62,8 @@ const RULED_OUT: &[&str] = &[
 ];
 
 // a move of the game, with: the rack its mover was given before it, if any
-// (for a player given, what it was known to hold plus what the move needed);
+// (for a player given, what it was known to hold plus what the move needed,
+// exch N needing none);
 // whether the mover was given, so that they drew nothing anyone saw; whether
 // its exchange was of tiles no one saw (exch N); and what was done to it
 // afterward, in order
@@ -3699,11 +3700,13 @@ impl Session {
                 {
                     // what a player given held: what they were known to hold,
                     // plus whatever the move needs that was not there; for
-                    // exch N, tiles no one saw
+                    // exch N, what they were known to hold and tiles no one
+                    // saw, which the move keeps out of its rack (push_turn)
                     let (tiles, args, hidden) = self.tiles_needed(args)?;
+                    let rack = &self.state.current_player().rack;
                     let held = match hidden {
-                        true => tiles,
-                        false => completed(&self.state.current_player().rack, &tiles),
+                        true => [&rack[..], &tiles[..]].concat(),
+                        false => completed(rack, &tiles),
                     };
                     let mut before = std::mem::take(&mut self.game_spare);
                     before.clone_from(&self.game);
@@ -5151,12 +5154,18 @@ impl Session {
     // play a move after the ones shown, from the rack given to the side to
     // move, else the one the game records for its next move there
     // (Game::next_rack); the moves ahead are cut away and kept as a line;
-    // hidden is true for an exchange of tiles no one saw
+    // hidden is true for an exchange of tiles no one saw, whose tiles its rack
+    // does not keep
     fn push_turn(&mut self, play: movegen::Play, hidden: bool) -> error::Returns<()> {
         let given = matches!(self.players[self.state.turn as usize], PlayerKind::Given);
         self.change(|game| {
             let game = game.as_mut().ok_or("no game: new first")?;
-            let rack = game.rack.take().or_else(|| game.next_rack().cloned());
+            let mut rack = game.rack.take().or_else(|| game.next_rack().cloned());
+            if let (true, Some(rack), movegen::Play::Exchange { tiles }) =
+                (hidden, &mut rack, &play)
+            {
+                game_state::use_tiles(rack, tiles.iter().copied())?;
+            }
             game.cut();
             game.turns.push(Turn {
                 rack,
@@ -5404,6 +5413,7 @@ impl Session {
             replay.state.next_turn()?;
         }
         replay.ready_rack(&self.game_config, &game.turns[last])?;
+        replay.hold_hidden(&game.turns[last])?;
         Ok(replay.state)
     }
 
@@ -7569,12 +7579,7 @@ impl Session {
                 }
             };
             let held_tiles = &board.players[mover].rack;
-            let known = if turn.hidden {
-                &[][..]
-            } else {
-                &held_tiles[..]
-            };
-            let rack = rack_text(&self.game_config, turn.given, known, held_tiles);
+            let rack = rack_text(&self.game_config, turn.given, held_tiles, held_tiles);
             let before = board.players[mover].score.descaled().raw();
             let mut totals = (board.players.iter())
                 .map(|player| player.score.descaled().raw())
@@ -9182,12 +9187,13 @@ impl Replay {
         rng: &mut GameRng,
         turn: &Turn,
     ) -> error::Returns<()> {
-        let state = &mut self.state;
         if turn.withdrawn() {
-            state.challenged_off(game_config);
+            self.state.challenged_off(game_config);
         } else {
-            state.play(game_config, rng, &turn.play)?;
+            self.hold_hidden(turn)?;
+            self.state.play(game_config, rng, &turn.play)?;
         }
+        let state = &mut self.state;
         let mover = state.turn as usize;
         let adjust = if turn.withdrawn() { 0 } else { turn.adjust() };
         let scaled = |points| equity::Points::new(points).checked_scaled();
@@ -9224,6 +9230,9 @@ impl Replay {
         let mover = state.turn as usize;
         let (placed, used) = match &*turn.played() {
             movegen::Play::Place { word, .. } => (true, word.iter().filter(|&&t| t != 0).count()),
+            // after an exchange of tiles no one saw, nothing of the rack is
+            // known
+            movegen::Play::Exchange { tiles } if turn.hidden && !tiles.is_empty() => (false, held),
             movegen::Play::Exchange { tiles } => (false, tiles.len()),
         };
         let out = placed && !turn.given && state.players[mover].rack.is_empty();
@@ -9400,6 +9409,20 @@ impl Replay {
             None => {}
         }
         Ok(self.state.players[mover].rack.len())
+    }
+
+    // an exchange of tiles no one saw takes its tiles from the bag onto its
+    // mover's rack, the rack being only what was known of it
+    fn hold_hidden(&mut self, turn: &Turn) -> error::Returns<()> {
+        let (true, movegen::Play::Exchange { tiles }) = (turn.hidden, &turn.play) else {
+            return Ok(());
+        };
+        let mover = self.state.turn as usize;
+        for &tile in tiles.iter() {
+            self.take_tile(&[mover], tile)?;
+            self.state.players[mover].rack.push(tile);
+        }
+        Ok(())
     }
 
     fn forget_drawn(&mut self, player: usize) {
@@ -11958,6 +11981,39 @@ pub(crate) mod tests {
 
     #[test]
     #[inline]
+    fn an_exchange_no_one_saw_shows_none_of_its_tiles() {
+        let mut first = session();
+        for line in ["player 2 given", "new 7", "rack AETAETE", "play 8G AT"] {
+            run(&mut first, line).unwrap();
+        }
+        let before = snapshot(&first);
+        for line in ["play exch 3", "play pass", "play pass"] {
+            run(&mut first, line).unwrap();
+        }
+        // listed with no tiles, as their pass is
+        let racks = |session: &mut Session| {
+            let (moves, _) = session.listed_moves().unwrap();
+            moves.into_iter().map(|row| row.rack).collect::<Vec<_>>()
+        };
+        let listed = racks(&mut first);
+        assert_eq!([&listed[1], &listed[3]], ["", ""]);
+        let text = first.gcg_text().unwrap();
+        assert!(text.contains(">p2: _______ -3 +0 "), "{text}");
+        let mut second = session();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
+        assert_eq!(snapshot(&second), snapshot(&first));
+        assert_eq!(second.gcg_text().unwrap(), text);
+        assert_eq!(racks(&mut second), racks(&mut first));
+        // back before it, its mover holds none of its tiles, and the tiles
+        // unseen are as they were
+        run(&mut first, "goto 1").unwrap();
+        assert_eq!(snapshot(&first), before);
+        run(&mut second, "goto 1").unwrap();
+        assert!(second.state.players[1].rack.is_empty());
+    }
+
+    #[test]
+    #[inline]
     fn a_given_players_racks_go_out_as_gcg_and_come_back() {
         let mut first = session();
         for line in [
@@ -11976,10 +12032,10 @@ pub(crate) mod tests {
         }
         let text = first.gcg_text().unwrap();
         // the known tiles (given AT, plus the E their move needed) and an _
-        // for each of the rest; an exchange of tiles no one saw, as how many;
-        // one typed, as its tiles; and no note
+        // for each of the rest; an exchange of tiles no one saw, as how many,
+        // from their leave, the T; one typed, as its tiles; and no note
         assert!(text.contains(">p2: ATE____ 9H EA +"), "{text}");
-        assert!(text.contains(">p2: _______ -3 +0 "), "{text}");
+        assert!(text.contains(">p2: T______ -3 +0 "), "{text}");
         assert!(text.contains(">p2: AE_____ -AE +0 "), "{text}");
         assert!(!text.contains("#note"), "{text}");
         // the side to move's rack as it is, and none for player 2, who holds
