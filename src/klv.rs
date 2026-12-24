@@ -745,6 +745,7 @@ pub struct MultiLeaves {
     dense_most: u32,       // the most leaves kept as a table
     bag_terms: Vec<i32>,   // by tiles played, each placement's bag term
     pattern: Option<u8>,   // the key in RACK_PATTERNS that gave the digits
+    adjust: AdjustLeave,   // init's, for a leave read from the klv
 }
 
 // the most leaves a rack's tiles may have for them to be kept as a table, each
@@ -887,6 +888,7 @@ impl Clone for MultiLeaves {
             dense_most: self.dense_most,
             bag_terms: self.bag_terms.clone(),
             pattern: self.pattern,
+            adjust: self.adjust.clone(),
         }
     }
 
@@ -899,6 +901,7 @@ impl Clone for MultiLeaves {
         self.dense_most = source.dense_most;
         self.bag_terms.clone_from(&source.bag_terms);
         self.pattern = source.pattern;
+        self.adjust.clone_from(&source.adjust);
     }
 }
 
@@ -933,6 +936,7 @@ impl MultiLeaves {
             dense_most,
             bag_terms: Vec::new(),
             pattern: None,
+            adjust: AdjustLeave::Identity,
         }
     }
 
@@ -965,6 +969,12 @@ impl MultiLeaves {
     fn bag_term_of_kept_counted(&self, rack_tally: &[u8]) -> i32 {
         let kept: usize = rack_tally.iter().map(|&c| c as usize).sum();
         self.bag_term((self.bag_terms.len() - 1).saturating_sub(kept))
+    }
+
+    // a leave read from the klv, adjusted as init adjusted the table's
+    #[inline(always)]
+    pub(crate) fn adjusted(&self, leave_value: i32) -> i32 {
+        self.adjust.apply_validated(leave_value)
     }
 
     // each leave of the table with its placement's bag term added
@@ -1067,6 +1077,7 @@ impl MultiLeaves {
     ) {
         self.bag_terms.clear();
         self.bag_terms.extend(bag_terms);
+        self.adjust = AdjustLeave::Identity;
         self.set_digits(rack_tally, dense_most);
         self.leave_values.clear();
         self.num_playeds.clear();
@@ -1170,6 +1181,7 @@ impl MultiLeaves {
     ) {
         self.bag_terms.clear();
         self.bag_terms.extend(bag_terms);
+        self.adjust.clone_from(&adjust_leave_value);
         let (dense, place_value, num_tiles_on_rack) = self.set_digits(rack_tally, dense_most);
         self.leave_values.clear();
         self.num_playeds.clear();
@@ -1317,6 +1329,7 @@ impl MultiLeaves {
     ) {
         self.bag_terms.clear();
         self.bag_terms.extend(bag_terms);
+        self.adjust = AdjustLeave::Identity;
         let (dense, place_value, num_tiles_on_rack) = self.set_digits(rack_tally, dense_most);
         debug_assert!(dense && place_value as usize * 4 == leaves.len());
         self.leave_values.clear();
@@ -1413,10 +1426,24 @@ impl MultiLeaves {
     ) {
         best_leave_values.clear();
         best_leave_values.resize(num_tiles_on_rack as usize + 1, i32::MIN);
+        // by the tiles kept, the leaves the klv does not hold, which read 0:
+        // the rack's every leave of that size, less those the walk reads
+        let mut unread = [0u64; u8::MAX as usize + 1];
+        unread[0] = 1;
+        let mut most = 0;
+        for &count in rack_tally.iter() {
+            most += usize::from(count);
+            for kept in (1..=most).rev() {
+                let first = kept.saturating_sub(usize::from(count));
+                unread[kept] =
+                    (unread[first..=kept].iter()).fold(0u64, |sum, &ways| sum.saturating_add(ways));
+            }
+        }
         struct Env<'a, L: kwg::Node> {
             klv: &'a Klv<L>,
             rack_tally: &'a mut [u8],
             best_leave_values: &'a mut [i32],
+            unread: &'a mut [u64],
             num_tiles_on_rack: u8,
             num_kept: u8,
             adjust_leave_value: AdjustLeave,
@@ -1442,6 +1469,7 @@ impl MultiLeaves {
                     env.rack_tally[tile as usize] -= 1;
                     env.num_kept += 1;
                     if node.accepts() {
+                        env.unread[env.num_kept as usize] -= 1;
                         let leave_val = env
                             .adjust_leave_value
                             .apply_validated(env.klv.leave(idx).raw());
@@ -1467,6 +1495,7 @@ impl MultiLeaves {
                 klv,
                 rack_tally,
                 best_leave_values,
+                unread: &mut unread,
                 num_tiles_on_rack,
                 num_kept: 0,
                 adjust_leave_value,
@@ -1475,9 +1504,9 @@ impl MultiLeaves {
             0,
         );
 
-        for v in best_leave_values.iter_mut() {
-            if *v == i32::MIN {
-                *v = 0;
+        for (v, &unread) in best_leave_values.iter_mut().rev().zip(&unread) {
+            if unread != 0 {
+                *v = (*v).max(0);
             }
         }
     }
@@ -2327,6 +2356,7 @@ mod tests {
             dense_most: DENSE_LEAVES_MOST,
             bag_terms: Vec::new(),
             pattern: None,
+            adjust: AdjustLeave::Identity,
         };
 
         let live_pool = [2u8, 2u8, 1u8]; // A, B, C still drawable
@@ -2396,6 +2426,7 @@ mod tests {
             dense_most: DENSE_LEAVES_MOST,
             bag_terms: Vec::new(),
             pattern: None,
+            adjust: AdjustLeave::Identity,
         };
         short_bag.apply_dynamic_leaves(&replacing, &live_pool, 1);
         let keep_one_a = 1usize; // idx = keptA + 3 * keptB
@@ -2447,6 +2478,7 @@ mod tests {
             dense_most: DENSE_LEAVES_MOST,
             bag_terms: Vec::new(),
             pattern: None,
+            adjust: AdjustLeave::Identity,
         };
         let dyn_ref = DynamicLeavesRef {
             lat: &lat,
