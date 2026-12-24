@@ -72,6 +72,19 @@ impl Ranked {
     }
 }
 
+// the states of the subracks that tile t's c more tiles make with the subracks
+// before it, which are the states before; steps are tile t's
+#[inline(always)]
+fn advance(steps: &[u64], width: usize, c: usize, before: &[u64], next: &mut Vec<u64>) {
+    next.clear();
+    for k in 0..=c {
+        next.extend(before.iter().map(|&state| {
+            let size = (state >> SIZE_SHIFT) as usize + k;
+            (size as u64) << SIZE_SHIFT | ((state & INDEX_MASK) + steps[size * width + k])
+        }));
+    }
+}
+
 impl RackTable {
     // count the racks of each size, or the subracks in all their setups.
     fn ways_of<const SUBRACKS: bool>(counts: &[u8], rack_size: u8) -> Box<[u64]> {
@@ -255,6 +268,21 @@ impl RackTable {
     // every full rack by rank: its tally, and its subracks' states by leave
     // index, each its size and its index made of steps' parts
     fn walk(&self, steps: &[u64], f: impl FnMut(&[u8], &[u64])) {
+        let tally = vec![0; self.counts.len()];
+        self.walk_from(steps, (0, self.rack_size as usize, 0), &tally, &[0], f);
+    }
+
+    // the racks a walk reaches from a point in it: the tiles from tile t on
+    // are left more tiles, after level tiles chosen, which hold tally and
+    // have these states
+    fn walk_from(
+        &self,
+        steps: &[u64],
+        (t, left, level): (usize, usize, usize),
+        tally: &[u8],
+        states: &[u64],
+        f: impl FnMut(&[u8], &[u64]),
+    ) {
         struct Walk<'a, F> {
             table: &'a RackTable,
             steps: &'a [u64],
@@ -283,15 +311,7 @@ impl RackTable {
                     // tile t is a slower digit than each before it: its count
                     // outer, the earlier tiles' states inner
                     let (before, after) = self.levels.split_at_mut(level + 1);
-                    let next = &mut after[0];
-                    next.clear();
-                    for k in 0..=c {
-                        next.extend(before[level].iter().map(|&state| {
-                            let size = (state >> SIZE_SHIFT) as usize + k;
-                            (size as u64) << SIZE_SHIFT
-                                | ((state & INDEX_MASK) + steps[size * width + k])
-                        }));
-                    }
+                    advance(steps, width, c, &before[level], &mut after[0]);
                     self.tally[t] = c as u8;
                     self.go(t + 1, left - c, level + 1);
                 }
@@ -303,15 +323,15 @@ impl RackTable {
         let mut levels = (0..=rack_size)
             .map(|_| Vec::with_capacity(1 << rack_size))
             .collect::<Box<[_]>>();
-        levels[0].push(0);
+        levels[level].extend_from_slice(states);
         Walk {
             table: self,
             steps,
             levels,
-            tally: vec![0; self.counts.len()].into_boxed_slice(),
+            tally: tally.into(),
             f,
         }
-        .go(0, rack_size, 0);
+        .go(t, left, level);
     }
 
     // the .krt of these leaves for this config's bag and rack size: a byte
