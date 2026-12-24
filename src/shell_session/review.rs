@@ -1,6 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move};
+use super::{
+    Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move, takes_whole_rack,
+};
 use std::io::Write;
 use wolges::{endgame, error, move_picker, movegen, sim, text};
 
@@ -36,6 +38,13 @@ impl ReviewTotal {
         }
     }
 }
+
+// a move whose best was a bingo and that was none: its place in the game, the
+// move as played, and the best
+type Missed = (usize, String, String);
+
+// the best move as written, and whether it took a whole rack
+type Best = (String, bool);
 
 // what graded a move: its rank by equity, a sim, or an endgame's solve
 enum Graded {
@@ -91,6 +100,9 @@ impl Session {
         let mut totals = (0..self.players.len())
             .map(|_| ReviewTotal::empty())
             .collect::<Vec<_>>();
+        let mut missed = (0..self.players.len())
+            .map(|_| Vec::new())
+            .collect::<Vec<Vec<Missed>>>();
         for at in 0..count {
             self.change(|game| {
                 let game = game.as_mut().ok_or("no game: new first")?;
@@ -102,7 +114,9 @@ impl Session {
                 .map(|game| game.turns[at].clone())
                 .ok_or("no game: new first")?;
             let mover = self.state.turn as usize;
-            if let Some((gap, by)) = self.review_move(at, &turn, options, out)? {
+            if let Some((gap, by)) =
+                self.review_move(at, &turn, options, (&mut missed[mover], out))?
+            {
                 let total = &mut totals[mover];
                 total.graded += 1;
                 total.gap += gap;
@@ -129,6 +143,11 @@ impl Session {
                 )?;
             }
             writeln!(out)?;
+            let missed = &missed[player];
+            writeln!(out, "{nickname}: best-play bingos missed: {}", missed.len())?;
+            for (at, as_played, best) in missed {
+                writeln!(out, "{:>5}. {as_played}, best {best}", at + 1)?;
+            }
         }
         Ok(())
     }
@@ -159,7 +178,7 @@ impl Session {
         at: usize,
         turn: &Turn,
         options: &ReviewOptions,
-        out: &mut impl Write,
+        (missed, out): (&mut Vec<Missed>, &mut impl Write),
     ) -> error::Returns<Option<(f64, Graded)>> {
         let withdrawn = turn.withdrawn();
         let mover = self.state.turn as usize;
@@ -205,8 +224,9 @@ impl Session {
             ranked.best_text,
         )?;
         let mut graded = (gap, Graded::Static);
+        let mut best_bingo = (ranked.best_bingo, ranked.best_text);
         if let Some(iterations) = options.sim
-            && let Some((rank, of, gap, best)) =
+            && let Some((rank, of, gap, (best, bingo))) =
                 self.review_sim(iterations, (&turn.play, withdrawn), ranked.equity)?
         {
             writeln!(
@@ -214,9 +234,10 @@ impl Session {
                 "     sim {iterations}: rank {rank} of {of}, gap {gap:.3}, best {best}"
             )?;
             graded = (gap, Graded::Sim);
+            best_bingo = (bingo, best);
         }
         if options.endgame
-            && let Some((gains, gap, best, how)) =
+            && let Some((gains, gap, (best, bingo), how)) =
                 self.review_endgame(&turn.play, withdrawn, options.endgame_time)?
         {
             writeln!(
@@ -225,6 +246,11 @@ impl Session {
                 gap
             )?;
             graded = (gap, Graded::Endgame);
+            best_bingo = (bingo, best);
+        }
+        let rack_size = self.game_config.rack_size();
+        if best_bingo.0 && (withdrawn || !takes_whole_rack(&turn.play, rack_size)) {
+            missed.push((at, format!("{as_played}{withdrawn_text}"), best_bingo.1));
         }
         Ok(Some(graded))
     }
@@ -244,7 +270,7 @@ impl Session {
         iterations: u64,
         (play, withdrawn): (&movegen::Play, bool),
         static_equity: f64,
-    ) -> error::Returns<Option<(usize, usize, f64, String)>> {
+    ) -> error::Returns<Option<(usize, usize, f64, Best)>> {
         self.end_sim();
         self.sim_started()?;
         let mut made = self.sim.take().ok_or("no sim: sim first")?.sim;
@@ -299,11 +325,12 @@ impl Session {
                 if best.1 { " withdrawn" } else { "" },
                 kept_text(self.game_config.alphabet(), &self.klv, rack, best.0),
             );
+            let bingo = takes_whole_rack(best.0, self.game_config.rack_size());
             Ok(Some((
                 at + 1,
                 candidates.len(),
                 best.2 - candidates[at].2,
-                best_text,
+                (best_text, bingo),
             )))
         });
         // kept for the next sim on the same tables, as an ended sim is
@@ -326,7 +353,7 @@ impl Session {
         play: &movegen::Play,
         withdrawn: bool,
         time: Option<std::time::Duration>,
-    ) -> error::Returns<Option<(String, f64, String, String)>> {
+    ) -> error::Returns<Option<(String, f64, Best, String)>> {
         let state = self.endgame_state();
         if !state.bag.is_empty() || state.players.len() != 2 {
             return Ok(None);
@@ -373,6 +400,7 @@ impl Session {
                 moves_deep(played.depth)
             );
         }
-        Ok(Some((gains.to_string(), gap, best_text, how)))
+        let bingo = takes_whole_rack(best_play, self.game_config.rack_size());
+        Ok(Some((gains.to_string(), gap, (best_text, bingo), how)))
     }
 }
