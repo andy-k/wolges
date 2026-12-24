@@ -23677,11 +23677,11 @@ pub(crate) mod tests {
         let mut seed = 178u64;
         let mut cases = 0usize;
         let mut plays_seen = 0usize;
+        let mut scorer = play_scorer::PlayScorer::new();
         for side in [5i8, 7] {
             let gc = woadwage_toy_config(side);
             let n = side as usize;
             let mut move_generator = KurniaMoveGenerator::new(&gc);
-            let mut scorer = play_scorer::PlayScorer::new();
             for _game in 0..12 {
                 let mut board_tiles = vec![0u8; n * n];
                 for _ply in 0..8 {
@@ -23976,11 +23976,11 @@ pub(crate) mod tests {
         let mut cases = 0usize;
         let mut plays_seen = 0usize;
         let mut collapsed = 0usize;
+        let mut scorer = play_scorer::PlayScorer::new();
         for side in [5i8, 7] {
             let gc = woadwage_toy_config(side).jumbled_woadwage();
             let n = side as usize;
             let mut move_generator = KurniaMoveGenerator::new(&gc);
-            let mut scorer = play_scorer::PlayScorer::new();
             // four games a side, each up to eight plies of three racks: a
             // hundred and more racks weighed against brute force
             for _game in 0..4 {
@@ -24611,12 +24611,12 @@ pub(crate) mod tests {
         let mut seed = 401u64;
         let mut cases = 0usize;
         let mut plays_seen = 0usize;
+        let mut scorer = play_scorer::PlayScorer::new();
         for jumbled in [false, true] {
             for side in [5i8, 7] {
                 let WoadwageToyRules(gc, kwg, explicit) = woadwage_toy_rules(side, jumbled);
                 let run_letter_bits = kwg.compute_letter_bits().letter_bits;
                 let mut move_generator = KurniaMoveGenerator::new(&gc);
-                let mut scorer = play_scorer::PlayScorer::new();
                 for board_tiles in woadwage_toy_boards(side, &explicit, &mut seed, 4, 6) {
                     let vocab_view = crate::movegen::Vocab::bare(&kwg).with_tables(None);
                     let board_snapshot = BoardSnapshot::new(&board_tiles, &gc, &vocab_view, &klv);

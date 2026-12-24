@@ -15,7 +15,7 @@ use wolges::infer::{
 use wolges::simmer::CopyState;
 use wolges::{
     alphabet, bites, census, equity, error, fash, game_config, game_state, klv, kwg, move_filter,
-    move_picker, movegen, text,
+    move_picker, movegen, play_scorer, text,
 };
 
 mod game_args;
@@ -1435,6 +1435,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                 let mut sheet = Vec::new();
                 let (mut movegen_rack, mut blank_deltas) = (Vec::new(), Vec::new());
                 let mut placed = vec![0u8; num_letters];
+                let mut scorer = play_scorer::PlayScorer::new();
                 let mut true_tally = vec![0u8; num_letters];
                 let mut racks = Vec::new();
                 let mut out = Vec::new();
@@ -1515,7 +1516,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                             game_config.tiles_off_board_into(&game_state.board_tiles, &mut pool)?;
                             game_config.take_rack(&mut pool, &game_state.players[1].rack)?;
                             let (exchanged, move_value) =
-                                move_tiles_and_value(&board_snapshot, play, &mut placed)?;
+                                move_tiles_and_value(&mut scorer, &board_snapshot, play, &mut placed)?;
                             let can_exchange =
                                 game_config.bag_allows_exchange(game_state.bag.len());
                             infer_sheet_for(

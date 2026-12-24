@@ -6797,6 +6797,7 @@ fn best_split(
 // on the board, lowercase for a blank
 #[inline]
 fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
+    scorer: &mut play_scorer::PlayScorer,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     s: &str,
 ) -> error::Returns<movegen::Play> {
@@ -6929,7 +6930,7 @@ fn parse_infer_play<N: kwg::Node, L: kwg::Node>(
                 word: word[..].into(),
                 score: equity::Equity::new(0),
             };
-            let scored = play_scorer::PlayScorer::new().compute_score(board_snapshot, &play);
+            let scored = scorer.compute_score(board_snapshot, &play);
             if let movegen::Play::Place { score, .. } = &mut play {
                 *score = equity::Equity::new(scored);
             }
@@ -6982,9 +6983,11 @@ fn infer_one_move<N: kwg::Node, L: kwg::Node>(
     }
     let fuzz = equity_fuzz(params.fuzz)?;
     let board_snapshot = movegen::BoardSnapshot::new(&board_tiles, &game_config, vocab, &klv);
-    let play = parse_infer_play(&board_snapshot, &params.play)?;
+    let mut scorer = play_scorer::PlayScorer::new();
+    let play = parse_infer_play(&mut scorer, &board_snapshot, &params.play)?;
     let mut placed = vec![0u8; num_letters];
-    let (exchanged, move_value) = move_tiles_and_value(&board_snapshot, &play, &mut placed)?;
+    let (exchanged, move_value) =
+        move_tiles_and_value(&mut scorer, &board_snapshot, &play, &mut placed)?;
     let num_placed: usize = placed.iter().map(|&c| c as usize).sum();
     if num_placed > rack_size {
         wolges::return_error!(format!(
@@ -9508,7 +9511,8 @@ WCMP_P2_SCORE 402.000000
         let vocab_view = wolges::movegen::Vocab::bare(&kwg);
         let board_snapshot =
             movegen::BoardSnapshot::new(&board_tiles, &game_config, &vocab_view, &klv);
-        let read = |s: &str| parse_infer_play(&board_snapshot, s);
+        let scorer = std::cell::RefCell::new(play_scorer::PlayScorer::new());
+        let read = |s: &str| parse_infer_play(&mut scorer.borrow_mut(), &board_snapshot, s);
         let refused = |s: &str| read(s).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(matches!(
             read("8H QIS"),

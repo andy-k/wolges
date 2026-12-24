@@ -13200,7 +13200,7 @@ pub(crate) mod tests {
                 board_snapshot,
                 &state,
                 only.to_vec(),
-                &mut play_scorer::PlayScorer::new(),
+                &mut session.play_scorer,
             )
             .unwrap();
             roots = endgame::PegBagRoots::Only(root);

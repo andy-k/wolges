@@ -106,6 +106,7 @@ impl Question {
     // not-very-strict gcg parser
     #[inline(always)]
     fn from_gcg(
+        ps: &mut play_scorer::PlayScorer,
         game_config: &game_config::GameConfig,
         lexicon: &str,
         gcg: &str,
@@ -117,7 +118,6 @@ impl Question {
         );
         let empty_klv =
             klv::Klv::<kwg::Node24>::empty().map_err(|e| error::new(format!("{}", e)))?;
-        let mut ps = play_scorer::PlayScorer::new();
         let alphabet = game_config.alphabet();
         let plays_alphabet_reader = alphabet::AlphabetReader::new_for_plays(alphabet);
         let racks_alphabet_reader = alphabet::AlphabetReader::new_for_racks(alphabet);
@@ -1132,8 +1132,10 @@ fn main() -> error::MainReturns {
     ][9];
     let question = serde_json::from_str::<Question>(data)?;
     let _ = question;
+    let mut ps = play_scorer::PlayScorer::new();
     // https://github.com/domino14/macondo/issues/154
     let _question = Question::from_gcg(
+        &mut ps,
         &game_config::make_polish_game_config(),
         "OSPS49", // actually "OSPS44",
         r"#character-encoding UTF-8
@@ -1196,6 +1198,7 @@ fn main() -> error::MainReturns {
         "BGHUWZZ",
     )?;
     let _question = Question::from_gcg(
+        &mut ps,
         &game_config::make_polish_game_config(),
         "OSPS49", // actually "OSPS44",
         r"#character-encoding UTF-8
@@ -1258,6 +1261,7 @@ fn main() -> error::MainReturns {
         "IKMÓŹŻ",
     )?;
     let _question = Question::from_gcg(
+        &mut ps,
         &game_config::make_polish_game_config(),
         "OSPS49", // actually "OSPS44",
         r"#character-encoding UTF-8
@@ -1320,6 +1324,7 @@ fn main() -> error::MainReturns {
         "BHUWZ",
     )?;
     let _question = Question::from_gcg(
+        &mut ps,
         &game_config::make_polish_game_config(),
         "OSPS49", // actually "OSPS44",
         r"#character-encoding UTF-8
@@ -1381,6 +1386,7 @@ fn main() -> error::MainReturns {
     )?;
     // https://woogles.io/game/8hg8XMSK?turn=28
     let _question = Question::from_gcg(
+        &mut ps,
         &game_config::make_english_game_config(),
         "ECWL",
         r"#character-encoding UTF-8
@@ -1424,6 +1430,7 @@ fn main() -> error::MainReturns {
     )?;
     // https://woogles.io/game/YDRLWKJj?turn=23
     let _question = Question::from_gcg(
+        &mut ps,
         &game_config::make_english_game_config(),
         "CSW24", // actually "CSW21",
         r"#character-encoding UTF-8
@@ -1465,6 +1472,7 @@ fn main() -> error::MainReturns {
         "DEEMORW",
     )?;
     let _question = Question::from_gcg(
+        &mut ps,
         &game_config::make_german_game_config(),
         "RD28",
         r"#player1 Thomas Thomas
@@ -1551,6 +1559,7 @@ fn main() -> error::MainReturns {
     let _ = question;
     // https://woogles.io/game/BLRma3oH?turn=20
     let _question = Question::from_gcg(
+        &mut ps,
         &game_config::make_english_game_config(),
         "CSW24", // actually "CSW21",
         r"#character-encoding UTF-8
@@ -2245,12 +2254,19 @@ mod tests {
     fn a_gcg_reads_the_same_whatever_its_line_endings() {
         let game_config = game_config::make_english_game_config();
         let gcg = "#player1 ann Ann\n>ann: AETAETE 8G AT +4 4\n>bob: AETAETE 9H EA +5 5\n";
-        let want = Question::from_gcg(&game_config, "CSW24", gcg, "AB").unwrap();
+        let mut ps = play_scorer::PlayScorer::new();
+        let want = Question::from_gcg(&mut ps, &game_config, "CSW24", gcg, "AB").unwrap();
         assert_eq!(want.board_tiles[7][6..8], [1, 20]);
         assert_eq!(want.board_tiles[8][7..9], [5, 1]);
         for ending in ["\r\n", "\r"] {
-            let read = Question::from_gcg(&game_config, "CSW24", &gcg.replace('\n', ending), "AB")
-                .unwrap();
+            let read = Question::from_gcg(
+                &mut ps,
+                &game_config,
+                "CSW24",
+                &gcg.replace('\n', ending),
+                "AB",
+            )
+            .unwrap();
             assert_eq!(read.board_tiles, want.board_tiles, "{ending:?}");
             assert_eq!(read.rack, want.rack);
         }
