@@ -2060,6 +2060,7 @@ where
     movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
     run_letter_bits: Option<std::sync::Arc<[u64]>>,
     board_tiles: Vec<u8>,  // the position searched, made and unmade in place
+    filled: Vec<u128>,     // its filled squares, a row's bits, then a column's
     racks: [Vec<u8>; 2],   // its racks, each sorted
     rack_scores: [i32; 2], // what its racks' tiles score
     player_racks: Vec<Vec<u8>>,
@@ -2143,6 +2144,7 @@ where
             movegen,
             run_letter_bits,
             board_tiles: Vec::new(),
+            filled: Vec::new(),
             racks: [Vec::new(), Vec::new()],
             rack_scores: [0, 0],
             player_racks: Vec::new(),
@@ -3974,6 +3976,16 @@ where
         let alphabet = self.game_config.alphabet();
         let work_buffer = &mut self.work_buffer;
         work_buffer.board_tiles.clone_from(&self.board_tiles);
+        let dim = self.game_config.board_layout().dim();
+        let (nrows, ncols) = (dim.rows as usize, dim.cols as usize);
+        work_buffer.filled.clear();
+        work_buffer.filled.resize(nrows + ncols, 0);
+        for (square, &tile) in work_buffer.board_tiles.iter().enumerate() {
+            if tile != 0 {
+                work_buffer.filled[square / ncols] |= 1 << (square % ncols);
+                work_buffer.filled[nrows + square % ncols] |= 1 << (square / ncols);
+            }
+        }
         work_buffer.key = 0;
         for (square, &tile) in work_buffer.board_tiles.iter().enumerate() {
             if tile != 0 {
@@ -4221,6 +4233,7 @@ where
                     lane_pool.stale(rows, cols, num_rows);
                 }
             }
+            let nrows = self.game_config.board_layout().dim().rows as usize;
             let strider = self.game_config.board_layout().dim().lane(*down, *lane);
             let alphabet = self.game_config.alphabet();
             let work_buffer = &mut self.work_buffer;
@@ -4233,6 +4246,13 @@ where
                 if tile != 0 {
                     let square = strider.at_in_lane(i);
                     work_buffer.board_tiles[square] = tile;
+                    let (r, c) = if *down {
+                        (i as usize, *lane as usize)
+                    } else {
+                        (*lane as usize, i as usize)
+                    };
+                    work_buffer.filled[r] |= 1 << c;
+                    work_buffer.filled[nrows + c] |= 1 << r;
                     work_buffer.key ^= square_key(square, tile);
                     let held = held_tile(tile);
                     let at = rack.partition_point(|&t| t < held);
@@ -4263,6 +4283,7 @@ where
             if !TWO_PLAYERS {
                 self.add_gain(player_idx, -score.raw());
             }
+            let nrows = self.game_config.board_layout().dim().rows as usize;
             let strider = self.game_config.board_layout().dim().lane(*down, *lane);
             let alphabet = self.game_config.alphabet();
             let work_buffer = &mut self.work_buffer;
@@ -4275,6 +4296,13 @@ where
                 if tile != 0 {
                     let square = strider.at_in_lane(i);
                     work_buffer.board_tiles[square] = 0;
+                    let (r, c) = if *down {
+                        (i as usize, *lane as usize)
+                    } else {
+                        (*lane as usize, i as usize)
+                    };
+                    work_buffer.filled[r] &= !(1 << c);
+                    work_buffer.filled[nrows + c] &= !(1 << r);
                     work_buffer.key ^= square_key(square, tile);
                     let held = held_tile(tile);
                     let at = rack.partition_point(|&t| t < held);
@@ -4629,15 +4657,88 @@ where
         Ok(Some(best))
     }
 
+    // the rows and columns whose moves a move can change, read off the bits of
+    // the squares filled in each lane; the zone of the play's footprint
+    // (zone::footprint_on_board) as rows and columns
+    #[inline(always)]
+    fn zone_lanes_filled(&self, play: &movegen::Play) -> (u128, u128) {
+        let movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word,
+            ..
+        } = play
+        else {
+            return (0, 0);
+        };
+        let dim = self.game_config.board_layout().dim();
+        let (nrows, ncols) = (dim.rows as usize, dim.cols as usize);
+        let (lane_len, across_len) = if *down {
+            (nrows, ncols)
+        } else {
+            (ncols, nrows)
+        };
+        let filled = &self.work_buffer.filled;
+        let (first, end) = (*idx as usize, *idx as usize + word.len());
+        let mut along = 0u128;
+        let mut cross = 0u128;
+        let mut hit = false;
+        if first > 0 {
+            along |= 1 << (first - 1);
+            hit = true;
+        }
+        if end < lane_len {
+            along |= 1 << end;
+            hit = true;
+        }
+        let lane = *lane as usize;
+        for (pos, &tile) in (first..).zip(word.iter()) {
+            if tile == 0 {
+                continue;
+            }
+            hit = true;
+            along |= 1 << pos;
+            let line = if *down {
+                filled[pos]
+            } else {
+                filled[nrows + pos]
+            };
+            let empty = !line;
+            let below = empty & ((1u128 << lane) - 1);
+            if below != 0 {
+                cross |= 1 << (127 - below.leading_zeros());
+            }
+            if let Some(up) = empty.checked_shr(lane as u32 + 1) {
+                let j = lane + 1 + up.trailing_zeros() as usize;
+                if j < across_len {
+                    cross |= 1 << j;
+                }
+            }
+        }
+        if hit {
+            cross |= 1 << lane;
+        }
+        if *down {
+            (along, cross)
+        } else {
+            (cross, along)
+        }
+    }
+
     // the rows and columns whose moves a move can change, on the position
     // searched before it is made
     #[inline(always)]
     fn zone_lanes(&self, play: &movegen::Play) -> (u128, u128) {
-        let dim = self.game_config.board_layout().dim();
-        zone::zone_lanes_on_board(
-            dim,
-            &zone::footprint_on_board(dim, &self.work_buffer.board_tiles, play).zone,
-        )
+        let lanes = self.zone_lanes_filled(play);
+        debug_assert_eq!(lanes, {
+            let dim = self.game_config.board_layout().dim();
+            zone::zone_lanes_on_board(
+                dim,
+                &zone::footprint_on_board(dim, &self.work_buffer.board_tiles, play).zone,
+            )
+        });
+        lanes
     }
 
     // a child of ply's node about to be entered: that node's plays out, kept
@@ -6908,9 +7009,22 @@ where
                 if depth >= 2 {
                     if skip_outs {
                         let dim = self.game_config.board_layout().dim();
-                        let fp = zone::footprint_on_board(dim, &self.work_buffer.board_tiles, play);
-                        self.work_buffer.zones[ply] = zone::zone_lanes_on_board(dim, &fp.zone);
-                        fills = fp.fills;
+                        self.work_buffer.zones[ply] = self.zone_lanes(play);
+                        if let movegen::Play::Place {
+                            down,
+                            lane,
+                            idx,
+                            word,
+                            ..
+                        } = play
+                        {
+                            let strider = dim.lane(*down, *lane);
+                            for (i, &tile) in (*idx..).zip(word.iter()) {
+                                if tile != 0 {
+                                    fills.set(strider.at_in_lane(i));
+                                }
+                            }
+                        }
                     } else {
                         self.work_buffer.zones[ply] = self.zone_lanes(play);
                     }
