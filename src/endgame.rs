@@ -5501,6 +5501,10 @@ where
         }
         // whether the last pass cut no line short by its depth
         let mut complete = false;
+        // a step going on with a stopped pass searches its first node whatever
+        // the time, so that every step gets on
+        let mut look_from =
+            1 + u64::from(self.work_buffer.resumable && self.work_buffer.pending.is_some());
         while (max_depth as usize) < deepest {
             max_depth = if every_depth || max_depth < 2 {
                 max_depth + 1
@@ -5512,6 +5516,8 @@ where
             // value
             self.work_buffer.check_limits = max_depth > 1 && limited;
             self.work_buffer.nodes = 0;
+            self.work_buffer.look_from = look_from;
+            look_from = 1;
             self.work_buffer.cut_short = false;
             // a stopped pass resumed keeps the move it proved
             if !(self.work_buffer.resumable
