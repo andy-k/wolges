@@ -323,6 +323,13 @@ pub struct SimAgainst {
     pub objective: stats::Stats,
 }
 
+// a candidate's results over some of its iterations alone
+pub struct SimFresh {
+    pub win: stats::Stats,       // chance to win
+    pub equity: stats::Stats,    // equity
+    pub objective: stats::Stats, // objective
+}
+
 // a candidate's rollouts' chances to win and equities from the iteration it
 // joined at (NaN where it sat one out), and that iteration
 type Rolled<'c> = (&'c [f64], &'c [f64], u64);
@@ -781,6 +788,33 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
                 objectives(c, weight),
                 objectives(other, weight),
             ),
+        })
+    }
+
+    // each candidate with its results over the iterations past the first after
+    // of the sim's alone, those with none left out
+    pub fn fresh(
+        &mut self,
+        after: u64,
+    ) -> impl Iterator<Item = (move_picker::OpenCandidate<'_>, SimFresh)> {
+        let weight = self.engine.win_prob_weightage();
+        self.candidates().filter_map(move |c| {
+            let start = (after + 1).saturating_sub(c.first_iter) as usize;
+            let (wins, equities) = (c.wins.get(start..)?, c.equities.get(start..)?);
+            let mut fresh = SimFresh {
+                win: stats::Stats::new(),
+                equity: stats::Stats::new(),
+                objective: stats::Stats::new(),
+            };
+            for (&win, &equity) in wins.iter().zip(equities) {
+                let objective = equity + win * weight;
+                if !objective.is_nan() {
+                    fresh.win.update(win);
+                    fresh.equity.update(equity);
+                    fresh.objective.update(objective);
+                }
+            }
+            (fresh.objective.count() > 0.0).then_some((c, fresh))
         })
     }
 
