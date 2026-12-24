@@ -440,7 +440,7 @@ impl Session {
             }
         }
         if !go.only.is_empty() {
-            rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+            rows.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         }
         let rack = &self.state.current_player().rack;
         let mut leave = Vec::new();
@@ -676,7 +676,7 @@ impl Session {
             taken += 1;
         }
         rows.truncate(taken);
-        rows.sort_by(|a, b| b.objective.total_cmp(&a.objective));
+        rows.sort_unstable_by(|a, b| b.objective.total_cmp(&a.objective));
         Ok(rows)
     }
 
