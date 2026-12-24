@@ -14,6 +14,17 @@ const POWERS: [u64; 17] = {
     p
 };
 
+// the terms of 8 zero bytes
+const ZEROS: u64 = {
+    let mut z = 0u64;
+    let mut i = 0;
+    while i < 8 {
+        z = z.wrapping_add(255u64.wrapping_mul(POWERS[i]));
+        i += 1;
+    }
+    z
+};
+
 // MurmurHash3's first 64-bit finalizer constant, public domain:
 // https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp
 const MUL: u64 = 0xff51afd7ed558ccd;
@@ -43,7 +54,11 @@ impl std::hash::Hasher for MyHasher {
     fn write(&mut self, bytes: &[u8]) {
         let (words, rest) = bytes.as_chunks::<8>();
         for &word in words {
-            self.take(word);
+            if word == [0; 8] {
+                self.0 = self.0.wrapping_mul(POWERS[8]).wrapping_add(ZEROS);
+            } else {
+                self.take(word);
+            }
         }
         for &b in rest {
             self.take([b]);
