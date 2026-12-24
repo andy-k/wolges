@@ -793,6 +793,7 @@ struct Stopped {
     siblings: Vec<Siblings>,
     generated: u64,
     two_tile_plays: Vec<movegen::ValuedMove>, // the plays a stopped bound made
+    unchanged: Vec<usize>,                    // and the unchanged ones it read
 }
 
 // where a limit stopped a pass
@@ -972,8 +973,8 @@ struct TwoTilePlays<'a> {
 }
 
 impl TwoTilePlays<'_> {
-    fn unchanged(&self) -> impl Iterator<Item = &movegen::Play> {
-        self.before.iter().filter_map(|candidate| {
+    fn unchanged(&self) -> impl Iterator<Item = usize> {
+        (0..).zip(self.before).filter_map(|(at, candidate)| {
             if usize::from(candidate.placed) > self.kept.len() {
                 return None;
             }
@@ -1003,7 +1004,7 @@ impl TwoTilePlays<'_> {
                 len -= 1;
                 rack.swap(at, len);
             }
-            Some(&candidate.play)
+            Some(at)
         })
     }
 }
@@ -2188,6 +2189,7 @@ where
     line: Option<Box<Line>>, // the line collect_pv read last
     refutations: Vec<Option<RefutingPlacement>>,
     two_tile_plays: Vec<movegen::ValuedMove>,
+    unchanged: Vec<usize>,
     threads: usize, // the solve's threads, one lane each (1: the plain search)
     deepest: i8,    // where a solve stops deepening, short of the end
     verdicts: Vec<Option<(equity::Equity, bool)>>, // bounds on failing moves
@@ -2268,6 +2270,7 @@ where
             line: None,
             refutations: Vec::new(),
             two_tile_plays: Vec::new(),
+            unchanged: Vec::new(),
             threads: 1,
             deepest: COMPLETE,
             verdicts: Vec::new(),
@@ -4516,8 +4519,11 @@ where
         if done == 0 {
             let out = 2 * i64::from(self.work_buffer.rack_scores[usize::from(player_idx ^ 1)]);
             let alphabet = self.game_config.alphabet();
-            for play in prior.unchanged() {
-                let movegen::Play::Place { word, score, .. } = play else {
+            let unchanged = &mut self.work_buffer.unchanged;
+            unchanged.clear();
+            unchanged.extend(prior.unchanged());
+            for &at in unchanged.iter() {
+                let movegen::Play::Place { word, score, .. } = &prior.before[at].play else {
                     unreachable!();
                 };
                 let mut tiles = word.iter().copied().filter(|&tile| tile != 0);
@@ -4547,14 +4553,15 @@ where
             work_buffer.stop_in_bound(2, best)?;
         }
         let spare = std::mem::take(&mut self.work_buffer.two_tile_plays);
+        let unchanged = std::mem::take(&mut self.work_buffer.unchanged);
         let plays = || {
-            prior
-                .unchanged()
+            (unchanged.iter().map(|&at| &prior.before[at].play))
                 .chain(spare.iter().map(|placed| &placed.play))
         };
         let best = resume.map_or(best, |work| work.best);
         let bounded = self.best_against_passes(player_idx, plays, done.max(2), best, need);
         self.work_buffer.two_tile_plays = spare;
+        self.work_buffer.unchanged = unchanged;
         bounded
     }
 
@@ -7721,6 +7728,7 @@ where
             siblings: std::mem::take(&mut work_buffer.siblings),
             generated: work_buffer.generated,
             two_tile_plays: std::mem::take(&mut work_buffer.two_tile_plays),
+            unchanged: std::mem::take(&mut work_buffer.unchanged),
         })
     }
 
@@ -7746,6 +7754,7 @@ where
         work_buffer.siblings = stopped.siblings;
         work_buffer.generated = work_buffer.generated.max(stopped.generated);
         work_buffer.two_tile_plays = stopped.two_tile_plays;
+        work_buffer.unchanged = stopped.unchanged;
         // its plays out were not set aside, and those held are of other lists
         work_buffer.outs.clear();
     }
