@@ -10067,6 +10067,7 @@ fn gen_woadwage_place_moves<
         root_accepting_bits: u64,
         kwg: &'a kwg::Kwg<N>,
         any_tile: u64,
+        leaves: bool,
     }
     struct Accumulator {
         main_score: i32,
@@ -10098,7 +10099,7 @@ fn gen_woadwage_place_moves<
                 .game_config
                 .num_played_bonus(env.num_played) as i32
                 * equity::SCALE;
-        let leaves = LEAVES && !(env.params.no_leaves && env.params.threshold == i32::MIN);
+        let leaves = env.leaves;
         let leave_value = if leaves {
             leave_value_of::<BAG_TERM, _>(
                 env.params.multi_leaves,
@@ -10241,7 +10242,7 @@ fn gen_woadwage_place_moves<
                         + perpendicular_score
                         + tile_value * perpendicular_word_multiplier,
                     word_multiplier,
-                    leave_idx: if LEAVES {
+                    leave_idx: if env.leaves {
                         acc.leave_idx
                             .wrapping_sub(env.params.multi_leaves.place_value(spent))
                     } else {
@@ -10267,6 +10268,7 @@ fn gen_woadwage_place_moves<
         env.num_played -= 1;
     }
 
+    let leaves = LEAVES && !(params.no_leaves && params.threshold == i32::MIN);
     let kwg = params.board_snapshot.vocab.words();
     let alphabet = params.board_snapshot.game_config.alphabet();
     let anchor = params.anchor;
@@ -10289,6 +10291,7 @@ fn gen_woadwage_place_moves<
         root_accepting_bits: 0,
         kwg,
         any_tile: (u64::MAX >> (64 - alphabet.len() as u32)) & !1,
+        leaves,
     };
     woadwage::roots(
         env.params.board_snapshot.vocab.words(),
