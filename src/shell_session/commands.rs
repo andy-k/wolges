@@ -227,6 +227,10 @@ pub(crate) enum MoveCommand {
     },
     Cp,
     Cr,
+    Took {
+        #[arg(value_name = "TIME", value_parser = clock_millis)]
+        time: u64,
+    },
 }
 
 // what the clock command sets besides the time

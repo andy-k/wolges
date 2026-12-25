@@ -1049,6 +1049,8 @@ struct Clock {
     penalty: Option<(u32, i64)>, // points, and the milliseconds each is for
     max_over_ms: Option<i64>,    // the overtime past which a player loses
     loss_at_zero: bool,          // whether a player loses on reaching zero
+    began: Vec<(i64, i64)>,      // each player's time and bank as their turn began
+    last: Option<usize>,         // the player of the latest move on this clock
 }
 
 impl Clock {
@@ -1064,7 +1066,15 @@ impl Clock {
             penalty: None,
             max_over_ms: None,
             loss_at_zero: false,
+            began: vec![(0, 0); players],
+            last: None,
         }
+    }
+
+    // player i's turn begins now: the time and bank it began with are kept
+    fn begin(&mut self, i: usize) {
+        let bank = self.bank_ms.get(i).copied().unwrap_or(0);
+        self.began[i] = (self.timers.clocks_ms[i], bank);
     }
 
     // player i's time as the clock command says it: the time left, the bank,
@@ -1665,6 +1675,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             (
                 "clock [PLAYER] [SECONDS]",
                 "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; every time is a number of seconds, or pieces such as 1h30m, 5d, or 1.5s (d, h, m, s, ms, and up to three decimals on s) written together; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long; --penalty POINTS --per minute|second counts POINTS for each minute or second, or part of one, past zero (shown, never taken off a score); --max-overtime SECONDS makes a player lose on time past that much overtime; --loss-at-zero makes a player lose on time on reaching zero, with no overtime",
+            ),
+            (
+                "took TIME",
+                "say that the player of the latest move spent TIME on it, so the clock is as it was when that move began, less TIME; challenges and withdrawals are not timed",
             ),
             ("cp", "pause the clock"),
             ("cr", "resume the clock"),
@@ -2420,12 +2434,16 @@ impl Session {
         command: &Command,
         typed: bool,
     ) -> error::Returns<Option<usize>> {
-        self.sync_clock()?;
+        let moved = matches!(
+            command,
+            Command::Move(commands::MoveCommand::Play { .. } | commands::MoveCommand::End)
+        );
+        self.sync_clock(false)?;
         let started = self.run_job(line, command)?;
         if started.is_none() {
             self.run_one(line, command)?;
         }
-        self.sync_clock()?;
+        self.sync_clock(moved)?;
         let undo = matches!(command, Command::Move(commands::MoveCommand::Undo));
         self.bots_move(typed && !undo)?;
         Ok(started)
@@ -2441,7 +2459,8 @@ impl Session {
 
     // the clock runs for the player to move, none while it is paused or the
     // game is over or not begun; a clock made for other rules is let go
-    fn sync_clock(&mut self) -> error::Returns<()> {
+    // a move just made is the latest of its player's, for took
+    fn sync_clock(&mut self, moved: bool) -> error::Returns<()> {
         let mover = self.clock_mover();
         let players = self.players.len();
         if let Some(clock) = &mut self.clock {
@@ -2454,25 +2473,57 @@ impl Session {
                 clock.timers.set_turn(want)?;
             }
             if clock.mover != mover {
-                // the player who moved gains the increment
                 if let Ok(done) = usize::try_from(clock.mover) {
+                    if moved {
+                        clock.last = Some(done);
+                    }
+                    // the player who moved gains the increment
                     let ms = &mut clock.timers.clocks_ms[done];
                     *ms = ms.saturating_add(clock.increment_ms);
-                }
-                if let Some(turn_ms) = clock.turn_ms {
-                    // what the turn ran over its allowance comes off the bank
-                    if let Ok(done) = usize::try_from(clock.mover) {
+                    if let Some(turn_ms) = clock.turn_ms {
+                        // what the turn ran over its allowance comes off the
+                        // bank, and the next turn of it starts anew
                         let over = clock.timers.clocks_ms[done].min(0);
                         clock.bank_ms[done] = clock.bank_ms[done].saturating_add(over);
+                        clock.timers.clocks_ms[done] = turn_ms;
                     }
-                    if let Ok(next) = usize::try_from(mover) {
+                }
+                if let Ok(next) = usize::try_from(mover) {
+                    if let Some(turn_ms) = clock.turn_ms {
                         clock.timers.clocks_ms[next] = turn_ms;
                     }
+                    clock.begin(next);
                 }
                 clock.mover = mover;
             }
         }
         Ok(())
+    }
+
+    // took: the player of the latest move spent ms on it, so that the clock
+    // is what it was as the move began, less ms, with the rules of the turn
+    fn took_command(&mut self, ms: u64) -> error::Returns<()> {
+        if self.game.as_ref().is_none_or(|game| game.at == 0) {
+            return Err("no move yet".into());
+        }
+        let clock = self.clock.as_mut().ok_or("no clock: clock SECONDS first")?;
+        let done = (clock.last).ok_or("no move was made since the clock was set")?;
+        let ms = clock_ms(ms)?;
+        // charge the player running before the set, as set_turn does
+        let turn = clock.timers.turn;
+        clock.timers.set_turn(turn)?;
+        let (time, bank) = clock.began[done];
+        match clock.turn_ms {
+            Some(turn_ms) => {
+                clock.bank_ms[done] = bank.saturating_add(turn_ms.saturating_sub(ms).min(0));
+                clock.timers.clocks_ms[done] = turn_ms;
+            }
+            None => {
+                clock.timers.clocks_ms[done] =
+                    time.saturating_sub(ms).saturating_add(clock.increment_ms);
+            }
+        }
+        self.sync_clock(false)
     }
 
     // the clock command: no argument says each player's time, SECONDS sets
@@ -2516,9 +2567,12 @@ impl Session {
                 let turn = clock.timers.turn;
                 clock.timers.set_turn(turn)?;
                 clock.timers.clocks_ms[n - 1] = ms;
+                if usize::try_from(clock.mover) == Ok(n - 1) {
+                    clock.begin(n - 1);
+                }
             }
         }
-        self.sync_clock()
+        self.sync_clock(false)
     }
 
     // a clock for every player, from SECONDS and the flags
@@ -2565,6 +2619,9 @@ impl Session {
                 return Err("--increment goes with SECONDS, not --turn".into());
             }
             clock.increment_ms = clock_ms(increment)?;
+        }
+        if let Ok(mover) = usize::try_from(clock.mover) {
+            clock.begin(mover);
         }
         Ok(clock)
     }
@@ -5500,19 +5557,22 @@ impl Session {
             }) => {
                 return self.clock_command(value.as_deref(), *seconds, flags);
             }
+            Command::Move(commands::MoveCommand::Took { time }) => {
+                return self.took_command(*time);
+            }
             Command::Move(commands::MoveCommand::Cp) => {
                 self.clock
                     .as_mut()
                     .ok_or("no clock: clock SECONDS first")?
                     .paused = true;
-                return self.sync_clock();
+                return self.sync_clock(false);
             }
             Command::Move(commands::MoveCommand::Cr) => {
                 self.clock
                     .as_mut()
                     .ok_or("no clock: clock SECONDS first")?
                     .paused = false;
-                return self.sync_clock();
+                return self.sync_clock(false);
             }
             // the shell's own commands, which main_shell runs
             // quote prints the rest of its line as typed (as main_shell does
@@ -10925,6 +10985,32 @@ pub(crate) mod tests {
             "clock 10 --loss-at-zero --penalty 1 --per second",
         )
         .unwrap_err();
+    }
+
+    // took sets the player of the latest move's clock from where it began
+    #[test]
+    fn the_clock_takes_the_time_a_move_took() {
+        let mut session = session();
+        run(&mut session, "took 5s").unwrap_err();
+        run(&mut session, "new").unwrap();
+        run(&mut session, "took 5s").unwrap_err();
+        run(&mut session, "clock 100 --increment 7").unwrap();
+        run(&mut session, "took 5s").unwrap_err();
+        run(&mut session, "cp").unwrap();
+        run(&mut session, "play pass").unwrap();
+        run(&mut session, "took 30s").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert_eq!(clock.timers.clocks_ms[0], 77000);
+        run(&mut session, "took 1.5s").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert_eq!(clock.timers.clocks_ms[0], 105500);
+        run(&mut session, "clock --turn 10 --bank 60").unwrap();
+        run(&mut session, "cp").unwrap();
+        run(&mut session, "play pass").unwrap();
+        run(&mut session, "took 14s").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert_eq!(clock.bank_ms[1], 56000);
+        assert_eq!(clock.timers.clocks_ms[1], 10000);
     }
 
     // a line as typed
