@@ -228,13 +228,16 @@ pub(crate) enum MoveCommand {
     Cp,
     Cr,
     Took {
-        #[arg(value_name = "TIME", value_parser = clock_millis)]
-        time: u64,
+        #[arg(value_name = "PLAYER|TIME")]
+        entry: String,
+        #[arg(value_name = "TIME")]
+        time: Option<String>,
     },
     Left {
-        #[arg(value_name = "TIME", value_parser = clock_signed_millis)]
-        #[arg(allow_hyphen_values = true)]
-        time: i64,
+        #[arg(value_name = "PLAYER|TIME", allow_hyphen_values = true)]
+        entry: String,
+        #[arg(value_name = "TIME", allow_hyphen_values = true)]
+        time: Option<String>,
     },
 }
 
