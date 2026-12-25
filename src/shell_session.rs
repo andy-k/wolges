@@ -1042,6 +1042,20 @@ fn no_leaves() -> KlvRead {
 struct Clock {
     timers: wolges::game_timers::GameTimers,
     paused: bool,
+    mover: i8,         // the player to move as of the last look, -1 for none
+    increment_ms: i64, // what a player gains on finishing a turn
+}
+
+impl Clock {
+    // a clock with no time, held, for the players with mover to move
+    fn new(players: usize, mover: i8) -> Self {
+        Self {
+            timers: wolges::game_timers::GameTimers::new(players as u8),
+            paused: false,
+            mover,
+            increment_ms: 0,
+        }
+    }
 }
 
 // a clock's milliseconds as m:ss, with a leading minus below zero
@@ -1567,7 +1581,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "clock [PLAYER] [SECONDS]",
-                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left",
+                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; --increment SECONDS gives a player that many more after each turn",
             ),
             ("cp", "pause the clock"),
             ("cr", "resume the clock"),
@@ -2334,13 +2348,18 @@ impl Session {
         Ok(started)
     }
 
+    // the player to move, -1 while the game is over or not begun
+    fn clock_mover(&self) -> i8 {
+        match &self.game {
+            Some(_) if !self.game_over => self.state.turn as i8,
+            _ => -1,
+        }
+    }
+
     // the clock runs for the player to move, none while it is paused or the
     // game is over or not begun; a clock made for other rules is let go
     fn sync_clock(&mut self) -> error::Returns<()> {
-        let mover = match &self.game {
-            Some(_) if !self.game_over => self.state.turn as i8,
-            _ => -1,
-        };
+        let mover = self.clock_mover();
         let players = self.players.len();
         if let Some(clock) = &mut self.clock {
             if clock.timers.clocks_ms.len() != players {
@@ -2351,13 +2370,26 @@ impl Session {
             if clock.timers.turn != want {
                 clock.timers.set_turn(want)?;
             }
+            if clock.mover != mover {
+                // the player who moved gains the increment
+                if let Ok(done) = usize::try_from(clock.mover) {
+                    let ms = &mut clock.timers.clocks_ms[done];
+                    *ms = ms.saturating_add(clock.increment_ms);
+                }
+                clock.mover = mover;
+            }
         }
         Ok(())
     }
 
     // the clock command: no argument says each player's time, SECONDS sets
     // every player's, and PLAYER SECONDS sets one's
-    fn clock_command(&mut self, first: Option<u64>, second: Option<u64>) -> error::Returns<()> {
+    fn clock_command(
+        &mut self,
+        first: Option<u64>,
+        second: Option<u64>,
+        flags: &commands::ClockFlags,
+    ) -> error::Returns<()> {
         let players = self.players.len();
         let seconds_ms = |seconds: u64| {
             i64::try_from(seconds)
@@ -2367,6 +2399,9 @@ impl Session {
         };
         match (first, second) {
             (None, _) => {
+                if !flags.is_empty() {
+                    return Err("the flags go with SECONDS".into());
+                }
                 let clock = self.clock.as_ref().ok_or("no clock: clock SECONDS first")?;
                 let now = std::time::Instant::now();
                 let mut times = Vec::with_capacity(players);
@@ -2376,23 +2411,24 @@ impl Session {
                 writeln!(self.out(), "{}", times.join(" "))?;
             }
             (Some(seconds), None) => {
-                let mut timers = wolges::game_timers::GameTimers::new(players as u8);
-                timers.reset_to(seconds_ms(seconds)?);
-                self.clock = Some(Clock {
-                    timers,
-                    paused: false,
-                });
+                let mut clock = Clock::new(players, self.clock_mover());
+                clock.timers.reset_to(seconds_ms(seconds)?);
+                if let Some(increment) = flags.increment {
+                    clock.increment_ms = seconds_ms(increment)?;
+                }
+                self.clock = Some(clock);
             }
             (Some(n), Some(seconds)) => {
                 let n = usize::try_from(n).unwrap_or(0);
                 if !(1..=players).contains(&n) {
                     return Err(format!("player 1 to {players}").into());
                 }
+                if !flags.is_empty() {
+                    return Err("the flags set every player's clock".into());
+                }
                 let ms = seconds_ms(seconds)?;
-                let clock = self.clock.get_or_insert_with(|| Clock {
-                    timers: wolges::game_timers::GameTimers::new(players as u8),
-                    paused: false,
-                });
+                let mover = self.clock_mover();
+                let clock = (self.clock).get_or_insert_with(|| Clock::new(players, mover));
                 // charge the player running before the set, as set_turn does
                 let turn = clock.timers.turn;
                 clock.timers.set_turn(turn)?;
@@ -5326,8 +5362,12 @@ impl Session {
                     String::new()
                 }
             },
-            Command::Move(commands::MoveCommand::Clock { value, seconds }) => {
-                return self.clock_command(*value, *seconds);
+            Command::Move(commands::MoveCommand::Clock {
+                value,
+                seconds,
+                flags,
+            }) => {
+                return self.clock_command(*value, *seconds, flags);
             }
             Command::Move(commands::MoveCommand::Cp) => {
                 self.clock
@@ -10643,6 +10683,20 @@ pub(crate) mod tests {
         let clock = session.clock.as_ref().unwrap();
         assert_eq!(clock.timers.turn, session.state.turn as i8);
         run(&mut session, "clock 3 5").unwrap_err();
+    }
+
+    // a turn ended gives the player the increment
+    #[test]
+    fn the_clock_adds_the_increment_after_a_turn() {
+        let mut session = session();
+        run(&mut session, "new").unwrap();
+        run(&mut session, "clock 100 --increment 7").unwrap();
+        run(&mut session, "cp").unwrap();
+        run(&mut session, "play pass").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert!(near(clock.timers.clocks_ms[0], 107000));
+        assert!(near(clock.timers.clocks_ms[1], 100000));
+        run(&mut session, "clock 1 5 --increment 1").unwrap_err();
     }
 
     // a line as typed
