@@ -14579,7 +14579,6 @@ impl BagValued {
         self.pauses.clear();
         self.heap_pauses.clear();
         self.split_pauses.clear();
-        self.line_pauses.clear();
     }
 
     // nothing valued, as new makes it, each shard emptied in place where no
@@ -14603,6 +14602,7 @@ impl BagValued {
         }
         self.under = Box::default();
         self.clear_pauses();
+        self.line_pauses.clear();
     }
 
     // what read finds for key in the shard that holds it, else in the one
