@@ -1965,16 +1965,6 @@ impl MultiLeaves {
             equity::Equity::new(self.leave_values[idx as usize])
         }
     }
-
-    #[inline(always)]
-    pub fn pass_leave_value(&self) -> equity::Equity {
-        if self.leave_values.is_empty() {
-            // fallback; caller should use klv.leave_value_from_tally
-            equity::Equity::ZERO
-        } else {
-            equity::Equity::new(*self.leave_values.last().unwrap())
-        }
-    }
 }
 
 #[cfg(test)]
