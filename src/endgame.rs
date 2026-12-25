@@ -478,11 +478,18 @@ impl Table {
     fn probe(&mut self, key: u64) -> Option<Entry> {
         let generation = self.generation & 0x3f;
         let bucket = Self::bucket(&mut self.segments, self.mask, self.split, key);
-        let slot = (0..Self::SLOTS)
-            .find(|&slot| bucket[2 * slot] == key && (bucket[2 * slot + 1] >> 56) & 3 != 0)?;
-        let word = &mut bucket[2 * slot + 1];
-        *word = *word & !(0x3f << 58) | generation << 58;
-        Self::entry(*word)
+        for slot in 0..Self::SLOTS {
+            let word = bucket[2 * slot + 1];
+            // a bucket fills from its first slot
+            if word == 0 {
+                return None;
+            }
+            if bucket[2 * slot] == key {
+                bucket[2 * slot + 1] = word & !(0x3f << 58) | generation << 58;
+                return Self::entry(word);
+            }
+        }
+        None
     }
 
     // store into the position's own entry, else an empty one, else over the
@@ -498,7 +505,7 @@ impl Table {
         let mut victim_rank = i32::MAX;
         for slot in 0..Self::SLOTS {
             let old = bucket[2 * slot + 1];
-            if (old >> 56) & 3 == 0 {
+            if old == 0 {
                 bucket[2 * slot] = key;
                 bucket[2 * slot + 1] = word;
                 self.held += 1;
@@ -551,7 +558,7 @@ impl Table {
         let (mut stays, mut goes) = (0, 0);
         for slot in 0..Self::SLOTS {
             let (key, word) = (bucket[2 * slot], bucket[2 * slot + 1]);
-            if (word >> 56) & 3 == 0 {
+            if word == 0 {
                 continue;
             }
             let (to, n) = if key & bit == 0 {
