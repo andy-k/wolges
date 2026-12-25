@@ -2510,8 +2510,6 @@ impl Session {
         }
     }
 
-    // the clock runs for the player to move, none while it is paused or the
-    // game is over or not begun; a clock made for other rules is let go
     // the time that has run since the clock last looked is not charged
     fn forget_elapsed(&mut self) -> error::Returns<()> {
         if let Some(clock) = &mut self.clock
@@ -2524,6 +2522,8 @@ impl Session {
         Ok(())
     }
 
+    // the clock runs for the player to move, none while it is paused or the
+    // game is over or not begun; a clock made for other rules is let go
     // a move just made is the latest of its player's, for took and left, and
     // the line that tells source what it came to is returned (left, or took
     // with a bank); the clock stops as the game ends
@@ -10814,7 +10814,6 @@ fn among_unseen(leave: &[u8], unseen: &[u8], left: &mut Vec<u8>) -> bool {
         })
 }
 
-// draw a dealt rack up to full from the bag (never past full)
 // whether a leave holds every tile known, as many of each
 fn holds_known(leave: &[u8], known: &[u8]) -> bool {
     let mut left = leave.to_vec();
@@ -10825,6 +10824,7 @@ fn holds_known(leave: &[u8], known: &[u8]) -> bool {
     })
 }
 
+// draw a dealt rack up to full from the bag (never past full)
 fn top_up(game_config: &game_config::GameConfig, state: &mut game_state::GameState, player: usize) {
     let full = game_config.rack_size() as usize;
     state
