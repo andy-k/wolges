@@ -14,10 +14,12 @@ const BLANK_FILTER_BITS: usize = 16;
 
 // the filters' hash is the high half of key * KEY_MUL (mod 2^128): three
 // multiplies side by side, where a mix chains two through six shifts and xors.
-// A key fixes its length, so the length takes no part. KEY_MUL is
-// MurmurHash3's two 64-bit finalizer constants side by side, public domain:
-// https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp
-const KEY_MUL: u128 = 0xff51afd7ed558ccdc4ceb9fe1a85ec53;
+// A key fixes its length, so the length takes no part. KEY_MUL is Fibonacci
+// hashing's multiplier at 128 bits, floor(2^128 * (sqrt(5) - 1) / 2) =
+// 0x9e3779b97f4a7c15f39cc0605cedc834, made odd by or-ing 1: its top 64 bits
+// are the 64-bit multiplier described at
+// https://en.wikipedia.org/wiki/Hash_function#Fibonacci_hashing
+const KEY_MUL: u128 = 0x9e3779b97f4a7c15f39cc0605cedc835;
 
 // a key's part: the filters hash it, and the part of a sum of keys is the sum
 // of their parts (mod 2^128), so a caller adding keys may add their parts
