@@ -24,6 +24,7 @@ struct Candidate {
     leaves_stats: stats::Stats, // the equity's part in leaves
     plies: Vec<sim::SimPly>,    // each ply's
     id: Option<u32>,            // the caller's for it
+    lead_from: f64,             // its play's score, in millipoints
     paused: bool,               // held out by the caller, not retired
 }
 
@@ -47,6 +48,7 @@ impl Candidate {
             leaves_stats: stats::Stats::new(),
             plies: Vec::new(),
             id: None,
+            lead_from: 0.0,
             paused: false,
         }
     }
@@ -958,6 +960,7 @@ fn take_rows<const OBSERVE: bool>(
     candidates: &mut [Candidate],
     rows: &SimRows,
     (iterations, rack_size, to_win): (usize, usize, bool),
+    (turn, num_players): (usize, usize),
     memory: Option<&endgame::MemoryLimit>,
     offsets: &mut Vec<usize>,
 ) -> error::Returns<()> {
@@ -1009,10 +1012,17 @@ fn take_rows<const OBSERVE: bool>(
                         .resize_with(num_plies, sim::SimPly::unreached);
                 }
                 let played = &rows.plies[offsets[k]..offsets[k] + num_plies];
-                for (ply, played) in candidate.plies.iter_mut().zip(played) {
+                let mut lead = candidate.lead_from;
+                for (i, (ply, played)) in candidate.plies.iter_mut().zip(played).enumerate() {
                     ply.score.update(simmer::spread_points(played.score));
                     ply.bingo
                         .update(f64::from(u8::from(usize::from(played.tiles) == rack_size)));
+                    if (turn + 1 + i) % num_players == turn {
+                        lead += f64::from(played.score);
+                    } else {
+                        lead -= f64::from(played.score);
+                    }
+                    ply.lead.update(lead / f64::from(equity::SCALE));
                 }
             }
         }
@@ -3230,6 +3240,10 @@ impl<
             to_win: self.to_win,
         };
         let rack_size = usize::from(self.game_config.rack_size());
+        let (turn, num_players) = (
+            usize::from(self.prepared_pristine.turn),
+            usize::from(self.game_config.num_players()),
+        );
         let result = (|| -> error::Returns<()> {
             for sim_iter in (start + 1)..=(start + count) {
                 rows.clear();
@@ -3247,6 +3261,7 @@ impl<
                     &mut candidates,
                     &rows,
                     (1, rack_size, self.to_win),
+                    (turn, num_players),
                     memory.as_ref(),
                     &mut self.ply_offsets,
                 )?;
@@ -3443,6 +3458,10 @@ impl<
             &mut self.candidates,
             rows,
             (more, rack_size, self.to_win),
+            (
+                usize::from(self.prepared_pristine.turn),
+                usize::from(self.game_config.num_players()),
+            ),
             self.memory.as_ref(),
             &mut self.ply_offsets,
         )?;
@@ -4162,6 +4181,14 @@ impl<
     #[inline(always)]
     pub fn win_prob_weightage(&self) -> f64 {
         self.simmer.win_prob_weightage()
+    }
+
+    // lead_from is in millipoints
+    #[inline]
+    pub fn give_lead(&mut self, stream_id: u64, lead_from: f64) {
+        if let Some((candidate, _)) = self.stream_mut(stream_id) {
+            candidate.lead_from = lead_from;
+        }
     }
 
     // the caller's id for the candidate of a stream
