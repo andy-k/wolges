@@ -5453,16 +5453,13 @@ where
         // solve to a depth stops (solve_within_to_depth)
         let deepest = longest.min(self.work_buffer.deepest as usize);
         self.begin_search(limits);
-        // under a time or state limit, every depth is searched, so a stopped
-        // solve answers from the latest. A memory limit rarely stops a solve
-        // (the table reuses its room), so without the other two, each pass
-        // after the second goes two plies deeper, up to the deepest pass
+        // after the second pass each goes two plies deeper, up to the deepest
+        // pass, under a limit too: a stopped solve answers from the latest
+        // pass it finished
         let limited = limits.is_limited();
-        let every_depth = limits.time.is_some() || limits.states.is_some();
         // an odd deepest pass with a tile of either player's stuck goes by
         // twos from the first
-        let by_twos =
-            !every_depth && deepest > 2 && deepest % 2 == 1 && self.either_stuck(player_idx)?;
+        let by_twos = deepest > 2 && deepest % 2 == 1 && self.either_stuck(player_idx)?;
         let mut max_depth = 0i8;
         // deepening on from a depth a solve before it finished on this table,
         // with the value found there: short of the deepest pass, to search it
@@ -5481,7 +5478,7 @@ where
             max_depth = if max_depth == 0 && !limited {
                 // with no limit, the first pass needs no value to fall back on
                 (if by_twos { 3 } else { 2 }).min(deepest as i8)
-            } else if every_depth || max_depth == 0 || (max_depth == 1 && !by_twos) {
+            } else if max_depth == 0 || (max_depth == 1 && !by_twos) {
                 max_depth + 1
             } else {
                 (max_depth + 2).min(deepest as i8)
@@ -23904,9 +23901,8 @@ mod tests {
         // a pass short of every line's end values the lines it cuts as if both
         // then passed, so it can call a position won that a deeper look finds
         // lost, or lost that it finds won. Of the positions here, some turn so
-        // at the very last depth (a state limit never reached makes every
-        // depth finish); the solve deepens on until no line is cut and answers
-        // exactly (the reference tests check those values)
+        // at the very last depth; the solve deepens on until no line is cut
+        // and answers exactly (the reference tests check those values)
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -24036,10 +24032,10 @@ mod tests {
                 );
                 let free = &depths[0];
                 let held = &depths[1];
-                for every in &depths[2..] {
-                    assert!(
-                        every.iter().enumerate().all(|(i, &d)| d as usize == i + 1),
-                        "[{name}] with a time or state limit, every depth: {every:?}"
+                for limited in &depths[2..] {
+                    assert_eq!(
+                        limited, held,
+                        "[{name}] with a time or state limit, the depths of a memory limit alone"
                     );
                 }
                 assert!(
@@ -24064,7 +24060,7 @@ mod tests {
                         "[{name}] with a memory limit alone: {held:?}"
                     );
                 }
-                skipped += usize::from(free.len() < depths[2].len());
+                skipped += usize::from(free.windows(2).any(|pair| pair[1] - pair[0] == 2));
             }
         }
         assert!(skipped > 0, "no solve went deep enough to skip a depth");
@@ -24076,11 +24072,9 @@ mod tests {
         // a solve no deeper than a depth makes the passes the whole solve
         // makes up to it and answers the value of the last, not exact, as the
         // whole solve went on past it; from the whole solve's last pass on, it
-        // is the whole solve (its value and whether exact, where no limit
-        // makes every depth a pass). Under a state limit never reached every
-        // depth is a pass; under none, the depths past the first are every
-        // other one, and a depth between two of them is no pass of the whole
-        // solve
+        // is the whole solve (its value and whether exact). The depths past
+        // the first are every other one, and a depth between two of them is no
+        // pass of the whole solve
         let gc = game_config::make_english_game_config();
         let kwg_bytes = tiny_kwg_bytes();
         let kwg =
@@ -24328,8 +24322,7 @@ mod tests {
                     continue;
                 }
                 // the depth, the table's size, and the nodes after each pass
-                // of a solve nothing stops (a state limit never reached, so
-                // every depth)
+                // of a solve nothing stops (a state limit never reached)
                 let mut egs = fresh(&pos);
                 let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
                 let seen = heard.clone();
@@ -24346,8 +24339,10 @@ mod tests {
                     .unwrap();
                 let passes = heard.lock().unwrap().clone();
                 assert!(
-                    (passes.iter().enumerate()).all(|(i, &(depth, _, _))| depth as usize == i + 1),
-                    "[{name}] every depth: {passes:?}"
+                    (passes.iter().enumerate()).all(|(i, &(depth, _, _))| i >= 2
+                        || (i == 0 && depth == 1)
+                        || (i == 1 && (depth == 2 || depth == 3))),
+                    "[{name}] the first two depths: {passes:?}"
                 );
                 let ((h1, nodes), h2) = match passes[..] {
                     [(_, h1, nodes), (_, h2, _), ..] => ((h1, nodes), h2),
