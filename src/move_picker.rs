@@ -4860,6 +4860,13 @@ pub fn picker_name(picker: PlayerPicker) -> &'static str {
     }
 }
 
+#[derive(Clone, PartialEq, clap::ValueEnum)]
+pub enum BotChallenge {
+    Always,
+    Never,
+    Advantage,
+}
+
 // how a player picks its moves once the bag is empty, when not as its own
 // picker: solve solves the position (solved_move), which its caller does
 #[derive(Clone, clap::ValueEnum)]
@@ -5066,6 +5073,13 @@ pub struct BotArgs {
         help = "the player's simmer, after its rollouts, runs the candidates left N more rollouts and picks by those alone"
     )]
     pub fresh: Option<u64>,
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = BotChallenge::Always,
+        help = "the player challenges the last move of a player that is not a bot: always, never, or only when the move has a word its lexicon lacks and, counting the points, its own best move, and the other player's likely reply, taking the move back is no worse for the player than letting it stand"
+    )]
+    pub challenge: BotChallenge,
 }
 
 impl BotArgs {
@@ -5086,6 +5100,7 @@ impl BotArgs {
             endgame: None,
             tilt: None,
             fresh: None,
+            challenge: BotChallenge::Never,
         }
     }
 }
@@ -5310,6 +5325,19 @@ impl BotArgs {
         }
         if let Some(count) = self.fresh {
             add("fresh", Some(count.to_string()));
+        }
+        if self.challenge != BotChallenge::Always {
+            add(
+                "challenge",
+                Some(
+                    match self.challenge {
+                        BotChallenge::Always => "always",
+                        BotChallenge::Never => "never",
+                        BotChallenge::Advantage => "advantage",
+                    }
+                    .to_string(),
+                ),
+            );
         }
         words
     }
