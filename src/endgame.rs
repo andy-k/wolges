@@ -14318,11 +14318,14 @@ impl<K: PartialEq, T> BagWork<K, T> {
 // own: each position's value to its mover (BagEntry); each endgame's value to
 // its mover, and whether exact, or none where a shallower pass found it not
 // exact; and as much as a position's for what a player knows (InfoSet), whose
-// value is their chance to win with their mean margin
+// value is their chance to win with their mean margin; and a bound on an
+// endgame's value, found at least this, searched to the end below a bound it
+// did not come under
 #[derive(Clone, Default)]
 struct BagShard {
     nodes: BagTable<BagEntry<f64>>,
     endgames: BagTable<Option<(f64, bool)>>,
+    bounds: BagTable<f64>,
     infos: BagTable<BagEntry<(f64, f64)>>,
 }
 
@@ -14540,7 +14543,10 @@ impl BagValued {
         let bytes = (self.shards.iter_mut())
             .map(|shard| {
                 let shard = shard.get_mut().unwrap();
-                shard.nodes.bytes() + shard.endgames.bytes() + shard.infos.bytes()
+                shard.nodes.bytes()
+                    + shard.endgames.bytes()
+                    + shard.bounds.bytes()
+                    + shard.infos.bytes()
             })
             .sum::<usize>();
         let Some(copies) = reserve_in(memory.as_ref(), bytes) else {
@@ -14557,6 +14563,7 @@ impl BagValued {
             let from = &**from.get_mut().unwrap();
             (shard.nodes).refill_through(&from.nodes, BagEntry::deepened_from);
             (shard.endgames).refill_through(&from.endgames, endgame);
+            (shard.bounds).refill_through(&from.bounds, |bound| *bound);
             (shard.infos).refill_through(&from.infos, BagEntry::deepened_from);
         }
         drop(copies);
@@ -14601,10 +14608,12 @@ impl BagValued {
                     let BagShard {
                         nodes,
                         endgames,
+                        bounds,
                         infos,
                     } = own;
                     nodes.empty();
                     endgames.empty();
+                    bounds.empty();
                     infos.empty();
                 }
                 None => *shard = Default::default(),
@@ -14651,6 +14660,7 @@ impl BagValued {
                     *shard = std::sync::Arc::new(BagShard {
                         nodes: shard.nodes.kept_through(BagEntry::deepened_from),
                         endgames: shard.endgames.kept_through(endgame),
+                        bounds: shard.bounds.kept_through(|bound| *bound),
                         infos: shard.infos.kept_through(BagEntry::deepened_from),
                     });
                 }
@@ -15600,11 +15610,19 @@ where
             self.exact &= exact;
             return Ok((value < beta).then_some(value));
         }
+        let at_least = (self.valued).read(key, |shard| shard.bounds.get(key).copied());
+        if at_least.is_some_and(|bound| bound >= beta) {
+            return Ok(None);
+        }
         let (value, exact) = self.search_endgame(pos, key, beta_equity(beta)?)?;
         if value < beta {
             self.keep_endgame(key, value, exact);
             Ok(Some(value))
         } else {
+            if exact {
+                let memory = self.limits.memory.clone();
+                (self.valued).write(key, |shard| shard.bounds.keep(key, value, memory, |_| 0));
+            }
             Ok(None)
         }
     }
