@@ -18746,7 +18746,8 @@ fn kurnia_gen_place_moves_iter<
 
 // a line of the board as the word prune walks it: its tiles, a blank's letter
 // with 0x80 set and 0 where empty, and by square the letters a word along it
-// may put there, a bit (1 << letter) each
+// may put there, a bit (1 << letter) each; a place is its index in found,
+// first and past-last square, and memory limits found's, bits', and places'
 struct PruneLine<'a, N: kwg::Node> {
     kwg: &'a kwg::Kwg<N>,
     tiles: &'a [u8],
@@ -18756,14 +18757,15 @@ struct PruneLine<'a, N: kwg::Node> {
     seen: &'a mut [u64],     // by square, the letters of the words found on it
     found: &'a mut FoundWords,
     bits: &'a mut Vec<u64>, // by word of found, whether this walk found it
-    memory: Option<&'a endgame::MemoryLimit>, // found's and bits' limit
+    places: &'a mut Vec<(u32, u8, u8)>, // each place a word fits
+    memory: Option<&'a endgame::MemoryLimit>, // the limit on those
 }
 
 // every word the line can take that holds one of its tiles at least, its empty
 // squares filled from the tiles not on the board, a blank as any letter, each
 // with a letter the square takes: each place a word fits adds it to found
-// (once for all the places it fits), marks it in bits, and adds its letters on
-// the empty squares to seen
+// (once for all the places it fits), marks it in bits, adds each place to
+// places, and adds its letters on the empty squares to seen
 fn prune_line<N: kwg::Node>(line: &mut PruneLine<'_, N>) {
     for (letter, &tile) in line.letters.iter_mut().zip(line.tiles) {
         *letter = tile & 0x7f;
@@ -18784,6 +18786,12 @@ fn prune_line<N: kwg::Node>(line: &mut PruneLine<'_, N>) {
         let span = idx_left as usize..idx_right as usize;
         if let Some(index) = line.found.insert(&line.letters[span.clone()], line.memory) {
             line.found.mark(line.bits, index, line.memory);
+            if endgame::room_in(line.memory, line.places, 1).is_ok() {
+                line.places
+                    .push((index as u32, idx_left as u8, idx_right as u8));
+            } else {
+                line.found.refused = true;
+            }
         }
         for idx in span {
             if line.tiles[idx] == 0 {
@@ -19179,6 +19187,8 @@ struct PruneBuffers {
     seen: Vec<u64>,
     shapes: Vec<(usize, usize)>,
     kept_shapes: Vec<(usize, usize)>,
+    places: Vec<Vec<(u32, u8, u8)>>, // by line, the places its last walk found
+    placed: Vec<bool>,               // by line, whether it has been walked
     lone: LoneBuffers,
     empty_line: Vec<u8>,
 }
@@ -19832,6 +19842,8 @@ fn gen_remaining_words<
         seen,
         shapes,
         kept_shapes,
+        places,
+        placed,
         lone,
         ..
     } = &mut working_buffer.prune;
@@ -19875,6 +19887,13 @@ fn gen_remaining_words<
         words.resize_with(lines, Vec::new);
     }
     words[..lines].iter_mut().for_each(Vec::clear);
+    if places.len() < lines {
+        endgame::room_in(memory, places, lines - places.len())?;
+        places.resize_with(lines, Vec::new);
+    }
+    placed.clear();
+    endgame::room_in(memory, placed, lines)?;
+    placed.resize(lines, false);
     letters.clear();
     endgame::room_in(memory, letters, rows.max(cols))?;
     letters.resize(rows.max(cols), 0);
@@ -19931,17 +19950,45 @@ fn gen_remaining_words<
             let tiles = tiles_at(start, len);
             let bits = &mut words[line];
             bits.clear();
-            prune_line(&mut PruneLine {
-                kwg: board_snapshot.vocab.words(),
-                tiles,
-                takes: &takes[start..start + len],
-                available,
-                letters: &mut letters[..len],
-                seen: &mut seen[..len],
-                found,
-                bits,
-                memory,
-            });
+            if !placed[line] {
+                // the first walk finds every place a word fits
+                placed[line] = true;
+                places[line].clear();
+                prune_line(&mut PruneLine {
+                    kwg: board_snapshot.vocab.words(),
+                    tiles,
+                    takes: &takes[start..start + len],
+                    available,
+                    letters: &mut letters[..len],
+                    seen: &mut seen[..len],
+                    found,
+                    bits,
+                    places: &mut places[line],
+                    memory,
+                });
+            } else {
+                // a walk again, where the squares take fewer letters, finds
+                // the places of the walk before whose letters they still take
+                let (takes, seen) = (&takes[start..start + len], &mut seen[..len]);
+                seen.fill(0);
+                places[line].retain(|&(index, first, last)| {
+                    let word = found.word(index as usize);
+                    let fits = (first as usize..last as usize).all(|idx| {
+                        tiles[idx] != 0 || takes[idx] >> word[idx - first as usize] & 1 != 0
+                    });
+                    if fits {
+                        for idx in first as usize..last as usize {
+                            if tiles[idx] == 0 {
+                                seen[idx] |= 1 << word[idx - first as usize];
+                            }
+                        }
+                    }
+                    fits
+                });
+                for &(index, _, _) in places[line].iter() {
+                    found.mark(bits, index as usize, memory);
+                }
+            }
             found.refused()?;
             for (idx, &letters_seen) in seen[..len].iter().enumerate() {
                 if !beside(tiles, idx) {
