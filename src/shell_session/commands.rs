@@ -232,12 +232,16 @@ pub(crate) enum MoveCommand {
 pub(crate) struct ClockFlags {
     #[arg(long, value_name = "SECONDS")]
     pub(crate) increment: Option<u64>,
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) turn: Option<u64>,
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) bank: Option<u64>,
 }
 
 impl ClockFlags {
     // whether none was given
     pub(crate) fn is_empty(&self) -> bool {
-        self.increment.is_none()
+        self.increment.is_none() && self.turn.is_none() && self.bank.is_none()
     }
 }
 
