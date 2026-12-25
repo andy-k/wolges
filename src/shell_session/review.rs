@@ -1,9 +1,10 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{
-    Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move, takes_whole_rack,
+    After, Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move,
+    takes_whole_rack,
 };
-use crate::{endgame, equity, error, move_picker, movegen, sim, simmer, text};
+use crate::{endgame, equity, error, move_filter, move_picker, movegen, sim, simmer, text};
 use std::io::Write;
 
 const USAGE: &str = "review [--sim N] [--endgame [SECONDS]]";
@@ -169,6 +170,7 @@ impl Session {
             if let Some(lost) = lost {
                 self.review_failed_challenge(at, (mover, lost), out)?;
             }
+            self.review_challenge_decision(at, (mover, &turn), out)?;
         }
         for (player, total) in totals.iter().enumerate() {
             let (nickname, _) = self.gcg_name(player);
@@ -283,6 +285,65 @@ impl Session {
             out,
             "     failed challenge: {name} lost {cost}, {:.3} chance to win lost",
             kept - left
+        )?;
+        Ok(())
+    }
+
+    // graded for a move with an invalid word, forbidden, or challenged
+    fn review_challenge_decision(
+        &mut self,
+        at: usize,
+        (mover, turn): (usize, &Turn),
+        out: &mut impl Write,
+    ) -> error::Returns<()> {
+        let players = self.players.len();
+        let challenger = (mover + 1) % players;
+        let placed = !matches!(&turn.play, movegen::Play::Exchange { tiles } if tiles.is_empty());
+        if !placed {
+            return Ok(());
+        }
+        self.change(|game| {
+            let game = game.as_mut().ok_or("no game: new first")?;
+            game.at = at + 1;
+            game.rack = None;
+            Ok(())
+        })?;
+        let facts = self.challenge_facts(&[])?;
+        if facts.exchange && !facts.forbidden {
+            return Ok(());
+        }
+        let penalized = (turn.after.iter())
+            .any(|after| matches!(after, After::Penalty(player, _) if *player == challenger));
+        let challenged =
+            turn.withdrawn() || turn.bonus().is_some() || penalized || turn.loser().is_some();
+        let (_, name) = self.gcg_name(challenger);
+        if facts.stands() {
+            if challenged {
+                writeln!(
+                    out,
+                    "     challenge: {name} challenged a move that stood, letting it stand was better"
+                )?;
+            }
+            return Ok(());
+        }
+        let mut gen_moves = move_filter::GenMoves::Unfiltered;
+        let values = self.challenge_values(&mut gen_moves, &facts, (challenger, mover))?;
+        let gain = values.withdrawn.value() - values.stand.value();
+        let (did, with) = if challenged {
+            ("took it back", gain)
+        } else {
+            ("let it stand", -gain)
+        };
+        let how = if with >= 0.0 { "better" } else { "worse" };
+        let other = if challenged {
+            "letting it stand"
+        } else {
+            "taking it back"
+        };
+        writeln!(
+            out,
+            "     challenge: {name} {did}, {:.3} {how} than {other}",
+            with.abs()
         )?;
         Ok(())
     }
