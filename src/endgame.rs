@@ -3107,8 +3107,8 @@ pub struct Solved {
 }
 
 // where a solve in parts (EndgameSolver::solve_to_depth_in_parts) stopped: the
-// depth of its last pass, whether a limit stopped that pass partway, the
-// value of the last pass it finished, and whether its passes go by twos
+// depth of its last pass, whether a limit stopped that pass partway, the value
+// of the last pass it finished, and whether its passes go by twos
 pub struct SolvePart {
     depth: i8,
     searching: bool,
