@@ -258,7 +258,7 @@ impl Session {
                 for valued in &field.plays {
                     let equity = f64::from(valued.equity.raw()) / f64::from(equity::SCALE);
                     let held = (&valued.play, false, equity);
-                    made.change_at(sim::SimChange::Add, None, None, held);
+                    made.change_at(&sim::SimChange::Add, None, None, held);
                 }
             }
             let cut = match made_field.is_ok() {
@@ -503,7 +503,7 @@ impl Session {
             Ok(std::time::Duration::ZERO)
         };
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
-        let stepped = (shell_sim.sim).step::<false>(
+        let (stepped, _) = (shell_sim.sim).step::<false>(
             (iterations, prune, memory),
             (Some(&pause), None),
             stop,

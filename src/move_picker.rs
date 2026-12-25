@@ -99,7 +99,7 @@ impl Candidate {
             ply.score.update(simmer::spread_points(played.score));
             ply.bingo
                 .update(f64::from(u8::from(usize::from(played.tiles) == rack_size)));
-            if (turn + 1 + i) % num_players == turn {
+            if sim::ply_player(turn, num_players, i) == turn {
                 lead += f64::from(played.score);
             } else {
                 lead -= f64::from(played.score);
@@ -1329,7 +1329,8 @@ fn out_of_memory() -> error::BoxAnyError {
 // chances to win and equities from then on (NaN where it sat one out), and the
 // statistics of its rollouts: their objective, equity, that equity's parts in
 // points and in leaves, chance to win, and each ply's; and the random arm's
-// chances to win and equities, if any
+// chances to win and equities, if any; and its value over every rack the
+// opponent can hold, if valued so
 pub struct OpenCandidate<'c> {
     pub stream_id: u64,
     pub id: Option<u32>,
@@ -1349,6 +1350,7 @@ pub struct OpenCandidate<'c> {
     pub plies: &'c [sim::SimPly],
     pub random_wins: &'c [f64],
     pub random_equities: &'c [f64],
+    pub exact: Option<&'c simmer::ExactRow>,
 }
 
 // whether an error is a sim's running out of memory
@@ -4765,6 +4767,39 @@ where
         self.simmer.win_prob_weightage()
     }
 
+    #[inline(always)]
+    pub fn has_random(&self) -> bool {
+        self.random.is_some()
+    }
+
+    pub fn sim_progress(&self, plays: &[movegen::ValuedMove]) -> sim::SimProgress {
+        let running = self.candidates.len() as u64;
+        let (exact_deals_done, exact_deals_total) = self.simmer.exact_progress().unwrap_or((0, 0));
+        let mut progress = sim::SimProgress {
+            exact_candidates_done: 0,
+            exact_candidates_total: 0,
+            exact_deals_done: exact_deals_done as u64,
+            exact_deals_total: exact_deals_total as u64,
+            rollouts_done: match self.midway {
+                Some(Midway::Rollouts) => self.serial_rows.objective.len() as u64,
+                Some(Midway::Random) => running,
+                None => 0,
+            },
+            rollouts_total: running,
+        };
+        if self.simmer.exact_emptying() {
+            for c in self.candidates.iter().filter(|c| !c.challenged_off) {
+                let play = &plays[c.play_index].play;
+                if simmer::may_empty(&self.prepared_pristine, play) {
+                    progress.exact_candidates_total += 1;
+                    progress.exact_candidates_done +=
+                        u64::from(self.simmer.exact_row(play).is_some());
+                }
+            }
+        }
+        progress
+    }
+
     // lead_from is in millipoints
     #[inline]
     pub fn give_lead(&mut self, stream_id: u64, lead_from: f64) {
@@ -4940,6 +4975,11 @@ where
                 plies: &c.plies,
                 random_wins: &c.random_wins,
                 random_equities: &c.random_equities,
+                exact: if c.challenged_off {
+                    None
+                } else {
+                    self.simmer.exact_row(&valued.play).flatten()
+                },
             }
         })
     }

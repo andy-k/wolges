@@ -23,10 +23,17 @@ impl SimState {
     }
 }
 
+// ply 0 is the first after the candidate's
+#[inline(always)]
+pub fn ply_player(turn: usize, num_players: usize, i: usize) -> usize {
+    (turn + 1 + i) % num_players
+}
+
 pub enum SimStop {
     Iterations,
     Time,
     Memory,
+    NoneRunning,
 }
 
 impl SimStop {
@@ -36,8 +43,20 @@ impl SimStop {
             Self::Iterations => "iterations",
             Self::Time => "time",
             Self::Memory => "memory",
+            Self::NoneRunning => "none running",
         }
     }
+}
+
+// the deals are of the candidate in the middle of them, the rollouts of the
+// iteration the step stopped in
+pub struct SimProgress {
+    pub exact_candidates_done: u64,
+    pub exact_candidates_total: u64,
+    pub exact_deals_done: u64,
+    pub exact_deals_total: u64,
+    pub rollouts_done: u64,
+    pub rollouts_total: u64,
 }
 
 // a ply of a candidate's rollouts, over the rollouts that reached it: the
@@ -134,6 +153,99 @@ pub struct SimAgainst {
     pub objective: stats::Stats,
 }
 
+// a candidate's results less the random arm's, on the n iterations both rolled
+// it out: means of paired differences and their standard errors; z is win's (0
+// where its error is 0)
+pub struct SimFromRandom {
+    pub n: f64,
+    pub equity: f64,
+    pub equity_se: f64,
+    pub win: f64,
+    pub win_se: f64,
+    pub z: f64,
+    pub beyond: bool,
+}
+
+impl SimFromRandom {
+    // noise_z none: never beyond
+    pub fn of(c: &move_picker::OpenCandidate<'_>, noise_z: Option<f64>) -> Self {
+        let paired = |mine: &[f64], random: &[f64]| {
+            let diff = move_picker::paired_difference(mine, c.first_iter, random, c.first_iter);
+            let n = diff.count();
+            let error = if n > 0.0 {
+                (diff.variance() / n).sqrt()
+            } else {
+                0.0
+            };
+            (n, diff.mean(), error)
+        };
+        let (n, equity, equity_se) = paired(c.equities, c.random_equities);
+        let (_, win, win_se) = paired(c.wins, c.random_wins);
+        let z = if win_se > 0.0 { win / win_se } else { 0.0 };
+        Self {
+            n,
+            equity,
+            equity_se,
+            win,
+            win_se,
+            z,
+            beyond: win_se > 0.0 && noise_z.is_some_and(|noise_z| z.abs() > noise_z),
+        }
+    }
+
+    // z split over the candidates both arms rolled out
+    pub fn noise_z(candidates: &[move_picker::OpenCandidate<'_>], z: f64) -> f64 {
+        let changed = (candidates.iter())
+            .filter(|c| {
+                let first_iter = c.first_iter;
+                move_picker::paired_difference(c.wins, first_iter, c.random_wins, first_iter)
+                    .count()
+                    > 0.0
+            })
+            .count();
+        move_picker::z_among(z, changed)
+    }
+}
+
+// a statistic's mean in one sim less another's, their samples unpaired; error
+// is its standard error, z none where that is 0
+pub struct SimDiff {
+    pub change: f64,
+    pub error: f64,
+    pub z: Option<f64>,
+    pub beyond: bool,
+}
+
+impl SimDiff {
+    #[inline]
+    pub fn of(mine: &stats::Stats, others: &stats::Stats, noise_z: f64) -> Self {
+        let (change, error, z) = move_picker::unpaired_difference(mine, others);
+        Self {
+            change,
+            error,
+            z,
+            beyond: z.is_some_and(|z| z.abs() > noise_z),
+        }
+    }
+}
+
+// in the order of ours
+pub fn shared<'a, 'c>(
+    ours: &'a [move_picker::OpenCandidate<'c>],
+    theirs: &'a [move_picker::OpenCandidate<'c>],
+) -> impl Iterator<
+    Item = (
+        &'a move_picker::OpenCandidate<'c>,
+        &'a move_picker::OpenCandidate<'c>,
+    ),
+> {
+    ours.iter().filter_map(move |c| {
+        (theirs.iter())
+            .find(|o| o.play == c.play && o.challenged_off == c.challenged_off)
+            .map(|o| (c, o))
+    })
+}
+
 // a candidate's results over some of its iterations alone
 pub struct SimFresh {
     pub win: stats::Stats,       // chance to win
@@ -141,23 +253,43 @@ pub struct SimFresh {
     pub objective: stats::Stats, // objective
 }
 
-// a candidate's rollouts' chances to win and equities from the iteration it
-// joined at (NaN where it sat one out), and that iteration
-type Rolled<'c> = (&'c [f64], &'c [f64], u64);
+impl SimAgainst {
+    // weight is Sim::win_prob_weightage's
+    pub fn of(
+        c: &move_picker::OpenCandidate<'_>,
+        other: &move_picker::OpenCandidate<'_>,
+        weight: f64,
+    ) -> Self {
+        Self {
+            win: move_picker::paired_difference(c.wins, c.first_iter, other.wins, other.first_iter),
+            equity: move_picker::paired_difference(
+                c.equities,
+                c.first_iter,
+                other.equities,
+                other.first_iter,
+            ),
+            objective: move_picker::paired_difference_of(
+                objectives(c, weight),
+                objectives(other, weight),
+            ),
+        }
+    }
+}
 
 // a candidate's objective on each iteration from its first, as its rollout
 // made it: its equity plus its chance to win at the sim's weight (NaN where it
 // sat one out), read one at a time as move_picker::paired_difference_of reads
 // it
 #[inline(always)]
-fn objectives(
-    (wins, equities, first_iter): Rolled<'_>,
+fn objectives<'c>(
+    c: &move_picker::OpenCandidate<'c>,
     weight: f64,
-) -> (impl Fn(usize) -> f64 + '_, usize, u64) {
+) -> (impl Fn(usize) -> f64 + use<'c>, usize, u64) {
+    let (wins, equities) = (c.wins, c.equities);
     (
         move |i| equities[i] + wins[i] * weight,
         equities.len().min(wins.len()),
-        first_iter,
+        c.first_iter,
     )
 }
 
@@ -444,24 +576,50 @@ where
         let pass = movegen::Play::Exchange {
             tiles: [][..].into(),
         };
-        let equity = scorer.compute_equity(
-            board_snapshot,
-            &self.game_state,
-            if challenged_off { &pass } else { &play },
-            move_filter::LEAVE_SCALE_DENOM,
-            score,
+        let static_equity = self.static_equity(
+            game_config,
+            graphs,
+            klv,
+            (if challenged_off { &pass } else { &play }, score),
         )?;
         Ok(HeldPlay {
             play,
-            static_equity: equity as f64 / equity::SCALE as f64,
+            static_equity,
             challenged_off,
         })
+    }
+
+    // in points, score in millipoints
+    pub fn static_equity(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        graphs: &movegen::Vocab<N>,
+        klv: &klv::Klv<L>,
+        (play, score): (&movegen::Play, i32),
+    ) -> error::Returns<f64> {
+        let equity = self.play_scorer.compute_equity(
+            &movegen::BoardSnapshot::new(&self.game_state.board_tiles, game_config, graphs, klv),
+            &self.game_state,
+            play,
+            move_filter::LEAVE_SCALE_DENOM,
+            score,
+        )?;
+        Ok(equity as f64 / equity::SCALE as f64)
     }
 
     // the candidates in the order they joined
     #[inline]
     pub fn candidates(&mut self) -> impl Iterator<Item = move_picker::OpenCandidate<'_>> {
         (self.engine).sim_candidates(&self.plays, &mut self.order)
+    }
+
+    // order is scratch
+    #[inline]
+    pub fn candidates_in<'b>(
+        &'b self,
+        order: &'b mut Vec<(u64, usize, bool)>,
+    ) -> impl Iterator<Item = move_picker::OpenCandidate<'b>> {
+        self.engine.sim_candidates(&self.plays, order)
     }
 
     #[inline]
@@ -478,7 +636,7 @@ where
             None => (None, "absent"),
         };
         let play = (&held.play, held.challenged_off, held.static_equity);
-        self.change_at(change, stream, None, play);
+        self.change_at(&change, stream, None, play);
         was
     }
 
@@ -486,13 +644,13 @@ where
     // yet one, with its id
     pub fn change_at(
         &mut self,
-        change: SimChange,
+        change: &SimChange,
         stream: Option<u64>,
         id: Option<u32>,
         play: (&movegen::Play, bool, f64),
     ) {
-        match (stream, &change) {
-            (Some(stream), _) => self.change_all(&change, &mut [stream]),
+        match (stream, change) {
+            (Some(stream), _) => self.change_all(change, &mut [stream]),
             (None, SimChange::Add) => {
                 self.add(id, play, false);
             }
@@ -555,7 +713,7 @@ where
     // (pruned by the budget: while two do), within the memory given, by the
     // lean arm or the other as the call says, pruned as prune says, look
     // called at each look with the iterations done of these and the candidates
-    // running. The iterations stepped
+    // running. The iterations stepped, and what stopped it
     pub fn step<const LEAN: bool>(
         &mut self,
         (max, prune, memory): (u64, move_picker::Prune<'_>, Option<endgame::MemoryLimit>),
@@ -565,19 +723,37 @@ where
         ),
         stop: impl FnMut() -> bool,
         look: &mut move_picker::Look<'_>,
-    ) -> error::Returns<u64> {
-        if self.out_of_memory {
-            return Ok(0);
+    ) -> error::Returns<(u64, SimStop)> {
+        let mut stepped = 0;
+        if !self.out_of_memory {
+            (stepped, self.out_of_memory) = self.engine.run_open(
+                &self.plays,
+                (max, prune, memory, LEAN),
+                (pause, until),
+                stop,
+                look,
+            )?;
         }
-        let (stepped, out_of_memory) = self.engine.run_open(
-            &self.plays,
-            (max, prune, memory, LEAN),
-            (pause, until),
-            stop,
-            look,
-        )?;
-        self.out_of_memory = out_of_memory;
-        Ok(stepped)
+        let stop = if stepped >= max {
+            SimStop::Iterations
+        } else if self.out_of_memory {
+            SimStop::Memory
+        } else if self.engine.active_stream_ids().next().is_none() {
+            SimStop::NoneRunning
+        } else {
+            SimStop::Time
+        };
+        Ok((stepped, stop))
+    }
+
+    #[inline]
+    pub fn progress(&self) -> SimProgress {
+        self.engine.sim_progress(&self.plays)
+    }
+
+    #[inline(always)]
+    pub fn has_random(&self) -> bool {
+        self.engine.has_random()
     }
 
     // the candidate of a stream rolled out on the iterations the sim ran that
@@ -656,23 +832,14 @@ where
         let weight = self.engine.win_prob_weightage();
         let (mut mine, mut theirs) = (None, None);
         for (i, c) in self.candidates().enumerate() {
-            let rolled: Rolled<'_> = (c.wins, c.equities, c.first_iter);
-            if i == at {
-                mine = Some(rolled);
-            }
-            if i == other {
-                theirs = Some(rolled);
+            match (i == at, i == other) {
+                (true, true) => return Some(SimAgainst::of(&c, &c, weight)),
+                (true, false) => mine = Some(c),
+                (false, true) => theirs = Some(c),
+                (false, false) => {}
             }
         }
-        let (c, other) = (mine?, theirs?);
-        Some(SimAgainst {
-            win: move_picker::paired_difference(c.0, c.2, other.0, other.2),
-            equity: move_picker::paired_difference(c.1, c.2, other.1, other.2),
-            objective: move_picker::paired_difference_of(
-                objectives(c, weight),
-                objectives(other, weight),
-            ),
-        })
+        Some(SimAgainst::of(&mine?, &theirs?, weight))
     }
 
     // each candidate with its results over the iterations past the first after
@@ -902,6 +1069,7 @@ mod tests {
             Ok(std::time::Duration::ZERO)
         })
         .unwrap()
+        .0
     }
 
     // up to max iterations, pruning none

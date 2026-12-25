@@ -497,7 +497,7 @@ impl Session {
         );
         if !among {
             made.change_at(
-                sim::SimChange::Add,
+                &sim::SimChange::Add,
                 None,
                 None,
                 (play, withdrawn, static_equity),
