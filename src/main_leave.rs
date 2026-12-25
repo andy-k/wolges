@@ -1594,6 +1594,13 @@ struct GillesParams {
 }
 
 #[inline]
+fn lock_even_if_poisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[inline]
 fn generate_autoplay_logs<
     const WRITE_LOGS: bool,
     const SUMMARIZE: bool,
@@ -1742,6 +1749,30 @@ fn generate_autoplay_logs<
         undersampling_comment: String,
         tick_periods: move_picker::Periods,
     }
+    struct Worker<'a> {
+        full_rack_map: fash::MyHashMap<bites::Bites, RackSum>,
+        has_submitted: bool,
+        is_elected: bool,
+        mutexed_stuffs: &'a std::sync::Mutex<MutexedStuffs>,
+        undersampling_remediation_state: &'a std::sync::atomic::AtomicU64,
+        undersampling_remediation_submission: &'a std::sync::atomic::AtomicU64,
+    }
+    impl Drop for Worker<'_> {
+        fn drop(&mut self) {
+            merge_rack_map(
+                &mut lock_even_if_poisoned(self.mutexed_stuffs).full_rack_map,
+                &mut self.full_rack_map,
+            );
+            if !self.has_submitted {
+                self.undersampling_remediation_submission
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            if self.is_elected {
+                self.undersampling_remediation_state
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
     let mutexed_stuffs = std::sync::Arc::new(std::sync::Mutex::new(MutexedStuffs {
         csv_game_writer,
         csv_log_writer,
@@ -1762,10 +1793,8 @@ fn generate_autoplay_logs<
             movegen::Tables::Anagrams
         },
     )?;
-    // a thread that fails sets this, so the others stop rather than wait on it
-    let failed = std::sync::atomic::AtomicBool::new(false);
 
-    std::thread::scope(|s| -> error::Returns<()> {
+    let failure = std::thread::scope(|s| {
         let mut threads = vec![];
 
         for _ in 0..num_threads {
@@ -1788,13 +1817,16 @@ fn generate_autoplay_logs<
             let undersampling_remediation_generation_id =
                 std::sync::Arc::clone(&undersampling_remediation_generation_id);
             let mutexed_stuffs = std::sync::Arc::clone(&mutexed_stuffs);
-            let failed = &failed;
             let seed = seed.clone();
             threads.push(s.spawn(move || -> error::Returns<()> {
                 let graphs = vocab;
-                let fail = |e: error::BoxAnyError| {
-                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                    e
+                let mut worker = Worker {
+                    full_rack_map: fash::MyHashMap::default(),
+                    has_submitted: false,
+                    is_elected: false,
+                    mutexed_stuffs: &mutexed_stuffs,
+                    undersampling_remediation_state: &undersampling_remediation_state,
+                    undersampling_remediation_submission: &undersampling_remediation_submission,
                 };
                 let mut game_id = String::with_capacity(8);
                 let mut move_generator = BulkGenerator::new(&game_config, lean);
@@ -1818,7 +1850,6 @@ fn generate_autoplay_logs<
                 let mut num_batched_games_here = 0;
                 let mut batched_csv_log = csv::Writer::from_writer(Vec::new());
                 let mut batched_csv_game = csv::Writer::from_writer(Vec::new());
-                let mut thread_full_rack_map = fash::MyHashMap::<bites::Bites, RackSum>::default();
 
                 let mut exchange_buffer = if SUMMARIZE && min_samples_per_rack != 0 {
                     Vec::with_capacity(game_config.rack_size() as usize)
@@ -1848,9 +1879,6 @@ fn generate_autoplay_logs<
                 let mut undersampling_remediation_thread_generation_id = 0;
                 let mut undersampling_remediation_thread_begun = false;
                 loop {
-                    if failed.load(std::sync::atomic::Ordering::Relaxed) {
-                        return Ok(());
-                    }
                     let mut num_prior_games =
                         num_processed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let mut rng = GameRng::from_stream(&seed, num_prior_games);
@@ -1858,113 +1886,84 @@ fn generate_autoplay_logs<
                         if !undersampling_remediation_thread_begun {
 
                             {
-                                let mut mutex_guard = mutexed_stuffs.lock().unwrap();
+                                let mut mutex_guard = lock_even_if_poisoned(&mutexed_stuffs);
                                 merge_rack_map(
                                     &mut mutex_guard.full_rack_map,
-                                    &mut thread_full_rack_map,
+                                    &mut worker.full_rack_map,
                                 );
                             }
                             undersampling_remediation_submission
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            worker.has_submitted = true;
 
                             while undersampling_remediation_submission
                                 .load(std::sync::atomic::Ordering::Relaxed)
                                 != num_threads as u64
-                                && !failed.load(std::sync::atomic::Ordering::Relaxed)
                             {}
-                            if failed.load(std::sync::atomic::Ordering::Relaxed) {
-                                return Ok(());
-                            }
-                            match undersampling_remediation_state.compare_exchange(
-                                0,
-                                1,
-                                std::sync::atomic::Ordering::Relaxed,
-                                std::sync::atomic::Ordering::Relaxed,
-                            ) {
-                                Ok(_) => {
-
-                                    {
-                                        let mut mutex_guard = mutexed_stuffs.lock().unwrap();
-
-                                        std::mem::swap(
-                                            &mut thread_full_rack_map,
-                                            &mut mutex_guard.full_rack_map,
-                                        );
-                                        let deficit = recompute_undersampled_racks(
-                                            &thread_full_rack_map,
-                                            &mut mutex_guard.undersampled_racks,
-                                            RecomputeScratch {
-                                                full_rack_tally: &mut full_rack_tally,
-                                                alphabet_freqs: &mut alphabet_freqs,
-                                                exchange_buffer: &mut exchange_buffer,
-                                            },
-                                            game_config.rack_size(),
-                                            min_samples_per_rack,
-                                        );
-                                        std::mem::swap(
-                                            &mut thread_full_rack_map,
-                                            &mut mutex_guard.full_rack_map,
-                                        );
-                                        let deficit = i64::try_from(deficit.map_err(fail)?).map_err(|e| fail(e.into()))?;
-                                        mutex_guard.undersampled_generation = 0;
-                                        mutex_guard.undersampling_comment.clear();
-                                        if deficit != 0 {
-                                            let num_undersampled =
-                                                mutex_guard.undersampled_racks.len();
-                                            write!(
-                                                mutex_guard.undersampling_comment,
-                                                " (need to force {num_undersampled} {} over {deficit} {})",
-                                                text::plural(&num_undersampled, "target", "targets"),
-                                                text::plural(&deficit, "move", "moves")
-                                            )
-                                            .unwrap();
-                                        }
-                                        undersampling_remediation_countdown.store(
-                                            deficit,
-                                            std::sync::atomic::Ordering::Relaxed,
-                                        );
-                                    }
-                                    undersampling_remediation_state
-                                        .compare_exchange(
-                                            1,
-                                            2,
-                                            std::sync::atomic::Ordering::Relaxed,
-                                            std::sync::atomic::Ordering::Relaxed,
+                            while undersampling_remediation_state
+                                .load(std::sync::atomic::Ordering::Relaxed)
+                                <= 1
+                            {
+                                if undersampling_remediation_state
+                                    .compare_exchange(
+                                        0,
+                                        1,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    )
+                                    .is_err()
+                                {
+                                    continue;
+                                }
+                                worker.is_elected = true;
+                                {
+                                    let stuffs = &mut *lock_even_if_poisoned(&mutexed_stuffs);
+                                    let deficit = i64::try_from(recompute_undersampled_racks(
+                                        &stuffs.full_rack_map,
+                                        &mut stuffs.undersampled_racks,
+                                        RecomputeScratch {
+                                            full_rack_tally: &mut full_rack_tally,
+                                            alphabet_freqs: &mut alphabet_freqs,
+                                            exchange_buffer: &mut exchange_buffer,
+                                        },
+                                        game_config.rack_size(),
+                                        min_samples_per_rack,
+                                    )?)?;
+                                    stuffs.undersampled_generation = 0;
+                                    stuffs.undersampling_comment.clear();
+                                    if deficit != 0 {
+                                        let num_undersampled = stuffs.undersampled_racks.len();
+                                        write!(
+                                            stuffs.undersampling_comment,
+                                            " (need to force {num_undersampled} {} over {deficit} {})",
+                                            text::plural(&num_undersampled, "target", "targets"),
+                                            text::plural(&deficit, "move", "moves")
                                         )
                                         .unwrap();
-                                }
-                                Err(_) => {
-
-                                    while undersampling_remediation_state
-                                        .load(std::sync::atomic::Ordering::Relaxed)
-                                        <= 1
-                                        && !failed.load(std::sync::atomic::Ordering::Relaxed)
-                                    {}
-                                    if failed.load(std::sync::atomic::Ordering::Relaxed) {
-                                        return Ok(());
                                     }
+                                    undersampling_remediation_countdown
+                                        .store(deficit, std::sync::atomic::Ordering::Relaxed);
                                 }
+                                undersampling_remediation_state
+                                    .store(2, std::sync::atomic::Ordering::Relaxed);
+                                worker.is_elected = false;
                             }
                             undersampling_remediation_thread_begun = true;
                         }
                         if undersampled_thread_racks.is_empty() {
-                            let mut mutex_guard = mutexed_stuffs.lock().unwrap();
+                            let stuffs = &mut *lock_even_if_poisoned(&mutexed_stuffs);
 
                             merge_rack_map(
-                                &mut mutex_guard.full_rack_map,
-                                &mut thread_full_rack_map,
+                                &mut stuffs.full_rack_map,
+                                &mut worker.full_rack_map,
                             );
 
                             let current_generation = undersampling_remediation_generation_id
                                 .load(std::sync::atomic::Ordering::Relaxed);
-                            if mutex_guard.undersampled_generation != current_generation {
-                                std::mem::swap(
-                                    &mut thread_full_rack_map,
-                                    &mut mutex_guard.full_rack_map,
-                                );
-                                let deficit = recompute_undersampled_racks(
-                                    &thread_full_rack_map,
-                                    &mut mutex_guard.undersampled_racks,
+                            if stuffs.undersampled_generation != current_generation {
+                                let deficit = i64::try_from(recompute_undersampled_racks(
+                                    &stuffs.full_rack_map,
+                                    &mut stuffs.undersampled_racks,
                                     RecomputeScratch {
                                         full_rack_tally: &mut full_rack_tally,
                                         alphabet_freqs: &mut alphabet_freqs,
@@ -1972,18 +1971,13 @@ fn generate_autoplay_logs<
                                     },
                                     game_config.rack_size(),
                                     min_samples_per_rack,
-                                );
-                                std::mem::swap(
-                                    &mut thread_full_rack_map,
-                                    &mut mutex_guard.full_rack_map,
-                                );
-                                let deficit = i64::try_from(deficit.map_err(fail)?).map_err(|e| fail(e.into()))?;
-                                mutex_guard.undersampled_generation = current_generation;
-                                mutex_guard.undersampling_comment.clear();
+                                )?)?;
+                                stuffs.undersampled_generation = current_generation;
+                                stuffs.undersampling_comment.clear();
                                 if deficit != 0 {
-                                    let num_undersampled = mutex_guard.undersampled_racks.len();
+                                    let num_undersampled = stuffs.undersampled_racks.len();
                                     write!(
-                                        mutex_guard.undersampling_comment,
+                                        stuffs.undersampling_comment,
                                         " (need to force {num_undersampled} {} over {deficit} {})",
                                         text::plural(&num_undersampled, "target", "targets"),
                                         text::plural(&deficit, "move", "moves")
@@ -1995,7 +1989,7 @@ fn generate_autoplay_logs<
                                     std::sync::atomic::Ordering::Relaxed,
                                 );
                             }
-                            undersampled_thread_racks.clone_from(&mutex_guard.undersampled_racks);
+                            undersampled_thread_racks.clone_from(&stuffs.undersampled_racks);
 
                             if undersampled_thread_racks.is_empty() {
 
@@ -2085,7 +2079,7 @@ fn generate_autoplay_logs<
                             let play = &move_generator.plays()[0];
 
                             pool_one(
-                                &mut thread_full_rack_map,
+                                &mut worker.full_rack_map,
                                 &sample_rack_buf[..],
                                 i64::from(play.equity.raw()),
                             );
@@ -2184,10 +2178,10 @@ fn generate_autoplay_logs<
                                 } => {
                                     let alphabet = game_config.alphabet();
                                     if *down {
-                                        write!(play_fmt, "{}{} ", display::column(*lane).map_err(fail)?, idx + 1)
+                                        write!(play_fmt, "{}{} ", display::column(*lane)?, idx + 1)
                                             .unwrap();
                                     } else {
-                                        write!(play_fmt, "{}{} ", lane + 1, display::column(*idx).map_err(fail)?)
+                                        write!(play_fmt, "{}{} ", lane + 1, display::column(*idx)?)
                                             .unwrap();
                                     }
                                     for &tile in word.iter() {
@@ -2223,19 +2217,18 @@ fn generate_autoplay_logs<
                         };
 
                         game_state
-                            .play(&game_config, &mut rng, &play.play)
-                            .map_err(fail)?;
+                            .play(&game_config, &mut rng, &play.play)?;
 
                         let old_turn = game_state.turn;
                         num_turns[old_turn as usize] += 1;
-                        game_state.next_turn().map_err(fail)?;
+                        game_state.next_turn()?;
                         let new_turn = game_state.turn;
                         game_state.turn = old_turn;
 
                         if SUMMARIZE && old_bag_len > 0 {
 
                             pool_one(
-                                &mut thread_full_rack_map,
+                                &mut worker.full_rack_map,
                                 &cur_rack_as_vec[..],
                                 i64::from(play.equity.raw()),
                             );
@@ -2243,8 +2236,7 @@ fn generate_autoplay_logs<
 
                         let ended = !matches!(
                             game_state
-                                .check_game_ended(&game_config, &mut final_scores)
-                                .map_err(fail)?,
+                                .check_game_ended(&game_config, &mut final_scores)?,
                             game_state::CheckGameEnded::NotEnded
                         );
                         if WRITE_LOGS {
@@ -2314,16 +2306,14 @@ fn generate_autoplay_logs<
                         let mut batched_csv_game_buf = batched_csv_game.into_inner().unwrap();
                         let elapsed_time_secs = t0.elapsed().as_secs();
                         {
-                            let mut mutex_guard = mutexed_stuffs.lock().unwrap();
+                            let mut mutex_guard = lock_even_if_poisoned(&mutexed_stuffs);
                             if WRITE_LOGS
                                 && let Some(c) = &mut mutex_guard.csv_log_writer
                             {
-                                c.write_all(&batched_csv_log_buf)
-                                    .map_err(|e| fail(e.into()))?;
+                                c.write_all(&batched_csv_log_buf)?;
                             }
                             if let Some(c) = &mut mutex_guard.csv_game_writer {
-                                c.write_all(&batched_csv_game_buf)
-                                    .map_err(|e| fail(e.into()))?;
+                                c.write_all(&batched_csv_game_buf)?;
                             }
                             if !quiet && mutex_guard.tick_periods.update(elapsed_time_secs) {
                                 let completed_moves =
@@ -2353,36 +2343,32 @@ fn generate_autoplay_logs<
 
                 let batched_csv_log_buf = batched_csv_log.into_inner().unwrap();
                 let batched_csv_game_buf = batched_csv_game.into_inner().unwrap();
-                let mut mutex_guard = mutexed_stuffs.lock().unwrap();
+                let mut mutex_guard = lock_even_if_poisoned(&mutexed_stuffs);
                 if WRITE_LOGS && let Some(c) = &mut mutex_guard.csv_log_writer {
-                    c.write_all(&batched_csv_log_buf)
-                        .map_err(|e| fail(e.into()))?;
+                    c.write_all(&batched_csv_log_buf)?;
                 }
                 if let Some(c) = &mut mutex_guard.csv_game_writer {
-                    c.write_all(&batched_csv_game_buf)
-                        .map_err(|e| fail(e.into()))?;
-                }
-
-                if SUMMARIZE {
-                    merge_rack_map(&mut mutex_guard.full_rack_map, &mut thread_full_rack_map);
+                    c.write_all(&batched_csv_game_buf)?;
                 }
                 Ok(())
             }));
         }
 
+        let mut failure = None;
         for thread in threads {
-            match thread.join() {
-                Ok(done) => done?,
-                Err(_) => {
-                    writeln!(boxed_stdout_or_stderr(), "a thread panicked").ok();
-                }
-            }
+            let e = match thread.join() {
+                Ok(Ok(())) => continue,
+                Ok(Err(e)) => e,
+                Err(_) => "a thread panicked".into(),
+            };
+            writeln!(boxed_stdout_or_stderr(), "{e}").ok();
+            failure = failure.or(Some(e));
         }
-        Ok(())
-    })?;
+        failure
+    });
 
     if SUMMARIZE {
-        let mutex_guard = mutexed_stuffs.lock().unwrap();
+        let mutex_guard = lock_even_if_poisoned(&mutexed_stuffs);
         let full_rack_map = &mutex_guard.full_rack_map;
 
         let mut total_millipoints = 0i64;
@@ -2427,7 +2413,7 @@ fn generate_autoplay_logs<
         text::plural(&moves, "move", "moves")
     )?;
 
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 #[inline]
