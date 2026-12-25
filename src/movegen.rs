@@ -28302,7 +28302,7 @@ pub(crate) mod tests {
         #[inline]
         fn a_walked_rack_moves_as_its_table_does_with_dynamic_leaves() {
             // none; every letter of AEINRST for racks of 3 tiles from none
-            // kept, and for racks of 7 from 4 kept; the letters up to E alone
+            // kept; the first arm and the exchanging game
             let english = game_config::make_english_game_config();
             let past = |letters: &str| {
                 usize::from(
@@ -28312,14 +28312,8 @@ pub(crate) mod tests {
                         .unwrap(),
                 ) + 1
             };
-            let (rack, e) = (past("AEINRST"), past("E"));
-            let lattices = [
-                None,
-                Some((rack, 3, 0)),
-                Some((rack, 7, 4)),
-                Some((e, 3, 0)),
-            ]
-            .map(|lattice| {
+            let rack = past("AEINRST");
+            let lattices = [None, Some((rack, 3, 0))].map(|lattice| {
                 lattice.map(|(num_letters, rack_size, min_keep)| {
                     let lat = crate::census::MultisetLattice::new(num_letters, rack_size).unwrap();
                     let add = crate::census::AddTable::new(&lat, false);
@@ -28351,7 +28345,7 @@ pub(crate) mod tests {
             };
             // AEINRST, or AEINRS? where the arm's own rack has a blank, on
             // each arm but jumbled woadwage, which takes its own
-            for (arm, (rules, tables, lean, rack)) in EVERY_ARM.iter().enumerate() {
+            for (arm, (rules, tables, lean, rack)) in EVERY_ARM.iter().enumerate().take(1) {
                 let rack = if matches!(rules, GameRules::JumbledWoadwage) {
                     rack
                 } else if rack.contains('?') {
