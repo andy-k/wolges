@@ -714,6 +714,7 @@ struct Stopped {
     orders: Vec<Vec<u128>>,
     zones: Vec<(u128, u128)>,
     spent: Vec<u32>,
+    slotted: Box<[RackSlots; 2]>,
     keeps: Vec<bool>,
     serials: Vec<u64>,
     siblings: Vec<Siblings>,
@@ -843,7 +844,7 @@ fn prioritize<T>(
 // a move generated for a position, as the search orders it
 struct Candidate {
     play: movegen::Play,
-    uses: u32,  // its rack places (first slots), set when its list keeps them
+    uses: u32,  // its rack places (first slots of the chain's rack), when kept
     index: u16, // its place in the sorted list, NO_PLAY past what fits
     valuation: equity::Equity, // a play out's whole value, else its score
     plays_out: bool,
@@ -1739,23 +1740,11 @@ impl LanePool {
 
 // the sorted rack's slots a placement plays, as bits: of each tile's slots,
 // the first ones, or with last the last ones. Two moves, one by first slots
-// and one by last, fit the rack together when their bits do not overlap
-#[inline(always)]
-fn rack_places(rack: &[u8], word: &[u8], last: bool) -> u32 {
-    let mut places = 0u32;
-    for &tile in word.iter().filter(|&&t| t != 0) {
-        let held = held_tile(tile);
-        let first = rack.partition_point(|&t| t < held) as u32;
-        let end = rack.partition_point(|&t| t <= held) as u32;
-        let taken = (u64::from(places) & ((1u64 << (end - first)) - 1) << first).count_ones();
-        places |= 1 << if last { end - 1 - taken } else { first + taken };
-    }
-    places
-}
-
-// each tile's slots in a sorted rack, as rack_places finds them by binary
-// search: its first, and the one past its last (a tile the rack lacks has the
-// slot it would go in for both), found once for every move of a rack
+// and one by last, fit the rack together when their bits do not overlap. Each
+// tile's slots in the rack are its first, and the one past its last (a tile
+// the rack lacks has the slot it would go in for both), found once for every
+// move of a rack
+#[derive(Clone)]
 struct RackSlots {
     first: [u8; 128],
     end: [u8; 128],
@@ -1776,7 +1765,7 @@ impl RackSlots {
         Self { first, end }
     }
 
-    // rack_places of the rack these slots are of
+    // the places of a placement in the rack these slots are of
     #[inline(always)]
     fn places(&self, word: &[u8], last: bool) -> u32 {
         let mut places = 0u32;
@@ -2072,6 +2061,7 @@ where
     orders: Vec<Vec<u128>>,        // each ply's sort keys (order_key)
     zones: Vec<(u128, u128)>,      // rows and columns a ply's move can change
     spent: Vec<u32>,               // rack places (last slots) of a ply's move
+    slotted: Box<[RackSlots; 2]>,  // the racks the places of kept lists are in
     keeps: Vec<bool>,              // whether each ply's list has rack places
     generated: u64,                // the lists generated, each list's serial
     serials: Vec<u64>,             // the serial of each ply's list
@@ -2156,6 +2146,7 @@ where
             orders: Vec::new(),
             zones: Vec::new(),
             spent: Vec::new(),
+            slotted: Box::new([RackSlots::of(&[]), RackSlots::of(&[])]),
             keeps: Vec::new(),
             generated: 0,
             serials: Vec::new(),
@@ -4973,6 +4964,36 @@ where
         Ok(())
     }
 
+    // the rack places of the chain of kept lists up to ply's move (a pass for
+    // no play): those of the move two plies up, whose list this one is kept
+    // from, and the last free slot of each tile of the move; none where ply's
+    // list is not kept
+    #[inline(always)]
+    fn spent_after(&self, ply: usize, play: Option<&movegen::Play>) -> u32 {
+        let work_buffer = &self.work_buffer;
+        if !work_buffer.keeps[ply] {
+            return 0;
+        }
+        let mut spent = if ply >= 2 && work_buffer.keeps[ply - 2] {
+            work_buffer.spent[ply - 2]
+        } else {
+            0
+        };
+        if let Some(movegen::Play::Place { word, .. }) = play {
+            let slots = &work_buffer.slotted[ply & 1];
+            for &tile in word.iter().filter(|&&t| t != 0) {
+                let held = held_tile(tile) as usize;
+                let mut at = u32::from(slots.end[held]) - 1;
+                while spent >> at & 1 != 0 {
+                    at -= 1;
+                }
+                debug_assert!(at >= u32::from(slots.first[held]));
+                spent |= 1 << at;
+            }
+        }
+        spent
+    }
+
     // generate player_idx's moves that place tiles (a pass is searched on its
     // own) on the position searched, into this ply's list, and their keys,
     // unsorted, into its orders. Below the first two plies, only the zones of
@@ -4994,6 +5015,15 @@ where
             });
         let kept_from = ply >= 2 && work_buffer.keeps[ply - 2];
         work_buffer.keeps[ply] = keeps;
+        // a list not kept from one two plies up starts a chain of them, whose
+        // rack places are all slots of the rack it starts with
+        if keeps && !kept_from {
+            work_buffer.slotted[ply & 1] = RackSlots::of(player_of::<TWO_PLAYERS, _>(
+                &work_buffer.racks,
+                &work_buffer.player_racks,
+                player_idx,
+            ));
+        }
         let (rows, cols) = if kept_from {
             let (rows, cols) = work_buffer.zones[ply - 2];
             let (replied_rows, replied_cols) = work_buffer.zones[ply - 1];
@@ -5201,7 +5231,7 @@ where
         }
         let rack =
             player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx);
-        let slots = keeps.then(|| RackSlots::of(rack));
+        let slots = keeps.then(|| &work_buffer.slotted[ply & 1]);
         let out_bonus = out_bonus::<TWO_PLAYERS>(
             &work_buffer.rack_scores,
             &work_buffer.player_scores,
@@ -5296,8 +5326,7 @@ where
                             let movegen::Play::Place { word, .. } = play else {
                                 continue;
                             };
-                            let uses =
-                                (slots.as_ref()).map_or(0, |slots| slots.places(word, false));
+                            let uses = slots.map_or(0, |slots| slots.places(word, false));
                             if push(play, uses, *placed as usize)? && keep {
                                 siblings.moves.push((play.clone(), *placed));
                             }
@@ -5316,7 +5345,7 @@ where
                 {
                     // a move's rack places are a bit a tile it places, so with
                     // them its tiles are counted without a second pass
-                    let (placed, listed) = match &slots {
+                    let (placed, listed) = match slots {
                         Some(slots) => {
                             let uses = slots.places(word, false);
                             debug_assert_eq!(
@@ -5400,7 +5429,7 @@ where
                 } = play
                     && (if *down { copy_cols } else { copy_rows }) >> lane & 1 != 0
                 {
-                    let uses = (slots.as_ref()).map_or(0, |slots| slots.places(word, false));
+                    let uses = slots.map_or(0, |slots| slots.places(word, false));
                     push(play, uses, *placed as usize)?;
                 }
             }
@@ -5416,7 +5445,9 @@ where
                     continue;
                 };
                 if (if *down { cols } else { rows }) >> lane & 1 == 0 && kept.uses & spent == 0 {
-                    let uses = (slots.as_ref()).map_or(0, |slots| slots.places(word, false));
+                    // its places are in the slots of the chain's rack still
+                    debug_assert!(slots.is_none_or(|slots| slots.places(word, false) == kept.uses));
+                    let uses = if slots.is_some() { kept.uses } else { 0 };
                     push(&kept.play, uses, kept.uses.count_ones() as usize)?;
                 }
             }
@@ -7028,17 +7059,7 @@ where
                     } else {
                         self.work_buffer.zones[ply] = self.zone_lanes(play);
                     }
-                    if let movegen::Play::Place { word, .. } = play {
-                        self.work_buffer.spent[ply] = rack_places(
-                            player_of::<TWO_PLAYERS, _>(
-                                &self.work_buffer.racks,
-                                &self.work_buffer.player_racks,
-                                player_idx,
-                            ),
-                            word,
-                            true,
-                        );
-                    }
+                    self.work_buffer.spent[ply] = self.spent_after(ply, Some(play));
                 }
                 // for a move that brings its player to a last tile, its score
                 // plus one_tile_bound caps its value; a cap no higher than
@@ -7160,7 +7181,7 @@ where
                     self.take_pass_value(value);
                 } else {
                     self.work_buffer.zones[ply] = (0, 0);
-                    self.work_buffer.spent[ply] = 0;
+                    self.work_buffer.spent[ply] = self.spent_after(ply, None);
                     let forced = self.work_buffer.lists[ply].is_empty();
                     self.work_buffer.frames[t].child = Child::Pass;
                     let (alpha, beta) = if self.side_changes(player_idx) {
@@ -7360,7 +7381,7 @@ where
                 self.both_pass_value(player_idx)
             } else {
                 self.work_buffer.zones[ply] = (0, 0);
-                self.work_buffer.spent[ply] = 0;
+                self.work_buffer.spent[ply] = self.spent_after(ply, None);
                 frame.best.complete = false;
                 -self.both_pass_value(player_idx ^ 1)
             };
@@ -8053,6 +8074,7 @@ where
             orders: std::mem::take(&mut work_buffer.orders),
             zones: std::mem::take(&mut work_buffer.zones),
             spent: std::mem::take(&mut work_buffer.spent),
+            slotted: work_buffer.slotted.clone(),
             keeps: std::mem::take(&mut work_buffer.keeps),
             serials: std::mem::take(&mut work_buffer.serials),
             siblings: std::mem::take(&mut work_buffer.siblings),
@@ -8079,6 +8101,7 @@ where
         work_buffer.orders = stopped.orders;
         work_buffer.zones = stopped.zones;
         work_buffer.spent = stopped.spent;
+        work_buffer.slotted = stopped.slotted;
         work_buffer.keeps = stopped.keeps;
         work_buffer.serials = stopped.serials;
         work_buffer.siblings = stopped.siblings;
@@ -21320,14 +21343,7 @@ mod tests {
                             if depth >= 2 {
                                 egs.work_buffer.zones[ply] =
                                     play.as_ref().map_or((0, 0), |play| egs.zone_lanes(play));
-                                egs.work_buffer.spent[ply] = match &play {
-                                    Some(movegen::Play::Place { word, .. }) => super::rack_places(
-                                        &egs.work_buffer.racks[player as usize],
-                                        word,
-                                        true,
-                                    ),
-                                    _ => 0,
-                                };
+                                egs.work_buffer.spent[ply] = egs.spent_after(ply, play.as_ref());
                             }
                             if let Some(play) = &play {
                                 egs.place(player, play);
@@ -21373,14 +21389,6 @@ mod tests {
         let [(_, with_tables), (_, lean)] = both_arms(&kwg, &gc);
         let neither = std::sync::Arc::new(anagrams::ArmTables::None);
         assert!(with_tables.anagrams().is_some() && lean.rack_lengths().is_some());
-        let spent_by = |solver: &EndgameSolver<kwg::Node24, kwg::Node24>,
-                        mover: u8,
-                        play: &Option<movegen::Play>| match play {
-            Some(movegen::Play::Place { word, .. }) => {
-                super::rack_places(&solver.work_buffer.racks[mover as usize], word, true)
-            }
-            _ => 0,
-        };
         let in_order = |solver: &EndgameSolver<kwg::Node24, kwg::Node24>, ply: usize| {
             solver.work_buffer.orders[ply]
                 .iter()
@@ -21425,7 +21433,7 @@ mod tests {
                                 (i < moves).then(|| egs.work_buffer.lists[0][i].play.clone());
                             egs.work_buffer.zones[0] =
                                 first.as_ref().map_or((0, 0), |play| egs.zone_lanes(play));
-                            egs.work_buffer.spent[0] = spent_by(&egs, mover, &first);
+                            egs.work_buffer.spent[0] = egs.spent_after(0, first.as_ref());
                             if let Some(play) = &first {
                                 egs.place(mover, play);
                             }
@@ -21441,7 +21449,7 @@ mod tests {
                                     (j < replies).then(|| egs.work_buffer.lists[1][j].play.clone());
                                 egs.work_buffer.zones[1] =
                                     reply.as_ref().map_or((0, 0), |play| egs.zone_lanes(play));
-                                egs.work_buffer.spent[1] = spent_by(&egs, mover ^ 1, &reply);
+                                egs.work_buffer.spent[1] = egs.spent_after(1, reply.as_ref());
                                 if let Some(play) = &reply {
                                     egs.place(mover ^ 1, play);
                                 }
@@ -23466,6 +23474,22 @@ mod tests {
         assert!(room(&pool, 1).err() == Some(super::PoolRoom::NoMemory));
     }
 
+    // the sorted rack's slots a placement plays, as bits: of each tile's
+    // slots, the first ones, or with last the last ones. Two moves, one by
+    // first slots and one by last, fit the rack together when their bits do
+    // not overlap
+    fn rack_places(rack: &[u8], word: &[u8], last: bool) -> u32 {
+        let mut places = 0u32;
+        for &tile in word.iter().filter(|&&t| t != 0) {
+            let held = super::held_tile(tile);
+            let first = rack.partition_point(|&t| t < held) as u32;
+            let end = rack.partition_point(|&t| t <= held) as u32;
+            let taken = (u64::from(places) & ((1u64 << (end - first)) - 1) << first).count_ones();
+            places |= 1 << if last { end - 1 - taken } else { first + taken };
+        }
+        places
+    }
+
     // a rack's slots, found once, give each word the places rack_places gives
     // it, by first slots and by last: racks of one to seven tiles (many
     // alike), each word some of their tiles in any order, a blank as any
@@ -23502,7 +23526,7 @@ mod tests {
             for last in [false, true] {
                 assert_eq!(
                     slots.places(&word, last),
-                    super::rack_places(&rack, &word, last),
+                    rack_places(&rack, &word, last),
                     "{rack:?} {word:?} {last}"
                 );
                 checked += 1;
