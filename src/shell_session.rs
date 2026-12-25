@@ -180,6 +180,33 @@ enum ChallengeRule {
     Triple,
 }
 
+// no words named: every word it made
+struct ChallengeFacts {
+    made: Vec<Vec<u8>>,
+    invalid: Vec<Vec<u8>>,
+    named: Vec<Vec<u8>>,
+    exchange: bool,
+    forbidden: bool,
+}
+
+impl ChallengeFacts {
+    fn counted(&self) -> &[Vec<u8>] {
+        if self.named.is_empty() {
+            &self.made
+        } else {
+            &self.named
+        }
+    }
+
+    fn stands(&self) -> bool {
+        !self.forbidden
+            && self
+                .counted()
+                .iter()
+                .all(|word| !self.invalid.contains(word))
+    }
+}
+
 impl Turn {
     // what the turn left on the board, as a play: a phony taken back left
     // nothing, like a pass
@@ -4801,102 +4828,21 @@ impl Session {
                     words: args,
                 }) = command
                 {
-                    let game = self.game.as_ref().ok_or("no game: new first")?;
-                    let turn = game.at.checked_sub(1).map(|at| &game.turns[at]);
-                    let turn = turn.ok_or("no move to challenge")?;
-                    // a move can be challenged only once: not one the game was
-                    // lost on, nor one taken back, nor one that stood a
-                    // challenge
-                    if turn.loser().is_some() {
-                        return Err("the game was lost on a challenge".into());
-                    }
-                    if turn.withdrawn() {
-                        return Err("the last move was withdrawn already".into());
-                    }
-                    // a penalty to the challenger after it, of any points
-                    // (none under minus 0), is what a challenge that stood
-                    // under minus leaves (a file says no more)
-                    let challenger = (game.first_turn() + game.at) % self.players.len();
-                    let penalized = (turn.after.iter()).any(
-                        |after| matches!(after, After::Penalty(player, _) if *player == challenger),
-                    );
-                    if turn.bonus().is_some() || penalized {
-                        return Err("the last move stood a challenge already".into());
-                    }
-                    // a pass, or a turn lost, has nothing to challenge
-                    if matches!(&turn.play, movegen::Play::Exchange { tiles } if tiles.is_empty()) {
-                        return Err("the last move made no word to challenge".into());
-                    }
-                    let exchange = matches!(turn.play, movegen::Play::Exchange { .. });
-                    // the rules' checks, on the game as it stood before the
-                    // move
-                    let before = self.state_before_last()?;
-                    let before = self.exchange_checked(&before, &turn.play);
-                    let forbidden = (self.play_scorer.validate_play(
-                        &movegen::BoardSnapshot::new(
-                            &before.board_tiles,
-                            &self.game_config,
-                            &self.walk_vocab()?,
-                            &self.klv,
-                        ),
-                        &before,
-                        &turn.play,
-                    ))
-                    .is_err_and(|e| RULED_OUT.contains(&e.to_string().as_str()));
-                    let board_before = &self
-                        .moves_shown
-                        .last()
-                        .ok_or("no move to challenge")?
-                        .board_before;
-                    let held_walk = self.walk_vocab()?;
-                    let board_snapshot = &movegen::BoardSnapshot::new(
-                        board_before,
-                        &self.game_config,
-                        &held_walk,
-                        &self.klv,
-                    );
-                    let mut made = Vec::<Vec<u8>>::new();
-                    self.play_scorer
-                        .words_all(board_snapshot, &turn.play, |word: &[u8]| {
-                            if !made.iter().any(|w| w == word) {
-                                made.push(word.to_vec());
-                            }
-                            true
-                        });
-                    let mut invalid = Vec::<Vec<u8>>::new();
-                    self.play_scorer.find_invalid_words(
-                        board_snapshot,
-                        &turn.play,
-                        |word: &[u8]| invalid.push(word.to_vec()),
-                    );
-                    let mut named = Vec::<Vec<u8>>::new();
-                    let reader =
-                        alphabet::AlphabetReader::new_for_words(self.game_config.alphabet());
-                    for arg in args {
-                        let mut word = Vec::new();
-                        reader.set_word(arg, &mut word)?;
-                        if !made.contains(&word) {
-                            return Err(format!("{arg}: not a word the last move made").into());
-                        }
-                        if !named.contains(&word) {
-                            named.push(word);
-                        }
-                    }
-                    let counted = if named.is_empty() { &made } else { &named };
-                    let stands = !forbidden && counted.iter().all(|word| !invalid.contains(word));
-                    Some((stands, counted.len(), exchange, forbidden, named))
+                    Some(self.challenge_facts(args)?)
                 } else {
                     None
                 };
-                let words_stand = challenged.as_ref().map(|(stands, ..)| *stands);
+                let words_stand = challenged.as_ref().map(ChallengeFacts::stands);
                 // an exchange that stands costs the challenger nothing
-                let free = matches!(challenged, Some((true, _, true, ..)));
-                let forbidden = matches!(challenged, Some((_, _, _, true, _)));
+                let free = challenged
+                    .as_ref()
+                    .is_some_and(|facts| facts.stands() && facts.exchange);
+                let forbidden = challenged.as_ref().is_some_and(|facts| facts.forbidden);
                 // the points of a challenge that stands, per word challenged
                 // or once
                 let cost = |points: i32, per_word| {
                     if per_word {
-                        let count = challenged.as_ref().map_or(0, |(_, count, ..)| *count);
+                        let count = challenged.as_ref().map_or(0, |facts| facts.counted().len());
                         points.checked_mul(count as i32).ok_or("too many points")
                     } else {
                         Ok(points)
@@ -4904,7 +4850,9 @@ impl Session {
                 };
                 let bonus = match (command, &challenged) {
                     (Command::Move(commands::MoveCommand::Bonus { points }), _) => Some(*points),
-                    (_, Some((true, _, false, ..))) => match self.challenge_rule {
+                    (_, Some(facts)) if facts.stands() && !facts.exchange => match self
+                        .challenge_rule
+                    {
                         ChallengeRule::Bonus { points, per_word } => Some(cost(points, per_word)?),
                         _ => None,
                     },
@@ -4912,22 +4860,21 @@ impl Session {
                 };
                 // what the challenger loses, under minus, if it stands
                 let minus = match (&challenged, &self.challenge_rule) {
-                    (Some((true, _, false, ..)), ChallengeRule::Minus { points, per_word }) => {
+                    (Some(facts), ChallengeRule::Minus { points, per_word })
+                        if facts.stands() && !facts.exchange =>
+                    {
                         Some(cost(*points, *per_word)?)
                     }
                     _ => None,
                 };
                 let note = challenged
                     .as_ref()
-                    .filter(|(.., named)| !named.is_empty())
-                    .map(|(.., named)| -> error::Returns<String> {
-                        let alphabet = self.game_config.alphabet();
+                    .filter(|facts| !facts.named.is_empty())
+                    .map(|facts| -> error::Returns<String> {
                         let mut text = String::from("challenged");
-                        for word in named {
+                        for word in &facts.named {
                             text.push(' ');
-                            for &tile in word {
-                                text.push_str(alphabet.of_board(tile).ok_or("a tile has no name")?);
-                            }
+                            self.push_word(&mut text, word)?;
                         }
                         Ok(text)
                     })
@@ -6484,6 +6431,103 @@ impl Session {
         let full = self.game_config.rack_size() as usize;
         replay.type_racks(&last_each(racks.collect()), full)?;
         Ok((replay, rng))
+    }
+
+    // the last move, if it can be challenged: not one the game was lost on,
+    // nor one taken back, nor one that stood a challenge, nor a pass or a
+    // turn lost, which has nothing to challenge
+    fn challengeable(game: &Option<Game>, players: usize) -> Result<&Turn, &'static str> {
+        let game = game.as_ref().ok_or("no game: new first")?;
+        let turn = game.at.checked_sub(1).map(|at| &game.turns[at]);
+        let turn = turn.ok_or("no move to challenge")?;
+        if turn.loser().is_some() {
+            return Err("the game was lost on a challenge");
+        }
+        if turn.withdrawn() {
+            return Err("the last move was withdrawn already");
+        }
+        // a penalty to the challenger after it, of any points (none under
+        // minus 0), is what a challenge that stood under minus leaves (a file
+        // says no more)
+        let challenger = (game.first_turn() + game.at) % players;
+        let penalized = (turn.after.iter())
+            .any(|after| matches!(after, After::Penalty(player, _) if *player == challenger));
+        if turn.bonus().is_some() || penalized {
+            return Err("the last move stood a challenge already");
+        }
+        if matches!(&turn.play, movegen::Play::Exchange { tiles } if tiles.is_empty()) {
+            return Err("the last move made no word to challenge");
+        }
+        Ok(turn)
+    }
+
+    // a move the rules forbid does not stand, whatever its words
+    fn challenge_facts(&mut self, args: &[String]) -> error::Returns<ChallengeFacts> {
+        let turn = Self::challengeable(&self.game, self.players.len())?;
+        let exchange = matches!(turn.play, movegen::Play::Exchange { .. });
+        // the rules' checks, on the game as it stood before the move
+        let before = self.state_before_last()?;
+        let checked = self.exchange_checked(&before, &turn.play);
+        let forbidden = (self.play_scorer.validate_play(
+            &movegen::BoardSnapshot::new(
+                &checked.board_tiles,
+                &self.game_config,
+                &self.walk_vocab()?,
+                &self.klv,
+            ),
+            &checked,
+            &turn.play,
+        ))
+        .is_err_and(|e| RULED_OUT.contains(&e.to_string().as_str()));
+        let board_before = &self
+            .moves_shown
+            .last()
+            .ok_or("no move to challenge")?
+            .board_before;
+        let held_walk = self.walk_vocab()?;
+        let board_snapshot =
+            &movegen::BoardSnapshot::new(board_before, &self.game_config, &held_walk, &self.klv);
+        let mut made = Vec::<Vec<u8>>::new();
+        self.play_scorer
+            .words_all(board_snapshot, &turn.play, |word: &[u8]| {
+                if !made.iter().any(|w| w == word) {
+                    made.push(word.to_vec());
+                }
+                true
+            });
+        let mut invalid = Vec::<Vec<u8>>::new();
+        self.play_scorer
+            .find_invalid_words(board_snapshot, &turn.play, |word: &[u8]| {
+                invalid.push(word.to_vec())
+            });
+        let mut named = Vec::<Vec<u8>>::new();
+        let reader = alphabet::AlphabetReader::new_for_words(self.game_config.alphabet());
+        for arg in args {
+            let mut word = Vec::new();
+            reader.set_word(arg, &mut word)?;
+            if !made.contains(&word) {
+                return Err(format!("{arg}: not a word the last move made").into());
+            }
+            if !named.contains(&word) {
+                named.push(word);
+            }
+        }
+        drop(checked);
+        Ok(ChallengeFacts {
+            made,
+            invalid,
+            named,
+            exchange,
+            forbidden,
+        })
+    }
+
+    fn push_word(&self, text: &mut String, word: &[u8]) -> error::Returns<()> {
+        let alphabet = self.game_config.alphabet();
+        for &tile in word {
+            text.push_str(alphabet.of_board(tile).ok_or("a tile has no name")?);
+        }
+        Ok(())
     }
 
     // the state the last move shown was played in: the moves before it made
