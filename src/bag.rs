@@ -41,12 +41,6 @@ impl Bag {
     }
 
     #[inline(always)]
-    pub fn shuffle_n<R: Rng + ?Sized>(&mut self, rng: &mut R, amount: usize) {
-        // this "correctly" puts the shuffled amount at the end
-        let _ = self.tiles[self.fc..].partial_shuffle(rng, amount);
-    }
-
-    #[inline(always)]
     pub fn pop(&mut self) -> Option<u8> {
         self.pop_back()
     }
