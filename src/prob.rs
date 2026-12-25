@@ -174,19 +174,4 @@ impl WordProbability {
         }
         v
     }
-
-    #[inline(always)]
-    pub fn full_rack_draw_ways(&self, full_rack_tally: &[u8], source: &[u8]) -> u64 {
-        let mut v: u64 = 1;
-        for c in 0..self.alphabet_freqs.len() {
-            if full_rack_tally[c] > source[c] {
-                return 0;
-            }
-            v = v.saturating_mul(
-                self.pascal
-                    .binom(source[c] as usize, full_rack_tally[c] as usize),
-            );
-        }
-        v
-    }
 }
