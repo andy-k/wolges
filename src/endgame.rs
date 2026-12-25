@@ -7297,6 +7297,7 @@ where
         let mut helpers = std::mem::take(&mut self.helpers);
         helpers.resize_with(threads, || None);
         let shared = &self.work_buffer.table;
+        let next = &std::sync::atomic::AtomicUsize::new(0);
         let (gc, graphs) = (&self.game_config.clone(), &self.graphs);
         let (run_letters, like) = (&self.run_letters, &*self.klv);
         let (board_tiles, racks, scoreless) = (
@@ -7306,7 +7307,7 @@ where
         );
         let (split, limits, list) = (&moves, &limits, &self.work_buffer.lists[ply]);
         // each lane's solver, made at its first pass and kept for the next
-        let lane = move |lane: usize, helper| {
+        let lane = move |helper| {
             let mut found = Vec::new();
             let fresh = (Some(like), limits.memory.clone());
             let Ok(mut own) = Self::of_helper(gc, graphs, run_letters, helper, fresh) else {
@@ -7325,7 +7326,9 @@ where
             own.work_buffer.can_grow = false;
             own.work_buffer.was_full = false;
             own.generate(0, player_idx, false)?;
-            for (i, at, score) in split.iter().skip(lane).step_by(threads) {
+            while let Some((i, at, score)) =
+                split.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            {
                 let play = &list[*at].play;
                 own.place(player_idx, play);
                 let child_beta = subtract_window_bound(*score, alpha);
@@ -7357,8 +7360,8 @@ where
             Ok((found, more, full, Some(own.into_helper())))
         };
         let helped = std::thread::scope(|s| {
-            let handles = (helpers.into_iter().enumerate())
-                .map(|(k, helper)| s.spawn(move || lane(k, helper)))
+            let handles = (helpers.into_iter())
+                .map(|helper| s.spawn(move || lane(helper)))
                 .collect::<Vec<_>>();
             (handles.into_iter())
                 .map(|handle| handle.join().unwrap())
