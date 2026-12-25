@@ -158,6 +158,37 @@ pub fn stratum_at(decision_seed: u64, sim_iter: u64) -> f64 {
 // how many iterations apart the looks that retire candidates come
 pub const PRUNE_CADENCE: u64 = 16;
 
+// the opponents' lexicon, and a generator for it alone: its cross checks are
+// of that graph
+pub struct Theirs<N: kwg::Node, G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
+    kwg: std::sync::Arc<kwg::Kwg<N>>,
+    vocab: movegen::Vocab<N>,
+    generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+}
+
+impl<N: kwg::Node, G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
+    Theirs<N, G, JUMPS, ANY_SIDE>
+{
+    #[inline]
+    fn keep(
+        slot: &mut Option<Self>,
+        game_config: &game_config::GameConfig,
+        wanted: Option<&std::sync::Arc<kwg::Kwg<N>>>,
+    ) {
+        match (wanted, slot.as_ref()) {
+            (None, _) => *slot = None,
+            (Some(wanted), Some(held)) if std::sync::Arc::ptr_eq(wanted, &held.kwg) => {}
+            (Some(wanted), _) => {
+                *slot = Some(Self {
+                    kwg: wanted.clone(),
+                    vocab: movegen::Vocab::bare(wanted),
+                    generator: movegen::KurniaMoveGenerator::new_in(game_config),
+                });
+            }
+        }
+    }
+}
+
 #[inline(always)]
 fn rollout_objective<
     const LEAN: bool,
@@ -175,15 +206,24 @@ fn rollout_objective<
     klv: &klv::Klv<L>,
     (play, challenged_off): (&movegen::Play, bool),
     (table, to_win): (Option<&win_pct::WinPctTable>, bool),
+    theirs: Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>,
 ) -> error::Returns<(f64, i32, f64)>
 where
     endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
 {
-    let game_ended = match (LEAN, challenged_off) {
-        (true, true) => simmer.simulate_lean_challenged_off(game_config, graphs, klv)?,
-        (true, false) => simmer.simulate_lean(game_config, graphs, klv, play)?,
-        (false, true) => simmer.simulate_challenged_off(game_config, graphs, klv)?,
-        (false, false) => simmer.simulate(game_config, graphs, klv, play)?,
+    let game_ended = match (theirs, LEAN, challenged_off) {
+        (Some(theirs), ..) => simmer.simulate_lean_knowing(
+            game_config,
+            (graphs, &theirs.vocab),
+            &mut theirs.generator,
+            klv,
+            play,
+            challenged_off,
+        )?,
+        (None, true, true) => simmer.simulate_lean_challenged_off(game_config, graphs, klv)?,
+        (None, true, false) => simmer.simulate_lean(game_config, graphs, klv, play)?,
+        (None, false, true) => simmer.simulate_challenged_off(game_config, graphs, klv)?,
+        (None, false, false) => simmer.simulate(game_config, graphs, klv, play)?,
     };
     let final_spread = simmer.final_equity_spread()?;
     let win_prob = if to_win || simmer.wants_win_prob() {
@@ -548,7 +588,7 @@ pub struct Simmer<
     memory: Option<endgame::MemoryLimit>, // what the program stays within
     pause: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(not(target_family = "wasm"))]
-    thread_kept: Vec<SimWorker<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>>, // the sim's threads, kept for its life
+    thread_kept: Vec<SimWorker<N, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>>, // the sim's threads, kept for its life
     spare_plays: Vec<usize>, // the last block's plays, for the next
     serial_rows: SimRows,    // an iteration's rows, run on no thread
     ply_offsets: Vec<usize>, // where each row's plies start
@@ -556,8 +596,10 @@ pub struct Simmer<
     parts: u64,              // of how many parts
     open: bool,              // whether begin_open began it
     stratified: bool,        // blanks drawn by stratum
-    lean: bool,              // whether its rollouts take the lean arm
-    behind: Vec<bool>,       // scratch its looks and changes use
+    their_kwg: Option<std::sync::Arc<kwg::Kwg<N>>>, // none: the sim's own
+    theirs: Option<Theirs<N, G, JUMPS, ANY_SIDE>>,
+    lean: bool,        // whether its rollouts take the lean arm
+    behind: Vec<bool>, // scratch its looks and changes use
     spare_state: game_state::GameState,
     spare_packed: Vec<simmer::KeptLeaves>,
     to_win: bool, // wins first, then the spread
@@ -638,7 +680,7 @@ struct Job {
 // with whether it is challenged off), and the late graph they roll out on
 // while a run lends it to them
 #[cfg(not(target_family = "wasm"))]
-type SimWorker<R, G, const JUMPS: bool, const ANY_SIDE: bool, const LEAN_ONLY: bool> = (
+type SimWorker<N, R, G, const JUMPS: bool, const ANY_SIDE: bool, const LEAN_ONLY: bool> = (
     std::sync::mpsc::SyncSender<Job>,
     std::sync::mpsc::Receiver<error::Returns<()>>,
     std::sync::Arc<
@@ -646,6 +688,7 @@ type SimWorker<R, G, const JUMPS: bool, const ANY_SIDE: bool, const LEAN_ONLY: b
             simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
             SimRows,
             game_state::GameState,
+            Option<Theirs<N, G, JUMPS, ANY_SIDE>>,
         )>,
     >,
     std::sync::Arc<std::sync::RwLock<Vec<(movegen::Play, bool)>>>,
@@ -656,6 +699,7 @@ type SimWorker<R, G, const JUMPS: bool, const ANY_SIDE: bool, const LEAN_ONLY: b
 // simmer prepared as the sim's, its state as prepared, the block's plays, and
 // its rows
 pub struct BlockWorker<
+    N: kwg::Node,
     R,
     G: movegen::LaneBits,
     const JUMPS: bool,
@@ -668,6 +712,7 @@ pub struct BlockWorker<
     pristine: game_state::GameState,
     plays: Vec<(movegen::Play, bool)>,
     rows: SimRows,
+    theirs: Option<Theirs<N, G, JUMPS, ANY_SIDE>>,
 }
 
 // a block's rows, by iteration and then by play: the objectives, and when
@@ -783,10 +828,13 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         pristine: &game_state::GameState,
         play: &movegen::Play,
         late: Option<&movegen::Vocab<kwg::Node24>>,
+        mut theirs: Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>,
     ) -> error::Returns<()>
     where
         endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
     {
+        // a rollout on the late graph would ignore theirs
+        let late = if theirs.is_some() { None } else { late };
         simmer.value_every_deal(self.game_config, pristine, play, |simmer| match late {
             Some(late) => rollout_objective::<LEAN, _, _, _, _, _, _, _>(
                 simmer,
@@ -795,6 +843,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 self.klv,
                 (play, false),
                 (self.win_pct_table, self.to_win),
+                None,
             ),
             None => rollout_objective::<LEAN, _, _, _, _, _, _, _>(
                 simmer,
@@ -803,6 +852,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 self.klv,
                 (play, false),
                 (self.win_pct_table, self.to_win),
+                theirs.as_deref_mut(),
             ),
         })
     }
@@ -828,11 +878,12 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         sim_iter: u64,
         plays: impl Iterator<Item = (&'p movegen::Play, bool)> + Clone,
         late: Option<&movegen::Vocab<kwg::Node24>>,
-        rows: &mut SimRows,
+        (rows, mut theirs): (&mut SimRows, Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>),
     ) -> error::Returns<()>
     where
         endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
     {
+        let late = if theirs.is_some() { None } else { late };
         // a play emptying the bag, valued over every deal once, takes that
         // value each iteration
         let exact = simmer.exact_emptying();
@@ -843,7 +894,11 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                     && simmer.exact_row(play).is_none()
                 {
                     self.value_every_deal::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                        simmer, pristine, play, late,
+                        simmer,
+                        pristine,
+                        play,
+                        late,
+                        theirs.as_deref_mut(),
                     )?;
                 }
             }
@@ -883,6 +938,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                     self.klv,
                     (play, challenged_off),
                     (self.win_pct_table, self.to_win),
+                    None,
                 )?,
                 None => rollout_objective::<LEAN, _, _, _, _, _, _, _>(
                     simmer,
@@ -891,6 +947,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                     self.klv,
                     (play, challenged_off),
                     (self.win_pct_table, self.to_win),
+                    theirs.as_deref_mut(),
                 )?,
             };
             rows.objective.push(value);
@@ -940,7 +997,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         lo: u64,
         hi: u64,
         plays: &[(movegen::Play, bool)],
-        rows: &mut SimRows,
+        (rows, mut theirs): (&mut SimRows, Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>),
     ) -> error::Returns<()>
     where
         endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
@@ -962,7 +1019,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 sim_iter,
                 plays,
                 late.as_ref(),
-                rows,
+                (&mut *rows, theirs.as_deref_mut()),
             )?;
         }
         Ok(())
@@ -1228,7 +1285,7 @@ fn look_at(
 // and packed, each in place of any listed for its player), and which part of
 // how many the sim is (its iterations part + 1, part + 1 + parts, and so on of
 // one sim's)
-pub struct Opening<'o> {
+pub struct Opening<'o, N: kwg::Node> {
     pub plies: Option<usize>,
     pub opponents_pass: bool,
     pub kept_leaves: &'o [(Vec<u8>, f64)],
@@ -1236,6 +1293,7 @@ pub struct Opening<'o> {
     pub part: u64,
     pub parts: std::num::NonZeroU64,
     pub stratified: bool,
+    pub theirs: Option<&'o std::sync::Arc<kwg::Kwg<N>>>,
 }
 
 // at a look, budget the decision's, at iterations: each candidate behind the
@@ -1468,6 +1526,8 @@ where
             parts: 1,
             open: false,
             stratified: true,
+            their_kwg: None,
+            theirs: None,
             lean: false,
             behind: Vec::new(),
             spare_state: game_state::GameState::new(game_config),
@@ -3311,6 +3371,12 @@ where
             usize::from(self.prepared_pristine.turn),
             usize::from(self.game_config.num_players()),
         );
+        let mut their_lexicon = self.theirs.take();
+        Theirs::keep(
+            &mut their_lexicon,
+            &self.game_config,
+            self.their_kwg.as_ref(),
+        );
         let result = (|| -> error::Returns<()> {
             for sim_iter in (start + 1)..=(start + count) {
                 rows.clear();
@@ -3322,7 +3388,7 @@ where
                     sim_iter,
                     plays,
                     late.as_ref(),
-                    &mut rows,
+                    (&mut rows, their_lexicon.as_mut()),
                 )?;
                 take_rows::<OBSERVE>(
                     &mut candidates,
@@ -3360,6 +3426,7 @@ where
             Ok(())
         })();
         self.simmer.restore_prepared(&self.prepared_pristine);
+        self.theirs = their_lexicon;
         self.candidates = candidates;
         self.retired = retired;
         self.serial_rows = rows;
@@ -3410,7 +3477,7 @@ where
 
     // a separate worker's room for block_rows, kept from block to block
     #[inline]
-    pub fn block_worker(&self) -> error::Returns<BlockWorker<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>> {
+    pub fn block_worker(&self) -> error::Returns<BlockWorker<N, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>> {
         let simmer = self.simmer.prepared_clone(&self.game_config)?;
         let pristine = simmer.prepared_state().clone();
         Ok(BlockWorker {
@@ -3418,6 +3485,7 @@ where
             pristine,
             plays: Vec::new(),
             rows: SimRows::new(),
+            theirs: None,
         })
     }
 
@@ -3430,7 +3498,7 @@ where
     #[inline]
     pub fn block_rows<'w>(
         &self,
-        worker: &'w mut BlockWorker<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+        worker: &'w mut BlockWorker<N, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
         valued: &[movegen::ValuedMove],
         lo: u64,
         hi: u64,
@@ -3441,7 +3509,9 @@ where
             pristine,
             plays: block_plays,
             rows,
+            theirs,
         } = worker;
+        Theirs::keep(theirs, &self.game_config, self.their_kwg.as_ref());
         simmer.prepare_as(&self.game_config, &self.simmer)?;
         pristine.clone_from(simmer.prepared_state());
         block_plays.clear();
@@ -3453,7 +3523,7 @@ where
                 lo,
                 hi,
                 block_plays,
-                rows,
+                (&mut *rows, theirs.as_mut()),
             )?;
         Ok(rows)
     }
@@ -3563,6 +3633,12 @@ where
             let worker = self.start_worker(workers.first())?;
             workers.push(worker);
         }
+        let mut their_lexicon = self.theirs.take();
+        Theirs::keep(
+            &mut their_lexicon,
+            &self.game_config,
+            self.their_kwg.as_ref(),
+        );
         // the candidates' plays that empty the bag valued over every deal here
         // once, which the threads' simmers, prepared as this one, share
         if self.simmer.exact_emptying() {
@@ -3592,11 +3668,19 @@ where
                     let pristine = &self.prepared_pristine;
                     if self.lean {
                         rows_of.value_every_deal::<true, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                            simmer, pristine, play, None,
+                            simmer,
+                            pristine,
+                            play,
+                            None,
+                            their_lexicon.as_mut(),
                         )?;
                     } else {
                         rows_of.value_every_deal::<false, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                            simmer, pristine, play, None,
+                            simmer,
+                            pristine,
+                            play,
+                            None,
+                            their_lexicon.as_mut(),
                         )?;
                     }
                 }
@@ -3607,9 +3691,10 @@ where
         }
         for (_, _, kept, ..) in &workers {
             let mut kept = kept.lock().map_err(|_| stopped())?;
-            let (simmer, _, pristine) = &mut *kept;
+            let (simmer, _, pristine, held) = &mut *kept;
             simmer.prepare_as(&self.game_config, &self.simmer)?;
             pristine.clone_from(simmer.prepared_state());
+            Theirs::keep(held, &self.game_config, self.their_kwg.as_ref());
         }
         let plays = std::sync::Arc::clone(&workers[0].3);
         let late = std::sync::Arc::clone(&workers[0].4);
@@ -3712,14 +3797,15 @@ where
     #[inline]
     fn start_worker(
         &self,
-        shared: Option<&SimWorker<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>>,
-    ) -> error::Returns<SimWorker<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>> {
+        shared: Option<&SimWorker<N, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>>,
+    ) -> error::Returns<SimWorker<N, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>> {
         let (job_tx, job_rx) = std::sync::mpsc::sync_channel::<Job>(1);
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
         let kept = std::sync::Arc::new(std::sync::Mutex::new((
             self.simmer.prepared_clone(&self.game_config)?,
             SimRows::new(),
             self.prepared_pristine.clone(),
+            None,
         )));
         let theirs = std::sync::Arc::clone(&kept);
         let game_config = std::sync::Arc::clone(&self.game_config);
@@ -3741,7 +3827,7 @@ where
                     let plays = plays.read().map_err(|_| stopped())?;
                     let late = late.read().map_err(|_| stopped())?;
                     let mut kept = theirs.lock().map_err(|_| stopped())?;
-                    let (simmer, rows, pristine) = &mut *kept;
+                    let (simmer, rows, pristine, held) = &mut *kept;
                     let rows_of = RowsOf {
                         game_config: &game_config,
                         graphs,
@@ -3759,11 +3845,21 @@ where
                     let (lo, hi) = (job.lo, job.hi);
                     if job.lean {
                         rows_of.push_rows::<OBSERVE, true, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                            simmer, pristine, lo, hi, &plays, rows,
+                            simmer,
+                            pristine,
+                            lo,
+                            hi,
+                            &plays,
+                            (&mut *rows, held.as_mut()),
                         )
                     } else {
                         rows_of.push_rows::<OBSERVE, false, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                            simmer, pristine, lo, hi, &plays, rows,
+                            simmer,
+                            pristine,
+                            lo,
+                            hi,
+                            &plays,
+                            (&mut *rows, held.as_mut()),
                         )
                     }
                 })();
@@ -4104,6 +4200,7 @@ where
     ) -> error::Returns<()> {
         self.prepare_decision(game_state, (kept_leaves, packed), false)?;
         (self.part, self.parts, self.open, self.stratified, self.lean) = (0, 1, false, true, false);
+        self.their_kwg = None;
         self.candidates = self.take_candidates(valued.len());
         self.next_stream_id = self.candidates.len() as u64;
         self.retired.clear();
@@ -4132,7 +4229,7 @@ where
     pub fn begin_open(
         &mut self,
         game_state: &game_state::GameState,
-        opening: &Opening<'_>,
+        opening: &Opening<'_, N>,
     ) -> error::Returns<()> {
         let parts = opening.parts.get();
         if opening.part >= parts {
@@ -4150,6 +4247,7 @@ where
         self.ticked = 0;
         (self.part, self.parts, self.open, self.stratified, self.lean) =
             (opening.part, parts, true, opening.stratified, false);
+        self.their_kwg = opening.theirs.cloned();
         Ok(())
     }
 
@@ -5870,6 +5968,7 @@ mod tests {
                 part: 0,
                 parts: std::num::NonZeroU64::MIN,
                 stratified: true,
+                theirs: None,
             },
         )
         .unwrap();
@@ -9548,8 +9647,9 @@ mod tests {
                 }
                 let total = (0..deals).map(|i| exact.listed_deal(i).1).sum::<f64>();
                 assert!((total - 1.0).abs() < 1e-12, "{bag_len} {total}");
-                (rows_of
-                    .value_every_deal::<false, _, _, _, _, _>(&mut exact, &pristine, play, None))
+                (rows_of.value_every_deal::<false, _, _, _, _, _>(
+                    &mut exact, &pristine, play, None, None,
+                ))
                 .unwrap();
                 let row = exact.exact_row(play).unwrap().unwrap();
                 let mut want = [0.0f64; 5];
@@ -9585,6 +9685,7 @@ mod tests {
                             &klv,
                             (play, false),
                             (None, false),
+                            None,
                         )
                         .unwrap();
                     match one.final_equity_spread().unwrap().signum() {
