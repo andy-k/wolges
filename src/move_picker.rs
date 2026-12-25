@@ -5740,8 +5740,8 @@ mod tests {
                 turn: 0,
                 zero_turns: 0,
                 pass_turns: 0,
-                opponent: sim::OpponentTiles {
-                    known: &[],
+                opponent: crate::opponent::OpponentRack {
+                    known: Vec::new(),
                     kept: Vec::new(),
                     inferred: None,
                 },
