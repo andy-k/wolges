@@ -4158,23 +4158,6 @@ impl<
         }
     }
 
-    // where the candidate of a stream stands, none if there is none
-    #[inline]
-    pub fn stream_state(&self, stream_id: u64) -> Option<sim::SimState> {
-        if self.candidates.iter().any(|c| c.stream_id == stream_id) {
-            return Some(sim::SimState::Running);
-        }
-        (self.retired.iter())
-            .find(|c| c.stream_id == stream_id)
-            .map(|c| {
-                if c.paused {
-                    sim::SimState::Paused
-                } else {
-                    sim::SimState::Pruned
-                }
-            })
-    }
-
     // the candidate of a stream held out by the caller, its rollouts kept;
     // false for one already out or none
     #[inline]
