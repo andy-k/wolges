@@ -157,6 +157,7 @@ impl Session {
             seed,
             part,
             parts,
+            stratified: true,
         };
         let game_config = &self.game_config.clone();
         let made = match kept {
