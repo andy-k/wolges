@@ -90,6 +90,36 @@ impl StackedStep {
             None
         }
     }
+    // step, finding each tile's arc from the run letters of an ascending graph
+    #[inline(always)]
+    pub fn step_in<N: Node>(
+        &self,
+        graph: &Kwg<N>,
+        arcs: &[u64],
+        roots: &[i32],
+        stack: &mut Vec<i32>,
+        tile: u8,
+    ) -> Option<Self> {
+        let hi = stack.len();
+        let lo = self.lo;
+        for i in lo..hi {
+            let p = seek_in(graph, arcs, stack[i], tile);
+            keep(stack, hi, p);
+        }
+        if self.first > 0 && graph.node_in_run(self.first).accepts() {
+            keep(stack, hi, roots[tile as usize]);
+        }
+        let first = if self.first >= 0 {
+            seek_in(graph, arcs, self.first, tile)
+        } else {
+            -1
+        };
+        if first > 0 || stack.len() > hi {
+            Some(Self { first, lo: hi })
+        } else {
+            None
+        }
+    }
     #[inline(always)]
     pub fn accepts<N: Node>(&self, graph: &Kwg<N>, stack: &[i32]) -> bool {
         (self.first > 0 && graph.node_in_run(self.first).accepts())
@@ -169,6 +199,21 @@ impl StackedStep {
         }
         bits
     }
+}
+
+// seek, from the run letters of a graph whose runs ascend
+#[inline(always)]
+fn seek_in<N: Node>(graph: &Kwg<N>, arcs: &[u64], p: i32, tile: u8) -> i32 {
+    if p >= 0 {
+        let at = graph.node_in_run(p).arc_index();
+        if at > 0 {
+            let bits = arcs[at as usize];
+            if bits >> tile & 1 != 0 {
+                return at + (bits & ((1u64 << tile) - 1)).count_ones() as i32;
+            }
+        }
+    }
+    -1
 }
 
 // the tiles a run's nodes hold, from the run letters of its first node, for
