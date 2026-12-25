@@ -429,11 +429,6 @@ pub fn make_punctured_english_game_config() -> GameConfig {
 }
 
 #[inline]
-pub fn make_jumbled_punctured_english_game_config() -> GameConfig {
-    make_punctured_english_game_config().jumbled()
-}
-
-#[inline]
 pub fn make_hong_kong_english_game_config() -> GameConfig {
     GameConfig::Static(StaticGameConfig {
         game_rules: GameRules::Classic,
