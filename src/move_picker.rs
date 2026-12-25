@@ -681,7 +681,7 @@ pub struct Simmer<
     spare_objectives: Vec<Vec<f64>>, // emptied, for the next candidates
     iters_done: u64,
     next_stream_id: u64,
-    win_pct_table: Option<&'a std::sync::Arc<win_pct::WinPctTable>>,
+    win_pct_table: Option<std::sync::Arc<win_pct::WinPctTable>>,
     #[cfg(not(target_family = "wasm"))]
     sim_threads: usize,
     decision_seed: u64,
@@ -1614,7 +1614,7 @@ pub type Look<'l> = dyn FnMut(u64, usize) -> error::Returns<std::time::Duration>
 // how a sim runs but for its budget and plies, as SimmerParams says
 pub struct OpenRun<'a> {
     pub sim_threads: usize,
-    pub win_pct_table: Option<&'a std::sync::Arc<win_pct::WinPctTable>>,
+    pub win_pct_table: Option<std::sync::Arc<win_pct::WinPctTable>>,
     pub quiet: bool,
     pub memory: Option<endgame::MemoryLimit>,
     pub positional: Option<PositionalTerm>,
@@ -1706,7 +1706,7 @@ where
         } = params;
         let run = OpenRun {
             sim_threads,
-            win_pct_table,
+            win_pct_table: win_pct_table.cloned(),
             quiet,
             memory,
             positional,
@@ -3652,7 +3652,7 @@ where
             game_config: &self.game_config,
             graphs: &self.graphs,
             klv: &self.rollout_klv,
-            win_pct_table: self.win_pct_table.map(|table| &**table),
+            win_pct_table: self.win_pct_table.as_deref(),
             decision_seed: self.decision_seed,
             late_graph: None,
             memory: memory.clone(),
@@ -3855,7 +3855,7 @@ where
             game_config: &self.game_config,
             graphs: &self.graphs,
             klv: &self.rollout_klv,
-            win_pct_table: self.win_pct_table.map(|table| &**table),
+            win_pct_table: self.win_pct_table.as_deref(),
             decision_seed: self.decision_seed,
             late_graph,
             memory: self.memory.clone(),
@@ -3967,7 +3967,7 @@ where
                 game_config: &self.game_config,
                 graphs: &self.graphs,
                 klv: &self.rollout_klv,
-                win_pct_table: self.win_pct_table.map(|table| &**table),
+                win_pct_table: self.win_pct_table.as_deref(),
                 decision_seed: self.decision_seed,
                 late_graph: None,
                 memory: self.memory.clone(),
@@ -4129,7 +4129,7 @@ where
         let kad = self.graphs.shared_kad().cloned();
         let tables = self.graphs.shared_tables().cloned();
         let klv = std::sync::Arc::clone(&self.rollout_klv);
-        let win_pct_table = self.win_pct_table.cloned();
+        let win_pct_table = self.win_pct_table.clone();
         let (plays, late) = match shared {
             Some((.., plays, late)) => (std::sync::Arc::clone(plays), std::sync::Arc::clone(late)),
             None => Default::default(),
@@ -5156,7 +5156,7 @@ where
             game_config: &self.game_config,
             graphs: &self.graphs,
             klv: &self.rollout_klv,
-            win_pct_table: self.win_pct_table.map(|table| &**table),
+            win_pct_table: self.win_pct_table.as_deref(),
             decision_seed: self.decision_seed,
             late_graph: None,
             memory: self.memory.clone(),
@@ -6509,6 +6509,7 @@ mod tests {
                     exact_emptying: false,
                     exact_split: 0,
                 },
+                win_pct_table: None,
             },
             sim::SimParams {
                 board_tiles: &board,

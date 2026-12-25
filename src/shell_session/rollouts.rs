@@ -193,6 +193,7 @@ impl Session {
                         klv: &klv,
                         threads: self.threads,
                         policy,
+                        win_pct_table: None,
                     },
                     params,
                 )
