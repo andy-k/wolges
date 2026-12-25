@@ -4,17 +4,17 @@ Every other file in lab/ values a leave -- the tiles kept after one play --
 with a table built ahead of time. The simmer is a different kind of tool: it
 picks a move, right now, on a real board, by actually playing out the rest of
 the game (or a fixed number of turns of it) many times from each candidate play
-and seeing which one comes out ahead on average. It is a 2-ply Monte Carlo
-rollout move picker: ply 0 is the candidate itself, ply 1 is the opponent's
-reply (found by the ordinary move generator, one play each), and so on for as
-many plies as the caller asks for. "Simmer" is short for simulate; a Monte
-Carlo method is one that estimates an answer by running many random trials and
+and seeing which one comes out ahead on average. It is a Monte Carlo rollout
+move picker: ply 0 is the candidate itself, ply 1 is the opponent's reply
+(found by the ordinary move generator, one play each), and so on for as many
+plies as the caller asks for. "Simmer" is short for simulate; a Monte Carlo
+method is one that estimates an answer by running many random trials and
 averaging, rather than computing it exactly.
 
-The core piece is a per-instance ChaCha20 random-number generator, reseed(seed)
-for a reproducible run (the same seed and settings replay the same draws no
-matter how many threads run them). Spreads are read in whole points, not raw
-millipoints (equity::SCALE = 1000; see lab/leavegen.txt), before the
+The core piece is a per-instance Xoshiro256++ random-number generator,
+reseed(seed) for a reproducible run (the same seed and settings replay the same
+draws no matter how many threads run them). Spreads are read in whole points,
+not raw millipoints (equity::SCALE = 1000; see lab/leavegen.txt), before the
 win-probability sigmoid or the objective sees them. new() seeds from system
 entropy so an un-reseeded caller keeps its original non-reproducible behavior;
 only a caller that opts into reseed() gets a repeatable stream.
