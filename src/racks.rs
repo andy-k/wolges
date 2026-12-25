@@ -47,7 +47,9 @@ impl Ranked {
     // index. The empty and the full subrack are each alone in their bucket, so
     // their leaves are not looked up
     #[inline(always)]
-    fn order(&self, rack_size: usize, states: &[u64], buckets: &mut [Vec<u64>], orders: &mut [u8]) {
+    fn order(&self, rack_size: usize, states: &[u64], keys: &mut [u64], orders: &mut [u8]) {
+        let room = 1 << rack_size;
+        let mut lens = [0usize; MAX_RACK_SIZE as usize + 1];
         let last = states.len() - 1;
         for (leave_idx, &state) in states.iter().enumerate() {
             let value = if leave_idx == 0 || leave_idx == last {
@@ -55,17 +57,19 @@ impl Ranked {
             } else {
                 self.leave(state)
             };
-            buckets[rack_size - (state >> SIZE_SHIFT) as usize]
-                .push(u64::from(!(value as u32 ^ i32::MIN as u32)) << u8::BITS | leave_idx as u64);
+            let bucket = rack_size - (state >> SIZE_SHIFT) as usize;
+            keys[bucket * room + lens[bucket]] =
+                u64::from(!(value as u32 ^ i32::MIN as u32)) << u8::BITS | leave_idx as u64;
+            lens[bucket] += 1;
         }
         let mut at = 0;
-        for bucket in buckets {
+        for (bucket, &len) in lens[..=rack_size].iter().enumerate() {
+            let bucket = &mut keys[bucket * room..bucket * room + len];
             bucket.sort_unstable();
             for (to, &key) in orders[at..].iter_mut().zip(bucket.iter()) {
                 *to = key as u8;
             }
-            at += bucket.len();
-            bucket.clear();
+            at += len;
         }
     }
 }
@@ -367,7 +371,7 @@ impl RackTable {
         let steps = table.steps();
         match table.ranked(klv) {
             Some(ranked) => {
-                let mut buckets = vec![Vec::new(); rack_size + 1];
+                let mut buckets = vec![0u64; (rack_size + 1) << rack_size];
                 table.walk(&steps, |_, states| {
                     ns.push((states.len() - 1) as u8);
                     let from = orders.len();
@@ -567,7 +571,7 @@ impl RackTable {
             }
             let queue = std::sync::Mutex::new(queue.into_iter());
             let work = || {
-                let mut buckets = vec![Vec::new(); rack_size + 1];
+                let mut buckets = vec![0u64; (rack_size + 1) << rack_size];
                 let mut orders = Vec::new();
                 let mut multi_leaves = klv::MultiLeaves::new();
                 let mut keys = Vec::new();
