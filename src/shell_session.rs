@@ -1038,6 +1038,19 @@ fn no_leaves() -> KlvRead {
     ("-".into(), None)
 }
 
+// the players' countdowns, and whether they are held
+struct Clock {
+    timers: wolges::game_timers::GameTimers,
+    paused: bool,
+}
+
+// a clock's milliseconds as m:ss, with a leading minus below zero
+fn clock_text(ms: i64) -> String {
+    let seconds = ms.unsigned_abs() / 1000;
+    let sign = if ms < 0 { "-" } else { "" };
+    format!("{sign}{}:{:02}", seconds / 60, seconds % 60)
+}
+
 pub struct Session {
     game_config: std::sync::Arc<game_config::GameConfig>,
     spare_state: std::cell::Cell<Option<game_state::GameState>>, // next deal's
@@ -1118,14 +1131,15 @@ pub struct Session {
     spares: Vec<Box<Session>>, // the sessions of jobs killed, for the next
     events: std::sync::mpsc::Sender<Event>,
     inbox: std::sync::mpsc::Receiver<Event>,
-    live: bool, // whether the prompt shows, so that lines go above it
+    live: bool,           // whether the prompt shows, so that lines go above it
+    clock: Option<Clock>, // the players' clocks, once set
     how_far: std::sync::Arc<std::sync::Mutex<String>>, // a job's, ps reads it
     imported: Option<wolges::inferred::Inferred>, // infer import's last
     fetched: Option<Vec<u8>>, // the GCG file a gcg load job fetched, to load
     job_number: Option<usize>, // the job this session runs, if it runs one
     inferences: Inferences, // each inference job's, shared by every job
     hush: std::sync::Arc<std::sync::atomic::AtomicBool>, // a stop says nothing
-    sim_left: u64, // the iterations the last sim run stopped short of
+    sim_left: u64,        // the iterations the last sim run stopped short of
     kibitz: Option<usize>, // how many of a rack's moves to list once known
     listed: Option<Listed>, // the last list of moves shown
     listed_moves: Vec<(movegen::Play, bool)>, // as sim add holds each
@@ -1133,13 +1147,13 @@ pub struct Session {
     preset_parts: PresetParts, // the rules' tiles and board, as named
     words_session: Option<Box<Session>>, // gcg words' own, kept for the next
     flipped: std::sync::Arc<std::sync::atomic::AtomicBool>, // jobs share it
-    threads: usize, // what a sim, an inference, and a pre-endgame run on
+    threads: usize,       // what a sim, an inference, and a pre-endgame run on
     line_words: [LineWords; 2], // read's words as it rewrites them
     line_runs: Vec<commands::MoveRun>, // read's runs of words naming moves
     commands: commands::Shared, // the commands read reads a line's words as
     kept_scratch: infer::PackedLeaves, // kept_leaves_into's, kept for the next
-    shown_kept: String, // a move's text as shown, kept for the next
-    play_text: String, // a play's text, kept for the next
+    shown_kept: String,   // a move's text as shown, kept for the next
+    play_text: String,    // a play's text, kept for the next
     anagram_kept: (Vec<u8>, word_anagrams::Walker), // anagram's rack and walk
     leaves_kept: LeavesKept, // value-'s and value+'s, kept for the next
 }
@@ -1551,6 +1565,12 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "list --sheet",
                 "list the moves as a scoresheet: a column a player and a row a turn, each move's rack, coordinate, tiles, score, and total in its player's column, the rows that are not a move under its turn; where the terminal is too narrow for the columns, as list lists them",
             ),
+            (
+                "clock [PLAYER] [SECONDS]",
+                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left",
+            ),
+            ("cp", "pause the clock"),
+            ("cr", "resume the clock"),
             (
                 "show",
                 "show the board, the racks, the scores, and the moves: board and list",
@@ -2176,6 +2196,7 @@ impl Session {
             imported: None,
             fetched: None,
             job_number: None,
+            clock: None,
             inferences: Default::default(),
             hush: Default::default(),
             sim_left: 0,
@@ -2302,13 +2323,83 @@ impl Session {
         command: &Command,
         typed: bool,
     ) -> error::Returns<Option<usize>> {
+        self.sync_clock()?;
         let started = self.run_job(line, command)?;
         if started.is_none() {
             self.run_one(line, command)?;
         }
+        self.sync_clock()?;
         let undo = matches!(command, Command::Move(commands::MoveCommand::Undo));
         self.bots_move(typed && !undo)?;
         Ok(started)
+    }
+
+    // the clock runs for the player to move, none while it is paused or the
+    // game is over or not begun; a clock made for other rules is let go
+    fn sync_clock(&mut self) -> error::Returns<()> {
+        let mover = match &self.game {
+            Some(_) if !self.game_over => self.state.turn as i8,
+            _ => -1,
+        };
+        let players = self.players.len();
+        if let Some(clock) = &mut self.clock {
+            if clock.timers.clocks_ms.len() != players {
+                self.clock = None;
+                return Ok(());
+            }
+            let want = if clock.paused { -1 } else { mover };
+            if clock.timers.turn != want {
+                clock.timers.set_turn(want)?;
+            }
+        }
+        Ok(())
+    }
+
+    // the clock command: no argument says each player's time, SECONDS sets
+    // every player's, and PLAYER SECONDS sets one's
+    fn clock_command(&mut self, first: Option<u64>, second: Option<u64>) -> error::Returns<()> {
+        let players = self.players.len();
+        let seconds_ms = |seconds: u64| {
+            i64::try_from(seconds)
+                .ok()
+                .and_then(|seconds| seconds.checked_mul(1000))
+                .ok_or("too many seconds")
+        };
+        match (first, second) {
+            (None, _) => {
+                let clock = self.clock.as_ref().ok_or("no clock: clock SECONDS first")?;
+                let now = std::time::Instant::now();
+                let mut times = Vec::with_capacity(players);
+                for i in 0..players {
+                    times.push(clock_text(clock.timers.get_timer_as_at(now, i)?));
+                }
+                writeln!(self.out(), "{}", times.join(" "))?;
+            }
+            (Some(seconds), None) => {
+                let mut timers = wolges::game_timers::GameTimers::new(players as u8);
+                timers.reset_to(seconds_ms(seconds)?);
+                self.clock = Some(Clock {
+                    timers,
+                    paused: false,
+                });
+            }
+            (Some(n), Some(seconds)) => {
+                let n = usize::try_from(n).unwrap_or(0);
+                if !(1..=players).contains(&n) {
+                    return Err(format!("player 1 to {players}").into());
+                }
+                let ms = seconds_ms(seconds)?;
+                let clock = self.clock.get_or_insert_with(|| Clock {
+                    timers: wolges::game_timers::GameTimers::new(players as u8),
+                    paused: false,
+                });
+                // charge the player running before the set, as set_turn does
+                let turn = clock.timers.turn;
+                clock.timers.set_turn(turn)?;
+                clock.timers.clocks_ms[n - 1] = ms;
+            }
+        }
+        self.sync_clock()
     }
 
     // the flag that stops what runs here: a solve stops at it as at a limit
@@ -5235,6 +5326,23 @@ impl Session {
                     String::new()
                 }
             },
+            Command::Move(commands::MoveCommand::Clock { value, seconds }) => {
+                return self.clock_command(*value, *seconds);
+            }
+            Command::Move(commands::MoveCommand::Cp) => {
+                self.clock
+                    .as_mut()
+                    .ok_or("no clock: clock SECONDS first")?
+                    .paused = true;
+                return self.sync_clock();
+            }
+            Command::Move(commands::MoveCommand::Cr) => {
+                self.clock
+                    .as_mut()
+                    .ok_or("no clock: clock SECONDS first")?
+                    .paused = false;
+                return self.sync_clock();
+            }
             // the shell's own commands, which main_shell runs
             // quote prints the rest of its line as typed (as main_shell does
             // before it splits a line), as one word
@@ -10507,6 +10615,34 @@ pub(crate) mod tests {
             Some((line, command)) => session.run(&line, &command, typed),
             None => Ok(None),
         }
+    }
+
+    // whether a clock's milliseconds are a set time less a moment's running
+    fn near(ms: i64, set: i64) -> bool {
+        (set - 1000..=set).contains(&ms)
+    }
+
+    // the clock shows its times, goes negative, and holds while paused
+    #[test]
+    fn the_clock_runs_for_the_mover_and_pauses() {
+        assert_eq!(clock_text(100000), "1:40");
+        assert_eq!(clock_text(-61001), "-1:01");
+        let mut session = session();
+        assert!(run(&mut session, "clock").is_err());
+        run(&mut session, "new").unwrap();
+        run(&mut session, "clock 100").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert!(clock.timers.clocks_ms.iter().all(|&ms| near(ms, 100000)));
+        assert_eq!(clock.timers.turn, session.state.turn as i8);
+        run(&mut session, "clock 2 5").unwrap();
+        run(&mut session, "cp").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert_eq!(clock.timers.turn, -1);
+        assert!(near(clock.timers.clocks_ms[1], 5000));
+        run(&mut session, "cr").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert_eq!(clock.timers.turn, session.state.turn as i8);
+        run(&mut session, "clock 3 5").unwrap_err();
     }
 
     // a line as typed
