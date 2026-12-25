@@ -3253,7 +3253,7 @@ where
     #[inline]
     fn run_iterations(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         (budget, count): (Option<u64>, u64),
         looks: &Looks<'_>,
         look: &mut Look<'_>,
@@ -3264,12 +3264,12 @@ where
 
         #[cfg(not(target_family = "wasm"))]
         if self.sim_threads > 1 {
-            return self.run_iterations_parallel(move_generator, count, looks, look);
+            return self.run_iterations_parallel(valued, count, looks, look);
         }
         if self.lean {
-            self.run_serial::<true>(move_generator, (budget, count), looks, look)
+            self.run_serial::<true>(valued, (budget, count), looks, look)
         } else {
-            self.run_serial::<false>(move_generator, (budget, count), looks, look)
+            self.run_serial::<false>(valued, (budget, count), looks, look)
         }
     }
 
@@ -3278,7 +3278,7 @@ where
     #[inline(always)]
     fn run_serial<const LEAN: bool>(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         (budget, count): (Option<u64>, u64),
         looks: &Looks<'_>,
         look: &mut Look<'_>,
@@ -3314,8 +3314,8 @@ where
         let result = (|| -> error::Returns<()> {
             for sim_iter in (start + 1)..=(start + count) {
                 rows.clear();
-                let plays = (candidates.iter())
-                    .map(|c| (&move_generator.plays[c.play_index].play, c.challenged_off));
+                let plays =
+                    (candidates.iter()).map(|c| (&valued[c.play_index].play, c.challenged_off));
                 rows_of.push_iteration::<OBSERVE, LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                     &mut self.simmer,
                     &self.prepared_pristine,
@@ -3397,17 +3397,14 @@ where
     #[inline]
     fn block_plays(
         &self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         plays: &[usize],
     ) -> impl Iterator<Item = (movegen::Play, bool)> {
         plays.iter().map(|&play_index| {
             let challenged_off = (self.candidates.iter().chain(&self.retired))
                 .find(|candidate| candidate.play_index == play_index)
                 .is_some_and(|candidate| candidate.challenged_off);
-            (
-                move_generator.plays[play_index].play.clone(),
-                challenged_off,
-            )
+            (valued[play_index].play.clone(), challenged_off)
         })
     }
 
@@ -3434,7 +3431,7 @@ where
     pub fn block_rows<'w>(
         &self,
         worker: &'w mut BlockWorker<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         lo: u64,
         hi: u64,
         plays: &[usize],
@@ -3448,7 +3445,7 @@ where
         simmer.prepare_as(&self.game_config, &self.simmer)?;
         pristine.clone_from(simmer.prepared_state());
         block_plays.clear();
-        block_plays.extend(self.block_plays(move_generator, plays));
+        block_plays.extend(self.block_plays(valued, plays));
         (self.rows_of(self.late_graph.as_ref()))
             .push_rows::<OBSERVE, false, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                 simmer,
@@ -3553,7 +3550,7 @@ where
     #[inline]
     fn run_iterations_parallel(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         count: u64,
         looks: &Looks<'_>,
         look: &mut Look<'_>,
@@ -3586,7 +3583,7 @@ where
             self.simmer
                 .begin_within(self.memory.clone(), self.pause.clone());
             for candidate in &self.candidates {
-                let play = &move_generator.plays[candidate.play_index].play;
+                let play = &valued[candidate.play_index].play;
                 if !candidate.challenged_off
                     && simmer::may_empty(&self.prepared_pristine, play)
                     && self.simmer.exact_row(play).is_none()
@@ -3631,7 +3628,7 @@ where
                 {
                     let mut plays = plays.write().map_err(|_| stopped())?;
                     plays.clear();
-                    plays.extend(self.block_plays(move_generator, &block.plays));
+                    plays.extend(self.block_plays(valued, &block.plays));
                 }
                 let block_len = (block.hi - block.lo) as usize;
                 let base = block_len / num_threads;
@@ -4086,12 +4083,12 @@ where
     #[inline]
     pub fn begin_decision(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         game_state: &game_state::GameState,
         iters: u64,
         kept_leaves: &[(Vec<u8>, f64)], // leaves the opponent may have kept
     ) -> error::Returns<()> {
-        self.begin_decision_of(move_generator, game_state, iters, kept_leaves, &[])
+        self.begin_decision_of(valued, game_state, iters, kept_leaves, &[])
     }
 
     // as begin_decision, a player's leaves also given packed, each in place of
@@ -4099,7 +4096,7 @@ where
     #[inline]
     pub fn begin_decision_of(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         game_state: &game_state::GameState,
         iters: u64,
         kept_leaves: &[(Vec<u8>, f64)],
@@ -4107,7 +4104,7 @@ where
     ) -> error::Returns<()> {
         self.prepare_decision(game_state, (kept_leaves, packed), false)?;
         (self.part, self.parts, self.open, self.stratified, self.lean) = (0, 1, false, true, false);
-        self.candidates = self.take_candidates(move_generator.plays.len());
+        self.candidates = self.take_candidates(valued.len());
         self.next_stream_id = self.candidates.len() as u64;
         self.retired.clear();
         self.iters_done = 0;
@@ -4115,7 +4112,7 @@ where
         self.ticked = 0;
         let budget = self.num_sim_iters;
         let looks = &BUDGET_LOOKS;
-        self.run_iterations(move_generator, (budget, iters), looks, &mut |_, _| {
+        self.run_iterations(valued, (budget, iters), looks, &mut |_, _| {
             Ok(std::time::Duration::ZERO)
         })
     }
@@ -4202,7 +4199,7 @@ where
     #[inline]
     pub fn run_open(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         (count, prune, memory, lean, pause): (
             u64,
             Prune<'_>,
@@ -4238,7 +4235,7 @@ where
             let next = |cadence: u64| (done / cadence + 1) * cadence;
             let step = end.min(next(looks.cadence)).min(next(PRUNE_CADENCE)) - done;
             let budget = self.num_sim_iters;
-            match self.run_iterations(move_generator, (budget, step), &looks, look) {
+            match self.run_iterations(valued, (budget, step), &looks, look) {
                 Ok(()) => {}
                 Err(e) if is_out_of_memory(&e) => return Ok((self.iters_done - start, true)),
                 Err(e) if simmer::is_paused(&e) => break,
@@ -4403,10 +4400,10 @@ where
     #[inline]
     pub fn resume(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         extra_iters: u64,
     ) -> error::Returns<()> {
-        self.resume_looking(move_generator, extra_iters, &mut |_, _| {
+        self.resume_looking(valued, extra_iters, &mut |_, _| {
             Ok(std::time::Duration::ZERO)
         })
     }
@@ -4420,7 +4417,7 @@ where
     #[inline]
     pub fn fresh_stage(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         count: u64,
     ) -> error::Returns<()> {
         if self.candidates.len() < 2 {
@@ -4437,7 +4434,7 @@ where
             least: 2,
         };
         let budget = self.num_sim_iters;
-        self.run_iterations(move_generator, (budget, count), &looks, &mut |_, _| {
+        self.run_iterations(valued, (budget, count), &looks, &mut |_, _| {
             Ok(std::time::Duration::ZERO)
         })
     }
@@ -4445,12 +4442,12 @@ where
     #[inline]
     pub fn resume_looking(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         extra_iters: u64,
         look: &mut Look<'_>,
     ) -> error::Returns<()> {
         let budget = self.num_sim_iters;
-        self.run_iterations(move_generator, (budget, extra_iters), &BUDGET_LOOKS, look)
+        self.run_iterations(valued, (budget, extra_iters), &BUDGET_LOOKS, look)
     }
 }
 
@@ -4477,7 +4474,7 @@ where
     #[inline]
     pub fn top_up_stream(
         &mut self,
-        move_generator: &movegen::KurniaMoveGenerator,
+        valued: &[movegen::ValuedMove],
         stream_id: u64,
     ) -> error::Returns<Option<u64>> {
         let end = self.iters_done;
@@ -4520,13 +4517,8 @@ where
                 while at < end as usize && missing(self, at) {
                     at += 1;
                 }
-                let rows = self.block_rows(
-                    &mut worker,
-                    move_generator,
-                    lo as u64,
-                    at as u64,
-                    &[play_index],
-                )?;
+                let rows =
+                    self.block_rows(&mut worker, valued, lo as u64, at as u64, &[play_index])?;
                 let rack_size = usize::from(self.game_config.rack_size());
                 let Some((candidate, _)) = self.stream_mut(stream_id) else {
                     return Ok(());
@@ -4824,7 +4816,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                         };
                         simmer.turn_clock = t0.zip(simmer.turn_time);
                         simmer.begin_decision_of(
-                            move_generator,
+                            &move_generator.plays,
                             game_state,
                             budget,
                             &[],
@@ -4837,14 +4829,16 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     Opponents::Given(kept, packed, look) => {
                         simmer.turn_clock = t0.zip(simmer.turn_time);
                         simmer
-                            .begin_decision_of(move_generator, game_state, 0, kept, packed)
-                            .and_then(|()| simmer.resume_looking(move_generator, budget, look))
+                            .begin_decision_of(&move_generator.plays, game_state, 0, kept, packed)
+                            .and_then(|()| {
+                                simmer.resume_looking(&move_generator.plays, budget, look)
+                            })
                     }
                 };
                 simmer.turn_clock = None;
                 result?;
                 if let Some(count) = simmer.fresh {
-                    simmer.fresh_stage(move_generator, count)?;
+                    simmer.fresh_stage(&move_generator.plays, count)?;
                 }
                 if !simmer.quiet
                     && let Some(t0) = t0
@@ -5844,7 +5838,7 @@ mod tests {
             game_config.board_layout().dim().rows as usize
                 * game_config.board_layout().dim().cols as usize
         ];
-        let sim = sim::Sim::new(
+        let sim: sim::Sim<'_, kwg::Node24, kwg::Node24> = sim::Sim::new(
             sim::SimRun {
                 game_config: &game_config,
                 vocab: &vocab,
@@ -6195,13 +6189,13 @@ mod tests {
 
         let mut sequential = new_simmer(1);
         sequential
-            .begin_decision(&move_generator, &game_state, 64, &[])
+            .begin_decision(&move_generator.plays, &game_state, 64, &[])
             .unwrap();
         assert!(sequential.retired_stream_ids().count() > 0);
 
         let mut threaded = new_simmer(3);
         threaded
-            .begin_decision(&move_generator, &game_state, 64, &[])
+            .begin_decision(&move_generator.plays, &game_state, 64, &[])
             .unwrap();
         assert_eq!(
             sequential.leaderboard(usize::MAX),
@@ -6212,7 +6206,7 @@ mod tests {
         // parts as three workers would roll them out
         let mut blocked = new_simmer(1);
         blocked
-            .begin_decision(&move_generator, &game_state, 0, &[])
+            .begin_decision(&move_generator.plays, &game_state, 0, &[])
             .unwrap();
         let mut stale = None;
         let mut worker = blocked.block_worker().unwrap();
@@ -6223,7 +6217,7 @@ mod tests {
             for (lo, hi) in [(block.lo, a), (a, b), (b, block.hi)] {
                 rows.extend_from(
                     blocked
-                        .block_rows(&mut worker, &move_generator, lo, hi, &block.plays)
+                        .block_rows(&mut worker, &move_generator.plays, lo, hi, &block.plays)
                         .unwrap(),
                 );
             }
@@ -6239,13 +6233,13 @@ mod tests {
         // the same decision run in steps up to each look, the first step short
         let mut stepped = new_simmer(3);
         stepped
-            .begin_decision(&move_generator, &game_state, 5, &[])
+            .begin_decision(&move_generator.plays, &game_state, 5, &[])
             .unwrap();
         assert_eq!(stepped.iters_to_next_look(), 11);
         let mut done = 5;
         while done < 64 {
             let step = stepped.iters_to_next_look().min(64 - done);
-            stepped.resume(&move_generator, step).unwrap();
+            stepped.resume(&move_generator.plays, step).unwrap();
             done += step;
         }
         assert_eq!(
@@ -6318,17 +6312,19 @@ mod tests {
         };
         let mut whole = new_simmer();
         whole
-            .begin_decision(&move_generator, &game_state, iters, &[])
+            .begin_decision(&move_generator.plays, &game_state, iters, &[])
             .unwrap();
         let mut halved = new_simmer();
         halved
-            .begin_decision(&move_generator, &game_state, iters / 2, &[])
+            .begin_decision(&move_generator.plays, &game_state, iters / 2, &[])
             .unwrap();
         // the looks so far have retired candidates, and more than one is left
         // to roll out
         assert!(halved.retired_stream_ids().count() > 0);
         assert!(halved.active_stream_ids().count() > 1);
-        halved.resume(&move_generator, iters - iters / 2).unwrap();
+        halved
+            .resume(&move_generator.plays, iters - iters / 2)
+            .unwrap();
         assert_eq!(halved.leader_summary(), whole.leader_summary());
         assert_eq!(
             halved.leaderboard(usize::MAX),
@@ -6396,7 +6392,7 @@ mod tests {
         };
         let mut whole = new_simmer();
         whole
-            .begin_decision(&move_generator, &game_state, iters, &[])
+            .begin_decision(&move_generator.plays, &game_state, iters, &[])
             .unwrap();
         // it rolls out to its end, so each chunk has iterations to run
         assert_eq!(whole.iters_done, iters);
@@ -6411,10 +6407,10 @@ mod tests {
             }
             let mut chunked = new_simmer();
             chunked
-                .begin_decision(&move_generator, &game_state, chunks[0], &[])
+                .begin_decision(&move_generator.plays, &game_state, chunks[0], &[])
                 .unwrap();
             for &chunk in &chunks[1..] {
-                chunked.resume(&move_generator, chunk).unwrap();
+                chunked.resume(&move_generator.plays, chunk).unwrap();
             }
             assert_eq!(
                 chunked.leaderboard(usize::MAX),
@@ -6479,7 +6475,7 @@ mod tests {
         .unwrap();
         simmer.reseed(11);
         simmer
-            .begin_decision(&move_generator, &game_state, 32, &[])
+            .begin_decision(&move_generator.plays, &game_state, 32, &[])
             .unwrap();
         let stats_of = |simmer: &Simmer<'_, _, _, false>, stream_id: u64| {
             let candidate = (simmer.candidates.iter().chain(&simmer.retired))
@@ -6497,7 +6493,7 @@ mod tests {
         let kept = streams.map(|stream_id| stats_of(&simmer, stream_id));
         assert_eq!(kept.map(|(count, _)| count), [16.0, 32.0]);
         // retired, each sits out
-        simmer.resume(&move_generator, 8).unwrap();
+        simmer.resume(&move_generator.plays, 8).unwrap();
         assert_eq!(simmer.iters_done, 40);
         assert_eq!(streams.map(|stream_id| stats_of(&simmer, stream_id)), kept);
         // readmitted, each comes back with what it had
@@ -6513,7 +6509,7 @@ mod tests {
         );
         assert_eq!(streams.map(|stream_id| stats_of(&simmer, stream_id)), kept);
         // and goes on from it
-        simmer.resume(&move_generator, 8).unwrap();
+        simmer.resume(&move_generator.plays, 8).unwrap();
         assert_eq!(
             streams.map(|stream_id| simmer.stream_count(stream_id)),
             [Some(24.0), Some(40.0)]
@@ -6576,7 +6572,7 @@ mod tests {
             .unwrap();
             simmer.reseed(11);
             simmer
-                .begin_decision(&move_generator, &game_state, 0, &[])
+                .begin_decision(&move_generator.plays, &game_state, 0, &[])
                 .unwrap();
             simmer
         });
@@ -6604,15 +6600,16 @@ mod tests {
             off
         });
         let [sequential, threaded, blocked] = &mut sims;
-        sequential.resume(&move_generator, 16).unwrap();
-        threaded.resume(&move_generator, 16).unwrap();
+        sequential.resume(&move_generator.plays, 16).unwrap();
+        threaded.resume(&move_generator.plays, 16).unwrap();
         // each block split in two, as two workers would roll it out
         let mut worker = blocked.block_worker().unwrap();
         while let Some(block) = blocked.next_block(16) {
             let mid = block.lo + (block.hi - block.lo) / 2;
             let mut rows = SimRows::new();
             for (lo, hi) in [(block.lo, mid), (mid, block.hi)] {
-                let half = blocked.block_rows(&mut worker, &move_generator, lo, hi, &block.plays);
+                let half =
+                    blocked.block_rows(&mut worker, &move_generator.plays, lo, hi, &block.plays);
                 rows.extend_from(half.unwrap());
             }
             blocked.absorb_block(&block, &rows).unwrap();
@@ -6696,11 +6693,11 @@ mod tests {
         };
         let mut sequential = new_simmer(1, true);
         sequential
-            .begin_decision(&move_generator, &game_state, 8, &[])
+            .begin_decision(&move_generator.plays, &game_state, 8, &[])
             .unwrap();
         let mut threaded = new_simmer(3, true);
         threaded
-            .begin_decision(&move_generator, &game_state, 8, &[])
+            .begin_decision(&move_generator.plays, &game_state, 8, &[])
             .unwrap();
         assert_eq!(
             sequential.leaderboard(usize::MAX),
@@ -6708,14 +6705,15 @@ mod tests {
         );
         let mut blocked = new_simmer(1, true);
         blocked
-            .begin_decision(&move_generator, &game_state, 0, &[])
+            .begin_decision(&move_generator.plays, &game_state, 0, &[])
             .unwrap();
         let mut worker = blocked.block_worker().unwrap();
         while let Some(block) = blocked.next_block(8) {
             let mid = block.lo + (block.hi - block.lo) / 2;
             let mut rows = SimRows::new();
             for (lo, hi) in [(block.lo, mid), (mid, block.hi)] {
-                let half = blocked.block_rows(&mut worker, &move_generator, lo, hi, &block.plays);
+                let half =
+                    blocked.block_rows(&mut worker, &move_generator.plays, lo, hi, &block.plays);
                 rows.extend_from(half.unwrap());
             }
             blocked.absorb_block(&block, &rows).unwrap();
@@ -6726,7 +6724,7 @@ mod tests {
         );
         let mut plain = new_simmer(1, false);
         plain
-            .begin_decision(&move_generator, &game_state, 8, &[])
+            .begin_decision(&move_generator.plays, &game_state, 8, &[])
             .unwrap();
         assert_ne!(
             sequential.leaderboard(usize::MAX),
@@ -6824,7 +6822,7 @@ mod tests {
             .unwrap();
             simmer.reseed(11);
             simmer
-                .begin_decision(&move_generator, &game_state, 32, &[])
+                .begin_decision(&move_generator.plays, &game_state, 32, &[])
                 .unwrap();
             simmer
         };
@@ -6905,7 +6903,7 @@ mod tests {
         };
         let decide = |memory: Option<endgame::MemoryLimit>| {
             let mut simmer = made(memory);
-            let decided = simmer.begin_decision(&move_generator, &game_state, 32, &[]);
+            let decided = simmer.begin_decision(&move_generator.plays, &game_state, 32, &[]);
             (simmer, decided.is_ok())
         };
         let limit = |bytes| {
@@ -6931,9 +6929,9 @@ mod tests {
             reserved: Some(reserved),
         }));
         reserved.store((1 << 20) - 64, std::sync::atomic::Ordering::Relaxed);
-        let pruned = tight.begin_decision(&move_generator, &game_state, 0, &[]);
+        let pruned = tight.begin_decision(&move_generator.plays, &game_state, 0, &[]);
         reserved.store(0, std::sync::atomic::Ordering::Relaxed);
-        let rolled = tight.resume(&move_generator, 32);
+        let rolled = tight.resume(&move_generator.plays, 32);
         assert!(pruned.is_ok() && rolled.is_ok() && tight.late_graph.is_none());
         let board = |simmer: &Simmer<'_, _, _, true>| simmer.leaderboard(usize::MAX);
         assert_eq!(board(&roomy), board(&free));
@@ -7007,7 +7005,7 @@ mod tests {
         };
         gen_candidates(&mut move_generator, &game_state);
         let mut kept = new_simmer();
-        kept.begin_decision(&move_generator, &game_state, 2, &[])
+        kept.begin_decision(&move_generator.plays, &game_state, 2, &[])
             .unwrap();
         let first_board = game_state.board_tiles.clone();
         let play = move_generator.plays[kept.best_so_far()].play.clone();
@@ -7017,11 +7015,11 @@ mod tests {
         gen_candidates(&mut move_generator, &game_state);
         assert!(move_generator.plays.len() > 2);
         kept.reseed(13);
-        kept.begin_decision(&move_generator, &game_state, 2, &[])
+        kept.begin_decision(&move_generator.plays, &game_state, 2, &[])
             .unwrap();
         let mut anew = new_simmer();
         anew.reseed(13);
-        anew.begin_decision(&move_generator, &game_state, 2, &[])
+        anew.begin_decision(&move_generator.plays, &game_state, 2, &[])
             .unwrap();
         assert_ne!(kept.late_board, first_board);
         assert_eq!(kept.late_board, game_state.board_tiles);
@@ -7087,7 +7085,7 @@ mod tests {
         .unwrap();
         simmer.reseed(11);
         simmer
-            .begin_decision(&move_generator, &game_state, 0, &[])
+            .begin_decision(&move_generator.plays, &game_state, 0, &[])
             .unwrap();
 
         // check the plan against a plain count of looks, each look's field the
@@ -7124,7 +7122,7 @@ mod tests {
             assert!(simmer.iters_done < 1000, "the plan never ended it");
             simmer.plan_rollouts(given - spent).unwrap();
             spent += simmer.active_stream_ids().count() as f64;
-            simmer.resume(&move_generator, 1).unwrap();
+            simmer.resume(&move_generator.plays, 1).unwrap();
         }
         assert!(spent <= given, "{spent} of {given}");
         assert!(simmer.iters_done > PRUNE_CADENCE);
@@ -7401,7 +7399,7 @@ mod tests {
         )
         .unwrap();
         by_hand
-            .begin_decision(&move_generator, &game_state, 2, &shell_leaves)
+            .begin_decision(&move_generator.plays, &game_state, 2, &shell_leaves)
             .unwrap();
         let want = move_generator.plays[top_candidate_play_index_by_mean(&by_hand.candidates)]
             .play
