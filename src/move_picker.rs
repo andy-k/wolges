@@ -23,6 +23,8 @@ struct Candidate {
     spread_stats: stats::Stats, // the equity's part in points
     leaves_stats: stats::Stats, // the equity's part in leaves
     plies: Vec<sim::SimPly>,    // each ply's
+    random_wins: Vec<f64>,      // as wins, the opponent's rack random
+    random_equities: Vec<f64>,  // as equities, the opponent's rack random
     id: Option<u32>,            // the caller's for it
     lead_from: f64,             // its play's score, in millipoints
     paused: bool,               // held out by the caller, not retired
@@ -47,6 +49,8 @@ impl Candidate {
             spread_stats: stats::Stats::new(),
             leaves_stats: stats::Stats::new(),
             plies: Vec::new(),
+            random_wins: Vec::new(),
+            random_equities: Vec::new(),
             id: None,
             lead_from: 0.0,
             paused: false,
@@ -559,6 +563,60 @@ fn late_graph_pays_within(
     bag as f64 <= 28.0 - cost - blank_shift
 }
 
+// rolls the candidates out again on the same draws, nothing told of what the
+// opponent holds
+struct RandomArm<
+    R,
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+    const LEAN_ONLY: bool,
+> where
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
+{
+    simmer: simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+    pristine: game_state::GameState,
+}
+
+impl<
+    R: rand::Rng + SeedableRng + simmer::CopyState,
+    G: movegen::LaneBits,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+    const LEAN_ONLY: bool,
+> RandomArm<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>
+where
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
+{
+    #[inline]
+    fn of(
+        simmer: &simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+        game_config: &game_config::GameConfig,
+    ) -> error::Returns<Self> {
+        let simmer = simmer.prepared_clone(game_config)?;
+        let pristine = simmer.prepared_state().clone();
+        Ok(Self { simmer, pristine })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[inline]
+    fn keep(
+        slot: &mut Option<Self>,
+        game_config: &game_config::GameConfig,
+        other: Option<&Self>,
+    ) -> error::Returns<()> {
+        match (other, slot.as_mut()) {
+            (None, _) => *slot = None,
+            (Some(other), Some(held)) => {
+                held.simmer.prepare_as(game_config, &other.simmer)?;
+                held.pristine.clone_from(held.simmer.prepared_state());
+            }
+            (Some(other), None) => *slot = Some(Self::of(&other.simmer, game_config)?),
+        }
+        Ok(())
+    }
+}
+
 // Simmer can only be reused for the same game_config and kwg.
 // (Refer to note at simmer::Simmer.)
 // This is not enforced.
@@ -625,6 +683,7 @@ pub struct Simmer<
     stratified: bool,        // blanks drawn by stratum
     their_kwg: Option<std::sync::Arc<kwg::Kwg<N>>>, // none: the sim's own
     theirs: Option<Theirs<N, G, JUMPS, ANY_SIDE>>,
+    random: Option<RandomArm<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>>,
     lean: bool,        // whether its rollouts take the lean arm
     behind: Vec<bool>, // scratch its looks and changes use
     spare_state: game_state::GameState,
@@ -716,6 +775,7 @@ type SimWorker<N, R, G, const JUMPS: bool, const ANY_SIDE: bool, const LEAN_ONLY
             SimRows,
             game_state::GameState,
             Option<Theirs<N, G, JUMPS, ANY_SIDE>>,
+            Option<RandomArm<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>>,
         )>,
     >,
     std::sync::Arc<std::sync::RwLock<Vec<(movegen::Play, bool)>>>,
@@ -744,7 +804,8 @@ pub struct BlockWorker<
 
 // a block's rows, by iteration and then by play: the objectives, and when
 // observing, the equities and win rates, the equities' parts in points and in
-// leaves, and the plies each rollout played (as many as num_plies says)
+// leaves, and the plies each rollout played (as many as num_plies says); and
+// the random arm's, if any
 pub struct SimRows {
     pub objective: Vec<f64>,
     pub equity: Vec<f64>,
@@ -753,6 +814,8 @@ pub struct SimRows {
     pub leaves: Vec<f64>,
     pub num_plies: Vec<usize>,
     pub plies: Vec<simmer::PlyPlayed>,
+    pub random_win_rate: Vec<f64>,
+    pub random_equity: Vec<f64>,
 }
 
 impl SimRows {
@@ -766,6 +829,8 @@ impl SimRows {
         self.leaves.clear();
         self.num_plies.clear();
         self.plies.clear();
+        self.random_win_rate.clear();
+        self.random_equity.clear();
     }
 
     // none, to be filled
@@ -779,6 +844,8 @@ impl SimRows {
             leaves: Vec::new(),
             num_plies: Vec::new(),
             plies: Vec::new(),
+            random_win_rate: Vec::new(),
+            random_equity: Vec::new(),
         }
     }
 
@@ -787,7 +854,7 @@ impl SimRows {
         &mut self,
         memory: Option<&endgame::MemoryLimit>,
         size: usize,
-        to_win: bool,
+        (to_win, random): (bool, bool),
     ) -> bool {
         let room = |list: &mut Vec<f64>| {
             endgame::room_in(memory, list, size.saturating_sub(list.len())).is_ok()
@@ -795,6 +862,7 @@ impl SimRows {
         let num_plies = size.saturating_sub(self.num_plies.len());
         room(&mut self.objective)
             && (!(OBSERVE || to_win) || room(&mut self.equity))
+            && (!random || (room(&mut self.random_win_rate) && room(&mut self.random_equity)))
             && (!OBSERVE
                 || (room(&mut self.win_rate)
                     && room(&mut self.points)
@@ -812,6 +880,9 @@ impl SimRows {
         self.leaves.extend_from_slice(&later.leaves);
         self.num_plies.extend_from_slice(&later.num_plies);
         self.plies.extend_from_slice(&later.plies);
+        self.random_win_rate
+            .extend_from_slice(&later.random_win_rate);
+        self.random_equity.extend_from_slice(&later.random_equity);
     }
 
     // append the rows of the iterations that follow these
@@ -862,14 +933,111 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
     {
         // a rollout on the late graph would ignore theirs
         let late = if theirs.is_some() { None } else { late };
-        simmer.value_every_deal(self.game_config, pristine, play, |simmer| match late {
+        simmer.value_every_deal(self.game_config, pristine, play, |simmer| {
+            self.roll::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                simmer,
+                (play, false),
+                late,
+                theirs.as_deref_mut(),
+            )
+        })
+    }
+
+    // a play emptying the bag, valued over every deal once, takes that value
+    // each iteration
+    #[inline(always)]
+    fn value_plays<
+        'p,
+        const LEAN: bool,
+        R: rand::Rng + SeedableRng + simmer::CopyState,
+        G: movegen::LaneBits,
+        const JUMPS: bool,
+        const ANY_SIDE: bool,
+        const LEAN_ONLY: bool,
+    >(
+        &self,
+        simmer: &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+        pristine: &game_state::GameState,
+        plays: impl Iterator<Item = (&'p movegen::Play, bool)>,
+        late: Option<&movegen::Vocab<kwg::Node24>>,
+        mut theirs: Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>,
+    ) -> error::Returns<()>
+    where
+        endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
+    {
+        for (play, challenged_off) in plays {
+            if !challenged_off
+                && simmer::may_empty(pristine, play)
+                && simmer.exact_row(play).is_none()
+            {
+                self.value_every_deal::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                    simmer,
+                    pristine,
+                    play,
+                    late,
+                    theirs.as_deref_mut(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    // the simmer is prepared as pristine is; seeded by the index alone
+    #[inline(always)]
+    fn draw_iteration<
+        R: rand::Rng + SeedableRng + simmer::CopyState,
+        G: movegen::LaneBits,
+        const JUMPS: bool,
+        const ANY_SIDE: bool,
+        const LEAN_ONLY: bool,
+    >(
+        &self,
+        simmer: &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+        pristine: &game_state::GameState,
+        sim_iter: u64,
+    ) -> error::Returns<()>
+    where
+        endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
+    {
+        // a part's iterations are part + 1, part + 1 + parts, and so on of one
+        // sim's
+        let (part, parts) = self.part;
+        let sim_iter = (part + 1).wrapping_add(parts.wrapping_mul(sim_iter - 1));
+        simmer.restore_prepared(pristine);
+        simmer.reseed(mix(self.decision_seed, sim_iter));
+        simmer.prepare_iteration(
+            self.stratified
+                .then(|| stratum_at(self.decision_seed, sim_iter)),
+        )
+    }
+
+    #[inline]
+    fn roll<
+        const LEAN: bool,
+        R: rand::Rng + SeedableRng + simmer::CopyState,
+        G: movegen::LaneBits,
+        const JUMPS: bool,
+        const ANY_SIDE: bool,
+        const LEAN_ONLY: bool,
+    >(
+        &self,
+        simmer: &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+        play: (&movegen::Play, bool),
+        late: Option<&movegen::Vocab<kwg::Node24>>,
+        theirs: Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>,
+    ) -> error::Returns<(f64, i32, f64)>
+    where
+        endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
+    {
+        let to_win = (self.win_pct_table, self.to_win);
+        match late {
             Some(late) => rollout_objective::<LEAN, _, _, _, _, _, _, _>(
                 simmer,
                 self.game_config,
                 late,
                 self.klv,
-                (play, false),
-                (self.win_pct_table, self.to_win),
+                play,
+                to_win,
                 None,
             ),
             None => rollout_objective::<LEAN, _, _, _, _, _, _, _>(
@@ -877,17 +1045,17 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 self.game_config,
                 self.graphs,
                 self.klv,
-                (play, false),
-                (self.win_pct_table, self.to_win),
-                theirs.as_deref_mut(),
+                play,
+                to_win,
+                theirs,
             ),
-        })
+        }
     }
 
     // one iteration's rows for plays (each with whether it is rolled out
     // challenged off), appended to rows, on a simmer prepared as pristine is,
-    // which the iteration is restored to, on the late graph if given; the
-    // iteration seeded by its index alone
+    // which the iteration is restored to, and then on the random arm, if any,
+    // on the late graph if given; the iteration seeded by its index alone
     #[inline(always)]
     fn push_iteration<
         'p,
@@ -900,8 +1068,11 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         const LEAN_ONLY: bool,
     >(
         &self,
-        simmer: &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
-        pristine: &game_state::GameState,
+        (simmer, pristine, mut random): (
+            &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+            &game_state::GameState,
+            Option<&mut RandomArm<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>>,
+        ),
         sim_iter: u64,
         plays: impl Iterator<Item = (&'p movegen::Play, bool)> + Clone,
         late: Option<&movegen::Vocab<kwg::Node24>>,
@@ -911,36 +1082,27 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
     {
         let late = if theirs.is_some() { None } else { late };
-        // a play emptying the bag, valued over every deal once, takes that
-        // value each iteration
         let exact = simmer.exact_emptying();
         if exact {
-            for (play, challenged_off) in plays.clone() {
-                if !challenged_off
-                    && simmer::may_empty(pristine, play)
-                    && simmer.exact_row(play).is_none()
-                {
-                    self.value_every_deal::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                        simmer,
-                        pristine,
-                        play,
-                        late,
-                        theirs.as_deref_mut(),
-                    )?;
-                }
+            self.value_plays::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                simmer,
+                pristine,
+                plays.clone(),
+                late,
+                theirs.as_deref_mut(),
+            )?;
+            if let Some(arm) = random.as_deref_mut() {
+                self.value_plays::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                    &mut arm.simmer,
+                    &arm.pristine,
+                    plays.clone(),
+                    late,
+                    theirs.as_deref_mut(),
+                )?;
             }
         }
-        // a part's iterations are part + 1, part + 1 + parts, and so on of one
-        // sim's
-        let (part, parts) = self.part;
-        let sim_iter = (part + 1).wrapping_add(parts.wrapping_mul(sim_iter - 1));
-        simmer.restore_prepared(pristine);
-        simmer.reseed(mix(self.decision_seed, sim_iter));
-        simmer.prepare_iteration(
-            self.stratified
-                .then(|| stratum_at(self.decision_seed, sim_iter)),
-        )?;
-        for (play, challenged_off) in plays {
+        self.draw_iteration(simmer, pristine, sim_iter)?;
+        for (play, challenged_off) in plays.clone() {
             if exact
                 && !challenged_off
                 && let Some(Some(row)) = simmer.exact_row(play)
@@ -957,26 +1119,13 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 }
                 continue;
             }
-            let (value, sim_spread, win_prob) = match late {
-                Some(late) => rollout_objective::<LEAN, _, _, _, _, _, _, _>(
+            let (value, sim_spread, win_prob) = self
+                .roll::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                     simmer,
-                    self.game_config,
+                    (play, challenged_off),
                     late,
-                    self.klv,
-                    (play, challenged_off),
-                    (self.win_pct_table, self.to_win),
-                    None,
-                )?,
-                None => rollout_objective::<LEAN, _, _, _, _, _, _, _>(
-                    simmer,
-                    self.game_config,
-                    self.graphs,
-                    self.klv,
-                    (play, challenged_off),
-                    (self.win_pct_table, self.to_win),
                     theirs.as_deref_mut(),
-                )?,
-            };
+                )?;
             rows.objective.push(value);
             if OBSERVE || self.to_win {
                 rows.equity.push(simmer::spread_points(sim_spread));
@@ -1000,14 +1149,41 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         if simmer.out_of_memory() {
             return Err(out_of_memory());
         }
+        let Some(arm) = random else {
+            return Ok(());
+        };
+        let simmer = &mut arm.simmer;
+        self.draw_iteration(simmer, &arm.pristine, sim_iter)?;
+        for (play, challenged_off) in plays {
+            let (win_rate, equity) = if exact
+                && !challenged_off
+                && let Some(Some(row)) = simmer.exact_row(play)
+            {
+                (row.win_rate, row.equity)
+            } else {
+                let (_, sim_spread, win_prob) = self
+                    .roll::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                        simmer,
+                        (play, challenged_off),
+                        late,
+                        theirs.as_deref_mut(),
+                    )?;
+                (win_prob, simmer::spread_points(sim_spread))
+            };
+            rows.random_win_rate.push(win_rate);
+            rows.random_equity.push(equity);
+        }
+        if simmer.out_of_memory() {
+            return Err(out_of_memory());
+        }
         Ok(())
     }
 
     // the rows of the iterations after lo up to hi for plays (each with
     // whether it is rolled out challenged off), in place of those held, on a
-    // simmer prepared as pristine is, which each iteration is restored to; the
-    // rows and the rollouts within the memory limit, the block refused out of
-    // memory where it has no room for them
+    // simmer prepared as pristine is, which each iteration is restored to, and
+    // on the random arm, if any; the rows and the rollouts within the memory
+    // limit, the block refused out of memory where it has no room for them
     #[inline]
     fn push_rows<
         const OBSERVE: bool,
@@ -1019,8 +1195,11 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         const LEAN_ONLY: bool,
     >(
         &self,
-        simmer: &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
-        pristine: &game_state::GameState,
+        (simmer, pristine, mut random): (
+            &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+            &game_state::GameState,
+            Option<&mut RandomArm<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>>,
+        ),
         lo: u64,
         hi: u64,
         plays: &[(movegen::Play, bool)],
@@ -1031,18 +1210,20 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
     {
         rows.clear();
         let size = (hi - lo) as usize * plays.len();
-        if !rows.room_for::<OBSERVE>(self.memory.as_ref(), size, self.to_win) {
+        if !rows.room_for::<OBSERVE>(self.memory.as_ref(), size, (self.to_win, random.is_some())) {
             return Err(out_of_memory());
         }
         simmer.begin_within(self.memory.clone(), self.pause.clone());
+        if let Some(arm) = random.as_deref_mut() {
+            (arm.simmer).begin_within(self.memory.clone(), self.pause.clone());
+        }
         let late = self.late_graph.map(|(late, tables, kad)| {
             movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
         });
         for sim_iter in lo + 1..=hi {
             let plays = plays.iter().map(|(play, off)| (play, *off));
             self.push_iteration::<OBSERVE, LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                simmer,
-                pristine,
+                (&mut *simmer, pristine, random.as_deref_mut()),
                 sim_iter,
                 plays,
                 late.as_ref(),
@@ -1062,7 +1243,8 @@ fn out_of_memory() -> error::BoxAnyError {
 // stands, whether it is pinned, the iteration it joined at, its rollouts'
 // chances to win and equities from then on (NaN where it sat one out), and the
 // statistics of its rollouts: their objective, equity, that equity's parts in
-// points and in leaves, chance to win, and each ply's
+// points and in leaves, chance to win, and each ply's; and the random arm's
+// chances to win and equities, if any
 pub struct OpenCandidate<'c> {
     pub stream_id: u64,
     pub id: Option<u32>,
@@ -1080,6 +1262,8 @@ pub struct OpenCandidate<'c> {
     pub leaves: &'c stats::Stats,
     pub win: &'c stats::Stats,
     pub plies: &'c [sim::SimPly],
+    pub random_wins: &'c [f64],
+    pub random_equities: &'c [f64],
 }
 
 // whether an error is a sim's running out of memory
@@ -1103,11 +1287,16 @@ fn take_rows<const OBSERVE: bool>(
 ) -> error::Returns<()> {
     let num_candidates = candidates.len();
     let size = iterations * num_candidates;
+    let random = !rows.random_equity.is_empty();
     if !candidates.iter_mut().all(|candidate| {
         endgame::room_in(memory, &mut candidate.objectives, iterations).is_ok()
             && (!OBSERVE
                 || (endgame::room_in(memory, &mut candidate.wins, iterations).is_ok()
                     && endgame::room_in(memory, &mut candidate.equities, iterations).is_ok()))
+            && (!random
+                || (endgame::room_in(memory, &mut candidate.random_wins, iterations).is_ok()
+                    && endgame::room_in(memory, &mut candidate.random_equities, iterations)
+                        .is_ok()))
     }) {
         return Err(out_of_memory());
     }
@@ -1140,6 +1329,10 @@ fn take_rows<const OBSERVE: bool>(
                 candidate.win_rate_stats.update(rows.win_rate[k]);
                 candidate.wins.push(rows.win_rate[k]);
                 candidate.equities.push(rows.equity[k]);
+                if random {
+                    candidate.random_wins.push(rows.random_win_rate[k]);
+                    candidate.random_equities.push(rows.random_equity[k]);
+                }
                 candidate.take_plies(
                     (rows.points[k], rows.leaves[k]),
                     &rows.plies[offsets[k]..offsets[k] + rows.num_plies[k]],
@@ -1307,6 +1500,7 @@ pub struct Opening<'o, N: kwg::Node> {
     pub stratified: bool,
     pub theirs: Option<&'o std::sync::Arc<kwg::Kwg<N>>>,
     pub pruned: bool,
+    pub random: bool,
 }
 
 // at a look, budget the decision's, at iterations: each candidate behind the
@@ -1541,6 +1735,7 @@ where
             stratified: true,
             their_kwg: None,
             theirs: None,
+            random: None,
             lean: false,
             behind: Vec::new(),
             spare_state: game_state::GameState::new(game_config),
@@ -1765,6 +1960,10 @@ where
                 let len = candidate.objectives.len();
                 candidate.wins.resize(len, f64::NAN);
                 candidate.equities.resize(len, f64::NAN);
+                if self.random.is_some() {
+                    candidate.random_wins.resize(len, f64::NAN);
+                    candidate.random_equities.resize(len, f64::NAN);
+                }
             }
             self.candidates.push(candidate);
             true
@@ -3362,6 +3561,9 @@ where
         let start = self.iters_done;
         let memory = self.memory.clone();
         self.simmer.begin_within(memory.clone(), self.pause.clone());
+        if let Some(arm) = &mut self.random {
+            (arm.simmer).begin_within(memory.clone(), self.pause.clone());
+        }
         let late = self.late_graph.as_ref().map(|(late, tables, kad)| {
             movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
         });
@@ -3396,8 +3598,11 @@ where
                 let plays =
                     (candidates.iter()).map(|c| (&valued[c.play_index].play, c.challenged_off));
                 rows_of.push_iteration::<OBSERVE, LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                    &mut self.simmer,
-                    &self.prepared_pristine,
+                    (
+                        &mut self.simmer,
+                        &self.prepared_pristine,
+                        self.random.as_mut(),
+                    ),
                     sim_iter,
                     plays,
                     late.as_ref(),
@@ -3531,8 +3736,7 @@ where
         block_plays.extend(self.block_plays(valued, plays));
         (self.rows_of(self.late_graph.as_ref()))
             .push_rows::<OBSERVE, false, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                simmer,
-                pristine,
+                (simmer, pristine, None),
                 lo,
                 hi,
                 block_plays,
@@ -3596,6 +3800,8 @@ where
                     || rows.points.len() != size
                     || rows.leaves.len() != size
                     || rows.num_plies.len() != size
+                    || rows.random_win_rate.len() != self.random.as_ref().map_or(0, |_| size)
+                    || rows.random_equity.len() != self.random.as_ref().map_or(0, |_| size)
                     || rows.plies.len() != rows.num_plies.iter().sum::<usize>()))
         {
             return Err("the rows are not the block's the simmer is at".into());
@@ -3669,45 +3875,41 @@ where
                 stratified: self.stratified,
                 to_win: self.to_win,
             };
-            self.simmer
-                .begin_within(self.memory.clone(), self.pause.clone());
-            for candidate in &self.candidates {
-                let play = &valued[candidate.play_index].play;
-                if !candidate.challenged_off
-                    && simmer::may_empty(&self.prepared_pristine, play)
-                    && self.simmer.exact_row(play).is_none()
-                {
-                    let simmer = &mut self.simmer;
-                    let pristine = &self.prepared_pristine;
-                    if LEAN_ONLY || self.lean {
-                        rows_of.value_every_deal::<true, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                            simmer,
-                            pristine,
-                            play,
-                            None,
-                            their_lexicon.as_mut(),
-                        )?;
-                    } else {
-                        rows_of.value_every_deal::<false, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                            simmer,
-                            pristine,
-                            play,
-                            None,
-                            their_lexicon.as_mut(),
-                        )?;
-                    }
+            let plays =
+                (self.candidates.iter()).map(|c| (&valued[c.play_index].play, c.challenged_off));
+            let arms = std::iter::once((&mut self.simmer, &self.prepared_pristine))
+                .chain((self.random.as_mut()).map(|arm| (&mut arm.simmer, &arm.pristine)));
+            for (simmer, pristine) in arms {
+                simmer.begin_within(self.memory.clone(), self.pause.clone());
+                if LEAN_ONLY || self.lean {
+                    rows_of.value_plays::<true, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                        simmer,
+                        pristine,
+                        plays.clone(),
+                        None,
+                        their_lexicon.as_mut(),
+                    )?;
+                } else {
+                    rows_of.value_plays::<false, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                        simmer,
+                        pristine,
+                        plays.clone(),
+                        None,
+                        their_lexicon.as_mut(),
+                    )?;
                 }
-            }
-            if self.simmer.out_of_memory() {
-                return Err(out_of_memory());
+                if simmer.out_of_memory() {
+                    return Err(out_of_memory());
+                }
             }
         }
         for (_, _, kept, ..) in &workers {
             let mut kept = kept.lock().map_err(|_| stopped())?;
-            let (simmer, _, pristine, held) = &mut *kept;
+            let (simmer, _, pristine, held, random) = &mut *kept;
             simmer.prepare_as(&self.game_config, &self.simmer)?;
             pristine.clone_from(simmer.prepared_state());
             Theirs::keep(held, &self.game_config, self.their_kwg.as_ref());
+            RandomArm::keep(random, &self.game_config, self.random.as_ref())?;
         }
         let plays = std::sync::Arc::clone(&workers[0].3);
         let late = std::sync::Arc::clone(&workers[0].4);
@@ -3769,10 +3971,8 @@ where
                 // first's next rows replace them all), within the memory limit
                 let mut first = workers[0].2.lock().map_err(|_| stopped())?;
                 let size = (block.hi - block.lo) as usize * block.plays.len();
-                if !first
-                    .1
-                    .room_for::<OBSERVE>(self.memory.as_ref(), size, self.to_win)
-                {
+                let lists = (self.to_win, self.random.is_some());
+                if !(first.1).room_for::<OBSERVE>(self.memory.as_ref(), size, lists) {
                     return Err(out_of_memory());
                 }
                 for (_, _, later, ..) in &workers[1..] {
@@ -3819,6 +4019,7 @@ where
             SimRows::new(),
             self.prepared_pristine.clone(),
             None,
+            None,
         )));
         let theirs = std::sync::Arc::clone(&kept);
         let game_config = std::sync::Arc::clone(&self.game_config);
@@ -3840,7 +4041,7 @@ where
                     let plays = plays.read().map_err(|_| stopped())?;
                     let late = late.read().map_err(|_| stopped())?;
                     let mut kept = theirs.lock().map_err(|_| stopped())?;
-                    let (simmer, rows, pristine, held) = &mut *kept;
+                    let (simmer, rows, pristine, held, random) = &mut *kept;
                     let rows_of = RowsOf {
                         game_config: &game_config,
                         graphs,
@@ -3858,8 +4059,7 @@ where
                     let (lo, hi) = (job.lo, job.hi);
                     if LEAN_ONLY || job.lean {
                         rows_of.push_rows::<OBSERVE, true, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                            simmer,
-                            pristine,
+                            (simmer, pristine, random.as_mut()),
                             lo,
                             hi,
                             &plays,
@@ -3867,8 +4067,7 @@ where
                         )
                     } else {
                         rows_of.push_rows::<OBSERVE, false, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                            simmer,
-                            pristine,
+                            (simmer, pristine, random.as_mut()),
                             lo,
                             hi,
                             &plays,
@@ -4037,7 +4236,13 @@ where
             for (_, _, kept, ..) in &self.thread_kept {
                 if let Ok(mut kept) = kept.lock() {
                     kept.0.reset_for_another_kwg();
+                    if let Some(arm) = &mut kept.4 {
+                        arm.simmer.reset_for_another_kwg();
+                    }
                 }
+            }
+            if let Some(arm) = &mut self.random {
+                arm.simmer.reset_for_another_kwg();
             }
         }
         let LatePrune {
@@ -4217,6 +4422,7 @@ where
         self.prepare_decision(game_state, (kept_leaves, packed), (false, false))?;
         (self.part, self.parts, self.open, self.stratified, self.lean) = (0, 1, false, true, false);
         self.their_kwg = None;
+        self.random = None;
         self.candidates = self.take_candidates(valued.len());
         self.next_stream_id = self.candidates.len() as u64;
         self.retired.clear();
@@ -4264,13 +4470,68 @@ where
         (self.part, self.parts, self.open, self.stratified, self.lean) =
             (opening.part, parts, true, opening.stratified, false);
         self.their_kwg = opening.theirs.cloned();
+        if opening.random {
+            let mut arm = match self.random.take() {
+                Some(arm) => arm,
+                None => RandomArm::of(&self.simmer, &self.game_config)?,
+            };
+            // only what is known of the mover's own rack
+            self.spare_packed.clear();
+            let mover = game_state.turn;
+            (self.spare_packed).extend(
+                (opening.packed.iter())
+                    .filter(|kept| kept.player == mover)
+                    .cloned(),
+            );
+            arm.simmer.prepare(
+                &self.game_config,
+                game_state,
+                &simmer::SimChoices {
+                    num_sim_plies: self.num_sim_plies.unwrap_or(usize::MAX),
+                    report_win_prob: OBSERVE,
+                    kept_leaves: &[],
+                    packed: &self.spare_packed,
+                    opponents_pass: opening.opponents_pass,
+                },
+            )?;
+            arm.pristine.clone_from(arm.simmer.prepared_state());
+            self.random = Some(arm);
+        } else {
+            self.random = None;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn prepare_again(
+        game_config: &game_config::GameConfig,
+        simmer: &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+        (pristine, spare): (&mut game_state::GameState, &mut game_state::GameState),
+        packed: &[simmer::KeptLeaves],
+        num_sim_plies: usize,
+    ) -> error::Returns<()> {
+        let opponents_pass = simmer.opponents_pass();
+        spare.clone_from(pristine);
+        simmer.prepare(
+            game_config,
+            spare,
+            &simmer::SimChoices {
+                num_sim_plies,
+                report_win_prob: OBSERVE,
+                kept_leaves: &[],
+                packed,
+                opponents_pass,
+            },
+        )?;
+        pristine.clone_from(simmer.prepared_state());
         Ok(())
     }
 
     // the caller's sim prepared again from its start as it was, but for the
     // plies a rollout plays, if given (none: every ply to the game's end), and
-    // the leaves a player may hold, if given, in place of any it held; the
-    // results so far kept, the change counting from the next iteration on
+    // the leaves a player may hold, if given, in place of any it held (none of
+    // them told to the random arm); the results so far kept, the change
+    // counting from the next iteration on
     #[inline]
     pub fn reopen(
         &mut self,
@@ -4284,23 +4545,26 @@ where
         self.spare_packed
             .extend_from_slice(self.simmer.kept_leaves());
         self.spare_packed.extend(kept);
-        let opponents_pass = self.simmer.opponents_pass();
-        std::mem::swap(&mut self.spare_state, &mut self.prepared_pristine);
-        let prepared = self.simmer.prepare(
+        let num_sim_plies = self.num_sim_plies.unwrap_or(usize::MAX);
+        Self::prepare_again(
             &self.game_config,
-            &self.spare_state,
-            &simmer::SimChoices {
-                num_sim_plies: self.num_sim_plies.unwrap_or(usize::MAX),
-                report_win_prob: OBSERVE,
-                kept_leaves: &[],
-                packed: &self.spare_packed,
-                opponents_pass,
-            },
-        );
-        std::mem::swap(&mut self.spare_state, &mut self.prepared_pristine);
-        prepared?;
-        self.prepared_pristine
-            .clone_from(self.simmer.prepared_state());
+            &mut self.simmer,
+            (&mut self.prepared_pristine, &mut self.spare_state),
+            &self.spare_packed,
+            num_sim_plies,
+        )?;
+        if let Some(arm) = &mut self.random {
+            self.spare_packed.clear();
+            self.spare_packed
+                .extend_from_slice(arm.simmer.kept_leaves());
+            Self::prepare_again(
+                &self.game_config,
+                &mut arm.simmer,
+                (&mut arm.pristine, &mut self.spare_state),
+                &self.spare_packed,
+                num_sim_plies,
+            )?;
+        }
         Ok(())
     }
 
@@ -4507,6 +4771,8 @@ where
                 leaves: &c.leaves_stats,
                 win: &c.win_rate_stats,
                 plies: &c.plies,
+                random_wins: &c.random_wins,
+                random_equities: &c.random_equities,
             }
         })
     }
@@ -4642,11 +4908,19 @@ where
         let memory = self.memory.as_ref();
         let shift = (candidate.first_iter - 1) as usize;
         let want = (candidate.objectives.len() + shift).max(end);
+        let random = self.random.is_some();
         let mut lists = [
             &mut candidate.objectives,
             &mut candidate.wins,
             &mut candidate.equities,
+            &mut candidate.random_wins,
+            &mut candidate.random_equities,
         ];
+        let lists = if random {
+            &mut lists[..]
+        } else {
+            &mut lists[..3]
+        };
         if !(lists.iter_mut()).all(|list| {
             let more = want.saturating_sub(list.len());
             endgame::room_in(memory, list, more).is_ok()
@@ -4659,6 +4933,9 @@ where
         }
         candidate.first_iter = 1;
         self.simmer.begin_within(self.memory.clone(), None);
+        if let Some(arm) = &mut self.random {
+            arm.simmer.begin_within(self.memory.clone(), None);
+        }
         let late = self.late_graph.as_ref().map(|(late, tables, kad)| {
             movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
         });
@@ -4696,12 +4973,15 @@ where
                     return Ok(Some(sim::SimStop::Time));
                 }
                 rows.clear();
-                if !rows.room_for::<true>(memory, 1, self.to_win) {
+                if !rows.room_for::<true>(memory, 1, (self.to_win, random)) {
                     return Err(out_of_memory());
                 }
                 rows_of.push_iteration::<true, LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                    &mut self.simmer,
-                    &self.prepared_pristine,
+                    (
+                        &mut self.simmer,
+                        &self.prepared_pristine,
+                        self.random.as_mut(),
+                    ),
                     at as u64 + 1,
                     std::iter::once((play, candidate.challenged_off)),
                     late.as_ref(),
@@ -4714,6 +4994,10 @@ where
                 candidate.objectives[at] = rows.objective[0];
                 candidate.equities[at] = rows.equity[0];
                 candidate.wins[at] = rows.win_rate[0];
+                if random {
+                    candidate.random_wins[at] = rows.random_win_rate[0];
+                    candidate.random_equities[at] = rows.random_equity[0];
+                }
                 candidate.take_plies(
                     (rows.points[0], rows.leaves[0]),
                     &rows.plies,
@@ -6030,6 +6314,7 @@ mod tests {
                 stratified: true,
                 theirs: None,
                 pruned: false,
+                random: false,
             },
         )
         .unwrap();

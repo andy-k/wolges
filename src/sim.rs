@@ -113,6 +113,7 @@ pub struct SimParams<'a, N: kwg::Node> {
     pub stratified: bool,
     pub theirs: Option<&'a std::sync::Arc<kwg::Kwg<N>>>,
     pub pruned: bool, // the lexicon is pruned for this board
+    pub random: bool, // each rolled out again with the opponent's rack random
 }
 
 // how a step prunes: every so many of the sim's iterations, each running
@@ -287,6 +288,7 @@ where
             stratified,
             theirs,
             pruned,
+            random,
         } = params;
         self.plays.clear();
         self.engine.clear_candidates();
@@ -388,6 +390,7 @@ where
                 stratified,
                 theirs,
                 pruned,
+                random,
             },
         )?;
         let mover = &mut game_state.players[turn].rack;
@@ -821,6 +824,7 @@ mod tests {
                 stratified: true,
                 theirs: None,
                 pruned: false,
+                random: false,
             },
         )
     }

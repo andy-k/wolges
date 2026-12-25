@@ -160,6 +160,7 @@ impl Session {
             stratified: true,
             theirs: None,
             pruned: false,
+            random: false,
         };
         let game_config = &self.game_config.clone();
         let made = match kept {
