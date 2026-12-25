@@ -2356,7 +2356,7 @@ mod tests {
     #[inline]
     fn an_english_sized_lattice_ranks_back_at_every_sample() {
         let lat = MultisetLattice::new(27, 7).unwrap();
-        assert_eq!(lat.len(), 5_379_616);
+        assert_eq!(lat.len(), 5379616);
         let mut buf = vec![0u8; 27];
         for idx in (0..lat.len()).step_by(997) {
             lat.unrank_into(idx, &mut buf).unwrap();
@@ -2398,14 +2398,14 @@ mod tests {
         let lat = MultisetLattice::new(2, 2).unwrap();
 
         let mut sheet = vec![0i32; lat.len()];
-        sheet[lat.rank(&[1, 0]).unwrap() as usize] = 5_000;
-        sheet[lat.rank(&[0, 1]).unwrap() as usize] = 3_000;
+        sheet[lat.rank(&[1, 0]).unwrap() as usize] = 5000;
+        sheet[lat.rank(&[0, 1]).unwrap() as usize] = 3000;
         let mut leave = vec![0i32; lat.len()];
-        leave[lat.rank(&[1, 0]).unwrap() as usize] = 4_000;
-        leave[lat.rank(&[0, 1]).unwrap() as usize] = 1_000;
+        leave[lat.rank(&[1, 0]).unwrap() as usize] = 4000;
+        leave[lat.rank(&[0, 1]).unwrap() as usize] = 1000;
 
         let (eq, kept) = naive_best_equity(&lat, &sheet, &leave, &[1, 1]);
-        assert_eq!(eq, equity::Equity::new(7_000));
+        assert_eq!(eq, equity::Equity::new(7000));
         assert_eq!(kept, vec![0u8]);
     }
 
@@ -2417,11 +2417,11 @@ mod tests {
         let mut sheet = vec![0i32; lat.len()];
         let mut leave = vec![0i32; lat.len()];
         for idx in 0..lat.len() {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
+            let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
             if (h & 3) != 0 {
-                sheet[idx] = h.rem_euclid(20_000);
+                sheet[idx] = h.rem_euclid(20000);
             }
-            leave[idx] = h.rem_euclid(8_000) - 4_000;
+            leave[idx] = h.rem_euclid(8000) - 4000;
         }
         let mut best = vec![UNPLAYABLE.raw(); lat.len()];
         best_equity_table(&lat, &sheet, &leave, &mut best);
@@ -2472,7 +2472,7 @@ mod tests {
         let lat = MultisetLattice::new(4, 4).unwrap();
         let mut leave = vec![0i32; lat.len()];
         for (idx, slot) in leave.iter_mut().enumerate() {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
+            let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
             // few values, so that ties are common
             *slot = h.rem_euclid(5) - 2;
         }
@@ -2523,9 +2523,9 @@ mod tests {
         let mut sheet = vec![0i32; lat.len()];
         let mut leave = vec![0i32; lat.len()];
         for idx in 0..lat.len() {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
-            sheet[idx] = h.rem_euclid(20_000);
-            leave[idx] = h.rem_euclid(8_000) - 4_000;
+            let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
+            sheet[idx] = h.rem_euclid(20000);
+            leave[idx] = h.rem_euclid(8000) - 4000;
         }
         let (full, value) = std::thread::scope(|s| {
             std::thread::Builder::new()
@@ -2542,7 +2542,7 @@ mod tests {
                     record_blank_variants::<true>(
                         &lat,
                         &mut sheet,
-                        equity::Equity::new(40_000),
+                        equity::Equity::new(40000),
                         &mut placed,
                         &unseen,
                         1,
@@ -2567,8 +2567,8 @@ mod tests {
         let pool = [3u8, 2u8, 2u8];
         let mut full_v = vec![UNPLAYABLE.raw(); lat.len()];
         for (idx, slot) in full_v.iter_mut().enumerate() {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
-            *slot = h.rem_euclid(20_000) - 5_000;
+            let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
+            *slot = h.rem_euclid(20000) - 5000;
         }
         for s_idx in 0..lat.len() {
             let s = lat.tally(s_idx).unwrap();
@@ -2594,8 +2594,8 @@ mod tests {
         let unseen = [4u8, 3u8, 2u8];
         let mut best = vec![UNPLAYABLE.raw(); lat.len()];
         for (idx, slot) in best.iter_mut().enumerate().skip(lat.full_rack_start()) {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
-            *slot = h.rem_euclid(20_000) - 5_000;
+            let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
+            *slot = h.rem_euclid(20000) - 5000;
         }
         let mut num = vec![0i64; lat.len()];
         let mut den = vec![0u64; lat.len()];
@@ -2655,15 +2655,15 @@ mod tests {
         // Plays score up to 20,000 or 1,000 against leaves of -4,000 to 4,000,
         // so a rack's best is a play, or often an exchange
         let lat = MultisetLattice::new(4, 4).unwrap();
-        for top in [20_000, 1_000] {
+        for top in [20000, 1000] {
             let mut sheet = vec![0i32; lat.len()]; // >= 0, like a built sheet
             let mut leave = vec![0i32; lat.len()];
             for idx in 0..lat.len() {
-                let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
+                let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
                 if (h & 3) != 0 {
                     sheet[idx] = h.rem_euclid(top);
                 }
-                leave[idx] = h.rem_euclid(8_000) - 4_000;
+                leave[idx] = h.rem_euclid(8000) - 4000;
             }
             let mut best = vec![UNPLAYABLE.raw(); lat.len()];
             best_equity_table(&lat, &sheet, &leave, &mut best);
@@ -2819,9 +2819,9 @@ mod tests {
         let mut sheet = vec![0i32; lat.len()]; // >= 0, like a built sheet
         let leave = vec![0i32; lat.len()]; // null klv -> all zero
         for (idx, slot) in sheet.iter_mut().enumerate() {
-            let h = (idx as i32).wrapping_mul(2_654_435_761u32 as i32);
+            let h = (idx as i32).wrapping_mul(2654435761u32 as i32);
             if (h & 3) != 0 {
-                *slot = h.rem_euclid(20_000);
+                *slot = h.rem_euclid(20000);
             }
         }
         let mut best = vec![UNPLAYABLE.raw(); lat.len()];
