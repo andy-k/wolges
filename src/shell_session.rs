@@ -1048,6 +1048,7 @@ struct Clock {
     bank_ms: Vec<i64>,           // each player's, drawn on past the turn's allowance
     penalty: Option<(u32, i64)>, // points, and the milliseconds each is for
     max_over_ms: Option<i64>,    // the overtime past which a player loses
+    loss_at_zero: bool,          // whether a player loses on reaching zero
 }
 
 impl Clock {
@@ -1062,6 +1063,7 @@ impl Clock {
             bank_ms: Vec::new(),
             penalty: None,
             max_over_ms: None,
+            loss_at_zero: false,
         }
     }
 
@@ -1084,8 +1086,11 @@ impl Clock {
                 .saturating_mul(u64::from(points));
             text = format!("{text} penalty {owed}");
         }
-        if let Some(max) = self.max_over_ms
-            && over > max.unsigned_abs()
+        let pool = bank.unwrap_or(main);
+        if self.loss_at_zero && pool <= 0
+            || self
+                .max_over_ms
+                .is_some_and(|max| over > max.unsigned_abs())
         {
             text.push_str(" loses on time");
         }
@@ -1635,7 +1640,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "clock [PLAYER] [SECONDS]",
-                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long; --penalty POINTS --per minute|second counts POINTS for each minute or second, or part of one, past zero (shown, never taken off a score); --max-overtime SECONDS makes a player lose on time past that much overtime",
+                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long; --penalty POINTS --per minute|second counts POINTS for each minute or second, or part of one, past zero (shown, never taken off a score); --max-overtime SECONDS makes a player lose on time past that much overtime; --loss-at-zero makes a player lose on time on reaching zero, with no overtime",
             ),
             ("cp", "pause the clock"),
             ("cr", "resume the clock"),
@@ -2517,6 +2522,12 @@ impl Session {
             }
             (None, None) => {}
             _ => return Err("--penalty and --per go together".into()),
+        }
+        if flags.loss_at_zero {
+            if clock.penalty.is_some() || flags.max_overtime.is_some() {
+                return Err("--loss-at-zero goes with no overtime flags".into());
+            }
+            clock.loss_at_zero = true;
         }
         if let Some(max) = flags.max_overtime {
             clock.max_over_ms = Some(clock_ms(max)?);
@@ -10828,6 +10839,26 @@ pub(crate) mod tests {
         assert!(clock.said(1, now).unwrap().ends_with(" loses on time"));
         run(&mut session, "clock 10 --penalty 5").unwrap_err();
         run(&mut session, "clock 10 --per second").unwrap_err();
+    }
+
+    // a player loses on time on reaching zero, and overtime flags refuse it
+    #[test]
+    fn the_clock_loses_at_zero() {
+        let mut session = session();
+        run(&mut session, "new").unwrap();
+        run(&mut session, "clock 10 --loss-at-zero").unwrap();
+        run(&mut session, "cp").unwrap();
+        let now = std::time::Instant::now();
+        let clock = session.clock.as_mut().unwrap();
+        clock.timers.clocks_ms[1] = 0;
+        assert_eq!(clock.said(0, now).unwrap(), "0:10");
+        assert_eq!(clock.said(1, now).unwrap(), "0:00 loses on time");
+        run(&mut session, "clock 10 --loss-at-zero --max-overtime 5").unwrap_err();
+        run(
+            &mut session,
+            "clock 10 --loss-at-zero --penalty 1 --per second",
+        )
+        .unwrap_err();
     }
 
     // a line as typed
