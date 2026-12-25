@@ -620,7 +620,8 @@ impl Session {
         let stop = || pause.load(SeqCst);
         (shell_sim.sim)
             .step::<false>(
-                (iterations, prune, memory, Some(&pause)),
+                (iterations, prune, memory),
+                (Some(&pause), None),
                 stop,
                 &mut |_, _| Ok(std::time::Duration::ZERO),
             )

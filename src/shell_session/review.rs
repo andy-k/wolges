@@ -506,12 +506,8 @@ impl Session {
         let pause = self.pause.clone();
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
         let stepped = made.step::<false>(
-            (
-                iterations,
-                move_picker::Prune::Off,
-                self.sim_memory.clone(),
-                Some(&pause),
-            ),
+            (iterations, move_picker::Prune::Off, self.sim_memory.clone()),
+            (Some(&pause), None),
             stop,
             &mut |_, _| Ok(std::time::Duration::ZERO),
         );

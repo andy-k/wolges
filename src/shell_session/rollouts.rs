@@ -504,7 +504,8 @@ impl Session {
         };
         let stop = || pause.load(std::sync::atomic::Ordering::SeqCst);
         let stepped = (shell_sim.sim).step::<false>(
-            (iterations, prune, memory, Some(&pause)),
+            (iterations, prune, memory),
+            (Some(&pause), None),
             stop,
             &mut look,
         )?;

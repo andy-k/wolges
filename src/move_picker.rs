@@ -256,6 +256,10 @@ where
         (None, false, true) => simmer.simulate_challenged_off(game_config, graphs, klv)?,
         (None, false, false) => simmer.simulate(game_config, graphs, klv, play)?,
     };
+    // no results yet
+    if simmer.paused() {
+        return Ok((0.0, 0, 0.0));
+    }
     let final_spread = simmer.final_equity_spread()?;
     let win_prob = if to_win || simmer.wants_win_prob() {
         simmer.compute_win_prob(game_ended, final_spread, table)?
@@ -563,6 +567,13 @@ fn late_graph_pays_within(
     bag as f64 <= 28.0 - cost - blank_shift
 }
 
+// the rollouts a stopped iteration was at, each candidate with a row of it
+// done
+enum Midway {
+    Rollouts,
+    Random,
+}
+
 // rolls the candidates out again on the same draws, nothing told of what the
 // opponent holds
 struct RandomArm<
@@ -684,8 +695,9 @@ pub struct Simmer<
     their_kwg: Option<std::sync::Arc<kwg::Kwg<N>>>, // none: the sim's own
     theirs: Option<Theirs<N, G, JUMPS, ANY_SIDE>>,
     random: Option<RandomArm<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>>,
-    lean: bool,        // whether its rollouts take the lean arm
-    behind: Vec<bool>, // scratch its looks and changes use
+    midway: Option<Midway>, // an iteration run on no thread, stopped
+    lean: bool,             // whether its rollouts take the lean arm
+    behind: Vec<bool>,      // scratch its looks and changes use
     spare_state: game_state::GameState,
     spare_packed: Vec<simmer::KeptLeaves>,
     to_win: bool, // wins first, then the spread
@@ -944,7 +956,8 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
     }
 
     // a play emptying the bag, valued over every deal once, takes that value
-    // each iteration
+    // each iteration; false where stopped, stop not asked before the run's
+    // first rollout (rolled_any)
     #[inline(always)]
     fn value_plays<
         'p,
@@ -959,9 +972,12 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         simmer: &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
         pristine: &game_state::GameState,
         plays: impl Iterator<Item = (&'p movegen::Play, bool)>,
-        late: Option<&movegen::Vocab<kwg::Node24>>,
-        mut theirs: Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>,
-    ) -> error::Returns<()>
+        (late, mut theirs): (
+            Option<&movegen::Vocab<kwg::Node24>>,
+            Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>,
+        ),
+        (rolled_any, stop): (&mut bool, &mut impl FnMut() -> bool),
+    ) -> error::Returns<bool>
     where
         endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
     {
@@ -970,6 +986,10 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 && simmer::may_empty(pristine, play)
                 && simmer.exact_row(play).is_none()
             {
+                if *rolled_any && stop() {
+                    return Ok(false);
+                }
+                *rolled_any = true;
                 self.value_every_deal::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                     simmer,
                     pristine,
@@ -977,9 +997,12 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                     late,
                     theirs.as_deref_mut(),
                 )?;
+                if simmer.paused() {
+                    return Ok(false);
+                }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     // the simmer is prepared as pristine is; seeded by the index alone
@@ -1055,7 +1078,10 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
     // one iteration's rows for plays (each with whether it is rolled out
     // challenged off), appended to rows, on a simmer prepared as pristine is,
     // which the iteration is restored to, and then on the random arm, if any,
-    // on the late graph if given; the iteration seeded by its index alone
+    // on the late graph if given; the iteration seeded by its index alone.
+    // False where it stopped, midway saying where: the next call goes on from
+    // there with the same rows and simmers. Stop is not asked before this
+    // call's first rollout
     #[inline(always)]
     fn push_iteration<
         'p,
@@ -1077,32 +1103,46 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         plays: impl Iterator<Item = (&'p movegen::Play, bool)> + Clone,
         late: Option<&movegen::Vocab<kwg::Node24>>,
         (rows, mut theirs): (&mut SimRows, Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>),
-    ) -> error::Returns<()>
+        (midway, stop): (&mut Option<Midway>, &mut impl FnMut() -> bool),
+    ) -> error::Returns<bool>
     where
         endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
     {
+        let mut rolled_any = false;
         let late = if theirs.is_some() { None } else { late };
         let exact = simmer.exact_emptying();
         if exact {
-            self.value_plays::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+            if !self.value_plays::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                 simmer,
                 pristine,
                 plays.clone(),
-                late,
-                theirs.as_deref_mut(),
-            )?;
-            if let Some(arm) = random.as_deref_mut() {
-                self.value_plays::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                (late, theirs.as_deref_mut()),
+                (&mut rolled_any, stop),
+            )? {
+                return Ok(false);
+            }
+            if let Some(arm) = random.as_deref_mut()
+                && !self.value_plays::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                     &mut arm.simmer,
                     &arm.pristine,
                     plays.clone(),
-                    late,
-                    theirs.as_deref_mut(),
-                )?;
+                    (late, theirs.as_deref_mut()),
+                    (&mut rolled_any, stop),
+                )?
+            {
+                return Ok(false);
             }
         }
-        self.draw_iteration(simmer, pristine, sim_iter)?;
-        for (play, challenged_off) in plays.clone() {
+        let from = midway.take();
+        let (rolled, random_rolled) = match from {
+            None => (0, 0),
+            Some(Midway::Rollouts) => (rows.objective.len(), 0),
+            Some(Midway::Random) => (rows.objective.len(), rows.random_equity.len()),
+        };
+        if from.is_none() {
+            self.draw_iteration(simmer, pristine, sim_iter)?;
+        }
+        for (play, challenged_off) in plays.clone().skip(rolled) {
             if exact
                 && !challenged_off
                 && let Some(Some(row)) = simmer.exact_row(play)
@@ -1119,6 +1159,11 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 }
                 continue;
             }
+            if rolled_any && stop() {
+                *midway = Some(Midway::Rollouts);
+                return Ok(false);
+            }
+            rolled_any = true;
             let (value, sim_spread, win_prob) = self
                 .roll::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                     simmer,
@@ -1126,6 +1171,10 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                     late,
                     theirs.as_deref_mut(),
                 )?;
+            if simmer.paused() {
+                *midway = Some(Midway::Rollouts);
+                return Ok(false);
+            }
             rows.objective.push(value);
             if OBSERVE || self.to_win {
                 rows.equity.push(simmer::spread_points(sim_spread));
@@ -1150,17 +1199,24 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
             return Err(out_of_memory());
         }
         let Some(arm) = random else {
-            return Ok(());
+            return Ok(true);
         };
         let simmer = &mut arm.simmer;
-        self.draw_iteration(simmer, &arm.pristine, sim_iter)?;
-        for (play, challenged_off) in plays {
+        if !matches!(from, Some(Midway::Random)) {
+            self.draw_iteration(simmer, &arm.pristine, sim_iter)?;
+        }
+        for (play, challenged_off) in plays.skip(random_rolled) {
             let (win_rate, equity) = if exact
                 && !challenged_off
                 && let Some(Some(row)) = simmer.exact_row(play)
             {
                 (row.win_rate, row.equity)
             } else {
+                if rolled_any && stop() {
+                    *midway = Some(Midway::Random);
+                    return Ok(false);
+                }
+                rolled_any = true;
                 let (_, sim_spread, win_prob) = self
                     .roll::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                         simmer,
@@ -1168,6 +1224,10 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                         late,
                         theirs.as_deref_mut(),
                     )?;
+                if simmer.paused() {
+                    *midway = Some(Midway::Random);
+                    return Ok(false);
+                }
                 (win_prob, simmer::spread_points(sim_spread))
             };
             rows.random_win_rate.push(win_rate);
@@ -1176,7 +1236,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         if simmer.out_of_memory() {
             return Err(out_of_memory());
         }
-        Ok(())
+        Ok(true)
     }
 
     // the rows of the iterations after lo up to hi for plays (each with
@@ -1228,6 +1288,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 plays,
                 late.as_ref(),
                 (&mut *rows, theirs.as_deref_mut()),
+                (&mut None, &mut || false),
             )?;
         }
         Ok(())
@@ -1736,6 +1797,7 @@ where
             their_kwg: None,
             theirs: None,
             random: None,
+            midway: None,
             lean: false,
             behind: Vec::new(),
             spare_state: game_state::GameState::new(game_config),
@@ -3522,6 +3584,8 @@ where
     endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
     <endgame::Arm<LEAN_ONLY> as simmer::DefaultSlot<G, JUMPS, ANY_SIDE>>::Slot: Send + 'static,
 {
+    // false where stopped; on no thread, stop is asked before each rollout but
+    // the first
     #[inline]
     fn run_iterations(
         &mut self,
@@ -3529,19 +3593,22 @@ where
         (budget, count): (Option<u64>, u64),
         looks: &Looks<'_>,
         look: &mut Look<'_>,
-    ) -> error::Returns<()> {
+        stop: &mut impl FnMut() -> bool,
+    ) -> error::Returns<bool> {
         if self.candidates.len() < looks.least || self.turn_time_up() {
-            return Ok(());
+            return Ok(true);
         }
 
         #[cfg(not(target_family = "wasm"))]
         if self.sim_threads > 1 {
-            return self.run_iterations_parallel(valued, count, looks, look);
+            self.drop_midway();
+            self.run_iterations_parallel(valued, count, looks, look)?;
+            return Ok(true);
         }
         if LEAN_ONLY || self.lean {
-            self.run_serial::<true>(valued, (budget, count), looks, look)
+            self.run_serial::<true>(valued, (budget, count), looks, look, stop)
         } else {
-            self.run_serial::<false>(valued, (budget, count), looks, look)
+            self.run_serial::<false>(valued, (budget, count), looks, look, stop)
         }
     }
 
@@ -3554,7 +3621,8 @@ where
         (budget, count): (Option<u64>, u64),
         looks: &Looks<'_>,
         look: &mut Look<'_>,
-    ) -> error::Returns<()> {
+        stop: &mut impl FnMut() -> bool,
+    ) -> error::Returns<bool> {
         let mut candidates = std::mem::take(&mut self.candidates);
         let mut retired = std::mem::take(&mut self.retired);
         let mut rows = std::mem::replace(&mut self.serial_rows, SimRows::new());
@@ -3592,12 +3660,22 @@ where
             &self.game_config,
             self.their_kwg.as_ref(),
         );
-        let result = (|| -> error::Returns<()> {
+        let mut midway = self.midway.take();
+        let result = (|| -> error::Returns<bool> {
             for sim_iter in (start + 1)..=(start + count) {
-                rows.clear();
+                if sim_iter > start + 1 && stop() {
+                    return Ok(false);
+                }
+                if midway.is_none() {
+                    rows.clear();
+                    let lists = (self.to_win, self.random.is_some());
+                    if !rows.room_for::<OBSERVE>(memory.as_ref(), candidates.len(), lists) {
+                        return Err(out_of_memory());
+                    }
+                }
                 let plays =
                     (candidates.iter()).map(|c| (&valued[c.play_index].play, c.challenged_off));
-                rows_of.push_iteration::<OBSERVE, LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                if !rows_of.push_iteration::<OBSERVE, LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                     (
                         &mut self.simmer,
                         &self.prepared_pristine,
@@ -3607,7 +3685,10 @@ where
                     plays,
                     late.as_ref(),
                     (&mut rows, their_lexicon.as_mut()),
-                )?;
+                    (&mut midway, stop),
+                )? {
+                    return Ok(false);
+                }
                 take_rows::<OBSERVE>(
                     &mut candidates,
                     &rows,
@@ -3641,9 +3722,17 @@ where
                     }
                 }
             }
-            Ok(())
+            Ok(true)
         })();
-        self.simmer.restore_prepared(&self.prepared_pristine);
+        let result = match result {
+            Ok(false) => look(self.iters_done - start, candidates.len()).map(|_| false),
+            result => result,
+        };
+        // an iteration midway goes on from the draws it holds
+        if midway.is_none() {
+            self.simmer.restore_prepared(&self.prepared_pristine);
+        }
+        self.midway = midway;
         self.theirs = their_lexicon;
         self.candidates = candidates;
         self.retired = retired;
@@ -3886,16 +3975,16 @@ where
                         simmer,
                         pristine,
                         plays.clone(),
-                        None,
-                        their_lexicon.as_mut(),
+                        (None, their_lexicon.as_mut()),
+                        (&mut false, &mut || false),
                     )?;
                 } else {
                     rows_of.value_plays::<false, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                         simmer,
                         pristine,
                         plays.clone(),
-                        None,
-                        their_lexicon.as_mut(),
+                        (None, their_lexicon.as_mut()),
+                        (&mut false, &mut || false),
                     )?;
                 }
                 if simmer.out_of_memory() {
@@ -4183,6 +4272,7 @@ where
         (kept_leaves, packed): (&[(Vec<u8>, f64)], &[simmer::KeptLeaves]),
         (opponents_pass, pruned): (bool, bool),
     ) -> error::Returns<()> {
+        self.drop_midway();
         self.simmer.prepare(
             &self.game_config,
             game_state,
@@ -4431,9 +4521,18 @@ where
         self.ticked = 0;
         let budget = self.num_sim_iters;
         let looks = &BUDGET_LOOKS;
-        self.run_iterations(valued, (budget, iters), looks, &mut |_, _| {
-            Ok(std::time::Duration::ZERO)
-        })
+        let look = &mut |_, _| Ok(std::time::Duration::ZERO);
+        self.run_iterations(valued, (budget, iters), looks, look, &mut || false)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn drop_midway(&mut self) {
+        self.midway = None;
+        self.simmer.drop_paused();
+        if let Some(arm) = &mut self.random {
+            arm.simmer.drop_paused();
+        }
     }
 
     // no candidates, in or out, and nothing run
@@ -4538,6 +4637,7 @@ where
         plies: Option<Option<usize>>,
         kept: Option<simmer::KeptLeaves>,
     ) -> error::Returns<()> {
+        self.drop_midway();
         if let Some(plies) = plies {
             self.num_sim_plies = plies;
         }
@@ -4569,21 +4669,22 @@ where
     }
 
     // the sim run up to count more iterations, until stop says so before a
-    // look or the pause given is raised in a search, within the memory given
-    // (none: no limit), its rollouts by the lean arm or the other, pruning as
-    // prune says: by the budget, until one candidate is left; else while a
-    // candidate runs; look called as resume_looking calls it. The iterations
-    // run, and whether it ran out of memory (it then stops where it was)
+    // look (on no thread, before a rollout) or the pause given is raised in a
+    // search, or, on no thread, a search's clock reads until, if given; an
+    // iteration stop or until leaves midway goes on in the next run. Within
+    // the memory given (none: no limit), its rollouts by the lean arm or the
+    // other, pruning as prune says: by the budget, until one candidate is
+    // left; else while a candidate runs; look called as resume_looking calls
+    // it. The iterations run, and whether it ran out of memory (it then stops
+    // where it was)
     #[inline]
     pub fn run_open(
         &mut self,
         valued: &[movegen::ValuedMove],
-        (count, prune, memory, lean, pause): (
-            u64,
-            Prune<'_>,
-            Option<endgame::MemoryLimit>,
-            bool,
+        (count, prune, memory, lean): (u64, Prune<'_>, Option<endgame::MemoryLimit>, bool),
+        (pause, until): (
             Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+            Option<(endgame::Clock, std::time::Duration)>,
         ),
         mut stop: impl FnMut() -> bool,
         look: &mut Look<'_>,
@@ -4603,24 +4704,42 @@ where
         };
         self.memory = memory;
         self.pause = pause.cloned();
+        if lean != self.lean {
+            self.drop_midway();
+        }
         self.lean = lean;
+        let search_until = |this: &mut Self, until| {
+            this.simmer.search_until(until);
+            if let Some(arm) = &mut this.random {
+                arm.simmer.search_until(until);
+            }
+        };
+        search_until(self, until);
         let start = self.iters_done;
         let end = start.saturating_add(count);
+        let mut ran = Ok(false);
         while self.iters_done < end && self.candidates.len() >= looks.least && !stop() {
+            if (self.memory.as_ref()).is_some_and(|memory| !memory.has_room(1)) {
+                ran = Ok(true);
+                break;
+            }
             // a step at a time up to the next look or the next of every
             // PRUNE_CADENCE iterations, so that stop is asked that often
             let done = self.iters_done;
             let next = |cadence: u64| (done / cadence + 1) * cadence;
             let step = end.min(next(looks.cadence)).min(next(PRUNE_CADENCE)) - done;
             let budget = self.num_sim_iters;
-            match self.run_iterations(valued, (budget, step), &looks, look) {
-                Ok(()) => {}
-                Err(e) if is_out_of_memory(&e) => return Ok((self.iters_done - start, true)),
-                Err(e) if simmer::is_paused(&e) => break,
-                Err(e) => return Err(e),
+            match self.run_iterations(valued, (budget, step), &looks, look, &mut stop) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(e) if is_out_of_memory(&e) => ran = Ok(true),
+                Err(e) if simmer::is_paused(&e) => {}
+                Err(e) => ran = Err(e),
             }
+            break;
         }
-        Ok((self.iters_done - start, false))
+        search_until(self, None);
+        Ok((self.iters_done - start, ran?))
     }
 
     // the iterations run so far
@@ -4814,9 +4933,9 @@ where
             least: 2,
         };
         let budget = self.num_sim_iters;
-        self.run_iterations(valued, (budget, count), &looks, &mut |_, _| {
-            Ok(std::time::Duration::ZERO)
-        })
+        let look = &mut |_, _| Ok(std::time::Duration::ZERO);
+        self.run_iterations(valued, (budget, count), &looks, look, &mut || false)?;
+        Ok(())
     }
 
     #[inline]
@@ -4827,7 +4946,9 @@ where
         look: &mut Look<'_>,
     ) -> error::Returns<()> {
         let budget = self.num_sim_iters;
-        self.run_iterations(valued, (budget, extra_iters), &BUDGET_LOOKS, look)
+        let looks = &BUDGET_LOOKS;
+        self.run_iterations(valued, (budget, extra_iters), looks, look, &mut || false)?;
+        Ok(())
     }
 }
 
@@ -4860,6 +4981,7 @@ where
         max: u64,
         stop: impl FnMut() -> bool,
     ) -> error::Returns<Option<(u64, Option<sim::SimStop>)>> {
+        self.drop_midway();
         // put back below, whatever comes of its rollouts
         let Some((slot, _)) = self.stream_mut(stream_id) else {
             return Ok(None);
@@ -4986,6 +5108,7 @@ where
                     std::iter::once((play, candidate.challenged_off)),
                     late.as_ref(),
                     (&mut *rows, self.theirs.as_mut()),
+                    (&mut None, &mut || false),
                 )?;
                 let more = rows.num_plies[0].saturating_sub(candidate.plies.len());
                 if endgame::room_in(memory, &mut candidate.plies, more).is_err() {

@@ -494,6 +494,7 @@ where
     ) {
         let stream = at.and_then(|at| self.candidates().nth(at).map(|c| (c.stream_id, c.state)));
         let engine = &mut self.engine;
+        engine.drop_midway();
         match (change, stream) {
             (change @ (SimChange::Add | SimChange::Pin), None) => {
                 let index = self.plays.len();
@@ -543,19 +544,20 @@ where
         }
     }
 
-    // up to max iterations, until stop says so before a look or the pause
-    // given is raised in a search, while a candidate runs (pruned by the
-    // budget: while two do), within the memory given, by the lean arm or the
-    // other as the call says, pruned as prune says, look called at each look
-    // with the iterations done of these and the candidates running. The
-    // iterations stepped
+    // up to max iterations, until stop says so before a look (on one thread,
+    // before a rollout) or the pause given is raised in a search, or, on one
+    // thread, a search's clock reads until, if given (an iteration stop or
+    // until leaves midway goes on in the next step), while a candidate runs
+    // (pruned by the budget: while two do), within the memory given, by the
+    // lean arm or the other as the call says, pruned as prune says, look
+    // called at each look with the iterations done of these and the candidates
+    // running. The iterations stepped
     pub fn step<const LEAN: bool>(
         &mut self,
-        (max, prune, memory, pause): (
-            u64,
-            move_picker::Prune<'_>,
-            Option<endgame::MemoryLimit>,
+        (max, prune, memory): (u64, move_picker::Prune<'_>, Option<endgame::MemoryLimit>),
+        (pause, until): (
             Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+            Option<(endgame::Clock, std::time::Duration)>,
         ),
         stop: impl FnMut() -> bool,
         look: &mut move_picker::Look<'_>,
@@ -563,9 +565,13 @@ where
         if self.out_of_memory {
             return Ok(0);
         }
-        let (stepped, out_of_memory) =
-            self.engine
-                .run_open(&self.plays, (max, prune, memory, LEAN, pause), stop, look)?;
+        let (stepped, out_of_memory) = self.engine.run_open(
+            &self.plays,
+            (max, prune, memory, LEAN),
+            (pause, until),
+            stop,
+            look,
+        )?;
         self.out_of_memory = out_of_memory;
         Ok(stepped)
     }
@@ -888,7 +894,7 @@ mod tests {
         prune: move_picker::Prune<'_>,
         stop: impl FnMut() -> bool,
     ) -> u64 {
-        sim.step::<LEAN>((max, prune, None, None), stop, &mut |_, _| {
+        sim.step::<LEAN>((max, prune, None), (None, None), stop, &mut |_, _| {
             Ok(std::time::Duration::ZERO)
         })
         .unwrap()
@@ -1006,15 +1012,32 @@ mod tests {
         add_all(&mut other, &tables, &field.plays);
         step(&mut other, 8);
         assert_ne!(rows_of(&mut other), rows);
-        let mut calls = 0;
-        let stepped = step_by::<false>(&mut whole, 64, move_picker::Prune::Off, || {
-            calls += 1;
-            calls > 1
-        });
-        assert_eq!(
-            (stepped, whole.iterations()),
-            (move_picker::PRUNE_CADENCE - 8, move_picker::PRUNE_CADENCE)
-        );
+        let mut threaded = sim_part(
+            &tables,
+            (&tables.tabled, 3),
+            &game_state,
+            nobody(),
+            (Some(2), false, 7),
+            (0, 1),
+        )
+        .unwrap();
+        add_all(&mut threaded, &tables, &field.plays);
+        step(&mut threaded, 8);
+        let cadence = move_picker::PRUNE_CADENCE;
+        for (sim, stepped) in [(&mut whole, 0), (&mut threaded, cadence - 8)] {
+            let mut calls = 0;
+            let stop = || {
+                calls += 1;
+                calls > 1
+            };
+            assert_eq!(
+                step_by::<false>(sim, 64, move_picker::Prune::Off, stop),
+                stepped
+            );
+            assert_eq!(step(sim, cadence - 8 - stepped), cadence - 8 - stepped);
+            assert_eq!(sim.iterations(), cadence);
+        }
+        assert_eq!(rows_of(&mut whole), rows_of(&mut threaded));
     }
 
     #[test]
