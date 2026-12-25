@@ -2438,12 +2438,22 @@ impl Session {
             command,
             Command::Move(commands::MoveCommand::Play { .. } | commands::MoveCommand::End)
         );
+        if !typed {
+            self.forget_elapsed()?;
+        }
         self.sync_clock(false)?;
         let started = self.run_job(line, command)?;
         if started.is_none() {
             self.run_one(line, command)?;
         }
-        self.sync_clock(moved)?;
+        let took = self.sync_clock(moved)?;
+        match took {
+            // a typed move logs what it took, for source to read back
+            Some(ms) if typed => self.log.push(&format!("took {ms}ms")),
+            // a line read from a file takes no time but what it says
+            _ if !typed => self.forget_elapsed()?,
+            _ => {}
+        }
         let undo = matches!(command, Command::Move(commands::MoveCommand::Undo));
         self.bots_move(typed && !undo)?;
         Ok(started)
@@ -2459,14 +2469,29 @@ impl Session {
 
     // the clock runs for the player to move, none while it is paused or the
     // game is over or not begun; a clock made for other rules is let go
-    // a move just made is the latest of its player's, for took
-    fn sync_clock(&mut self, moved: bool) -> error::Returns<()> {
+    // the time that has run since the clock last looked is not charged
+    fn forget_elapsed(&mut self) -> error::Returns<()> {
+        if let Some(clock) = &mut self.clock
+            && let Ok(turn) = usize::try_from(clock.timers.turn)
+        {
+            let kept = clock.timers.clocks_ms[turn];
+            clock.timers.set_turn(clock.timers.turn)?;
+            clock.timers.clocks_ms[turn] = kept;
+        }
+        Ok(())
+    }
+
+    // a move just made is the latest of its player's, for took, and what it
+    // took is returned; the clock stops as the game ends
+    fn sync_clock(&mut self, moved: bool) -> error::Returns<Option<i64>> {
         let mover = self.clock_mover();
         let players = self.players.len();
+        let over = self.game_over;
+        let mut took = None;
         if let Some(clock) = &mut self.clock {
             if clock.timers.clocks_ms.len() != players {
                 self.clock = None;
-                return Ok(());
+                return Ok(None);
             }
             let want = if clock.paused { -1 } else { mover };
             if clock.timers.turn != want {
@@ -2476,6 +2501,9 @@ impl Session {
                 if let Ok(done) = usize::try_from(clock.mover) {
                     if moved {
                         clock.last = Some(done);
+                        let spent =
+                            (clock.began[done].0).saturating_sub(clock.timers.clocks_ms[done]);
+                        took = Some(spent.max(0));
                     }
                     // the player who moved gains the increment
                     let ms = &mut clock.timers.clocks_ms[done];
@@ -2494,10 +2522,13 @@ impl Session {
                     }
                     clock.begin(next);
                 }
+                if moved && over && mover < 0 {
+                    clock.paused = true;
+                }
                 clock.mover = mover;
             }
         }
-        Ok(())
+        Ok(took)
     }
 
     // took: the player of the latest move spent ms on it, so that the clock
@@ -2523,7 +2554,7 @@ impl Session {
                     time.saturating_sub(ms).saturating_add(clock.increment_ms);
             }
         }
-        self.sync_clock(false)
+        self.sync_clock(false).map(|_| ())
     }
 
     // the clock command: no argument says each player's time, SECONDS sets
@@ -2572,7 +2603,7 @@ impl Session {
                 }
             }
         }
-        self.sync_clock(false)
+        self.sync_clock(false).map(|_| ())
     }
 
     // a clock for every player, from SECONDS and the flags
@@ -5555,24 +5586,35 @@ impl Session {
                 seconds,
                 flags,
             }) => {
-                return self.clock_command(value.as_deref(), *seconds, flags);
+                self.clock_command(value.as_deref(), *seconds, flags)?;
+                // what shows the times is not a command of the game
+                if value.is_some() || !flags.is_empty() {
+                    self.log.push(line);
+                }
+                return Ok(());
             }
             Command::Move(commands::MoveCommand::Took { time }) => {
-                return self.took_command(*time);
+                self.took_command(*time)?;
+                self.log.push(line);
+                return Ok(());
             }
             Command::Move(commands::MoveCommand::Cp) => {
                 self.clock
                     .as_mut()
                     .ok_or("no clock: clock SECONDS first")?
                     .paused = true;
-                return self.sync_clock(false);
+                self.sync_clock(false)?;
+                self.log.push(line);
+                return Ok(());
             }
             Command::Move(commands::MoveCommand::Cr) => {
                 self.clock
                     .as_mut()
                     .ok_or("no clock: clock SECONDS first")?
                     .paused = false;
-                return self.sync_clock(false);
+                self.sync_clock(false)?;
+                self.log.push(line);
+                return Ok(());
             }
             // the shell's own commands, which main_shell runs
             // quote prints the rest of its line as typed (as main_shell does
@@ -11011,6 +11053,41 @@ pub(crate) mod tests {
         let clock = session.clock.as_ref().unwrap();
         assert_eq!(clock.bank_ms[1], 56000);
         assert_eq!(clock.timers.clocks_ms[1], 10000);
+    }
+
+    // a typed move logs what it took, and source reads the log back into the
+    // same clock; the game's end holds the clock
+    #[test]
+    fn the_clock_logs_what_moves_took_and_reads_it_back() {
+        let mut first = session();
+        run(&mut first, "new").unwrap();
+        run(&mut first, "clock 100 --increment 7").unwrap();
+        run(&mut first, "play pass").unwrap();
+        let lines = first.log.lines().map(String::from).collect::<Vec<_>>();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[1], "clock 100 --increment 7");
+        assert!(lines[3].starts_with("took ") && lines[3].ends_with("ms"));
+        let mut second = session();
+        for line in &lines {
+            replay(&mut second, line).unwrap();
+        }
+        let (a, b) = (
+            first.clock.as_ref().unwrap(),
+            second.clock.as_ref().unwrap(),
+        );
+        assert_eq!(a.timers.clocks_ms[0], b.timers.clocks_ms[0]);
+        assert!(near(b.timers.clocks_ms[1], 100000));
+        // a move with no took line costs nothing
+        let mut third = session();
+        for line in &lines[..3] {
+            replay(&mut third, line).unwrap();
+        }
+        let clock = third.clock.as_ref().unwrap();
+        assert!(near(clock.timers.clocks_ms[0], 107000));
+        for _ in 0..5 {
+            run(&mut first, "play pass").unwrap();
+        }
+        assert!(first.game_over && first.clock.as_ref().unwrap().paused);
     }
 
     // a line as typed
