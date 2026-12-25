@@ -1168,7 +1168,7 @@ mod tests {
         assert_eq!(format!("[{:^6}]", column(27).unwrap()), "[  AB  ]");
         assert_eq!(format!("[{:>4.1}]", column(27).unwrap()), "[   A]");
         assert_eq!(
-            format!("[{:*<12}]", MsPrinter { ms: -61_001 }),
+            format!("[{:*<12}]", MsPrinter { ms: -61001 }),
             "[-01:01.001**]"
         );
         let game_config = game_config::make_english_game_config();
@@ -1200,8 +1200,8 @@ mod tests {
         game_state.players[1].score = equity::Points::new(412).scaled();
         game_state.players[1].rack = vec![5, 5];
         let mut game_timers = game_timers::GameTimers::new(2);
-        game_timers.clocks_ms[0] = 1_234_567;
-        game_timers.clocks_ms[1] = -61_001;
+        game_timers.clocks_ms[0] = 1234567;
+        game_timers.clocks_ms[1] = -61001;
         let text = GameStatePrinter::new(&game_config, &game_state, Some(&game_timers))
             .unwrap()
             .to_string();
