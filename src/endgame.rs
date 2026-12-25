@@ -10345,11 +10345,6 @@ where
         (self.endgames, self.nodes)
     }
 
-    pub fn searched_on_every_thread(&self) -> (u64, u64) {
-        let (endgames, nodes) = self.state.others;
-        (self.endgames + endgames, self.nodes + nodes)
-    }
-
     // the splits each move is valued over, and the deals giving them
     #[inline(always)]
     pub fn splits(&self) -> (usize, BigInt) {
