@@ -1107,6 +1107,30 @@ impl Clock {
         Ok(text)
     }
 
+    // the milliseconds until player i's clock next changes state: the turn
+    // allowance ending (the bank starts to be used), the time reaching zero
+    // (overtime starts, or a loss at zero), each step of the penalty (a minute
+    // or a second, or part of one, more), and the maximum overtime passed (a
+    // loss); zero or less where the change is now or has been, and none where
+    // no change is ahead
+    fn deadline(&self, i: usize, now: std::time::Instant) -> error::Returns<Option<i64>> {
+        let (main, bank) = self.left(i, now)?;
+        if self.turn_ms.is_some() && main > 0 {
+            return Ok(Some(main));
+        }
+        let pool = bank.unwrap_or(main);
+        if pool > 0 {
+            return Ok(Some(pool));
+        }
+        if self.loss_at_zero {
+            return Ok(Some(pool));
+        }
+        let over = pool.saturating_neg();
+        let max = self.max_over_ms.map(|max| max.saturating_sub(over));
+        let step = self.penalty.map(|(_, unit)| (unit - over % unit) % unit);
+        Ok(max.into_iter().chain(step).min())
+    }
+
     // player i's time left: the main time (or the turn's allowance, none
     // once it is spent), and the bank, drawn on past the allowance
     fn left(&self, i: usize, now: std::time::Instant) -> error::Returns<(i64, Option<i64>)> {
@@ -1674,7 +1698,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "clock [PLAYER] [SECONDS]",
-                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; every time is a number of seconds, or pieces such as 1h30m, 5d, or 1.5s (d, h, m, s, ms, and up to three decimals on s) written together; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long; --penalty POINTS --per minute|second counts POINTS for each minute or second, or part of one, past zero (shown, never taken off a score); --max-overtime SECONDS makes a player lose on time past that much overtime; --loss-at-zero makes a player lose on time on reaching zero, with no overtime",
+                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; every time is a number of seconds, or pieces such as 1h30m, 5d, or 1.5s (d, h, m, s, ms, and up to three decimals on s) written together; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long; --penalty POINTS --per minute|second counts POINTS for each minute or second, or part of one, past zero (shown, never taken off a score); --max-overtime SECONDS makes a player lose on time past that much overtime; --loss-at-zero makes a player lose on time on reaching zero, with no overtime; a bot that sims or solves thinks for the time to the clock's next change (the turn's time ending, so the bank starts; the time reaching zero, so overtime or a loss at zero starts; each step of a penalty; the maximum overtime) shared by the tiles not yet played, and plays its quick move at once with none",
             ),
             (
                 "left [PLAYER] TIME",
@@ -7697,7 +7721,7 @@ impl Session {
     // threads, and the tilt is drawn from that seed too. Once the bag is
     // empty, a bot that solves plays the solved endgame's move, and one
     // handing over to another picker picks as that one does
-    fn bot_move(
+    fn bot_move_within(
         &mut self,
         bot: &move_picker::BotArgs,
         (win_pct_table, positional): &BotFiles,
@@ -7902,6 +7926,47 @@ impl Session {
             )?;
         }
         Ok(self.move_generator.plays[0].play.clone())
+    }
+
+    // the milliseconds a bot may think about its move: the player to move's
+    // clock's deadline shared by the tiles not yet played (the bag and the
+    // racks, at least one); none with no clock or no change ahead
+    fn bot_budget(&self) -> Option<i64> {
+        let clock = self.clock.as_ref()?;
+        let turn = self.state.turn as usize;
+        let deadline = clock.deadline(turn, std::time::Instant::now()).ok()??;
+        let racks = (self.state.players.iter()).map(|player| player.rack.len());
+        let unplayed = self.state.bag.len() + racks.sum::<usize>();
+        Some(deadline / i64::try_from(unplayed.max(1)).ok()?)
+    }
+
+    // a bot's move, within its budget from the clock, if there is one: the
+    // bot's own time budget (--time-ms) or that, the smaller; with none left,
+    // the hasty picker's move at once; a picker that neither sims nor solves
+    // is as it was
+    fn bot_move(
+        &mut self,
+        bot: &move_picker::BotArgs,
+        files: &BotFiles,
+    ) -> error::Returns<movegen::Play> {
+        let searches = bot.simmer() || bot.solves();
+        let Some(budget) = self.bot_budget().filter(|_| searches) else {
+            return self.bot_move_within(bot, files);
+        };
+        let Some(budget) = u64::try_from(budget)
+            .ok()
+            .and_then(std::num::NonZeroU64::new)
+        else {
+            writeln!(
+                self.out(),
+                "player {}: no time before the clock changes, playing the quick move",
+                self.state.turn as usize + 1
+            )?;
+            return self.bot_move_within(&move_picker::BotArgs::hasty(), &(None, None));
+        };
+        let mut limited = bot.clone();
+        limited.time_ms = Some(bot.time_ms.map_or(budget, |own| own.min(budget)));
+        self.bot_move_within(&limited, files)
     }
 
     // the position shown with each other player's rack topped up from the bag
@@ -11311,6 +11376,86 @@ pub(crate) mod tests {
         assert_eq!(lines.len(), 2, "{shown}");
         assert!(lines[0].contains(" clock 01:30") || lines[0].contains(" clock 01:29"));
         assert!(lines[1].contains(" clock 01:30") || lines[1].contains(" clock 01:29"));
+    }
+
+    // a clock's deadline is the time to its next state change
+    #[test]
+    fn a_clock_deadline_is_the_time_to_its_next_change() {
+        let now = std::time::Instant::now();
+        let clock_at = |ms: i64| {
+            let mut clock = Clock::new(2, -1);
+            clock.timers.clocks_ms[0] = ms;
+            clock
+        };
+        let deadline = |clock: &Clock| clock.deadline(0, now).unwrap();
+        // plain, and with an increment: the time reaching zero
+        let mut clock = clock_at(50000);
+        assert_eq!(deadline(&clock), Some(50000));
+        clock.increment_ms = 7000;
+        assert_eq!(deadline(&clock), Some(50000));
+        // plain, past zero with no penalty and no loss: none ahead
+        assert_eq!(deadline(&clock_at(-5)), None);
+        // turn and bank: the allowance, then the bank, then none
+        let mut clock = clock_at(3000);
+        clock.turn_ms = Some(10000);
+        clock.bank_ms = vec![8000, 8000];
+        assert_eq!(deadline(&clock), Some(3000));
+        clock.timers.clocks_ms[0] = -2000;
+        assert_eq!(deadline(&clock), Some(6000));
+        clock.timers.clocks_ms[0] = -9000;
+        assert_eq!(deadline(&clock), None);
+        // overtime by the minute, with a maximum: the next step or the loss
+        let mut clock = clock_at(-90000);
+        clock.penalty = Some((5, 60000));
+        clock.max_over_ms = Some(600000);
+        assert_eq!(deadline(&clock), Some(30000));
+        clock.timers.clocks_ms[0] = -60000;
+        assert_eq!(deadline(&clock), Some(0));
+        clock.timers.clocks_ms[0] = 4000;
+        assert_eq!(deadline(&clock), Some(4000));
+        clock.timers.clocks_ms[0] = -599900;
+        assert_eq!(deadline(&clock), Some(100));
+        clock.timers.clocks_ms[0] = -610000;
+        assert_eq!(deadline(&clock), Some(-10000));
+        // by the second
+        let mut clock = clock_at(-1500);
+        clock.penalty = Some((1, 1000));
+        assert_eq!(deadline(&clock), Some(500));
+        // a maximum alone
+        let mut clock = clock_at(-1000);
+        clock.max_over_ms = Some(5000);
+        assert_eq!(deadline(&clock), Some(4000));
+        // loss at zero: the zero, then a loss
+        let mut clock = clock_at(7000);
+        clock.loss_at_zero = true;
+        assert_eq!(deadline(&clock), Some(7000));
+        clock.timers.clocks_ms[0] = -50;
+        assert_eq!(deadline(&clock), Some(-50));
+    }
+
+    // a bot thinks for the clock's deadline shared by the tiles unplayed
+    #[test]
+    fn a_bot_plays_within_the_clock_deadline() {
+        let long = move_picker::BotArgs {
+            time_ms: std::num::NonZeroU64::new(2000),
+            ..sim_bot(100000)
+        };
+        let mut session = session();
+        run(&mut session, "new 7").unwrap();
+        assert_eq!(session.bot_budget(), None);
+        run(&mut session, "clock 100 --loss-at-zero").unwrap();
+        run(&mut session, "cp").unwrap();
+        session.clock.as_mut().unwrap().timers.clocks_ms[0] = 20000;
+        let budget = session.bot_budget().unwrap();
+        assert!(0 < budget && budget < 20000, "{budget}");
+        let began = std::time::Instant::now();
+        session.bot_move(&long, &(None, None)).unwrap();
+        assert!(began.elapsed() < std::time::Duration::from_millis(1500));
+        // the change is now: the quick move at once
+        session.clock.as_mut().unwrap().timers.clocks_ms[0] = 0;
+        let began = std::time::Instant::now();
+        session.bot_move(&long, &(None, None)).unwrap();
+        assert!(began.elapsed() < std::time::Duration::from_millis(500));
     }
 
     // a line as typed
