@@ -47,25 +47,6 @@ fn empty_label_at(
     }
 }
 
-#[inline(always)]
-pub fn board_label<'a>(
-    alphabet: &'a alphabet::Alphabet,
-    board_layout: &board_layout::BoardLayout,
-    board_tiles: &'a [u8],
-    row: i8,
-    col: i8,
-) -> error::Returns<&'a str> {
-    let index = board_layout.dim().at_row_col(row, col)?;
-    let tile = *board_tiles
-        .get(index)
-        .ok_or("coordinate is outside the board tiles")?;
-    if let Some(label) = alphabet.of_board(tile) {
-        Ok(label)
-    } else {
-        empty_label(board_layout, row, col)
-    }
-}
-
 // where a padded display's text goes: counted, its printed width found, or
 // written to the formatter; either way no more than limit characters of it,
 // the formatter's precision
