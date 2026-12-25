@@ -388,8 +388,8 @@ mod tests {
             acc.record(50, 7, 7, 0, v).unwrap();
         }
         let t = acc.finalize().unwrap();
-        assert!((t.get(999_999, 50, 7, 7).unwrap() - 1.0).abs() < EPS);
-        assert!((t.get(-999_999, 50, 7, 7).unwrap() - 0.0).abs() < EPS);
+        assert!((t.get(999999, 50, 7, 7).unwrap() - 1.0).abs() < EPS);
+        assert!((t.get(-999999, 50, 7, 7).unwrap() - 0.0).abs() < EPS);
 
         assert!(
             (t.get(30, 50, 7, 7).unwrap() - 0.875).abs() < EPS,
