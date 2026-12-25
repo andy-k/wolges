@@ -720,6 +720,17 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         Ok(stepped)
     }
 
+    // the candidate of the play held rolled out on the iterations the sim ran
+    // that it did not, on the same draws as any candidate of the sim's, up to
+    // the sim's iterations; the number rolled out, none if the play is no
+    // candidate
+    pub fn top_up(&mut self, held: &HeldPlay) -> error::Returns<Option<u64>> {
+        let Some(stream) = self.candidates().find(|c| held.is(c)).map(|c| c.stream_id) else {
+            return Ok(None);
+        };
+        self.engine.top_up_stream(&self.plays, stream)
+    }
+
     // the plies each rollout plays (none: every ply to the game's end), or
     // what the opponent holds, each as new takes it, changed if given: the
     // results so far kept, the change counting from the next iteration on
