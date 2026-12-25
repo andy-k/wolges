@@ -199,33 +199,33 @@ fn rollout_objective<
 #[inline]
 fn normal_quantile(p: f64) -> f64 {
     const A: [f64; 6] = [
-        -3.969_683_028_665_376e1,
-        2.209_460_984_245_205e2,
-        -2.759_285_104_469_687e2,
-        1.383_577_518_672_69e2,
-        -3.066_479_806_614_716e1,
-        2.506_628_277_459_239,
+        -3.969683028665376e1,
+        2.209460984245205e2,
+        -2.759285104469687e2,
+        1.38357751867269e2,
+        -3.066479806614716e1,
+        2.506628277459239,
     ];
     const B: [f64; 5] = [
-        -5.447_609_879_822_406e1,
-        1.615_858_368_580_409e2,
-        -1.556_989_798_598_866e2,
-        6.680_131_188_771_972e1,
-        -1.328_068_155_288_572e1,
+        -5.447609879822406e1,
+        1.615858368580409e2,
+        -1.556989798598866e2,
+        6.680131188771972e1,
+        -1.328068155288572e1,
     ];
     const C: [f64; 6] = [
-        -7.784_894_002_430_293e-3,
-        -3.223_964_580_411_365e-1,
-        -2.400_758_277_161_838,
-        -2.549_732_539_343_734,
-        4.374_664_141_464_968,
-        2.938_163_982_698_783,
+        -7.784894002430293e-3,
+        -3.223964580411365e-1,
+        -2.400758277161838,
+        -2.549732539343734,
+        4.374664141464968,
+        2.938163982698783,
     ];
     const D: [f64; 4] = [
-        7.784_695_709_041_462e-3,
-        3.224_671_290_700_398e-1,
-        2.445_134_137_142_996,
-        3.754_408_661_907_416,
+        7.784695709041462e-3,
+        3.224671290700398e-1,
+        2.445134137142996,
+        3.754408661907416,
     ];
     const P_LOW: f64 = 0.02425;
     let tail = |q: f64| {
@@ -1700,7 +1700,7 @@ impl<
             let cost = PRUNE_CADENCE as f64 * field;
             if field == in_play {
                 let complete_looks = left.max(0.0) / cost;
-                if !(0.0..2.0_f64.powi(u64::BITS as i32)).contains(&complete_looks) {
+                if !(0.0..2.0f64.powi(u64::BITS as i32)).contains(&complete_looks) {
                     crate::return_error!(format!(
                         "rollout budget is out of range: {rollouts_left}"
                     ));
@@ -5586,10 +5586,10 @@ mod tests {
         // values of 1.7 sqrt(ln ln 2n + 0.72 ln(5.2 / alpha)) worked out apart
         // from this code
         for (iterations, alpha, z) in [
-            (16, 0.05, 3.640_892_996_146_262_4),
-            (1000, 0.05, 3.940_271_585_734_935),
-            (87057, 0.05, 4.106_291_666_114_815),
-            (1000, 0.01, 4.344_497_505_758_632),
+            (16, 0.05, 3.6408929961462624),
+            (1000, 0.05, 3.940271585734935),
+            (87057, 0.05, 4.106291666114815),
+            (1000, 0.01, 4.344497505758632),
         ] {
             assert!(
                 (stitched_z(iterations, alpha) - z).abs() < 1e-12,
@@ -5865,10 +5865,10 @@ mod tests {
     #[inline]
     fn student_t_matches_known_values() {
         for (p, df, t) in [
-            (0.975, 15.0, 2.131_449_545_559),
-            (0.9995, 15.0, 4.072_765_195_915),
-            (0.975, 63.0, 1.998_340_542_520),
-            (0.9999, 255.0, 3.773_802_433_763),
+            (0.975, 15.0, 2.131449545559),
+            (0.9995, 15.0, 4.072765195915),
+            (0.975, 63.0, 1.998340542520),
+            (0.9999, 255.0, 3.773802433763),
         ] {
             let found = student_t_of_normal_by_abramowitz_stegun_26_7_5(normal_quantile(p), df);
             assert!((found - t).abs() / t < 1e-3, "{p} {df}: {found}");
@@ -5989,10 +5989,10 @@ mod tests {
     fn normal_quantile_matches_known_values() {
         for (p, z) in [
             (0.5, 0.0),
-            (0.975, 1.959_963_984_540_054),
-            (0.99, 2.326_347_874_040_841),
-            (0.001, -3.090_232_306_167_813),
-            (0.0001, -3.719_016_485_455_709),
+            (0.975, 1.959963984540054),
+            (0.99, 2.326347874040841),
+            (0.001, -3.090232306167813),
+            (0.0001, -3.719016485455709),
         ] {
             assert!(
                 (normal_quantile(p) - z).abs() < 1e-8,
@@ -6006,7 +6006,7 @@ mod tests {
         assert!(3.1 < z && z < 3.2, "{z}");
         assert!((z_among(z, 2) - z).abs() < 1e-8, "{}", z_among(z, 2));
         assert!((z_among(z, 16) - paired_z_among(1000, 16)).abs() < 1e-8);
-        assert!((z_among(1.959_963_984_540_054, 1) - 1.959_963_984_540_054).abs() < 1e-8);
+        assert!((z_among(1.959963984540054, 1) - 1.959963984540054).abs() < 1e-8);
         let z = paired_z_among(1000, 16);
         assert!((z + normal_quantile(0.05 / (62.0 * 15.0))).abs() < 1e-12);
     }
@@ -6615,7 +6615,7 @@ mod tests {
     #[test]
     #[inline]
     fn a_late_graph_pays_by_the_budget_and_the_blanks_and_over_threads_by_the_share() {
-        for (budget, most) in [(16, 11), (100, 15), (1000, 22), (1_000_000, 24)] {
+        for (budget, most) in [(16, 11), (100, 15), (1000, 22), (1000000, 24)] {
             assert!(late_graph_pays(most, false, budget, 1), "{budget}");
             assert!(!late_graph_pays(most + 1, false, budget, 1), "{budget}");
             assert!(late_graph_pays(most - 7, true, budget, 1), "{budget}");
@@ -6626,7 +6626,7 @@ mod tests {
             (1000, 4, 16),
             (1000, 8, 11),
             (3000, 8, 18),
-            (1_000_000, 8, 27),
+            (1000000, 8, 27),
         ] {
             let at = |bag, blank| late_graph_pays(bag, blank, budget, threads);
             assert!(at(most, false), "{budget} {threads}");
@@ -7039,8 +7039,8 @@ mod tests {
         let dim = game_config.board_layout().dim();
         let board_tiles = vec![0u8; dim.rows as usize * dim.cols as usize];
         let mut plays = vec![
-            place(5_000, true, 7, 7, &[1, 20], 4),
-            place(5_000, false, 7, 7, &[1, 20], 4),
+            place(5000, true, 7, 7, &[1, 20], 4),
+            place(5000, false, 7, 7, &[1, 20], 4),
         ];
         PositionalTerm::new(Vec::new())
             .unwrap()
@@ -7065,12 +7065,12 @@ mod tests {
         let dim = game_config.board_layout().dim();
         let board_tiles = vec![0u8; dim.rows as usize * dim.cols as usize];
         let plays = [
-            (20_000, false, 6, &[1, 20, 5][..]),
-            (19_800, false, 7, &[1, 20][..]),
-            (19_600, true, 7, &[1, 20][..]),
-            (19_400, false, 3, &[1, 20, 5, 1, 20][..]),
-            (18_500, false, 1, &[1, 20, 5, 1, 20, 5, 1][..]),
-            (18_000, true, 1, &[1, 20, 5, 1, 20, 5, 1][..]),
+            (20000, false, 6, &[1, 20, 5][..]),
+            (19800, false, 7, &[1, 20][..]),
+            (19600, true, 7, &[1, 20][..]),
+            (19400, false, 3, &[1, 20, 5, 1, 20][..]),
+            (18500, false, 1, &[1, 20, 5, 1, 20, 5, 1][..]),
+            (18000, true, 1, &[1, 20, 5, 1, 20, 5, 1][..]),
         ]
         .into_iter()
         .map(|(equity, down, idx, word)| place(equity, down, 7, idx, word, 18))
@@ -7549,8 +7549,8 @@ mod tests {
         game_state.players[1 - mover].rack = vec![5]; // E
         // the best keeps the T; the next goes out for 8, and twice the E's 1
         let plays = [
-            place(30_000, false, 7, 7, &[1], 20),
-            place(20_000, false, 7, 7, &[1, 20], 8),
+            place(30000, false, 7, 7, &[1], 20),
+            place(20000, false, 7, 7, &[1, 20], 8),
         ];
         for (behind, want) in [(9, Some(1)), (10, None), (11, None)] {
             game_state.players[mover].score = equity::Equity::new(100 * equity::SCALE);
@@ -7659,7 +7659,7 @@ mod tests {
             ])
         );
         let (rows, cols) = zone_lanes(dim, &fp.zone).unwrap();
-        assert_eq!((rows, cols), (0b1_1110_0000, 0b1011_1000));
+        assert_eq!((rows, cols), (0b111100000, 0b10111000));
         assert!(fp.on(0, 1 << 4) && !fp.on(!0, !(1 << 4)));
         // AT along row 0 from its corner, on the empty board: nothing past the
         // edges
@@ -8759,15 +8759,15 @@ mod tests {
         let board_tiles = vec![0u8; dim.rows as usize * dim.cols as usize];
         let term = PositionalTerm::parse("2 1 1 -5\n").unwrap();
         let exchange = movegen::ValuedMove {
-            equity: equity::Equity::new(12_000),
+            equity: equity::Equity::new(12000),
             play: movegen::Play::Exchange {
                 tiles: [5u8][..].into(),
             },
         };
         let mut plays = vec![
             exchange.clone(),
-            place(10_000, false, 7, 7, &[1, 20], 4),
-            place(10_000, false, 7, 6, &[1, 20], 4),
+            place(10000, false, 7, 7, &[1, 20], 4),
+            place(10000, false, 7, 6, &[1, 20], 4),
         ];
         term.add_to(
             &game_config,
@@ -8776,8 +8776,8 @@ mod tests {
             &mut Scratch::new(&game_config),
         )
         .unwrap();
-        assert!(plays[0] == place(15_000, false, 7, 6, &[1, 20], 4));
-        assert!(plays[1] == place(15_000, false, 7, 7, &[1, 20], 4));
+        assert!(plays[0] == place(15000, false, 7, 6, &[1, 20], 4));
+        assert!(plays[1] == place(15000, false, 7, 7, &[1, 20], 4));
         assert!(plays[2] == exchange);
         let huge = PositionalTerm::new(vec![((2, 1, 1), i32::MIN)]).unwrap();
         assert!(
