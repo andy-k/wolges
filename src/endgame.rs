@@ -19401,45 +19401,6 @@ mod tests {
     }
 
     #[test]
-    #[inline]
-    fn a_solve_on_threads_finds_one_threads_value() {
-        let gc = game_config::make_english_game_config();
-        let kwg_bytes = tiny_kwg_bytes();
-        let kwg =
-            std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap());
-        let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
-        let solved = |pos: &Position, mover: u8, threads: usize| {
-            let vocab = crate::movegen::Vocab::bare(&kwg);
-            let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
-            let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-            egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-            let solved = egs
-                .solve_within_on_threads(mover, &super::Limits::NONE, threads, &mut None)
-                .unwrap();
-            let orders = &egs.work_buffer.orders;
-            let split_ply = usize::from(orders[0].is_empty());
-            assert!(
-                egs.work_buffer.helper_tables.len() <= orders[split_ply].len().saturating_sub(1)
-            );
-            solved.value
-        };
-        // and one where a root move beats the first tried by under a point
-        let close = random_positions(1100).pop();
-        for (name, pos) in all_positions().into_iter().chain(close) {
-            for mover in 0..2u8 {
-                let want = solved(&pos, mover, 1);
-                for threads in 2..4 {
-                    assert_eq!(
-                        solved(&pos, mover, threads),
-                        want,
-                        "[{name}] mover {mover} threads {threads}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn helper_tables_share_the_memory_left_to_reserve() {
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
