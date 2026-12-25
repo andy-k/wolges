@@ -8,8 +8,8 @@ use crate::endgame_watch;
 use crate::streams::Streams as _;
 use crate::{
     alphabet, census, display, endgame, equity, error, fash, game_config, game_state, infer,
-    inferred, klv, kwg, move_filter, move_picker, movegen, notation, parallelism, play_scorer,
-    racks, simmer, text, win_pct, word_anagrams,
+    inferred, klv, kwg, move_filter, move_picker, movegen, notation, opponent, parallelism,
+    play_scorer, racks, simmer, text, win_pct, word_anagrams,
 };
 use rand::{RngExt, SeedableRng};
 use std::io::Write;
@@ -8589,9 +8589,10 @@ impl Session {
             let mut leaves = std::mem::take(&mut self.kept_scratch);
             let kept = (self.kept_leaves_into(&mut leaves))
                 .and_then(|()| self.faced_packed(&mut leaves, None).map(|_| ()));
+            let mut left = Vec::new();
             for i in 0..leaves.len() {
                 let (leave, weight) = (leaves.leave(i), leaves.weight(i));
-                if weight > 0.0 && holds_known(leave, &known) {
+                if weight > 0.0 && opponent::holds_known(leave, &known, &mut left) {
                     held.push((leave.to_vec(), weight));
                 }
             }
@@ -11182,16 +11183,6 @@ fn among_unseen(leave: &[u8], unseen: &[u8], left: &mut Vec<u8>) -> bool {
             }
             _ => false,
         })
-}
-
-// whether a leave holds every tile known, as many of each
-fn holds_known(leave: &[u8], known: &[u8]) -> bool {
-    let mut left = leave.to_vec();
-    known.iter().all(|&tile| {
-        (left.iter().position(|&t| t == tile))
-            .map(|at| left.swap_remove(at))
-            .is_some()
-    })
 }
 
 // draw a dealt rack up to full from the bag (never past full)
@@ -13840,7 +13831,11 @@ pub mod tests {
         let (kept, packed) = session.sim_leaves().unwrap();
         assert!(packed.is_empty());
         assert!(!kept.is_empty());
-        assert!(kept.iter().all(|(leave, _)| holds_known(leave, &[5, 5, 5])));
+        assert!(kept.iter().all(|(leave, _)| opponent::holds_known(
+            leave,
+            &[5, 5, 5],
+            &mut Vec::new()
+        )));
         let mut simmer = simmer::Simmer::new(
             &session.game_config,
             simmer::RolloutPolicy {
@@ -13919,7 +13914,10 @@ pub mod tests {
             let state = simmer.prepared_state();
             let mut rack = state.players[0].rack.clone();
             assert_eq!(rack.len(), 7, "{rack:?}");
-            assert!(holds_known(&rack, &[1, 20]), "{rack:?}");
+            assert!(
+                opponent::holds_known(&rack, &[1, 20], &mut Vec::new()),
+                "{rack:?}"
+            );
             assert_eq!(state.players[1].rack.len(), 7);
             assert_eq!(state.bag.len(), filled.bag.len());
             rack.sort_unstable();
