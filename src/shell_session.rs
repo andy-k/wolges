@@ -6824,6 +6824,7 @@ impl Session {
             self.last_play(),
         )?;
         let turn = self.state.turn as usize;
+        let now = std::time::Instant::now();
         for (i, player) in self.state.players.iter().enumerate() {
             write!(out, "player {} {} (", i + 1, self.nickname(i))?;
             match &self.players[i] {
@@ -6834,6 +6835,10 @@ impl Session {
             write!(out, "): {}", player.score.descaled())?;
             if !player.rack.is_empty() {
                 write!(out, " {}", self.rack_shown(i, &player.rack))?;
+            }
+            // the clock, where one is set, as the clock command says it
+            if let Some(clock) = &self.clock {
+                write!(out, " clock {}", clock.said(i, now)?)?;
             }
             writeln!(
                 out,
@@ -11283,6 +11288,29 @@ pub(crate) mod tests {
         run(&mut first, "took 9 5s").unwrap_err();
         run(&mut first, "left 1 90s").unwrap();
         assert_eq!(first.clock.as_ref().unwrap().timers.clocks_ms[0], 90000);
+    }
+
+    // the board's player lines carry each player's clock while one is set,
+    // and are as they were with none
+    #[test]
+    fn the_board_shows_the_clock_only_while_one_is_set() {
+        let (mut session, said) = printing();
+        session.prompt_shown(true);
+        run(&mut session, "new").unwrap();
+        said.lock().unwrap().clear();
+        run(&mut session, "board").unwrap();
+        let plain = said.lock().unwrap().concat();
+        assert!(!plain.contains("clock"), "{plain}");
+        run(&mut session, "clock 90 --turn 0 --bank 5").unwrap_err();
+        run(&mut session, "clock 90").unwrap();
+        said.lock().unwrap().clear();
+        run(&mut session, "board").unwrap();
+        let shown = said.lock().unwrap().concat();
+        let lines = shown.lines().filter(|line| line.starts_with("player "));
+        let lines = lines.collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2, "{shown}");
+        assert!(lines[0].contains(" clock 01:30") || lines[0].contains(" clock 01:29"));
+        assert!(lines[1].contains(" clock 01:30") || lines[1].contains(" clock 01:29"));
     }
 
     // a line as typed
