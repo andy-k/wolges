@@ -236,12 +236,30 @@ pub(crate) struct ClockFlags {
     pub(crate) turn: Option<u64>,
     #[arg(long, value_name = "SECONDS")]
     pub(crate) bank: Option<u64>,
+    #[arg(long, value_name = "POINTS")]
+    pub(crate) penalty: Option<u32>,
+    #[arg(long, value_name = "minute|second")]
+    pub(crate) per: Option<ClockPer>,
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) max_overtime: Option<u64>,
+}
+
+// what a clock's penalty is counted by, each one or part of one past zero
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum ClockPer {
+    Minute,
+    Second,
 }
 
 impl ClockFlags {
     // whether none was given
     pub(crate) fn is_empty(&self) -> bool {
-        self.increment.is_none() && self.turn.is_none() && self.bank.is_none()
+        self.increment.is_none()
+            && self.turn.is_none()
+            && self.bank.is_none()
+            && self.penalty.is_none()
+            && self.per.is_none()
+            && self.max_overtime.is_none()
     }
 }
 
