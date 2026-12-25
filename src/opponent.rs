@@ -110,11 +110,11 @@ pub enum OpponentLeaves {
 
 // what is known of the opponent's rack: tiles known to be on it, leaves they
 // may have kept (each with its weight), and an inference (with the number it
-// is known by, for a refusal), never both of the last two
+// is known by, if it has one, for a refusal), never both of the last two
 pub struct OpponentRack<'a> {
     pub known: Vec<u8>,
     pub kept: Vec<(Vec<u8>, f64)>,
-    pub inferred: Option<(u32, &'a inferred::Inferred)>,
+    pub inferred: Option<(Option<u32>, &'a inferred::Inferred)>,
 }
 
 // what the opponent may hold from what is known of their rack: an inference's
@@ -145,9 +145,12 @@ pub fn opponent_leaves(
     if let Some(racks) = &inferred.racks
         && (racks.pool() != unseen || racks.rack_size() != opponent_rack)
     {
-        return_error!(format!(
-            "inferred: inference {number}'s racks are of other tiles unseen or another rack's size"
-        ));
+        return_error!(match number {
+            Some(number) => format!(
+                "inferred: inference {number}'s racks are of other tiles unseen or another rack's size"
+            ),
+            None => "inferred: its racks are of other tiles unseen or another rack's size".into(),
+        });
     }
     let leaves = &inferred.leaves;
     let mut left = vec![0u8; unseen.len()];
@@ -282,7 +285,7 @@ mod tests {
         let both = OpponentRack {
             known: Vec::new(),
             kept: vec![(vec![A], 1.0)],
-            inferred: Some((3, &none)),
+            inferred: Some((Some(3), &none)),
         };
         assert_eq!(
             opponent_leaves(both, 7, &unseen())

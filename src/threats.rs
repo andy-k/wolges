@@ -2139,7 +2139,7 @@ mod tests {
         let inferred = opponent::OpponentRack {
             known: Vec::new(),
             kept: Vec::new(),
-            inferred: Some((1, &none)),
+            inferred: Some((Some(1), &none)),
         };
         let mut threats = asked.threats(inferred, None, 0).unwrap();
         let mut dealt = asked.threats(nothing_known(), None, 0).unwrap();

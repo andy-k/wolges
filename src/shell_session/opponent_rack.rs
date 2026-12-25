@@ -118,7 +118,7 @@ impl Session {
             let rack = opponent::OpponentRack {
                 known,
                 kept: told.kept.unwrap_or_default(),
-                inferred: Some((n as u32, &made)),
+                inferred: Some((Some(n as u32), &made)),
             };
             return match opponent::opponent_leaves(rack, opponent_rack, unseen)? {
                 opponent::OpponentLeaves::Listed(listed) => packed(&listed, leaves),
