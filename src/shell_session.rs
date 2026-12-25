@@ -1072,13 +1072,13 @@ impl Clock {
     // has come to (never applied to a score), and whether it loses on time
     fn said(&self, i: usize, now: std::time::Instant) -> error::Returns<String> {
         let (main, bank) = self.left(i, now)?;
-        let mut text = clock_text(main);
+        let mut text = clock_time_text(main);
         if let Some(bank) = bank {
-            text = format!("{text} bank {}", clock_text(bank));
+            text = format!("{text} bank {}", clock_time_text(bank));
         }
         let over = bank.unwrap_or(main).min(0).unsigned_abs();
         if self.penalty.is_some() || self.max_over_ms.is_some() {
-            text = format!("{text} over {}", clock_text(i64::try_from(over)?));
+            text = format!("{text} over {}", clock_time_text(i64::try_from(over)?));
         }
         if let Some((points, unit)) = self.penalty {
             let owed = over
@@ -1114,11 +1114,38 @@ fn clock_ms(ms: u64) -> error::Returns<i64> {
     i64::try_from(ms).map_err(|_| "too many seconds".into())
 }
 
-// a clock's milliseconds as m:ss, with a leading minus below zero
-fn clock_text(ms: i64) -> String {
-    let seconds = ms.unsigned_abs() / 1000;
+// a clock's milliseconds as a time: tenths of a second (MM:SS.t) up to ten
+// seconds left, rounded up, and below zero for under a second past it,
+// rounded down; else whole seconds, rounded up where time is left and down
+// past zero, as MM:SS, HH:MM:SS from an hour, and D:HH:MM:SS from a day; a
+// minus sign leads a time past zero
+fn clock_time_text(ms: i64) -> String {
     let sign = if ms < 0 { "-" } else { "" };
-    format!("{sign}{}:{:02}", seconds / 60, seconds % 60)
+    let past = ms.unsigned_abs();
+    if ms >= 0 && past <= 10000 || ms < 0 && past < 1000 {
+        let tenths = if ms >= 0 {
+            past.div_ceil(100)
+        } else {
+            past / 100
+        };
+        return format!(
+            "{sign}{:02}:{:02}.{}",
+            tenths / 600,
+            tenths / 10 % 60,
+            tenths % 10
+        );
+    }
+    let s = if ms >= 0 {
+        past.div_ceil(1000)
+    } else {
+        past / 1000
+    };
+    let (d, h, m, s) = (s / 86400, s / 3600 % 24, s / 60 % 60, s % 60);
+    match (d, h) {
+        (0, 0) => format!("{sign}{m:02}:{s:02}"),
+        (0, _) => format!("{sign}{h:02}:{m:02}:{s:02}"),
+        _ => format!("{sign}{d}:{h:02}:{m:02}:{s:02}"),
+    }
 }
 
 pub struct Session {
@@ -10766,11 +10793,49 @@ pub(crate) mod tests {
         (set - 1000..=set).contains(&ms)
     }
 
+    // a time reads in tenths to ten seconds, then by hours and by days
+    #[test]
+    fn a_clock_time_reads_by_the_spec() {
+        let hours = |h: u64, m: u64, s: u64| format!("{h:02}:{m:02}:{s:02}");
+        let days = |d: u64, h: u64, m: u64, s: u64| format!("{d}:{h:02}:{m:02}:{s:02}");
+        for (ms, text) in [
+            (0, "00:00.0".to_string()),
+            (1, "00:00.1".to_string()),
+            (100, "00:00.1".to_string()),
+            (101, "00:00.2".to_string()),
+            (9900, "00:09.9".to_string()),
+            (9901, "00:10.0".to_string()),
+            (10000, "00:10.0".to_string()),
+            (10001, "00:11".to_string()),
+            (59580, "01:00".to_string()),
+            (479900, "08:00".to_string()),
+            (3599000, "59:59".to_string()),
+            (3599001, hours(1, 0, 0)),
+            (3600000, hours(1, 0, 0)),
+            (86399000, hours(23, 59, 59)),
+            (86400000, days(1, 0, 0, 0)),
+            (345599000, days(3, 23, 59, 59)),
+            (345600000 - 999, days(4, 0, 0, 0)),
+            (-1, "-00:00.0".to_string()),
+            (-99, "-00:00.0".to_string()),
+            (-100, "-00:00.1".to_string()),
+            (-999, "-00:00.9".to_string()),
+            (-1000, "-00:01".to_string()),
+            (-1001, "-00:01".to_string()),
+            (-1999, "-00:01".to_string()),
+            (-10600, "-00:10".to_string()),
+            (-59700, "-00:59".to_string()),
+            (-3599999, "-59:59".to_string()),
+            (-3600000, format!("-{}", hours(1, 0, 0))),
+            (-86400000, format!("-{}", days(1, 0, 0, 0))),
+        ] {
+            assert_eq!(clock_time_text(ms), text, "{ms}");
+        }
+    }
+
     // the clock shows its times, goes negative, and holds while paused
     #[test]
     fn the_clock_runs_for_the_mover_and_pauses() {
-        assert_eq!(clock_text(100000), "1:40");
-        assert_eq!(clock_text(-61001), "-1:01");
         let mut session = session();
         assert!(run(&mut session, "clock").is_err());
         run(&mut session, "new").unwrap();
@@ -10834,8 +10899,8 @@ pub(crate) mod tests {
         let clock = session.clock.as_mut().unwrap();
         clock.timers.clocks_ms[0] = -61000;
         clock.timers.clocks_ms[1] = -90000;
-        assert_eq!(clock.said(0, now).unwrap(), "-1:01 over 1:01 penalty 10");
-        assert_eq!(clock.said(1, now).unwrap(), "-1:30 over 1:30 penalty 10");
+        assert_eq!(clock.said(0, now).unwrap(), "-01:01 over 01:01 penalty 10");
+        assert_eq!(clock.said(1, now).unwrap(), "-01:30 over 01:30 penalty 10");
         clock.timers.clocks_ms[1] = -90001;
         assert!(clock.said(1, now).unwrap().ends_with(" loses on time"));
         run(&mut session, "clock 10 --penalty 5").unwrap_err();
@@ -10852,8 +10917,8 @@ pub(crate) mod tests {
         let now = std::time::Instant::now();
         let clock = session.clock.as_mut().unwrap();
         clock.timers.clocks_ms[1] = 0;
-        assert_eq!(clock.said(0, now).unwrap(), "0:10");
-        assert_eq!(clock.said(1, now).unwrap(), "0:00 loses on time");
+        assert_eq!(clock.said(0, now).unwrap(), "00:10.0");
+        assert_eq!(clock.said(1, now).unwrap(), "00:00.0 loses on time");
         run(&mut session, "clock 10 --loss-at-zero --max-overtime 5").unwrap_err();
         run(
             &mut session,
