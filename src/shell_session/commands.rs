@@ -215,6 +215,8 @@ pub(crate) enum MoveCommand {
     Line {
         k: usize,
     },
+    #[command(after_help = wolges::flags::TWINS_HELP)]
+    #[command(arg(wolges::twin!(loss_at_zero, "no-loss-at-zero")))]
     Clock {
         #[arg(value_name = "PLAYER|SECONDS")]
         value: Option<u64>,
@@ -242,6 +244,9 @@ pub(crate) struct ClockFlags {
     pub(crate) per: Option<ClockPer>,
     #[arg(long, value_name = "SECONDS")]
     pub(crate) max_overtime: Option<u64>,
+    #[arg(long)]
+    #[arg(overrides_with = "loss_at_zero_twin")]
+    pub(crate) loss_at_zero: bool,
 }
 
 // what a clock's penalty is counted by, each one or part of one past zero
@@ -260,6 +265,7 @@ impl ClockFlags {
             && self.penalty.is_none()
             && self.per.is_none()
             && self.max_overtime.is_none()
+            && !self.loss_at_zero
     }
 }
 
