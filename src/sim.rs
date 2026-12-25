@@ -95,6 +95,7 @@ pub struct SimParams<'a, N: kwg::Node> {
     pub parts: std::num::NonZeroU64,
     pub stratified: bool,
     pub theirs: Option<&'a std::sync::Arc<kwg::Kwg<N>>>,
+    pub pruned: bool, // the lexicon is pruned for this board
 }
 
 // how a step prunes: every so many of the sim's iterations, each running
@@ -268,6 +269,7 @@ where
             parts,
             stratified,
             theirs,
+            pruned,
         } = params;
         self.plays.clear();
         self.engine.clear_candidates();
@@ -368,6 +370,7 @@ where
                 parts,
                 stratified,
                 theirs,
+                pruned,
             },
         )?;
         let mover = &mut game_state.players[turn].rack;
@@ -791,6 +794,7 @@ mod tests {
                 parts: std::num::NonZeroU64::new(parts).ok_or("parts: 0")?,
                 stratified: true,
                 theirs: None,
+                pruned: false,
             },
         )
     }

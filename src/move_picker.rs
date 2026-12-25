@@ -584,7 +584,7 @@ pub struct Simmer<
     rollout_klv: std::sync::Arc<klv::Klv<L>>,
     late_graph: Option<LateGraph>,
     late_board: Box<[u8]>, // the board the late graph was pruned for
-    late_prune: LatePrune, // what each late graph is pruned with
+    late_prune: LatePrune<G, JUMPS, ANY_SIDE>, // what each late graph is pruned with
     memory: Option<endgame::MemoryLimit>, // what the program stays within
     pause: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(not(target_family = "wasm"))]
@@ -609,8 +609,8 @@ pub struct Simmer<
 // the generator (made at its first use), the words, the builder, the graph of
 // no late graph, whose nodes the next one is made in, and the tables of no
 // late graph and the scratch, in whose memory the next one's are built
-struct LatePrune {
-    generator: Option<movegen::KurniaMoveGenerator>,
+struct LatePrune<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
+    generator: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
     words: Vec<bites::Bites>,
     builder: build::Builder,
     spare: Option<std::sync::Arc<kwg::Kwg<kwg::Node24>>>,
@@ -1294,6 +1294,7 @@ pub struct Opening<'o, N: kwg::Node> {
     pub parts: std::num::NonZeroU64,
     pub stratified: bool,
     pub theirs: Option<&'o std::sync::Arc<kwg::Kwg<N>>>,
+    pub pruned: bool,
 }
 
 // at a look, budget the decision's, at iterations: each candidate behind the
@@ -3962,13 +3963,14 @@ where
 
     // the simmer prepared on the position, the leaves the opponent may hold
     // listed and packed, every player but the mover's passing in the rollouts
-    // if so, and the late graph built where it pays
+    // if so, and the late graph built where it pays, unless the lexicon is
+    // pruned for the board already
     #[inline]
     fn prepare_decision(
         &mut self,
         game_state: &game_state::GameState,
         (kept_leaves, packed): (&[(Vec<u8>, f64)], &[simmer::KeptLeaves]),
-        opponents_pass: bool,
+        (opponents_pass, pruned): (bool, bool),
     ) -> error::Returns<()> {
         self.simmer.prepare(
             &self.game_config,
@@ -4003,12 +4005,13 @@ where
         }
         // under a memory limit the late graph and its arm tables are built
         // within it
-        let late = late_graph_pays_within(
-            game_state.bag.len(),
-            blanks_on_board < self.game_config.alphabet().freq(0) as usize,
-            self.num_sim_iters,
-            threads,
-        );
+        let late = !pruned
+            && late_graph_pays_within(
+                game_state.bag.len(),
+                blanks_on_board < self.game_config.alphabet().freq(0) as usize,
+                self.num_sim_iters,
+                threads,
+            );
         #[cfg(not(target_family = "wasm"))]
         let late = late && !self.simmer.preempty_enabled();
         // only the very board the graph was pruned for keeps it: tiles added
@@ -4044,8 +4047,9 @@ where
                 // a word too long to be held in its Bites takes its tiles'
                 // bytes
                 let mut refused = false;
-                let pruned = (generator
-                    .get_or_insert_with(|| movegen::KurniaMoveGenerator::new(&self.game_config)))
+                let pruned = (generator.get_or_insert_with(|| {
+                    movegen::KurniaMoveGenerator::new_in(&self.game_config)
+                }))
                 .gen_remaining_words_within(
                     &movegen::BoardSnapshot::new(
                         &game_state.board_tiles,
@@ -4198,7 +4202,7 @@ where
         kept_leaves: &[(Vec<u8>, f64)],
         packed: &[simmer::KeptLeaves],
     ) -> error::Returns<()> {
-        self.prepare_decision(game_state, (kept_leaves, packed), false)?;
+        self.prepare_decision(game_state, (kept_leaves, packed), (false, false))?;
         (self.part, self.parts, self.open, self.stratified, self.lean) = (0, 1, false, true, false);
         self.their_kwg = None;
         self.candidates = self.take_candidates(valued.len());
@@ -4241,7 +4245,7 @@ where
         }
         self.num_sim_plies = opening.plies;
         let held = (opening.kept_leaves, opening.packed);
-        self.prepare_decision(game_state, held, opening.opponents_pass)?;
+        self.prepare_decision(game_state, held, (opening.opponents_pass, opening.pruned))?;
         self.clear_candidates();
         self.decision_t0 = None;
         self.ticked = 0;
@@ -5969,6 +5973,7 @@ mod tests {
                 parts: std::num::NonZeroU64::MIN,
                 stratified: true,
                 theirs: None,
+                pruned: false,
             },
         )
         .unwrap();
