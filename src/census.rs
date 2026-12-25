@@ -2009,8 +2009,8 @@ impl<'a> BlankScratch<'a> {
     }
 }
 
-// placed in order, by letter and then by delta: as sort_unstable, but a
-// rack's worth of tiles go through a sorting network on one key each
+// placed in order, by letter and then by delta: as sort_unstable, but a rack's
+// worth of tiles go through a sorting network on one key each
 #[inline(always)]
 fn sort_placed(placed: &mut [(u8, i32)]) {
     const NETWORK: [(usize, usize); 19] = [
