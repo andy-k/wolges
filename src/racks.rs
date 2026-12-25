@@ -284,8 +284,8 @@ impl RackTable {
     }
 
     // the racks a walk reaches from a point in it: the tiles from tile t on
-    // are left more tiles, after level tiles chosen, which hold tally and
-    // have these states
+    // are left more tiles, after level tiles chosen, which hold tally and have
+    // these states
     fn walk_from(
         &self,
         steps: &[u64],
