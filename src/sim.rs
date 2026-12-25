@@ -369,6 +369,7 @@ where
                 endgame_search: policy.endgame_search,
                 emptying_search: policy.emptying_search,
                 exact_emptying: policy.exact_emptying,
+                exact_split: policy.exact_split,
                 to_win: false,
                 infer_leaves: None,
                 fresh: None,
@@ -982,6 +983,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                 },
             },
             SimParams {

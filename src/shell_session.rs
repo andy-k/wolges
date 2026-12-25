@@ -13843,6 +13843,7 @@ pub mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                exact_split: 0,
             },
         )
         .unwrap();
@@ -13894,6 +13895,7 @@ pub mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                exact_split: 0,
             },
         )
         .unwrap();
