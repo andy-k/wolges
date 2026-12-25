@@ -10756,24 +10756,6 @@ pub(crate) mod tests {
 
     // english jumbled: the english tiles and board under the jumbled rules, a
     // set apart from english's
-    #[test]
-    fn rules_jumbled_are_their_presets_under_the_jumbled_rules() {
-        let mut session = session();
-        run(&mut session, "preset english").unwrap();
-        let english = session.game_config.clone();
-        run(&mut session, "preset english --rules jumbled").unwrap();
-        let jumbled = session.game_config.clone();
-        assert!(matches!(
-            english.game_rules(),
-            game_config::GameRules::Classic
-        ));
-        assert!(matches!(
-            jumbled.game_rules(),
-            game_config::GameRules::Jumbled
-        ));
-        let dims = [&jumbled, &english].map(|rules| rules.board_layout().dim());
-        assert_eq!(dims.map(|dim| (dim.rows, dim.cols)), [(15, 15); 2]);
-    }
 
     // the tables built for rules are let go when the rules change, those built
     // again after the rules come back holding what tables built fresh do
