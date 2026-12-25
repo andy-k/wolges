@@ -1042,8 +1042,10 @@ fn no_leaves() -> KlvRead {
 struct Clock {
     timers: wolges::game_timers::GameTimers,
     paused: bool,
-    mover: i8,         // the player to move as of the last look, -1 for none
-    increment_ms: i64, // what a player gains on finishing a turn
+    mover: i8,            // the player to move as of the last look, -1 for none
+    increment_ms: i64,    // what a player gains on finishing a turn
+    turn_ms: Option<i64>, // each turn's allowance, where there is a bank
+    bank_ms: Vec<i64>,    // each player's, drawn on past the turn's allowance
 }
 
 impl Clock {
@@ -1054,8 +1056,29 @@ impl Clock {
             paused: false,
             mover,
             increment_ms: 0,
+            turn_ms: None,
+            bank_ms: Vec::new(),
         }
     }
+
+    // player i's time left: the main time (or the turn's allowance, none
+    // once it is spent), and the bank, drawn on past the allowance
+    fn left(&self, i: usize, now: std::time::Instant) -> error::Returns<(i64, Option<i64>)> {
+        let main = self.timers.get_timer_as_at(now, i)?;
+        Ok(match self.bank_ms.get(i) {
+            Some(&bank) if main < 0 => (0, Some(bank.saturating_add(main))),
+            Some(&bank) => (main, Some(bank)),
+            None => (main, None),
+        })
+    }
+}
+
+// a clock's seconds as milliseconds
+fn clock_ms(seconds: u64) -> error::Returns<i64> {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| seconds.checked_mul(1000))
+        .ok_or_else(|| "too many seconds".into())
 }
 
 // a clock's milliseconds as m:ss, with a leading minus below zero
@@ -1581,7 +1604,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "clock [PLAYER] [SECONDS]",
-                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; --increment SECONDS gives a player that many more after each turn",
+                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long",
             ),
             ("cp", "pause the clock"),
             ("cr", "resume the clock"),
@@ -2376,6 +2399,16 @@ impl Session {
                     let ms = &mut clock.timers.clocks_ms[done];
                     *ms = ms.saturating_add(clock.increment_ms);
                 }
+                if let Some(turn_ms) = clock.turn_ms {
+                    // what the turn ran over its allowance comes off the bank
+                    if let Ok(done) = usize::try_from(clock.mover) {
+                        let over = clock.timers.clocks_ms[done].min(0);
+                        clock.bank_ms[done] = clock.bank_ms[done].saturating_add(over);
+                    }
+                    if let Ok(next) = usize::try_from(mover) {
+                        clock.timers.clocks_ms[next] = turn_ms;
+                    }
+                }
                 clock.mover = mover;
             }
         }
@@ -2391,32 +2424,23 @@ impl Session {
         flags: &commands::ClockFlags,
     ) -> error::Returns<()> {
         let players = self.players.len();
-        let seconds_ms = |seconds: u64| {
-            i64::try_from(seconds)
-                .ok()
-                .and_then(|seconds| seconds.checked_mul(1000))
-                .ok_or("too many seconds")
-        };
         match (first, second) {
-            (None, _) => {
-                if !flags.is_empty() {
-                    return Err("the flags go with SECONDS".into());
-                }
+            (None, _) if flags.is_empty() => {
                 let clock = self.clock.as_ref().ok_or("no clock: clock SECONDS first")?;
                 let now = std::time::Instant::now();
-                let mut times = Vec::with_capacity(players);
+                let mut said = Vec::with_capacity(players);
                 for i in 0..players {
-                    times.push(clock_text(clock.timers.get_timer_as_at(now, i)?));
+                    let (main, bank) = clock.left(i, now)?;
+                    let mut text = clock_text(main);
+                    if let Some(bank) = bank {
+                        text = format!("{text} bank {}", clock_text(bank));
+                    }
+                    said.push(text);
                 }
-                writeln!(self.out(), "{}", times.join(" "))?;
+                writeln!(self.out(), "{}", said.join("; "))?;
             }
-            (Some(seconds), None) => {
-                let mut clock = Clock::new(players, self.clock_mover());
-                clock.timers.reset_to(seconds_ms(seconds)?);
-                if let Some(increment) = flags.increment {
-                    clock.increment_ms = seconds_ms(increment)?;
-                }
-                self.clock = Some(clock);
+            (None, _) | (Some(_), None) => {
+                self.clock = Some(self.new_clock(first, flags)?);
             }
             (Some(n), Some(seconds)) => {
                 let n = usize::try_from(n).unwrap_or(0);
@@ -2426,7 +2450,7 @@ impl Session {
                 if !flags.is_empty() {
                     return Err("the flags set every player's clock".into());
                 }
-                let ms = seconds_ms(seconds)?;
+                let ms = clock_ms(seconds)?;
                 let mover = self.clock_mover();
                 let clock = (self.clock).get_or_insert_with(|| Clock::new(players, mover));
                 // charge the player running before the set, as set_turn does
@@ -2436,6 +2460,34 @@ impl Session {
             }
         }
         self.sync_clock()
+    }
+
+    // a clock for every player, from SECONDS and the flags
+    fn new_clock(
+        &self,
+        seconds: Option<u64>,
+        flags: &commands::ClockFlags,
+    ) -> error::Returns<Clock> {
+        let players = self.players.len();
+        let mut clock = Clock::new(players, self.clock_mover());
+        match (seconds, flags.turn, flags.bank) {
+            (Some(_), Some(_), _) => return Err("--turn replaces SECONDS".into()),
+            (Some(seconds), None, None) => clock.timers.reset_to(clock_ms(seconds)?),
+            (None, Some(turn), Some(bank)) => {
+                clock.timers.reset_to(clock_ms(turn)?);
+                clock.turn_ms = Some(clock_ms(turn)?);
+                clock.bank_ms = vec![clock_ms(bank)?; players];
+            }
+            (None, None, None) => return Err("give SECONDS, or --turn and --bank".into()),
+            _ => return Err("--turn and --bank go together".into()),
+        }
+        if let Some(increment) = flags.increment {
+            if clock.turn_ms.is_some() {
+                return Err("--increment goes with SECONDS, not --turn".into());
+            }
+            clock.increment_ms = clock_ms(increment)?;
+        }
+        Ok(clock)
     }
 
     // the flag that stops what runs here: a solve stops at it as at a limit
@@ -10697,6 +10749,22 @@ pub(crate) mod tests {
         assert!(near(clock.timers.clocks_ms[0], 107000));
         assert!(near(clock.timers.clocks_ms[1], 100000));
         run(&mut session, "clock 1 5 --increment 1").unwrap_err();
+    }
+
+    // a turn over its allowance draws the bank, and the next turn starts anew
+    #[test]
+    fn the_clock_draws_the_bank_after_the_turn() {
+        let mut session = session();
+        run(&mut session, "new").unwrap();
+        run(&mut session, "clock --turn 10 --bank 60").unwrap();
+        run(&mut session, "cp").unwrap();
+        session.clock.as_mut().unwrap().timers.clocks_ms[0] = -4000;
+        run(&mut session, "play pass").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert_eq!(clock.bank_ms[0], 56000);
+        assert_eq!(clock.timers.clocks_ms[1], 10000);
+        run(&mut session, "clock 5 --turn 1 --bank 1").unwrap_err();
+        run(&mut session, "clock --turn 1").unwrap_err();
     }
 
     // a line as typed
