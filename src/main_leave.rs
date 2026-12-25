@@ -4579,7 +4579,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
     // spells beats searching each rack's splits. The cutoff sits between the
     // lattices of the 27 to 29 letter alphabets, where it was timed faster,
     // and the 33 letter ones, where it was slower. Both give the same values.
-    let scatter = lat.len() <= 12_000_000;
+    let scatter = lat.len() <= 12000000;
 
     let base_freqs: Vec<u8> = (0..alphabet.len()).map(|t| alphabet.freq(t)).collect();
 
@@ -9269,12 +9269,12 @@ WCMP_P2_SCORE 402.000000
         let mut sums = [0, 0];
         let mut counts = [0, 0];
         assert_eq!(
-            sum_census_board(&[30_000, 33_000], 0, true, &mut sums, &mut counts),
+            sum_census_board(&[30000, 33000], 0, true, &mut sums, &mut counts),
             2,
         );
         assert_eq!(
             sum_census_board(
-                &[40_000, census::UNPLAYABLE.raw()],
+                &[40000, census::UNPLAYABLE.raw()],
                 0,
                 true,
                 &mut sums,
@@ -9282,7 +9282,7 @@ WCMP_P2_SCORE 402.000000
             ),
             0,
         );
-        assert_eq!(sums, [0, 3_000]);
+        assert_eq!(sums, [0, 3000]);
         assert_eq!(counts, [2, 1]);
     }
 
@@ -9359,7 +9359,7 @@ WCMP_P2_SCORE 402.000000
             lat.unrank_into(lo + k, &mut tally).unwrap();
             if held[lo + k] && k % 9 != 0 && tally[0] < 2 {
                 *count = 1 + (k as u64 * 7919) % 96;
-                *sum = ((k as i64 * 104_729) % 60_000 - 20_000) * *count as i64;
+                *sum = ((k as i64 * 104729) % 60000 - 20000) * *count as i64;
             }
         }
         let (summary, _) = census_summary_bytes(&lat, alphabet, (&sums, &counts, lo), 2).unwrap();
@@ -9428,7 +9428,7 @@ WCMP_P2_SCORE 402.000000
         for (idx, (sum, count)) in sums.iter_mut().zip(&mut counts).enumerate() {
             if held[idx] && (idx < lat.size_start(2) || idx % 7 != 0) {
                 *count = if idx == 0 { 64 } else { 1 + idx as u64 % 40 };
-                *sum = ((idx as i64 * 7919) % 50_000 - 25_000) * *count as i64;
+                *sum = ((idx as i64 * 7919) % 50000 - 25000) * *count as i64;
             }
         }
         let (summary, _) = census_summary_bytes(&lat, alphabet, (&sums, &counts, 0), 2).unwrap();
@@ -9655,11 +9655,11 @@ WCMP_P2_SCORE 402.000000
         let mut sheet = vec![if can_exchange { 0 } else { i32::MIN / 4 }; lat.len()];
         let mut leave = vec![0i32; lat.len()];
         sheet[lat.rank(&[0, 0, 0]).unwrap() as usize] = i32::MIN / 4;
-        sheet[lat.rank(&[0, 1, 0]).unwrap() as usize] = 10_000;
-        sheet[lat.rank(&[1, 1, 0]).unwrap() as usize] = 12_000;
-        sheet[lat.rank(&[1, 0, 1]).unwrap() as usize] = 7_000;
-        leave[lat.rank(&[1, 0, 0]).unwrap() as usize] = 1_000;
-        leave[lat.rank(&[0, 0, 1]).unwrap() as usize] = 3_000;
+        sheet[lat.rank(&[0, 1, 0]).unwrap() as usize] = 10000;
+        sheet[lat.rank(&[1, 1, 0]).unwrap() as usize] = 12000;
+        sheet[lat.rank(&[1, 0, 1]).unwrap() as usize] = 7000;
+        leave[lat.rank(&[1, 0, 0]).unwrap() as usize] = 1000;
+        leave[lat.rank(&[0, 0, 1]).unwrap() as usize] = 3000;
         let is = InferSheet {
             lat: &lat,
             sheet: &sheet,
@@ -9689,15 +9689,15 @@ WCMP_P2_SCORE 402.000000
         // nothing; from AB (best: AB, 12; the move keeps A, 11) it gives up 1.
         // Of the 6 ways to deal 2 of AABC, 1 is BC and 2 are AB. Exchanging or
         // not changes nothing here.
-        let got = weigh_racks_of_aabc(true, MoveTiles::Placed(&[0, 1, 0]), 10_000);
+        let got = weigh_racks_of_aabc(true, MoveTiles::Placed(&[0, 1, 0]), 10000);
         assert_eq!(got.len(), 2);
         assert_eq!((&got[0].0[..], got[0].2), (&[0u8, 1, 1][..], 0));
-        assert_eq!((&got[1].0[..], got[1].2), (&[1u8, 1, 0][..], 1_000));
+        assert_eq!((&got[1].0[..], got[1].2), (&[1u8, 1, 0][..], 1000));
         assert!((got[0].1 - 1.0 / 6.0).abs() < 1e-12);
         assert!((got[1].1 - 2.0 / 6.0).abs() < 1e-12);
         assert_eq!(
             got,
-            weigh_racks_of_aabc(false, MoveTiles::Placed(&[0, 1, 0]), 10_000)
+            weigh_racks_of_aabc(false, MoveTiles::Placed(&[0, 1, 0]), 10000)
         );
     }
 
@@ -9711,15 +9711,15 @@ WCMP_P2_SCORE 402.000000
         assert_eq!(
             racks,
             vec![
-                (&[0u8, 1, 1][..], 13_000),
-                (&[1u8, 0, 1][..], 7_000),
-                (&[1u8, 1, 0][..], 12_000),
+                (&[0u8, 1, 1][..], 13000),
+                (&[1u8, 0, 1][..], 7000),
+                (&[1u8, 1, 0][..], 12000),
                 (&[2u8, 0, 0][..], 0),
             ]
         );
         // with exchanges, AA's best is exchanging one A to keep the other (1)
         let got = weigh_racks_of_aabc(true, MoveTiles::Placed(&[0, 0, 0]), 0);
-        assert_eq!((&got[3].0[..], got[3].2), (&[2u8, 0, 0][..], 1_000));
+        assert_eq!((&got[3].0[..], got[3].2), (&[2u8, 0, 0][..], 1000));
     }
 
     #[test]
@@ -9732,9 +9732,9 @@ WCMP_P2_SCORE 402.000000
         assert_eq!(
             racks,
             vec![
-                (&[0u8, 1, 1][..], 10_000),
-                (&[1u8, 0, 1][..], 4_000),
-                (&[1u8, 1, 0][..], 11_000),
+                (&[0u8, 1, 1][..], 10000),
+                (&[1u8, 0, 1][..], 4000),
+                (&[1u8, 1, 0][..], 11000),
                 (&[2u8, 0, 0][..], 0),
             ]
         );
@@ -9808,7 +9808,7 @@ WCMP_P2_SCORE 402.000000
             (0, 0.1f64.ln(), 500),
             (1, 0.2f64.ln(), 501),
             (2, 0.3f64.ln(), 500),
-            (3, 0.4f64.ln(), 9_000),
+            (3, 0.4f64.ln(), 9000),
         ];
         let weighed = weigh_by_fuzz(&racks, 0.0);
         let z: f64 = weighed.iter().map(|&(w, ..)| w).sum();
@@ -9837,8 +9837,8 @@ WCMP_P2_SCORE 402.000000
         let racks = [
             (0, 0.1f64.ln(), -300),
             (1, 0.2f64.ln(), 500),
-            (2, 0.3f64.ln(), 2_345),
-            (3, 0.4f64.ln(), 9_000),
+            (2, 0.3f64.ln(), 2345),
+            (3, 0.4f64.ln(), 9000),
         ];
         for points in [0.001, 0.5, 2.5, 1e6] {
             let weighed = weigh_by_fuzz(&racks, equity_fuzz(points).unwrap());
