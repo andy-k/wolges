@@ -1042,10 +1042,12 @@ fn no_leaves() -> KlvRead {
 struct Clock {
     timers: wolges::game_timers::GameTimers,
     paused: bool,
-    mover: i8,            // the player to move as of the last look, -1 for none
-    increment_ms: i64,    // what a player gains on finishing a turn
-    turn_ms: Option<i64>, // each turn's allowance, where there is a bank
-    bank_ms: Vec<i64>,    // each player's, drawn on past the turn's allowance
+    mover: i8,                   // the player to move as of the last look, -1 for none
+    increment_ms: i64,           // what a player gains on finishing a turn
+    turn_ms: Option<i64>,        // each turn's allowance, where there is a bank
+    bank_ms: Vec<i64>,           // each player's, drawn on past the turn's allowance
+    penalty: Option<(u32, i64)>, // points, and the milliseconds each is for
+    max_over_ms: Option<i64>,    // the overtime past which a player loses
 }
 
 impl Clock {
@@ -1058,7 +1060,36 @@ impl Clock {
             increment_ms: 0,
             turn_ms: None,
             bank_ms: Vec::new(),
+            penalty: None,
+            max_over_ms: None,
         }
+    }
+
+    // player i's time as the clock command says it: the time left, the bank,
+    // and where there are overtime rules, the overtime used, the penalty it
+    // has come to (never applied to a score), and whether it loses on time
+    fn said(&self, i: usize, now: std::time::Instant) -> error::Returns<String> {
+        let (main, bank) = self.left(i, now)?;
+        let mut text = clock_text(main);
+        if let Some(bank) = bank {
+            text = format!("{text} bank {}", clock_text(bank));
+        }
+        let over = bank.unwrap_or(main).min(0).unsigned_abs();
+        if self.penalty.is_some() || self.max_over_ms.is_some() {
+            text = format!("{text} over {}", clock_text(i64::try_from(over)?));
+        }
+        if let Some((points, unit)) = self.penalty {
+            let owed = over
+                .div_ceil(unit.unsigned_abs())
+                .saturating_mul(u64::from(points));
+            text = format!("{text} penalty {owed}");
+        }
+        if let Some(max) = self.max_over_ms
+            && over > max.unsigned_abs()
+        {
+            text.push_str(" loses on time");
+        }
+        Ok(text)
     }
 
     // player i's time left: the main time (or the turn's allowance, none
@@ -1604,7 +1635,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "clock [PLAYER] [SECONDS]",
-                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long",
+                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long; --penalty POINTS --per minute|second counts POINTS for each minute or second, or part of one, past zero (shown, never taken off a score); --max-overtime SECONDS makes a player lose on time past that much overtime",
             ),
             ("cp", "pause the clock"),
             ("cr", "resume the clock"),
@@ -2430,12 +2461,7 @@ impl Session {
                 let now = std::time::Instant::now();
                 let mut said = Vec::with_capacity(players);
                 for i in 0..players {
-                    let (main, bank) = clock.left(i, now)?;
-                    let mut text = clock_text(main);
-                    if let Some(bank) = bank {
-                        text = format!("{text} bank {}", clock_text(bank));
-                    }
-                    said.push(text);
+                    said.push(clock.said(i, now)?);
                 }
                 writeln!(self.out(), "{}", said.join("; "))?;
             }
@@ -2480,6 +2506,20 @@ impl Session {
             }
             (None, None, None) => return Err("give SECONDS, or --turn and --bank".into()),
             _ => return Err("--turn and --bank go together".into()),
+        }
+        match (flags.penalty, flags.per) {
+            (Some(points), Some(per)) => {
+                let unit = match per {
+                    commands::ClockPer::Minute => 60000,
+                    commands::ClockPer::Second => 1000,
+                };
+                clock.penalty = Some((points, unit));
+            }
+            (None, None) => {}
+            _ => return Err("--penalty and --per go together".into()),
+        }
+        if let Some(max) = flags.max_overtime {
+            clock.max_over_ms = Some(clock_ms(max)?);
         }
         if let Some(increment) = flags.increment {
             if clock.turn_ms.is_some() {
@@ -10765,6 +10805,29 @@ pub(crate) mod tests {
         assert_eq!(clock.timers.clocks_ms[1], 10000);
         run(&mut session, "clock 5 --turn 1 --bank 1").unwrap_err();
         run(&mut session, "clock --turn 1").unwrap_err();
+    }
+
+    // the time past zero is overtime, with a penalty and a loss past the max
+    #[test]
+    fn the_clock_counts_overtime_and_its_penalty() {
+        let mut session = session();
+        run(&mut session, "new").unwrap();
+        run(
+            &mut session,
+            "clock 10 --penalty 5 --per minute --max-overtime 90",
+        )
+        .unwrap();
+        run(&mut session, "cp").unwrap();
+        let now = std::time::Instant::now();
+        let clock = session.clock.as_mut().unwrap();
+        clock.timers.clocks_ms[0] = -61000;
+        clock.timers.clocks_ms[1] = -90000;
+        assert_eq!(clock.said(0, now).unwrap(), "-1:01 over 1:01 penalty 10");
+        assert_eq!(clock.said(1, now).unwrap(), "-1:30 over 1:30 penalty 10");
+        clock.timers.clocks_ms[1] = -90001;
+        assert!(clock.said(1, now).unwrap().ends_with(" loses on time"));
+        run(&mut session, "clock 10 --penalty 5").unwrap_err();
+        run(&mut session, "clock 10 --per second").unwrap_err();
     }
 
     // a line as typed
