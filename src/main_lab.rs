@@ -2941,7 +2941,7 @@ mod tests {
     #[test]
     #[inline]
     fn fit_log_likelihood_reads_the_true_rack_against_the_rest() {
-        let buckets = [(0, 0.5), (1_000, 0.5)];
+        let buckets = [(0, 0.5), (1000, 0.5)];
         let moves = [FitMove {
             at: (0, 0),
             buckets: (0, 2),
@@ -2957,7 +2957,7 @@ mod tests {
     #[test]
     #[inline]
     fn fit_log_likelihood_at_0_is_minus_infinity_past_the_smallest_gap() {
-        let buckets = [(-300, 0.25), (0, 0.25), (1_000, 0.5)];
+        let buckets = [(-300, 0.25), (0, 0.25), (1000, 0.5)];
         let fit_move = |true_gap| FitMove {
             at: (0, 0),
             buckets: (0, 3),
@@ -2967,11 +2967,11 @@ mod tests {
             kind: MoveKind::Placed,
         };
         assert_eq!(
-            fit_at(&[fit_move(1_000)], &buckets, 0.0).log_likelihood,
+            fit_at(&[fit_move(1000)], &buckets, 0.0).log_likelihood,
             f64::NEG_INFINITY
         );
         assert_eq!(
-            fit_at(&[fit_move(0), fit_move(1_000)], &buckets, 0.0).log_likelihood,
+            fit_at(&[fit_move(0), fit_move(1000)], &buckets, 0.0).log_likelihood,
             f64::NEG_INFINITY
         );
         // at the smallest gap, the true rack's share of the racks there
