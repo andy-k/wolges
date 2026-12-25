@@ -4,15 +4,15 @@
 // themselves, which save writes out and source replays to build the same state
 // again
 
-use rand::{RngExt, SeedableRng};
-use std::io::Write;
-use wolges::endgame_watch;
-use wolges::streams::Streams as _;
-use wolges::{
+use crate::endgame_watch;
+use crate::streams::Streams as _;
+use crate::{
     alphabet, census, display, endgame, equity, error, fash, game_config, game_state, infer, klv,
     kwg, move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer,
     text, win_pct, word_anagrams,
 };
+use rand::{RngExt, SeedableRng};
+use std::io::Write;
 
 mod cgp_line;
 mod check;
@@ -38,7 +38,7 @@ use commands::Command;
 
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 // a game's seed as typed, or drawn whole from the system
-pub(crate) type GameSeed = wolges::streams::Seed<GameRng>;
+pub type GameSeed = crate::streams::Seed<GameRng>;
 
 // what each of a game seed's streams (Streams) is for, apart from the seed's
 // own generator, which deals: the positions' seeds, and new --random's
@@ -757,7 +757,7 @@ pub type Printer = std::sync::Arc<std::sync::Mutex<dyn FnMut(String) -> error::R
 // the inference each inference job holds (infer show's, or infer import's), by
 // the job's number, for threats and reply to take as inferred N
 type Inferences =
-    std::sync::Arc<std::sync::Mutex<fash::MyHashMap<usize, wolges::inferred::Inferred>>>;
+    std::sync::Arc<std::sync::Mutex<fash::MyHashMap<usize, crate::inferred::Inferred>>>;
 
 // what a job does: a sim, an endgame (with tiles in the bag, a pre-endgame), a
 // threats question, an inference, a gcg load from the web, or a bot's move at
@@ -994,7 +994,7 @@ impl Readers {
     fn place_word(
         &self,
         board_tiles: &[u8],
-        dim: &wolges::matrix::Dim,
+        dim: &crate::matrix::Dim,
         coord: &notation::Coord,
         word: &str,
         v: &mut Vec<u8>,
@@ -1040,7 +1040,7 @@ fn no_leaves() -> KlvRead {
 
 // the players' countdowns, and whether they are held
 struct Clock {
-    timers: wolges::game_timers::GameTimers,
+    timers: crate::game_timers::GameTimers,
     paused: bool,
     mover: i8,                   // the player to move as of the last look, -1 for none
     increment_ms: i64,           // what a player gains on finishing a turn
@@ -1057,7 +1057,7 @@ impl Clock {
     // a clock with no time, held, for the players with mover to move
     fn new(players: usize, mover: i8) -> Self {
         Self {
-            timers: wolges::game_timers::GameTimers::new(players as u8),
+            timers: crate::game_timers::GameTimers::new(players as u8),
             paused: false,
             mover,
             increment_ms: 0,
@@ -1212,12 +1212,12 @@ pub struct Session {
     loser: Option<usize>, // the player that lost the game on a challenge
     move_generator: movegen::KurniaMoveGenerator,
     infer_generator: movegen::KurniaMoveGenerator,
-    hooks: Vec<wolges::hooks::Hook>, // the last hooks listed, for the next
+    hooks: Vec<crate::hooks::Hook>, // the last hooks listed, for the next
     score_state: Option<game_state::GameState>, // score's, for a player given
     score_words: (Vec<u8>, Vec<usize>), // score's missing words, each's end
-    pruning: (Vec<wolges::bites::Bites>, wolges::build::Builder), // prune's
+    pruning: (Vec<crate::bites::Bites>, crate::build::Builder), // prune's
     threats: Option<threats::HeldThreats>, // the last threats question asked
-    threats_room: Option<wolges::threats::ThreatsRoom<u128, true, true>>,
+    threats_room: Option<crate::threats::ThreatsRoom<u128, true, true>>,
     draw_value: Option<draw_value::DrawValueHeld>,
     infer_fuzz: f64,    // how fast inferred racks grow unlikely
     weigh_passes: bool, // whether an inference weighs a pass too
@@ -1265,7 +1265,7 @@ pub struct Session {
     live: bool,           // whether the prompt shows, so that lines go above it
     clock: Option<Clock>, // the players' clocks, once set
     how_far: std::sync::Arc<std::sync::Mutex<String>>, // a job's, ps reads it
-    imported: Option<wolges::inferred::Inferred>, // infer import's last
+    imported: Option<crate::inferred::Inferred>, // infer import's last
     fetched: Option<Vec<u8>>, // the GCG file a gcg load job fetched, to load
     job_number: Option<usize>, // the job this session runs, if it runs one
     inferences: Inferences, // each inference job's, shared by every job
@@ -2268,7 +2268,7 @@ impl Session {
             hooks: Vec::new(),
             score_state: None,
             score_words: (Vec::new(), Vec::new()),
-            pruning: (Vec::new(), wolges::build::Builder::default()),
+            pruning: (Vec::new(), crate::build::Builder::default()),
             threats: None,
             threats_room: None,
             draw_value: None,
@@ -4511,7 +4511,7 @@ impl Session {
                         // a .kbwg is in the layout the engine works in; a kwg
                         // is repacked into it as it loads
                         let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-                            wolges::whole_file::read_whole(path)?,
+                            crate::whole_file::read_whole(path)?,
                             path.as_os_str().as_encoded_bytes().ends_with(b".kbwg"),
                         )?);
                         self.kwgs_read.insert(path.clone(), kwg.clone());
@@ -4540,14 +4540,14 @@ impl Session {
                         let klv = if read_as.0 == no_leaves().0 {
                             klv::Klv::<kwg::Node24>::empty()?
                         } else {
-                            klv::kbwg_from_bytes_alloc(wolges::whole_file::read_whole(path)?)?
+                            klv::kbwg_from_bytes_alloc(crate::whole_file::read_whole(path)?)?
                         };
                         let klv = match &read_as.1 {
                             None => klv,
                             Some(RackSource::File(racks)) => {
                                 let table = racks::RackTable::from_krt(
                                     &klv,
-                                    &wolges::whole_file::read_whole(racks)?,
+                                    &crate::whole_file::read_whole(racks)?,
                                 );
                                 klv.with_racks(table)
                             }
@@ -4583,7 +4583,7 @@ impl Session {
                     }
                     commands::PresetText::Save { file, replace } => {
                         let path = path_to_write(file.clone(), *replace);
-                        wolges::whole_file::write_whole(&path, *replace, |out| {
+                        crate::whole_file::write_whole(&path, *replace, |out| {
                             let mut text = String::new();
                             game_config::write_preset_text(sources, &self.game_config, &mut text)?;
                             out.write_all(text.as_bytes())?;
@@ -5612,7 +5612,7 @@ impl Session {
                     ),
                 };
                 let path = path_to_write(path, replace);
-                wolges::whole_file::write_whole(&path, replace, |file| {
+                crate::whole_file::write_whole(&path, replace, |file| {
                     for line in self.log.lines() {
                         writeln!(file, "{line}")?;
                     }
@@ -5649,7 +5649,7 @@ impl Session {
                             None => (own.ok_or("gcg save FILE: this game has no file yet")?, true),
                         };
                         let path = path_to_write(path, replace);
-                        wolges::whole_file::write_whole(&path, replace, |file| {
+                        crate::whole_file::write_whole(&path, replace, |file| {
                             Ok(file.write_all(text.as_bytes())?)
                         })?;
                         let named = std::fs::canonicalize(&path)?;
@@ -5835,7 +5835,7 @@ impl Session {
 
     // the tiles and the board the rules played by are made of, as the options
     // the session's rules were made by name them (preset show writes them)
-    pub(crate) fn name_parts(&mut self, game: &wolges::game_args::GameArgs) -> error::Returns<()> {
+    pub fn name_parts(&mut self, game: &crate::game_args::GameArgs) -> error::Returns<()> {
         self.preset_parts = preset_parts_on(game, &self.preset_parts)?;
         Ok(())
     }
@@ -6816,7 +6816,7 @@ impl Session {
             return self.move_rows(&mut self.out());
         }
         // the terminal's columns as the line was typed, 0 when not known
-        let size = crate::TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+        let size = crate::shell_session::TERMINAL_SIZE.load(std::sync::atomic::Ordering::Relaxed);
         self.move_sheet(&mut self.out(), usize::try_from(size >> 32).unwrap_or(0))
     }
 
@@ -7584,7 +7584,7 @@ impl Session {
                     out.push("--withdraw");
                 } else if held && bonus != 0 {
                     out.push("--bonus");
-                    write!(out.next(), "{bonus}")?;
+                    write!(out.next_word(), "{bonus}")?;
                 }
                 if word.ends_with(',') {
                     out.push(",");
@@ -8309,9 +8309,9 @@ impl Session {
         }
         if let Some(turn) = withdrawn(last_at) {
             let scratch = &mut self.infer_scratch;
-            wolges::inferred::placed_tiles(&turn.play, &mut scratch.placed);
+            crate::inferred::placed_tiles(&turn.play, &mut scratch.placed);
             let held = (&mut scratch.spare, &mut scratch.tiles);
-            wolges::inferred::with_placed_back(leaves, &scratch.placed, held)?;
+            crate::inferred::with_placed_back(leaves, &scratch.placed, held)?;
             std::mem::swap(leaves, &mut scratch.spare);
         }
         Ok(Some((mover, carried)))
@@ -9071,7 +9071,7 @@ impl Session {
             }
         }
         let out = path_to_write(out.into(), replace);
-        wolges::whole_file::write_whole(out, replace, |written| {
+        crate::whole_file::write_whole(out, replace, |written| {
             let mut stdout = self.out();
             for (k, file) in (1..).zip(&files) {
                 let name = file.display().to_string();
@@ -9931,7 +9931,7 @@ type PresetParts = (game_config::PartSource, game_config::PartSource);
 // their names, a file's as it names them, read from disk), else those given,
 // each replaced by its option
 fn preset_parts_on(
-    game: &wolges::game_args::GameArgs,
+    game: &crate::game_args::GameArgs,
     given: &PresetParts,
 ) -> error::Returns<PresetParts> {
     let named = |name: &str| game_config::PartSource::Name(name.to_owned());
@@ -10372,7 +10372,7 @@ pub fn quote_text(line: &str) -> Option<&str> {
 // words as a line holds them for the shell to split back into them, a space
 // between them: each as it is where every byte is a letter, a digit, or one of
 // _-./,:+@%=, else quoted as error::ShellWord quotes it
-pub(crate) fn line_of(words: &[String]) -> String {
+pub fn line_of(words: &[String]) -> String {
     use std::fmt::Write as _;
     let mut line = String::new();
     for word in words {
@@ -10391,14 +10391,14 @@ pub(crate) fn line_of(words: &[String]) -> String {
 
 // a line's words, each in a String kept for the next line's (more kept than in
 // use, the rest spare), so that a line rewritten reuses their room
-pub(crate) struct LineWords {
+pub struct LineWords {
     words: Vec<String>,
     len: usize,
 }
 
 impl LineWords {
     // the LineWords holding nothing
-    pub(crate) fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             words: Vec::new(),
             len: 0,
@@ -10407,12 +10407,12 @@ impl LineWords {
 }
 
 impl LineWords {
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.len = 0;
     }
 
     // the next word, empty, its room kept from before
-    pub(crate) fn next(&mut self) -> &mut String {
+    pub fn next_word(&mut self) -> &mut String {
         if self.len == self.words.len() {
             self.words.push(String::new());
         }
@@ -10422,11 +10422,11 @@ impl LineWords {
         word
     }
 
-    pub(crate) fn push(&mut self, word: &str) {
-        self.next().push_str(word);
+    pub fn push(&mut self, word: &str) {
+        self.next_word().push_str(word);
     }
 
-    pub(crate) fn words(&self) -> &[String] {
+    pub fn words(&self) -> &[String] {
         &self.words[..self.len]
     }
 }
@@ -10848,8 +10848,17 @@ fn completed(known: &[u8], needed: &[u8]) -> Vec<u8> {
     rack
 }
 
+// the terminal's columns (high half) and rows (low half) as the last line was
+// typed, 0 when not known (not a terminal)
+pub static TERMINAL_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// a time given in seconds, as a sleep or a timeout takes it
+pub fn seconds_of(seconds: f64) -> error::Returns<std::time::Duration> {
+    Ok(std::time::Duration::try_from_secs_f64(seconds)?)
+}
+
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
 
     // solve the side to move's endgame, on a solver take_endgame_solver gave
@@ -10930,7 +10939,7 @@ pub(crate) mod tests {
     }
 
     // a session's log, as a list of its lines
-    pub(crate) fn log_of(session: &Session) -> Vec<String> {
+    pub fn log_of(session: &Session) -> Vec<String> {
         session.log.lines().map(str::to_string).collect()
     }
 
@@ -10943,7 +10952,7 @@ pub(crate) mod tests {
             ..move_picker::BotArgs::hasty()
         }
     }
-    use wolges::build;
+    use crate::build;
 
     // every two- and three-letter word of A, E, and T
     pub(super) fn tiny_lexicon() -> kwg::Kwg<kwg::Node24> {
@@ -10968,7 +10977,7 @@ pub(crate) mod tests {
         kwg::Kwg::<kwg::Node24>::from_bytes_alloc(&bytes).unwrap()
     }
 
-    pub(crate) fn session() -> Session {
+    pub fn session() -> Session {
         session_printing_to(game_config::make_english_game_config(), None)
     }
 
@@ -11049,7 +11058,7 @@ pub(crate) mod tests {
 
     // a line's words read as main_shell reads them, then run as it runs them,
     // typed or from a file: the job it started or went on with
-    pub(crate) fn run_words(
+    pub fn run_words(
         session: &mut Session,
         line: &str,
         words: &[String],
@@ -11459,7 +11468,7 @@ pub(crate) mod tests {
     }
 
     // a line as typed
-    pub(crate) fn run(session: &mut Session, line: &str) -> error::Returns<()> {
+    pub fn run(session: &mut Session, line: &str) -> error::Returns<()> {
         let words = line
             .split_whitespace()
             .map(String::from)
@@ -11469,7 +11478,7 @@ pub(crate) mod tests {
 
     // a line as typed, its words split as the shell splits them (quotes
     // grouping a word)
-    pub(crate) fn run_split(session: &mut Session, line: &str) -> error::Returns<()> {
+    pub fn run_split(session: &mut Session, line: &str) -> error::Returns<()> {
         let words = shell_words::split(line)?;
         run_words(session, line, &words, true).map(|_| ())
     }
@@ -13604,7 +13613,7 @@ pub(crate) mod tests {
     fn rules_drop_a_lexicon_or_leaves_with_tiles_they_lack() {
         // a lexicon and leaves holding tile 30, polish's but past english's
         // 27, stay under polish rules and go at a change to english
-        use wolges::bites;
+        use crate::bites;
         let mut session = session();
         run(&mut session, "preset polish").unwrap();
         let words: Vec<bites::Bites> = vec![[1u8, 30][..].into(), [30u8, 1][..].into()];
@@ -18585,7 +18594,7 @@ pub(crate) mod tests {
         ]
         .map(|word| {
             let tiles = word.bytes().map(|b| b - b'A' + 1).collect::<Vec<u8>>();
-            wolges::bites::Bites::from(&tiles[..])
+            crate::bites::Bites::from(&tiles[..])
         })
         .to_vec();
         words.sort_unstable();

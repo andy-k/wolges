@@ -59,8 +59,14 @@ pub mod preempty;
 pub mod prob;
 pub mod prune;
 pub mod racks;
+#[cfg(feature = "shell")]
+pub mod shell_driver;
+#[cfg(feature = "shell")]
+pub mod shell_session;
 pub mod sim;
 pub mod simmer;
+#[cfg(feature = "shell")]
+pub mod siu_engine;
 pub mod stats;
 pub mod streams;
 pub mod text;

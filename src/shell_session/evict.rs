@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{KlvRead, Session, commands, no_leaves, rack_source};
-use wolges::error;
+use crate::error;
 
 impl Session {
     // evict kwg FILE: a word graph read before forgotten, with the shell's
@@ -121,7 +121,7 @@ mod tests {
         .unwrap();
         assert!(!session.kwgs_read.contains_key(&tiny));
         assert_eq!(session.kept_leaves().unwrap(), kept);
-        let none = wolges::klv::Klv::<wolges::kwg::Node24>::empty().unwrap();
+        let none = crate::klv::Klv::<crate::kwg::Node24>::empty().unwrap();
         let read = std::sync::Arc::new(none);
         let read_gone = std::sync::Arc::downgrade(&read);
         session

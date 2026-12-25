@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::Session;
+use crate::{error, movegen, prune};
 use std::io::Write;
-use wolges::{error, movegen, prune};
 
 const USAGE: &str = "prune pays USES, or prune FILE [--replace]";
 
@@ -45,7 +45,7 @@ impl Session {
                 )?
                 .ok_or("the memory limit leaves no room for the pruned graph")?;
                 let path = super::path_to_write(path.into(), replace);
-                wolges::whole_file::write_whole(&path, replace, |file| Ok(file.write_all(bytes)?))?;
+                crate::whole_file::write_whole(&path, replace, |file| Ok(file.write_all(bytes)?))?;
             }
             (None, None) => return Err(USAGE.into()),
         }
@@ -56,7 +56,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{run, session};
-    use wolges::{fash, kwg, movegen};
+    use crate::{fash, kwg, movegen};
 
     // on the board after AT, the pruned graph written holds what the board can
     // still take, and a move on it generates as on the whole lexicon

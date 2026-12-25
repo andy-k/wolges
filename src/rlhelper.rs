@@ -14,7 +14,7 @@ pub struct MyHelper {
     validator: rustyline::validate::MatchingBracketValidator,
     hinter: rustyline::hint::HistoryHinter,
     colored_prompt: String,
-    commands: crate::shell_session::commands::Shared,
+    commands: wolges::shell_session::commands::Shared,
     short_forms: &'static [ShortForm],
     probe: std::cell::RefCell<String>, // offer's line, kept for the next
 }
@@ -352,7 +352,7 @@ impl rustyline::validate::Validator for MyHelper {
 // forms), their flags, and the values those take, else files
 #[inline(always)]
 pub fn new_rl_editor(
-    commands: crate::shell_session::commands::Shared,
+    commands: wolges::shell_session::commands::Shared,
     short_forms: &'static [ShortForm],
 ) -> Result<
     rustyline::Editor<MyHelper, rustyline::history::DefaultHistory>,
@@ -364,7 +364,7 @@ pub fn new_rl_editor(
 }
 
 fn new_helper(
-    commands: crate::shell_session::commands::Shared,
+    commands: wolges::shell_session::commands::Shared,
     short_forms: &'static [ShortForm],
 ) -> MyHelper {
     MyHelper {
@@ -382,7 +382,7 @@ fn new_helper(
 #[cfg(test)]
 mod tests {
     use super::{new_helper, offer};
-    use crate::shell_session::commands::{SHORT_FORMS, shared_commands, shell_commands};
+    use wolges::shell_session::commands::{SHORT_FORMS, shared_commands, shell_commands};
 
     // what Tab offers at the end of line, the shell's commands its own: where
     // the word starts, the words, and whether files are offered too

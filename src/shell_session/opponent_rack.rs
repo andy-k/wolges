@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, commands};
-use wolges::{error, infer, opponent};
+use crate::{error, infer, opponent};
 
 // what a command is told of the opponent's rack: the tiles known to be on it,
 // the leaves they may have kept with their weights, and the inference job
@@ -17,7 +17,7 @@ pub(super) const TOLD: &str = "--known TILES, --inferred N (a job's inference), 
 // an inference's leaves listed with their weights, or after an exchange the
 // whole racks it holds, each with its weight, none weighing 0
 fn listed(
-    made: &wolges::inferred::Inferred,
+    made: &crate::inferred::Inferred,
     leaves: &mut infer::PackedLeaves,
     rack: &mut Vec<u8>,
 ) -> error::Returns<()> {
@@ -177,7 +177,7 @@ mod tests {
     fn leaves(
         session: &mut super::Session,
         flags: &str,
-    ) -> wolges::error::Returns<Vec<(Vec<u8>, f64)>> {
+    ) -> crate::error::Returns<Vec<(Vec<u8>, f64)>> {
         let line = format!("reply 1 {flags}");
         let words = line
             .split_whitespace()
