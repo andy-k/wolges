@@ -231,6 +231,11 @@ pub(crate) enum MoveCommand {
         #[arg(value_name = "TIME", value_parser = clock_millis)]
         time: u64,
     },
+    Left {
+        #[arg(value_name = "TIME", value_parser = clock_signed_millis)]
+        #[arg(allow_hyphen_values = true)]
+        time: i64,
+    },
 }
 
 // what the clock command sets besides the time
@@ -995,6 +1000,16 @@ pub(crate) fn clock_millis(word: &str) -> Result<u64, String> {
         rest = &rest[unit_at + len..];
     }
     Ok(total)
+}
+
+// a clock's time in milliseconds, a leading minus sign for a time past zero
+pub(crate) fn clock_signed_millis(word: &str) -> Result<i64, String> {
+    let (negative, word) = match word.strip_prefix('-') {
+        Some(word) => (true, word),
+        None => (false, word),
+    };
+    let ms = i64::try_from(clock_millis(word)?).map_err(|_| "too many seconds".to_string())?;
+    Ok(if negative { -ms } else { ms })
 }
 
 // goto's N, or end

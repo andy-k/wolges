@@ -1677,8 +1677,12 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; every time is a number of seconds, or pieces such as 1h30m, 5d, or 1.5s (d, h, m, s, ms, and up to three decimals on s) written together; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long; --penalty POINTS --per minute|second counts POINTS for each minute or second, or part of one, past zero (shown, never taken off a score); --max-overtime SECONDS makes a player lose on time past that much overtime; --loss-at-zero makes a player lose on time on reaching zero, with no overtime",
             ),
             (
+                "left TIME",
+                "say that the player of the latest move has TIME left on the clock after it, as the clock shows it (the increment counted), for a clock of one time (not of turns and a bank); a time past zero is written with a minus sign, as -1m30s",
+            ),
+            (
                 "took TIME",
-                "say that the player of the latest move spent TIME on it, so the clock is as it was when that move began, less TIME; challenges and withdrawals are not timed",
+                "say that the player of the latest move spent TIME on it, so the clock is as it was when that move began, less TIME; it is what a clock of turns and a bank takes; challenges and withdrawals are not timed",
             ),
             ("cp", "pause the clock"),
             ("cr", "resume the clock"),
@@ -2446,10 +2450,10 @@ impl Session {
         if started.is_none() {
             self.run_one(line, command)?;
         }
-        let took = self.sync_clock(moved)?;
-        match took {
-            // a typed move logs what it took, for source to read back
-            Some(ms) if typed => self.log.push(&format!("took {ms}ms")),
+        let left = self.sync_clock(moved)?;
+        match left {
+            // a typed move logs what is left, for source to read back
+            Some(text) if typed => self.log.push(&text),
             // a line read from a file takes no time but what it says
             _ if !typed => self.forget_elapsed()?,
             _ => {}
@@ -2481,13 +2485,14 @@ impl Session {
         Ok(())
     }
 
-    // a move just made is the latest of its player's, for took, and what it
-    // took is returned; the clock stops as the game ends
-    fn sync_clock(&mut self, moved: bool) -> error::Returns<Option<i64>> {
+    // a move just made is the latest of its player's, for took and left, and
+    // the line that tells source what it came to is returned (left, or took
+    // with a bank); the clock stops as the game ends
+    fn sync_clock(&mut self, moved: bool) -> error::Returns<Option<String>> {
         let mover = self.clock_mover();
         let players = self.players.len();
         let over = self.game_over;
-        let mut took = None;
+        let mut left = None;
         if let Some(clock) = &mut self.clock {
             if clock.timers.clocks_ms.len() != players {
                 self.clock = None;
@@ -2499,11 +2504,11 @@ impl Session {
             }
             if clock.mover != mover {
                 if let Ok(done) = usize::try_from(clock.mover) {
+                    let spent = (clock.began[done].0)
+                        .saturating_sub(clock.timers.clocks_ms[done])
+                        .max(0);
                     if moved {
                         clock.last = Some(done);
-                        let spent =
-                            (clock.began[done].0).saturating_sub(clock.timers.clocks_ms[done]);
-                        took = Some(spent.max(0));
                     }
                     // the player who moved gains the increment
                     let ms = &mut clock.timers.clocks_ms[done];
@@ -2514,6 +2519,12 @@ impl Session {
                         let over = clock.timers.clocks_ms[done].min(0);
                         clock.bank_ms[done] = clock.bank_ms[done].saturating_add(over);
                         clock.timers.clocks_ms[done] = turn_ms;
+                    }
+                    if moved {
+                        left = Some(match clock.turn_ms {
+                            Some(_) => format!("took {spent}ms"),
+                            None => format!("left {}ms", clock.timers.clocks_ms[done]),
+                        });
                     }
                 }
                 if let Ok(next) = usize::try_from(mover) {
@@ -2528,7 +2539,25 @@ impl Session {
                 clock.mover = mover;
             }
         }
-        Ok(took)
+        Ok(left)
+    }
+
+    // left: the player of the latest move has ms on the clock after it; a
+    // time past zero is negative; a clock of turns and a bank takes took
+    fn left_command(&mut self, ms: i64) -> error::Returns<()> {
+        if self.game.as_ref().is_none_or(|game| game.at == 0) {
+            return Err("no move yet".into());
+        }
+        let clock = self.clock.as_mut().ok_or("no clock: clock SECONDS first")?;
+        let done = (clock.last).ok_or("no move was made since the clock was set")?;
+        if clock.turn_ms.is_some() {
+            return Err("in a turn-and-bank clock enter what the turn took: took TIME".into());
+        }
+        // charge the player running before the set, as set_turn does
+        let turn = clock.timers.turn;
+        clock.timers.set_turn(turn)?;
+        clock.timers.clocks_ms[done] = ms;
+        self.sync_clock(false).map(|_| ())
     }
 
     // took: the player of the latest move spent ms on it, so that the clock
@@ -5591,6 +5620,11 @@ impl Session {
                 if value.is_some() || !flags.is_empty() {
                     self.log.push(line);
                 }
+                return Ok(());
+            }
+            Command::Move(commands::MoveCommand::Left { time }) => {
+                self.left_command(*time)?;
+                self.log.push(line);
                 return Ok(());
             }
             Command::Move(commands::MoveCommand::Took { time }) => {
@@ -11055,10 +11089,10 @@ pub(crate) mod tests {
         assert_eq!(clock.timers.clocks_ms[1], 10000);
     }
 
-    // a typed move logs what it took, and source reads the log back into the
+    // a typed move logs what is left, and source reads the log back into the
     // same clock; the game's end holds the clock
     #[test]
-    fn the_clock_logs_what_moves_took_and_reads_it_back() {
+    fn the_clock_logs_what_is_left_and_reads_it_back() {
         let mut first = session();
         run(&mut first, "new").unwrap();
         run(&mut first, "clock 100 --increment 7").unwrap();
@@ -11066,7 +11100,7 @@ pub(crate) mod tests {
         let lines = first.log.lines().map(String::from).collect::<Vec<_>>();
         assert_eq!(lines.len(), 4);
         assert_eq!(lines[1], "clock 100 --increment 7");
-        assert!(lines[3].starts_with("took ") && lines[3].ends_with("ms"));
+        assert!(lines[3].starts_with("left ") && lines[3].ends_with("ms"));
         let mut second = session();
         for line in &lines {
             replay(&mut second, line).unwrap();
@@ -11077,7 +11111,7 @@ pub(crate) mod tests {
         );
         assert_eq!(a.timers.clocks_ms[0], b.timers.clocks_ms[0]);
         assert!(near(b.timers.clocks_ms[1], 100000));
-        // a move with no took line costs nothing
+        // a move with no left line costs nothing
         let mut third = session();
         for line in &lines[..3] {
             replay(&mut third, line).unwrap();
@@ -11088,6 +11122,59 @@ pub(crate) mod tests {
             run(&mut first, "play pass").unwrap();
         }
         assert!(first.game_over && first.clock.as_ref().unwrap().paused);
+    }
+
+    // left sets the clock of the player of the latest move, as it reads after
+    #[test]
+    fn the_clock_takes_what_is_left_after_a_move() {
+        let mut session = session();
+        run(&mut session, "left 5s").unwrap_err();
+        run(&mut session, "new").unwrap();
+        run(
+            &mut session,
+            "clock 100 --increment 7 --penalty 5 --per minute",
+        )
+        .unwrap();
+        run(&mut session, "left 5s").unwrap_err();
+        run(&mut session, "cp").unwrap();
+        run(&mut session, "play pass").unwrap();
+        run(&mut session, "left 1m30s").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert_eq!(clock.timers.clocks_ms[0], 90000);
+        run(&mut session, "left -1m30s").unwrap();
+        let (now, clock) = (std::time::Instant::now(), session.clock.as_ref().unwrap());
+        assert_eq!(clock.said(0, now).unwrap(), "-01:30 over 01:30 penalty 10");
+        run(&mut session, "left 1.5s").unwrap();
+        let clock = session.clock.as_ref().unwrap();
+        assert_eq!(clock.timers.clocks_ms[0], 1500);
+        run(&mut session, "clock --turn 10 --bank 60").unwrap();
+        run(&mut session, "cp").unwrap();
+        run(&mut session, "play pass").unwrap();
+        run(&mut session, "left 45s").unwrap_err();
+        run(&mut session, "left 1x").unwrap_err();
+    }
+
+    // a clock of turns and a bank logs what the turn took, and replays it
+    #[test]
+    fn the_clock_logs_what_a_turn_took_with_a_bank() {
+        let mut first = session();
+        run(&mut first, "new").unwrap();
+        run(&mut first, "clock --turn 0 --bank 60").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        run(&mut first, "play pass").unwrap();
+        let lines = first.log.lines().map(String::from).collect::<Vec<_>>();
+        assert!(lines[3].starts_with("took ") && lines[3].ends_with("ms"));
+        let mut second = session();
+        for line in &lines {
+            replay(&mut second, line).unwrap();
+        }
+        let (a, b) = (
+            first.clock.as_ref().unwrap(),
+            second.clock.as_ref().unwrap(),
+        );
+        assert!(a.bank_ms[0] < 60000);
+        assert_eq!(a.bank_ms[0], b.bank_ms[0]);
+        assert_eq!(b.timers.clocks_ms[0], 0);
     }
 
     // a line as typed
