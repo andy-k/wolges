@@ -215,6 +215,14 @@ pub(crate) enum MoveCommand {
     Line {
         k: usize,
     },
+    Clock {
+        #[arg(value_name = "PLAYER|SECONDS")]
+        value: Option<u64>,
+        #[arg(value_name = "SECONDS")]
+        seconds: Option<u64>,
+    },
+    Cp,
+    Cr,
 }
 
 // the commands of the position shown, and the moves of a rack
