@@ -7991,10 +7991,14 @@ impl<
 where
     Arm<LEAN>: ArmPool,
 {
+    // the search of the position to solve within alpha and beta: a value not
+    // between them says only that the position is worth that much at most or
+    // at least
     #[inline(always)]
-    fn solve_in_bag_below(
+    fn solve_in_bag_between(
         &mut self,
         player_idx: u8,
+        alpha: equity::Equity,
         beta: equity::Equity,
         limits: &BagLimits,
         exact: &mut bool,
@@ -8024,7 +8028,7 @@ where
         work_buffer.nodes = 0;
         work_buffer.cut_short = false;
         self.progress = limits.progress.take();
-        let searched = self.root_search(player_idx, depth, equity::Equity::NEG_INFINITY, beta);
+        let searched = self.root_search(player_idx, depth, alpha, beta);
         let work_buffer = &mut self.work_buffer;
         limits.dur_movegen.set(work_buffer.dur_movegen);
         limits.endgames.set(limits.endgames.get() + 1);
@@ -14961,7 +14965,7 @@ where
     // whether a limit has passed, read at each position the search values once
     // it may stop: a line of scoreless turns, as exchanges make with seven or
     // more in the bag, starts no endgame, the one other place a limit is read
-    // (solve_in_bag_below), so the search would run on past its time there.
+    // (solve_in_bag_between), so the search would run on past its time there.
     // An error, with stopped set
     #[inline(always)]
     fn stop_at_a_limit(&self) -> error::Returns<()> {
@@ -15371,6 +15375,19 @@ where
         key: u64,
         first: Option<movegen::Play>,
     ) -> error::Returns<(f64, movegen::Play)> {
+        let (value, play, _) = self.node_searched_to(pos, key, first, f64::INFINITY)?;
+        Ok((value, play))
+    }
+
+    // the same, stopped once a move gets stop_at or more, as the last value
+    // says: then it is a value the position is worth at least, not kept
+    fn node_searched_to(
+        &mut self,
+        pos: &mut InBag,
+        key: u64,
+        first: Option<movegen::Play>,
+        stop_at: f64,
+    ) -> error::Returns<(f64, movegen::Play, bool)> {
         self.stop_at_a_limit()?;
         let was_exact = std::mem::replace(&mut self.exact, true);
         // the moves, and the order they are asked in, in the ply's room
@@ -15415,11 +15432,12 @@ where
         let PlyLists { moves, asked, .. } = &mut lists;
         let limits = self.limits;
         let mut reached = None;
-        let found =
-            (self.node_best(pos, moves, asked, resume, &mut reached)).and_then(|(value, i)| {
+        let found = (self.node_best(pos, moves, asked, resume, &mut reached, stop_at)).and_then(
+            |(value, i, cut)| {
                 let _copies = limits.reserve(2 * play_bytes(&moves[i]))?;
-                Ok((value, moves[i].clone(), moves[i].clone()))
-            });
+                Ok((value, moves[i].clone(), moves[i].clone(), cut))
+            },
+        );
         let paused = match (&found, reached) {
             (Err(_), Some((done, best, exact))) if limits.stopped.get() => Some(NodePaused {
                 moves: std::mem::take(&mut lists.moves),
@@ -15432,19 +15450,51 @@ where
         };
         self.valued.node_pauses.finish(slot, at, paused);
         self.arena.give_lists(self.ply, lists);
-        let (value, play, kept) = found?;
+        let (value, play, kept, cut) = found?;
         let exact = self.exact;
         self.exact = was_exact && exact;
+        if cut {
+            return Ok((value, play, true));
+        }
         let entry = BagEntry::Valued(value, kept, exact);
         let memory = self.limits.memory.clone();
         (self.valued).write(key, |shard| {
             shard.nodes.keep(key, entry, memory, BagEntry::worth)
         });
-        Ok((value, play))
+        Ok((value, play, false))
+    }
+
+    // a position's value to its mover where it is below t, else none: as node,
+    // a position kept if valued, else searched only until a move gets t
+    fn node_below(&mut self, pos: &mut InBag, t: f64) -> error::Returns<Option<f64>> {
+        if self.heap.is_none() {
+            self.stop_at_a_limit()?;
+        }
+        let key = pos.key();
+        let found = self.valued.read(key, |shard| {
+            shard.nodes.get(key).map(|entry| match entry {
+                &BagEntry::Valued(value, _, exact) => Ok((value, exact)),
+                BagEntry::First(play) => Err(play.clone()),
+            })
+        });
+        let first = match found {
+            Some(Ok((value, exact))) => {
+                self.exact &= exact;
+                return Ok((value < t).then_some(value));
+            }
+            Some(Err(play)) => Some(play),
+            None => None,
+        };
+        if self.use_heap(&pos.board, pos.bag_len(), pos.exchanges) {
+            return self.node(pos).map(Some);
+        }
+        let (value, _, _) = self.node_searched_to(pos, key, first, t)?;
+        Ok((value < t).then_some(value))
     }
 
     // the best of the moves at pos, asked in this order, as node_searched
     // finds it: its value and its place in moves
+    // stopped once the best gets stop_at or more, as the last value says
     fn node_best(
         &mut self,
         pos: &mut InBag,
@@ -15452,7 +15502,8 @@ where
         asked: &[usize],
         resume: Option<(usize, (f64, usize), bool)>,
         reached: &mut Option<(usize, (f64, usize), bool)>,
-    ) -> error::Returns<(f64, usize)> {
+        stop_at: f64,
+    ) -> error::Returns<(f64, usize, bool)> {
         let bag_len = pos.bag_len();
         let mut best = (f64::NEG_INFINITY, usize::MAX);
         let mut from = 0;
@@ -15460,8 +15511,8 @@ where
             (from, best) = (done, kept);
             self.exact &= exact;
         }
-        for (k, &i) in asked.iter().enumerate().skip(from) {
-            *reached = Some((k, best, self.exact));
+        for (at, &i) in asked.iter().enumerate().skip(from) {
+            *reached = Some((at, best, self.exact));
             let value = (|| -> error::Returns<Option<f64>> {
                 Ok(match &moves[i] {
                     movegen::Play::Place { word, score, .. }
@@ -15482,6 +15533,13 @@ where
                         })?)
                         .map(|theirs| f64::from(score.raw()) - theirs)
                     }
+                    play @ movegen::Play::Place { .. }
+                        if best.1 != usize::MAX
+                            && !self.at_horizon()
+                            && self.unknown_here() == 0 =>
+                    {
+                        self.place_below(pos, play, best, i)?
+                    }
                     play if best.1 != usize::MAX && self.cannot_beat(pos, play, best, i)? => None,
                     play => Some(self.move_value(pos, play)?),
                 })
@@ -15491,9 +15549,100 @@ where
                 && (value > best.0 || (value == best.0 && i < best.1))
             {
                 best = (value, i);
+                if value >= stop_at && at + 1 < asked.len() {
+                    return Ok((best.0, best.1, true));
+                }
             }
         }
-        Ok(best)
+        Ok((best.0, best.1, false))
+    }
+
+    // a placement that leaves tiles in the bag, valued as move_value values it
+    // unless it cannot be the best at pos, none then: not if it could not beat
+    // the best so far (cannot_beat's bound), nor once the draws walked leave
+    // the rest, each worth no less than the least the next mover gets (least),
+    // too little, a draw's next mover asked only whether they get more than
+    // that (node_below)
+    fn place_below(
+        &mut self,
+        pos: &mut InBag,
+        play: &movegen::Play,
+        best: (f64, usize),
+        i: usize,
+    ) -> error::Returns<Option<f64>> {
+        let movegen::Play::Place { word, score, .. } = play else {
+            unreachable!("a placement");
+        };
+        let score = f64::from(score.raw());
+        let n = word.iter().filter(|&&tile| tile != 0).count();
+        let turn = pos.place(self.gc, play);
+        let mut leasts = Vec::new();
+        let mut all = BigInt::zero();
+        let walked = self.each_draw(pos, n.min(pos.bag_len()), |this, pos, drawn, ways| {
+            pos.draw(drawn);
+            pos.next_turn();
+            let least = this.least(pos);
+            pos.next_turn();
+            pos.undraw(drawn);
+            leasts.push((ways.as_f64(), least?));
+            all.add(ways);
+            Ok(true)
+        });
+        if let Err(e) = walked {
+            pos.unplace(self.gc, play, turn);
+            return Err(e);
+        }
+        let all = all.as_f64();
+        // the draws left after each, each worth its least at the least
+        let mut left = vec![0.0; leasts.len() + 1];
+        let mut sum = 0.0;
+        let mut bounded = true;
+        for &(ways, least) in &leasts {
+            match least {
+                Some(least) => sum += ways * least,
+                None => bounded = false,
+            }
+        }
+        if bounded {
+            let most = score - sum / all;
+            if most < best.0 || (most == best.0 && i > best.1) {
+                pos.unplace(self.gc, play, turn);
+                return Ok(None);
+            }
+            for k in (0..leasts.len()).rev() {
+                left[k] = left[k + 1] + leasts[k].0 * leasts[k].1.unwrap_or(0.0);
+            }
+        }
+        let (mut sum, mut at) = (0.0, 0);
+        let mut cut = false;
+        let walked = self.each_draw(pos, n.min(pos.bag_len()), |this, pos, drawn, ways| {
+            let ways = ways.as_f64();
+            pos.draw(drawn);
+            pos.next_turn();
+            let theirs = if bounded {
+                // what the next mover gets, at least, for this draw to leave
+                // the play worth less than the best, a slack over the
+                // arithmetic's rounding
+                let room = all * (score - best.0) - sum - left[at + 1];
+                let magnitude = (all * (score - best.0)).abs() + sum.abs() + left[at + 1].abs();
+                let t = room / ways + 1e-9 * (1.0 + magnitude / ways);
+                this.deeper(|this| this.node_below(pos, t))
+            } else {
+                this.deeper(|this| this.node(pos)).map(Some)
+            };
+            pos.next_turn();
+            pos.undraw(drawn);
+            let Some(theirs) = theirs? else {
+                cut = true;
+                return Ok(false);
+            };
+            sum += ways * theirs;
+            at += 1;
+            Ok(true)
+        });
+        pos.unplace(self.gc, play, turn);
+        walked?;
+        Ok(if cut { None } else { Some(score - sum / all) })
     }
 
     // whether a pass or a placement that leaves tiles in the bag cannot be the
@@ -15671,7 +15820,22 @@ where
         if at_least.is_some_and(|bound| bound >= beta) {
             return Ok(None);
         }
-        let (value, exact) = self.search_endgame(pos, key, beta_equity(beta)?)?;
+        let beta_eq = beta_equity(beta)?;
+        // when no limit can stop the search, one probe first: a search whose
+        // window is the single unit just under beta. A value at or past beta
+        // there answers none, and that search stays in the table; the full
+        // search below runs only when the probe finds the value under beta
+        if !self.limits.may_stop.get()
+            && beta_eq != equity::Equity::INFINITY
+            && let Some(below) = beta_eq.raw().checked_sub(1)
+        {
+            let (probe, _) =
+                self.search_endgame_between(pos, key, (equity::Equity::new(below), beta_eq))?;
+            if probe >= beta {
+                return Ok(None);
+            }
+        }
+        let (value, exact) = self.search_endgame(pos, key, beta_eq)?;
         if value < beta {
             self.keep_endgame(key, value, exact);
             Ok(Some(value))
@@ -15690,6 +15854,15 @@ where
         key: u64,
         beta: equity::Equity,
     ) -> error::Returns<(f64, bool)> {
+        self.search_endgame_between(pos, key, (equity::Equity::NEG_INFINITY, beta))
+    }
+
+    fn search_endgame_between(
+        &mut self,
+        pos: &InBag,
+        key: u64,
+        (alpha, beta): (equity::Equity, equity::Equity),
+    ) -> error::Returns<(f64, bool)> {
         self.sub.init_after_scoreless_turns(
             &pos.board,
             [&pos.racks[0], &pos.racks[1]],
@@ -15704,7 +15877,7 @@ where
         let mut exact = true;
         let value = self
             .sub
-            .solve_in_bag_below(pos.mover, beta, self.limits, &mut exact);
+            .solve_in_bag_between(pos.mover, alpha, beta, self.limits, &mut exact);
         self.valued.pauses.finish(slot, at, self.sub.take_depth());
         self.exact &= exact;
         Ok((f64::from(value?.raw()), exact))
@@ -19490,7 +19663,13 @@ mod tests {
                     limits.depth.set(cap);
                     let mut exact = true;
                     let value = s
-                        .solve_in_bag_below(mover, equity::Equity::INFINITY, &limits, &mut exact)
+                        .solve_in_bag_between(
+                            mover,
+                            equity::Equity::NEG_INFINITY,
+                            equity::Equity::INFINITY,
+                            &limits,
+                            &mut exact,
+                        )
                         .unwrap();
                     if !exact {
                         tally(0, value, want);
@@ -22260,8 +22439,14 @@ mod tests {
         let mut exact = true;
         for (_, pos) in &positions {
             egs.init(&pos.board, [&pos.racks[0][..], &pos.racks[1][..]]);
-            egs.solve_in_bag_below(0, equity::Equity::INFINITY, &limits, &mut exact)
-                .unwrap();
+            egs.solve_in_bag_between(
+                0,
+                equity::Equity::NEG_INFINITY,
+                equity::Equity::INFINITY,
+                &limits,
+                &mut exact,
+            )
+            .unwrap();
         }
         assert!(exact, "a search with no limits is exact");
         assert_eq!(limits.endgames.get(), positions.len() as u64);
