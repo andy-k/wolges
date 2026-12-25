@@ -2653,10 +2653,11 @@ pub fn reserve_in(memory: Option<&MemoryLimit>, bytes: usize) -> Option<Reserved
 }
 
 // room in list for more items, its buffer grown when it has not: with no limit
-// as std grows one, else only when the limit has room for the new buffer's
-// bytes as well as the old one's, which the program holds while they move; to
-// twice its capacity, or less where the limit has not room for that, never
-// less than fits them. Refused, the list is as it was
+// as std grows one, refused where the allocator refuses it, else only when the
+// limit has room for the new buffer's bytes as well as the old one's, which
+// the program holds while they move; to twice its capacity, or less where the
+// limit has not room for that, never less than fits them. Refused, the list is
+// as it was
 #[inline(always)]
 pub fn room_in<T>(
     memory: Option<&MemoryLimit>,
@@ -2674,8 +2675,7 @@ pub fn room_in<T>(
 #[inline(never)] // inlined, the wasm grows by 639 bytes
 fn grow_in<T>(memory: Option<&MemoryLimit>, list: &mut Vec<T>, more: usize) -> Result<(), Refused> {
     let Some(memory) = memory else {
-        list.reserve(more);
-        return Ok(());
+        return list.try_reserve(more).map_err(|_| Refused);
     };
     let needed = list.len().checked_add(more).ok_or(Refused)?;
     let size = std::mem::size_of::<T>().max(1);
