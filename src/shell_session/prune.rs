@@ -24,7 +24,12 @@ impl Session {
         }
         match (uses, path) {
             (Some(uses), _) => {
-                let pays = prune::pays(&self.game_config, &self.state.board_tiles, uses);
+                let pays = prune::pays(
+                    &self.game_config,
+                    &self.state.board_tiles,
+                    usize::from(self.game_config.rack_size()),
+                    uses,
+                );
                 writeln!(out, "{}", if pays { "pays" } else { "does not pay" })?;
             }
             (None, Some(path)) => {

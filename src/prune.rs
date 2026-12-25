@@ -4,14 +4,21 @@ use super::{bites, build, endgame, error, game_config, kwg, move_picker, movegen
 
 // whether a graph of the lexicon pruned for a board pays for this many
 // searches on it (none counting as one), as a sim decides it for itself: by
-// the bag the tiles off the board leave once every player holds a full rack,
-// and whether a blank is off the board, the searches taken as the decisions
-// that share the graph, each of no limit on its iterations
-pub fn pays(game_config: &game_config::GameConfig, board_tiles: &[u8], uses: usize) -> bool {
+// the bag the tiles off the board leave once the player to move holds so many
+// and every other a full rack, and whether a blank is off the board, the
+// searches taken as the decisions that share the graph, each of no limit on
+// its iterations
+pub fn pays(
+    game_config: &game_config::GameConfig,
+    board_tiles: &[u8],
+    mover: usize,
+    uses: usize,
+) -> bool {
     let alphabet = game_config.alphabet();
     let on_board = board_tiles.iter().filter(|&&tile| tile != 0).count();
     let off_board = usize::from(alphabet.num_tiles()).saturating_sub(on_board);
-    let racks = usize::from(game_config.num_players()) * usize::from(game_config.rack_size());
+    let others = usize::from(game_config.num_players()) - 1;
+    let racks = mover + others * usize::from(game_config.rack_size());
     let blanks_on_board = board_tiles.iter().filter(|&&tile| tile & 0x80 != 0).count();
     move_picker::late_graph_pays(
         off_board.saturating_sub(racks),
@@ -113,16 +120,16 @@ mod tests {
             let board_tiles = board_with(set - racks - bag);
             // with both blanks off the board, as with any blank off it
             let blank_off = |uses: usize| move_picker::late_graph_pays(bag, true, u64::MAX, uses);
-            assert_eq!(pays(&game_config, &board_tiles, 0), blank_off(1));
-            assert_eq!(pays(&game_config, &board_tiles, 1), blank_off(1));
-            assert_eq!(pays(&game_config, &board_tiles, 2), blank_off(2));
+            assert_eq!(pays(&game_config, &board_tiles, racks / 2, 0), blank_off(1));
+            assert_eq!(pays(&game_config, &board_tiles, racks / 2, 1), blank_off(1));
+            assert_eq!(pays(&game_config, &board_tiles, racks / 2, 2), blank_off(2));
         }
         // both blanks on the board
         let mut board_tiles = board_with(set - racks);
         board_tiles[0] = 0x81;
         board_tiles[1] = 0x81;
         assert_eq!(
-            pays(&game_config, &board_tiles, 1),
+            pays(&game_config, &board_tiles, racks / 2, 1),
             move_picker::late_graph_pays(0, false, u64::MAX, 1)
         );
     }
