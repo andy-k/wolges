@@ -2205,8 +2205,8 @@ mod tests {
         assert_eq!(super::bound_pct(12.5), "12.5000");
         assert_eq!(super::bound_pct(0.0), "0.0000");
         assert_eq!(super::bound_pct(0.00004), "0.00004");
-        assert_eq!(super::bound_pct(0.000_000_7), "0.000001");
-        assert_eq!(super::bound_pct(12.345_61), "12.3457");
+        assert_eq!(super::bound_pct(0.0000007), "0.000001");
+        assert_eq!(super::bound_pct(12.34561), "12.3457");
     }
 
     use super::*;
