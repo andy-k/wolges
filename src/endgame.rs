@@ -8411,6 +8411,16 @@ where
         order: &[u8],
         limits: &Limits,
     ) -> error::Returns<Result<PegLine, Stop>> {
+        // every depth is searched whether or not a time limit is given, so
+        // that a line is the same however it is sliced
+        let timed = Limits {
+            time: limits.time.or(Some(std::time::Duration::MAX)),
+            states: limits.states,
+            memory: limits.memory.clone(),
+            clock: limits.clock,
+            stop: limits.stop.clone(),
+        };
+        let limits = &timed;
         if progress.position.model.reply().is_some() {
             return self.reply_line(progress, play, order, limits);
         }
