@@ -1594,8 +1594,8 @@ mod tests {
         assert!(make_polish_game_config().check_klv(&wider).is_ok());
         // a value a klv holds, but no equity does once this game's best play
         // is added to it
-        assert!(gc.check_klv(&load(&[(&[1], 2_000_000.0)])).is_ok());
-        assert!(gc.check_klv(&load(&[(&[1], 2_147_000.0)])).is_err());
+        assert!(gc.check_klv(&load(&[(&[1], 2000000.0)])).is_ok());
+        assert!(gc.check_klv(&load(&[(&[1], 2147000.0)])).is_err());
     }
 
     #[test]
@@ -1605,10 +1605,10 @@ mod tests {
         assert_eq!(gc.time_adjustment(i64::MAX), 0);
         assert_eq!(gc.time_adjustment(0), 0);
         assert_eq!(gc.time_adjustment(-1), -10);
-        assert_eq!(gc.time_adjustment(-60_000), -10);
-        assert_eq!(gc.time_adjustment(-60_001), -20);
-        assert_eq!(gc.time_adjustment(-3_277 * 60_000), -32_770);
-        assert!(gc.time_adjustment(i64::MIN) < -32_770);
+        assert_eq!(gc.time_adjustment(-60000), -10);
+        assert_eq!(gc.time_adjustment(-60001), -20);
+        assert_eq!(gc.time_adjustment(-3277 * 60000), -32770);
+        assert!(gc.time_adjustment(i64::MIN) < -32770);
     }
 
     #[test]
@@ -2105,7 +2105,7 @@ mod tests {
         for (name, make) in GAME_CONFIGS {
             let gc = make();
             assert!(gc.check_scores().is_ok(), "{name}");
-            assert!(gc.check_leaves((-100_000, 100_000)).is_ok(), "{name}");
+            assert!(gc.check_leaves((-100000, 100000)).is_ok(), "{name}");
             assert!(gc.check_leaves((i32::MIN, 0)).is_err(), "{name}");
             assert!(gc.check_leaves((0, i32::MAX)).is_err(), "{name}");
         }
