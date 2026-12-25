@@ -1057,7 +1057,7 @@ impl<
 where
     endgame::Arm<LEAN_ONLY>: DefaultSlot<G, JUMPS, ANY_SIDE>,
 {
-    fn with_rng_and_generator(
+    pub fn with_rng_and_generator(
         game_config: &game_config::GameConfig,
         rng: R,
         move_generator: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
