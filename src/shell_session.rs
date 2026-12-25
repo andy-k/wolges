@@ -1109,12 +1109,9 @@ impl Clock {
     }
 }
 
-// a clock's seconds as milliseconds
-fn clock_ms(seconds: u64) -> error::Returns<i64> {
-    i64::try_from(seconds)
-        .ok()
-        .and_then(|seconds| seconds.checked_mul(1000))
-        .ok_or_else(|| "too many seconds".into())
+// a clock's time as the milliseconds its timers hold
+fn clock_ms(ms: u64) -> error::Returns<i64> {
+    i64::try_from(ms).map_err(|_| "too many seconds".into())
 }
 
 // a clock's milliseconds as m:ss, with a leading minus below zero
@@ -1640,7 +1637,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "clock [PLAYER] [SECONDS]",
-                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long; --penalty POINTS --per minute|second counts POINTS for each minute or second, or part of one, past zero (shown, never taken off a score); --max-overtime SECONDS makes a player lose on time past that much overtime; --loss-at-zero makes a player lose on time on reaching zero, with no overtime",
+                "set every player's clock to SECONDS, or just PLAYER's, and run it for the player to move; with no argument, show each player's time left; every time is a number of seconds, or pieces such as 1h30m, 5d, or 1.5s (d, h, m, s, ms, and up to three decimals on s) written together; --increment SECONDS gives a player that many more after each turn; --turn SECONDS --bank SECONDS, in place of SECONDS, gives each turn that long, and then draws on a bank of that long; --penalty POINTS --per minute|second counts POINTS for each minute or second, or part of one, past zero (shown, never taken off a score); --max-overtime SECONDS makes a player lose on time past that much overtime; --loss-at-zero makes a player lose on time on reaching zero, with no overtime",
             ),
             ("cp", "pause the clock"),
             ("cr", "resume the clock"),
@@ -2455,7 +2452,7 @@ impl Session {
     // every player's, and PLAYER SECONDS sets one's
     fn clock_command(
         &mut self,
-        first: Option<u64>,
+        first: Option<&str>,
         second: Option<u64>,
         flags: &commands::ClockFlags,
     ) -> error::Returns<()> {
@@ -2470,18 +2467,22 @@ impl Session {
                 }
                 writeln!(self.out(), "{}", said.join("; "))?;
             }
-            (None, _) | (Some(_), None) => {
-                self.clock = Some(self.new_clock(first, flags)?);
+            (None, _) => {
+                self.clock = Some(self.new_clock(None, flags)?);
             }
-            (Some(n), Some(seconds)) => {
-                let n = usize::try_from(n).unwrap_or(0);
+            (Some(time), None) => {
+                let ms = commands::clock_millis(time)?;
+                self.clock = Some(self.new_clock(Some(ms), flags)?);
+            }
+            (Some(n), Some(ms)) => {
+                let n = n.parse::<usize>().unwrap_or(0);
                 if !(1..=players).contains(&n) {
                     return Err(format!("player 1 to {players}").into());
                 }
                 if !flags.is_empty() {
                     return Err("the flags set every player's clock".into());
                 }
-                let ms = clock_ms(seconds)?;
+                let ms = clock_ms(ms)?;
                 let mover = self.clock_mover();
                 let clock = (self.clock).get_or_insert_with(|| Clock::new(players, mover));
                 // charge the player running before the set, as set_turn does
@@ -5470,7 +5471,7 @@ impl Session {
                 seconds,
                 flags,
             }) => {
-                return self.clock_command(*value, *seconds, flags);
+                return self.clock_command(value.as_deref(), *seconds, flags);
             }
             Command::Move(commands::MoveCommand::Cp) => {
                 self.clock
@@ -10773,7 +10774,7 @@ pub(crate) mod tests {
         let mut session = session();
         assert!(run(&mut session, "clock").is_err());
         run(&mut session, "new").unwrap();
-        run(&mut session, "clock 100").unwrap();
+        run(&mut session, "clock 1m40s").unwrap();
         let clock = session.clock.as_ref().unwrap();
         assert!(clock.timers.clocks_ms.iter().all(|&ms| near(ms, 100000)));
         assert_eq!(clock.timers.turn, session.state.turn as i8);

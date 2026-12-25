@@ -219,8 +219,8 @@ pub(crate) enum MoveCommand {
     #[command(arg(wolges::twin!(loss_at_zero, "no-loss-at-zero")))]
     Clock {
         #[arg(value_name = "PLAYER|SECONDS")]
-        value: Option<u64>,
-        #[arg(value_name = "SECONDS")]
+        value: Option<String>,
+        #[arg(value_name = "SECONDS", value_parser = clock_millis)]
         seconds: Option<u64>,
         #[command(flatten)]
         flags: ClockFlags,
@@ -232,17 +232,17 @@ pub(crate) enum MoveCommand {
 // what the clock command sets besides the time
 #[derive(Clone, Default, clap::Args)]
 pub(crate) struct ClockFlags {
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(long, value_name = "SECONDS", value_parser = clock_millis)]
     pub(crate) increment: Option<u64>,
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(long, value_name = "SECONDS", value_parser = clock_millis)]
     pub(crate) turn: Option<u64>,
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(long, value_name = "SECONDS", value_parser = clock_millis)]
     pub(crate) bank: Option<u64>,
     #[arg(long, value_name = "POINTS")]
     pub(crate) penalty: Option<u32>,
     #[arg(long, value_name = "minute|second")]
     pub(crate) per: Option<ClockPer>,
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(long, value_name = "SECONDS", value_parser = clock_millis)]
     pub(crate) max_overtime: Option<u64>,
     #[arg(long)]
     #[arg(overrides_with = "loss_at_zero_twin")]
@@ -939,6 +939,60 @@ pub(crate) enum Upto {
     End,
 }
 
+// a clock's time in milliseconds: a whole number of seconds, or pieces of a
+// number and a unit (d, h, m, s, or ms) written together and summed, as 1h30m;
+// a seconds piece may have up to three decimals, as 1.5s
+pub(crate) fn clock_millis(word: &str) -> Result<u64, String> {
+    let too_many = || "too many seconds".to_string();
+    if !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) {
+        let seconds: u64 = word.parse().map_err(|_| too_many())?;
+        return seconds.checked_mul(1000).ok_or_else(too_many);
+    }
+    if word.is_empty() {
+        return Err("no time given".into());
+    }
+    let mut total = 0u64;
+    let mut rest = word;
+    while !rest.is_empty() {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let after = &rest[digits..];
+        let places = match after.strip_prefix('.') {
+            Some(fraction) => fraction.bytes().take_while(u8::is_ascii_digit).count(),
+            None => 0,
+        };
+        let fraction = if places > 0 { &after[1..=places] } else { "" };
+        let unit_at = digits + if places > 0 { 1 + places } else { 0 };
+        let unit = &rest[unit_at..];
+        if digits == 0 {
+            return Err(format!("{unit} needs a number before it"));
+        }
+        let (each, len): (u64, usize) = match unit {
+            u if u.starts_with("ms") => (1, 2),
+            u if u.starts_with('d') => (86400000, 1),
+            u if u.starts_with('h') => (3600000, 1),
+            u if u.starts_with('m') => (60000, 1),
+            u if u.starts_with('s') => (1000, 1),
+            "" => return Err(format!("{rest} needs a unit: d, h, m, s, or ms")),
+            _ => return Err(format!("unknown unit in {unit}: use d, h, m, s, or ms")),
+        };
+        if places > 0 && each != 1000 {
+            return Err(format!("only seconds take decimals: {rest}"));
+        }
+        if places > 3 {
+            return Err(format!("no finer than milliseconds: {rest}"));
+        }
+        let count: u64 = rest[..digits].parse().map_err(|_| too_many())?;
+        let mut piece = count.checked_mul(each).ok_or_else(too_many)?;
+        if places > 0 {
+            let tenths: u64 = format!("{fraction:0<3}").parse().map_err(|_| too_many())?;
+            piece = piece.checked_add(tenths).ok_or_else(too_many)?;
+        }
+        total = total.checked_add(piece).ok_or_else(too_many)?;
+        rest = &rest[unit_at + len..];
+    }
+    Ok(total)
+}
+
 // goto's N, or end
 fn upto(word: &str) -> Result<Upto, std::num::ParseIntError> {
     match word {
@@ -1408,7 +1462,32 @@ fn path() -> impl clap::builder::TypedValueParser<Value = std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Refused, long_form, parse, parse_with_runs};
+    use super::{Refused, clock_millis, long_form, parse, parse_with_runs};
+
+    // a clock's time is seconds, or summed pieces of a number and a unit
+    #[test]
+    fn a_clock_time_reads_seconds_and_units() {
+        assert_eq!(clock_millis("90"), Ok(90000));
+        assert_eq!(clock_millis("90s"), Ok(90000));
+        assert_eq!(clock_millis("10m"), Ok(600000));
+        assert_eq!(clock_millis("2h"), Ok(7200000));
+        assert_eq!(clock_millis("5d"), Ok(432000000));
+        assert_eq!(clock_millis("2d12h"), Ok(216000000));
+        assert_eq!(clock_millis("1h30m5s"), Ok(5405000));
+        assert_eq!(clock_millis("1500ms"), Ok(1500));
+        assert_eq!(clock_millis("1s500ms"), Ok(1500));
+        assert_eq!(clock_millis("2m30s250ms"), Ok(150250));
+        assert_eq!(clock_millis("1.5s"), Ok(1500));
+        assert_eq!(clock_millis("0.25s"), Ok(250));
+        assert_eq!(clock_millis("1m0.001s"), Ok(60001));
+        let (big_bare, big_days) = (format!("{}0", u64::MAX), format!("{}d", u64::MAX));
+        for bad in [
+            "", "5m3", "m", "5x", "1h 5", "-5", "1.5", "1.5m", "1.5ms", "0.0005s", "1.s", ".5s",
+            &big_bare, &big_days,
+        ] {
+            assert!(clock_millis(bad).is_err(), "{bad}");
+        }
+    }
 
     // a line's words, its short form written out
     fn written(line: &str) -> Vec<String> {
