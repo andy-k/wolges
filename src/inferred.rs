@@ -109,6 +109,15 @@ pub fn with_placed_back(
     Ok(())
 }
 
+// what find_leave finds of a leave: its weight, or the reason the inference
+// holds none
+pub enum LeaveFound {
+    Weight(f64),
+    CannotBeMade,
+    WrongSize,
+    ZeroWeight,
+}
+
 impl Inferred {
     // the inference of a move from the leaves infer found for it
     // (kept_leaves_carried_into, or its lean form), and what it carried of an
@@ -283,6 +292,50 @@ impl Inferred {
                 };
         }
         Ok((held, prior))
+    }
+
+    // the weight of the leave of these tiles (in any order), or why the
+    // inference holds none: the tiles are not all among those unseen, no leave
+    // it holds is of so many tiles, or the leave is of weight 0 (a rack of
+    // weight 0 is not held). unseen: the tiles unseen after the move, a count
+    // each tile; sorted and left are the scratch the tiles are sorted and
+    // counted in
+    pub fn find_leave(
+        &self,
+        tiles: &[u8],
+        unseen: &[u8],
+        (sorted, left): (&mut Vec<u8>, &mut Vec<u8>),
+    ) -> LeaveFound {
+        sorted.clear();
+        sorted.extend_from_slice(tiles);
+        sorted.sort_unstable();
+        let leaves = &self.leaves;
+        let mut sized = false;
+        for i in 0..leaves.len() {
+            let leave = leaves.leave(i);
+            if leave == sorted.as_slice() {
+                return LeaveFound::Weight(leaves.weight(i));
+            }
+            sized |= leave.len() == sorted.len();
+        }
+        left.clear();
+        left.extend_from_slice(unseen);
+        let made = sorted
+            .iter()
+            .all(|&tile| match left.get_mut(tile as usize) {
+                Some(count) if *count > 0 => {
+                    *count -= 1;
+                    true
+                }
+                _ => false,
+            });
+        if !made {
+            LeaveFound::CannotBeMade
+        } else if !sized {
+            LeaveFound::WrongSize
+        } else {
+            LeaveFound::ZeroWeight
+        }
     }
 
     // the places of the n likeliest leaves (every one, if there are no more),
