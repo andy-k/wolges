@@ -95,7 +95,7 @@ pub fn memory_limit(gb: f64) -> error::Returns<Option<endgame::MemoryLimit>> {
         Ok(None)
     } else if gb.is_finite() && gb > 0.0 {
         let bytes = (gb * 1e9).round();
-        if !(0.0..2.0_f64.powi(usize::BITS as i32)).contains(&bytes) {
+        if !(0.0..2.0f64.powi(usize::BITS as i32)).contains(&bytes) {
             wolges::return_error!(format!("--max-memory is too large: {gb} GB"));
         }
         Ok(Some(endgame::MemoryLimit {
