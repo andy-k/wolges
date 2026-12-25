@@ -220,9 +220,25 @@ pub(crate) enum MoveCommand {
         value: Option<u64>,
         #[arg(value_name = "SECONDS")]
         seconds: Option<u64>,
+        #[command(flatten)]
+        flags: ClockFlags,
     },
     Cp,
     Cr,
+}
+
+// what the clock command sets besides the time
+#[derive(Clone, Default, clap::Args)]
+pub(crate) struct ClockFlags {
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) increment: Option<u64>,
+}
+
+impl ClockFlags {
+    // whether none was given
+    pub(crate) fn is_empty(&self) -> bool {
+        self.increment.is_none()
+    }
 }
 
 // the commands of the position shown, and the moves of a rack
