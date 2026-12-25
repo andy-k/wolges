@@ -3810,7 +3810,7 @@ impl<
         #[cfg(not(target_family = "wasm"))]
         let late = late && !self.simmer.preempty_enabled();
         // only the very board the graph was pruned for keeps it: tiles added
-        // since may be a phoney left standing, beside which a valid move makes
+        // since may be a phony left standing, beside which a valid move makes
         // a word that prune dropped
         let keep =
             late && self.late_graph.is_some() && self.late_board[..] == game_state.board_tiles[..];
