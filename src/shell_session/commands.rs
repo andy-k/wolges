@@ -27,7 +27,7 @@ pub(crate) struct Preset {
     #[command(subcommand)]
     pub(crate) written: Option<PresetText>,
     #[command(flatten)]
-    pub(crate) game: crate::game_args::GameArgs,
+    pub(crate) game: wolges::game_args::GameArgs,
 }
 
 // the rules played by as a preset file reads them: shown, or saved to a file

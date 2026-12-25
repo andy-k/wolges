@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, commands};
-use crate::endgame_watch;
 use std::io::Write;
+use wolges::endgame_watch;
 use wolges::{endgame, error, text};
 
 const USAGE: &str =

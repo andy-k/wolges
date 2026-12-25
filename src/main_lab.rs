@@ -18,7 +18,7 @@ use wolges::{
     move_picker, movegen, play_scorer, text,
 };
 
-mod game_args;
+use wolges::game_args;
 mod leave_shared;
 use leave_shared::{
     BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,

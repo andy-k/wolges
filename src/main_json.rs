@@ -3,7 +3,7 @@
 use std::io::Write;
 use wolges::{error, game_config, kibitzer, klv, kwg, movegen};
 
-mod game_args;
+use wolges::game_args;
 
 // tile numbering follows alphabet order (not necessarily unicode order).
 // rack: array of numbers. 0 for blank, 1 for A.

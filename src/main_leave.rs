@@ -17,7 +17,7 @@ use wolges::{
     stats, text, win_pct,
 };
 
-mod game_args;
+use wolges::game_args;
 mod leave_shared;
 use leave_shared::{
     BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,
