@@ -149,7 +149,7 @@ struct SelfPlay {
     #[arg(
         long,
         default_value_t = 0,
-        help = "keep playing until every rack has this many samples (summarizing commands only)"
+        help = "keep playing until every rack has this many samples (summarizing commands only); to reproduce such a run, use the same --threads"
     )]
     min_samples: u64,
     #[arg(long, help = RunSeed::help("prints the one it picks if omitted"))]
@@ -241,7 +241,7 @@ struct Gilles {
         long,
         value_name = "N",
         default_value_t = 0,
-        help = "after the games, value the racks still short of this many samples on further games' snapshots until none is"
+        help = "after the games, value the racks still short of this many samples on further games' snapshots until none is; to reproduce such a run, use the same --threads"
     )]
     min_samples: u64,
     #[arg(
@@ -322,7 +322,7 @@ struct Census {
         long,
         value_name = "N",
         default_value_t = 0,
-        help = "keep the last generation sampling boards until every full rack drawable from the tiles is valued on N boards"
+        help = "keep the last generation sampling boards until every full rack drawable from the tiles is valued on N boards; to reproduce such a run, use the same --threads"
     )]
     min_boards: u64,
     #[arg(
