@@ -4,31 +4,92 @@ use super::{endgame, equity, error, game_config, inferred, interned, klv, kwg, m
 use rand::RngExt;
 
 // each way to deal more tiles from tally (a count each tile) from tile on,
-// found with the ways to deal it: held, the tiles dealt so far, in tile order,
-// and rest, the tiles in tally from each tile on
-fn deal<F: FnMut(&[u8], f64)>(
-    tally: &[u8],
-    rest: &[usize],
+// found with the ways to deal it, while found says go on: held, the tiles
+// dealt so far, in tile order, and rest, the tiles in tally from each tile on.
+// Path holds the count taken of each tile; resuming, of the deal to go on
+// from, found again. True where found said stop, path then of that deal
+fn deal<F: FnMut(&[u8], f64) -> bool>(
+    (tally, rest): (&[u8], &[usize]),
     (tile, more, ways): (usize, usize, f64),
     held: &mut Vec<u8>,
+    (path, resuming): (&mut [u8], &mut bool),
     found: &mut F,
-) {
+) -> bool {
     if more == 0 {
-        found(held, ways);
-        return;
+        *resuming = false;
+        return !found(held, ways);
     }
     if rest[tile] < more {
-        return;
+        return false;
     }
     let len = held.len();
-    for take in 0..=more.min(tally[tile] as usize) {
-        if take > 0 {
+    let first = if *resuming { path[tile] as usize } else { 0 };
+    held.extend(std::iter::repeat_n(tile as u8, first));
+    for take in first..=more.min(tally[tile] as usize) {
+        if take > first {
             held.push(tile as u8);
         }
+        path[tile] = take as u8;
         let ways = ways * inferred::choose(tally[tile] as usize, take);
-        deal(tally, rest, (tile + 1, more - take, ways), held, found);
+        let next = (tile + 1, more - take, ways);
+        if deal((tally, rest), next, held, (path, resuming), found) {
+            return true;
+        }
     }
     held.truncate(len);
+    false
+}
+
+// next: the leave, or the exchange's rack, dealt next; path and resuming: as
+// deal takes them; sorting: whether the heap is still being built, and the
+// place it is built down to, or else its end; summing: the racks yet to sum,
+// the sum, and its compensation; size: how much is made between looks at the
+// clock
+struct ThreatMaking {
+    opponent: opponent::OpponentLeaves,
+    next: usize,
+    path: Vec<u8>,
+    resuming: bool,
+    sorting: Option<(bool, usize)>,
+    summing: Option<(usize, f64, f64)>,
+    size: u64,
+}
+
+// the next size of work, size having taken from before to at
+fn paced(size: u64, (before, at, deadline): (f64, f64, f64)) -> u64 {
+    let fits = (deadline - at).max(0.0) / 8.0 / (at - before).max(f64::MIN_POSITIVE);
+    ((size as f64 * fits) as u64).clamp(1, size.saturating_mul(2))
+}
+
+// the likeliest racks first, so a time cut weighs the most of them
+fn rack_order(
+    rack_tiles: &interned::Interned,
+    a: &(u32, f64),
+    b: &(u32, f64),
+) -> std::cmp::Ordering {
+    (b.1.total_cmp(&a.1)).then_with(|| {
+        rack_tiles
+            .get(a.0 as usize)
+            .cmp(rack_tiles.get(b.0 as usize))
+    })
+}
+
+// racks[..end] is a heap, the last in rack_order at the root
+fn sift_down(racks: &mut [(u32, f64)], rack_tiles: &interned::Interned, mut at: usize, end: usize) {
+    loop {
+        let mut child = 2 * at + 1;
+        if child >= end {
+            break;
+        }
+        if child + 1 < end && rack_order(rack_tiles, &racks[child], &racks[child + 1]).is_lt() {
+            child += 1;
+        }
+        if !rack_order(rack_tiles, &racks[at], &racks[child]).is_lt() {
+            break;
+        }
+        racks.swap(at, child);
+        at = child;
+    }
 }
 
 // a play's squares it places a tile on, each as row * cols + col
@@ -526,7 +587,7 @@ pub struct ThreatsRoom<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: 
     exact_sums: ThreatSums,
     drawn_sums: ThreatSums,
     spare_sums: ThreatSums,
-    upto: Vec<f64>,
+    onward: Vec<f64>,
     weigher: ThreatWeigher,
 }
 
@@ -558,7 +619,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
             exact_sums: ThreatSums::new(),
             drawn_sums: ThreatSums::new(),
             spare_sums: ThreatSums::new(),
-            upto: Vec::new(),
+            onward: Vec::new(),
             weigher: ThreatWeigher::new(),
         }
     }
@@ -603,8 +664,8 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>
         ] {
             sums.shrink();
         }
-        self.upto.clear();
-        self.upto.shrink_to_fit();
+        self.onward.clear();
+        self.onward.shrink_to_fit();
         self.weigher.shrink();
     }
 }
@@ -651,7 +712,8 @@ pub struct Threats<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool
     list_ms: f64,
     drawn: (ThreatSums, f64, usize), // last weighing's draws, weights, count
     spare_sums: ThreatSums,          // room for the next weighing's draws
-    upto: Vec<f64>,                  // the racks left, their chances summed
+    onward: Vec<f64>,                // from each rack on, the chances summed
+    making: Option<ThreatMaking>,    // none once all are made
     pool: Vec<u8>,
     available_tally: Vec<u8>, // the tiles unseen, as the question read them
     deal: ThreatDeal,
@@ -792,9 +854,9 @@ pub struct ThreatsAnswer<'a> {
 
 impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, JUMPS, ANY_SIDE> {
     // the question made in room, every check passed before its buffers are
-    // taken (the room is then emptied, its generator taken, or one made): the
-    // racks the opponent may hold dealt, each its chance, the likeliest first
-    pub fn new(
+    // taken (the room is then emptied, its generator taken, or one made); the
+    // racks are yet to be made (make_racks)
+    pub fn begin(
         game_config: &game_config::GameConfig,
         room: &mut ThreatsRoom<G, JUMPS, ANY_SIDE>,
         question: ThreatsQuestion<'_>,
@@ -816,32 +878,9 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
         let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
         let opponent_rack = rack_size.min(num_unseen);
         let opponent = opponent::opponent_leaves(question.opponent, opponent_rack, unseen)?;
-        // each leave the opponent may keep, with its weight, read where it is
-        // held; none (no kept leaves, or an inference holding none) deals the
-        // whole rack
-        let held = match &opponent {
-            opponent::OpponentLeaves::Listed(listed) => listed.len(),
-            opponent::OpponentLeaves::Inferred(inferred) => inferred.leaves.len(),
-        };
-        let leaves = held.max(1);
-        let leave = |i: usize| match &opponent {
-            _ if held == 0 => (&[][..], 1.0),
-            opponent::OpponentLeaves::Listed(listed) => (&listed[i].0[..], listed[i].1),
-            opponent::OpponentLeaves::Inferred(inferred) => {
-                (inferred.leaves.leave(i), inferred.leaves.weight(i))
-            }
-        };
-        // after an exchange, the racks its mover may hold now, each whole
-        let exchange_racks = match &opponent {
-            opponent::OpponentLeaves::Inferred(inferred) => inferred.racks.as_deref(),
-            opponent::OpponentLeaves::Listed(_) => None,
-        };
-        let total = (0..leaves).map(|i| leave(i).1).sum::<f64>();
-
-        // the racks the opponent may hold, each its chance: a leave's chance,
-        // and the rest of the rack dealt from the tiles unseen but the leave's
-        let rack_tiles = &mut room.rack_tiles;
-        rack_tiles.clear();
+        // filled by make_racks
+        room.rack_tiles.clear();
+        room.racks.clear();
         let ThreatDeal {
             left,
             rest,
@@ -860,81 +899,9 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
         rack.try_reserve_exact(opponent_rack)?;
         left.resize(alphabet_len, 0);
         rest.resize(alphabet_len + 1, 0);
-        let mut refused = false;
-        if let Some(racks) = exchange_racks {
-            // each rack whole, its chance its weight's share: none dealt
-            let total = racks.total();
-            racks.each_rack(|_, counts, weight| {
-                if refused {
-                    return;
-                }
-                rack.clear();
-                rack.extend(
-                    (0u8..)
-                        .zip(counts.iter())
-                        .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
-                );
-                if chances.try_reserve(1).is_err() {
-                    refused = true;
-                    return;
-                }
-                let chance = weight / total;
-                match rack_tiles.add(rack) {
-                    Some((id, false)) => chances[id as usize] += chance,
-                    Some((_, true)) => chances.push(chance),
-                    None => refused = true,
-                }
-            });
-        }
-        for (leave, weight) in (0..leaves).map(leave) {
-            if exchange_racks.is_some() {
-                break;
-            }
-            if weight == 0.0 {
-                continue;
-            }
-            left.copy_from_slice(unseen);
-            for &tile in leave {
-                left[tile as usize] -= 1;
-            }
-            for tile in (0..left.len()).rev() {
-                rest[tile] = rest[tile + 1] + left[tile] as usize;
-            }
-            let more = opponent_rack - leave.len();
-            let chance = weight / total / inferred::choose(rest[0], more);
-            deal(left, rest, (0, more, chance), held, &mut |dealt, ways| {
-                if refused {
-                    return;
-                }
-                rack.clear();
-                rack.extend_from_slice(leave);
-                rack.extend_from_slice(dealt);
-                rack.sort_unstable();
-                if chances.try_reserve(1).is_err() {
-                    refused = true;
-                    return;
-                }
-                match rack_tiles.add(rack) {
-                    Some((id, false)) => chances[id as usize] += ways,
-                    Some((_, true)) => chances.push(ways),
-                    None => refused = true,
-                }
-            });
-        }
-        let racks = &mut room.racks;
-        racks.clear();
-        if refused || racks.try_reserve_exact(chances.len()).is_err() {
-            return Err(Box::new(endgame::Refused));
-        }
-        racks.extend((0..).zip(chances.iter().copied()));
-        // the likeliest racks first, so a time cut weighs the most of them
-        racks.sort_unstable_by(|a, b| {
-            (b.1.total_cmp(&a.1)).then_with(|| {
-                rack_tiles
-                    .get(a.0 as usize)
-                    .cmp(rack_tiles.get(b.0 as usize))
-            })
-        });
+        let mut path = Vec::new();
+        path.try_reserve_exact(alphabet_len)?;
+        path.resize(alphabet_len, 0);
 
         room.pool.clear();
         room.weigher.rack_square.clear();
@@ -1015,12 +982,253 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             list_ms: 0.0,
             drawn: (drawn_sums, 0.0, 0),
             spare_sums: room.spare_sums,
-            upto: room.upto,
+            onward: room.onward,
+            making: Some(ThreatMaking {
+                opponent,
+                next: 0,
+                path,
+                resuming: false,
+                sorting: None,
+                summing: None,
+                size: 1,
+            }),
             pool: room.pool,
             available_tally: room.available_tally,
             deal: room.deal,
             move_generator,
         })
+    }
+
+    // begin's, its racks all made; refused, the room is given back
+    pub fn new(
+        game_config: &game_config::GameConfig,
+        room: &mut ThreatsRoom<G, JUMPS, ANY_SIDE>,
+        question: ThreatsQuestion<'_>,
+    ) -> error::Returns<Self> {
+        let mut made = Self::begin(game_config, room, question)?;
+        match made.make_racks(None, &|| 0.0) {
+            Ok(_) => Ok(made),
+            Err(e) => {
+                *room = made.free();
+                Err(e)
+            }
+        }
+    }
+
+    // whether every rack is made, till deadline if given. A rack's chance is
+    // its leave's, and the rest of it dealt from the tiles unseen but the
+    // leave's; after an exchange, its weight's share
+    pub fn make_racks(
+        &mut self,
+        deadline: Option<f64>,
+        now: &impl Fn() -> f64,
+    ) -> error::Returns<bool> {
+        let Some(mut making) = self.making.take() else {
+            return Ok(true);
+        };
+        let opponent_rack = self.opponent_rack;
+        let unseen = &self.available_tally;
+        let rack_tiles = &mut self.rack_tiles;
+        let racks = &mut self.racks;
+        let onward = &mut self.onward;
+        let ThreatDeal {
+            left,
+            rest,
+            held,
+            rack,
+            chances,
+        } = &mut self.deal;
+        // each leave the opponent may keep, with its weight, read where it is
+        // held; none (no kept leaves, or an inference holding none) deals the
+        // whole rack
+        let opponent = &making.opponent;
+        let kept = match opponent {
+            opponent::OpponentLeaves::Listed(listed) => listed.len(),
+            opponent::OpponentLeaves::Inferred(inferred) => inferred.leaves.len(),
+        };
+        let leaves = kept.max(1);
+        let leave = |i: usize| match opponent {
+            _ if kept == 0 => (&[][..], 1.0),
+            opponent::OpponentLeaves::Listed(listed) => (&listed[i].0[..], listed[i].1),
+            opponent::OpponentLeaves::Inferred(inferred) => {
+                (inferred.leaves.leave(i), inferred.leaves.weight(i))
+            }
+        };
+        // after an exchange, the racks its mover may hold now, each whole
+        let exchange_racks = match opponent {
+            opponent::OpponentLeaves::Inferred(inferred) => inferred.racks.as_deref(),
+            opponent::OpponentLeaves::Listed(_) => None,
+        };
+        let total = (0..leaves).map(|i| leave(i).1).sum::<f64>();
+        let mut at = deadline.map(|_| now());
+        loop {
+            let before = at;
+            let mut budget = if deadline.is_some() {
+                making.size
+            } else {
+                u64::MAX
+            };
+            let mut refused = false;
+            let mut add = |tiles: &[u8], chance: f64| {
+                if budget == 0 {
+                    return false;
+                }
+                budget -= 1;
+                if chances.try_reserve(1).is_err() {
+                    refused = true;
+                    return false;
+                }
+                match rack_tiles.add(tiles) {
+                    Some((id, false)) => chances[id as usize] += chance,
+                    Some((_, true)) => chances.push(chance),
+                    None => refused = true,
+                }
+                !refused
+            };
+            let done = match making.sorting {
+                None => match exchange_racks {
+                    Some(racks) => {
+                        let total = racks.total();
+                        left.resize(racks.num_letters(), 0);
+                        let stopped =
+                            racks.each_rack_from(making.next, left, |_, counts, weight| {
+                                rack.clear();
+                                rack.extend((0u8..).zip(counts.iter()).flat_map(
+                                    |(tile, &count)| std::iter::repeat_n(tile, count as usize),
+                                ));
+                                add(rack, weight / total)
+                            });
+                        making.next = stopped.unwrap_or(0);
+                        stopped.is_none()
+                    }
+                    None => {
+                        let mut stopped = false;
+                        while !stopped && making.next < leaves {
+                            let (leave, weight) = leave(making.next);
+                            if weight == 0.0 {
+                                making.next += 1;
+                                continue;
+                            }
+                            left.copy_from_slice(unseen);
+                            for &tile in leave {
+                                left[tile as usize] -= 1;
+                            }
+                            for tile in (0..left.len()).rev() {
+                                rest[tile] = rest[tile + 1] + left[tile] as usize;
+                            }
+                            let more = opponent_rack - leave.len();
+                            let chance = weight / total / inferred::choose(rest[0], more);
+                            held.clear();
+                            stopped = deal(
+                                (left, rest),
+                                (0, more, chance),
+                                held,
+                                (&mut making.path, &mut making.resuming),
+                                &mut |dealt, ways| {
+                                    rack.clear();
+                                    rack.extend_from_slice(leave);
+                                    rack.extend_from_slice(dealt);
+                                    rack.sort_unstable();
+                                    add(rack, ways)
+                                },
+                            );
+                            making.resuming = stopped;
+                            if !stopped {
+                                making.next += 1;
+                            }
+                        }
+                        !stopped
+                    }
+                },
+                Some(_) => false,
+            };
+            if refused {
+                self.making = Some(making);
+                return Err(Box::new(endgame::Refused));
+            }
+            if done {
+                racks.clear();
+                if racks.try_reserve_exact(chances.len()).is_err() {
+                    self.making = Some(making);
+                    return Err(Box::new(endgame::Refused));
+                }
+                racks.extend((0..).zip(chances.iter().copied()));
+                if deadline.is_none() {
+                    racks.sort_unstable_by(|a, b| rack_order(rack_tiles, a, b));
+                    onward.clear();
+                    if onward.try_reserve_exact(racks.len()).is_err() {
+                        self.making = Some(making);
+                        return Err(Box::new(endgame::Refused));
+                    }
+                    onward.resize(racks.len(), 0.0);
+                    making.sorting = Some((false, 1));
+                    making.summing = Some((racks.len(), 0.0, 0.0));
+                } else {
+                    making.sorting = Some((true, racks.len() / 2));
+                }
+                making.size = 1;
+            } else if let Some((mut left, mut sum, mut compensation)) = making.summing {
+                let mut adds = budget;
+                while left > 0 && adds > 0 {
+                    left -= 1;
+                    let chance = racks[left].1;
+                    let next = sum + chance;
+                    compensation += (sum.max(chance) - next) + sum.min(chance);
+                    sum = next;
+                    onward[left] = sum + compensation;
+                    adds -= 1;
+                }
+                if left == 0 {
+                    return Ok(true);
+                }
+                making.summing = Some((left, sum, compensation));
+            } else if let Some((building, mut place)) = making.sorting {
+                let len = racks.len();
+                let mut sifts = budget;
+                if building {
+                    while place > 0 && sifts > 0 {
+                        place -= 1;
+                        sift_down(racks, rack_tiles, place, len);
+                        sifts -= 1;
+                    }
+                    if place > 0 {
+                        making.sorting = Some((true, place));
+                    } else {
+                        making.sorting = Some((false, len));
+                        place = len;
+                    }
+                }
+                if let Some((false, _)) = making.sorting {
+                    while place > 1 && sifts > 0 {
+                        place -= 1;
+                        racks.swap(0, place);
+                        sift_down(racks, rack_tiles, 0, place);
+                        sifts -= 1;
+                    }
+                    if place <= 1 {
+                        onward.clear();
+                        if onward.try_reserve_exact(len).is_err() {
+                            self.making = Some(making);
+                            return Err(Box::new(endgame::Refused));
+                        }
+                        onward.resize(len, 0.0);
+                        making.summing = Some((len, 0.0, 0.0));
+                    } else {
+                        making.sorting = Some((false, place));
+                    }
+                }
+            }
+            let (Some(deadline), Some(before)) = (deadline, before) else {
+                continue;
+            };
+            let now_at = now();
+            at = Some(now_at);
+            making.size = paced(making.size, (before, now_at, deadline));
+            if now_at >= deadline {
+                self.making = Some(making);
+                return Ok(false);
+            }
+        }
     }
 
     // the question let go, its buffers given back as a room (ThreatsRoom),
@@ -1058,7 +1266,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             exact_sums: self.exact_sums,
             drawn_sums: self.drawn.0,
             spare_sums: self.spare_sums,
-            upto: self.upto,
+            onward: self.onward,
             weigher: self.weigher,
         };
         room.shrink();
@@ -1476,6 +1684,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             self.new_walk(most, 0);
         }
         let mut said = if every.is_some() { now() } else { 0.0 };
+        let weigh = weigh && self.make_racks(deadline, now)?;
         let walked_to = if weigh {
             self.walk_lanes(tables, (deadline, stop), now, (every, &mut said, progress))?
         } else {
@@ -1505,8 +1714,7 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                         progress(walked_share, self.covered)?;
                     }
                 }
-                let r = self.counted - from;
-                if r.is_multiple_of(16) && r > 0 && half.is_some_and(|half| now() >= half) {
+                if self.counted > from && half.is_some_and(|half| now() >= half) {
                     break;
                 }
                 let (rack, chance) = self.racks[self.counted];
@@ -1521,29 +1729,20 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
             drawn_sums.empty();
             let mut samples = 0usize;
             let mut rest_chance = 0.0;
-            let mut upto = std::mem::take(&mut self.upto);
-            upto.clear();
             if weigh && !exact {
-                let filled = drawn_sums
+                if drawn_sums
                     .refill(self.keys.len(), self.square_best.len())
                     .is_some()
-                    && upto
-                        .try_reserve_exact(self.racks.len() - self.counted)
-                        .is_ok();
-                if filled {
-                    upto.extend((self.racks[self.counted..].iter()).map(|(_, chance)| {
-                        rest_chance += chance;
-                        rest_chance
-                    }));
+                {
+                    rest_chance = self.onward[self.counted];
                 } else {
                     drawn_sums.empty();
                     refused = true;
                 }
+                let onward = &self.onward[self.counted..];
                 while rest_chance > 0.0
                     && !stopped()
-                    && !(samples.is_multiple_of(16)
-                        && samples > 0
-                        && deadline.is_some_and(|deadline| now() >= deadline))
+                    && !(samples > 0 && deadline.is_some_and(|deadline| now() >= deadline))
                 {
                     if let Some(every) = every {
                         let at = now();
@@ -1552,8 +1751,8 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                             progress(walked_share, self.covered)?;
                         }
                     }
-                    let at = self.rng.random::<f64>() * rest_chance;
-                    let i = (upto.partition_point(|&upto| upto <= at)).min(upto.len() - 1);
+                    let past = rest_chance - self.rng.random::<f64>() * rest_chance;
+                    let i = (onward.partition_point(|&sum| sum >= past)).max(1) - 1;
                     let rack = self.rack_tiles.get(self.racks[self.counted + i].0 as usize);
                     self.weigher.weigh(&tables, rack, 1.0, &mut drawn_sums);
                     samples += 1;
@@ -1569,7 +1768,6 @@ impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Threats<G, J
                 (self.drawn.1, self.drawn.2) = (each, samples);
             }
             self.spare_sums = drawn_sums;
-            self.upto = upto;
         }
         let exact = self.all_listed && self.counted == self.racks.len();
         let walked = self.walked_of(self.walk.as_ref());
@@ -2172,12 +2370,12 @@ mod tests {
             };
             let mut threats = asked.threats(nothing_known(), None, 7).unwrap();
             asked.with_tables(|tables| {
-                let deadline = Some(now());
+                let deadline = Some(now() + 34.0);
                 let answer = threats.once(tables, (deadline, None), &now).unwrap();
                 assert_eq!(
                     clock.get(),
-                    5.0,
-                    "read when asked, listing, listed, cut, drawn"
+                    35.0,
+                    "read when asked, listing, listed, then after each rack counted and drawn"
                 );
                 assert!(!answer.exact);
                 assert_eq!(answer.list_ms, 1.0);
@@ -2192,9 +2390,9 @@ mod tests {
         assert_eq!(ask(), ask());
     }
 
-    // threats a step at a time: a step whose time is up at its first read of
-    // the clock (each read moves it on) counts 16 racks, the likeliest, and
-    // draws 16 from the rest, as once with a deadline does; a step with no
+    // threats a step at a time: a step of 32 ms (each read of the clock moves
+    // it on 1) counts 16 racks, the likeliest, and draws 16 from the rest, as
+    // once with a deadline does; a step with no
     // deadline counts the rest, the answer then exact and as once gives it. A
     // step of no time weighs nothing: before any weighing every chance is 0.
     // Once every rack is weighed, a step of no time lists the plays through a
@@ -2244,7 +2442,7 @@ mod tests {
             let none = step(&mut threats, Some(0.0), None, None).unwrap();
             assert_eq!((none.2, none.3, none.4), (false, 0.0, 0));
             while step(&mut threats, Some(1.0), None, None).unwrap().1 != 1.0 {}
-            let first = step(&mut threats, Some(1.0), None, None).unwrap();
+            let first = step(&mut threats, Some(32.0), None, None).unwrap();
             assert!(!first.2);
             near(first.3, 23.0 / 36.0);
             assert_eq!(first.4, 16);
