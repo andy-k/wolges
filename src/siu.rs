@@ -2444,7 +2444,7 @@ where
                 roots,
             },
             true,
-            (self.memory.as_ref(), &stop),
+            (self.memory.as_ref(), Some(&stop)),
         )
         .map_err(bad)?;
         let Some(progress) = progress else {
