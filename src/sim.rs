@@ -76,10 +76,10 @@ pub enum SimChange {
 // the plies each rollout plays after its candidate (none: every ply to the
 // game's end; past them, while the bag is empty, it plays on to the game's
 // end), whether every player but the mover's passes in them, the seed their
-// draws come from, which part of how many the sim is (its iterations part
-// + 1, part + 1 + parts, and so on of one sim's), and whether its iterations
-// draw the blanks by stratum
-pub struct SimParams<'a> {
+// draws come from, which part of how many the sim is (its iterations part + 1,
+// part + 1 + parts, and so on of one sim's), whether its iterations draw the
+// blanks by stratum, and the lexicon its opponents know (none: the sim's own)
+pub struct SimParams<'a, N: kwg::Node> {
     pub board_tiles: &'a [u8],
     pub rack: &'a [u8],
     pub rack_whole: bool,
@@ -94,6 +94,7 @@ pub struct SimParams<'a> {
     pub part: u64,
     pub parts: std::num::NonZeroU64,
     pub stratified: bool,
+    pub theirs: Option<&'a std::sync::Arc<kwg::Kwg<N>>>,
 }
 
 // how a step prunes: every so many of the sim's iterations, each running
@@ -194,7 +195,7 @@ where
     <endgame::Arm<LEAN_ONLY> as simmer::DefaultSlot<G, JUMPS, ANY_SIDE>>::Slot: Send + 'static,
 {
     // a sim of the position, run as given, with no candidates
-    pub fn new(run: SimRun<'_, '_, N, L>, params: SimParams<'_>) -> error::Returns<Self> {
+    pub fn new(run: SimRun<'_, '_, N, L>, params: SimParams<'_, N>) -> error::Returns<Self> {
         let SimRun {
             game_config,
             vocab,
@@ -249,7 +250,7 @@ where
     pub fn again(
         &mut self,
         game_config: &game_config::GameConfig,
-        params: SimParams<'_>,
+        params: SimParams<'_, N>,
     ) -> error::Returns<()> {
         let SimParams {
             board_tiles,
@@ -266,6 +267,7 @@ where
             part,
             parts,
             stratified,
+            theirs,
         } = params;
         self.plays.clear();
         self.engine.clear_candidates();
@@ -365,6 +367,7 @@ where
                 part,
                 parts,
                 stratified,
+                theirs,
             },
         )?;
         let mover = &mut game_state.players[turn].rack;
@@ -787,6 +790,7 @@ mod tests {
                 part,
                 parts: std::num::NonZeroU64::new(parts).ok_or("parts: 0")?,
                 stratified: true,
+                theirs: None,
             },
         )
     }
