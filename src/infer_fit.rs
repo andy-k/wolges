@@ -393,7 +393,7 @@ where
                                     &board_snapshot,
                                     &game_state.players[1].rack,
                                     (play, Held::Any),
-                                    (true, false),
+                                    (true, false, None),
                                     &mut |weighed| {
                                         let rank = is.lat.rank(weighed.rack)?;
                                         weighed_one(rank, weighed.chance, weighed.gap);
