@@ -1230,16 +1230,28 @@ fn weights_by_share(
         rack,
         by_keep,
         ties,
+        items,
+        after,
+        counts,
+        num_keeps,
         ..
     } = scratch;
+    let all_tie = one_worth(lat, leave, keep).is_some();
     rack.clear();
     rack.resize(lat.num_letters(), 0);
     let start = lat.size_start(keep);
     let end = lat.size_start(keep + 1);
     let ranks = u32::try_from(start)?..u32::try_from(end)?;
     if *from == 0 {
+        let sets = if all_tie {
+            lat.size_start(lat.rack_size() + 1) - start
+        } else {
+            end - start
+        };
         by_keep.clear();
-        by_keep.resize(end - start, 0.0);
+        by_keep.try_reserve_exact(sets)?;
+        by_keep.resize(sets, 0.0);
+        num_keeps.clear();
     }
     for (&(kept, gap, ln_prior), &tied) in racks[*from..].iter().zip(&tied[*from..]) {
         let weigh = |ln_prior: f64| ln_prior.exp() * fuzz_ln_weight(gap, g0, fuzz).exp();
@@ -1249,14 +1261,36 @@ fn weights_by_share(
             continue;
         }
         lat.unrank_in_lattice(kept as usize, rack);
-        census::best_keeps_in_lattice(lat, leave, rack, keep, ties);
-        let weight = weigh(ln_share(ln_prior, ties.len()));
-        for &kept in ties.iter() {
-            by_keep[kept as usize - start] += weight;
+        if all_tie {
+            items_of(rack, items, after);
+            counts.clear();
+            counts.extend(items.iter().map(|&(_, count)| count));
+            let ln_keeps = match num_keeps.get(counts) {
+                Some(&ln_keeps) => ln_keeps,
+                None => {
+                    let mut keeps = 0u32;
+                    lat.each_set_of((items, after), keep, &mut |_| keeps += 1);
+                    let ln_keeps = f64::from(keeps).ln();
+                    num_keeps.insert(counts.clone(), ln_keeps);
+                    ln_keeps
+                }
+            };
+            by_keep[kept as usize - start] += weigh(ln_prior - ln_keeps);
+        } else {
+            census::best_keeps_in_lattice(lat, leave, rack, keep, ties);
+            let weight = weigh(ln_share(ln_prior, ties.len()));
+            for &kept in ties.iter() {
+                by_keep[kept as usize - start] += weight;
+            }
         }
         if pause.is_some_and(|pause| pause()) {
             return Ok(false);
         }
+    }
+    if all_tie {
+        lat.sum_over_holders(keep, by_keep);
+        by_keep.truncate(end - start);
+        by_keep.shrink_to_fit();
     }
     weighed.clear();
     weighed.extend(
@@ -1359,6 +1393,27 @@ struct KeepScratch {
     cap: Vec<usize>,
     by_keep: Vec<f64>,
     ties: Vec<u32>, // the leaves a rack could keep that are worth the most
+    items: Vec<(u8, u8)>,
+    after: Vec<usize>,
+    counts: Vec<u8>,
+    // by the counts of a rack's tiles, the log of how many keeps it has
+    num_keeps: crate::fash::MyHashMap<Vec<u8>, f64>,
+}
+
+// a rack's letters, each with its count, and the tiles from each on
+#[inline]
+fn items_of(rack: &[u8], items: &mut Vec<(u8, u8)>, after: &mut Vec<usize>) {
+    items.clear();
+    items.extend(
+        (0u8..)
+            .zip(rack.iter().copied())
+            .filter(|&(_, count)| count > 0),
+    );
+    after.clear();
+    after.resize(items.len() + 1, 0);
+    for (i, &(_, count)) in items.iter().enumerate().rev() {
+        after[i] = after[i + 1] + usize::from(count);
+    }
 }
 
 impl InferTables {
@@ -2323,16 +2378,16 @@ struct CarryScratch {
 // InferTables's racks, ranks, and tied; on any but the lean arm, racks alone
 type CarriedRacks<'a> = (&'a [(u32, i32, f64)], &'a [u32], &'a [bool]);
 
-// by the counts of a rack's tiles, each set of more than the keep's tiles that
-// it holds, as a count of each and how many, with what it takes of the rack's
-// weight where every keep ties
-type TiedSets = crate::fash::MyHashMap<Vec<u8>, Vec<(Vec<u8>, usize, f64)>>;
+// by the counts of a rack's tiles, what each set of more than the keep's tiles
+// takes of the rack's weight where every keep ties: size by size, in
+// each_sub_tally's order
+type TiedSets = crate::fash::MyHashMap<Vec<u8>, Vec<f64>>;
 
 fn tied_sets(
     items: &[(u8, u8)],
     (keep, rack_size): (usize, usize),
     (binoms, ways_of): (&[f64], usize),
-) -> Vec<(Vec<u8>, usize, f64)> {
+) -> Vec<f64> {
     let mut set = vec![0; items.len()];
     let mut keeps = 0u32;
     each_sub_tally(items, 0, keep, &mut set, &mut |_| keeps += 1);
@@ -2354,8 +2409,7 @@ fn tied_sets(
                 &mut |_, ways| sum += ways,
             );
             let away = (size - keep) % 2 == 1;
-            let share = if away { -sum } else { sum } / f64::from(keeps);
-            sets.push((set.to_vec(), size, share));
+            sets.push(if away { -sum } else { sum } / f64::from(keeps));
         });
     }
     sets
@@ -2408,14 +2462,14 @@ fn carry_chunk<const LEAN: bool>(
                 let made = tied_sets(&items, (keep, rack_size), (binoms, ways_of));
                 sets.insert(set.clone(), made);
             }
-            for (set, size, share) in &sets[&set] {
-                let rank = lat.rank_sparse_in_lattice(
-                    *size,
-                    (items.iter().zip(set))
-                        .filter(|&(_, &w)| w > 0)
-                        .map(|(&(letter, _), &w)| (letter, w)),
-                );
-                parts.push((rank, weight * share));
+            items_of(&rack, &mut items, &mut after);
+            let mut shares = sets[&set].iter();
+            for size in keep + 1..=rack_size {
+                lat.each_set_of((&items, &after), size, &mut |rank| {
+                    if let Some(share) = shares.next() {
+                        parts.push((rank, weight * share));
+                    }
+                });
             }
             continue;
         }
