@@ -15115,6 +15115,7 @@ struct BagValued {
     split_pauses: BagWork<(movegen::Play, usize), SplitWalked>, // by move, split
     line_pauses: BagWork<u64, LinePaused>,
     node_pauses: BagWork<(u64, i8), NodePaused>, // by position, depth
+    reply_pauses: BagWork<u64, ReplyPaused>,     // by reply_key
     info_pauses: BagWork<(u64, i8), InfoPaused>, // by info set, depth
 }
 
@@ -15156,6 +15157,71 @@ impl InfoReached {
         best: (f64::NEG_INFINITY, f64::NEG_INFINITY, usize::MAX),
         exact: true,
     };
+}
+
+// what a node of a reply model's walk had listed and found when a limit
+// stopped it (reply_node_here): the first mover's moves, or as in the walk's
+// room the opponent's racks, spans, replies, and racks' moves, with the span
+// of each order whose rack was listed, each place counted from the node's own
+// first; then how far it got, with each move's wins and the best's results, or
+// each order's reply so far, and the traced order's line
+#[derive(Default)]
+struct ReplyPaused {
+    moves: Vec<movegen::Play>,
+    racks: Vec<u8>,
+    spans: Vec<(usize, usize, usize)>,
+    replies: Vec<movegen::Play>,
+    rack_moves: Vec<usize>,
+    places: Vec<usize>,
+    reached: ReplyReached,
+    scores: Vec<[f64; REPLY_MODELS]>,
+    best: Vec<[(u8, i32); REPLY_MODELS]>,
+    chosen: Vec<[ReplyChosen; REPLY_MODELS]>,
+    line: Vec<(u8, movegen::Play)>,
+}
+
+// how far a node of a reply model's walk got: whether it has begun, the pass
+// it is in and the moves done there, whether all of it was exact, the most
+// wins and the widest margin under each model, and what each player gains on
+// the traced order's line
+#[derive(Clone)]
+struct ReplyReached {
+    begun: bool,
+    second: bool,
+    done: usize,
+    exact: bool,
+    most: [Option<f64>; REPLY_MODELS],
+    widest: [Option<f64>; REPLY_MODELS],
+    gains: [i32; 2],
+}
+
+impl Default for ReplyReached {
+    fn default() -> Self {
+        Self {
+            begun: false,
+            second: false,
+            done: 0,
+            exact: true,
+            most: [None; REPLY_MODELS],
+            widest: [None; REPLY_MODELS],
+            gains: [0, 0],
+        }
+    }
+}
+
+impl ReplyReached {
+    // the moves of a pass done before
+    fn done_in(&self, second: bool) -> usize {
+        match (second, self.second) {
+            (false, true) => usize::MAX,
+            (true, false) => 0,
+            _ => self.done,
+        }
+    }
+
+    fn at(&mut self, second: bool, done: usize, exact: bool, gains: [i32; 2]) {
+        (self.second, self.done, self.exact, self.gains) = (second, done, exact, gains);
+    }
 }
 
 // where a line's endgame's solve stopped (line_to_end), by the endgame's key:
@@ -15579,6 +15645,7 @@ impl BagValued {
         self.heap_pauses.clear();
         self.split_pauses.clear();
         self.node_pauses.clear();
+        self.reply_pauses.clear();
         self.info_pauses.clear();
     }
 
@@ -17992,22 +18059,98 @@ where
         );
         let marks3 = (r.places.len(), r.chosen.len());
         let marks4 = (r.heads.len(), r.holders.len());
-        let found = if mover as usize == walk.first {
-            in_bag_moves::<LEAN, _, _, M>(
+        let ours = mover as usize == walk.first;
+        // a walk that keeps an order's line goes on only as one that does
+        let mut key = self.reply_key(r, gained, (a, b), (walk, asks));
+        for (j, &i) in (1u64..).zip(&r.at[a..b]) {
+            if walk.traces_order(i, asks) {
+                let model = walk.traced.map_or(0, |(_, model)| model as u64);
+                key = zobrist(key ^ (j << 1 | model));
+            }
+        }
+        let (slot, paused) = self.valued.reply_pauses.start(&key, self.limits)?;
+        let mut reached = ReplyReached::default();
+        let mut listed = Ok(());
+        if let Some(paused) = paused {
+            reached = paused.reached;
+            self.exact &= reached.exact;
+            lists.moves = paused.moves;
+            r.racks.extend(paused.racks);
+            r.replies.extend(paused.replies);
+            r.rack_moves.extend(paused.rack_moves);
+            r.spans.extend(
+                (paused.spans.iter())
+                    .map(|&(rack, from, to)| (marks2.0 + rack, marks2.3 + from, marks2.3 + to)),
+            );
+            r.places.extend(paused.places.iter().map(|s| marks2.1 + s));
+            r.scores.extend(paused.scores);
+            r.res.extend(paused.best);
+            r.chosen.extend(paused.chosen);
+            r.lines[d] = paused.line;
+        } else if ours {
+            listed = in_bag_moves::<LEAN, _, _, M>(
                 self.gc,
                 self.graphs,
                 self.klv,
                 self.mg,
                 &r.items[r.at[a]].pos,
                 (&mut lists, self.limits),
-            )
-            .and_then(|()| {
-                let at = (a, b, out);
-                self.reply_ours(r, (d, gained), at, (walk, asks), &lists.moves)
-            })
-        } else {
-            self.reply_theirs(r, (d, gained), (a, b, out), (walk, asks), &mut lists)
-        };
+            );
+        }
+        let was_listed = listed.is_ok();
+        let found = listed.and_then(|()| {
+            let at = (a, b, out);
+            if ours {
+                let from = (marks.0, marks.3);
+                let moves = (&lists.moves[..], from, &mut reached);
+                self.reply_ours(r, (d, gained), at, (walk, asks), moves)
+            } else {
+                let from = [marks2.1, marks2.2, marks2.3, marks3.0, marks3.1];
+                let lists = (&mut lists, from, &mut reached);
+                self.reply_theirs(r, (d, gained), at, (walk, asks), lists)
+            }
+        });
+        let stopped = found.is_err() && self.limits.stopped.get() && was_listed;
+        let paused = stopped.then(|| {
+            let line = std::mem::take(&mut r.lines[d]);
+            if ours {
+                let best = marks.0..marks.0 + if reached.begun { b - a } else { 0 };
+                return ReplyPaused {
+                    moves: std::mem::take(&mut lists.moves),
+                    scores: r.scores.split_off(marks.3),
+                    best: r.res[best].to_vec(),
+                    reached,
+                    line,
+                    ..Default::default()
+                };
+            }
+            let mut spans = r.spans.split_off(marks2.1);
+            for (rack, from, to) in &mut spans {
+                *rack -= marks2.0;
+                *from -= marks2.3;
+                *to -= marks2.3;
+            }
+            // a rack whose listing a limit cut short is listed again
+            let whole = spans.last().map_or(0, |&(_, _, to)| to);
+            let mut rack_moves = r.rack_moves.split_off(marks2.3);
+            rack_moves.truncate(whole);
+            let mut racks = r.racks.split_off(marks2.0);
+            racks.truncate(spans.len() * r.items[r.at[a]].pos.racks[mover as usize].len());
+            let mut places = r.places.split_off(marks3.0);
+            places.iter_mut().for_each(|s| *s -= marks2.1);
+            ReplyPaused {
+                racks,
+                spans,
+                replies: r.replies.split_off(marks2.2),
+                rack_moves,
+                places,
+                chosen: r.chosen.split_off(marks3.1),
+                reached,
+                line,
+                ..Default::default()
+            }
+        });
+        self.valued.reply_pauses.finish(slot, key, paused);
         r.lists[d] = lists;
         r.res.truncate(marks.0);
         r.at.truncate(marks.1);
@@ -18038,7 +18181,7 @@ where
         (d, gained): (usize, [i32; 2]),
         (a, b, out): (usize, usize, usize),
         (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
-        moves: &[movegen::Play],
+        (moves, (best, scored), reached): (&[movegen::Play], (usize, usize), &mut ReplyReached),
     ) -> error::Returns<[i32; 2]> {
         if moves.is_empty() {
             return Err("a reply model: no move".into());
@@ -18047,12 +18190,12 @@ where
         let mover = r.items[r.at[a]].pos.mover;
         let traced = (r.at[a..b].iter()).any(|&i| walk.traces_order(i, asks));
         // the best's results under each model, then a move's
-        let (best, tried) = (r.res.len(), r.res.len() + n);
+        let tried = best + n;
         self.limits.room(&mut r.res, 2 * n)?;
         r.res.resize(best + 2 * n, [(0, 0); REPLY_MODELS]);
-        let scored = r.scores.len();
         self.limits.room(&mut r.scores, moves.len())?;
         r.scores.resize(scored + moves.len(), [0.0; REPLY_MODELS]);
+        reached.begun = true;
         // the move just walked's results under a model summed over the orders
         // by their weights, each result's worth as given
         let sum = |r: &ReplyRoom, model: usize, worth: fn((u8, i32)) -> f64| {
@@ -18062,23 +18205,26 @@ where
             }
             sum
         };
-        let mut gains = [0, 0];
+        let mut gains = reached.gains;
         // the move just walked taken as the best under a model so far: its
-        // results kept, and the traced order's line with them
-        let mut keep = |r: &mut ReplyRoom, model: usize, play: &movegen::Play, got: [i32; 2]| {
+        // results kept, and the traced order's line with them; whether so
+        let keep = |r: &mut ReplyRoom, model: usize, play: &movegen::Play| {
             for j in 0..n {
                 r.res[best + j][model] = r.res[tried + j][model];
             }
-            if traced && walk.traced.is_some_and(|(_, traced)| traced == model) {
-                gains = got;
+            let kept = traced && walk.traced.is_some_and(|(_, traced)| traced == model);
+            if kept {
                 keep_reply_line(&mut r.lines, d, mover, play);
             }
+            kept
         };
         // the first pass: each move's wins under each model asked, from its
         // outcomes alone
         let outcomes = asks.map(|ask| ask.map(|_| false));
-        let mut most = [None; REPLY_MODELS];
-        for (i, play) in moves.iter().enumerate() {
+        let mut most = reached.most;
+        for (i, play) in moves.iter().enumerate().skip(reached.done_in(false)) {
+            reached.at(false, i, self.exact, gains);
+            reached.most = most;
             let got =
                 self.reply_move(r, (d, gained), (a, b, tried), play, (walk, outcomes), None)?;
             for model in 0..REPLY_MODELS {
@@ -18089,7 +18235,9 @@ where
                 r.scores[scored + i][model] = won;
                 if most[model].is_none_or(|most| won > most) {
                     most[model] = Some(won);
-                    keep(r, model, play, got);
+                    if keep(r, model, play) {
+                        gains = got;
+                    }
                 }
             }
         }
@@ -18104,9 +18252,10 @@ where
                 second[model] = spreads || ties > 1;
             }
         }
+        reached.most = most;
         if second.contains(&true) {
-            let mut widest = [None; REPLY_MODELS];
-            for (i, play) in moves.iter().enumerate() {
+            let mut widest = reached.widest;
+            for (i, play) in moves.iter().enumerate().skip(reached.done_in(true)) {
                 let mut spreads = [None; REPLY_MODELS];
                 for model in 0..REPLY_MODELS {
                     if second[model] && most[model] == Some(r.scores[scored + i][model]) {
@@ -18116,6 +18265,8 @@ where
                 if spreads.iter().all(Option::is_none) {
                     continue;
                 }
+                reached.at(true, i, self.exact, gains);
+                reached.widest = widest;
                 let got =
                     self.reply_move(r, (d, gained), (a, b, tried), play, (walk, spreads), None)?;
                 for model in 0..REPLY_MODELS {
@@ -18125,7 +18276,9 @@ where
                     let margin = sum(r, model, |(_, lead)| f64::from(lead));
                     if widest[model].is_none_or(|widest| margin > widest) {
                         widest[model] = Some(margin);
-                        keep(r, model, play, got);
+                        if keep(r, model, play) {
+                            gains = got;
+                        }
                     }
                 }
             }
@@ -18219,21 +18372,33 @@ where
         (d, gained): (usize, [i32; 2]),
         (a, b, out): (usize, usize, usize),
         (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
-        lists: &mut PlyLists,
+        (lists, own, reached): (&mut PlyLists, [usize; 5], &mut ReplyReached),
     ) -> error::Returns<[i32; 2]> {
         let n = b - a;
         let mover = r.items[r.at[a]].pos.mover;
         use std::hash::BuildHasher;
-        let (spans_at, replies_at) = (r.spans.len(), r.replies.len());
-        let (places_at, chosen_at) = (r.places.len(), r.chosen.len());
-        let moves_at = r.rack_moves.len();
+        // where its own begin in the room, some of them there already
+        let [spans_at, replies_at, moves_at, places_at, chosen_at] = own;
         let hasher = fash::MyHasherDefault::default();
         // the opponent's moves for each rack it may hold, each distinct move
         // once among the replies, a rack's moves as places there
         self.limits.room(&mut r.places, n)?;
         r.reply_places.clear();
         r.rack_places.clear();
-        for j in 0..n {
+        let done = r.places.len() - places_at;
+        if done < n {
+            let len = r.items[r.at[a]].pos.racks[mover as usize].len();
+            r.reply_places.try_reserve(r.replies.len() - replies_at)?;
+            for (u, play) in r.replies[replies_at..].iter().enumerate() {
+                r.reply_places.entry(hasher.hash_one(play)).or_insert(u);
+            }
+            r.rack_places.try_reserve(r.spans.len() - spans_at)?;
+            for (s, &(from, _, _)) in r.spans.iter().enumerate().skip(spans_at) {
+                let hash = hasher.hash_one(&r.racks[from..from + len]);
+                r.rack_places.entry(hash).or_insert(s);
+            }
+        }
+        for j in done..n {
             self.stop_at_a_limit()?;
             let i = r.at[a + j];
             let ReplyRoom {
@@ -18308,6 +18473,7 @@ where
         self.limits.room(&mut r.chosen, n)?;
         let none = (usize::MAX, 0, 0, 0, (usize::MAX, 0));
         r.chosen.resize(chosen_at + n, [none; REPLY_MODELS]);
+        reached.begun = true;
         let replies = r.replies.len() - replies_at;
         // each reply's racks, as holders from heads: counted, each count made
         // its start, each rack placed at its reply's start (moving it on to
@@ -18343,11 +18509,12 @@ where
         }
         heads[heads_at] = 0;
         let at = (places_at, heads_at, holders_at);
-        let mut gains = [0, 0];
+        let mut gains = reached.gains;
         // the first pass: each order's outcome under each model asked, a reply
         // walked under a model while an order having it is not settled there
         // yet by a reply earlier in its rack's moves
-        for u in 0..replies {
+        for u in reached.done_in(false).min(replies)..replies {
+            reached.at(false, u, self.exact, gains);
             let (sub_from, at_from) = (r.sub.len(), r.at.len());
             let m = self.reply_sub(r, (a, n), at, u)?;
             let mut walked = [None; REPLY_MODELS];
@@ -18400,7 +18567,8 @@ where
                 let (at_k, outcome, _, first_u, _) = r.chosen[chosen_at + j][model];
                 spreads[model] && outcome != b'T' && u >= first_u && k >= at_k
             };
-            for u in 0..replies {
+            for u in reached.done_in(true)..replies {
+                reached.at(true, u, self.exact, gains);
                 let (sub_from, at_from) = (r.sub.len(), r.at.len());
                 let m = self.reply_sub(r, (a, n), at, u)?;
                 let sub = &r.sub[sub_from..sub_from + m];
