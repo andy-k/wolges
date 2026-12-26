@@ -113,7 +113,10 @@ fn read_klv_with_racks(
     Ok(match racks {
         None => klv,
         Some(RackSource::File(racks)) => {
-            let table = racks::RackTable::from_krt(&klv, &wolges::whole_file::read_whole(racks)?);
+            let krt = wolges::whole_file::read_whole(racks)?;
+            racks::RackTable::check_krt(&krt, game_config.alphabet().len())
+                .map_err(|e| format!("{}: {e}", error::ShellWord(racks)))?;
+            let table = racks::RackTable::from_krt(&klv, &krt);
             klv.with_racks(table)
         }
         Some(RackSource::Build) => {

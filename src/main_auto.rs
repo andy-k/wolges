@@ -145,7 +145,10 @@ fn main() -> error::MainReturns {
     };
     let klv = std::sync::Arc::new(match (&cli.racks, cli.racks_build) {
         (Some(path), _) => {
-            let table = racks::RackTable::from_krt(&klv, &wolges::whole_file::read_whole(path)?);
+            let krt = wolges::whole_file::read_whole(path)?;
+            racks::RackTable::check_krt(&krt, game_config.alphabet().len())
+                .map_err(|e| format!("{}: {e}", error::ShellWord(path)))?;
+            let table = racks::RackTable::from_krt(&klv, &krt);
             klv.with_racks(table)
         }
         (None, true) => {
