@@ -4742,6 +4742,8 @@ where
             let next = |cadence: u64| (done / cadence + 1) * cadence;
             let step = end.min(next(looks.cadence)).min(next(PRUNE_CADENCE)) - done;
             let budget = self.num_sim_iters;
+            let before = done - start;
+            let look = &mut |done, left| look(before + done, left);
             match self.run_iterations(valued, (budget, step), &looks, look, &mut stop) {
                 Ok(true) => continue,
                 Ok(false) => {}
