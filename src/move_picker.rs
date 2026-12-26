@@ -72,7 +72,7 @@ impl Candidate {
     #[inline(always)]
     fn take_moves(
         &mut self,
-        moves: &[movegen::Play],
+        moves: &[simmer::MovePlayed],
         rules: (&matrix::Dim, usize),
         memory: Option<&endgame::MemoryLimit>,
     ) {
@@ -873,7 +873,7 @@ pub struct SimRows {
     pub random_win_rate: Vec<f64>,
     pub random_equity: Vec<f64>,
     // if keeps_moves: each rollout's moves, and Sim::reply_racks's counts
-    pub(crate) moves: Vec<movegen::Play>,
+    pub(crate) moves: Vec<simmer::MovePlayed>,
     pub(crate) reply_tiles: Vec<(u64, u64)>,
     pub(crate) reply_racks: u64,
 }

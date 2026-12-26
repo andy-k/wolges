@@ -91,7 +91,7 @@ pub(crate) struct PlyMoves {
     pub(crate) lanes: Vec<LaneMoves>,
     pub(crate) single: u64,
     pub(crate) scoreless: u64,
-    pub(crate) moves: fash::MyHashMap<movegen::Play, MovesAlike>,
+    pub(crate) moves: fash::MyHashMap<simmer::MovePlayed, MovesAlike>,
     pub(crate) other: u64,
 }
 
@@ -99,7 +99,7 @@ pub(crate) struct LaneMoves {
     pub(crate) count: u64,
     pub(crate) score: i64,
     pub(crate) bingos: u64,
-    pub(crate) best: Option<movegen::Play>, // the first of the best score
+    pub(crate) best: Option<simmer::MovePlayed>, // the first of the best score
 }
 
 // the moves alike but for their score: how many, the first one's score, and
@@ -135,28 +135,25 @@ impl PlyMoves {
     // adds a move of simmer::Simmer::moves_played, at a ply from 0
     pub(crate) fn take(
         &mut self,
-        (play, ply): (&movegen::Play, usize),
+        (made_by, ply): (&simmer::MovePlayed, usize),
         (dim, rack_size): (&matrix::Dim, usize),
         memory: Option<&endgame::MemoryLimit>,
     ) {
         self.total += 1;
         let mut made = 0;
-        let mut alike = play.clone();
+        let mut alike = made_by.clone();
         if let movegen::Play::Place {
             down,
             lane,
             idx,
             word,
             score,
-        } = play
+        } = &made_by.play
         {
             made = score.raw();
             let strider = dim.lane(*down, *lane);
             let mut placed = 0;
-            for (i, _) in (*idx..)
-                .zip(word.iter())
-                .filter(|(_, tile)| *tile & simmer::THROUGH == 0)
-            {
+            for (i, _) in (*idx..).zip(word.iter()).filter(|&(_, &tile)| tile != 0) {
                 self.squares[strider.at_in_lane(i)] += 1;
                 placed += 1;
             }
@@ -166,17 +163,17 @@ impl PlyMoves {
                 lane.count += 1;
                 lane.score += i64::from(made);
                 lane.bingos += u64::from(placed == rack_size);
-                let best = lane.best.as_ref().map(|best| match best {
+                let best = lane.best.as_ref().map(|best| match &best.play {
                     movegen::Play::Place { score, .. } => score.raw(),
                     movegen::Play::Exchange { .. } => 0,
                 });
                 if best.is_none_or(|best| made > best) {
-                    lane.best = Some(play.clone());
+                    lane.best = Some(made_by.clone());
                 }
             } else {
                 self.single += 1;
             }
-            if let movegen::Play::Place { score, .. } = &mut alike {
+            if let movegen::Play::Place { score, .. } = &mut alike.play {
                 *score = equity::Equity::ZERO;
             }
         } else {
@@ -202,13 +199,13 @@ impl PlyMoves {
 
     // the moves kept, the most made first, each with whether it placed as many
     // tiles as a whole rack holds
-    pub(crate) fn listed(&self, rack_size: usize) -> Vec<(&movegen::Play, &MovesAlike, bool)> {
+    pub(crate) fn listed(&self, rack_size: usize) -> Vec<(&simmer::MovePlayed, &MovesAlike, bool)> {
         let mut listed = (self.moves.iter())
             .map(|(play, seen)| {
-                let placed = match play {
-                    movegen::Play::Place { word, .. } => (word.iter())
-                        .filter(|&&tile| tile & simmer::THROUGH == 0)
-                        .count(),
+                let placed = match &play.play {
+                    movegen::Play::Place { word, .. } => {
+                        word.iter().filter(|&&tile| tile != 0).count()
+                    }
                     movegen::Play::Exchange { .. } => 0,
                 };
                 (play, seen, placed == rack_size)
@@ -220,7 +217,7 @@ impl PlyMoves {
 
     // the most bytes one more move takes
     fn growth(&self) -> usize {
-        let one = std::mem::size_of::<(movegen::Play, MovesAlike)>() + 1;
+        let one = std::mem::size_of::<(simmer::MovePlayed, MovesAlike)>() + 1;
         match self.moves.len() < self.moves.capacity() {
             true => 0,
             false => 4 * one * (self.moves.len() + 4),

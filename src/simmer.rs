@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{
-    endgame, equity, error, game_config, game_state, infer, klv, kwg, movegen, win_pct, zone,
+    bites, endgame, equity, error, game_config, game_state, infer, klv, kwg, movegen, win_pct, zone,
 };
 use crate::move_picker::{PositionalTerm, TermBuffers};
 use endgame::Grow;
@@ -458,8 +458,13 @@ type Searched<'v, N> = (&'v movegen::Vocab<N>, Option<(u8, &'v movegen::Vocab<N>
 // the generator a simmer draws with unless it is given another.
 pub type DefaultRng = rand_xoshiro::Xoshiro256PlusPlus;
 
-// set in a tile of moves_played that was on the board before the move
-pub(crate) const THROUGH: u8 = 0x40;
+// a move a rollout played; through: the board's tiles it plays through, a tile
+// a square of its word, 0 where it places one
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(crate) struct MovePlayed {
+    pub(crate) play: movegen::Play,
+    pub(crate) through: bites::Bites,
+}
 
 // a ply a rollout played after its candidate: the play's score, in
 // millipoints, and how many tiles it placed (none for an exchange or a pass)
@@ -957,7 +962,7 @@ pub struct Simmer<
     keeps_moves: bool,
     // with keeps_moves: the move of each of plies_played, with every tile of
     // its word, and the rack the first was played from
-    moves_played: Vec<movegen::Play>,
+    moves_played: Vec<MovePlayed>,
     reply_rack: Vec<u8>,
     reply_equity: Option<equity::Equity>, // last rollout's ply-1 reply's value
     #[cfg(not(target_family = "wasm"))]
@@ -2995,7 +3000,7 @@ where
     }
 
     // the move of each of plies_played, and the rack the first was played from
-    pub(crate) fn moves_played(&self) -> (&[movegen::Play], &[u8]) {
+    pub(crate) fn moves_played(&self) -> (&[MovePlayed], &[u8]) {
         (&self.moves_played, &self.reply_rack)
     }
 
@@ -3010,24 +3015,27 @@ where
             let rack = &self.game_state.current_player().rack;
             self.reply_rack.extend_from_slice(rack);
         }
-        let mut kept = play.clone();
-        if let movegen::Play::Place {
-            down,
-            lane,
-            idx,
-            word,
-            ..
-        } = &mut kept
-        {
-            let strider = game_config.board_layout().dim().lane(*down, *lane);
-            let board = &self.game_state.board_tiles;
-            let tiles = (*idx..).zip(word.iter()).map(|(i, &tile)| match tile {
-                0 => board[strider.at_in_lane(i)] | THROUGH,
-                tile => tile,
-            });
-            *word = tiles.collect::<Vec<_>>()[..].into();
-        }
-        self.moves_played.push_in(&self.room, kept);
+        let through = match play {
+            movegen::Play::Exchange { .. } => [][..].into(),
+            movegen::Play::Place {
+                down,
+                lane,
+                idx,
+                word,
+                ..
+            } => {
+                let strider = game_config.board_layout().dim().lane(*down, *lane);
+                let board = &self.game_state.board_tiles;
+                let tiles = (*idx..).zip(word.iter()).map(|(i, &tile)| match tile {
+                    0 => board[strider.at_in_lane(i)],
+                    _ => 0,
+                });
+                tiles.collect::<Vec<_>>()[..].into()
+            }
+        };
+        let play = play.clone();
+        self.moves_played
+            .push_in(&self.room, MovePlayed { play, through });
     }
 
     // the equity of the opponent's reply at ply 1 in the last rollout, as the

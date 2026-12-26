@@ -2544,7 +2544,7 @@ impl Engine {
                         .map_err(said("bad-move"))?
                         .to_string(),
                 };
-                let most = match best {
+                let most = match &best.play {
                     movegen::Play::Place { score, .. } => score.raw(),
                     movegen::Play::Exchange { .. } => 0,
                 };
@@ -2590,10 +2590,10 @@ impl Engine {
     }
 
     // a move of simmer::Simmer::moves_played
-    fn kept_move_text(&self, play: &movegen::Play) -> Said<String> {
+    fn kept_move_text(&self, kept: &simmer::MovePlayed) -> Said<String> {
         let mut text = String::new();
-        match play {
-            movegen::Play::Exchange { .. } => {
+        match &kept.play {
+            play @ movegen::Play::Exchange { .. } => {
                 write_move((&self.game_config, &self.written), &[], play, &mut text)?
             }
             movegen::Play::Place {
@@ -2603,13 +2603,15 @@ impl Engine {
                 word,
                 ..
             } => {
-                let through = |tile: u8| tile & simmer::THROUGH != 0;
                 let place = cgp::Place {
                     down: *down,
                     lane: *lane,
                     idx: *idx,
-                    tiles: (word.iter())
-                        .map(|&tile| (tile & !simmer::THROUGH, through(tile)))
+                    tiles: (word.iter().zip(kept.through.iter()))
+                        .map(|(&placed, &through)| match placed {
+                            0 => (through, true),
+                            placed => (placed, false),
+                        })
                         .collect(),
                 };
                 (place.write(&self.written, &mut text)).map_err(said("bad-move"))?;
