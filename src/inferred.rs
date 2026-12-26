@@ -85,6 +85,19 @@ pub fn unseen_after(unseen: &mut [u8], play: &movegen::Play, challenged_off: boo
     }
 }
 
+// leave and tiles both in tile order
+fn holds_sorted(leave: &[u8], tiles: &[u8]) -> bool {
+    let mut at = 0;
+    tiles.iter().all(|&tile| {
+        while at < leave.len() && leave[at] < tile {
+            at += 1;
+        }
+        let held = at < leave.len() && leave[at] == tile;
+        at += usize::from(held);
+        held
+    })
+}
+
 // the ways to choose k of n, as a float
 pub fn choose(n: usize, k: usize) -> f64 {
     (0..k).fold(1.0, |ways, i| ways * (n - i) as f64 / (i + 1) as f64)
@@ -336,6 +349,19 @@ impl Inferred {
         } else {
             LeaveFound::ZeroWeight
         }
+    }
+
+    // the chance the leave kept holds these tiles, in any order, alone or with
+    // others; sorted is scratch
+    pub fn within(&self, tiles: &[u8], sorted: &mut Vec<u8>) -> f64 {
+        sorted.clear();
+        sorted.extend_from_slice(tiles);
+        sorted.sort_unstable();
+        let leaves = &self.leaves;
+        (0..leaves.len())
+            .filter(|&i| holds_sorted(leaves.leave(i), sorted))
+            .map(|i| leaves.weight(i))
+            .sum()
     }
 
     // the places of the n likeliest leaves (every one, if there are no more),
