@@ -18,6 +18,10 @@ pub trait GameKind: Send + Sync + 'static {
 
     // what a line of tiles is called, and what is said of invalid ones
     const LINE: &'static str;
+
+    // whether a list of a few moves takes as long as one of every move, so
+    // that a move is ranked among them all at once
+    const LISTS_AT_ONCE: bool = false;
     const TILE: &'static str; // what may go on a square beside a tile
     const INVALID: &'static str;
 
