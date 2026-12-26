@@ -596,7 +596,7 @@ impl<'a, N: kwg::Node, L: kwg::Node, M: movegen::Moves> Progress<'a, N, L, M> {
                 .as_mut()
                 .ok_or("no active pre-empty candidate")?;
             if self.pool.is_none() {
-                let pool = if self.opening || self.draws.each.len() == 1 {
+                let pool = if self.opening || self.draws.each.len() == 1 || M::infers_by_rack() {
                     None
                 } else {
                     let unseen = self
