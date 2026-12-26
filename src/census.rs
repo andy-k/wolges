@@ -967,6 +967,12 @@ impl AddTable {
         self.add[idx * self.num_letters + t] as usize
     }
 
+    // add(idx, t) for each t, for idx below the lattice's full_rack_start()
+    #[inline(always)]
+    pub fn row(&self, idx: usize) -> &[u32] {
+        &self.add[idx * self.num_letters..][..self.num_letters]
+    }
+
     // whether it was made for lat: a lattice's letters and its full racks'
     // start fix its rack size, so its every rank
     #[inline(always)]

@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{
-    alphabet, alphagram, anagrams, bites, build, display, endgame, equity, error, game_config,
-    infer, klv, kwg, matrix, move_filter, play_scorer, text, woadwage,
+    alphabet, alphagram, anagrams, bites, build, census, display, endgame, equity, error,
+    game_config, infer, klv, kwg, matrix, move_filter, play_scorer, text, woadwage,
 };
 use alphagram::KeyPlaces as _;
 use endgame::Grow as _;
@@ -12342,6 +12342,19 @@ pub trait Moves: Sized + Send + 'static {
     ) -> error::Returns<u64>;
 
     // the rest a game may leave out
+
+    // fill_sheet for a census, which has the table of its lattice's adds
+    #[inline(always)]
+    fn fill_census_sheet<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_tiles: &[u8],
+        (tables, _add): (infer::SpellTables<'_, N, L>, &census::AddTable),
+        pool: infer::SpellPool<'_>,
+        scratch: (&mut Vec<u8>, &mut Vec<(u8, i32)>),
+        sheet: &mut [i32],
+    ) -> error::Returns<u64> {
+        self.fill_sheet(board_tiles, tables, pool, scratch, sheet)
+    }
 
     #[inline(always)]
     fn check_board(_: &game_config::GameConfig) -> error::Returns<()> {
