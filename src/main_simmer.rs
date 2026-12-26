@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use wolges::{error, game_config, game_kind::Words, klv, kwg, movegen, racks, simmer_driver};
+use wolges::{error, game_config, klv, kwg, movegen, racks, simmer_driver};
 
 // its counting allocator and --max-memory; its endgame watching goes unused
 #[allow(dead_code)]
@@ -91,7 +91,7 @@ fn main() -> error::MainReturns {
     refuse_a_wider_graph(&kwg, &game_config, &cli.kwg)?;
     // the graph these rules generate on, made of it if it is of another kind
     let kwg = movegen::graph_for_rules(&game_config, &kwg)?;
-    Ok(simmer_driver::run::<Words, false>(
+    Ok(simmer_driver::run_words(
         &game_config,
         &kwg,
         &klv,

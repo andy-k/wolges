@@ -2,7 +2,7 @@
 
 use super::{
     alphabet, bites, build, display, endgame, equity, error, fash, game_config,
-    game_kind::{Arms, GameKind, ScorerOf},
+    game_kind::{Arms, GameKind, ScorerOf, Words},
     game_state, kibitzer, klv, kwg, move_picker,
     movegen::{self, Moves as _},
     simmer, streams, text,
@@ -111,6 +111,18 @@ pub struct SearchArgs {
         )
     )]
     pub seed: Option<streams::Seed<simmer::DefaultRng>>,
+}
+
+pub fn run_words(
+    game_config: &std::sync::Arc<game_config::GameConfig>,
+    kwg: &std::sync::Arc<kwg::Kwg<kwg::Node24>>,
+    klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
+    position: &Position<'_>,
+    lean: bool,
+    memory: Option<endgame::MemoryLimit>,
+    args: &SearchArgs,
+) -> error::Returns<()> {
+    run::<Words, false>(game_config, kwg, klv, position, lean, memory, args)
 }
 
 // the position's best moves simmed, their leaderboard printed as they are
