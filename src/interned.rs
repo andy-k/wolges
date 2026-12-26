@@ -72,7 +72,7 @@ impl Interned {
     }
 
     // key's number, if it is held
-    #[inline]
+    #[inline(always)]
     pub fn find(&self, key: &[u8]) -> Option<u32> {
         if self.slots.is_empty() {
             return None;
