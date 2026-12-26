@@ -2436,10 +2436,7 @@ where
             kibitz: None,
             listed: None,
             listed_moves: Vec::new(),
-            preset_parts: (
-                game_config::PartSource::Name("english".into()),
-                game_config::PartSource::Name("standard".into()),
-            ),
+            preset_parts: first_parts(),
             words_session: None,
             flipped: Default::default(),
             threads: parallelism::available(),
@@ -6122,9 +6119,8 @@ where
 
     // the tiles and the board the rules played by are made of, as the options
     // the session's rules were made by name them (preset show writes them)
-    pub fn name_parts(&mut self, game: &crate::game_args::GameArgs) -> error::Returns<()> {
-        self.preset_parts = preset_parts_on(game, &self.preset_parts)?;
-        Ok(())
+    pub fn name_parts(&mut self, parts: PresetParts) {
+        self.preset_parts = parts;
     }
 
     // play by these rules from here on: the game ends (its tiles were the old
@@ -10405,7 +10401,17 @@ fn unescaped(part: &str, plus: bool) -> Option<String> {
 }
 // the tiles and the board the rules played by are made of, as preset show
 // writes them
-type PresetParts = (game_config::PartSource, game_config::PartSource);
+pub type PresetParts = (game_config::PartSource, game_config::PartSource);
+
+fn first_parts() -> PresetParts {
+    let named = |name: &str| game_config::PartSource::Name(name.into());
+    (named("english"), named("standard"))
+}
+
+// those of the rules a program's options make
+pub fn preset_parts_of(game: &crate::game_args::GameArgs) -> error::Returns<PresetParts> {
+    preset_parts_on(game, &first_parts())
+}
 
 // the tiles and the board of the game preset's options make, as
 // make_game_config_on makes it: those of the preset named (a bundled one's by

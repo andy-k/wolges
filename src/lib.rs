@@ -66,6 +66,8 @@ pub mod prob;
 pub mod prune;
 pub mod racks;
 #[cfg(feature = "shell")]
+mod rlhelper;
+#[cfg(feature = "shell")]
 pub mod shell_driver;
 #[cfg(feature = "shell")]
 pub mod shell_session;
