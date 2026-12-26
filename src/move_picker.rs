@@ -1077,7 +1077,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
     {
         let to_win = (self.win_pct_table, self.to_win);
-        match late {
+        match late.filter(|_| !LEAN_ONLY) {
             Some(late) => rollout_objective::<LEAN, _, _, _, _, _, _, _>(
                 simmer,
                 self.game_config,
@@ -4277,7 +4277,7 @@ where
     // the simmer prepared on the position, the leaves the opponent may hold
     // listed and packed, every player but the mover's passing in the rollouts
     // if so, and the late graph built where it pays, unless the lexicon is
-    // pruned for the board already
+    // pruned for the board already, or LEAN_ONLY, whose caller prunes it
     #[inline]
     fn prepare_decision(
         &mut self,
@@ -4319,7 +4319,8 @@ where
         }
         // under a memory limit the late graph and its arm tables are built
         // within it
-        let late = !pruned
+        let late = !LEAN_ONLY
+            && !pruned
             && late_graph_pays_within(
                 game_state.bag.len(),
                 blanks_on_board < self.game_config.alphabet().freq(0) as usize,
@@ -4328,6 +4329,9 @@ where
             );
         #[cfg(not(target_family = "wasm"))]
         let late = late && !self.simmer.preempty_enabled();
+        if LEAN_ONLY {
+            return Ok(());
+        }
         // only the very board the graph was pruned for keeps it: tiles added
         // since may be a phony left standing, beside which a valid move makes
         // a word that prune dropped
