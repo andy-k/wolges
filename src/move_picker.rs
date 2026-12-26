@@ -5283,6 +5283,9 @@ impl BotArgs {
         if self.preempty_final {
             add("preempty-final", None);
         }
+        if self.to_win {
+            add("to-win", None);
+        }
         if let Some(window) = self.window {
             add("window", Some(window.to_string()));
         }
