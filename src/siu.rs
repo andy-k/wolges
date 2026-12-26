@@ -2571,21 +2571,14 @@ impl Engine {
             if ply >= sim::PLIES_KEPT {
                 return Err("no-result".to_string());
             }
-            let mut replies = moves.moves.iter().collect::<Vec<_>>();
-            replies.sort_unstable_by_key(|(_, seen)| (std::cmp::Reverse(seen.count), seen.first));
-            for (play, seen) in replies {
-                let placed = match play {
-                    movegen::Play::Place { word, .. } => (word.iter())
-                        .filter(|&&tile| tile & simmer::THROUGH == 0)
-                        .count(),
-                    movegen::Play::Exchange { .. } => 0,
-                };
+            let rack_size = usize::from(engine.game_config.rack_size());
+            for (play, seen, bingo) in moves.listed(rack_size) {
                 say(&format!(
                     "info followup {of} reply {} count {} score {} bingo {}",
                     engine.kept_move_text(play)?,
                     seen.count,
                     in_points(seen.score),
-                    u8::from(placed == usize::from(engine.game_config.rack_size())),
+                    u8::from(bingo),
                 ));
             }
             say(&format!(

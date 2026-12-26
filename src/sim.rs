@@ -200,6 +200,24 @@ impl PlyMoves {
         }
     }
 
+    // the moves kept, the most made first, each with whether it placed as many
+    // tiles as a whole rack holds
+    pub(crate) fn listed(&self, rack_size: usize) -> Vec<(&movegen::Play, &MovesAlike, bool)> {
+        let mut listed = (self.moves.iter())
+            .map(|(play, seen)| {
+                let placed = match play {
+                    movegen::Play::Place { word, .. } => (word.iter())
+                        .filter(|&&tile| tile & simmer::THROUGH == 0)
+                        .count(),
+                    movegen::Play::Exchange { .. } => 0,
+                };
+                (play, seen, placed == rack_size)
+            })
+            .collect::<Vec<_>>();
+        listed.sort_unstable_by_key(|(_, seen, _)| (std::cmp::Reverse(seen.count), seen.first));
+        listed
+    }
+
     // the most bytes one more move takes
     fn growth(&self) -> usize {
         let one = std::mem::size_of::<(movegen::Play, MovesAlike)>() + 1;
