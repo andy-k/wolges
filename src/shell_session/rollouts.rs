@@ -44,8 +44,8 @@ pub(super) enum SimVerb {
 
 impl Session {
     // a sim command but a sim of so many iterations: whether it was a setting
-    // (sim endgame, sim emptying, sim exact, or sim cutbingo), which ends the
-    // sim and the one kept for the next
+    // (sim endgame, sim emptying, sim exact, sim split, or sim cutbingo),
+    // which ends the sim and the one kept for the next
     pub(super) fn sim_command(&mut self, what: &commands::Sim) -> error::Returns<bool> {
         match what {
             commands::Sim::New(new) => self.sim_new(new)?,
@@ -86,6 +86,7 @@ impl Session {
                 };
             }
             commands::Sim::Exact { on } => self.sim_exact = *on == commands::OnOff::On,
+            commands::Sim::Split { most } => self.sim_split = *most,
             commands::Sim::CutBingo { most, ms, .. } => {
                 self.sim_cut_bingo = most.map(|most| (most, *ms));
             }
@@ -95,6 +96,7 @@ impl Session {
             commands::Sim::Endgame { .. }
                 | commands::Sim::Emptying { .. }
                 | commands::Sim::Exact { .. }
+                | commands::Sim::Split { .. }
                 | commands::Sim::CutBingo { .. }
         );
         if setting {
@@ -181,7 +183,7 @@ impl Session {
                         }
                     }),
                     exact_emptying: self.sim_exact,
-                    exact_split: 0,
+                    exact_split: self.sim_split,
                 };
                 let (vocab, klv) = (self.vocab()?, self.klv.clone());
                 sim::Sim::new(

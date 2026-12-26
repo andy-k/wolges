@@ -739,6 +739,10 @@ pub enum Sim {
         #[arg(value_name = "on|off")]
         on: OnOff,
     },
+    Split {
+        #[arg(value_name = "N")]
+        most: usize,
+    },
     // its count, or off for none
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     #[command(name = "cutbingo")]
