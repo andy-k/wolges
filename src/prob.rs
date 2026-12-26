@@ -61,7 +61,7 @@ pub struct WordProbability {
     dp: Box<[u64]>,
     pascal: Pascal,
     alphabet_freqs: Box<[u8]>,
-    word_tally: Box<[u8]>,
+    word_tally: Box<[usize]>,
 }
 
 impl WordProbability {
@@ -97,7 +97,9 @@ impl WordProbability {
                     let baseline = j - n_c_in_word;
                     let mut v = 0;
                     for k in 0.max(baseline)..=(baseline + n_c_in_bag).min(j) {
-                        v += self.dp[k as usize] * this_pas[(k - baseline) as usize];
+                        // here too, wrong answer is better than no answer
+                        v = (self.dp[k as usize].saturating_mul(this_pas[(k - baseline) as usize]))
+                            .saturating_add(v);
                     }
                     self.dp[j as usize] = v;
                 }
@@ -106,10 +108,11 @@ impl WordProbability {
         self.dp
             .iter()
             .zip(self.pascal.row(n_blanks as usize))
-            .map(|(prob, pas)| prob * pas)
-            .sum()
+            .map(|(&prob, &pas)| prob.saturating_mul(pas))
+            .fold(0, u64::saturating_add)
     }
 
+    // the nodes the word is of wait in a list, however long the word
     fn get_max_probs_by_len_iter<N: kwg::Node>(
         &mut self,
         kwg: &kwg::Kwg<N>,
@@ -117,23 +120,30 @@ impl WordProbability {
         v: &mut Vec<u64>,
         mut p: i32,
     ) {
-        let l = word.len() + 1;
+        let mut before = Vec::new();
         loop {
-            let node = kwg.node_in_run(p);
-            let t = node.tile();
-            word.push(t);
+            let mut node = kwg.node_in_run(p);
+            word.push(node.tile());
             if node.accepts() {
+                let l = word.len();
                 while v.len() <= l {
                     v.push(0);
                 }
                 v[l] = v[l].max(self.word_draw_ways(word));
             }
             if node.arc_index() != 0 {
-                self.get_max_probs_by_len_iter(kwg, word, v, node.arc_index());
+                before.push(p);
+                p = node.arc_index();
+                continue;
             }
             word.pop();
-            if node.is_end() {
-                break;
+            while node.is_end() {
+                let Some(last) = before.pop() else {
+                    return;
+                };
+                p = last;
+                node = kwg.node_in_run(p);
+                word.pop();
             }
             p += 1;
         }
