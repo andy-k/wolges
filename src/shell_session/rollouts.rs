@@ -159,6 +159,7 @@ impl Session {
             parts,
             stratified: true,
             theirs: None,
+            pruned: false,
         };
         let game_config = &self.game_config.clone();
         let made = match kept {
