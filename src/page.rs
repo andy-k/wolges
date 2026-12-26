@@ -1163,7 +1163,7 @@ impl<K: PageKind> Page<K> {
         } else {
             let mut cached = self.infer_tables.lock().map_err(err_to_str)?;
             let tables =
-                held_infer_tables(&mut cached, (&req.rules, &req.leave), &game_config, &klv)?;
+                held_infer_tables::<K>(&mut cached, (&req.rules, &req.leave), &game_config, &klv)?;
             infer::draw_value_best(
                 tables,
                 value_room,
@@ -1294,7 +1294,7 @@ struct HeldInfer {
 
 // the inference tables of these rules and this leave table: the set held if it
 // is theirs, else made in its place
-fn held_infer_tables<'a>(
+fn held_infer_tables<'a, K: PageKind>(
     cached: &'a mut Option<HeldInfer>,
     (rules, leave): (&str, &str),
     game_config: &game_config::GameConfig,
@@ -1303,7 +1303,8 @@ fn held_infer_tables<'a>(
     if !(cached.as_ref()).is_some_and(|held| held.rules == rules && held.leave == leave) {
         // the set held goes before the next is made, never two at once
         *cached = None;
-        let tables = infer::InferTables::new(game_config, &klv.klv).map_err(wolges_err)?;
+        let tables = infer::InferTables::of::<K::Moves, _>(game_config, &klv.klv, None)
+            .map_err(wolges_err)?;
         *cached = Some(HeldInfer {
             rules: rules.to_owned(),
             leave: leave.to_owned(),
@@ -1832,7 +1833,8 @@ impl<K: PageKind> Page<K> {
             .map_err(wolges_err)?;
         let mut move_generator = game_config.lend()?;
         let mut cached = self.infer_tables.lock().map_err(err_to_str)?;
-        let tables = held_infer_tables(&mut cached, (&req.rules, &req.leave), &game_config, &klv)?;
+        let tables =
+            held_infer_tables::<K>(&mut cached, (&req.rules, &req.leave), &game_config, &klv)?;
         // after an exchange, what it carries too: the racks its mover may hold
         // now
         let exchange = matches!(play, movegen::Play::Exchange { .. });
