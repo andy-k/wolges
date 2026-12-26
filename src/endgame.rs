@@ -4222,7 +4222,7 @@ where
         };
         let strider = self.game_config.board_layout().dim().lane(*down, *lane);
         let mut key = key;
-        for (i, &tile) in (*idx..).zip(word.iter()).filter(|(_, tile)| **tile != 0) {
+        for (&tile, i) in word.iter().zip(*idx..).filter(|(tile, _)| **tile != 0) {
             let held = M::Scorer::held_tile(tile);
             let count = &mut counts[usize::from(held)];
             *count -= 1;
@@ -4392,7 +4392,7 @@ where
                 &mut work_buffer.player_racks,
                 player_idx,
             );
-            for (i, &tile) in (*idx..).zip(word.iter()) {
+            for (&tile, i) in word.iter().zip(*idx..) {
                 if tile != 0 {
                     let square = strider.at_in_lane(i);
                     work_buffer.board_tiles[square] = tile;
@@ -4442,7 +4442,7 @@ where
                 &mut work_buffer.player_racks,
                 player_idx,
             );
-            for (i, &tile) in (*idx..).zip(word.iter()) {
+            for (&tile, i) in word.iter().zip(*idx..) {
                 if tile != 0 {
                     let square = strider.at_in_lane(i);
                     work_buffer.board_tiles[square] = 0;
@@ -7671,7 +7671,7 @@ where
                         } = play
                         {
                             let strider = dim.lane(*down, *lane);
-                            for (i, &tile) in (*idx..).zip(word.iter()) {
+                            for (&tile, i) in word.iter().zip(*idx..) {
                                 if tile != 0 {
                                     fills.set(strider.at_in_lane(i));
                                 }
@@ -8578,7 +8578,7 @@ where
                 let strider = self.game_config.board_layout().dim().lane(*down, *lane);
 
                 // place the tiles
-                for (i, &tile) in (*idx..).zip(word.iter()) {
+                for (&tile, i) in word.iter().zip(*idx..) {
                     if tile != 0 {
                         board_tiles[strider.at_in_lane(i)] = tile;
                         let tombstone_idx = rack
@@ -10694,7 +10694,7 @@ where
                 let dim = game_config.board_layout().dim();
                 dim.check_span(*down, *lane, *idx, word.len())?;
                 let strider = dim.lane(*down, *lane);
-                for (i, &tile) in (*idx..).zip(word.iter()) {
+                for (&tile, i) in word.iter().zip(*idx..) {
                     if tile != 0 && position.board[strider.at_in_lane(i)] != 0 {
                         return Err("cannot place a tile onto an occupied square".into());
                     }
@@ -13957,7 +13957,7 @@ impl InBag {
         {
             let strider = gc.board_layout().dim().lane(*down, *lane);
             let rack = &mut self.racks[self.mover as usize];
-            for (i, &tile) in (*idx..).zip(word.iter()) {
+            for (&tile, i) in word.iter().zip(*idx..) {
                 if tile != 0 {
                     self.board[strider.at_in_lane(i)] = tile;
                     let held = S::held_tile(tile);
@@ -13990,7 +13990,7 @@ impl InBag {
         {
             let strider = gc.board_layout().dim().lane(*down, *lane);
             let rack = &mut self.racks[self.mover as usize];
-            for (i, &tile) in (*idx..).zip(word.iter()) {
+            for (&tile, i) in word.iter().zip(*idx..) {
                 if tile != 0 {
                     self.board[strider.at_in_lane(i)] = 0;
                     let held = S::held_tile(tile);
@@ -28381,7 +28381,7 @@ mod tests {
                 let mut placed = board.clone();
                 let mut kept = mover_rack.to_vec();
                 let strider = gc.board_layout().dim().lane(*down, *lane);
-                for (i, &tile) in (*idx..).zip(word.iter()) {
+                for (&tile, i) in word.iter().zip(*idx..) {
                     if tile != 0 {
                         placed[strider.at_in_lane(i)] = tile;
                         let p = kept.iter().position(|&t| t == tile).unwrap();
