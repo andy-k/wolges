@@ -3252,6 +3252,28 @@ impl BagLimits {
         memory
     }
 
+    // whether to stop a list of moves as it is made, once it may stop
+    #[inline(always)]
+    fn stops_a_list(&self) -> bool {
+        self.may_stop.get()
+            && (self.time.is_some_and(|time| self.t0.elapsed() >= time)
+                || (self.stop.as_ref())
+                    .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    // a list of moves whole, or why not
+    #[inline(always)]
+    fn listed(&self, listed: movegen::Listed) -> error::Returns<()> {
+        match listed {
+            movegen::Listed::Whole => Ok(()),
+            movegen::Listed::Refused => Err(self.stop_refused()),
+            movegen::Listed::LeftOff => {
+                self.stopped.set(true);
+                Err(Box::new(LimitStopped))
+            }
+        }
+    }
+
     // once it may stop, an error, with stopped set, where a limit has passed
     #[inline(always)]
     fn stop_if_passed(&self, table: &Table) -> error::Returns<()> {
@@ -14499,19 +14521,16 @@ fn moves_of<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     let gc = snapshot.game_config;
     moves.clear();
     if let Some(ref memory) = limits.memory {
-        let cut = mg.gen_raw_all::<LEAN, _, _>(
+        limits.listed(mg.gen_raw_placements_until::<LEAN, _, _>(
             snapshot,
             rack,
             made,
-            movegen::PassPolicy::OnlyWhenForced,
             Some(movegen::HeldBytes {
                 memory: memory.clone(),
                 kept: 0,
             }),
-        )?;
-        if cut {
-            return Err(limits.stop_refused());
-        }
+            || limits.stops_a_list(),
+        )?)?;
         let places = (mg.plays().iter())
             .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
             .count();
@@ -14542,13 +14561,13 @@ fn moves_of<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     moves.push(movegen::Play::Exchange {
         tiles: [][..].into(),
     });
-    mg.gen_raw_all::<LEAN, _, _>(
+    limits.listed(mg.gen_raw_placements_until::<LEAN, _, _>(
         snapshot,
         rack,
         made,
-        movegen::PassPolicy::OnlyWhenForced,
         None,
-    )?;
+        || limits.stops_a_list(),
+    )?)?;
     moves.extend(
         (mg.plays().iter())
             .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
@@ -14633,20 +14652,18 @@ fn root_moves<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
             limits,
         );
     };
-    let cut = mg.gen_raw_all::<LEAN, _, _>(
+    let listed = mg.gen_raw_placements_until::<LEAN, _, _>(
         &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
         rack,
         made,
-        movegen::PassPolicy::OnlyWhenForced,
         Some(movegen::HeldBytes {
             memory: memory.clone(),
             kept: 0,
         }),
+        || limits.stops_a_list(),
     )?;
     let mut plays = std::mem::take(mg.plays_mut());
-    if cut {
-        return Err(limits.stop_refused());
-    }
+    limits.listed(listed)?;
     let places = (plays.iter())
         .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
         .count();
@@ -16849,13 +16866,14 @@ where
             _ => {
                 // in_bag_moves's placements, read from the generator
                 let mover = pos.mover as usize;
-                self.mg.gen_raw_all::<LEAN, _, _>(
+                let listed = self.mg.gen_raw_placements_until::<LEAN, _, _>(
                     &movegen::BoardSnapshot::new(&pos.board, self.gc, self.graphs, self.klv),
                     &pos.racks[mover],
                     pos.exchanges[mover],
-                    movegen::PassPolicy::OnlyWhenForced,
                     None,
+                    || self.limits.stops_a_list(),
                 )?;
+                self.limits.listed(listed)?;
                 let plays = self.mg.plays().iter().map(|vm| &vm.play);
                 let Some(play) =
                     (plays.filter(|play| empties(play))).max_by_key(|play| match play {

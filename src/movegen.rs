@@ -12525,6 +12525,28 @@ pub trait Moves: Sized + Send + 'static {
         limit: Option<HeldBytes>,
     ) -> error::Returns<bool>;
 
+    // the same for one that asks its placements alone, the list left off once
+    // stop answers true, to go on with where the same is asked for again; a
+    // game may list it whole all the same
+    #[inline(always)]
+    fn gen_raw_placements_until<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        num_exchanges_by_this_player: i16,
+        limit: Option<HeldBytes>,
+        _stop: impl Fn() -> bool,
+    ) -> error::Returns<Listed> {
+        let cut = self.gen_raw_all::<LEAN, N, L>(
+            board_snapshot,
+            rack,
+            num_exchanges_by_this_player,
+            PassPolicy::OnlyWhenForced,
+            limit,
+        )?;
+        Ok(if cut { Listed::Refused } else { Listed::Whole })
+    }
+
     // the plays of at most a rack's tiles from a pool, each to found as (down,
     // lane, idx, word, score); how many units the window's lanes hold
     fn walk_pool<N: kwg::Node, L: kwg::Node>(
