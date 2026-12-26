@@ -1,8 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use wolges::{
-    error, game_config, game_kind::Words, klv, kwg, movegen, racks, simmer, simmer_driver,
-};
+use wolges::{error, game_config, game_kind::Words, klv, kwg, movegen, racks, simmer_driver};
 
 // its counting allocator and --max-memory; its endgame watching goes unused
 #[allow(dead_code)]
@@ -56,46 +54,8 @@ struct Cli {
     )]
     #[arg(overrides_with = "racks_build_twin")]
     racks_build: bool,
-    #[arg(
-        long,
-        value_name = "PLIES",
-        help = "a rollout whose bag is empty after its candidate searches the rest of its game \
-                PLIES deep, counting the spread at the end the search finds (else it plays it \
-                out by equity)"
-    )]
-    endgame_plies: Option<std::num::NonZeroU8>,
-    #[arg(
-        long,
-        value_name = "TILES",
-        requires = "endgame_plies",
-        help = "search a rollout's endgame only where the bag holds at most TILES tiles at the \
-                decision"
-    )]
-    endgame_bag: Option<usize>,
-    #[arg(
-        long,
-        value_name = "MOVES",
-        requires = "emptying_plies",
-        help = "the player on turn in a rollout with at most a rack's worth of tiles in the bag \
-                picks, of its MOVES best moves by equity, the one worth the most: a move that \
-                empties the bag by what follows it searched, on a draw of the tiles it cannot \
-                see, and any other by its equity (else the best by equity)"
-    )]
-    emptying_moves: Option<std::num::NonZeroUsize>,
-    #[arg(
-        long,
-        value_name = "PLIES",
-        requires = "emptying_moves",
-        help = "how deep --emptying-moves searches what follows each move that empties the bag"
-    )]
-    emptying_plies: Option<std::num::NonZeroU8>,
-    #[arg(
-        long,
-        help = wolges::streams::Seed::<wolges::simmer::DefaultRng>::help(
-            "the simulation's seed, printed; random if omitted"
-        )
-    )]
-    seed: Option<wolges::streams::Seed<wolges::simmer::DefaultRng>>,
+    #[command(flatten)]
+    search: simmer_driver::SearchArgs,
     #[command(flatten)]
     game: game_args::GameArgs,
 }
@@ -141,17 +101,9 @@ fn main() -> error::MainReturns {
             rack: "EEEIILZ",
             scores: &[336000, 298000],
         },
-        simmer_driver::Options {
-            seed: cli.seed,
-            lean: cli.lean,
-            memory: endgame_watch::memory_limit(cli.max_memory)?,
-            endgame_search: (cli.endgame_plies).map(|plies| simmer::EndgameSearch {
-                plies,
-                most_in_bag: cli.endgame_bag,
-            }),
-            emptying_search: (cli.emptying_moves.zip(cli.emptying_plies))
-                .map(|(moves, plies)| simmer::EmptyingSearch { moves, plies }),
-        },
+        cli.lean,
+        endgame_watch::memory_limit(cli.max_memory)?,
+        &cli.search,
     )?)
 }
 
