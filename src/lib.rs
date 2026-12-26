@@ -32,6 +32,7 @@ pub mod fash;
 pub mod flags;
 pub mod game_args;
 pub mod game_config;
+pub mod game_kind;
 pub mod game_state;
 pub mod game_timers;
 pub mod glance;
