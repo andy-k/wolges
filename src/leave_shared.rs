@@ -248,6 +248,51 @@ pub fn lexicon_holds<N: kwg::Node>(kwg: &kwg::Kwg<N>, jumbled: bool, word: &mut 
     kwg.0[(p).cast_unsigned() as usize].accepts()
 }
 
+// the games of a run that never ended, which it leaves out and goes on
+pub struct Endless(std::sync::atomic::AtomicU64);
+
+impl Endless {
+    pub fn none() -> Self {
+        Self(std::sync::atomic::AtomicU64::new(0))
+    }
+
+    // what was played of the game, or none, said and counted, if it never ends
+    #[inline(always)]
+    pub fn unless<T>(
+        &self,
+        what: &str,
+        number: u64,
+        played: error::Returns<T>,
+    ) -> error::Returns<Option<T>> {
+        match played {
+            Ok(played) => Ok(Some(played)),
+            Err(e) => self.count(what, number, e).map(|()| None),
+        }
+    }
+
+    #[cold]
+    fn count(&self, what: &str, number: u64, e: error::BoxAnyError) -> error::Returns<()> {
+        if !e.is::<game_state::NeverEnds>() {
+            return Err(e);
+        }
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        writeln!(boxed_stdout_or_stderr(), "{what} {number} left out: {e}").ok();
+        Ok(())
+    }
+
+    // how many were left out, if any
+    pub fn report(&self, one: &str, many: &str) -> std::io::Result<()> {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => Ok(()),
+            n => writeln!(
+                boxed_stdout_or_stderr(),
+                "{n} {} left out, with a game that never ended",
+                crate::text::plural(&n, one, many)
+            ),
+        }
+    }
+}
+
 #[inline(always)]
 pub fn compare_hasty_params<'a, N: kwg::Node, L: kwg::Node>(
     board_snapshot: &'a movegen::BoardSnapshot<'a, N, L>,

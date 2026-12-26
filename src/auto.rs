@@ -2,6 +2,7 @@
 
 use super::game_kind::{Arms, GameKind, ScorerOf, Words};
 use super::leave::LeaveKind;
+use super::leave_shared::Endless;
 use super::movegen::BestMove;
 use super::players::{
     KlvPair, LastMoves, PlayerArgs, PlayerBot, PlayerLimits, PlayerTables, checked_bots, turn_seed,
@@ -364,13 +365,14 @@ where
     let t0 = std::time::Instant::now();
     let mut last = LastMoves::new(&game_state);
     let graphs = &vocab;
-    loop {
-        rng = GameRng::from_stream(
-            seed,
-            first_game
-                .checked_add(games_played)
-                .ok_or("too many games played")?,
-        );
+    let endless = Endless::none();
+    let mut left_out = 0u64;
+    'games: loop {
+        let number = games_played
+            .checked_add(left_out)
+            .and_then(|at| first_game.checked_add(at))
+            .ok_or("too many games played")?;
+        rng = GameRng::from_stream(seed, number);
         game_state.reset_and_draw_tiles_double_ended(game_config, &mut rng);
         // who goes first, drawn from the game's own stream, as autoplay draws
         // it
@@ -633,13 +635,21 @@ where
                 board_snapshot,
                 &game_state,
                 &mut last,
-                &turn_seed(seed, first_game.wrapping_add(games_played), num_turns),
+                &turn_seed(seed, number, num_turns),
             )?;
             num_turns += 1;
             writeln!(&mut *out, "Playing: {}", play.fmt(board_snapshot)?)?;
 
             last.set(&game_state, play);
-            game_state.play_of::<ScorerOf<K>, _>(game_config, &mut rng, play)?;
+            let played = game_state.play_of::<ScorerOf<K>, _>(game_config, &mut rng, play);
+            if endless.unless("game", number, played)?.is_none() {
+                left_out += 1;
+                if games.is_some_and(|games| games_played + left_out >= games) {
+                    endless.report("game", "games")?;
+                    return Ok(());
+                }
+                continue 'games;
+            }
 
             match game_state.check_game_ended(game_config, &mut final_scores)? {
                 game_state::CheckGameEnded::PlayedOut => {
@@ -752,7 +762,8 @@ where
             win_stats_0.standard_deviation(),
             t0.elapsed(),
         )?;
-        if games.is_some_and(|games| games_played >= games) {
+        if games.is_some_and(|games| games_played + left_out >= games) {
+            endless.report("game", "games")?;
             return Ok(());
         }
     } // loop

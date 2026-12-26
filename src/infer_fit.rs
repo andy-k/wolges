@@ -6,7 +6,7 @@ use super::infer::{
     each_weighed_rack, fuzz_ln_weight, infer_sheet_for, move_tiles_and_value, weigh_racks,
 };
 use super::leave::LeaveKind;
-use super::leave_shared::{GameRng, RunSeed, boxed_stdout_or_stderr, seed_or_random};
+use super::leave_shared::{Endless, GameRng, RunSeed, boxed_stdout_or_stderr, seed_or_random};
 use super::move_picker::{PlayerParams, PlayerPicker, picker_name, player_picker};
 use super::movegen::{BestMove, Moves};
 use super::play_scorer::Scores;
@@ -228,11 +228,13 @@ where
     let finished_games = std::sync::atomic::AtomicU64::new(0);
     let tick = std::sync::atomic::AtomicU64::new(0);
     let weighed = std::sync::atomic::AtomicU64::new(0);
+    let endless = Endless::none();
     let (mut moves, buckets) = std::thread::scope(|s| -> error::Returns<FitMoves> {
         let thread_handles = parallelism::start(threads, || {
             let game_config = &game_config;
             let klv = &klv;
             let claimed_games = &claimed_games;
+            let endless = &endless;
             let (finished_games, tick, weighed) = (&finished_games, &tick, &weighed);
             let is = InferSheet {
                 lat: &lat,
@@ -295,7 +297,8 @@ where
                 let mut pool = Vec::new();
                 let mut play = None::<movegen::Play>;
                 let graphs = vocab;
-                while let Some(game_idx) = claims.next() {
+                'games: while let Some(game_idx) = claims.next() {
+                    let before = (out.len(), buckets.len());
                     let mut rng = GameRng::from_stream(&seed, game_idx);
                     game_state.reset_and_draw_tiles(game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
@@ -455,7 +458,12 @@ where
                             });
                             weighed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
-                        game_state.play_of::<ScorerOf<K>, _>(game_config, &mut rng, play)?;
+                        let played = game_state.play_of::<ScorerOf<K>, _>(game_config, &mut rng, play);
+                        if endless.unless("game", game_idx, played)?.is_none() {
+                            out.truncate(before.0);
+                            buckets.truncate(before.1);
+                            continue 'games;
+                        }
                         num_turns += 1;
                         let secs = t0.elapsed().as_secs();
                         if !quiet && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs {
@@ -494,6 +502,7 @@ where
         }
         Ok((moves, all_buckets))
     })?;
+    endless.report("game", "games")?;
     // in game and turn order, whichever thread played them, so the sums are
     // the same at any thread count
     moves.sort_unstable_by_key(|m| m.at);

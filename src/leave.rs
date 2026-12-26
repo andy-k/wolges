@@ -20,9 +20,9 @@ use std::str::FromStr;
 use super::game_args;
 use super::game_kind::{Arms, GameKind, ScorerOf, Words};
 use super::leave_shared::{
-    GameRng, RunSeed, boxed_stdout_or_stderr, claim_output_path, compare_hasty_params, graph_of,
-    lexicon_holds, make_reader, make_writer, read_klv, read_kwg, run_stamp, seed_or_random,
-    use_writer, write_whole, write_whole_by,
+    Endless, GameRng, RunSeed, boxed_stdout_or_stderr, claim_output_path, compare_hasty_params,
+    graph_of, lexicon_holds, make_reader, make_writer, read_klv, read_kwg, run_stamp,
+    seed_or_random, use_writer, write_whole, write_whole_by,
 };
 use super::movegen::{BestMove, Moves};
 use super::play_scorer::Scores;
@@ -1528,19 +1528,79 @@ fn generate_autoplay_logs<
     }
     struct Worker<'a> {
         full_rack_map: fash::MyHashMap<bites::Bites, RackSum>,
+        log: csv::Writer<Vec<u8>>,
+        games: csv::Writer<Vec<u8>>,
+        game_id: String,
+        // the samples of a game not over yet: each one's rack, and its equity
+        game_racks: Vec<bites::Bites>,
+        game_equities: Vec<i64>,
+        in_game: bool,
         has_submitted: bool,
         is_elected: bool,
         mutexed_stuffs: &'a std::sync::Mutex<MutexedStuffs>,
         undersampling_remediation_state: &'a std::sync::atomic::AtomicU64,
         undersampling_remediation_submission: &'a std::sync::atomic::AtomicU64,
     }
+    impl Worker<'_> {
+        #[inline(always)]
+        fn sample(&mut self, rack: &[u8], equity: equity::Equity) {
+            self.game_racks.push(rack.into());
+            self.game_equities.push(i64::from(equity.raw()));
+        }
+
+        #[inline]
+        fn keep_game(&mut self) {
+            let racks = self.game_racks.drain(..);
+            for (rack, millipoints) in racks.zip(self.game_equities.drain(..)) {
+                pool_rack(&mut self.full_rack_map, rack, millipoints);
+            }
+            self.in_game = false;
+        }
+
+        // the game not over yet, as if it had not been played
+        #[cold]
+        fn drop_game(&mut self) {
+            self.game_racks.clear();
+            self.game_equities.clear();
+            self.in_game = false;
+            let mut log = taken(&mut self.log);
+            let its = format!(",{},", self.game_id);
+            if let Some(at) = log.windows(its.len()).position(|w| w == its.as_bytes()) {
+                let line = log[..at]
+                    .iter()
+                    .rposition(|&c| c == b'\n')
+                    .map_or(0, |at| at + 1);
+                log.truncate(line);
+            }
+            self.log = csv::Writer::from_writer(log);
+        }
+
+        // the batch held, into the files
+        fn write(&mut self, stuffs: &mut MutexedStuffs) -> std::io::Result<()> {
+            for (held, file) in [
+                (&mut self.log, &mut stuffs.csv_log_writer),
+                (&mut self.games, &mut stuffs.csv_game_writer),
+            ] {
+                let mut rows = taken(held);
+                if let Some(file) = file {
+                    file.write_all(&rows)?;
+                }
+                rows.clear();
+                *held = csv::Writer::from_writer(rows);
+            }
+            Ok(())
+        }
+    }
     impl Drop for Worker<'_> {
         fn drop(&mut self) {
-            merge_rack_map(
-                &mut lock_even_if_poisoned(self.mutexed_stuffs).full_rack_map,
-                &mut self.full_rack_map,
-            )
-            .ok(); // the failure that ended the worker is the one said
+            if self.in_game {
+                self.drop_game();
+            }
+            let mut stuffs = lock_even_if_poisoned(self.mutexed_stuffs);
+            // the failure that ended the worker is the one said
+            self.write(&mut stuffs).ok();
+            merge_rack_map(&mut stuffs.full_rack_map, &mut self.full_rack_map).ok();
+            drop(stuffs);
             if !self.has_submitted {
                 self.undersampling_remediation_submission
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1572,9 +1632,11 @@ fn generate_autoplay_logs<
         },
     )?;
 
+    let endless = Endless::none();
     let failure = std::thread::scope(|s| {
         let threads = parallelism::start(threads, || {
             let vocab = &vocab;
+            let endless = &endless;
             let game_config = std::sync::Arc::clone(&game_config);
             let arc_klv0 = std::sync::Arc::clone(&arc_klv0);
             let arc_klv1 = std::sync::Arc::clone(&arc_klv1);
@@ -1598,13 +1660,18 @@ fn generate_autoplay_logs<
                 let graphs = vocab;
                 let mut worker = Worker {
                     full_rack_map: fash::MyHashMap::default(),
+                    log: csv::Writer::from_writer(Vec::new()),
+                    games: csv::Writer::from_writer(Vec::new()),
+                    game_id: String::with_capacity(8),
+                    game_racks: Vec::new(),
+                    game_equities: Vec::new(),
+                    in_game: false,
                     has_submitted: false,
                     is_elected: false,
                     mutexed_stuffs: &mutexed_stuffs,
                     undersampling_remediation_state: &undersampling_remediation_state,
                     undersampling_remediation_submission: &undersampling_remediation_submission,
                 };
-                let mut game_id = String::with_capacity(8);
                 let mut move_generator = BestOf::<K>::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut cur_rack_as_vec = if SUMMARIZE {
@@ -1624,8 +1691,6 @@ fn generate_autoplay_logs<
                 let mut num_turns = vec![0; game_config.num_players() as usize];
                 let mut num_moves;
                 let mut num_batched_games_here = 0;
-                let mut batched_csv_log = csv::Writer::from_writer(Vec::new());
-                let mut batched_csv_game = csv::Writer::from_writer(Vec::new());
 
                 let mut exchange_buffer = if SUMMARIZE && min_samples_per_rack != 0 {
                     Vec::with_capacity(game_config.rack_size() as usize)
@@ -1654,7 +1719,7 @@ fn generate_autoplay_logs<
                 };
                 let mut undersampling_remediation_thread_generation_id = 0;
                 let mut undersampling_remediation_thread_begun = false;
-                loop {
+                'games: loop {
                     let begun =
                         num_processed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let mut num_prior_games = first_game.wrapping_add(begun);
@@ -1800,17 +1865,18 @@ fn generate_autoplay_logs<
                     num_moves = 0;
                     num_bingos.iter_mut().for_each(|m| *m = 0);
                     num_turns.iter_mut().for_each(|m| *m = 0);
-                    game_id.clear();
+                    worker.game_id.clear();
+                    worker.in_game = true;
 
                     for _ in 0..4 {
-                        game_id.push(*BASE62.choose(&mut rng).unwrap() as char);
+                        worker.game_id.push(*BASE62.choose(&mut rng).unwrap() as char);
                     }
 
                     num_prior_games = num_prior_games.wrapping_add(1);
-                    game_id.push(BASE62[(num_prior_games / (62 * 62 * 62) % 62) as usize] as char);
-                    game_id.push(BASE62[(num_prior_games / (62 * 62) % 62) as usize] as char);
-                    game_id.push(BASE62[(num_prior_games / 62 % 62) as usize] as char);
-                    game_id.push(BASE62[(num_prior_games % 62) as usize] as char);
+                    worker.game_id.push(BASE62[(num_prior_games / (62 * 62 * 62) % 62) as usize] as char);
+                    worker.game_id.push(BASE62[(num_prior_games / (62 * 62) % 62) as usize] as char);
+                    worker.game_id.push(BASE62[(num_prior_games / 62 % 62) as usize] as char);
+                    worker.game_id.push(BASE62[(num_prior_games % 62) as usize] as char);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     // who goes first is drawn, as the tiles are
                     let went_first = rng.random_range(0..game_config.num_players());
@@ -1857,11 +1923,7 @@ fn generate_autoplay_logs<
                                 dynamic_leaves: None,
                             })?;
 
-                            pool_one(
-                                &mut worker.full_rack_map,
-                                &sample_rack_buf[..],
-                                i64::from(play.equity.raw()),
-                            );
+                            worker.sample(&sample_rack_buf, play.equity);
                             undersampled_thread_racks
                                 .swap_remove(chosen_undersampled_thread_rack_index);
                             if undersampling_remediation_countdown
@@ -1993,8 +2055,15 @@ fn generate_autoplay_logs<
                             }
                         };
 
-                        game_state
-                            .play_of::<ScorerOf<K>, _>(&game_config, &mut rng, &play.play)?;
+                        let played = game_state
+                            .play_of::<ScorerOf<K>, _>(&game_config, &mut rng, &play.play);
+                        let number = num_prior_games.wrapping_sub(1);
+                        if endless.unless("game", number, played)?.is_none() {
+                            worker.drop_game();
+                            completed_moves
+                                .fetch_sub(num_moves - 1, std::sync::atomic::Ordering::Relaxed);
+                            continue 'games;
+                        }
 
                         let old_turn = game_state.turn;
                         num_turns[old_turn as usize] += 1;
@@ -2004,11 +2073,7 @@ fn generate_autoplay_logs<
 
                         if SUMMARIZE && old_bag_len > 0 {
 
-                            pool_one(
-                                &mut worker.full_rack_map,
-                                &cur_rack_as_vec[..],
-                                i64::from(play.equity.raw()),
-                            );
+                            worker.sample(&cur_rack_as_vec, play.equity);
                         }
 
                         let ended = !matches!(
@@ -2028,10 +2093,10 @@ fn generate_autoplay_logs<
                                     game_state.players[new_turn as usize].score.raw(),
                                 )
                             };
-                            batched_csv_log
+                            worker.log
                                 .serialize((
                                     &player_aliases[old_turn as usize],
-                                    &game_id,
+                                    &worker.game_id,
                                     num_moves,
                                     &cur_rack_ser,
                                     &play_fmt,
@@ -2052,6 +2117,7 @@ fn generate_autoplay_logs<
                         game_state.turn = new_turn;
                     };
 
+                    worker.keep_game();
                     if !WRITE_LOGS && !ended {
                         for (score, player) in final_scores.iter_mut().zip(&game_state.players) {
                             *score = player.score.raw();
@@ -2062,9 +2128,9 @@ fn generate_autoplay_logs<
                         for (pts, &mp) in final_scores_pts.iter_mut().zip(final_scores.iter()) {
                             *pts = equity::Equity::new(mp).descaled().raw();
                         }
-                        batched_csv_game
+                        worker.games
                             .serialize((
-                                &game_id,
+                                &worker.game_id,
                                 &final_scores_pts,
                                 &num_bingos,
                                 &num_turns,
@@ -2079,19 +2145,10 @@ fn generate_autoplay_logs<
                             std::sync::atomic::Ordering::Relaxed,
                         ) + num_batched_games_here;
                         num_batched_games_here = 0;
-                        let mut batched_csv_log_buf = batched_csv_log.into_inner().unwrap();
-                        let mut batched_csv_game_buf = batched_csv_game.into_inner().unwrap();
                         let elapsed_time_secs = t0.elapsed().as_secs();
                         {
                             let mut mutex_guard = lock_even_if_poisoned(&mutexed_stuffs);
-                            if WRITE_LOGS
-                                && let Some(c) = &mut mutex_guard.csv_log_writer
-                            {
-                                c.write_all(&batched_csv_log_buf)?;
-                            }
-                            if let Some(c) = &mut mutex_guard.csv_game_writer {
-                                c.write_all(&batched_csv_game_buf)?;
-                            }
+                            worker.write(&mut mutex_guard)?;
                             if !quiet && mutex_guard.tick_periods.update(elapsed_time_secs) {
                                 let completed_moves =
                                     completed_moves.load(std::sync::atomic::Ordering::Relaxed);
@@ -2111,23 +2168,10 @@ fn generate_autoplay_logs<
                                 writeln!(boxed_stdout_or_stderr(), " into {run_identifier}").ok();
                             }
                         }
-                        batched_csv_log_buf.clear();
-                        batched_csv_log = csv::Writer::from_writer(batched_csv_log_buf);
-                        batched_csv_game_buf.clear();
-                        batched_csv_game = csv::Writer::from_writer(batched_csv_game_buf);
                     }
                 }
 
-                let batched_csv_log_buf = batched_csv_log.into_inner().unwrap();
-                let batched_csv_game_buf = batched_csv_game.into_inner().unwrap();
-                let mut mutex_guard = lock_even_if_poisoned(&mutexed_stuffs);
-                if WRITE_LOGS && let Some(c) = &mut mutex_guard.csv_log_writer {
-                    c.write_all(&batched_csv_log_buf)?;
-                }
-                if let Some(c) = &mut mutex_guard.csv_game_writer {
-                    c.write_all(&batched_csv_game_buf)?;
-                }
-                Ok(())
+                Ok(worker.write(&mut lock_even_if_poisoned(&mutexed_stuffs))?)
             })
         });
         match threads {
@@ -2184,6 +2228,7 @@ fn generate_autoplay_logs<
         text::plural(&moves, "move", "moves")
     )?;
 
+    endless.report("game", "games")?;
     failure.map_or(Ok(()), Err)
 }
 
@@ -2288,10 +2333,12 @@ fn generate_gilles_summary<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node
     let mut full_rack_tally = vec![0u8; alphabet_freqs.len()];
     let mut forced_exchange_buffer = Vec::with_capacity(rack_size as usize);
     let mut failure = None;
+    let endless = Endless::none();
     for round in 0u64.. {
         let forcing = round > 0;
         let forced_racks = &forced;
         let forced_cursor = &forced_next;
+        let endless = &endless;
         let seed = seed.clone();
         failure = std::thread::scope(|s| {
             let threads = parallelism::start(threads, || {
@@ -2341,7 +2388,7 @@ fn generate_gilles_summary<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node
                         }
                     };
 
-                    loop {
+                    'games: loop {
                         if forcing
                             && forced_cursor.load(std::sync::atomic::Ordering::Relaxed)
                                 >= forced_len
@@ -2512,11 +2559,14 @@ fn generate_gilles_summary<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node
                                 dynamic_leaves: None,
                             })?;
 
-                            game_state.play_of::<ScorerOf<K>, _>(
+                            let played = game_state.play_of::<ScorerOf<K>, _>(
                                 &game_config,
                                 &mut rng,
                                 &play.play,
-                            )?;
+                            );
+                            if endless.unless("game", num_prior_games, played)?.is_none() {
+                                continue 'games;
+                            }
                             let game_ended =
                                 game_state.check_game_ended(&game_config, &mut final_scores)?;
                             game_state.next_turn()?;
@@ -2632,6 +2682,7 @@ fn generate_gilles_summary<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node
         text::plural(&samples, "sample", "samples"),
     )?;
 
+    endless.report("game", "games")?;
     failure.map_or(Ok(()), Err)
 }
 
@@ -2745,9 +2796,25 @@ fn add_row(
     Ok(())
 }
 
+// a writer's rows, an empty writer left in its place
+fn taken(writer: &mut csv::Writer<Vec<u8>>) -> Vec<u8> {
+    std::mem::replace(writer, csv::Writer::from_writer(Vec::new()))
+        .into_inner()
+        .unwrap_or_default()
+}
+
 #[inline]
 fn pool_one(map: &mut fash::MyHashMap<bites::Bites, RackSum>, key: &[u8], millipoints: i64) {
-    map.entry(key.into())
+    pool_rack(map, key.into(), millipoints);
+}
+
+#[inline]
+fn pool_rack(
+    map: &mut fash::MyHashMap<bites::Bites, RackSum>,
+    key: bites::Bites,
+    millipoints: i64,
+) {
+    map.entry(key)
         .and_modify(|v| {
             v.millipoints += millipoints;
             v.count += 1;
@@ -3589,8 +3656,12 @@ fn census_board<K: GameKind, N: kwg::Node + Sync + Send>(
                 pass_policy: movegen::PassPolicy::OnlyWhenForced,
                 dynamic_leaves: None,
             })?;
-            w.game_state
-                .play_of::<ScorerOf<K>, _>(game_config, &mut rng, &play.play)?;
+            let played =
+                (w.game_state).play_of::<ScorerOf<K>, _>(game_config, &mut rng, &play.play);
+            match played {
+                Err(e) if e.is::<game_state::NeverEnds>() => break,
+                played => played?,
+            }
             let ended = w
                 .game_state
                 .check_game_ended(game_config, &mut w.final_scores)?;
@@ -5585,8 +5656,10 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         },
     )?;
 
+    let endless = Endless::none();
     let failure = std::thread::scope(|s| {
         let threads = parallelism::start(num_threads, || {
+            let endless = &endless;
             let game_config = std::sync::Arc::clone(&game_config);
             let klv = std::sync::Arc::clone(&klv);
             let num_processed_games = std::sync::Arc::clone(&num_processed_games);
@@ -5607,7 +5680,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     losses: Losses::new(&game_config),
                     mutexed_stuffs: &mutexed_stuffs,
                 };
-                loop {
+                'games: loop {
                     let num_prior_games =
                         num_processed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if num_prior_games >= num_games {
@@ -5673,7 +5746,10 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                             // formed
                             worker.losses.add_moves(&params)?;
 
-                            game_state.play(&game_config, &mut rng, &play)?;
+                            let played = game_state.play(&game_config, &mut rng, &play);
+                            if endless.unless("game", num_prior_games, played)?.is_none() {
+                                continue 'games;
+                            }
 
                             match game_state.check_game_ended(&game_config, &mut final_scores)? {
                                 game_state::CheckGameEnded::PlayedOut
@@ -5808,6 +5884,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         text::plural(&moves, "move", "moves")
     )?;
 
+    endless.report("game", "games")?;
     failure.map_or(Ok(()), Err)
 }
 
@@ -6328,6 +6405,7 @@ fn generate_winpct_table<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node +
         },
     )?;
 
+    let endless = Endless::none();
     std::thread::scope(|s| -> error::Returns<()> {
         let handles = parallelism::start(num_threads, || {
             std::thread::Builder::new().spawn_scoped(s, || -> error::Returns<()> {
@@ -6347,7 +6425,7 @@ fn generate_winpct_table<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node +
                     // who goes first, drawn from the game's own stream, as
                     // autoplay draws it
                     game_state.turn = rng.random_range(0..game_config.num_players());
-                    winpct_play_game::<K, _, _>(
+                    let played = winpct_play_game::<K, _, _>(
                         WinpctTables {
                             game_config: &game_config,
                             vocab,
@@ -6358,7 +6436,10 @@ fn generate_winpct_table<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node +
                         &mut rng,
                         &mut snapshots,
                         &mut final_scores,
-                    )?;
+                    );
+                    if endless.unless("game", g, played)?.is_none() {
+                        continue;
+                    }
 
                     for &(bag, my, opp, mover, lead) in &snapshots {
                         let mover_final = equity::Equity::new(final_scores[mover]).descaled().raw()
@@ -6401,6 +6482,7 @@ fn generate_winpct_table<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node +
         text::plural(&num_games, "game", "games"),
         t0.elapsed().as_secs()
     )?;
+    endless.report("game", "games")?;
     Ok(())
 }
 
@@ -6470,6 +6552,7 @@ fn generate_winpct_eval<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + 
         },
     )?;
 
+    let endless = Endless::none();
     std::thread::scope(|s| -> error::Returns<()> {
         let handles = parallelism::start(num_threads, || {
             std::thread::Builder::new().spawn_scoped(s, || -> error::Returns<()> {
@@ -6488,7 +6571,7 @@ fn generate_winpct_eval<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + 
                     // who goes first, drawn from the game's own stream, as
                     // autoplay draws it
                     game_state.turn = rng.random_range(0..game_config.num_players());
-                    winpct_play_game::<K, _, _>(
+                    let played = winpct_play_game::<K, _, _>(
                         WinpctTables {
                             game_config: &game_config,
                             vocab,
@@ -6499,7 +6582,10 @@ fn generate_winpct_eval<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + 
                         &mut rng,
                         &mut snapshots,
                         &mut final_scores,
-                    )?;
+                    );
+                    if endless.unless("game", g, played)?.is_none() {
+                        continue;
+                    }
                     for &(bag, my, opp, mover, lead) in &snapshots {
                         let mover_final = equity::Equity::new(final_scores[mover]).descaled().raw()
                             - equity::Equity::new(final_scores[1 - mover])
@@ -6600,6 +6686,7 @@ fn generate_winpct_eval<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + 
         text::plural(&num_games, "game", "games"),
         t0.elapsed().as_secs()
     )?;
+    endless.report("game", "games")?;
     Ok(())
 }
 
@@ -7992,7 +8079,8 @@ fn harvest_boards_impl<K: GameKind, N: kwg::Node, L: kwg::Node, const LEAN: bool
         }
         Ok(())
     };
-    for game in 0..num_games {
+    let endless = Endless::none();
+    'games: for game in 0..num_games {
         let mut rng = GameRng::from_stream(&seed, game);
         game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
         // who goes first, drawn from the game's own stream, as autoplay draws
@@ -8006,7 +8094,10 @@ fn harvest_boards_impl<K: GameKind, N: kwg::Node, L: kwg::Node, const LEAN: bool
                 &board_snapshot,
                 game_state.current_player(),
             ))?;
-            game_state.play_of::<ScorerOf<K>, _>(&game_config, &mut rng, &play.play)?;
+            let played = game_state.play_of::<ScorerOf<K>, _>(&game_config, &mut rng, &play.play);
+            if endless.unless("game", game, played)?.is_none() {
+                continue 'games;
+            }
             ply += 1;
             if stride.is_some_and(|stride| ply.is_multiple_of(stride.get())) {
                 fen(&mut out, &game_state.board_tiles)?;
@@ -8046,6 +8137,7 @@ fn harvest_boards_impl<K: GameKind, N: kwg::Node, L: kwg::Node, const LEAN: bool
         writeln!(out)?;
     }
     out.into_inner().map_err(|e| e.into_error())?.done()?;
+    endless.report("game", "games")?;
     let secs = t0.elapsed().as_secs_f64();
     writeln!(
         boxed_stdout_or_stderr(),
@@ -8434,6 +8526,7 @@ where
             same_leaves: leaves.same_values(),
         }
     });
+    let endless = Endless::none();
     std::thread::scope(|s| -> error::Returns<()> {
         let handles = parallelism::start(num_threads, || {
             let game_config = std::sync::Arc::clone(&game_config);
@@ -8443,6 +8536,7 @@ where
             let claimed_pairs = std::sync::Arc::clone(&claimed_pairs);
             let finished_pairs = std::sync::Arc::clone(&finished_pairs);
             let reported_secs = &reported_secs;
+            let endless = &endless;
             let hasty = hasty.as_ref();
             let tables = &tables;
             let bots = &bots;
@@ -8473,17 +8567,21 @@ where
                 let mut last = LastMoves::new(&game_state);
 
                 let graphs = vocab;
-                while let Some(pair_idx) = claims.next() {
+                'pairs: while let Some(pair_idx) = claims.next() {
                     let mut rng = GameRng::from_stream(&seed, pair_idx);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     let (pair_results, pair_diverged) = if let Some(hasty) = hasty {
-                        hasty.pair::<K>(
+                        let played = hasty.pair::<K>(
                             &mut generator,
                             &mut game_state,
                             &mut saved_game_state,
                             &mut rng,
                             &mut paired,
-                        )?
+                        );
+                        match endless.unless("pair", pair_idx, played)? {
+                            Some(played) => played,
+                            None => continue 'pairs,
+                        }
                     } else {
                         saved_game_state.clone_from(&game_state);
                         let saved_rng = rng.copy_state();
@@ -8534,11 +8632,14 @@ where
                                 } else {
                                     first_game_moves.push(play.clone());
                                 }
-                                game_state.play_of::<ScorerOf<K>, _>(
+                                let played = game_state.play_of::<ScorerOf<K>, _>(
                                     &game_config,
                                     &mut rng,
                                     play,
-                                )?;
+                                );
+                                if endless.unless("pair", pair_idx, played)?.is_none() {
+                                    continue 'pairs;
+                                }
                                 num_turns += 1;
                                 let end =
                                     game_state.check_game_ended(&game_config, &mut final_scores)?;
@@ -8615,6 +8716,7 @@ where
             }
         }
         combined.print()?;
+        endless.report("pair", "pairs")?;
 
         Ok(())
     })
