@@ -9,6 +9,101 @@ pub struct PlayScorer {
     word_iter: move_filter::LimitedVocabChecker,
 }
 
+// what a search takes of a game's scorer
+pub trait Scores: Send + 'static {
+    fn new() -> Self;
+
+    // the rack tile behind a tile a play places or a board holds
+    fn held_tile(tile: u8) -> u8;
+
+    // as PlayScorer::validate_play
+    fn validate_play<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        game_state: &game_state::GameState,
+        play: &movegen::Play,
+    ) -> error::Returns<Option<movegen::Play>>;
+
+    fn words_are_valid<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        play: &movegen::Play,
+    ) -> bool;
+
+    fn compute_score<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        play: &movegen::Play,
+    ) -> i32;
+
+    fn compute_equity<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        game_state: &game_state::GameState,
+        play: &movegen::Play,
+        leave_scale: i32,
+        recounted_score: i32,
+    ) -> error::Returns<i32>;
+}
+
+impl Scores for PlayScorer {
+    #[inline(always)]
+    fn new() -> Self {
+        Self::new()
+    }
+
+    #[inline(always)]
+    fn held_tile(tile: u8) -> u8 {
+        tile & !((tile as i8) >> 7) as u8
+    }
+
+    #[inline(always)]
+    fn validate_play<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        game_state: &game_state::GameState,
+        play: &movegen::Play,
+    ) -> error::Returns<Option<movegen::Play>> {
+        self.validate_play(board_snapshot, game_state, play)
+    }
+
+    #[inline(always)]
+    fn words_are_valid<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        play: &movegen::Play,
+    ) -> bool {
+        self.words_are_valid(board_snapshot, play)
+    }
+
+    #[inline(always)]
+    fn compute_score<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        play: &movegen::Play,
+    ) -> i32 {
+        self.compute_score(board_snapshot, play)
+    }
+
+    #[inline(always)]
+    fn compute_equity<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+        game_state: &game_state::GameState,
+        play: &movegen::Play,
+        leave_scale: i32,
+        recounted_score: i32,
+    ) -> error::Returns<i32> {
+        self.compute_equity(
+            board_snapshot,
+            game_state,
+            play,
+            leave_scale,
+            recounted_score,
+        )
+    }
+}
+
 // a play scored without being played (PlayScorer::score_play): refused, with
 // why it is no play on the board for the rack; or whether it was written as
 // the scorer writes it (an exchange's tiles in tile order, a play of one tile

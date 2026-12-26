@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{
-    alphabet, alphagram, anagrams, bites, build, display, endgame, equity, error, game_config, klv,
-    kwg, matrix, play_scorer, text, woadwage,
+    alphabet, alphagram, anagrams, bites, build, display, endgame, equity, error, game_config,
+    infer, klv, kwg, matrix, move_filter, play_scorer, text, woadwage,
 };
 use alphagram::KeyPlaces as _;
 use endgame::Grow as _;
@@ -6530,6 +6530,21 @@ impl PoolPart {
     pub fn stopped_at(&self) -> Option<u64> {
         (self.0.or(self.1)).map(|(at, _)| at)
     }
+
+    // the walk stopped in unit at of its window, before place from within it
+    pub fn stop(&mut self, at: u64, from: u32) {
+        self.0 = Some((at, from));
+    }
+
+    // the place to go on from, where the walk before stopped in unit at
+    pub fn from(&self, at: u64) -> Option<u32> {
+        (self.0.or(self.1)).and_then(|(stopped, from)| (stopped == at).then_some(from))
+    }
+
+    // room for what else says where it stopped
+    pub fn path(&mut self) -> &mut Vec<u32> {
+        &mut self.2
+    }
 }
 
 // a classic census walk in parts: the nodes it may yet enter, and the node a
@@ -6626,6 +6641,16 @@ impl SpellPart {
             self.from = placement;
             self.path.reverse();
         }
+    }
+}
+
+impl PoolFloor {
+    pub fn get(&self) -> i32 {
+        self.0
+    }
+
+    pub fn raise(&mut self, to: i32) {
+        self.0 = self.0.max(to);
     }
 }
 
@@ -12145,6 +12170,450 @@ pub struct Steer<'a> {
     pub census: &'a LaneCensus,
     pub touched_rows: u128,
     pub touched_cols: u128,
+}
+
+// how a pool's plays are walked: the best of each multiset, or every play, in
+// a window; the top most in it; or the top most through a square (row, column)
+pub enum PoolPass<'f> {
+    Best(PoolWindow, u64, &'f mut PoolLists, &'f mut PoolPart), // the budget
+    Every(PoolWindow),
+    Top(PoolWindow, usize, &'f mut PoolLists, &'f mut PoolFloor),
+    Through((i8, i8), usize),
+}
+
+// what a search takes of a game's move generator. A lane's plays depend on
+// its tiles and each empty square's run across it alone; each play is listed
+// once; of equal equities the smaller play is kept
+pub trait Moves: Sized + Send + 'static {
+    type Scorer: play_scorer::Scores;
+
+    fn new_in(game_config: &game_config::GameConfig) -> Self;
+
+    fn new_within(
+        game_config: &game_config::GameConfig,
+        memory: Option<endgame::MemoryLimit>,
+    ) -> Option<Self>;
+
+    fn begin_within(&mut self, memory: Option<endgame::MemoryLimit>);
+
+    fn out_of_memory(&self) -> bool;
+
+    // the moves the last call found
+    fn plays(&self) -> &Vec<ValuedMove>;
+
+    fn plays_mut(&mut self) -> &mut Vec<ValuedMove>;
+
+    // the best max_gen by equity, best first; lanes: rows and columns, a bit
+    // each, none for all
+    fn gen_best<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        lanes: Option<(u128, u128)>,
+    ) -> error::Returns<()>;
+
+    // every placement on the lanes and a pass, unsorted, their equity unset;
+    // true: cut short by the limit
+    fn gen_raw_lanes<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        run_letter_bits: Option<&[u64]>,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        lanes: (u128, u128),
+        limit: Option<HeldBytes>,
+    ) -> error::Returns<bool>;
+
+    // the same, every lane, with the exchanges
+    fn gen_raw_all<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        num_exchanges_by_this_player: i16,
+        pass_policy: PassPolicy,
+        limit: Option<HeldBytes>,
+    ) -> error::Returns<bool>;
+
+    // the plays of at most a rack's tiles from a pool, each to found as (down,
+    // lane, idx, word, score); how many units the window's lanes hold
+    fn walk_pool<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        pool: &[u8],
+        pass: PoolPass<'_>,
+        found: impl FnMut(bool, i8, i8, &[u8], i32),
+    ) -> u64;
+
+    // whether PoolPass::Best gives a span's multiset once, leaving the top
+    // plays to a walk of their own
+    fn walks_pool_twice(game_config: &game_config::GameConfig) -> bool;
+
+    // each multiset's best score into sheet, by its rank in the lattice; how
+    // many plays were weighed
+    fn fill_sheet<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_tiles: &[u8],
+        tables: infer::SpellTables<'_, N, L>,
+        pool: infer::SpellPool<'_>,
+        scratch: (&mut Vec<u8>, &mut Vec<(u8, i32)>),
+        sheet: &mut [i32],
+    ) -> error::Returns<u64>;
+
+    // the rest a game may leave out
+
+    #[inline(always)]
+    fn check_board(_: &game_config::GameConfig) -> error::Returns<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn gen_by<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        _filter: &mut move_filter::GenMoves<'_>,
+        params: &GenMovesParams<'_, N, L>,
+    ) -> error::Returns<()> {
+        self.gen_best::<false, N, L>(params, None)
+    }
+
+    // floor: an equity below which a move may be left out
+    #[inline(always)]
+    fn gen_best_from<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        lanes: (u128, u128),
+        _floor: equity::Equity,
+    ) -> error::Returns<()> {
+        self.gen_best::<LEAN, N, L>(params, Some(lanes))
+    }
+
+    #[inline(always)]
+    fn gen_best_steered<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        lanes: (u128, u128),
+        _steer: &Steer<'_>,
+    ) -> error::Returns<()> {
+        self.gen_best::<false, N, L>(params, Some(lanes))
+    }
+
+    // false: no census of this board
+    #[inline(always)]
+    fn take_census<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        _: &BoardSnapshot<'_, N, L>,
+        _pool: &[u8],
+        _: &mut Option<LaneCensus>,
+    ) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn gen_remaining_words_within<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        _: &BoardSnapshot<'_, N, L>,
+        _: Option<&endgame::MemoryLimit>,
+        _found_word: impl FnMut(&[u8]),
+    ) -> error::Returns<()> {
+        Err(Box::new(endgame::Refused))
+    }
+
+    #[inline(always)]
+    fn save_board_state(&self, _: &mut BoardState) {}
+
+    #[inline(always)]
+    fn restore_board_state(&mut self, _: &BoardState) {}
+
+    #[inline(always)]
+    fn reset_for_another_kwg(&mut self) {}
+
+    #[inline(always)]
+    fn shrink_walk_buffers(&mut self) {}
+}
+
+impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
+    for KurniaMoveGenerator<G, JUMPS, ANY_SIDE>
+{
+    type Scorer = play_scorer::PlayScorer;
+
+    #[inline(always)]
+    fn new_in(game_config: &game_config::GameConfig) -> Self {
+        Self::new_in(game_config)
+    }
+
+    #[inline(always)]
+    fn new_within(
+        game_config: &game_config::GameConfig,
+        memory: Option<endgame::MemoryLimit>,
+    ) -> Option<Self> {
+        Self::new_within(game_config, memory)
+    }
+
+    #[inline(always)]
+    fn begin_within(&mut self, memory: Option<endgame::MemoryLimit>) {
+        self.begin_within(memory);
+    }
+
+    #[inline(always)]
+    fn out_of_memory(&self) -> bool {
+        self.out_of_memory()
+    }
+
+    #[inline(always)]
+    fn plays(&self) -> &Vec<ValuedMove> {
+        &self.plays
+    }
+
+    #[inline(always)]
+    fn plays_mut(&mut self) -> &mut Vec<ValuedMove> {
+        &mut self.plays
+    }
+
+    #[inline(always)]
+    fn gen_best<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        lanes: Option<(u128, u128)>,
+    ) -> error::Returns<()> {
+        match (LEAN, lanes) {
+            (true, None) => self.gen_moves_unfiltered_lean(params),
+            (false, None) => self.gen_moves_unfiltered(params),
+            (true, Some((rows, cols))) => self.gen_moves_unfiltered_lanes_lean(params, rows, cols),
+            (false, Some((rows, cols))) => self.gen_moves_unfiltered_lanes(params, rows, cols),
+        }
+    }
+
+    #[inline(always)]
+    fn gen_raw_lanes<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        run_letter_bits: Option<&[u64]>,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        (rows, cols): (u128, u128),
+        limit: Option<HeldBytes>,
+    ) -> error::Returns<bool> {
+        match (run_letter_bits, limit) {
+            (Some(run_letter_bits), None) => {
+                self.gen_moves_raw_lanes_unsorted_by_runs(
+                    run_letter_bits,
+                    board_snapshot,
+                    rack,
+                    rows,
+                    cols,
+                )?;
+                Ok(false)
+            }
+            (Some(run_letter_bits), Some(limit)) => self
+                .gen_moves_raw_lanes_unsorted_by_runs_within(
+                    run_letter_bits,
+                    board_snapshot,
+                    rack,
+                    rows,
+                    cols,
+                    limit,
+                ),
+            (None, None) => {
+                if LEAN {
+                    self.gen_moves_raw_lanes_unsorted_lean(
+                        board_snapshot,
+                        rack,
+                        0, // TODO: use game_state to track this
+                        PassPolicy::AsACandidate,
+                        rows,
+                        cols,
+                    )
+                } else {
+                    self.gen_moves_raw_lanes_unsorted(
+                        board_snapshot,
+                        rack,
+                        0, // TODO: use game_state to track this
+                        PassPolicy::AsACandidate,
+                        rows,
+                        cols,
+                    )
+                }?;
+                Ok(false)
+            }
+            (None, Some(limit)) => {
+                self.gen_moves_raw_lanes_unsorted_within(board_snapshot, rack, rows, cols, limit)
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn gen_raw_all<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        num_exchanges_by_this_player: i16,
+        pass_policy: PassPolicy,
+        limit: Option<HeldBytes>,
+    ) -> error::Returns<bool> {
+        let made = num_exchanges_by_this_player;
+        if let Some(limit) = limit {
+            return self.gen_moves_raw_all_unsorted_held(
+                board_snapshot,
+                rack,
+                made,
+                pass_policy,
+                limit,
+            );
+        }
+        if LEAN {
+            self.gen_moves_raw_all_unsorted_lean(board_snapshot, rack, made, pass_policy)
+        } else {
+            self.gen_moves_raw_all_unsorted(board_snapshot, rack, made, pass_policy)
+        }?;
+        Ok(false)
+    }
+
+    #[inline(always)]
+    fn walk_pool<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        pool: &[u8],
+        pass: PoolPass<'_>,
+        found: impl FnMut(bool, i8, i8, &[u8], i32),
+    ) -> u64 {
+        match pass {
+            PoolPass::Best(window, budget, lists, part) => self.pool_plays_best_part(
+                board_snapshot,
+                pool,
+                window,
+                budget,
+                (lists, part),
+                found,
+            ),
+            PoolPass::Every(PoolWindow { lanes, window }) => {
+                self.pool_plays_window(board_snapshot, pool, lanes, window, None, found)
+            }
+            PoolPass::Top(window, most, lists, floor) => self.pool_plays_top_window(
+                board_snapshot,
+                pool,
+                window,
+                most,
+                (lists, floor),
+                found,
+            ),
+            PoolPass::Through(square, most) => {
+                self.pool_plays_spans_through_top(board_snapshot, pool, square, most, found);
+                0
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn walks_pool_twice(game_config: &game_config::GameConfig) -> bool {
+        match game_config.game_rules() {
+            game_config::GameRules::Classic | game_config::GameRules::Woadwage => false,
+            game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => true,
+        }
+    }
+
+    #[inline(always)]
+    fn fill_sheet<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_tiles: &[u8],
+        tables: infer::SpellTables<'_, N, L>,
+        pool: infer::SpellPool<'_>,
+        (movegen_rack, blank_deltas): (&mut Vec<u8>, &mut Vec<(u8, i32)>),
+        sheet: &mut [i32],
+    ) -> error::Returns<u64> {
+        infer::build_sheet_spell_once(
+            self,
+            board_tiles,
+            tables,
+            pool,
+            movegen_rack,
+            blank_deltas,
+            sheet,
+        )
+    }
+
+    #[inline(always)]
+    fn check_board(game_config: &game_config::GameConfig) -> error::Returns<()> {
+        Self::check_board(game_config)
+    }
+
+    #[inline(always)]
+    fn gen_by<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        filter: &mut move_filter::GenMoves<'_>,
+        params: &GenMovesParams<'_, N, L>,
+    ) -> error::Returns<()> {
+        filter.gen_moves_with(
+            self,
+            params.board_snapshot,
+            params.rack,
+            params.num_exchanges_by_this_player,
+            params.max_gen,
+            params.dynamic_leaves.clone(),
+        )
+    }
+
+    #[inline(always)]
+    fn gen_best_from<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        lanes: (u128, u128),
+        floor: equity::Equity,
+    ) -> error::Returns<()> {
+        self.gen_moves_unfiltered_lanes_from(params, lanes, floor, LEAN)
+    }
+
+    #[inline(always)]
+    fn gen_best_steered<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        (rows, cols): (u128, u128),
+        steer: &Steer<'_>,
+    ) -> error::Returns<()> {
+        self.gen_moves_unfiltered_lanes_steered(params, rows, cols, steer)
+    }
+
+    #[inline(always)]
+    fn take_census<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        pool: &[u8],
+        census: &mut Option<LaneCensus>,
+    ) -> bool {
+        let Some(anagrams) = board_snapshot.anagrams else {
+            return false;
+        };
+        match census {
+            Some(census) => self.lane_census_into(board_snapshot, anagrams, pool, census),
+            None => *census = Some(self.lane_census(board_snapshot, anagrams, pool)),
+        }
+        true
+    }
+
+    #[inline(always)]
+    fn gen_remaining_words_within<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        memory: Option<&endgame::MemoryLimit>,
+        found_word: impl FnMut(&[u8]),
+    ) -> error::Returns<()> {
+        self.gen_remaining_words_within(board_snapshot, memory, found_word)
+    }
+
+    #[inline(always)]
+    fn save_board_state(&self, state: &mut BoardState) {
+        self.save_board_state(state);
+    }
+
+    #[inline(always)]
+    fn restore_board_state(&mut self, state: &BoardState) {
+        self.restore_board_state(state);
+    }
+
+    #[inline(always)]
+    fn reset_for_another_kwg(&mut self) {
+        self.reset_for_another_kwg();
+    }
+
+    #[inline(always)]
+    fn shrink_walk_buffers(&mut self) {
+        self.shrink_walk_buffers();
+    }
 }
 
 // KurniaMoveGenerator can only be reused for the same game_config and kwg.
