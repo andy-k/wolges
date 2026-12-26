@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{ChallengeRule, PlayerKind, Session, commands};
+use crate::{cgp, display, equity, error, movegen, text};
 use std::io::Write;
-use wolges::{cgp, display, equity, error, movegen, text};
 
 impl Session {
     // cgp load CGP (the rest of the line), cgp save, and cgp save FILE
@@ -20,7 +20,7 @@ impl Session {
             }
             commands::Cgp::Save { file: Some(path) } => {
                 let text = self.cgp_text()?;
-                wolges::whole_file::write_whole(path, false, |file| Ok(writeln!(file, "{text}")?))?;
+                crate::whole_file::write_whole(path, false, |file| Ok(writeln!(file, "{text}")?))?;
                 self.mark_saved();
                 Ok(())
             }

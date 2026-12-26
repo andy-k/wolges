@@ -8,8 +8,8 @@
 // a file written flipped as the game mirrored across its diagonal
 
 use super::{Session, commands};
+use crate::{display, error, kwg, matrix, movegen, notation};
 use std::io::Write;
-use wolges::{display, error, kwg, matrix, movegen, notation};
 
 // the commands that take a coordinate typed: a move, as play takes one, or a
 // square
@@ -147,7 +147,7 @@ impl Session {
             match standard(word).filter(|_| at > 0) {
                 Some(text) => {
                     let (flag, _, comma) = parts(word);
-                    let written = out.next();
+                    let written = out.next_word();
                     written.push_str(flag);
                     written.push_str(&text);
                     written.push_str(comma);

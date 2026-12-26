@@ -6,10 +6,10 @@
 // searches, to stop it, to say it is ready, or to quit. What it says for
 // people goes to the error stream
 
+use crate::error;
 use std::io::{BufRead as _, Write as _};
-use wolges::error;
 
-use super::shell_session;
+use crate::shell_session;
 use shell_session::commands::{ChallengeRule, Command, Per};
 use shell_session::siu;
 
@@ -89,12 +89,12 @@ impl Engine {
             "siu" => {
                 say(format!(
                     "id name wolges {}",
-                    wolges::VERSION.replace(' ', "-")
+                    crate::VERSION.replace(' ', "-")
                 ));
                 say(format!("id author {}", env!("CARGO_PKG_AUTHORS")));
                 say("id protocol siu 0.3".to_string());
                 say("capability gen sim infer endgame peg auto stream stop seed top".to_string());
-                let threads = wolges::parallelism::available().to_string();
+                let threads = crate::parallelism::available().to_string();
                 let rule = (self.session().siu_challenge_rule())
                     .map_or_else(String::new, |rule| format!("default {rule} "));
                 for (name, what) in OPTIONS {
@@ -312,8 +312,8 @@ fn say_out(text: String) {
 // speak SIU on the standard input and output until quit or their end, for the
 // rules given, within the memory given
 pub fn run(
-    game_config: wolges::game_config::GameConfig,
-    memory_limit: Option<wolges::endgame::MemoryLimit>,
+    game_config: crate::game_config::GameConfig,
+    memory_limit: Option<crate::endgame::MemoryLimit>,
 ) -> error::Returns<()> {
     // what the session says for people goes to the error stream
     let printer: shell_session::Printer =
@@ -402,7 +402,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wolges::{bites, build, game_config, kwg};
+    use crate::{bites, build, game_config, kwg};
 
     // every two- and three-letter word of A, E, and T
     fn tiny_lexicon_bytes() -> bites::Bites {
@@ -526,7 +526,7 @@ mod tests {
         assert!(said.iter().any(|line| {
             line.starts_with("option name ChallengeRule type combo default five_point var ")
         }));
-        let threads = wolges::parallelism::available();
+        let threads = crate::parallelism::available();
         assert!(said.contains(&format!(
             "option name Threads type spin default {threads} min 1 max {threads}"
         )));
@@ -606,7 +606,7 @@ mod tests {
             .filter(|line| line.starts_with("info string ignored "))
             .collect::<Vec<_>>();
         assert_eq!(ignored, ["info string ignored depth"], "{said:?}");
-        let threads = wolges::parallelism::available();
+        let threads = crate::parallelism::available();
         assert!(
             said.iter().any(|line| line.starts_with("info sim status ")
                 && line.ends_with(&format!(" threads {threads}"))),

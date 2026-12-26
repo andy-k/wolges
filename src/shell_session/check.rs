@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::Session;
+use crate::{alphabet, error, game_config, win_pct, woadwage, word_anagrams};
 use std::io::Write;
-use wolges::{alphabet, error, game_config, win_pct, woadwage, word_anagrams};
 
 impl Session {
     // each word as the game's rules take it: a word of the lexicon (classic),
@@ -261,7 +261,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{run, session};
-    use wolges::word_anagrams::Mode;
+    use crate::word_anagrams::Mode;
 
     // the test lexicon's words, and the empty leave table's values
     #[test]
@@ -320,7 +320,7 @@ mod tests {
     // the leaves a rack keeps and the leaves holding it, by their values
     #[test]
     fn value_lists_each_racks_leaves_best_first() {
-        use wolges::{bites, build, klv, kwg};
+        use crate::{bites, build, klv, kwg};
         let valued: [(&[u8], f32); 5] = [
             (&[0], 25.0),
             (&[1], 1.5),

@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, infer_tables_for};
+use crate::{error, infer, inferred, text};
 use std::io::Write;
-use wolges::{error, infer, inferred, text};
 
 // what inferring and showing an inference take, kept from one to the next: the
 // leaves of a move taken back with its tiles, the tiles it placed, a leave's
@@ -165,7 +165,7 @@ impl Session {
         bytes.clear();
         made.write_bytes(bytes)?;
         let path = super::path_to_write(path.into(), replace);
-        wolges::whole_file::write_whole(path, replace, |file| Ok(file.write_all(bytes)?))
+        crate::whole_file::write_whole(path, replace, |file| Ok(file.write_all(bytes)?))
     }
 
     // infer import with a file name: an inference's bytes, as infer export
@@ -301,7 +301,7 @@ mod tests {
             assert_eq!(imported.leaves.weight(i), made.leaves.weight(i));
         }
         let said = String::from_utf8(out).unwrap();
-        let shown = wolges::error::ShellWord(&path);
+        let shown = crate::error::ShellWord(&path);
         assert_eq!(said, format!("{shown}: {} leaves\n", made.leaves.len()));
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, b"not an inference").unwrap();

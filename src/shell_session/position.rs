@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Game, GameRng, Session, commands};
+use crate::{display, equity, error, game_config, game_state};
 use std::fmt::Write as _;
-use wolges::{display, equity, error, game_config, game_state};
 
 // a position a game starts from, typed in whole: its board, each player's
 // score in points, the player to move, the scoreless turns and the passes in a
@@ -195,7 +195,7 @@ impl Session {
 mod tests {
     use super::super::gcg_moves;
     use super::super::tests::{run, session};
-    use wolges::game_state;
+    use crate::game_state;
 
     // CAT across the middle row, scores 120 to 98, player 2 to move, one
     // scoreless turn and no pass in a row, player 1 having exchanged once: the

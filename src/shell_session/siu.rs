@@ -9,8 +9,8 @@ use super::{
     ChallengeRule, REPORT_EVERY, Session, commands, pre_endgame_progress, rollouts::ShellSim,
     same_move,
 };
+use crate::{cgp, endgame, equity, error, game_state, move_filter, move_picker, movegen, stats};
 use std::sync::atomic::Ordering::SeqCst;
-use wolges::{cgp, endgame, equity, error, game_state, move_filter, move_picker, movegen, stats};
 
 // how a search is asked for: its mode and its parameters, as go gives them
 #[derive(Clone, PartialEq)]
@@ -191,7 +191,7 @@ impl Session {
     pub fn siu_use_kwg(
         &mut self,
         name: &str,
-        kwg: std::sync::Arc<wolges::kwg::Kwg<wolges::kwg::Node24>>,
+        kwg: std::sync::Arc<crate::kwg::Kwg<crate::kwg::Node24>>,
     ) -> error::Returns<()> {
         self.use_kwg(name, kwg)
     }
@@ -218,7 +218,7 @@ impl Session {
     // least one thread, and past the most the Threads option takes (the cores
     // available), the most
     pub fn siu_threads(&mut self, threads: usize) {
-        let threads = threads.clamp(1, wolges::parallelism::available().max(1));
+        let threads = threads.clamp(1, crate::parallelism::available().max(1));
         if threads != self.threads {
             self.threads = threads;
             self.end_sim();
@@ -371,7 +371,7 @@ impl Session {
         let lexicon = (self.lexicon_name()).ok_or_else(|| "data-not-found lexicon".to_string())?;
         say(format!(
             "info string provenance engine=wolges/{} leaves={leaves} winpct=wolges lexicon={lexicon}",
-            wolges::VERSION.replace(' ', "-"),
+            crate::VERSION.replace(' ', "-"),
         ));
         let t0 = std::time::Instant::now();
         let deadline = go
@@ -644,7 +644,7 @@ impl Session {
         let mut taken = 0;
         for c in shell_sim.sim.candidates() {
             let ply = |k: usize| {
-                let unreached = wolges::sim::SimPly::unreached();
+                let unreached = crate::sim::SimPly::unreached();
                 let p = c.plies.get(k).unwrap_or(&unreached);
                 let score = &p.score;
                 (
@@ -1039,7 +1039,7 @@ impl Session {
 // (pass, ex. and the tiles, or the coordinate, a dot, and the word, the tiles
 // played through, read from the board, in parentheses), written to out
 fn write_siu_move(
-    game_config: &wolges::game_config::GameConfig,
+    game_config: &crate::game_config::GameConfig,
     board: &[u8],
     play: &movegen::Play,
     out: &mut String,
@@ -1060,7 +1060,7 @@ fn write_siu_move(
             ..
         } => {
             let dim = game_config.board_layout().dim();
-            let column = wolges::display::column(if *down { *lane } else { *idx })
+            let column = crate::display::column(if *down { *lane } else { *idx })
                 .map_err(said("bad-move"))?;
             let row = i16::from(if *down { *idx } else { *lane }) + 1;
             match down {
@@ -1102,7 +1102,7 @@ fn write_siu_move(
 
 // tiles as a leave is said: - for none
 struct SiuTiles<'a> {
-    alphabet: &'a wolges::alphabet::Alphabet,
+    alphabet: &'a crate::alphabet::Alphabet,
     tiles: &'a [u8],
 }
 

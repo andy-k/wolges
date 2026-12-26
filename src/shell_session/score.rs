@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{PlayerKind, Session, completed, coordinates};
+use crate::{equity, error, game_state, matrix, movegen, notation, play_scorer};
 use std::io::Write;
-use wolges::{equity, error, game_state, matrix, movegen, notation, play_scorer};
 
 const USAGE: &str =
     "score MOVE ..., each MOVE as play takes it: pass, exch TILES, 8D WORD, or N of the last list";

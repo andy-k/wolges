@@ -2,8 +2,8 @@
 
 use super::opponent_rack::Told;
 use super::{Session, commands, coordinates, say_on};
+use crate::{equity, error, kwg, move_filter, move_picker, movegen, sim, simmer, text};
 use std::io::Write;
-use wolges::{equity, error, kwg, move_filter, move_picker, movegen, sim, simmer, text};
 
 // the sim of the position shown, as sim::Sim runs one: the sim, and how its
 // steps prune: by the move picker's budget, until one candidate is left (one
@@ -26,8 +26,8 @@ type Opponent = (
     Vec<u8>,
     Vec<(Vec<u8>, f64)>,
     Option<(
-        std::sync::Arc<wolges::infer::PackedLeaves>,
-        Option<std::sync::Arc<wolges::infer::ExchangeRacks>>,
+        std::sync::Arc<crate::infer::PackedLeaves>,
+        Option<std::sync::Arc<crate::infer::ExchangeRacks>>,
     )>,
 );
 
@@ -553,7 +553,7 @@ impl Session {
         fresh.sort_unstable_by(|a, b| (b.1.objective.mean()).total_cmp(&a.1.objective.mean()));
         self.listed_moves.clear();
         for (rank, (c, f)) in fresh.iter().enumerate() {
-            let stat = |stats: &wolges::stats::Stats| {
+            let stat = |stats: &crate::stats::Stats| {
                 format!("{:.3} sd {:.3}", stats.mean(), stats.standard_deviation())
             };
             writeln!(
@@ -660,7 +660,7 @@ impl Session {
         candidates.sort_unstable_by(|a, b| (b.objective.mean()).total_cmp(&a.objective.mean()));
         self.listed_moves.clear();
         for (rank, c) in candidates.iter().take(n).enumerate() {
-            let stat = |stats: &wolges::stats::Stats| {
+            let stat = |stats: &crate::stats::Stats| {
                 format!("{:.3} sd {:.3}", stats.mean(), stats.standard_deviation())
             };
             writeln!(
@@ -729,7 +729,7 @@ impl Session {
             let Some(against) = shell_sim.sim.against(at, other) else {
                 continue;
             };
-            let stat = |stats: &wolges::stats::Stats| {
+            let stat = |stats: &crate::stats::Stats| {
                 format!(
                     "n {} mean {:.3} sd {:.3}",
                     stats.count(),

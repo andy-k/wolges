@@ -3,8 +3,8 @@
 use super::{
     Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move, takes_whole_rack,
 };
+use crate::{endgame, equity, error, move_picker, movegen, sim, simmer, text};
 use std::io::Write;
-use wolges::{endgame, equity, error, move_picker, movegen, sim, simmer, text};
 
 const USAGE: &str = "review [--sim N] [--endgame [SECONDS]]";
 
@@ -82,7 +82,7 @@ impl Session {
         out: &mut impl Write,
     ) -> error::Returns<()> {
         let endgame_time = match endgame.flatten() {
-            Some(seconds) => Some(crate::seconds_of(seconds).map_err(|_| USAGE)?),
+            Some(seconds) => Some(crate::shell_session::seconds_of(seconds).map_err(|_| USAGE)?),
             None => None,
         };
         let options = ReviewOptions {

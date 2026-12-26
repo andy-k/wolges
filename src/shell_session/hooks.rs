@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, coordinates};
+use crate::{display, error, hooks, movegen};
 use std::io::Write;
-use wolges::{display, error, hooks, movegen};
 
 impl Session {
     // each empty square beside a tile on the board shown, row by row, with the

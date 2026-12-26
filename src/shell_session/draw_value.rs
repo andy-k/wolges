@@ -1,13 +1,13 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, commands, infer_tables_for};
-use wolges::{error, game_config, infer, movegen};
+use crate::{error, game_config, infer, movegen};
 
 // a draw's value, prepared once for the side that just drew and asked of any
 // draw: the room every draw is valued in, the tally the side drew (asked of
 // when no tiles are given), and the tiles a rack generated is written in
 pub(super) struct DrawValueHeld {
-    room: wolges::simmer::DrawValueRoom,
+    room: crate::simmer::DrawValueRoom,
     drawn: Vec<u8>,
     tiles: Vec<u8>,
 }
@@ -16,7 +16,7 @@ impl DrawValueHeld {
     // the DrawValueHeld holding nothing
     pub(super) fn empty() -> Self {
         Self {
-            room: wolges::simmer::DrawValueRoom::empty(),
+            room: crate::simmer::DrawValueRoom::empty(),
             drawn: Vec::new(),
             tiles: Vec::new(),
         }
@@ -78,7 +78,7 @@ impl Session {
                     }
                     match &shown.play {
                         movegen::Play::Exchange { tiles } => gone.extend_from_slice(tiles),
-                        play => wolges::inferred::placed_tiles(play, &mut gone),
+                        play => crate::inferred::placed_tiles(play, &mut gone),
                     }
                 }
                 for &tile in &gone {
@@ -186,9 +186,9 @@ impl Session {
 }
 
 // a count of ways: exact where it fits 128 bits, else as a float
-fn ways_text(ways: wolges::simmer::Ways) -> String {
+fn ways_text(ways: crate::simmer::Ways) -> String {
     match ways {
-        wolges::simmer::Ways::Exact(ways) => ways.to_string(),
+        crate::simmer::Ways::Exact(ways) => ways.to_string(),
         ways => format!("{:e}", ways.count()),
     }
 }
@@ -230,7 +230,7 @@ mod tests {
         game_config.take_rack(&mut unseen, &other).unwrap();
         let walk = session.walk_vocab().unwrap();
         let klv = session.klv.clone();
-        let mut alone = wolges::simmer::DrawValueRoom::empty();
+        let mut alone = crate::simmer::DrawValueRoom::empty();
         infer::draw_value_generated(
             (&mut alone, &mut Vec::new()),
             &mut movegen::KurniaMoveGenerator::new(&game_config),
@@ -241,7 +241,7 @@ mod tests {
         let held = session.draw_value.as_ref().unwrap();
         let drawn = held.drawn.clone();
         assert_eq!(drawn.iter().sum::<u8>(), 2);
-        let fields = |v: &wolges::simmer::DrawValue| {
+        let fields = |v: &crate::simmer::DrawValue| {
             let numbers = (v.value, v.vs_average, v.below, v.equal, v.mean);
             (numbers, v.deviation, v.draws, v.ways.clone().count())
         };

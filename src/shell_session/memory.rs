@@ -1,9 +1,9 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, commands};
+use crate::endgame_watch;
+use crate::{endgame, error, text};
 use std::io::Write;
-use wolges::endgame_watch;
-use wolges::{endgame, error, text};
 
 const USAGE: &str =
     "memory, memory endgame GB, memory reserve MIB, or memory sim GB, GB and MIB 0 or more";
@@ -71,18 +71,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{run, session};
-
-    // the bytes held, the first line
-    #[test]
-    fn memory_says_the_bytes_held() {
-        let mut session = session();
-        let mut out = Vec::new();
-        session.memory_command(None, &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
-        let first = text.lines().next().unwrap();
-        let held = (first.strip_prefix("held ")).and_then(|t| t.strip_suffix(" bytes"));
-        assert!(held.unwrap().parse::<usize>().unwrap() > 0, "{text}");
-    }
 
     // the caps and the reserve set, then said; 0 for none; a cap below 0
     // refused

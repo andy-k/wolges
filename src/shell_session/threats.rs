@@ -1,15 +1,15 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{PlayerKind, Session, commands, completed, coordinates};
-use std::fmt::Write as _;
-use std::io::Write;
-use wolges::{
+use crate::{
     display, equity, error, game_config, game_state, glance, klv, kwg, move_filter, move_picker,
     movegen, notation, opponent, sim, text,
 };
+use std::fmt::Write as _;
+use std::io::Write;
 
-type Question = wolges::threats::Threats<u128, true, true>;
-type Room = wolges::threats::ThreatsRoom<u128, true, true>;
+type Question = crate::threats::Threats<u128, true, true>;
+type Room = crate::threats::ThreatsRoom<u128, true, true>;
 
 // the last threats question asked, weighed as far as it was: the question, the
 // tables it walks, the board it is of, whose plays they are and after what, as
@@ -77,7 +77,7 @@ impl Session {
         let rules = std::sync::Arc::clone(&self.game_config);
         let walk = self.walk_vocab()?;
         let no_leaves = self.klvs_read[&super::no_leaves()].clone();
-        let tables = wolges::threats::ThreatsTables {
+        let tables = crate::threats::ThreatsTables {
             game_config: &rules,
             vocab: &walk,
             no_leaves: &no_leaves,
@@ -87,10 +87,10 @@ impl Session {
         let (mut board, mut chances) = (Vec::new(), Vec::new());
         let t0 = std::time::Instant::now();
         let now = || t0.elapsed().as_secs_f64() * 1000.0;
-        let cut = wolges::threats::cut_bingo(
+        let cut = crate::threats::cut_bingo(
             &tables,
             &mut room,
-            wolges::threats::CutBingo {
+            crate::threats::CutBingo {
                 board_tiles: &self.state.board_tiles,
                 unseen: &self.infer_scratch.unseen,
                 plays: &field.plays,
@@ -280,7 +280,7 @@ impl Session {
         let made = Question::new(
             &rules,
             &mut room,
-            wolges::threats::ThreatsQuestion {
+            crate::threats::ThreatsQuestion {
                 board_tiles: &board,
                 unseen: &self.infer_scratch.unseen,
                 opponent: opponent::OpponentRack {
@@ -413,14 +413,14 @@ impl Session {
         if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
         }
-        let tables = wolges::threats::ThreatsTables {
+        let tables = crate::threats::ThreatsTables {
             game_config: &held.rules,
             vocab: &held.vocab,
             no_leaves: &held.no_leaves,
         };
         let t0 = std::time::Instant::now();
         let now = || t0.elapsed().as_secs_f64() * 1000.0;
-        let step = wolges::threats::ThreatsStep {
+        let step = crate::threats::ThreatsStep {
             half: None,
             deadline: None,
             stop: Some(&self.pause),
@@ -461,12 +461,12 @@ fn write_answer(
     out: &mut impl Write,
 ) -> error::Returns<()> {
     let dim = held.rules.board_layout().dim();
-    let tables = wolges::threats::ThreatsTables {
+    let tables = crate::threats::ThreatsTables {
         game_config: &held.rules,
         vocab: &held.vocab,
         no_leaves: &held.no_leaves,
     };
-    let step = wolges::threats::ThreatsStep {
+    let step = crate::threats::ThreatsStep {
         half: None,
         deadline: None,
         stop: None,

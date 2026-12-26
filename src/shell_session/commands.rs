@@ -23,18 +23,18 @@ struct Typed {
 // the programs' game options, as preset takes them, or the rules played by
 // written as a preset file
 #[derive(Clone, clap::Args)]
-pub(crate) struct Preset {
+pub struct Preset {
     #[command(subcommand)]
-    pub(crate) written: Option<PresetText>,
+    pub written: Option<PresetText>,
     #[command(flatten)]
-    pub(crate) game: wolges::game_args::GameArgs,
+    pub game: crate::game_args::GameArgs,
 }
 
 // the rules played by as a preset file reads them: shown, or saved to a file
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum PresetText {
+pub enum PresetText {
     Show,
-    #[command(arg(wolges::twin!(replace, "no-replace")))]
+    #[command(arg(crate::twin!(replace, "no-replace")))]
     Save {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
@@ -47,16 +47,16 @@ pub(crate) enum PresetText {
 // a bot's picker and settings, as the leave program's compare task takes them
 // for a player
 #[derive(Clone, clap::Args)]
-pub(crate) struct Bot {
+pub struct Bot {
     #[command(flatten)]
-    pub(crate) args: wolges::move_picker::BotArgs,
+    pub args: crate::move_picker::BotArgs,
 }
 
 // the shell's commands, each a group's, the groups flattened so that each
 // command is read at the top as before (each group's own parse a function of
 // its own)
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum Command {
+pub enum Command {
     #[command(flatten)]
     Setup(SetupCommand),
     #[command(flatten)]
@@ -73,13 +73,13 @@ pub(crate) enum Command {
 
 // the commands of the rules, the lexicon, the leaves, the game and its players
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum SetupCommand {
+pub enum SetupCommand {
     Kwg {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
     },
-    #[command(arg(wolges::twin!(racks_build, "no-krt-build")))]
-    #[command(after_help = wolges::flags::TWINS_HELP)]
+    #[command(arg(crate::twin!(racks_build, "no-krt-build")))]
+    #[command(after_help = crate::flags::TWINS_HELP)]
     Klv {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
@@ -105,10 +105,10 @@ pub(crate) enum SetupCommand {
     #[command(mut_arg("preset_file", |arg| arg.long("file").value_parser(path())))]
     #[command(mut_arg("tiles_file", |arg| arg.value_parser(path())))]
     #[command(mut_arg("board_file", |arg| arg.value_parser(path())))]
-    #[command(after_help = wolges::flags::TWINS_HELP)]
+    #[command(after_help = crate::flags::TWINS_HELP)]
     Preset(Preset),
     Position(Position),
-    #[command(arg(wolges::twin!(same, "no-same")))]
+    #[command(arg(crate::twin!(same, "no-same")))]
     New {
         #[arg(long)]
         #[arg(overrides_with = "same_twin")]
@@ -135,7 +135,7 @@ pub(crate) enum SetupCommand {
         #[command(subcommand)]
         kind: PlayerKindArg,
     },
-    #[command(arg(wolges::twin!(default, "no-default")))]
+    #[command(arg(crate::twin!(default, "no-default")))]
     Nick {
         #[arg(long)]
         #[arg(overrides_with = "default_twin")]
@@ -150,7 +150,7 @@ pub(crate) enum SetupCommand {
 
 // the commands of the moves of a game, and moving through them
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum MoveCommand {
+pub enum MoveCommand {
     // the player's number, if given, comes before the tiles
     #[command(allow_missing_positional = true)]
     Rack {
@@ -163,7 +163,7 @@ pub(crate) enum MoveCommand {
         play: Vec<String>,
     },
     // bot takes a bot's picker and settings, as player N bot does
-    #[command(after_help = wolges::flags::TWINS_HELP)]
+    #[command(after_help = crate::flags::TWINS_HELP)]
     Bot(Bot),
     Challenge {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -215,8 +215,8 @@ pub(crate) enum MoveCommand {
     Line {
         k: usize,
     },
-    #[command(after_help = wolges::flags::TWINS_HELP)]
-    #[command(arg(wolges::twin!(loss_at_zero, "no-loss-at-zero")))]
+    #[command(after_help = crate::flags::TWINS_HELP)]
+    #[command(arg(crate::twin!(loss_at_zero, "no-loss-at-zero")))]
     Clock {
         #[arg(value_name = "PLAYER|SECONDS")]
         value: Option<String>,
@@ -243,34 +243,34 @@ pub(crate) enum MoveCommand {
 
 // what the clock command sets besides the time
 #[derive(Clone, Default, clap::Args)]
-pub(crate) struct ClockFlags {
+pub struct ClockFlags {
     #[arg(long, value_name = "SECONDS", value_parser = clock_millis)]
-    pub(crate) increment: Option<u64>,
+    pub increment: Option<u64>,
     #[arg(long, value_name = "SECONDS", value_parser = clock_millis)]
-    pub(crate) turn: Option<u64>,
+    pub turn: Option<u64>,
     #[arg(long, value_name = "SECONDS", value_parser = clock_millis)]
-    pub(crate) bank: Option<u64>,
+    pub bank: Option<u64>,
     #[arg(long, value_name = "POINTS")]
-    pub(crate) penalty: Option<u32>,
+    pub penalty: Option<u32>,
     #[arg(long, value_name = "minute|second")]
-    pub(crate) per: Option<ClockPer>,
+    pub per: Option<ClockPer>,
     #[arg(long, value_name = "SECONDS", value_parser = clock_millis)]
-    pub(crate) max_overtime: Option<u64>,
+    pub max_overtime: Option<u64>,
     #[arg(long)]
     #[arg(overrides_with = "loss_at_zero_twin")]
-    pub(crate) loss_at_zero: bool,
+    pub loss_at_zero: bool,
 }
 
 // what a clock's penalty is counted by, each one or part of one past zero
 #[derive(Clone, Copy, clap::ValueEnum)]
-pub(crate) enum ClockPer {
+pub enum ClockPer {
     Minute,
     Second,
 }
 
 impl ClockFlags {
     // whether none was given
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.increment.is_none()
             && self.turn.is_none()
             && self.bank.is_none()
@@ -283,9 +283,9 @@ impl ClockFlags {
 
 // the commands of the position shown, and the moves of a rack
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum ViewCommand {
+pub enum ViewCommand {
     Board,
-    #[command(arg(wolges::twin!(sheet, "no-sheet")))]
+    #[command(arg(crate::twin!(sheet, "no-sheet")))]
     List {
         #[arg(short = 's', long)]
         #[arg(overrides_with = "sheet_twin")]
@@ -372,7 +372,7 @@ pub(crate) enum ViewCommand {
         #[arg(value_hint = clap::ValueHint::FilePath)]
         table: Option<std::path::PathBuf>,
     },
-    #[command(arg(wolges::twin!(grid, "no-grid")))]
+    #[command(arg(crate::twin!(grid, "no-grid")))]
     Hooks {
         #[arg(long)]
         #[arg(overrides_with = "grid_twin")]
@@ -382,7 +382,7 @@ pub(crate) enum ViewCommand {
 
 // the commands of the searches of a position
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum AnalysisCommand {
+pub enum AnalysisCommand {
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Threats(Threats),
     Review {
@@ -392,7 +392,7 @@ pub(crate) enum AnalysisCommand {
         endgame: Option<Option<f64>>,
     },
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
-    #[command(arg(wolges::twin!(replace, "no-replace")))]
+    #[command(arg(crate::twin!(replace, "no-replace")))]
     Prune {
         #[arg(
             required = true,
@@ -432,7 +432,7 @@ pub(crate) enum AnalysisCommand {
 
 // the two steps of a draw's value: every draw prepared, then one asked of
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum DrawStep {
+pub enum DrawStep {
     Prepare {
         #[arg(long, value_name = "TILES")]
         kept: Option<String>,
@@ -446,7 +446,7 @@ pub(crate) enum DrawStep {
 
 // the commands of the jobs, and the memory they take
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum JobCommand {
+pub enum JobCommand {
     Pause {
         n: Option<usize>,
     },
@@ -492,9 +492,9 @@ pub(crate) enum JobCommand {
 
 // the commands of the shell itself: its files, its help, its directory
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum ShellCommand {
+pub enum ShellCommand {
     Log,
-    #[command(arg(wolges::twin!(replace, "no-replace")))]
+    #[command(arg(crate::twin!(replace, "no-replace")))]
     Save {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: Option<std::path::PathBuf>,
@@ -536,18 +536,18 @@ pub(crate) enum ShellCommand {
 // the inference job whose inference they may hold by, and the leaves they may
 // have kept, each with its weight
 #[derive(Clone, PartialEq, clap::Args)]
-pub(crate) struct Told {
+pub struct Told {
     #[arg(long, value_name = "TILES")]
-    pub(crate) known: Option<String>,
+    pub known: Option<String>,
     #[arg(long, value_name = "N")]
-    pub(crate) inferred: Option<usize>,
+    pub inferred: Option<usize>,
     #[arg(long, num_args = 2.., value_names = ["LEAVE", "WEIGHT"])]
-    pub(crate) kept: Option<Vec<String>>,
+    pub kept: Option<Vec<String>>,
 }
 
 impl Told {
     // the Told holding nothing
-    pub(crate) fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             known: None,
             inferred: None,
@@ -561,42 +561,42 @@ impl Told {
 // a step's time runs out if given, and what is told of the opponent's rack; or
 // threats show, the last question listed again
 #[derive(Clone, PartialEq, clap::Args)]
-pub(crate) struct Threats {
+pub struct Threats {
     #[arg(num_args = 0..=2, value_name = "MOVE")]
-    pub(crate) play: Vec<String>,
+    pub play: Vec<String>,
     #[arg(long, value_name = "N", required = true)]
-    pub(crate) count: Option<usize>,
+    pub count: Option<usize>,
     #[command(flatten)]
-    pub(crate) shown: Shown,
+    pub shown: Shown,
     #[arg(long, value_name = "TILES")]
-    pub(crate) unseen: Option<String>,
+    pub unseen: Option<String>,
     #[arg(long, value_name = "S")]
-    pub(crate) seed: Option<wolges::streams::Seed<rand::rngs::ChaCha20Rng>>,
+    pub seed: Option<crate::streams::Seed<rand::rngs::ChaCha20Rng>>,
     #[command(flatten)]
-    pub(crate) told: Told,
+    pub told: Told,
     #[command(subcommand)]
-    pub(crate) show: Option<ThreatsShow>,
+    pub show: Option<ThreatsShow>,
 }
 
 // how a threats answer is shown: only the plays placing a tile on a square,
 // each square some play reaches, and the board with each empty square's chance
 // of any play there
 #[derive(Clone, PartialEq, clap::Args)]
-#[command(arg(wolges::twin!(squares, "no-squares")))]
-#[command(arg(wolges::twin!(grid, "no-grid")))]
-pub(crate) struct Shown {
+#[command(arg(crate::twin!(squares, "no-squares")))]
+#[command(arg(crate::twin!(grid, "no-grid")))]
+pub struct Shown {
     #[arg(long, value_name = "SQUARE")]
-    pub(crate) square: Option<String>,
+    pub square: Option<String>,
     #[arg(long)]
     #[arg(overrides_with = "squares_twin")]
-    pub(crate) squares: bool,
+    pub squares: bool,
     #[arg(long)]
     #[arg(overrides_with = "grid_twin")]
-    pub(crate) grid: bool,
+    pub grid: bool,
 }
 
 #[derive(Clone, PartialEq, clap::Subcommand)]
-pub(crate) enum ThreatsShow {
+pub enum ThreatsShow {
     Show {
         #[arg(long, value_name = "N")]
         count: Option<usize>,
@@ -609,40 +609,40 @@ pub(crate) enum ThreatsShow {
 // to move, the scoreless turns and the passes in a row, each player's
 // exchanges, and the seed its bag is shuffled from
 #[derive(Clone, clap::Args)]
-pub(crate) struct Position {
-    pub(crate) fen: String,
+pub struct Position {
+    pub fen: String,
     #[arg(long, num_args = 1.., required = true, value_name = "POINTS")]
     #[arg(allow_negative_numbers = true)]
-    pub(crate) scores: Vec<i32>,
+    pub scores: Vec<i32>,
     #[arg(long, value_name = "N")]
-    pub(crate) turn: usize,
+    pub turn: usize,
     #[arg(long, value_name = "ZEROS")]
-    pub(crate) zeros: u16,
+    pub zeros: u16,
     #[arg(long, value_name = "PASSES")]
-    pub(crate) passes: u16,
+    pub passes: u16,
     #[arg(long, num_args = 1.., required = true, value_name = "EXCHANGES")]
     #[arg(allow_negative_numbers = true)]
-    pub(crate) exchanges: Vec<i16>,
+    pub exchanges: Vec<i16>,
     #[arg(long, value_name = "SEED")]
-    pub(crate) seed: Option<super::GameSeed>,
+    pub seed: Option<super::GameSeed>,
 }
 
 // a move as a sim takes it, with a bonus or taken back
 #[derive(Clone, clap::Args)]
-#[command(arg(wolges::twin!(withdraw, "no-withdraw")))]
-pub(crate) struct Held {
+#[command(arg(crate::twin!(withdraw, "no-withdraw")))]
+pub struct Held {
     #[arg(num_args = 1..=2, required = true, value_name = "MOVE")]
-    pub(crate) play: Vec<String>,
+    pub play: Vec<String>,
     #[arg(long, value_name = "POINTS", conflicts_with = "withdraw")]
-    pub(crate) bonus: Option<i32>,
+    pub bonus: Option<i32>,
     #[arg(long)]
     #[arg(overrides_with = "withdraw_twin")]
-    pub(crate) withdraw: bool,
+    pub withdraw: bool,
 }
 
 // how many plies a sim's rollouts play after a candidate, or to the game's end
 #[derive(Clone)]
-pub(crate) enum Plies {
+pub enum Plies {
     Plies(usize),
     End,
 }
@@ -657,23 +657,23 @@ fn plies(word: &str) -> Result<Plies, std::num::ParseIntError> {
 
 // how sim new starts a sim
 #[derive(Clone, clap::Args)]
-#[command(arg(wolges::twin!(pass, "no-pass")))]
-pub(crate) struct SimNew {
+#[command(arg(crate::twin!(pass, "no-pass")))]
+pub struct SimNew {
     #[arg(long, value_name = "N|end", value_parser = plies)]
-    pub(crate) plies: Option<Plies>,
+    pub plies: Option<Plies>,
     #[arg(long, value_name = "SEED")]
-    pub(crate) seed: Option<wolges::streams::Seed<wolges::simmer::DefaultRng>>,
+    pub seed: Option<crate::streams::Seed<crate::simmer::DefaultRng>>,
     #[arg(long, num_args = 2, value_names = ["K", "N"])]
-    pub(crate) part: Option<Vec<u64>>,
+    pub part: Option<Vec<u64>>,
     #[arg(long)]
     #[arg(overrides_with = "pass_twin")]
-    pub(crate) pass: bool,
+    pub pass: bool,
     #[command(flatten)]
-    pub(crate) told: Told,
+    pub told: Told,
 }
 
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum Sim {
+pub enum Sim {
     New(SimNew),
     Add(Held),
     Pin(Held),
@@ -754,7 +754,7 @@ pub(crate) enum Sim {
 
 // a setting's values taken away
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum Off {
+pub enum Off {
     Off,
 }
 
@@ -762,31 +762,31 @@ pub(crate) enum Off {
 // settings it changes for itself and the endgames after it, the first moves it
 // steers, or one of its lists
 #[derive(Clone, clap::Args)]
-#[command(arg(wolges::twin!(withdraw, "no-withdraw")))]
-pub(crate) struct Endgame {
+#[command(arg(crate::twin!(withdraw, "no-withdraw")))]
+pub struct Endgame {
     #[arg(num_args = 0..=2, value_name = "MOVE")]
-    pub(crate) play: Vec<String>,
+    pub play: Vec<String>,
     #[arg(
         long,
         value_name = "POINTS",
         conflicts_with = "withdraw",
         requires = "play"
     )]
-    pub(crate) bonus: Option<i32>,
+    pub bonus: Option<i32>,
     #[arg(long, requires = "play")]
     #[arg(overrides_with = "withdraw_twin")]
-    pub(crate) withdraw: bool,
+    pub withdraw: bool,
     #[command(flatten)]
-    pub(crate) settings: EndgameSettings,
+    pub settings: EndgameSettings,
     #[command(flatten)]
-    pub(crate) steer: EndgameSteer,
+    pub steer: EndgameSteer,
     #[command(subcommand)]
-    pub(crate) what: Option<EndgameList>,
+    pub what: Option<EndgameList>,
 }
 
 impl Endgame {
     // whether the line only sets or steers, valuing nothing
-    pub(crate) fn sets_only(&self) -> bool {
+    pub fn sets_only(&self) -> bool {
         self.play.is_empty() && (self.settings.given() || self.steer.given())
     }
 }
@@ -796,17 +796,17 @@ impl Endgame {
 // twin, is a setting given (on, or off), read from where clap says each came
 // from
 #[derive(Clone)]
-pub(crate) struct EndgameSettings {
-    pub(crate) model: Option<Model>,
-    pub(crate) part: Option<Vec<usize>>,
+pub struct EndgameSettings {
+    pub model: Option<Model>,
+    pub part: Option<Vec<usize>>,
     estimates: Option<bool>,
     cuts: Option<bool>,
 }
 
 // the settings' flags, as clap reads them
 #[derive(clap::Args)]
-#[command(arg(wolges::twin!(estimates, "no-estimates")))]
-#[command(arg(wolges::twin!(cuts, "no-cuts")))]
+#[command(arg(crate::twin!(estimates, "no-estimates")))]
+#[command(arg(crate::twin!(cuts, "no-cuts")))]
 struct EndgameFlags {
     #[arg(long, value_enum)]
     model: Option<Model>,
@@ -826,8 +826,8 @@ impl clap::FromArgMatches for EndgameSettings {
         Ok(Self {
             model: flags.model,
             part: flags.part,
-            estimates: wolges::flags::switch_given(matches, ("estimates", "estimates_twin")),
-            cuts: wolges::flags::switch_given(matches, ("cuts", "cuts_twin")),
+            estimates: crate::flags::switch_given(matches, ("estimates", "estimates_twin")),
+            cuts: crate::flags::switch_given(matches, ("cuts", "cuts_twin")),
         })
     }
 
@@ -849,7 +849,7 @@ impl clap::Args for EndgameSettings {
 
 impl EndgameSettings {
     // whether any setting is given
-    pub(crate) fn given(&self) -> bool {
+    pub fn given(&self) -> bool {
         self.model.is_some()
             || self.part.is_some()
             || self.estimates().is_some()
@@ -857,20 +857,20 @@ impl EndgameSettings {
     }
 
     // whether the early passes estimate, if given
-    pub(crate) fn estimates(&self) -> Option<bool> {
+    pub fn estimates(&self) -> Option<bool> {
         self.estimates
     }
 
     // whether a move that cannot win as often as the best stops being valued,
     // if given
-    pub(crate) fn cuts(&self) -> Option<bool> {
+    pub fn cuts(&self) -> Option<bool> {
         self.cuts
     }
 }
 
 // how a search with tiles in the bag sees the tiles not on the board
 #[derive(Clone, clap::ValueEnum)]
-pub(crate) enum Model {
+pub enum Model {
     InfoSets,
     Determinized,
     RandomDraws,
@@ -880,24 +880,24 @@ pub(crate) enum Model {
 
 // the first moves an endgame command steers, for the solves of its position
 #[derive(Clone, clap::Args)]
-pub(crate) struct EndgameSteer {
+pub struct EndgameSteer {
     #[arg(long, num_args = 1.., value_name = "MOVE")]
-    pub(crate) only: Option<Vec<String>>,
+    pub only: Option<Vec<String>>,
     #[arg(long, num_args = 0.., value_name = "MOVE")]
-    pub(crate) first: Option<Vec<String>>,
+    pub first: Option<Vec<String>>,
     #[arg(long, num_args = 1..=2, value_name = "MOVE")]
-    pub(crate) add: Option<Vec<String>>,
+    pub add: Option<Vec<String>>,
     #[arg(long, num_args = 1..=2, value_name = "MOVE")]
-    pub(crate) remove: Option<Vec<String>>,
+    pub remove: Option<Vec<String>>,
     #[arg(long, num_args = 1..=2, value_name = "MOVE")]
-    pub(crate) pause: Option<Vec<String>>,
+    pub pause: Option<Vec<String>>,
     #[arg(long, num_args = 1..=2, value_name = "MOVE")]
-    pub(crate) resume: Option<Vec<String>>,
+    pub resume: Option<Vec<String>>,
 }
 
 impl EndgameSteer {
     // whether any is given
-    pub(crate) fn given(&self) -> bool {
+    pub fn given(&self) -> bool {
         self.only.is_some()
             || self.first.is_some()
             || self.add.is_some()
@@ -909,7 +909,7 @@ impl EndgameSteer {
 
 // the lists an endgame command shows
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum EndgameList {
+pub enum EndgameList {
     Moves {
         n: Option<usize>,
     },
@@ -929,24 +929,24 @@ pub(crate) enum EndgameList {
 
 // a setting turned on or off
 #[derive(Clone, PartialEq, clap::ValueEnum)]
-pub(crate) enum OnOff {
+pub enum OnOff {
     On,
     Off,
 }
 
 // how a player's moves are made
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum PlayerKindArg {
+pub enum PlayerKindArg {
     Human,
     Given,
     // the bot's picker and settings, as bot takes them
-    #[command(after_help = wolges::flags::TWINS_HELP)]
+    #[command(after_help = crate::flags::TWINS_HELP)]
     Bot(Bot),
 }
 
 // where goto goes: the end of a move, or the end of the game
 #[derive(Clone)]
-pub(crate) enum Upto {
+pub enum Upto {
     Move(usize),
     End,
 }
@@ -954,7 +954,7 @@ pub(crate) enum Upto {
 // a clock's time in milliseconds: a whole number of seconds, or pieces of a
 // number and a unit (d, h, m, s, or ms) written together and summed, as 1h30m;
 // a seconds piece may have up to three decimals, as 1.5s
-pub(crate) fn clock_millis(word: &str) -> Result<u64, String> {
+pub fn clock_millis(word: &str) -> Result<u64, String> {
     let too_many = || "too many seconds".to_string();
     if !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) {
         let seconds: u64 = word.parse().map_err(|_| too_many())?;
@@ -1006,7 +1006,7 @@ pub(crate) fn clock_millis(word: &str) -> Result<u64, String> {
 }
 
 // a clock's time in milliseconds, a leading minus sign for a time past zero
-pub(crate) fn clock_signed_millis(word: &str) -> Result<i64, String> {
+pub fn clock_signed_millis(word: &str) -> Result<i64, String> {
     let (negative, word) = match word.strip_prefix('-') {
         Some(word) => (true, word),
         None => (false, word),
@@ -1025,7 +1025,7 @@ fn upto(word: &str) -> Result<Upto, std::num::ParseIntError> {
 
 // how many moves kibitz lists, or off for none
 #[derive(Clone)]
-pub(crate) enum Kibitz {
+pub enum Kibitz {
     Moves(usize),
     Off,
 }
@@ -1040,7 +1040,7 @@ fn kibitz(word: &str) -> Result<Kibitz, std::num::ParseIntError> {
 
 // the job kill stops, or done for every job that ended
 #[derive(Clone)]
-pub(crate) enum Killed {
+pub enum Killed {
     Job(usize),
     Done,
 }
@@ -1055,22 +1055,22 @@ fn killed(word: &str) -> Result<Killed, std::num::ParseIntError> {
 
 // how coordinates are shown and typed
 #[derive(Clone, clap::ValueEnum)]
-pub(crate) enum Coordinates {
+pub enum Coordinates {
     Standard,
     Flipped,
 }
 
 // whose view the inference takes: the side to move's, or an annotator's
 #[derive(Clone, clap::ValueEnum)]
-pub(crate) enum View {
+pub enum View {
     Mover,
     Public,
 }
 
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum Gcg {
-    #[command(arg(wolges::twin!(shown, "no-shown")))]
-    #[command(arg(wolges::twin!(replace, "no-replace")))]
+pub enum Gcg {
+    #[command(arg(crate::twin!(shown, "no-shown")))]
+    #[command(arg(crate::twin!(replace, "no-replace")))]
     Save {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: Option<std::path::PathBuf>,
@@ -1082,7 +1082,7 @@ pub(crate) enum Gcg {
         replace: bool,
     },
     Load(GcgLoad),
-    #[command(arg(wolges::twin!(replace, "no-replace")))]
+    #[command(arg(crate::twin!(replace, "no-replace")))]
     Words {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         out: std::path::PathBuf,
@@ -1104,19 +1104,19 @@ pub(crate) enum Gcg {
 // number, or a link
 #[derive(Clone, clap::Args)]
 #[group(required = true, multiple = false)]
-pub(crate) struct GcgLoad {
+pub struct GcgLoad {
     #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
-    pub(crate) file: Option<std::path::PathBuf>,
+    pub file: Option<std::path::PathBuf>,
     #[arg(short = 'w', long, value_name = "ID")]
-    pub(crate) woogles: Option<String>,
+    pub woogles: Option<String>,
     #[arg(short = 'x', long, value_name = "N")]
-    pub(crate) xt: Option<String>,
+    pub xt: Option<String>,
     #[arg(short = 'u', long, value_name = "URL")]
-    pub(crate) url: Option<String>,
+    pub url: Option<String>,
 }
 
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum ChallengeRule {
+pub enum ChallengeRule {
     Double,
     Triple,
     Single,
@@ -1136,22 +1136,22 @@ pub(crate) enum ChallengeRule {
 
 // what a challenge's points are counted by
 #[derive(Clone, PartialEq, clap::ValueEnum)]
-pub(crate) enum Per {
+pub enum Per {
     Word,
     Turn,
 }
 
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum Pays {
+pub enum Pays {
     Pays { uses: usize },
 }
 
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum Infer {
+pub enum Infer {
     Show {
         n: usize,
     },
-    #[command(arg(wolges::twin!(replace, "no-replace")))]
+    #[command(arg(crate::twin!(replace, "no-replace")))]
     Export {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
@@ -1173,20 +1173,20 @@ pub(crate) enum Infer {
 }
 
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum Memory {
+pub enum Memory {
     Endgame { gb: f64 },
     Reserve { mb: usize },
     Sim { gb: f64 },
 }
 
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum Evict {
+pub enum Evict {
     Kwg {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
     },
-    #[command(arg(wolges::twin!(racks_build, "no-krt-build")))]
-    #[command(after_help = wolges::flags::TWINS_HELP)]
+    #[command(arg(crate::twin!(racks_build, "no-krt-build")))]
+    #[command(after_help = crate::flags::TWINS_HELP)]
     Klv {
         #[arg(value_parser = path(), value_hint = clap::ValueHint::FilePath)]
         file: std::path::PathBuf,
@@ -1203,7 +1203,7 @@ pub(crate) enum Evict {
 }
 
 #[derive(Clone, clap::Subcommand)]
-pub(crate) enum Cgp {
+pub enum Cgp {
     Load {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         cgp: Vec<String>,
@@ -1217,13 +1217,13 @@ pub(crate) enum Cgp {
 // why a line's words are no command: clap's own help asked for, to be shown as
 // it is, or the error clap found, with the usage of the command as help lists
 // it
-pub(crate) enum Refused {
+pub enum Refused {
     Help(String),
     Error(String),
 }
 
 // the short commands, each with the words it is short for
-pub(crate) const SHORT_FORMS: &[(&str, &[&str])] = &[
+pub const SHORT_FORMS: &[(&str, &[&str])] = &[
     ("r", &["rack"]),
     ("p", &["play"]),
     ("k", &["gen"]),
@@ -1246,7 +1246,7 @@ pub(crate) const SHORT_FORMS: &[(&str, &[&str])] = &[
 // a short form's words written out in full into out: +N is bonus N, and each
 // short command its long one; false, out untouched, for a command typed in
 // full
-pub(crate) fn long_form(words: &[String], out: &mut super::LineWords) -> bool {
+pub fn long_form(words: &[String], out: &mut super::LineWords) -> bool {
     let Some(first) = words.first() else {
         return false;
     };
@@ -1269,7 +1269,7 @@ pub(crate) fn long_form(words: &[String], out: &mut super::LineWords) -> bool {
 
 // the commands, each one's usage the rows of help naming it, built once for
 // every line read
-pub(crate) fn shell_commands() -> clap::Command {
+pub fn shell_commands() -> clap::Command {
     let mut command = with_usages(
         Typed::command().override_usage("help [WORD]"),
         &mut Vec::new(),
@@ -1279,9 +1279,9 @@ pub(crate) fn shell_commands() -> clap::Command {
 }
 
 // the commands, shared by a shell's sessions and its line editor
-pub(crate) type Shared = std::sync::Arc<std::sync::Mutex<clap::Command>>;
+pub type Shared = std::sync::Arc<std::sync::Mutex<clap::Command>>;
 
-pub(crate) fn shared_commands() -> Shared {
+pub fn shared_commands() -> Shared {
     std::sync::Arc::new(std::sync::Mutex::new(shell_commands()))
 }
 
@@ -1342,13 +1342,13 @@ fn with_usages(mut command: clap::Command, path: &mut Vec<String>) -> clap::Comm
 // the command words name, read as clap reads it (for the tests; a line run
 // reads its runs too, parse_with_runs)
 #[cfg(test)]
-pub(crate) fn parse(commands: &mut clap::Command, words: &[String]) -> Result<Command, Refused> {
+pub fn parse(commands: &mut clap::Command, words: &[String]) -> Result<Command, Refused> {
     parse_with_runs(commands, words, &mut Vec::new())
 }
 
 // the command words name, read as clap reads it, with the runs of its words
 // that name moves put in runs (move_runs), from the one reading
-pub(crate) fn parse_with_runs(
+pub fn parse_with_runs(
     commands: &mut clap::Command,
     words: &[String],
     runs: &mut Vec<MoveRun>,
@@ -1404,14 +1404,14 @@ const MOVES: &[&str] = &["play", "only", "first", "add", "remove", "pause", "res
 // words, and whether the list's bonus or withdraw goes with its move (where
 // the command takes one and none was typed); a word in it may be a flag with
 // its move joined by =, as --only=3
-pub(crate) type MoveRun = (usize, usize, bool);
+pub type MoveRun = (usize, usize, bool);
 
 // each run of words that clap reads as moves in matches, read from words, put
 // in runs: its words' positions in words (from where clap puts each value of
 // the command words name, counted from 1 after its innermost subcommand's
 // name), as where it starts and ends, and whether its move takes the list's
 // bonus or withdraw (where takes says the command takes a bonus)
-pub(crate) fn move_runs(
+pub fn move_runs(
     words: &[String],
     matches: &clap::ArgMatches,
     takes: bool,
@@ -1522,7 +1522,7 @@ mod tests {
     }
 
     // whether a line is read as a command, or the error or help clap gives
-    pub(crate) fn read(commands: &mut clap::Command, line: &str) -> Result<(), String> {
+    pub fn read(commands: &mut clap::Command, line: &str) -> Result<(), String> {
         match parse(commands, &written(line)) {
             Ok(_) => Ok(()),
             Err(Refused::Help(text) | Refused::Error(text)) => Err(text),
