@@ -225,16 +225,16 @@ type Segments = [Vec<Bucket>; usize::BITS as usize + 1];
 
 // the positions the search has valued, in buckets of four entries, 64 bytes
 // each, a cache line's size (not aligned to one). An entry is two words: the
-// position's key XORed with the second word, then, from the low bits up, the
+// position's key, mixed with the second word, then, from the low bits up, the
 // value's bits, the best move, the depth, the bound (none for an empty entry),
-// and the generation of the solve that stored it or last read it. The threads
-// of a solve share the segments (lent). The buckets are kept in segments:
-// segment 0 holds bucket 0, and segment k holds buckets 2^(k-1) to 2^k - 1,
-// never moved or freed as the table grows. With len buckets, 2^m <= len <
-// 2^(m+1), a key's bucket is its low m bits, or its low m + 1 bits where the
-// low m bits are below split (len - 2^m): those buckets are split. Growing
-// (grow) splits the bucket at split a step (advance), its entries whose bit m
-// is set moving to the bucket added at the end
+// and the generation of the solve that stored it or last read it. The buckets
+// are kept in segments: segment 0 holds bucket 0, and segment k holds buckets
+// 2^(k-1) to 2^k - 1, never moved or freed as the table grows. An entry lies
+// in one of its key's two buckets. With len buckets, 2^m <= len < 2^(m+1),
+// each is m bits of the key, or m + 1 bits where the low m bits are below
+// split (len - 2^m): those buckets are split. Growing (grow) splits the bucket
+// at split a step (advance), its entries whose bit m is set moving to the
+// bucket added at the end
 struct Table {
     segments: std::sync::Arc<Segments>, // each as long as its buckets made
     len: usize,                         // buckets in the table
@@ -473,12 +473,21 @@ impl Table {
         4 * self.len
     }
 
-    // a key's bucket: its low bits, one more where those are below split
     #[inline(always)]
-    fn bucket(&self, key: u64) -> &Bucket {
+    fn buckets(&self, key: u64) -> [&Bucket; 2] {
+        [self.bucket(key), self.bucket(Self::other(key))]
+    }
+
+    #[inline(always)]
+    fn other(key: u64) -> u64 {
+        key.rotate_left(u32::BITS)
+    }
+
+    #[inline(always)]
+    fn bucket(&self, bits: u64) -> &Bucket {
         let (mask, split) = (self.mask, self.split);
-        let wide = u64::from(key & mask < split);
-        let (k, at) = Self::place(key & ((mask << wide) | wide));
+        let wide = u64::from(bits & mask < split);
+        let (k, at) = Self::place(bits & ((mask << wide) | wide));
         &self.segments[k][at]
     }
 
@@ -532,57 +541,79 @@ impl Table {
     #[inline(always)]
     fn probe(&self, key: u64) -> Option<Entry> {
         let generation = self.generation & 0x3f;
-        let bucket = self.bucket(key);
-        for slot in 0..Self::SLOTS {
-            let word = read_word(&bucket[2 * slot + 1]);
-            // a bucket fills from its first slot
-            if word == 0 {
-                return None;
-            }
-            if read_word(&bucket[2 * slot]) ^ word == key {
-                if word >> 58 != generation {
-                    let word = word & !(0x3f << 58) | generation << 58;
-                    write_entry(bucket, slot, key, word);
+        for bucket in self.buckets(key) {
+            for slot in 0..Self::SLOTS {
+                let word = read_word(&bucket[2 * slot + 1]);
+                // a bucket fills from its first slot
+                if word == 0 {
+                    break;
                 }
-                return Self::entry(word);
+                if read_word(&bucket[2 * slot]) ^ word == key {
+                    if word >> 58 != generation {
+                        let word = word & !(0x3f << 58) | generation << 58;
+                        write_entry(bucket, slot, key, word);
+                    }
+                    return Self::entry(word);
+                }
             }
         }
         None
     }
 
-    // store into the position's own entry, else an empty one, else over the
+    // store into the position's own entry, else an empty one of its buckets,
+    // else one an entry moved to its other bucket left, else over the
     // shallowest one an earlier solve stored, else over the shallowest; a
     // deeper value of the position stays unless this one is exact. Returns
-    // whether it found the bucket full
+    // whether it found no room
     #[inline(always)]
     fn store(&mut self, key: u64, entry: Entry) -> bool {
         let word = self.word(entry.clone());
         let generation = self.generation & 0x3f;
-        let bucket = self.bucket(key);
-        let mut victim = 0;
+        let buckets = self.buckets(key);
+        let mut empty = None;
+        let mut victim = (0, 0);
         let mut victim_rank = i32::MAX;
-        for slot in 0..Self::SLOTS {
-            let old = read_word(&bucket[2 * slot + 1]);
-            if old == 0 {
-                write_entry(bucket, slot, key, word);
-                self.held += 1;
-                return false;
-            }
-            let depth = Self::depth(old);
-            if read_word(&bucket[2 * slot]) ^ old == key {
-                if depth <= entry.depth || entry.bound == Bound::Exact {
-                    write_entry(bucket, slot, key, word);
+        for (at, bucket) in buckets.iter().enumerate() {
+            for slot in 0..Self::SLOTS {
+                let old = read_word(&bucket[2 * slot + 1]);
+                if old == 0 {
+                    empty = empty.or(Some((at, slot)));
+                    break;
                 }
-                return false;
-            }
-            let rank = i32::from(depth) + if old >> 58 == generation { 256 } else { 0 };
-            if rank < victim_rank {
-                victim = slot;
-                victim_rank = rank;
+                let depth = Self::depth(old);
+                if read_word(&bucket[2 * slot]) ^ old == key {
+                    if depth <= entry.depth || entry.bound == Bound::Exact {
+                        write_entry(bucket, slot, key, word);
+                    }
+                    return false;
+                }
+                let rank = i32::from(depth) + if old >> 58 == generation { 256 } else { 0 };
+                if rank < victim_rank {
+                    victim = (at, slot);
+                    victim_rank = rank;
+                }
             }
         }
-        write_entry(bucket, victim, key, word);
-        true
+        // both full: an entry moved to its other bucket, where that has room
+        let empty = empty.or_else(|| {
+            (0..2 * Self::SLOTS)
+                .map(|i| (i / Self::SLOTS, i % Self::SLOTS))
+                .find(|&(at, slot)| {
+                    let old = read_word(&buckets[at][2 * slot + 1]);
+                    let moved = read_word(&buckets[at][2 * slot]) ^ old;
+                    self.buckets(moved).iter().any(|bucket| {
+                        let room = (0..Self::SLOTS).find(|&to| read_word(&bucket[2 * to + 1]) == 0);
+                        if let Some(to) = room {
+                            write_entry(bucket, to, moved, old);
+                        }
+                        room.is_some()
+                    })
+                })
+        });
+        let (at, slot) = empty.unwrap_or(victim);
+        write_entry(buckets[at], slot, key, word);
+        self.held += usize::from(empty.is_some());
+        empty.is_none()
     }
 
     // whether the table is growing
@@ -607,8 +638,9 @@ impl Table {
     // divided between that and itself by the key bit the new bucket adds
     #[inline(always)]
     fn advance(&mut self) {
-        let bit = self.mask + 1;
-        let (k, at) = Self::place(self.split);
+        let (mask, split) = (self.mask, self.split);
+        let bit = mask + 1;
+        let (k, at) = Self::place(split);
         let (added, _) = Self::place(self.len as u64);
         let segments = self.own_segments();
         let bucket = std::mem::replace(&mut segments[k][at], empty_bucket());
@@ -621,7 +653,12 @@ impl Table {
             if word == 0 {
                 continue;
             }
-            let (to, n) = if key & bit == 0 {
+            let bits = if key & mask == split {
+                key
+            } else {
+                Self::other(key)
+            };
+            let (to, n) = if bits & bit == 0 {
                 (&mut *stay, &mut stays)
             } else {
                 (&mut go, &mut goes)
@@ -2490,7 +2527,7 @@ where
         verdicts.clear();
     }
 
-    // store a value, growing the table once a store finds its bucket full: to
+    // store a value, growing the table once a store finds no room: to
     // twice its size from the power of two it is, or as big as the memory
     // limit allows, a bucket at a time until the time limit passes (none: to
     // the end), the rest at later stores. Once the limit or the allocator
