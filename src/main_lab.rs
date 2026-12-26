@@ -334,6 +334,14 @@ fn run(
     threads: usize,
     kbwg: bool,
 ) -> error::Returns<()> {
+    if game_config.num_players() < 2
+        && matches!(
+            task,
+            Task::InferFit(_) | Task::SimRecall(_) | Task::Study(_)
+        )
+    {
+        return Err("this task takes a game of 2 players or more".into());
+    }
     match task {
         Task::InferFit(a) => {
             let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
