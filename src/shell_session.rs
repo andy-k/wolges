@@ -1271,7 +1271,7 @@ pub struct Session {
     score_words: (Vec<u8>, Vec<usize>), // score's missing words, each's end
     pruning: (Vec<crate::bites::Bites>, crate::build::Builder), // prune's
     threats: Option<threats::HeldThreats>, // the last threats question asked
-    threats_room: Option<crate::threats::ThreatsRoom<u128, true, true>>,
+    threats_room: Option<crate::threats::ThreatsRoom<movegen::KurniaMoveGenerator>>,
     draw_value: Option<draw_value::DrawValueHeld>,
     infer_fuzz: f64,    // how fast inferred racks grow unlikely
     weigh_passes: bool, // whether an inference weighs a pass too

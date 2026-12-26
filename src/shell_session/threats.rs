@@ -8,8 +8,8 @@ use crate::{
 use std::fmt::Write as _;
 use std::io::Write;
 
-type Question = crate::threats::Threats<u128, true, true>;
-type Room = crate::threats::ThreatsRoom<u128, true, true>;
+type Question = crate::threats::Threats<movegen::KurniaMoveGenerator>;
+type Room = crate::threats::ThreatsRoom<movegen::KurniaMoveGenerator>;
 
 // the last threats question asked, weighed as far as it was: the question, the
 // tables it walks, the board it is of, whose plays they are and after what, as
