@@ -4,8 +4,8 @@
 // and it still has many bugs
 
 use super::{
-    bites, display, equity, error, fash, game_config, game_state, infer, klv, kwg, matrix, movegen,
-    play_scorer, zone,
+    alphabet, bites, display, equity, error, fash, game_config, game_state, infer, klv, kwg,
+    matrix, movegen, play_scorer, zone,
 };
 use std::{
     io::Write,
@@ -763,6 +763,27 @@ enum Advance {
     Done(Searched), // its value, its frame popped
 }
 
+// where generate finds the moves on the lanes it walks: in the pool's lists,
+// but for these walked with the rack, or (not pooled) all with the rack
+struct Lanes {
+    pooled: bool,
+    rack_rows: u128,
+    rack_cols: u128,
+}
+
+impl Lanes {
+    const NONE: Self = Self {
+        pooled: false,
+        rack_rows: 0,
+        rack_cols: 0,
+    };
+}
+
+#[inline(always)]
+fn lanes_below(n: i8) -> u128 {
+    !(!0 << n)
+}
+
 // a pass a limit stopped in a timed solve, kept for the next step's solve to
 // go on from: the frames, the node it stopped at (and whether that was the
 // root), which pass (the position's key, the mover, the depth, and the
@@ -1339,6 +1360,8 @@ pub struct LanePool {
     contents: KeyTable,              // each list, by its moves' hashes
     lists: Vec<[u32; 3]>,            // each list's groups and first entry
     needs: Vec<Tiles>,               // each group's tiles
+    worths: Vec<[i32; 2]>,           // each group's best score, and with its tiles'
+    tops: Vec<Tops>,                 // each list's, for the tiles last held
     ends: Vec<u32>,                  // the place past each group's last entry
     entries: Vec<u32>,               // the groups' moves' ids
     slot_keys: Vec<u128>,
@@ -1359,6 +1382,17 @@ pub struct LanePool {
     first_lanes: Vec<u8>, // each key's lane as first met
 }
 
+// a list's best moves for a rack: of those playing out, the score; of the
+// others, the score with that of the tiles placed; NO_MOVE for none
+#[derive(Clone)]
+struct Tops {
+    held: Tiles,
+    out: i32,
+    other: i32,
+}
+
+const NO_MOVE: i32 = i32::MIN;
+
 impl Default for LanePool {
     fn default() -> Self {
         Self::new()
@@ -1376,6 +1410,8 @@ impl LanePool {
             contents: KeyTable::default(),
             lists: Vec::new(),
             needs: Vec::new(),
+            worths: Vec::new(),
+            tops: Vec::new(),
             ends: Vec::new(),
             entries: Vec::new(),
             slot_keys: Vec::new(),
@@ -1453,6 +1489,8 @@ impl LanePool {
             + self.contents.bytes()
             + of(&self.lists)
             + of(&self.needs)
+            + of(&self.worths)
+            + of(&self.tops)
             + of(&self.ends)
             + of(&self.entries)
     }
@@ -1468,6 +1506,8 @@ impl LanePool {
             self.contents.clear();
             self.lists.clear();
             self.needs.clear();
+            self.worths.clear();
+            self.tops.clear();
             self.ends.clear();
             self.entries.clear();
         } else {
@@ -1477,6 +1517,8 @@ impl LanePool {
             self.contents = KeyTable::default();
             self.lists = Vec::new();
             self.needs = Vec::new();
+            self.worths = Vec::new();
+            self.tops = Vec::new();
             self.ends = Vec::new();
             self.entries = Vec::new();
         }
@@ -1524,6 +1566,8 @@ impl LanePool {
             .sum();
         let needed = growth(&self.moves, moves)
             + growth(&self.needs, moves)
+            + growth(&self.worths, moves)
+            + growth(&self.tops, lanes)
             + growth(&self.ends, moves)
             + growth(&self.entries, moves)
             + growth(&self.lists, lanes)
@@ -1606,6 +1650,43 @@ impl LanePool {
         self.marks.clear();
     }
 
+    // a list's best moves for a rack
+    #[inline(always)]
+    fn tops_at(&mut self, list: u32, held: Tiles) -> &Tops {
+        let tops = &mut self.tops[list as usize];
+        if tops.held != held {
+            let [first, last, _] = self.lists[list as usize];
+            let groups = first as usize..last as usize;
+            (tops.held, tops.out, tops.other) = (held, NO_MOVE, NO_MOVE);
+            for (&need, &[score, total]) in
+                (self.needs[groups.clone()].iter()).zip(&self.worths[groups])
+            {
+                let (out, fits) = (need == held, fits(held, need));
+                tops.out = (tops.out).max(if out { score } else { NO_MOVE });
+                tops.other = (tops.other).max(if fits & !out { total } else { NO_MOVE });
+            }
+        }
+        tops
+    }
+
+    #[inline(always)]
+    fn tops_of(&mut self, held: Tiles) -> Tops {
+        let mut best = Tops {
+            held,
+            out: NO_MOVE,
+            other: NO_MOVE,
+        };
+        for slot in 0..self.slot_lists.len() {
+            let list = self.slot_lists[slot];
+            if list != NO_LIST {
+                let tops = self.tops_at(list, held);
+                best.out = best.out.max(tops.out);
+                best.other = best.other.max(tops.other);
+            }
+        }
+        best
+    }
+
     // a move about to be placed: its zone's slots kept, then made stale
     #[inline(always)]
     fn stale(&mut self, rows: u128, cols: u128, num_rows: usize) {
@@ -1645,17 +1726,23 @@ impl LanePool {
         plays: &[movegen::ValuedMove],
         memory_limit: Option<MemoryLimit>,
         num_rows: usize,
+        alphabet: &alphabet::Alphabet,
     ) -> bool {
         let longest = num_rows.max(self.slot_lists.len().saturating_sub(num_rows));
         let room = self.room_for(memory_limit, plays, (self.fresh.len(), longest));
-        if room.is_ok() && self.record_lists(plays, num_rows) {
+        if room.is_ok() && self.record_lists(plays, num_rows, alphabet) {
             return true;
         }
         self.let_go(room.err() == Some(PoolRoom::Full));
         false
     }
 
-    fn record_lists(&mut self, plays: &[movegen::ValuedMove], num_rows: usize) -> bool {
+    fn record_lists(
+        &mut self,
+        plays: &[movegen::ValuedMove],
+        num_rows: usize,
+        alphabet: &alphabet::Alphabet,
+    ) -> bool {
         let Self {
             places,
             moves,
@@ -1664,6 +1751,8 @@ impl LanePool {
             contents,
             lists,
             needs,
+            worths,
+            tops,
             ends,
             entries,
             slot_keys,
@@ -1682,6 +1771,8 @@ impl LanePool {
             || !contents.reserve(fresh.len())
             || moves.try_reserve(plays.len()).is_err()
             || needs.try_reserve(plays.len()).is_err()
+            || worths.try_reserve(plays.len()).is_err()
+            || tops.try_reserve(fresh.len()).is_err()
             || ends.try_reserve(plays.len()).is_err()
             || entries.try_reserve(plays.len()).is_err()
             || lists.try_reserve(fresh.len()).is_err()
@@ -1754,13 +1845,21 @@ impl LanePool {
                                 ends.push(entries.len() as u32);
                             }
                             needs.push(need);
+                            worths.push([NO_MOVE; 2]);
+                        }
+                        let play = &plays[by_slot[begin + k as usize] as usize].play;
+                        if let movegen::Play::Place { word, score, .. } = play
+                            && let Some([best, total]) = worths.last_mut()
+                            && score.raw() > *best
+                        {
+                            *best = score.raw();
+                            *total = score.raw() + placed_score(alphabet, word);
                         }
                         let hash = hashes[k as usize];
                         let id = match known[slot].get(hash) {
                             Some(id) => id,
                             None => {
                                 let id = moves.len() as u32;
-                                let play = &plays[by_slot[begin + k as usize] as usize].play;
                                 let placed = match play {
                                     movegen::Play::Place { word, .. } => {
                                         word.iter().filter(|&&tile| tile != 0).count()
@@ -1781,6 +1880,11 @@ impl LanePool {
                     }
                     let list = lists.len() as u32;
                     lists.push([first_group as u32, needs.len() as u32, first_entry as u32]);
+                    tops.push(Tops {
+                        held: 0,
+                        out: NO_MOVE,
+                        other: NO_MOVE,
+                    });
                     if !contents.insert(key, list) {
                         return false;
                     }
@@ -1794,6 +1898,14 @@ impl LanePool {
         }
         true
     }
+}
+
+// what the tiles a placement plays score by themselves
+#[inline(always)]
+fn placed_score(alphabet: &alphabet::Alphabet, word: &[u8]) -> i32 {
+    (word.iter().filter(|&&tile| tile != 0))
+        .map(|&tile| alphabet.scaled_score(held_tile(tile)).raw())
+        .sum()
 }
 
 // the sorted rack's slots a placement plays, as bits: of each tile's slots,
@@ -5060,73 +5172,26 @@ where
         spent
     }
 
-    // generate player_idx's moves that place tiles (a pass is searched on its
-    // own) on the position searched, into this ply's list, and their keys,
-    // unsorted, into its orders. Below the first two plies, only the zones of
-    // the previous two moves are generated afresh, and the mover's moves on
-    // other lanes are copied from the list of their previous turn if the rack
-    // still has those tiles; of the lanes only the move two plies up changed,
-    // those an earlier reply to the same list found are copied from it. With
-    // keeps, the moves record rack places for reuse two plies down
-    #[inline]
-    fn generate(&mut self, ply: usize, player_idx: u8, keeps: bool) -> error::Returns<()> {
+    #[inline(always)]
+    fn pools(&mut self, player_idx: u8) -> bool {
         let work_buffer = &mut self.work_buffer;
-        work_buffer.begin_list(ply);
-        let limit = work_buffer
-            .memory_limit
-            .as_ref()
-            .map(|limit| movegen::HeldBytes {
-                memory: limit.clone(),
-                kept: work_buffer.held_kept,
-            });
-        let kept_from = ply >= 2 && work_buffer.keeps[ply - 2];
-        work_buffer.keeps[ply] = keeps;
-        // a list not kept from one two plies up starts a chain of them, whose
-        // rack places are all slots of the rack it starts with
-        if keeps && !kept_from {
-            work_buffer.slotted[ply & 1] = RackSlots::of(player_of::<TWO_PLAYERS, _>(
-                &work_buffer.racks,
-                &work_buffer.player_racks,
-                player_idx,
-            ));
-        }
-        let (rows, cols) = if kept_from {
-            let (rows, cols) = work_buffer.zones[ply - 2];
-            let (replied_rows, replied_cols) = work_buffer.zones[ply - 1];
-            (rows | replied_rows, cols | replied_cols)
-        } else {
-            (!0, !0)
-        };
-        let spent = if kept_from {
-            work_buffer.spent[ply - 2]
-        } else {
-            0
-        };
-        // the lanes only the move two plies up changed, and of those, the ones
-        // an earlier reply to the same list found
-        let (only_rows, only_cols, copy_rows, copy_cols) = if kept_from {
-            let (rows, cols) = work_buffer.zones[ply - 2];
-            let (replied_rows, replied_cols) = work_buffer.zones[ply - 1];
-            let (only_rows, only_cols) = (rows & !replied_rows, cols & !replied_cols);
-            let parent = work_buffer.serials[ply - 1];
-            let siblings = &mut work_buffer.siblings[ply];
-            if siblings.of != parent {
-                siblings.of = parent;
-                siblings.rows = 0;
-                siblings.cols = 0;
-                siblings.moves.clear();
-            }
-            let (copy_rows, copy_cols) = (only_rows & siblings.rows, only_cols & siblings.cols);
-            (only_rows, only_cols, copy_rows, copy_cols)
-        } else {
-            (0, 0, 0, 0)
-        };
-        #[cfg(test)]
-        {
-            work_buffer.copied += (copy_rows.count_ones() + copy_cols.count_ones()) as usize;
-        }
-        let (walk_rows, walk_cols) = (rows & !copy_rows, cols & !copy_cols);
-        let walks = walk_rows != 0 || walk_cols != 0;
+        let rack =
+            player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx);
+        Arm::<LEAN>::parts(&mut work_buffer.pool).is_some_and(|parts| {
+            let lane_pool = &mut parts.lanes;
+            !lane_pool.deal.pool.is_empty()
+                && rack.len() <= self.game_config.rack_size() as usize
+                && within(rack, &lane_pool.deal.pool)
+                && lane_pool.sees_within(work_buffer.memory_limit.clone())
+        })
+    }
+
+    fn find_lanes(
+        &mut self,
+        player_idx: u8,
+        (walk_rows, walk_cols): (u128, u128),
+        limit: Option<movegen::HeldBytes>,
+    ) -> error::Returns<Lanes> {
         // inside a search with tiles in the bag (LanePool), each lane to walk
         // takes its moves from its key's list, the pool's walk made into one
         // the second time the key is met (the first is the rack's walk); where
@@ -5134,20 +5199,8 @@ where
         // the limit for the keys walked once), every lane is walked with the
         // rack, as outside one. The lean arm pools nothing, so its builds
         // carry no pool
-        let mut pooled = walks && {
-            let rack = player_of::<TWO_PLAYERS, _>(
-                &work_buffer.racks,
-                &work_buffer.player_racks,
-                player_idx,
-            );
-            Arm::<LEAN>::parts(&mut work_buffer.pool).is_some_and(|parts| {
-                let lane_pool = &mut parts.lanes;
-                !lane_pool.deal.pool.is_empty()
-                    && rack.len() <= self.game_config.rack_size() as usize
-                    && within(rack, &lane_pool.deal.pool)
-                    && lane_pool.sees_within(work_buffer.memory_limit.clone())
-            })
-        };
+        let mut pooled = (walk_rows != 0 || walk_cols != 0) && self.pools(player_idx);
+        let work_buffer = &mut self.work_buffer;
         let (mut rack_rows, mut rack_cols) = (0u128, 0u128);
         if pooled
             && let Some(PoolParts {
@@ -5236,7 +5289,7 @@ where
                             movegen::KurniaMoveGenerator::new_within(&self.game_config, memory)
                         else {
                             work_buffer.movegen_cut = true;
-                            return Ok(());
+                            return Ok(Lanes::NONE);
                         };
                         walker.with_dense_most(dense_most)
                     }
@@ -5249,52 +5302,292 @@ where
                     &lane_pool.deal.pool,
                     new_rows,
                     new_cols,
-                    limit.clone(),
+                    limit,
                 )?;
                 if work_buffer.movegen_cut {
-                    return Ok(());
+                    return Ok(Lanes::NONE);
                 }
                 if let Some(t1) = t1 {
                     work_buffer.dur_movegen += t1.elapsed();
                 }
-                pooled =
-                    lane_pool.record(&walker.plays, work_buffer.memory_limit.clone(), num_rows);
+                pooled = lane_pool.record(
+                    &walker.plays,
+                    work_buffer.memory_limit.clone(),
+                    num_rows,
+                    self.game_config.alphabet(),
+                );
             }
+        }
+        Ok(Lanes {
+            pooled,
+            rack_rows,
+            rack_cols,
+        })
+    }
+
+    fn walk_with_rack(
+        &mut self,
+        player_idx: u8,
+        (rows, cols): (u128, u128),
+        limit: Option<movegen::HeldBytes>,
+    ) -> error::Returns<()> {
+        let work_buffer = &mut self.work_buffer;
+        let t1 = (self.progress.is_some()).then(|| Started::now(work_buffer.clock));
+        work_buffer.movegen_cut |= gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+            &mut work_buffer.movegen,
+            work_buffer.run_letter_bits.as_deref(),
+            &movegen::BoardSnapshot::new(
+                &work_buffer.board_tiles,
+                &self.game_config,
+                &self.graphs,
+                &self.klv,
+            ),
+            player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx),
+            rows,
+            cols,
+            limit,
+        )?;
+        if let Some(t1) = t1 {
+            work_buffer.dur_movegen += t1.elapsed();
+        }
+        Ok(())
+    }
+
+    // a node one ply from the depth inside a search with tiles in the bag,
+    // valued from its lanes' lists, only its plays out listed; none where they
+    // have no lists, it has no move, or a limit cut it (movegen_cut)
+    fn value_from_pool(&mut self, node: &Enter, key: u64) -> error::Returns<Option<Searched>> {
+        let Enter {
+            ply,
+            player_idx,
+            beta,
+            ref scoreless,
+            ..
+        } = *node;
+        let (me, them) = (usize::from(player_idx), usize::from(player_idx ^ 1));
+        if !self.pools(player_idx) {
+            return Ok(None);
+        }
+        let work_buffer = &mut self.work_buffer;
+        work_buffer.begin_list(ply);
+        work_buffer.keeps[ply] = false;
+        work_buffer.lists[ply].clear();
+        work_buffer.orders[ply].clear();
+        let bonus = 2 * work_buffer.rack_scores[them];
+        let kept = work_buffer.rack_scores[them] - work_buffer.rack_scores[me];
+        let beaten = |tops: &Tops| {
+            (tops.out != NO_MOVE && equity::Equity::new(tops.out + bonus) >= beta)
+                || (tops.other != NO_MOVE && equity::Equity::new(tops.other + kept) >= beta)
+        };
+        let Some(PoolParts { lanes, .. }) = Arm::<LEAN>::parts(&mut work_buffer.pool) else {
+            return Ok(None);
+        };
+        let held = lanes.held_by(&work_buffer.racks[me]);
+        let mut tops = lanes.tops_of(held);
+        let mut racked = false;
+        if !beaten(&tops) {
+            let limit = work_buffer
+                .memory_limit
+                .as_ref()
+                .map(|limit| movegen::HeldBytes {
+                    memory: limit.clone(),
+                    kept: work_buffer.held_kept,
+                });
+            let dim = self.game_config.board_layout().dim();
+            let all = (lanes_below(dim.rows), lanes_below(dim.cols));
+            let found = self.find_lanes(player_idx, all, limit.clone())?;
+            if !found.pooled || self.work_buffer.movegen_cut {
+                return Ok(None);
+            }
+            racked = found.rack_rows != 0 || found.rack_cols != 0;
+            if racked {
+                self.walk_with_rack(player_idx, (found.rack_rows, found.rack_cols), limit)?;
+                if self.work_buffer.movegen_cut {
+                    return Ok(None);
+                }
+            }
+        }
+        let work_buffer = &mut self.work_buffer;
+        let Some(PoolParts { lanes, .. }) = Arm::<LEAN>::parts(&mut work_buffer.pool) else {
+            return Ok(None);
+        };
+        let rack = &work_buffer.racks[me];
+        if !beaten(&tops) {
+            tops = lanes.tops_of(held);
+        }
+        let (list, ordered) = (&mut work_buffer.lists[ply], &mut work_buffer.orders[ply]);
+        // for harvest_outs
+        let lists_outs = ply >= 2;
+        if lists_outs && tops.out != NO_MOVE {
+            for &at in lanes.slot_lists.iter().filter(|&&at| at != NO_LIST) {
+                if lanes.tops[at as usize].out == NO_MOVE {
+                    continue;
+                }
+                let [first, last, mut from] = lanes.lists[at as usize];
+                for group in first as usize..last as usize {
+                    if lanes.needs[group] == held {
+                        for &id in &lanes.entries[from as usize..lanes.ends[group] as usize] {
+                            let (play, placed) = &lanes.moves[id as usize];
+                            let placed = usize::from(*placed);
+                            add_placement(list, ordered, play, 0, placed, rack.len(), bonus)?;
+                        }
+                        break;
+                    }
+                    from = lanes.ends[group];
+                }
+            }
+        }
+        if racked {
+            let alphabet = self.game_config.alphabet();
+            for valued in work_buffer.movegen.plays.iter() {
+                if let movegen::Play::Place { word, score, .. } = &valued.play {
+                    let placed = word.iter().filter(|&&tile| tile != 0).count();
+                    if placed == rack.len() {
+                        tops.out = tops.out.max(score.raw());
+                        if lists_outs {
+                            let play = &valued.play;
+                            add_placement(list, ordered, play, 0, placed, rack.len(), bonus)?;
+                        }
+                    } else {
+                        let worth = score.raw() + placed_score(alphabet, word);
+                        tops.other = tops.other.max(worth);
+                    }
+                }
+            }
+        }
+        if tops.out == NO_MOVE && tops.other == NO_MOVE {
+            return Ok(None);
+        }
+        let mut frame = Frame::new(node.clone(), false, key, false);
+        if tops.out != NO_MOVE {
+            frame.best.value = equity::Equity::new(tops.out + bonus);
+        }
+        if frame.best.value < beta && tops.other != NO_MOVE {
+            frame.best.complete = false;
+            frame.best.value = (frame.best.value).max(equity::Equity::new(tops.other + kept));
+        }
+        if self.allows_pass(false) && frame.best.value < beta {
+            let value = if self.pass_ends_the_line(scoreless.clone()) {
+                self.both_pass_value(player_idx)
+            } else {
+                frame.best.complete = false;
+                -self.both_pass_value(player_idx ^ 1)
+            };
+            if value > frame.best.value {
+                frame.best.value = value;
+                frame.best_play = PASS_PLAY;
+            }
+        }
+        self.finish(&frame);
+        Ok(Some(frame.best))
+    }
+
+    // the move value_from_pool found best, in the node's list
+    fn pool_best(&self, ply: usize, player_idx: u8) -> Option<usize> {
+        let work_buffer = &self.work_buffer;
+        let value = |&key: &u128| {
+            let found = ordered_play_index(key);
+            let candidate = &work_buffer.lists[ply][found];
+            if candidate.plays_out {
+                candidate.valuation
+            } else {
+                (candidate.valuation).finite_sub(self.both_pass_value_after(player_idx, ply, found))
+            }
+        };
+        (work_buffer.orders[ply].iter())
+            .max_by_key(|&key| (value(key), std::cmp::Reverse(*key)))
+            .map(|&key| ordered_play_index(key))
+    }
+
+    // generate player_idx's moves that place tiles (a pass is searched on its
+    // own) on the position searched, into this ply's list, and their keys,
+    // unsorted, into its orders. Below the first two plies, only the zones of
+    // the previous two moves are generated afresh, and the mover's moves on
+    // other lanes are copied from the list of their previous turn if the rack
+    // still has those tiles; of the lanes only the move two plies up changed,
+    // those an earlier reply to the same list found are copied from it. With
+    // keeps, the moves record rack places for reuse two plies down
+    #[inline]
+    fn generate(&mut self, ply: usize, player_idx: u8, keeps: bool) -> error::Returns<()> {
+        let work_buffer = &mut self.work_buffer;
+        work_buffer.begin_list(ply);
+        let limit = work_buffer
+            .memory_limit
+            .as_ref()
+            .map(|limit| movegen::HeldBytes {
+                memory: limit.clone(),
+                kept: work_buffer.held_kept,
+            });
+        let kept_from = ply >= 2 && work_buffer.keeps[ply - 2];
+        work_buffer.keeps[ply] = keeps;
+        // a list not kept from one two plies up starts a chain of them, whose
+        // rack places are all slots of the rack it starts with
+        if keeps && !kept_from {
+            work_buffer.slotted[ply & 1] = RackSlots::of(player_of::<TWO_PLAYERS, _>(
+                &work_buffer.racks,
+                &work_buffer.player_racks,
+                player_idx,
+            ));
+        }
+        let (rows, cols) = if kept_from {
+            let (rows, cols) = work_buffer.zones[ply - 2];
+            let (replied_rows, replied_cols) = work_buffer.zones[ply - 1];
+            (rows | replied_rows, cols | replied_cols)
+        } else {
+            (!0, !0)
+        };
+        let spent = if kept_from {
+            work_buffer.spent[ply - 2]
+        } else {
+            0
+        };
+        // the lanes only the move two plies up changed, and of those, the ones
+        // an earlier reply to the same list found
+        let (only_rows, only_cols, copy_rows, copy_cols) = if kept_from {
+            let (rows, cols) = work_buffer.zones[ply - 2];
+            let (replied_rows, replied_cols) = work_buffer.zones[ply - 1];
+            let (only_rows, only_cols) = (rows & !replied_rows, cols & !replied_cols);
+            let parent = work_buffer.serials[ply - 1];
+            let siblings = &mut work_buffer.siblings[ply];
+            if siblings.of != parent {
+                siblings.of = parent;
+                siblings.rows = 0;
+                siblings.cols = 0;
+                siblings.moves.clear();
+            }
+            let (copy_rows, copy_cols) = (only_rows & siblings.rows, only_cols & siblings.cols);
+            (only_rows, only_cols, copy_rows, copy_cols)
+        } else {
+            (0, 0, 0, 0)
+        };
+        #[cfg(test)]
+        {
+            work_buffer.copied += (copy_rows.count_ones() + copy_cols.count_ones()) as usize;
+        }
+        let (walk_rows, walk_cols) = (rows & !copy_rows, cols & !copy_cols);
+        let walks = walk_rows != 0 || walk_cols != 0;
+        let Lanes {
+            pooled,
+            rack_rows,
+            rack_cols,
+        } = self.find_lanes(player_idx, (walk_rows, walk_cols), limit.clone())?;
+        if self.work_buffer.movegen_cut {
+            return Ok(());
         }
         // the lanes met once, walked with the rack
         let racked = pooled && (rack_rows != 0 || rack_cols != 0);
         if (!pooled && walks) || racked {
-            let (rack_walk_rows, rack_walk_cols) = if pooled {
+            let lanes = if pooled {
                 (rack_rows, rack_cols)
             } else {
                 (walk_rows, walk_cols)
             };
-            let t1 = (self.progress.is_some()).then(|| Started::now(work_buffer.clock));
-            work_buffer.movegen_cut |= gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-                &mut work_buffer.movegen,
-                work_buffer.run_letter_bits.as_deref(),
-                &movegen::BoardSnapshot::new(
-                    &work_buffer.board_tiles,
-                    &self.game_config,
-                    &self.graphs,
-                    &self.klv,
-                ),
-                player_of::<TWO_PLAYERS, _>(
-                    &work_buffer.racks,
-                    &work_buffer.player_racks,
-                    player_idx,
-                ),
-                rack_walk_rows,
-                rack_walk_cols,
-                limit.clone(),
-            )?;
-            if work_buffer.movegen_cut {
+            self.walk_with_rack(player_idx, lanes, limit.clone())?;
+            if self.work_buffer.movegen_cut {
                 return Ok(());
             }
-            if let Some(t1) = t1 {
-                work_buffer.dur_movegen += t1.elapsed();
-            }
         }
+        let work_buffer = &mut self.work_buffer;
         let rack =
             player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx);
         let slots = keeps.then(|| &work_buffer.slotted[ply & 1]);
@@ -6838,8 +7131,10 @@ where
             self.node_key(player_idx, scoreless.clone())
         };
         let mut table_play = NO_PLAY;
+        let mut from_pool = false;
         if let Some(entry) = self.work_buffer.table.probe(key) {
             table_play = entry.play;
+            from_pool = entry.play == NO_PLAY && self.work_buffer.in_bag.is_some();
             // the first node answers with its move, which may not be stored
             if entry.depth >= depth
                 && (ply > 0 || table_play != NO_PLAY || self.work_buffer.in_bag.is_some())
@@ -6856,6 +7151,19 @@ where
                     value: entry.value,
                     complete: entry.depth == COMPLETE,
                 }));
+            }
+        }
+
+        if TWO_PLAYERS && depth == 1 && !root && self.work_buffer.in_bag.is_some() {
+            let searched = self.value_from_pool(&node, key)?;
+            if self.work_buffer.movegen_cut {
+                let work_buffer = &mut self.work_buffer;
+                work_buffer.cut_short = true;
+                work_buffer.pending = Some(Pending::Node(node, root));
+                return Err(Box::new(LimitStopped));
+            }
+            if searched.is_some() {
+                return Ok(searched);
             }
         }
 
@@ -6879,6 +7187,8 @@ where
         // one of the root's placements: all of them sorted, it put first
         let first = if root {
             (self.first.as_ref()).and_then(|first| first.found_in(&self.work_buffer.lists[ply]))
+        } else if TWO_PLAYERS && from_pool {
+            self.pool_best(ply, player_idx)
         } else {
             None
         };
