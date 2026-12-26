@@ -2498,7 +2498,8 @@ where
                 .iter_mut()
                 .zip(self.game_state.players.iter())
             {
-                *value = -10 * equity::SCALE - 2 * alphabet.scaled_rack_score(&player.rack).raw();
+                let points = alphabet.rack_score(&player.rack).raw();
+                *value = -equity::SCALE * M::Scorer::kept_penalty(points);
             }
         }
         Ok(false)

@@ -2278,6 +2278,14 @@ fn twice(game_config: &game_config::GameConfig, rack: &[u8]) -> i64 {
     2 * i64::from(equity::SCALE) * i64::from(game_config.alphabet().rack_score(rack).raw())
 }
 
+// what a player loses, as equity, by keeping to the end a rack that is worth
+// left_twice (twice's)
+#[inline(always)]
+fn stuck_with<S: play_scorer::Scores>(left_twice: i64) -> i64 {
+    let scale = i64::from(equity::SCALE);
+    scale * i64::from(S::kept_penalty((left_twice / (2 * scale)) as i32))
+}
+
 // the tiles a play takes from its rack, a blank as 0, sorted
 #[inline(always)]
 fn used_tiles<S: play_scorer::Scores>(play: &movegen::Play, out: &mut Vec<u8>) {
@@ -2920,7 +2928,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
     // whether those outs hold the value down: none stands, or one reply blocks
     // them all
     #[inline]
-    fn value_on_footprints(
+    fn value_on_footprints<S: play_scorer::Scores>(
         &self,
         changed: &PlaySet,
         score: i64,
@@ -2930,7 +2938,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         FootprintScratch { acc, t }: FootprintScratch<'_>,
     ) -> (i64, bool) {
         let c = score + self.other_twice;
-        let stuck = -i64::from(10 * equity::SCALE) - left_twice;
+        let stuck = -stuck_with::<S>(left_twice);
         let mut v = i64::MAX;
         for ((x, &o), &k) in t.0.iter_mut().zip(&self.going_out.0).zip(&changed.0) {
             *x = o & !k;
@@ -3030,7 +3038,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         {
             return Ok(None);
         }
-        let stuck = -i64::from(10 * equity::SCALE) - kept_twice;
+        let stuck = -stuck_with::<M::Scorer>(kept_twice);
         let (rows, cols) = zone_lanes_on_board(dim, &choice.footprint.zone);
         // the mover's outs after it, best first, by score and zone
         outs.clear();
@@ -3151,7 +3159,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         if self.lead + fewest_value > 0 {
             return Ok(None);
         }
-        self.values_and_hopes_in(&mut scratch.temps);
+        self.values_and_hopes_in::<M::Scorer>(&mut scratch.temps);
         let mut values = std::mem::take(&mut scratch.temps.values);
         let hopes = std::mem::take(&mut scratch.temps.hopes);
         let mut order = std::mem::take(&mut scratch.temps.order);
@@ -3211,7 +3219,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
     // i64::MIN): the choices that may open a second place. Into temps's values
     // and hopes, worked out in temps
     #[inline]
-    fn values_and_hopes_in(&self, temps: &mut Temps) {
+    fn values_and_hopes_in<S: play_scorer::Scores>(&self, temps: &mut Temps) {
         let game_config = self.board_snapshot.game_config;
         let n = self.replies.len();
         let Temps {
@@ -3271,7 +3279,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
                 outs.push((self.choices[u].score, blocks));
             }
             let left_twice = twice(game_config, left);
-            let (value, held) = self.value_on_footprints(
+            let (value, held) = self.value_on_footprints::<S>(
                 changed,
                 choice.score,
                 left_twice,
@@ -3284,7 +3292,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
                 let phantom = list.first().map_or(0, |&u| self.choices[u].score);
                 let at = outs.partition_point(|&(s, _)| s >= phantom);
                 outs.insert(at, (phantom, unblockable));
-                let (hope, _) = self.value_on_footprints(
+                let (hope, _) = self.value_on_footprints::<S>(
                     changed,
                     choice.score,
                     left_twice,
@@ -3360,7 +3368,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         // by score, highest first, ties as found (each set after the last)
         real.sort_unstable_by_key(|&(s, at)| (std::cmp::Reverse(s), at));
         self.changed_by(&choice.footprint.fills, changed);
-        let (value, _) = self.value_on_footprints(
+        let (value, _) = self.value_on_footprints::<M::Scorer>(
             changed,
             choice.score,
             twice(game_config, left),
@@ -6497,7 +6505,7 @@ mod tests {
     impl<N: kwg::Node, L: kwg::Node> OutInTwo<'_, N, L> {
         fn values_and_hopes(&self) -> (Vec<i64>, Vec<i64>) {
             let mut temps = Temps::default();
-            self.values_and_hopes_in(&mut temps);
+            self.values_and_hopes_in::<play_scorer::PlayScorer>(&mut temps);
             (temps.values, temps.hopes)
         }
 
