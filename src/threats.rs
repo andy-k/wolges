@@ -202,16 +202,31 @@ impl ThreatTop {
         }
         true
     }
+}
 
-    // the heap's plays' places in it, best first; none on a refused growth
-    fn sorted_into(&self, order: &mut Vec<u32>) -> Option<()> {
-        order.clear();
-        order.try_reserve(self.heap.len()).ok()?;
-        order.extend(0..self.heap.len() as u32);
-        let found = self.heap.as_slice();
-        order.sort_unstable_by(|&a, &b| found[a as usize].cmp(&found[b as usize]));
-        Some(())
+// the places in found of its best plays, the best first, no more than most;
+// none on a refused growth
+fn best_first(
+    found: &[ThreatFound],
+    wanted: impl Fn(&ThreatFound) -> bool,
+    most: usize,
+    order: &mut Vec<u32>,
+) -> Option<()> {
+    order.clear();
+    order.try_reserve(found.len()).ok()?;
+    order.extend(
+        (0..)
+            .zip(found)
+            .filter(|(_, play)| wanted(play))
+            .map(|(at, _)| at),
+    );
+    let rank = |&a: &u32, &b: &u32| found[a as usize].cmp(&found[b as usize]);
+    if most < order.len() {
+        order.select_nth_unstable_by(most, rank);
+        order.truncate(most);
     }
+    order.sort_unstable_by(rank);
+    Some(())
 }
 
 // a play's multiset: the rack tiles it places, in tile order
@@ -887,11 +902,13 @@ pub struct Threats<M: movegen::Moves> {
     keys: interned::Interned, // each multiset's tiles, by its id
     key: Vec<u8>,             // a walk's scratch: a play's multiset
     best: Vec<i32>,
-    kept: Vec<ThreatFound>,
+    kept: Vec<ThreatFound>,       // in no order
     found: Vec<ThreatFound>,      // plays let go, their words' room kept
     found_list: Vec<ThreatFound>, // empty, with room for a top's heap
     order: Vec<u32>,              // an answer's top plays, best first
-    page: Option<ThreatPage>,     // the plays through the last square asked
+    // the square and how many order is of, where it is of kept
+    order_of: Option<(Option<usize>, usize)>,
+    page: Option<ThreatPage>, // the plays through the last square asked
     walk: Option<ThreatWalk>,
     lanes: usize,
     all_listed: bool,
@@ -977,15 +994,10 @@ pub struct ThreatPlay<'a> {
     pub chance: f64,
 }
 
-// an answer's plays: those kept or held, the best first, through its square if
-// it has one, as many as it lists
+// an answer's plays
 pub struct ThreatPlays<'a> {
-    kept: &'a [ThreatFound],
     held: &'a [ThreatFound],
-    order: &'a [u32], // held's plays, best first
-    through: Option<usize>,
-    cols: usize,
-    most: usize,
+    order: &'a [u32], // those it lists, the best first
     keys: &'a interned::Interned,
     holds: ThreatTotal<'a>,
     odds: Option<ThreatOdds<'a>>, // in place of holds
@@ -993,15 +1005,8 @@ pub struct ThreatPlays<'a> {
 
 impl<'a> ThreatPlays<'a> {
     pub fn iter(&self) -> impl Iterator<Item = ThreatPlay<'a>> + '_ {
-        (self.kept.iter())
-            .chain(self.order.iter().map(|&at| &self.held[at as usize]))
-            .filter(|play| {
-                self.through.is_none_or(|through| {
-                    placed_squares((play.down, play.lane, play.idx, &play.word), self.cols)
-                        .any(|at| at == through)
-                })
-            })
-            .take(self.most)
+        (self.order.iter())
+            .map(|&at| &self.held[at as usize])
             .map(|play| ThreatPlay {
                 down: play.down,
                 lane: play.lane,
@@ -1018,7 +1023,6 @@ impl<'a> ThreatPlays<'a> {
 
     // none listed, as an answer with no room for its plays gives them
     pub fn clear(&mut self) {
-        self.kept = &[];
         self.order = &[];
     }
 }
@@ -1190,6 +1194,7 @@ impl<M: movegen::Moves> Threats<M> {
             found: room.found,
             found_list: room.found_list,
             order: room.order,
+            order_of: None,
             page: None,
             walk: None,
             lanes: dim.rows as usize + cols,
@@ -1771,7 +1776,8 @@ impl<M: movegen::Moves> Threats<M> {
                     }
                 }
                 self.kept_most = walk.top.most;
-                let kept = std::mem::replace(&mut self.kept, walk.top.heap.into_sorted_vec());
+                let kept = std::mem::replace(&mut self.kept, walk.top.heap.into_vec());
+                self.order_of = None;
                 self.retire_list(kept);
                 self.retire_list(walk.top.spare);
                 break;
@@ -1884,8 +1890,9 @@ impl<M: movegen::Moves> Threats<M> {
     }
 
     // the plays through a square walked on from where the last step left them,
-    // if it was the same square's, till the deadline (none: to their end) or
-    // the stop is set, a window at least; whether there were any left to walk
+    // if it was the same square's and kept as many, till the deadline (none:
+    // to their end) or the stop is set, a window at least; whether there were
+    // any left to walk
     fn walk_page<N: kwg::Node, L: kwg::Node>(
         &mut self,
         tables: &ThreatsTables<'_, N, L>,
@@ -1894,7 +1901,7 @@ impl<M: movegen::Moves> Threats<M> {
         now: &impl Fn() -> f64,
     ) -> bool {
         let mut page = match self.page.take() {
-            Some(page) if page.square == square && page.walk.top.most == most => page,
+            Some(page) if page.square == square && page.walk.top.most >= most => page,
             other => {
                 if let Some(other) = other {
                     self.retire_top(other.walk.top);
@@ -2009,7 +2016,9 @@ impl<M: movegen::Moves> Threats<M> {
             Some([row, col]) if row < rows && col < self.cols => Some(row * self.cols + col),
             Some([row, col]) => return_error!(format!("square: [{row}, {col}] is off the board")),
         };
-        let most = count.or(self.count_asked).unwrap_or(usize::MAX);
+        let asked = self.count_asked.unwrap_or(usize::MAX);
+        let most = count.unwrap_or(asked);
+        let keep = most.max(asked);
         if weigh && let Some(told) = self.early.told.take() {
             self.retire_top(told);
             self.early = ThreatEarly::new();
@@ -2018,10 +2027,10 @@ impl<M: movegen::Moves> Threats<M> {
         let walks_most =
             |walk: &Option<ThreatWalk>| walk.as_ref().is_some_and(|walk| walk.top.most >= most);
         if !self.all_listed && self.walk.is_none() && self.early.told.is_none() {
-            self.new_walk(most, 0);
+            self.new_walk(keep, 0);
         }
         if self.all_listed && self.twice && self.kept_most < most && !walks_most(&self.walk) {
-            self.new_walk(most, self.lanes);
+            self.new_walk(keep, self.lanes);
         }
         if self.all_listed
             && !self.twice
@@ -2030,7 +2039,7 @@ impl<M: movegen::Moves> Threats<M> {
             && !self.out_of_memory
             && !walks_most(&self.walk)
         {
-            self.new_walk(most, 0);
+            self.new_walk(keep, 0);
         }
         // with a deadline, the square's plays first, in half the time while
         // racks are left to count
@@ -2045,7 +2054,7 @@ impl<M: movegen::Moves> Threats<M> {
                 true => deadline,
                 false => f64::midpoint(from, deadline),
             };
-            if self.walk_page(tables, (at, most), (Some(till), stop), now) {
+            if self.walk_page(tables, (at, keep), (Some(till), stop), now) {
                 half = half.map(|half| half.max(f64::midpoint(now(), deadline)));
             }
         }
@@ -2171,7 +2180,7 @@ impl<M: movegen::Moves> Threats<M> {
         if let Some(at) = paged
             && deadline.is_none()
         {
-            self.walk_page(tables, (at, most), (None, stop), now);
+            self.walk_page(tables, (at, keep), (None, stop), now);
         }
         let page = self.page.as_ref().filter(|_| paged.is_some());
         out_of_memory |= page.is_some_and(|page| page.refused);
@@ -2182,13 +2191,23 @@ impl<M: movegen::Moves> Threats<M> {
             _ if !self.all_listed => self.walk.as_ref().map(|walk| &walk.top),
             _ => None,
         };
-        self.order.clear();
-        if top.is_some_and(|top| top.sorted_into(&mut self.order).is_none()) {
-            self.order.clear();
-            out_of_memory = true;
+        let held = top.map_or(&self.kept[..], |top| top.heap.as_slice());
+        let order_of = top.is_none().then_some((through, most));
+        if order_of.is_none() || self.order_of != order_of {
+            let cols = self.cols;
+            let wanted = |play: &ThreatFound| {
+                through.is_none_or(|through| {
+                    placed_squares((play.down, play.lane, play.idx, &play.word), cols)
+                        .any(|at| at == through)
+                })
+            };
+            self.order_of = order_of;
+            if best_first(held, wanted, most, &mut self.order).is_none() {
+                self.order.clear();
+                self.order_of = None;
+                out_of_memory = true;
+            }
         }
-        let held = top.map_or(&[][..], |top| top.heap.as_slice());
-        let kept = if top.is_none() { &self.kept[..] } else { &[] };
         let early_each = 1.0 / self.early.racks as f64;
         let (drawn_sums, each) = match early {
             true => (&self.early.sums, &early_each),
@@ -2222,12 +2241,8 @@ impl<M: movegen::Moves> Threats<M> {
             walked,
             out_of_memory,
             plays: ThreatPlays {
-                kept,
                 held,
                 order: &self.order,
-                through,
-                cols: self.cols,
-                most,
                 keys: &self.keys,
                 holds: total(|sums| &sums.holds),
                 odds,
@@ -3243,6 +3258,74 @@ mod tests {
             heard.is_sorted_by(|a, b| a.0 <= b.0 && a.1 <= b.1),
             "{heard:?}"
         );
+    }
+
+    // under each rules, short steps asking for one play through a square, then
+    // a step of no time asking for all: those of all listed whole that place a
+    // tile there, and nothing listed again
+    #[test]
+    fn a_squares_plays_go_on_from_step_to_step() {
+        let english = game_config::make_english_game_config();
+        for game_config in [
+            english.woadwage(),
+            english.jumbled_woadwage(),
+            english.jumbled(),
+            english,
+        ] {
+            let asked = Asked::under(game_config, &[A, A, T, T, S, E, B, 0], &[0, I, I, I, I, I]);
+            let mut whole = asked.threats(nothing_known(), None, 0).unwrap();
+            let clock = std::cell::Cell::new(0.0);
+            let now = || {
+                clock.set(clock.get() + 1.0);
+                clock.get()
+            };
+            asked.with_tables(|tables| {
+                let listed = |answer: &ThreatsAnswer<'_>| {
+                    (answer.plays.iter())
+                        .map(|play| {
+                            let place = (play.down, play.lane, play.idx, play.word.to_vec());
+                            (play.score.raw(), place)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let all = listed(&whole.once(tables, (None, None), &now).unwrap());
+                for (row, col) in [(11, 9), (10, 6), (12, 8)] {
+                    let mut there = all.clone();
+                    there.retain(|(_, (down, lane, idx, word))| {
+                        placed_squares((*down, *lane, *idx, word), 15)
+                            .any(|at| at == row * 15 + col)
+                    });
+                    assert!(!there.is_empty(), "{row} {col}");
+                    let mut threats = asked.threats(nothing_known(), None, 0).unwrap();
+                    let mut step = |millis: Option<f64>, count| {
+                        let deadline = millis.map(|millis| now() + millis);
+                        let step = ThreatsStep {
+                            half: deadline,
+                            draws: false,
+                            deadline,
+                            stop: None,
+                            every: None,
+                            weigh: millis != Some(0.0),
+                            count,
+                            square: Some([row, col]),
+                        };
+                        let answer =
+                            (threats.step(tables, step, &now, &mut |_, _| Ok(()))).unwrap();
+                        (answer.exact, answer.list_ms, listed(&answer))
+                    };
+                    let mut steps = 1;
+                    let mut last = step(Some(40.0), Some(1));
+                    while !last.0 {
+                        assert!(last.2.len() <= 1);
+                        steps += 1;
+                        last = step(Some(40.0), Some(1));
+                    }
+                    assert!(steps > 1);
+                    assert_eq!(last.2, there[..1]);
+                    assert_eq!(step(Some(0.0), None), (true, last.1, there));
+                }
+            });
+        }
     }
 
     // every rack the opponent may hold from the tiles unseen, each with its
