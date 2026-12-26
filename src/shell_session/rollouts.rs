@@ -3,7 +3,8 @@
 use super::opponent_rack::Told;
 use super::{Session, commands, coordinates, say_on};
 use crate::{
-    equity, error, inferred, kwg, move_filter, move_picker, movegen, opponent, sim, simmer, text,
+    equity, error, glance, inferred, kwg, move_filter, move_picker, movegen, opponent, sim, simmer,
+    text,
 };
 use std::io::Write;
 
@@ -44,8 +45,8 @@ pub(super) enum SimVerb {
 
 impl Session {
     // a sim command but a sim of so many iterations: whether it was a setting
-    // (sim endgame, sim emptying, sim exact, sim split, or sim cutbingo),
-    // which ends the sim and the one kept for the next
+    // (sim endgame, sim emptying, sim exact, sim split, sim replies on or off,
+    // or sim cutbingo), which ends the sim and the one kept for the next
     pub(super) fn sim_command(&mut self, what: &commands::Sim) -> error::Returns<bool> {
         match what {
             commands::Sim::New(new) => self.sim_new(new)?,
@@ -87,6 +88,10 @@ impl Session {
             }
             commands::Sim::Exact { on } => self.sim_exact = *on == commands::OnOff::On,
             commands::Sim::Split { most } => self.sim_split = *most,
+            commands::Sim::Replies(replies) => match &replies.keep {
+                Some(keep) => self.sim_replies = *keep == commands::KeepReplies::On,
+                None => self.sim_replies_show(replies)?,
+            },
             commands::Sim::CutBingo { most, ms, .. } => {
                 self.sim_cut_bingo = most.map(|most| (most, *ms));
             }
@@ -97,6 +102,7 @@ impl Session {
                 | commands::Sim::Emptying { .. }
                 | commands::Sim::Exact { .. }
                 | commands::Sim::Split { .. }
+                | commands::Sim::Replies(commands::Replies { keep: Some(_), .. })
                 | commands::Sim::CutBingo { .. }
         );
         if setting {
@@ -194,7 +200,7 @@ impl Session {
                         threads: self.threads,
                         policy,
                         win_pct_table: None,
-                        keeps_moves: false,
+                        keeps_moves: self.sim_replies,
                     },
                     params,
                 )
@@ -738,6 +744,76 @@ impl Session {
                 stat(&against.win),
                 stat(&against.equity),
                 stat(&against.objective),
+            )?;
+        }
+        Ok(())
+    }
+
+    // the opponent's replies a candidate's rollouts played, the most played
+    // first, as many as asked for (all, if not), only those of a whole rack if
+    // so: each one's score, and how many rollouts played it
+    fn sim_replies_show(&mut self, replies: &commands::Replies) -> error::Returns<()> {
+        let held = self.sim_held(&replies.held)?;
+        if !self.sim_replies {
+            return Err("the sim keeps no replies: sim replies on first".into());
+        }
+        let walk = self.walk_vocab()?;
+        let mut out = self.out();
+        let mut board_tiles = self.state.board_tiles.to_vec();
+        if !held.challenged_off {
+            glance::board_after(
+                &self.game_config,
+                &self.state.board_tiles,
+                &held.play,
+                &mut board_tiles,
+            );
+        }
+        let snapshot =
+            movegen::BoardSnapshot::new(&board_tiles, &self.game_config, &walk, &self.klv);
+        let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
+        let sim = &mut self.sim.as_mut().ok_or("no sim: sim first")?.sim;
+        let c = (sim.candidates().find(|c| held.is(c))).ok_or("not a candidate")?;
+        let none = sim::PlyMoves::none(dim);
+        let moves = c.moves.first().unwrap_or(&none);
+        let mut listed = moves.listed(usize::from(self.game_config.rack_size()));
+        write!(
+            out,
+            "{} {}",
+            moves.total,
+            text::plural(&moves.total, "reply", "replies")
+        )?;
+        if replies.bingos {
+            listed.retain(|(.., bingo)| *bingo);
+            let bingos = listed.iter().map(|(_, seen, _)| seen.count).sum::<u64>();
+            write!(
+                out,
+                ", {bingos} {}",
+                text::plural(&bingos, "bingo", "bingos")
+            )?;
+        }
+        if moves.other > 0 {
+            write!(out, ", {} not kept, by the memory limit", moves.other)?;
+        }
+        writeln!(out)?;
+        let count = replies.count.unwrap_or(listed.len());
+        for (rank, (play, seen, bingo)) in listed.iter().take(count).enumerate() {
+            let mut play = (*play).clone();
+            if let movegen::Play::Place { word, score, .. } = &mut play {
+                *word = (word.iter())
+                    .map(|&tile| if tile & simmer::THROUGH != 0 { 0 } else { tile })
+                    .collect::<Vec<_>>()[..]
+                    .into();
+                *score = equity::Equity::new(seen.score);
+            }
+            let text = coordinates::written(play.fmt(&snapshot)?.to_string());
+            writeln!(
+                out,
+                "{:>3}. {}{}: n {} ({:.1}%)",
+                rank + 1,
+                coordinates::shown_text(text, flipped, dim),
+                if *bingo { " bingo" } else { "" },
+                seen.count,
+                100.0 * seen.count as f64 / moves.total as f64,
             )?;
         }
         Ok(())
