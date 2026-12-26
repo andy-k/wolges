@@ -2,7 +2,9 @@
 
 use super::opponent_rack::Told;
 use super::{Session, commands, coordinates, say_on};
-use crate::{equity, error, kwg, move_filter, move_picker, movegen, sim, simmer, text};
+use crate::{
+    equity, error, inferred, kwg, move_filter, move_picker, movegen, opponent, sim, simmer, text,
+};
 use std::io::Write;
 
 // the sim of the position shown, as sim::Sim runs one: the sim, and how its
@@ -25,10 +27,7 @@ pub(super) type SimBox = Box<sim::Sim<'static, kwg::Node24, kwg::Node24>>;
 type Opponent = (
     Vec<u8>,
     Vec<(Vec<u8>, f64)>,
-    Option<(
-        std::sync::Arc<crate::infer::PackedLeaves>,
-        Option<std::sync::Arc<crate::infer::ExchangeRacks>>,
-    )>,
+    Option<(u32, inferred::Inferred)>,
 );
 
 // what a sim verb does to a candidate (sim add, pin, unpin, drop, remove,
@@ -131,7 +130,7 @@ impl Session {
     // rest drawn on each iteration); on every core
     fn begin_sim(
         &mut self,
-        opponent: sim::OpponentTiles<'_>,
+        opponent: opponent::OpponentRack<'_>,
         (plies, opponents_pass, seed): (Option<usize>, bool, super::GameSeed),
         (part, parts): (u64, std::num::NonZeroU64),
     ) -> error::Returns<SimBox> {
@@ -224,11 +223,14 @@ impl Session {
             let next = (usize::from(self.state.turn) + 1) % self.players.len();
             let inferred = (packed.into_iter())
                 .find(|held| usize::from(held.player) == next)
-                .map(|held| (held.leaves, held.racks));
-            let opponent = sim::OpponentTiles {
-                known: &[],
+                .map(|held| inferred::Inferred {
+                    leaves: held.leaves,
+                    racks: held.racks,
+                });
+            let opponent = opponent::OpponentRack {
+                known: Vec::new(),
                 kept,
-                inferred,
+                inferred: inferred.as_ref().map(|made| (None, made)),
             };
             let rolled = (plies, false, seed);
             let mut made = self.begin_sim(opponent, rolled, (0, std::num::NonZeroU64::MIN))?;
@@ -282,15 +284,11 @@ impl Session {
         }
     }
 
-    // what the opponent holds, as told, as a sim takes it (OpponentTiles,
-    // which borrows the tiles known): the tiles known, the leaves kept, and
-    // the inference job's inference
+    // what the opponent holds, as told, as a sim takes it (OpponentRack): the
+    // tiles known, the leaves kept, and the inference job's inference
     fn opponent_told(&self, told: Told) -> error::Returns<Opponent> {
         let inferred = match told.inferred {
-            Some(n) => {
-                let made = self.inference_of_job(n)?;
-                Some((made.leaves, made.racks))
-            }
+            Some(n) => Some((n as u32, self.inference_of_job(n)?)),
             None => None,
         };
         Ok((
@@ -334,10 +332,10 @@ impl Session {
             }
         };
         let (known, kept, inferred) = self.opponent_told(told)?;
-        let opponent = sim::OpponentTiles {
-            known: &known,
+        let opponent = opponent::OpponentRack {
+            known,
             kept,
-            inferred,
+            inferred: inferred.as_ref().map(|(n, made)| (Some(*n), made)),
         };
         self.end_sim();
         let made = self.begin_sim(opponent, (plies, opponents_pass, seed), part)?;
@@ -801,10 +799,10 @@ impl Session {
             None => {
                 let told = self.read_told(told)?;
                 let (known, kept, inferred) = self.opponent_told(told)?;
-                let opponent = sim::OpponentTiles {
-                    known: &known,
+                let opponent = opponent::OpponentRack {
+                    known,
                     kept,
-                    inferred,
+                    inferred: inferred.as_ref().map(|(n, made)| (Some(*n), made)),
                 };
                 self.sim_mut()?.sim.set(game_config, None, Some(opponent))
             }
