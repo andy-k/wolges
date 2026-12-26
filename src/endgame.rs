@@ -9537,6 +9537,7 @@ where
             renewed: _,
             split_lists: _,
             line_room: _,
+            replies_deepen,
         } = progress;
         let cuts = &*cuts;
         let tiles = gc.alphabet().len() as usize;
@@ -9663,8 +9664,8 @@ where
             (state.answered, state.reached) = (answered, reached);
             (state.ranked, state.places) = ranks;
             state.pass_exact = true;
-            // a reply model walks each line to the game's end
-            let deepens = limits.estimates && position.model.reply().is_none();
+            // a reply model plays each line out at once, unless replies_deepen
+            let deepens = limits.estimates && (position.model.reply().is_none() || *replies_deepen);
             state.depth = if deepens { 1 } else { COMPLETE };
         }
         // what each move took in each split, which orders the threads' tasks:
@@ -9800,7 +9801,7 @@ where
                         &at,
                         play,
                         (score_diff, beat.as_ref(), above),
-                        (order, &mut shares),
+                        (order, (&mut shares, *replies_deepen)),
                         (found, kept),
                     ) {
                         Ok(value) => {
@@ -9864,6 +9865,12 @@ where
             }
             let best = peg_bag_best(&state.reached, &state.valued);
             state.answer = Some((best, state.depth));
+            state.answered_shares.resize(state.shares.len(), None);
+            for (kept, shares) in state.answered_shares.iter_mut().zip(&mut state.shares) {
+                if shares.is_some() {
+                    *kept = shares.take();
+                }
+            }
             let done = state.pass_exact || state.depth == COMPLETE;
             if !done {
                 // the next pass values the moves best first by this one,
@@ -9896,6 +9903,7 @@ where
                 report(PegBagPass {
                     depth: state.depth - 1,
                     moves: state.moves.len(),
+                    endgames: limits.endgames.get() + state.others.0,
                     leader: PegBagMove {
                         play: state.moves[best].clone(),
                         win_pct: value.win,
@@ -10555,6 +10563,7 @@ where
     renewed: bool,           // by renew, not yet solved
     split_lists: SplitLists, // renew's
     line_room: LineRoom,     // peg_line's
+    replies_deepen: bool,    // a reply model's endgames, a ply more each pass
 }
 
 // what peg_line fills, kept for the next: the opponent's rack as a tally and
@@ -10667,9 +10676,20 @@ where
     #[inline]
     pub fn new_within(
         game_config: &game_config::GameConfig,
-        mut position: PegBagPosition,
+        position: PegBagPosition,
         choices: PegBagChoices,
         memory: Option<&MemoryLimit>,
+    ) -> error::Returns<Option<Self>> {
+        Self::new_until(game_config, position, choices, false, (memory, &|| false))
+    }
+
+    // new_within, with replies_deepen; none also if stop says to stop
+    pub(crate) fn new_until(
+        game_config: &game_config::GameConfig,
+        mut position: PegBagPosition,
+        choices: PegBagChoices,
+        replies_deepen: bool,
+        (memory, stop): (Option<&MemoryLimit>, &dyn Fn() -> bool),
     ) -> error::Returns<Option<Self>> {
         let PegBagChoices {
             part,
@@ -10690,7 +10710,7 @@ where
         if !Self::split_into(
             &position,
             part,
-            memory,
+            (memory, stop),
             &mut splits,
             &mut moves_at,
             &mut SplitLists::new(),
@@ -10717,6 +10737,7 @@ where
             renewed: false,
             split_lists: SplitLists::new(),
             line_room: LineRoom::empty(),
+            replies_deepen,
         }))
     }
 
@@ -10763,8 +10784,16 @@ where
             renewed,
             split_lists,
             line_room: _,
+            replies_deepen: _,
         } = self;
-        Self::split_into(&position, part, None, splits, moves_at, split_lists)?;
+        Self::split_into(
+            &position,
+            part,
+            (None, &|| false),
+            splits,
+            moves_at,
+            split_lists,
+        )?;
         let tiles = game_config.alphabet().len() as usize;
         if arenas.first().is_some_and(|arena| arena.tiles != tiles) {
             arenas.clear();
@@ -10794,7 +10823,7 @@ where
         let split = Self::split_into(
             &self.position,
             self.part,
-            None,
+            (None, &|| false),
             &mut splits,
             &mut moves_at,
             lists,
@@ -10865,7 +10894,7 @@ where
     fn split_into(
         position: &PegBagPosition,
         (k, n): (usize, usize),
-        memory: Option<&MemoryLimit>,
+        (memory, stop): (Option<&MemoryLimit>, &dyn Fn() -> bool),
         splits: &mut Vec<(Vec<u8>, Vec<u8>, BigInt)>,
         moves_at: &mut (Vec<u8>, Vec<u8>),
         lists: &mut SplitLists,
@@ -10902,10 +10931,13 @@ where
             return Ok(false);
         };
         let mut num_splits = 0;
-        each_split(pool, rest_len, walker, &mut |_, _, _| {
+        each_split(pool, rest_len, (walker, stop), &mut |_, _, _| {
             num_splits += 1;
         });
         drop(walking);
+        if stop() {
+            return Ok(false);
+        }
         let kept = num_splits / n + usize::from(k < num_splits % n);
         let bytes = (kept.saturating_add(1))
             .saturating_mul(std::mem::size_of::<(Vec<u8>, Vec<u8>, BigInt)>() + rack_len + counts)
@@ -10929,7 +10961,7 @@ where
             tally.extend_from_slice(bag);
         };
         let (mut i, mut at) = (0, 0);
-        each_split(pool, rest_len, walker, &mut |rest, bag, ways| {
+        each_split(pool, rest_len, (walker, stop), &mut |rest, bag, ways| {
             if i == 0 {
                 rack(rest, &mut moves_at.0);
                 counted(bag, &mut moves_at.1);
@@ -10947,7 +10979,7 @@ where
             i += 1;
         });
         splits.truncate(at);
-        Ok(true)
+        Ok(!stop())
     }
 
     // the part it is, k of n (0 of 1 when whole)
@@ -10961,6 +10993,24 @@ where
     #[inline(always)]
     pub fn searched(&self) -> (u64, u64) {
         (self.endgames, self.nodes)
+    }
+
+    // the endgames searched so far, on every thread
+    pub(crate) fn endgames(&self) -> u64 {
+        self.endgames + self.state.others.0
+    }
+
+    // the depth being searched, and how many moves have a value at it
+    pub(crate) fn place(&self) -> (i8, usize) {
+        (self.state.depth, self.state.next)
+    }
+
+    // with replies_deepen, each move valued, and its outcome in each group of
+    // class_orders ('W', 'T', or 'L')
+    pub(crate) fn outcomes(&self) -> impl Iterator<Item = (&movegen::Play, &[u8])> {
+        let state = &self.state;
+        (0..state.moves.len())
+            .filter_map(|i| Some((&state.moves[i], &state.reply_shares(i)?.1[..])))
     }
 
     // the splits each move is valued over, and the deals giving them
@@ -11436,7 +11486,7 @@ fn value_root_move<
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
     (score_diff, beat, above): (f64, Option<&BigInt>, Option<AboveBest<'_>>),
-    (order, shares): (&[usize], &mut ReplyShares),
+    (order, shares): (&[usize], (&mut ReplyShares, bool)),
     (found, kept): (&mut Vec<(f64, f64)>, &mut [Option<RootSplitValue>]),
 ) -> error::Returns<PegBagValue>
 where
@@ -11561,7 +11611,7 @@ fn value_root_reply<
     play: &movegen::Play,
     score_diff: f64,
     model: usize,
-    (found, shares): (&mut Vec<(f64, f64)>, &mut ReplyShares),
+    (found, (shares, keeps_outcomes)): (&mut Vec<(f64, f64)>, (&mut ReplyShares, bool)),
 ) -> error::Returns<PegBagValue>
 where
     Arm<LEAN>: ArmPool,
@@ -11583,6 +11633,11 @@ where
         search.limits.room(found, splits.len())?;
         let (mut wins, mut marg, mut total) = ([0.0; REPLY_MODELS], 0.0, 0.0);
         let mut halves: [BigInt; REPLY_MODELS] = std::array::from_fn(|_| BigInt::zero());
+        let mut outcomes = Vec::new();
+        if keeps_outcomes {
+            search.limits.room(&mut outcomes, res.len())?;
+            outcomes.extend(res.iter().map(|res| res[model].0));
+        }
         let mut next = 0;
         for (_, bag, ways) in splits {
             let (mut w, mut m, mut t) = ([0.0; REPLY_MODELS], 0.0, 0.0);
@@ -11621,16 +11676,16 @@ where
             }
             (marg, total) = (marg + m, total + t);
         }
-        Ok((wins, halves, marg, total))
+        Ok((wins, (halves, outcomes), marg, total))
     });
     search.arena.walk = room;
-    let (wins, halves, marg, total) = summed?;
+    let (wins, (halves, outcomes), marg, total) = summed?;
     let total = f64::max(total, 1.0);
     let mut kept = wins.map(|wins| (wins / total, BigInt::zero()));
     for (kept, halves) in kept.iter_mut().zip(halves) {
         kept.1 = halves;
     }
-    *shares = Some(kept);
+    *shares = Some((kept, outcomes));
     let marg = marg / total;
     Ok(PegBagValue {
         win: wins[model] / total,
@@ -12053,7 +12108,8 @@ struct PegBagState<P> {
     answered_searched: Option<BagValued>,
     done: bool,
     ranked: Vec<usize>,
-    shares: Vec<ReplyShares>, // each move's, under a reply model
+    shares: Vec<ReplyShares>,          // each move's, under a reply model
+    answered_shares: Vec<ReplyShares>, // those of answered
     places: Vec<usize>,
     standing: Vec<u8>, // each move's (STAND_*), empty until one is steered
     stale: Vec<bool>,  // each answer value kept from an older pass
@@ -12080,20 +12136,21 @@ impl<P> PegBagState<P> {
     // none
     #[inline(always)]
     fn shares_of(&self, i: usize, model: usize) -> Option<f64> {
-        self.shares
-            .get(i)
-            .and_then(|wins| wins.as_ref())
-            .map(|wins| wins[model].0)
+        self.reply_shares(i).map(|(wins, _)| wins[model].0)
     }
 
     // the orders the move at i wins under a reply model, counted in halves, as
     // shares_of
     #[inline(always)]
     fn halves_of(&self, i: usize, model: usize) -> Option<BigInt> {
-        self.shares
-            .get(i)
-            .and_then(|wins| wins.as_ref())
-            .map(|wins| wins[model].1.clone())
+        self.reply_shares(i).map(|(wins, _)| wins[model].1.clone())
+    }
+
+    // the move's shares in answered, or in the pass under way if it has none
+    #[inline(always)]
+    fn reply_shares(&self, i: usize) -> Option<&MoveShares> {
+        let answered = self.answered_shares.get(i).and_then(Option::as_ref);
+        answered.or_else(|| self.shares.get(i)?.as_ref())
     }
 
     // as Default makes it, for another search, its lists emptied in place
@@ -12117,6 +12174,7 @@ impl<P> PegBagState<P> {
             ranked,
             places,
             shares,
+            answered_shares,
             standing,
             stale,
             split_order,
@@ -12138,6 +12196,7 @@ impl<P> PegBagState<P> {
         ranked.clear();
         places.clear();
         shares.clear();
+        answered_shares.clear();
         standing.clear();
         stale.clear();
         split_order.clear();
@@ -12737,8 +12796,10 @@ type ReplyAsks = [Option<bool>; REPLY_MODELS];
 
 // a move's share of the told-apart orders it wins under each reply model
 // (value_root_reply), in the models' order, with those orders counted exactly
-// in halves (a win two, a tie one); none where not valued under a reply model
-type ReplyShares = Option<[(f64, BigInt); REPLY_MODELS]>;
+// in halves (a win two, a tie one); and with replies_deepen, its outcome in
+// each group of class_orders. None where not valued under a reply model
+type ReplyShares = Option<MoveShares>;
+type MoveShares = ([(f64, BigInt); REPLY_MODELS], Vec<u8>);
 
 // an order's reply so far under a model at the opponent's turn
 // (BagSearch::reply_node): its place in its rack's moves (none yet:
@@ -12977,6 +13038,7 @@ pub struct PegBagMove {
 pub struct PegBagPass {
     pub depth: i8,
     pub moves: usize,
+    pub endgames: u64, // searched by this solve so far
     pub leader: PegBagMove,
 }
 
@@ -13540,11 +13602,12 @@ impl SplitLists {
 // rest, to f: the n's counts, the rest's counts, and how many deals give that
 // split, the product, tile by tile, of the ways to choose the n's copies of
 // it. The splits of the tiles one player cannot see into the other's rack and
-// the bag, and those of the bag into a draw and what stays, are each this
+// the bag, and those of the bag into a draw and what stays, are each this. It
+// ends early if stop says to stop
 fn each_split(
     pool: &[u8],
     n: usize,
-    walk: &mut SplitWalk,
+    (walk, stop): (&mut SplitWalk, &dyn Fn() -> bool),
     f: &mut impl FnMut(&[u8], &[u8], &BigInt),
 ) {
     let SplitWalk { cap, part, rest } = walk;
@@ -13558,6 +13621,9 @@ fn each_split(
     rest.clear();
     rest.resize(pool.len(), 0);
     infer::each_tally_of_size(pool, cap, 0, n, part, &mut |part| {
+        if stop() {
+            return;
+        }
         for (t, (&p, &taken)) in pool.iter().zip(part).enumerate() {
             rest[t] = p - taken;
         }
@@ -20712,7 +20778,7 @@ mod tests {
             super::each_split(
                 &pos.bag,
                 n,
-                &mut super::SplitWalk::new(),
+                (&mut super::SplitWalk::new(), &|| false),
                 &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways.clone())),
             );
             draws
@@ -28019,7 +28085,7 @@ mod tests {
                 super::each_split(
                     &unseen_tally,
                     opp_len,
-                    &mut super::SplitWalk::new(),
+                    (&mut super::SplitWalk::new(), &|| false),
                     &mut |opp, bag, ways| {
                         let split_draws = &own_draws[split_at];
                         split_at += 1;
@@ -28031,7 +28097,7 @@ mod tests {
                         super::each_split(
                             bag,
                             n,
-                            &mut super::SplitWalk::new(),
+                            (&mut super::SplitWalk::new(), &|| false),
                             &mut |drawn, left, draws| {
                                 let mut rack = kept.clone();
                                 for (t, &c) in (0u8..).zip(drawn) {
@@ -28165,7 +28231,7 @@ mod tests {
                 super::each_split(
                     pool,
                     n,
-                    &mut super::SplitWalk::new(),
+                    (&mut super::SplitWalk::new(), &|| false),
                     &mut |drawn, _, ways| split.push((drawn.to_vec(), ways.clone())),
                 );
                 let mut walked = Vec::new();
@@ -28282,7 +28348,7 @@ mod tests {
                 super::each_split(
                     &pos.bag,
                     n,
-                    &mut super::SplitWalk::new(),
+                    (&mut super::SplitWalk::new(), &|| false),
                     &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways.clone())),
                 );
                 for (drawn, ways) in draws {
@@ -28339,7 +28405,7 @@ mod tests {
                 super::each_split(
                     &pos.bag,
                     n.min(pos.bag_len()),
-                    &mut super::SplitWalk::new(),
+                    (&mut super::SplitWalk::new(), &|| false),
                     &mut |drawn, _, ways| draws.push((drawn.to_vec(), ways.clone())),
                 );
                 for (drawn, ways) in draws {
@@ -28536,7 +28602,7 @@ mod tests {
         super::each_split(
             &info.unseen,
             unseen - info.bag_len,
-            &mut super::SplitWalk::new(),
+            (&mut super::SplitWalk::new(), &|| false),
             &mut |rack, bag, ways| {
                 let mut rack = super::tiles_of(rack);
                 rack.extend_from_slice(&info.known);
@@ -29578,7 +29644,7 @@ mod tests {
             super::each_split(
                 &unseen_tally,
                 unknown,
-                &mut super::SplitWalk::new(),
+                (&mut super::SplitWalk::new(), &|| false),
                 &mut |drawn, _, ways| deals.push((drawn.to_vec(), ways.clone())),
             );
             let total = deals.iter().map(|(_, ways)| ways.as_f64()).sum::<f64>();
@@ -29778,7 +29844,7 @@ mod tests {
             super::each_split(
                 &unseen_tally,
                 1,
-                &mut super::SplitWalk::new(),
+                (&mut super::SplitWalk::new(), &|| false),
                 &mut |drawn, _, ways| deals.push((drawn.to_vec(), ways.clone())),
             );
             let (mut w, mut m, mut total) = (0.0, 0.0, 0.0);

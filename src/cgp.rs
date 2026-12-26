@@ -256,6 +256,32 @@ fn is_op(token: &str) -> bool {
     bytes.len() > 1 && bytes[0] == b'-' && bytes[1].is_ascii_alphabetic()
 }
 
+// the operations after a line's four fields, each with its operands
+pub(crate) fn read_ops(rest: &[&str]) -> error::Returns<Vec<(String, Vec<String>)>> {
+    let mut ops = Vec::<(String, Vec<String>)>::new();
+    if rest.first().is_some_and(|first| is_op(first)) {
+        for token in rest {
+            match token.strip_prefix('-').filter(|_| is_op(token)) {
+                Some(name) => ops.push((name.to_ascii_lowercase(), Vec::new())),
+                None => match ops.last_mut() {
+                    Some((_, operands)) => operands.push(token.to_string()),
+                    None => return Err("an operand before any operation".into()),
+                },
+            }
+        }
+    } else {
+        // the older form: each operation ends with a semicolon
+        for op in rest.join(" ").split(';') {
+            let mut words = op.split_whitespace();
+            if let Some(name) = words.next() {
+                let operands = words.map(String::from).collect();
+                ops.push((name.to_ascii_lowercase(), operands));
+            }
+        }
+    }
+    Ok(ops)
+}
+
 impl Cgp {
     // a position read from its line, of this alphabet and board
     pub fn read(
@@ -287,27 +313,7 @@ impl Cgp {
         }
         let zero_turns = zeros.parse::<u16>()?;
         let rest = tokens.collect::<Vec<_>>();
-        let mut ops = Vec::<(String, Vec<String>)>::new();
-        if rest.first().is_some_and(|first| is_op(first)) {
-            for token in rest {
-                match token.strip_prefix('-').filter(|_| is_op(token)) {
-                    Some(name) => ops.push((name.to_ascii_lowercase(), Vec::new())),
-                    None => match ops.last_mut() {
-                        Some((_, operands)) => operands.push(token.to_string()),
-                        None => return Err("an operand before any operation".into()),
-                    },
-                }
-            }
-        } else {
-            // the older form: each operation ends with a semicolon
-            for op in rest.join(" ").split(';') {
-                let mut words = op.split_whitespace();
-                if let Some(name) = words.next() {
-                    let operands = words.map(String::from).collect();
-                    ops.push((name.to_ascii_lowercase(), operands));
-                }
-            }
-        }
+        let ops = read_ops(&rest)?;
         Ok(Self {
             board,
             racks,

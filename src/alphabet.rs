@@ -151,6 +151,30 @@ impl Alphabet {
         })
     }
 
+    // the same tiles, each label of more than one letter in brackets
+    pub(crate) fn bracketed(&self) -> Self {
+        let Self::Static(x) = self;
+        let mut tiles = x.tiles.clone();
+        for tile in &mut tiles {
+            for label in [&mut tile.label, &mut tile.blank_label] {
+                if label.chars().count() > 1 && !label.starts_with('[') {
+                    *label = (&format!("[{}]", &**label)[..]).into();
+                }
+            }
+        }
+        Self::new_static(tiles)
+    }
+
+    // whether these are as many of the same tiles, at the same scores
+    pub(crate) fn is_as(&self, other: &Self) -> bool {
+        let (Self::Static(x), Self::Static(y)) = (self, other);
+        let same = |a: &Tile, b: &Tile| {
+            (&*a.label, &*a.blank_label) == (&*b.label, &*b.blank_label)
+                && (a.freq, a.score) == (b.freq, b.score)
+        };
+        x.tiles.len() == y.tiles.len() && x.tiles.iter().zip(&y.tiles).all(|(a, b)| same(a, b))
+    }
+
     #[inline(always)]
     pub fn len(&self) -> u8 {
         match self {
