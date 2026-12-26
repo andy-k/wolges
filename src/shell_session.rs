@@ -14853,6 +14853,139 @@ pub mod tests {
 
     #[test]
     #[inline]
+    fn a_given_play_takes_a_tile_the_other_rack_was_guessed_to_hold() {
+        let mut session = session();
+        for line in ["new 7", "player 1 given"] {
+            run(&mut session, line).unwrap();
+        }
+        let state = &mut session.state;
+        let left = state.bag.as_slice().to_vec();
+        state.players[1].rack.extend(left);
+        state.bag.set_from_iter(std::iter::empty());
+        run(&mut session, "play 8G AET").unwrap();
+        assert_eq!(session.state.board_tiles[111..114], [1, 5, 20]);
+    }
+
+    #[test]
+    #[inline]
+    fn winpct_answers_from_the_table_or_the_sigmoid() {
+        let mut session = session();
+        let path = std::path::PathBuf::from(format!(
+            "{}/target/shell-winpct-{}.csv",
+            env!("CARGO_MANIFEST_DIR"),
+            std::process::id()
+        ));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // with 50 tiles in the bag and 7 on each rack, won from 10 ahead, lost
+        // from 10 behind
+        std::fs::write(&path, "50,7,7,4,-10:2,10:2\n").unwrap();
+        let mut said = |bag: usize, table: Option<&std::path::Path>| {
+            let mut out = Vec::new();
+            (session.winpct((0, Some(10)), (bag, 7, 7), table, &mut out)).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let (none, held, lacked) = (said(50, None), said(50, Some(&path)), said(49, Some(&path)));
+        std::fs::remove_file(&path).unwrap();
+        for (text, from) in [(none, "sigmoid"), (held, "table"), (lacked, "sigmoid")] {
+            let lines = text.lines().collect::<Vec<_>>();
+            assert_eq!(lines.len(), 2, "{text}");
+            assert_eq!(lines[0], format!("spread 0: win% 50.0000 ({from})"));
+            assert!(lines[1].starts_with("spread 10: win% ") && lines[1].contains(from));
+        }
+        let mut out = Vec::new();
+        assert!(session.winpct_here(None, None, &mut out).is_err());
+        run(&mut session, "new 7").unwrap();
+        session.winpct_here(None, None, &mut out).unwrap();
+        assert_eq!(out, b"spread 0: win% 50.0000 (sigmoid)\n");
+    }
+
+    #[test]
+    #[inline]
+    fn sim_cutbingo_adds_no_more_plays_than_it_is_told() {
+        let mut session = small_bag_session();
+        for line in ["new 7", "rack AETAETE"] {
+            run(&mut session, line).unwrap();
+        }
+        let candidates = |session: &mut Session| {
+            run(session, "sim 1").unwrap();
+            let count = session.sim.as_mut().unwrap().sim.candidates().count();
+            run(session, "sim stop").unwrap();
+            count
+        };
+        assert!(run(&mut session, "sim cutbingo 0").is_err());
+        let plain = candidates(&mut session);
+        run(&mut session, "sim cutbingo 2").unwrap();
+        let with = candidates(&mut session);
+        assert!(plain <= with && with <= plain + 2, "{plain} {with}");
+        run(&mut session, "sim cutbingo off").unwrap();
+        assert_eq!(candidates(&mut session), plain);
+    }
+
+    #[test]
+    #[inline]
+    fn sim_fresh_counts_only_the_iterations_after_the_ones_run() {
+        let mut session = session();
+        assert!(run(&mut session, "sim fresh 2").is_err());
+        for line in [
+            "new 7",
+            "rack AETAETE",
+            "sim new --seed 3 --plies 2",
+            "sim add 8G AET",
+            "sim add exch A",
+            "sim 2",
+            "sim pause exch A",
+            "sim fresh 3",
+        ] {
+            run(&mut session, line).unwrap();
+        }
+        let sim = &mut session.sim.as_mut().unwrap().sim;
+        let counts = (sim.fresh(2).map(|(_, fresh)| fresh.objective.count())).collect::<Vec<_>>();
+        assert_eq!(counts, [3.0]);
+    }
+
+    #[test]
+    #[inline]
+    fn sim_split_values_each_candidate_over_every_deal() {
+        for (split, deals) in [("sim split 1", Some(2)), ("sim split 0", None)] {
+            let mut session = session();
+            run(&mut session, "new 7").unwrap();
+            run(&mut session, split).unwrap();
+            small_endgame(&mut session, (0, 0));
+            // seven tiles taken off leave two blanks and six As unseen: a
+            // rack, and an A or a blank in the bag
+            session.state.board_tiles[..7].fill(0);
+            for line in ["sim new --seed 1 --plies 2", "sim add pass", "sim 8"] {
+                run(&mut session, line).unwrap();
+            }
+            let sim = &mut session.sim.as_mut().unwrap().sim;
+            let rows = sim.candidates().map(|c| c.exact.map(|row| row.deals));
+            assert_eq!(rows.collect::<Vec<_>>(), [deals], "{split}");
+        }
+    }
+
+    #[test]
+    #[inline]
+    fn review_grades_by_a_sim_or_a_solve_and_says_a_challenge_failed() {
+        let mut session = session();
+        for line in ["new 7", "rack AETAETE", "play 8G AET", "challenge"] {
+            run(&mut session, line).unwrap();
+        }
+        let mut said = |sim: Option<u64>, endgame: Option<Option<f64>>| {
+            let mut out = Vec::new();
+            (session.review(sim, endgame, &mut out)).map(|()| String::from_utf8(out).unwrap())
+        };
+        let text = said(Some(2), None).unwrap();
+        assert!(text.contains("\n     sim 2: rank "), "{text}");
+        let failed = "\n     failed challenge: player 2 lost ";
+        assert!(text.contains(failed), "{text}");
+        // the bag not empty, no move is solved
+        let text = said(None, Some(None)).unwrap();
+        assert!(!text.contains("endgame: gains"), "{text}");
+        assert!(said(None, Some(Some(-1.0))).is_err());
+    }
+
+    #[test]
+    #[inline]
     fn two_dashes_are_two_tiles_where_a_tile_is_a_dash() {
         let dashed = || session_of(|rules| rules.alphabet = crate::alphabet::tests::dashed());
         let mut first = dashed();
@@ -16456,7 +16589,7 @@ pub mod tests {
     // a session with a printer, as main_shell makes one at a terminal, so that
     // a sim or an endgame typed runs in the background, and what the printer
     // says
-    pub(super) fn printing() -> (Session, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    pub fn printing() -> (Session, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         printing_of(game_config::make_english_game_config())
     }
 

@@ -774,8 +774,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Shell, ctrl_c, in_background, run_line, typed_rest, write_help};
-    use crate::shell_session::tests::session;
+    use super::{
+        File, Shell, Waiting, bang, ctrl_c, in_background, run_line, typed_rest, write_help,
+    };
+    use crate::shell_session::tests::{printing, session};
+    use crate::shell_session::{Event, Session};
 
     // a shell of no files, its lines typed at a terminal or not
     fn shell(terminal: bool) -> Shell {
@@ -788,6 +791,137 @@ mod tests {
             terminal,
             asked: false,
         }
+    }
+
+    // these lines typed at a terminal, one after another
+    fn typed(shell: &mut Shell, session: &mut Session, lines: &[&str]) {
+        for line in lines {
+            assert!(run_line(shell, session, line, true).unwrap(), "{line}");
+        }
+    }
+
+    // the job that ends next, taken in
+    fn a_job_ends(session: &mut Session) {
+        loop {
+            if let Some(Event::Done(n, spawn)) = session.next_event(None) {
+                return session.job_ended(n, spawn).unwrap();
+            }
+        }
+    }
+
+    // these lines in a file of this name, read by f, then gone
+    fn with_file<T>(name: &str, lines: &str, f: impl FnOnce(&str) -> T) -> T {
+        let dir = format!("{}/target", env!("CARGO_MANIFEST_DIR"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{dir}/shell-{name}-{}.txt", std::process::id());
+        std::fs::write(&path, lines).unwrap();
+        let read = f(&path);
+        std::fs::remove_file(&path).unwrap();
+        read
+    }
+
+    #[test]
+    fn a_setting_of_the_sims_ends_the_sim_job() {
+        let ((mut session, _), mut shell) = (printing(), shell(true));
+        let lines = ["new 7", "rack AETAETE", "sim 1000000"];
+        typed(&mut shell, &mut session, &lines);
+        assert!(session.job_running(1));
+        typed(&mut shell, &mut session, &["sim split 1"]);
+        assert!(!session.has_job(1));
+    }
+
+    #[test]
+    fn a_file_waits_for_the_sim_it_starts() {
+        let ((mut session, _), mut shell) = (printing(), shell(true));
+        typed(&mut shell, &mut session, &["new 7", "rack AETAETE"]);
+        with_file("job", "sim 1\nsim show 1\n", |path| {
+            typed(&mut shell, &mut session, &[&format!(". {path}")]);
+        });
+        let (line, _, _) = shell.next_file_line(&session).unwrap();
+        assert!(run_line(&mut shell, &mut session, &line, false).unwrap());
+        assert!(shell.next_file_line(&session).is_none(), "the file waits");
+        a_job_ends(&mut session);
+        let (line, _, number) = shell.next_file_line(&session).unwrap();
+        assert_eq!((&line[..], number), ("sim show 1", 2));
+    }
+
+    #[test]
+    fn jobs_are_waited_for_sent_back_and_killed() {
+        let ((mut session, said), mut shell) = (printing(), shell(true));
+        session.prompt_shown(true);
+        let last = || said.lock().unwrap().last().cloned().unwrap_or_default();
+        let lines = ["new 7", "rack AETAETE", "sim 1000000", "fg 9"];
+        typed(&mut shell, &mut session, &lines);
+        assert_eq!(last(), "error: no job 9\n");
+        typed(&mut shell, &mut session, &["fg 1"]);
+        assert!(matches!(shell.waiting, Some(Waiting::Fg(1))));
+        typed(&mut shell, &mut session, &["wait"]);
+        assert!(matches!(shell.waiting, Some(Waiting::Jobs)));
+        typed(&mut shell, &mut session, &["sleep -1"]);
+        assert_eq!(last(), "error: sleep SECONDS\n");
+        typed(&mut shell, &mut session, &["sleep 0"]);
+        assert!(matches!(shell.waiting, Some(Waiting::Until(_))));
+        typed(&mut shell, &mut session, &["bg"]);
+        assert_eq!(
+            last(),
+            "error: no line of a file runs to send to the background\n"
+        );
+        shell.files.push_back(File {
+            number: 9,
+            name: "f".into(),
+            lines: Vec::new(),
+            total: 0,
+            done: 0,
+            waiting: Some(Waiting::Job(1)),
+        });
+        assert!(run_line(&mut shell, &mut session, "bg", false).unwrap());
+        assert!(shell.files.front().unwrap().waiting.is_none());
+        typed(&mut shell, &mut session, &["kill 1"]);
+        assert!(!session.has_job(1));
+        typed(&mut shell, &mut session, &["kill 1"]);
+        assert_eq!(last(), "error: no job 1\n");
+    }
+
+    #[test]
+    fn timeout_stops_a_job_once_its_time_has_passed() {
+        let ((mut session, _), mut shell) = (printing(), shell(true));
+        let lines = ["new 7", "rack AETAETE", "timeout 0.01 sim 1000000"];
+        typed(&mut shell, &mut session, &lines);
+        let deadline = session.next_deadline().unwrap();
+        std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+        session.stop_late_jobs().unwrap();
+        assert!(!session.job_running(1));
+    }
+
+    #[test]
+    fn bang_says_how_the_command_ended() {
+        assert!(bang("exit 0").unwrap().success());
+        assert_eq!(bang("exit 3").unwrap().code(), Some(3));
+    }
+
+    #[test]
+    fn source_runs_every_line_of_a_file_and_of_one_it_names() {
+        let ((mut session, _), mut shell) = (printing(), shell(false));
+        let ran = with_file("inner", "play 8G AET\n", |inner| {
+            let lines = format!("new 7\nrack AETAETE\nbogus\n. {inner}\nlist\n");
+            with_file("outer", &lines, |outer| {
+                typed(&mut shell, &mut session, &[&format!(". {outer}")]);
+                let mut ran = Vec::new();
+                while let Some((line, name, number)) = shell.next_file_line(&session) {
+                    assert!(run_line(&mut shell, &mut session, &line, false).unwrap());
+                    ran.push((name.contains("inner"), number, line));
+                }
+                ran
+            })
+        });
+        let places = (ran.iter().map(|(inner, number, _)| (*inner, *number))).collect::<Vec<_>>();
+        let outer = |number: usize| (false, number);
+        assert_eq!(
+            places,
+            [outer(1), outer(2), outer(3), outer(4), (true, 1), outer(5)]
+        );
+        assert_eq!(ran[4].2, "play 8G AET");
+        assert!(session.unsaved());
     }
 
     // exit typed at a terminal while moves are unsaved asks first, and leaves
