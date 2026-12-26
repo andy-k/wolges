@@ -1209,38 +1209,38 @@ fn dawg_words<N: kwg::Node>(g: &kwg::Kwg<N>, ledger: &mut Ledger) -> error::Retu
 // g's dawg refused if it loops, by a walk that marks each node while what
 // follows it is walked: a byte a node, where the lean arm needs no word count
 fn refuse_a_loop<N: kwg::Node>(g: &kwg::Kwg<N>, ledger: &mut Ledger) -> error::Returns<Option<()>> {
-    // the nodes begun wait in a list for what follows them
-    fn visit<N: kwg::Node>(g: &kwg::Kwg<N>, mut p: i32, state: &mut [u8]) -> error::Returns<()> {
+    // each run from where it is entered, its nodes on the path (1) until it
+    // ends (2); a run left for an arc of it waits in a list
+    fn visit<N: kwg::Node>(g: &kwg::Kwg<N>, root: i32, state: &mut [u8]) -> error::Returns<()> {
+        let looped = |to| Err(format!("the word graph loops back to node {to}").into());
         let mut waiting = Vec::new();
+        let (mut from, mut p) = (root, root);
         loop {
             state[p as usize] = 1;
-            let node = g.node_in_run(p);
-            let after = if node.is_end() { 0 } else { p + 1 };
-            let mut unvisited = None;
-            for next in [node.arc_index(), after] {
-                if next > 0 {
-                    match state[next as usize] {
-                        1 => {
-                            return Err(format!("the word graph loops back to node {next}").into());
-                        }
-                        2 => {}
-                        _ => {
-                            unvisited = Some(next);
-                            break;
-                        }
+            let arc = g.node_in_run(p).arc_index();
+            if arc > 0 {
+                match state[arc as usize] {
+                    0 => {
+                        waiting.push((from, p));
+                        (from, p) = (arc, arc);
+                        continue;
                     }
+                    1 => return looped(arc),
+                    _ => {}
                 }
             }
-            if let Some(next) = unvisited {
-                waiting.push(p);
-                p = next;
-                continue;
+            // past every run that ends here
+            while g.node_in_run(p).is_end() || state[p as usize + 1] != 0 {
+                if !g.node_in_run(p).is_end() && state[p as usize + 1] == 1 {
+                    return looped(p + 1);
+                }
+                state[from as usize..=p as usize].fill(2);
+                match waiting.pop() {
+                    Some(run) => (from, p) = run,
+                    None => return Ok(()),
+                }
             }
-            state[p as usize] = 2;
-            match waiting.pop() {
-                Some(before) => p = before,
-                None => return Ok(()),
-            }
+            p += 1;
         }
     }
     if ledger.take(g.0.len()).is_none() {
