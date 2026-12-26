@@ -154,7 +154,7 @@ impl PlyMoves {
             made = score.raw();
             let strider = dim.lane(*down, *lane);
             let mut placed = 0;
-            for (i, _) in (*idx..).zip(word.iter()).filter(|&(_, &tile)| tile != 0) {
+            for (_, i) in word.iter().zip(*idx..).filter(|&(&tile, _)| tile != 0) {
                 self.squares[strider.at_in_lane(i)] += 1;
                 placed += 1;
             }
