@@ -13,8 +13,8 @@ use wolges::infer::{
 use wolges::simmer::CopyState;
 use wolges::{
     alphabet, bites, board_layout, build, census, display, endgame, equity, error, fash,
-    game_config, game_state, klv, kwg, move_filter, move_picker, movegen, play_scorer, prob, racks,
-    stats, text, win_pct,
+    game_config, game_state, klv, kwg, move_filter, move_picker, movegen, parallelism, play_scorer,
+    prob, racks, stats, text, win_pct,
 };
 
 use wolges::game_args;
@@ -1602,6 +1602,29 @@ fn lock_even_if_poisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuar
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+// the numbers from next up to end, each claimed by one thread; a thread that
+// ends with some unclaimed has failed, and leaves the others none
+struct Claims<'a> {
+    next: &'a std::sync::atomic::AtomicU64,
+    end: u64,
+}
+
+impl Claims<'_> {
+    #[inline(always)]
+    fn next(&self) -> Option<u64> {
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        (self.next)
+            .try_update(relaxed, relaxed, |i| (i < self.end).then(|| i + 1))
+            .ok()
+    }
+}
+
+impl Drop for Claims<'_> {
+    fn drop(&mut self) {
+        (self.next).fetch_max(self.end, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 // each failure is written as its thread is joined
 fn first_failure(
     threads: Vec<std::thread::ScopedJoinHandle<'_, error::Returns<()>>>,
@@ -1658,7 +1681,8 @@ fn generate_autoplay_logs<
     );
     let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
-    let num_threads = threads;
+    // the threads running: fewer than asked for if the system gives no more
+    let num_threads = &std::sync::atomic::AtomicUsize::new(threads);
 
     let num_processed_games = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(first_game));
     let end_game = first_game + num_games;
@@ -1814,9 +1838,7 @@ fn generate_autoplay_logs<
     )?;
 
     let failure = std::thread::scope(|s| {
-        let mut threads = vec![];
-
-        for _ in 0..num_threads {
+        let threads = parallelism::start(threads, || {
             let vocab = &vocab;
             let game_config = std::sync::Arc::clone(&game_config);
             let arc_klv0 = std::sync::Arc::clone(&arc_klv0);
@@ -1837,7 +1859,7 @@ fn generate_autoplay_logs<
                 std::sync::Arc::clone(&undersampling_remediation_generation_id);
             let mutexed_stuffs = std::sync::Arc::clone(&mutexed_stuffs);
             let seed = seed.clone();
-            threads.push(s.spawn(move || -> error::Returns<()> {
+            std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<()> {
                 let graphs = vocab;
                 let mut worker = Worker {
                     full_rack_map: fash::MyHashMap::default(),
@@ -1917,7 +1939,8 @@ fn generate_autoplay_logs<
 
                             while undersampling_remediation_submission
                                 .load(std::sync::atomic::Ordering::Relaxed)
-                                != num_threads as u64
+                                != num_threads.load(std::sync::atomic::Ordering::Relaxed)
+                                    as u64
                             {}
                             while undersampling_remediation_state
                                 .load(std::sync::atomic::Ordering::Relaxed)
@@ -2018,6 +2041,8 @@ fn generate_autoplay_logs<
                             }
 
 
+                            let num_threads =
+                                num_threads.load(std::sync::atomic::Ordering::Relaxed);
                             let ideal_number_of_undersampled_thread_racks = (num_threads * 32)
                                 / undersampled_thread_racks.len()
                                 * undersampled_thread_racks.len();
@@ -2370,10 +2395,15 @@ fn generate_autoplay_logs<
                     c.write_all(&batched_csv_game_buf)?;
                 }
                 Ok(())
-            }));
+            })
+        });
+        match threads {
+            Ok(threads) => {
+                num_threads.store(threads.len(), std::sync::atomic::Ordering::Relaxed);
+                first_failure(threads)
+            }
+            Err(e) => Some(e.into()),
         }
-
-        first_failure(threads)
     });
 
     if SUMMARIZE {
@@ -2448,7 +2478,6 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
     let kwg = std::sync::Arc::new(kwg);
     let seed = seed_or_random(seed.as_ref())?;
     writeln!(boxed_stdout_or_stderr(), "seed: {seed}")?;
-    let num_threads = threads;
 
     let run_identifier = format!("gilles-summary-{}", run_stamp());
 
@@ -2533,8 +2562,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         let forced_cursor = &forced_next;
         let seed = seed.clone();
         failure = std::thread::scope(|s| {
-            let mut threads = vec![];
-            for _ in 0..num_threads {
+            let threads = parallelism::start(threads, || {
                 let game_config = std::sync::Arc::clone(&game_config);
                 let arc_klv0 = std::sync::Arc::clone(&arc_klv0);
                 let arc_klv1 = std::sync::Arc::clone(&arc_klv1);
@@ -2545,7 +2573,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                 let mutexed_tick = std::sync::Arc::clone(&mutexed_tick);
                 let run_identifier = run_identifier.clone();
                 let seed = seed.clone();
-                threads.push(s.spawn(move || -> error::Returns<()> {
+                std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<()> {
                     let graphs = vocab;
                     let mut move_generator = BulkGenerator::new(&game_config, lean);
                     let mut game_state = game_state::GameState::new(&game_config);
@@ -2782,9 +2810,12 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                         }
                     }
                     Ok(())
-                }));
+                })
+            });
+            match threads {
+                Ok(threads) => first_failure(threads),
+                Err(e) => Some(e.into()),
             }
-            first_failure(threads)
         });
         if min_samples == 0 || failure.is_some() {
             break;
@@ -3900,7 +3931,7 @@ fn census_board<N: kwg::Node + Sync + Send>(
             )
             .ok();
         }
-        let mut g = shared.lock().unwrap();
+        let mut g = lock_even_if_poisoned(shared);
         let CensusSums {
             sums,
             counts,
@@ -3952,7 +3983,7 @@ fn census_board<N: kwg::Node + Sync + Send>(
             )
             .ok();
         }
-        let mut g = shared.lock().unwrap();
+        let mut g = lock_even_if_poisoned(shared);
         let CensusSums {
             sums,
             counts,
@@ -3996,33 +4027,19 @@ fn census_boards<N: kwg::Node + Sync + Send>(
 ) -> error::Returns<()> {
     let order = &BoardOrder::new(from, to, cg.board_span);
     let next_board = &std::sync::atomic::AtomicU64::new(0);
-    let failed = &std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|s| -> error::Returns<()> {
-        let handles = workers
-            .iter_mut()
-            .map(|w| {
-                s.spawn(move || -> error::Returns<()> {
-                    loop {
-                        if failed.load(std::sync::atomic::Ordering::Relaxed) {
-                            return Ok(());
-                        }
-                        let i = next_board.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= to - from {
-                            return Ok(());
-                        }
-                        if let Err(e) = census_board(cg, w, order.board(i), to, shared) {
-                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                            return Err(e);
-                        }
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        for handle in handles {
-            handle.join().unwrap()?;
+    parallelism::run_all(workers.iter_mut().map(|w| {
+        move || -> error::Returns<()> {
+            let claims = Claims {
+                next: next_board,
+                end: to - from,
+            };
+            while let Some(i) = claims.next() {
+                census_board(cg, w, order.board(i), to, shared)?;
+            }
+            Ok(())
         }
-        Ok(())
-    })
+    }))?;
+    Ok(())
 }
 
 // out, a share a thread: f(the index of a share's first, the share)
@@ -4034,17 +4051,10 @@ fn census_shares<T: Send>(
 ) -> error::Returns<()> {
     let share = out.len().div_ceil(threads.max(1)).max(1);
     let f = &f;
-    std::thread::scope(|s| {
-        let handles = out
-            .chunks_mut(share)
-            .enumerate()
-            .map(|(c, chunk)| s.spawn(move || f(c * share, chunk)))
-            .collect::<Vec<_>>();
-        for handle in handles {
-            handle.join().unwrap()?;
-        }
-        Ok(())
-    })
+    parallelism::run_all(
+        (out.chunks_mut(share).enumerate()).map(|(c, chunk)| move || f(c * share, chunk)),
+    )?;
+    Ok(())
 }
 
 // whether the tiles hold each multiset of the lattice
@@ -4333,38 +4343,25 @@ fn census_summary_bytes(
     let mut bytes = totals.into_inner().map_err(|e| e.into_error())?;
     let rows = rows_from..lat.len();
     let share = rows.len().div_ceil(threads.max(1)).max(1);
-    let shares = std::thread::scope(|s| {
-        let handles = rows
-            .step_by(share)
-            .map(|first| {
-                s.spawn(move || -> error::Returns<(Vec<u8>, usize)> {
-                    let mut out = csv::Writer::from_writer(Vec::new());
-                    let mut tally = vec![0u8; lat.num_letters()];
-                    let mut rack = String::new();
-                    let mut written = 0usize;
-                    for idx in first..(first + share).min(lat.len()) {
-                        let k = idx - from;
-                        if counts[k] == 0 {
-                            continue;
-                        }
-                        lat.unrank_into(idx, &mut tally)?;
-                        census_rack_text(alphabet, &tally, &mut rack);
-                        out.serialize((
-                            &rack,
-                            sums[k] as f64 / f64::from(equity::SCALE),
-                            counts[k],
-                        ))?;
-                        written += 1;
-                    }
-                    Ok((out.into_inner().map_err(|e| e.into_error())?, written))
-                })
-            })
-            .collect::<Vec<_>>();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
-            .collect::<error::Returns<Vec<_>>>()
-    })?;
+    let shares = parallelism::run_all(rows.step_by(share).map(|first| {
+        move || -> error::Returns<(Vec<u8>, usize)> {
+            let mut out = csv::Writer::from_writer(Vec::new());
+            let mut tally = vec![0u8; lat.num_letters()];
+            let mut rack = String::new();
+            let mut written = 0usize;
+            for idx in first..(first + share).min(lat.len()) {
+                let k = idx - from;
+                if counts[k] == 0 {
+                    continue;
+                }
+                lat.unrank_into(idx, &mut tally)?;
+                census_rack_text(alphabet, &tally, &mut rack);
+                out.serialize((&rack, sums[k] as f64 / f64::from(equity::SCALE), counts[k]))?;
+                written += 1;
+            }
+            Ok((out.into_inner().map_err(|e| e.into_error())?, written))
+        }
+    }))?;
     let mut num_rows = 0usize;
     for (share_bytes, written) in shares {
         bytes.extend_from_slice(&share_bytes);
@@ -4390,30 +4387,21 @@ fn census_leaves_csv(
         .filter(|&idx| !value[idx].is_nan())
         .collect::<Vec<_>>();
     let share = order.len().div_ceil(threads.max(1)).max(1);
-    let shares = std::thread::scope(|s| {
-        let handles = order
-            .chunks(share)
-            .map(|part| {
-                s.spawn(move || -> error::Returns<Vec<u8>> {
-                    let mut out = csv::Writer::from_writer(Vec::new());
-                    let mut tally = vec![0u8; lat.num_letters()];
-                    let mut rack = String::new();
-                    let mut text = String::new();
-                    for &idx in part {
-                        lat.unrank_into(idx, &mut tally)?;
-                        census_rack_text(alphabet, &tally, &mut rack);
-                        klv::value_text_into(value[idx], &mut text);
-                        out.serialize((&rack, &text))?;
-                    }
-                    Ok(out.into_inner().map_err(|e| e.into_error())?)
-                })
-            })
-            .collect::<Vec<_>>();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
-            .collect::<error::Returns<Vec<_>>>()
-    })?;
+    let shares = parallelism::run_all(order.chunks(share).map(|part| {
+        move || -> error::Returns<Vec<u8>> {
+            let mut out = csv::Writer::from_writer(Vec::new());
+            let mut tally = vec![0u8; lat.num_letters()];
+            let mut rack = String::new();
+            let mut text = String::new();
+            for &idx in part {
+                lat.unrank_into(idx, &mut tally)?;
+                census_rack_text(alphabet, &tally, &mut rack);
+                klv::value_text_into(value[idx], &mut text);
+                out.serialize((&rack, &text))?;
+            }
+            Ok(out.into_inner().map_err(|e| e.into_error())?)
+        }
+    }))?;
     Ok((shares.concat(), order.len()))
 }
 
@@ -4638,7 +4626,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
             wolges::movegen::Tables::Anagrams
         },
     )?;
-    let mut workers = Vec::with_capacity(num_threads);
+    let mut workers = Vec::new();
     for _ in 0..num_threads {
         workers.push(CensusWorker {
             game_state: game_state::GameState::new(&game_config),
@@ -4706,7 +4694,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         if g + 1 == gens && min_boards > 0 {
             loop {
                 let more = {
-                    let g = shared.lock().unwrap();
+                    let g = lock_even_if_poisoned(&shared);
                     let least =
                         least_full_rack_boards(&lat, &g.counts[lo - sums_from..], &base_freqs)?;
                     let more = census_more_boards(boards, least, min_boards, num_threads as u64);
@@ -4733,7 +4721,9 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
                 boards += more;
             }
         }
-        let CensusSums { sums, counts, .. } = shared.into_inner().unwrap();
+        let CensusSums { sums, counts, .. } = shared
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // the generation's table, every leave the tiles hold up to a full rack
         let (mut value, smoothed) = if completion_weights {
@@ -4914,92 +4904,82 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         let word_prob = prob::WordProbability::new(game_config.alphabet());
         let racks = full_rack_map.iter().collect::<Vec<_>>();
         let unique = std::sync::atomic::AtomicUsize::new(0);
-        let periods = std::thread::scope(|s| -> error::Returns<u64> {
-            let (racks, unique, word_prob, shard_of) = (&racks, &unique, &word_prob, &shard_of);
-            let handles = subrack_maps
-                .iter_mut()
-                .enumerate()
-                .map(|(shard, subrack_map)| {
-                    // the first thread says how far it has walked
-                    let mut tick_periods =
-                        (shard == 0 && !quiet).then_some(move_picker::Periods(tick_periods.0));
-                    s.spawn(move || -> error::Returns<u64> {
-                        let mut rack_tally = vec![0u8; num_letters];
-                        let mut full_rack_tally = vec![0u8; num_letters];
-                        let mut subrack_tally = vec![0u8; num_letters];
-                        let mut exchange_buffer = Vec::with_capacity(leave_size as usize);
-                        for (idx, &(k, fv)) in racks.iter().enumerate() {
-                            rack_tally.iter_mut().for_each(|m| *m = 0);
-                            k.iter().for_each(|&tile| rack_tally[tile as usize] += 1);
-                            full_rack_tally.clone_from(&rack_tally);
-                            generate_exchanges(&mut ExchangeEnv {
-                                found_exchange_move: |subrack_bytes: &[u8]| {
-                                    if shard_of(subrack_bytes) != shard {
-                                        return;
-                                    }
-                                    subrack_tally.iter_mut().for_each(|m| *m = 0);
-                                    subrack_bytes
-                                        .iter()
-                                        .for_each(|&tile| subrack_tally[tile as usize] += 1);
-                                    let w = word_prob.completion_draw_ways(
-                                        &full_rack_tally,
-                                        &subrack_tally,
-                                        word_prob.bag(),
+        let (racks, unique, word_prob, shard_of) = (&racks, &unique, &word_prob, &shard_of);
+        let jobs = (subrack_maps.iter_mut().enumerate()).map(|(shard, subrack_map)| {
+            // the first thread says how far it has walked
+            let mut tick_periods =
+                (shard == 0 && !quiet).then_some(move_picker::Periods(tick_periods.0));
+            move || -> error::Returns<u64> {
+                let mut rack_tally = vec![0u8; num_letters];
+                let mut full_rack_tally = vec![0u8; num_letters];
+                let mut subrack_tally = vec![0u8; num_letters];
+                let mut exchange_buffer = Vec::with_capacity(leave_size as usize);
+                for (idx, &(k, fv)) in racks.iter().enumerate() {
+                    rack_tally.iter_mut().for_each(|m| *m = 0);
+                    k.iter().for_each(|&tile| rack_tally[tile as usize] += 1);
+                    full_rack_tally.clone_from(&rack_tally);
+                    generate_exchanges(&mut ExchangeEnv {
+                        found_exchange_move: |subrack_bytes: &[u8]| {
+                            if shard_of(subrack_bytes) != shard {
+                                return;
+                            }
+                            subrack_tally.iter_mut().for_each(|m| *m = 0);
+                            subrack_bytes
+                                .iter()
+                                .for_each(|&tile| subrack_tally[tile as usize] += 1);
+                            let w = word_prob.completion_draw_ways(
+                                &full_rack_tally,
+                                &subrack_tally,
+                                word_prob.bag(),
+                            );
+                            let (add_equity, add_count) = decompose_contribution(fv, w);
+                            match subrack_map.get_mut(subrack_bytes) {
+                                Some((v, support)) => {
+                                    v.equity += add_equity;
+                                    v.count += add_count;
+                                    *support += fv.count;
+                                }
+                                None => {
+                                    subrack_map.insert(
+                                        subrack_bytes.into(),
+                                        (
+                                            Cumulate {
+                                                equity: add_equity,
+                                                count: add_count,
+                                            },
+                                            fv.count,
+                                        ),
                                     );
-                                    let (add_equity, add_count) = decompose_contribution(fv, w);
-                                    match subrack_map.get_mut(subrack_bytes) {
-                                        Some((v, support)) => {
-                                            v.equity += add_equity;
-                                            v.count += add_count;
-                                            *support += fv.count;
-                                        }
-                                        None => {
-                                            subrack_map.insert(
-                                                subrack_bytes.into(),
-                                                (
-                                                    Cumulate {
-                                                        equity: add_equity,
-                                                        count: add_count,
-                                                    },
-                                                    fv.count,
-                                                ),
-                                            );
-                                            unique.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                        }
-                                    }
-                                },
-                                rack_tally: &mut rack_tally,
-                                min_len: 0,
-                                max_len: leave_size,
-                                exchange_buffer: &mut exchange_buffer,
-                            });
-                            if let Some(tick_periods) = &mut tick_periods {
-                                let elapsed_time_secs = t0.elapsed().as_secs();
-                                if tick_periods.update(elapsed_time_secs) {
-                                    let unique =
-                                        unique.load(std::sync::atomic::Ordering::Relaxed);
-                                    writeln!(
-                                        boxed_stdout_or_stderr(),
-                                        "After {elapsed_time_secs} {}, have processed {} {} into {unique} unique {}",
-                                        text::plural(&elapsed_time_secs, "second", "seconds"),
-                                        idx + 1,
-                                        text::plural(&(idx + 1), "rack", "racks"),
-                                        text::plural(&unique, "subrack", "subracks"),
-                                    )?;
+                                    unique.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 }
                             }
+                        },
+                        rack_tally: &mut rack_tally,
+                        min_len: 0,
+                        max_len: leave_size,
+                        exchange_buffer: &mut exchange_buffer,
+                    });
+                    if let Some(tick_periods) = &mut tick_periods {
+                        let elapsed_time_secs = t0.elapsed().as_secs();
+                        if tick_periods.update(elapsed_time_secs) {
+                            let unique =
+                                unique.load(std::sync::atomic::Ordering::Relaxed);
+                            writeln!(
+                                boxed_stdout_or_stderr(),
+                                "After {elapsed_time_secs} {}, have processed {} {} into {unique} unique {}",
+                                text::plural(&elapsed_time_secs, "second", "seconds"),
+                                idx + 1,
+                                text::plural(&(idx + 1), "rack", "racks"),
+                                text::plural(&unique, "subrack", "subracks"),
+                            )?;
                         }
-                        Ok(tick_periods.map_or(0, |p| p.0))
-                    })
-                })
-                .collect::<Vec<_>>();
-            let mut periods = 0;
-            for handle in handles {
-                periods = periods.max(handle.join().unwrap()?);
+                    }
+                }
+                Ok(tick_periods.map_or(0, |p| p.0))
             }
-            Ok(periods)
-        })?;
-        tick_periods = move_picker::Periods(tick_periods.0.max(periods));
+        });
+        let periods = parallelism::run_all(jobs)?;
+        tick_periods = move_picker::Periods(periods.into_iter().fold(tick_periods.0, u64::max));
     }
     let subracks = subrack_maps.iter().map(|m| m.len()).sum::<usize>();
     writeln!(
@@ -5031,96 +5011,87 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         .map(|tile| game_config.alphabet().freq(tile))
         .collect::<Box<_>>();
     let smoothed = std::sync::atomic::AtomicU64::new(0);
-    let periods = std::thread::scope(|s| -> error::Returns<u64> {
+    let periods = {
         let (subrack_maps, smoothed, shard_of, alphabet_freqs) =
             (&subrack_maps, &smoothed, &shard_of, &alphabet_freqs);
-        let handles = ev_maps
-            .iter_mut()
-            .enumerate()
-            .map(|(shard, ev_map)| {
-                // the first thread says how far it has walked
-                let mut tick_periods =
-                    (shard == 0 && !quiet).then_some(move_picker::Periods(tick_periods.0));
-                s.spawn(move || -> error::Returns<u64> {
-                    let subrack = |bytes: &[u8]| subrack_maps[shard_of(bytes)].get(bytes);
-                    let mut alphabet_freqs = alphabet_freqs.clone();
-                    let mut rack_tally = vec![0u8; num_letters];
-                    let mut exchange_buffer = Vec::with_capacity(leave_size as usize);
-                    let mut neighbor_buffer = Vec::with_capacity(leave_size as usize + 1);
-                    let mut walked = 0u64;
-                    let mut written = Ok(());
-                    generate_exchanges(&mut ExchangeEnv {
-                        found_exchange_move: |rack_bytes: &[u8]| {
-                            walked += 1;
-                            if shard_of(rack_bytes) == shard {
-                                let mut new_v = if let Some((v, support)) = subrack(rack_bytes) {
-                                    if leave_rows || *support >= smooth_min {
-                                        v.equity / v.count as f64
-                                    } else {
-                                        // perform smoothing if there are too few samples.
-                                        f64::NAN
-                                    }
+        parallelism::run_all((ev_maps.iter_mut().enumerate()).map(|(shard, ev_map)| {
+            // the first thread says how far it has walked
+            let mut tick_periods =
+                (shard == 0 && !quiet).then_some(move_picker::Periods(tick_periods.0));
+            move || -> error::Returns<u64> {
+                let subrack = |bytes: &[u8]| subrack_maps[shard_of(bytes)].get(bytes);
+                let mut alphabet_freqs = alphabet_freqs.clone();
+                let mut rack_tally = vec![0u8; num_letters];
+                let mut exchange_buffer = Vec::with_capacity(leave_size as usize);
+                let mut neighbor_buffer = Vec::with_capacity(leave_size as usize + 1);
+                let mut walked = 0u64;
+                let mut written = Ok(());
+                generate_exchanges(&mut ExchangeEnv {
+                    found_exchange_move: |rack_bytes: &[u8]| {
+                        walked += 1;
+                        if shard_of(rack_bytes) == shard {
+                            let mut new_v = if let Some((v, support)) = subrack(rack_bytes) {
+                                if leave_rows || *support >= smooth_min {
+                                    v.equity / v.count as f64
                                 } else {
+                                    // perform smoothing if there are too few samples.
                                     f64::NAN
-                                };
-                                if new_v.is_nan() && !leave_rows {
-                                    rack_tally.iter_mut().for_each(|m| *m = 0);
-                                    rack_bytes
-                                        .iter()
-                                        .for_each(|&tile| rack_tally[tile as usize] += 1);
-                                    let mut equity = 0.0f64;
-                                    let mut count = 0u64;
-                                    // combine distinct neighbors with the few samples of self.
-                                    generate_neighbors(
-                                        &rack_tally,
-                                        0,
-                                        false,
-                                        false,
-                                        &mut neighbor_buffer,
-                                        &mut |neighbor_bytes: &[u8]| {
-                                            if let Some((v, _)) = subrack(neighbor_bytes) {
-                                                equity += v.equity;
-                                                count += v.count;
-                                            }
-                                        },
-                                    );
-                                    if count > 0 {
-                                        new_v = equity / count as f64;
-                                        smoothed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    }
                                 }
-                                ev_map.insert(rack_bytes.into(), new_v);
-                            }
-                            if let Some(tick_periods) = &mut tick_periods {
-                                let elapsed_time_secs = t0.elapsed().as_secs();
-                                if tick_periods.update(elapsed_time_secs) && written.is_ok() {
-                                    written = writeln!(
-                                        boxed_stdout_or_stderr(),
-                                        "After {elapsed_time_secs} {}, have processed {walked} {} and smoothed {}",
-                                        text::plural(&elapsed_time_secs, "second", "seconds"),
-                                        text::plural(&walked, "subrack", "subracks"),
-                                        smoothed.load(std::sync::atomic::Ordering::Relaxed),
-                                    );
+                            } else {
+                                f64::NAN
+                            };
+                            if new_v.is_nan() && !leave_rows {
+                                rack_tally.iter_mut().for_each(|m| *m = 0);
+                                rack_bytes
+                                    .iter()
+                                    .for_each(|&tile| rack_tally[tile as usize] += 1);
+                                let mut equity = 0.0f64;
+                                let mut count = 0u64;
+                                // combine distinct neighbors with the few samples of self.
+                                generate_neighbors(
+                                    &rack_tally,
+                                    0,
+                                    false,
+                                    false,
+                                    &mut neighbor_buffer,
+                                    &mut |neighbor_bytes: &[u8]| {
+                                        if let Some((v, _)) = subrack(neighbor_bytes) {
+                                            equity += v.equity;
+                                            count += v.count;
+                                        }
+                                    },
+                                );
+                                if count > 0 {
+                                    new_v = equity / count as f64;
+                                    smoothed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 }
                             }
-                        },
-                        rack_tally: &mut alphabet_freqs,
-                        min_len: 1,
-                        max_len: leave_size,
-                        exchange_buffer: &mut exchange_buffer,
-                    });
-                    written?;
-                    Ok(tick_periods.map_or(0, |p| p.0))
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut periods = 0;
-        for handle in handles {
-            periods = periods.max(handle.join().unwrap()?);
-        }
-        Ok(periods)
-    })?;
-    tick_periods = move_picker::Periods(tick_periods.0.max(periods));
+                            ev_map.insert(rack_bytes.into(), new_v);
+                        }
+                        if let Some(tick_periods) = &mut tick_periods {
+                            let elapsed_time_secs = t0.elapsed().as_secs();
+                            if tick_periods.update(elapsed_time_secs) && written.is_ok() {
+                                written = writeln!(
+                                    boxed_stdout_or_stderr(),
+                                    "After {elapsed_time_secs} {}, have processed {walked} {} and smoothed {}",
+                                    text::plural(&elapsed_time_secs, "second", "seconds"),
+                                    text::plural(&walked, "subrack", "subracks"),
+                                    smoothed.load(std::sync::atomic::Ordering::Relaxed),
+                                );
+                            }
+                        }
+                    },
+                    rack_tally: &mut alphabet_freqs,
+                    min_len: 1,
+                    max_len: leave_size,
+                    exchange_buffer: &mut exchange_buffer,
+                });
+                written?;
+                Ok(tick_periods.map_or(0, |p| p.0))
+            }
+        }))?
+    };
+    tick_periods = move_picker::Periods(periods.into_iter().fold(tick_periods.0, u64::max));
     let num_smoothed = smoothed.into_inner();
     let num_values = ev_maps.iter().map(|m| m.len()).sum::<usize>();
     let secs = t0.elapsed().as_secs();
@@ -5724,9 +5695,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     )?;
 
     let failure = std::thread::scope(|s| {
-        let mut threads = vec![];
-
-        for _thread_id in 0..num_threads {
+        let threads = parallelism::start(num_threads, || {
             let game_config = std::sync::Arc::clone(&game_config);
             let klv = std::sync::Arc::clone(&klv);
             let num_processed_games = std::sync::Arc::clone(&num_processed_games);
@@ -5736,7 +5705,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
             let completed_moves = std::sync::Arc::clone(&completed_moves);
             let mutexed_stuffs = std::sync::Arc::clone(&mutexed_stuffs);
             let seed = seed.clone();
-            threads.push(s.spawn(move || -> error::Returns<()> {
+            std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<()> {
                 let graphs = vocab;
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0; game_config.num_players() as usize];
@@ -5860,10 +5829,12 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     }
                 }
                 Ok(())
-            }));
+            })
+        });
+        match threads {
+            Ok(threads) => first_failure(threads),
+            Err(e) => Some(e.into()),
         }
-
-        first_failure(threads)
     });
 
     {
@@ -6465,20 +6436,19 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
     )?;
 
     std::thread::scope(|s| -> error::Returns<()> {
-        let mut handles = Vec::with_capacity(num_threads);
-        for _ in 0..num_threads {
-            handles.push(s.spawn(|| -> error::Returns<()> {
+        let handles = parallelism::start(num_threads, || {
+            std::thread::Builder::new().spawn_scoped(s, || -> error::Returns<()> {
+                let claims = Claims {
+                    next: &next_game,
+                    end: num_games,
+                };
                 let mut move_generator = BulkGenerator::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
                 let mut acc = win_pct::WinPctAccumulator::new();
 
                 let mut snapshots = Vec::<(usize, usize, usize, usize, i32)>::new();
-                loop {
-                    let g = next_game.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if g >= num_games {
-                        break;
-                    }
+                while let Some(g) = claims.next() {
                     let mut rng = GameRng::from_stream(&seed, g);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
@@ -6517,17 +6487,17 @@ fn generate_winpct_table<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>
                         .ok();
                     }
                 }
-                shared.lock().unwrap().merge(&acc)?;
+                lock_even_if_poisoned(&shared).merge(&acc)?;
                 Ok(())
-            }));
-        }
-        for handle in handles {
-            handle.join().unwrap()?;
-        }
+            })
+        })?;
+        parallelism::joined(handles)?;
         Ok(())
     })?;
 
-    let acc = shared.into_inner().unwrap();
+    let acc = shared
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let mut out = std::io::BufWriter::new(make_writer(out_path)?);
     acc.to_csv(&mut out)?;
@@ -6608,19 +6578,18 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     )?;
 
     std::thread::scope(|s| -> error::Returns<()> {
-        let mut handles = Vec::with_capacity(num_threads);
-        for _ in 0..num_threads {
-            handles.push(s.spawn(|| -> error::Returns<()> {
+        let handles = parallelism::start(num_threads, || {
+            std::thread::Builder::new().spawn_scoped(s, || -> error::Returns<()> {
+                let claims = Claims {
+                    next: &next_game,
+                    end: num_games,
+                };
                 let mut move_generator = BulkGenerator::new(&game_config, lean);
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
                 let mut snapshots = Vec::<(usize, usize, usize, usize, i32)>::new();
                 let mut bands = vec![WinpctBand::default(); num_bands];
-                loop {
-                    let g = next_game.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if g >= num_games {
-                        break;
-                    }
+                while let Some(g) = claims.next() {
                     let mut rng = GameRng::from_stream(&seed, g);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
@@ -6679,20 +6648,20 @@ fn generate_winpct_eval<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         .ok();
                     }
                 }
-                let mut acc = shared.lock().unwrap();
+                let mut acc = lock_even_if_poisoned(&shared);
                 for (total, band) in acc.iter_mut().zip(&bands) {
                     total.add(band);
                 }
                 Ok(())
-            }));
-        }
-        for handle in handles {
-            handle.join().unwrap()?;
-        }
+            })
+        })?;
+        parallelism::joined(handles)?;
         Ok(())
     })?;
 
-    let bands = shared.into_inner().unwrap();
+    let bands = shared
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut all = WinpctBand::default();
     for band in &bands {
         all.add(band);
@@ -7436,28 +7405,29 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let no_leave = lat.dense(0i32)?;
     let ln_binom = LnBinom::new(alphabet.num_tiles() as usize);
     let t0 = std::time::Instant::now();
-    let claimed = std::sync::atomic::AtomicUsize::new(0);
+    let claimed = std::sync::atomic::AtomicU64::new(0);
     let tick = std::sync::atomic::AtomicU64::new(0);
     let mut found =
         std::thread::scope(|s| -> error::Returns<Vec<(usize, BoardOpenness, Glance)>> {
-            let mut thread_handles = Vec::new();
-            for _ in 0..threads {
+            let handles = parallelism::start(threads, || {
                 let (game_config, klv) = (&game_config, &klv);
                 let (lat, leave, no_leave, ln_binom, claimed) =
                     (&lat, &leave, &no_leave, &ln_binom, &claimed);
                 let tick = &tick;
-                thread_handles.push(s.spawn(
+                std::thread::Builder::new().spawn_scoped(
+                    s,
                     move || -> error::Returns<Vec<(usize, BoardOpenness, Glance)>> {
+                        let claims = Claims {
+                            next: claimed,
+                            end: num_boards as u64,
+                        };
                         let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
                         let mut scratch = OpennessScratch::default();
                         let mut pool = Vec::new();
                         let mut out = Vec::new();
                         let graphs = vocab;
-                        loop {
-                            let i = claimed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            if i >= num_boards {
-                                break;
-                            }
+                        while let Some(i) = claims.next() {
+                            let i = i as usize;
                             let secs = t0.elapsed().as_secs();
                             if !quiet
                                 && tick.fetch_max(secs, std::sync::atomic::Ordering::Relaxed) < secs
@@ -7493,13 +7463,9 @@ fn board_openness<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         }
                         Ok(out)
                     },
-                ));
-            }
-            let mut found = Vec::new();
-            for handle in thread_handles {
-                found.extend(handle.join().map_err(|_| "an openness thread panicked")??);
-            }
-            Ok(found)
+                )
+            })?;
+            Ok(parallelism::joined(handles)?.concat())
         })?;
     found.sort_unstable_by_key(|&(i, ..)| i);
     let n = found.len();
@@ -8757,8 +8723,7 @@ where
         }
     });
     std::thread::scope(|s| -> error::Returns<()> {
-        let mut thread_handles = Vec::new();
-        for _ in 0..num_threads {
+        let handles = parallelism::start(num_threads, || {
             let game_config = std::sync::Arc::clone(&game_config);
             let arc_klv0 = std::sync::Arc::clone(&arc_klv0);
             let arc_klv1 = std::sync::Arc::clone(&arc_klv1);
@@ -8774,7 +8739,11 @@ where
             let bots = &bots;
             let kwg = &kwg;
             let seed = seed.clone();
-            thread_handles.push(s.spawn(move || -> error::Returns<ThreadPairs> {
+            std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<ThreadPairs> {
+                let claims = Claims {
+                    next: &claimed_pairs,
+                    end: num_game_pairs,
+                };
                 let mut generator = CompareMoveGenerator::<LEAN>::new(&game_config);
                 let mut paired = movegen::PairedHasty::default();
                 let mut filtered_movegen =
@@ -8827,12 +8796,7 @@ where
                 let mut next_carried = Carried::default();
 
                 let graphs = vocab;
-                loop {
-                    let pair_idx = claimed_pairs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if pair_idx >= num_game_pairs {
-                        break;
-                    }
-
+                while let Some(pair_idx) = claims.next() {
                     let mut rng = GameRng::from_stream(&seed, pair_idx);
                     game_state.reset_and_draw_tiles_double_ended(&game_config, &mut rng);
                     let (pair_results, pair_diverged) = if let Some(hasty) = hasty {
@@ -9058,13 +9022,12 @@ where
                     }
                 }
                 Ok((pairs, all_timed))
-            }));
-        }
+            })
+        })?;
 
         let mut pairs = Vec::new();
         let mut combined = GamePairStats::new();
-        for handle in thread_handles {
-            let (mut thread_pairs, timed) = handle.join().unwrap()?;
+        for (mut thread_pairs, timed) in parallelism::joined(handles)? {
             pairs.append(&mut thread_pairs);
             for (mine, theirs) in combined.timed.iter_mut().zip(timed) {
                 mine.0 += theirs.0;
