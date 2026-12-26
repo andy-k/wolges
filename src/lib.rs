@@ -57,6 +57,7 @@ pub mod move_picker;
 pub mod movegen;
 pub mod notation;
 pub mod opponent;
+pub mod page;
 pub mod parallelism;
 pub mod play_scorer;
 pub mod players;
