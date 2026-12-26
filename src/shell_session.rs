@@ -1680,7 +1680,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "bot [PICKER] [SETTINGS]",
-                "the side to move plays the move a bot picks, as player N bot takes PICKER and SETTINGS (hasty, the best move by equity, if not given; logged as play), challenging nothing",
+                "the side to move plays the move a bot picks, as player N bot takes PICKER and SETTINGS (hasty, the best move by equity, if not given; logged as play), challenging the last move first only if --challenge is given (a challenge is logged as challenge)",
             ),
             (
                 "challenge [WORD ...]",
@@ -5632,7 +5632,18 @@ impl Session {
             }
             Command::Move(commands::MoveCommand::Bot(bot)) => {
                 let bot = self.checked_bot(&bot.args)?;
-                let play = self.bot_move(&bot.args, &bot.files)?;
+                // it challenges the last move only where --challenge is typed
+                let asked = (line.split_whitespace())
+                    .any(|word| word == "--challenge" || word.starts_with("--challenge="));
+                let play = if asked {
+                    match self.bot_picks(&bot)? {
+                        BotPick::Play(play) => play,
+                        BotPick::Challenge(words) => return self.bot_challenges(words),
+                        BotPick::Nothing => return Err("the game is over".into()),
+                    }
+                } else {
+                    self.bot_move(&bot.args, &bot.files)?
+                };
                 let mover = self.state.turn as usize;
                 // run and logged as the move it chose, so that a replay makes
                 // the same move however the sim went
