@@ -10682,8 +10682,8 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
         // a rack left empty: the line starts where the rack would end, at a
         // coordinate, an exchange or a pass, a phony taken back, or a bonus
         if let Some(first) = tokens.first()
-            && (first.starts_with('-')
-                || first.bytes().any(|b| b.is_ascii_digit())
+            && (first.starts_with('-') && tokens.len() <= 3
+                || is_coordinate(first)
                 || ["(challenge)", "(time)", "(penalty)"].contains(first))
         {
             tokens.insert(0, "_");
@@ -10789,6 +10789,22 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
         }
     }
     Ok(moves)
+}
+
+// whether a word is a number and letters, in either order: a place in a GCG
+// line, where a rack may be of digits, and x is a sign
+fn is_coordinate(word: &str) -> bool {
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let letters = |part: &str| {
+        !part.is_empty() && part != "x" && part.bytes().all(|b| b.is_ascii_alphabetic())
+    };
+    let digits_first = word.starts_with(|c: char| c.is_ascii_digit());
+    let at = (word.find(|c: char| c.is_ascii_digit() != digits_first)).unwrap_or(word.len());
+    let (first, second) = word.split_at(at);
+    match digits_first {
+        true => number(first) && letters(second),
+        false => letters(first) && number(second),
+    }
 }
 
 // the text of a line of quote: the rest of it after quote and the spaces after
