@@ -212,7 +212,7 @@ impl Go {
             ),
             ("iterations", self.iterations.is_some() && !sim),
             ("candidates", self.candidates.is_some() && !sim),
-            ("stopcondition", self.stopcondition.is_some()),
+            ("stopcondition", self.stopcondition.is_some() && !sim),
             ("firstwin", self.firstwin),
             ("useinference", self.useinference && !sim),
             (
@@ -389,6 +389,7 @@ struct SimSearch {
     iterations: u64,
     top: usize,
     only: Vec<movegen::Play>,
+    doubt: Option<f64>, // the chance to stop at another than the best
     said_at: Duration,
 }
 
@@ -1694,6 +1695,7 @@ impl Engine {
             iterations: go.iterations.unwrap_or(u64::MAX),
             top: go.top.unwrap_or(usize::MAX),
             only,
+            doubt: (go.stopcondition).map(|percent| 1.0 - percent / 100.0),
             said_at: times.t0,
         })))
     }
@@ -1721,6 +1723,13 @@ impl Engine {
             {
                 break why;
             }
+            if let Some(doubt) = search.doubt
+                && done > 0
+                && done.is_multiple_of(move_picker::PRUNE_CADENCE)
+                && sim.leader_is_certain(doubt)
+            {
+                break "threshold";
+            }
             if done >= search.iterations {
                 break "iterations";
             }
@@ -1739,9 +1748,13 @@ impl Engine {
                 cut
             };
             let left = if late { 1 } else { search.iterations - done };
-            let (asked_for, prune) = match search.only[..] {
-                [] => (left, move_picker::Prune::Budget),
-                _ => (left, move_picker::Prune::Off),
+            let (asked_for, prune) = match search.doubt {
+                Some(doubt) => (
+                    left.min(sim.iters_to_next_look()),
+                    move_picker::Prune::Certain(doubt),
+                ),
+                None if !search.only.is_empty() => (left, move_picker::Prune::Off),
+                None => (left, move_picker::Prune::Budget),
             };
             let (made, why) = sim
                 .step::<false>(

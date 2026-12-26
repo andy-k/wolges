@@ -819,6 +819,16 @@ where
         Ok(())
     }
 
+    // whether the leader is the best, but for this chance of an error
+    pub(crate) fn leader_is_certain(&self, doubt: f64) -> bool {
+        self.engine.leader_is_certain(doubt)
+    }
+
+    // the iterations left before it may next retire a candidate
+    pub(crate) fn iters_to_next_look(&self) -> u64 {
+        self.engine.iters_to_next_look()
+    }
+
     #[inline(always)]
     pub fn iterations(&self) -> u64 {
         self.engine.iterations()
