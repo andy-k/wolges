@@ -830,7 +830,9 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let klv = std::sync::Arc::new(klv);
     let vocab =
         &wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::Anagrams)?;
-    let num_tasks = lists.len() as u64 * num_pairs;
+    let num_tasks = (lists.len() as u64)
+        .checked_mul(num_pairs)
+        .ok_or("too many pairs")?;
     let claimed = std::sync::atomic::AtomicU64::new(0);
     let finished = std::sync::atomic::AtomicU64::new(0);
     let reported_secs = std::sync::atomic::AtomicU64::new(0);
@@ -1203,7 +1205,7 @@ fn print_sim_recall(tally: &[RecallOne], a: &SimRecall) -> error::Returns<()> {
             &format!("reference best within the static top {top}"),
             ranks.partition_point(|&rank| rank <= top),
         )?;
-        top *= 2;
+        top = top.saturating_mul(2);
     }
     writeln!(
         out,
@@ -1840,7 +1842,7 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         let within = move_generator
                             .plays
                             .iter()
-                            .take_while(|m| best - m.equity.raw() <= window)
+                            .take_while(|m| best.saturating_sub(m.equity.raw()) <= window)
                             .count();
                         // the opponent's rack was dealt from the tiles the
                         // mover cannot see, whichever move the mover makes:
@@ -2473,11 +2475,13 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let vocab =
         &wolges::movegen::Vocab::new(&game_config, &kwg, wolges::movegen::Tables::Anagrams)?;
     let t0 = std::time::Instant::now();
-    let total_games = num_seeds * num_games;
+    let total_games = num_seeds.checked_mul(num_games).ok_or("too many games")?;
     let claimed = std::sync::atomic::AtomicU64::new(0);
     let tick = std::sync::atomic::AtomicU64::new(0);
     let weighed = std::sync::atomic::AtomicU64::new(0);
-    let parts = num_seeds as usize * num_bands;
+    let parts = (num_seeds as usize)
+        .checked_mul(num_bands)
+        .ok_or("too many seeds")?;
     // each part's sums, shared by the threads: exact, so in any order
     let sums = (0..parts)
         .map(|_| std::sync::Mutex::new(WithinSums::new(columns.count())))
