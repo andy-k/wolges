@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{equity, error, game_config, movegen};
+use super::{equity, error, game_config, klv, kwg, movegen, play_scorer};
 
 // note: only this representation uses -1i8 for blank-as-A (in "board" input
 // and "word" response for "action":"play"). everywhere else, use 0x81u8.
@@ -61,6 +61,16 @@ fn signed_tile(x: u8) -> i8 {
         -((x & !0x80) as i8)
     } else {
         x as i8
+    }
+}
+
+// signed_tile taken back
+#[inline(always)]
+fn placed_tile(x: i8) -> u8 {
+    if x < 0 {
+        0x80 | x.unsigned_abs()
+    } else {
+        x as u8
     }
 }
 
@@ -159,10 +169,7 @@ impl From<&JsonPlay> for movegen::Play {
                 score,
             } => {
                 // turn -1i8, -2i8 into 0x81u8, 0x82u8
-                let word_played = word
-                    .iter()
-                    .map(|&x| if x < 0 { 0x81 + !x as u8 } else { x as u8 })
-                    .collect::<Vec<u8>>();
+                let word_played = word.iter().map(|&x| placed_tile(x)).collect::<Vec<u8>>();
                 // across plays: down=false, lane=row, idx=col (0-based).
                 // down plays: down=true, lane=col, idx=row (0-based).
                 // word: 0 for play-through, 1 for A, -1 for blank-as-A.
@@ -261,6 +268,16 @@ impl Kibitzer {
         rack: &[u8],
         signed_board_tiles: &[Vec<i8>],
     ) -> error::Returns<()> {
+        self.prepare_of::<play_scorer::PlayScorer>(game_config, rack, signed_board_tiles)
+    }
+
+    #[inline(always)]
+    pub fn prepare_of<S: play_scorer::Scores>(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        rack: &[u8],
+        signed_board_tiles: &[Vec<i8>],
+    ) -> error::Returns<()> {
         let alphabet = game_config.alphabet();
         let alphabet_len_without_blank = alphabet.len() - 1;
 
@@ -313,11 +330,14 @@ impl Kibitzer {
             .reserve((expected_dim.rows as usize) * (expected_dim.cols as usize));
         for (row_num, row) in (0..).zip(signed_board_tiles.iter()) {
             for (col_num, &signed_tile) in (0..).zip(row) {
-                if signed_tile == 0 {
-                    self.board_tiles.push(0);
-                } else if signed_tile as u8 <= alphabet_len_without_blank {
-                    let tile = signed_tile as u8;
-                    self.board_tiles.push(tile);
+                // turn -1i8, -2i8 into 0x81u8, 0x82u8
+                let placed = placed_tile(signed_tile);
+                self.board_tiles.push(placed);
+                if placed == 0 {
+                    continue;
+                }
+                if alphabet.of_board(placed).is_some() {
+                    let tile = S::held_tile(placed);
                     if self.available_tally[tile as usize] > 0 {
                         self.available_tally[tile as usize] -= 1;
                     } else {
@@ -325,19 +345,6 @@ impl Kibitzer {
                             "too many tile {} (bag contains only {})",
                             tile,
                             alphabet.freq(tile),
-                        ));
-                    }
-                } else if (!signed_tile as u8) < alphabet_len_without_blank {
-                    // turn -1i8, -2i8 into 0x81u8, 0x82u8
-                    self.board_tiles.push(0x81 + !signed_tile as u8);
-                    // verify usage of blank tile
-                    if self.available_tally[0] > 0 {
-                        self.available_tally[0] -= 1;
-                    } else {
-                        return_error!(format!(
-                            "too many tile {} (bag contains only {})",
-                            0,
-                            alphabet.freq(0),
                         ));
                     }
                 } else {
@@ -357,6 +364,59 @@ impl Default for Kibitzer {
     fn default() -> Self {
         Self::new()
     }
+}
+
+// tile numbering follows alphabet order (not necessarily unicode order).
+// rack: array of numbers. 0 for blank, 1 for A.
+// board: 2D array of numbers. 0 for empty, 1 for A, -1 for blank-as-A.
+// count: maximum number of moves returned.
+// (note: equal moves are not stably sorted;
+//  different counts may tie-break the last move differently.)
+#[derive(serde::Deserialize)]
+pub struct Question {
+    pub rack: Vec<u8>,
+    #[serde(rename = "board")]
+    pub board_tiles: Vec<Vec<i8>>,
+    #[serde(rename = "count")]
+    pub max_gen: usize,
+}
+
+// the question's best moves as json
+pub fn answer<M: movegen::Moves, N: kwg::Node, L: kwg::Node>(
+    game_config: &game_config::GameConfig,
+    vocab: &movegen::Vocab<N>,
+    klv: &klv::Klv<L>,
+    question: &Question,
+) -> error::Returns<serde_json::Value> {
+    let mut kibitzer = Kibitzer::new();
+    kibitzer.prepare_of::<M::Scorer>(game_config, &question.rack, &question.board_tiles)?;
+    let mut move_generator = M::new_in(game_config);
+    move_generator.gen_best::<false, N, L>(
+        &movegen::GenMovesParams {
+            board_snapshot: &movegen::BoardSnapshot::new(
+                &kibitzer.board_tiles,
+                game_config,
+                vocab,
+                klv,
+            ),
+            rack: &question.rack,
+            max_gen: question.max_gen,
+            num_exchanges_by_this_player: 0,
+            pass_policy: movegen::PassPolicy::OnlyWhenForced,
+            dynamic_leaves: None,
+        },
+        None,
+    )?;
+    moves_json(move_generator.plays())
+}
+
+#[inline]
+pub fn moves_json(plays: &[movegen::ValuedMove]) -> error::Returns<serde_json::Value> {
+    let result = plays
+        .iter()
+        .map(|x| x.into())
+        .collect::<Vec<JsonPlayWithEquity>>();
+    Ok(serde_json::to_value(result)?)
 }
 
 #[cfg(test)]
