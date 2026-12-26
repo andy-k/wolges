@@ -178,7 +178,6 @@ fn rack_key(player: u8, rack: &[u8]) -> u64 {
     key
 }
 
-// the rack tile behind a tile on the board: a blank for a blank
 // how a stored value bounds its position's true value
 #[derive(Clone, PartialEq)]
 enum Bound {
@@ -7234,6 +7233,12 @@ where
             work_buffer.cut_short = true;
             work_buffer.pending = Some(Pending::Node(node, root));
             return Err(Box::new(LimitStopped));
+        }
+        if root
+            && table_play == NO_PLAY
+            && self.work_buffer.orders[ply].len() > usize::from(STORED_PASS)
+        {
+            table_play = self.work_buffer.root_best;
         }
         let table_first =
             table_play < PASS_PLAY && (table_play as usize) < self.work_buffer.orders[ply].len();
