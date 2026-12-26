@@ -186,7 +186,7 @@ pub struct Ending {
     normalizing: infer::Normalizing,
     normalized: bool,
     sums: Vec<f64>,
-    looked: usize, // leaves looked at for the likeliest
+    looked: usize, // leaves looked at for the likeliest, or steps of a sort
     counted: Counted,
 }
 
@@ -254,6 +254,9 @@ fn found_of(looking: &Looking, sorted: &[u8], (unseen, left): (&[u8], &mut Vec<u
     }
 }
 
+// leaves looked at between two looks at the time
+const LOOKED_AT_ONCE: usize = if cfg!(test) { 1 << 4 } else { 1 << 16 };
+
 impl Ending {
     // Inferred::of, going on till told to pause: none before it is made
     pub fn make(
@@ -297,9 +300,25 @@ impl Ending {
         pause: Option<infer::Pause<'_>>,
     ) -> bool {
         let n = n.min(made.leaves.len());
+        if n > LOOKED_AT_ONCE
+            && let Some(pause) = pause
+        {
+            if at.is_empty() {
+                at.extend(0..made.leaves.len() as u32);
+            }
+            let order = |&a: &u32, &b: &u32| made.likelier(a, b);
+            let sorted = infer::sort_in_steps(at, order, (&mut self.looked, pause));
+            if sorted {
+                at.truncate(n);
+            }
+            return sorted;
+        }
+        if n > LOOKED_AT_ONCE {
+            made.likeliest(n, at);
+            return true;
+        }
         while self.looked < made.leaves.len() && n != 0 {
-            let to = (self.looked + n.max(if cfg!(test) { 1 << 4 } else { 1 << 16 }))
-                .min(made.leaves.len());
+            let to = (self.looked + LOOKED_AT_ONCE).min(made.leaves.len());
             at.extend(self.looked as u32..to as u32);
             made.keep_likeliest(n, at);
             self.looked = to;
@@ -647,14 +666,18 @@ impl Inferred {
         self.keep_likeliest(n, at);
     }
 
+    // the order of the leaves at a and b, the likelier first, those of equal
+    // weight in the order of their tiles
+    fn likelier(&self, a: u32, b: u32) -> std::cmp::Ordering {
+        let leaves = &self.leaves;
+        let (a, b) = (a as usize, b as usize);
+        (leaves.weight(b).total_cmp(&leaves.weight(a)))
+            .then_with(|| leaves.leave(a).cmp(leaves.leave(b)))
+    }
+
     // of the leaves at, the n likeliest (all, where they are fewer), in order
     fn keep_likeliest(&self, n: usize, at: &mut Vec<u32>) {
-        let leaves = &self.leaves;
-        let order = |a: &u32, b: &u32| {
-            let (a, b) = (*a as usize, *b as usize);
-            (leaves.weight(b).total_cmp(&leaves.weight(a)))
-                .then_with(|| leaves.leave(a).cmp(leaves.leave(b)))
-        };
+        let order = |&a: &u32, &b: &u32| self.likelier(a, b);
         if n < at.len() {
             at.select_nth_unstable_by(n - 1, order);
             at.truncate(n);
