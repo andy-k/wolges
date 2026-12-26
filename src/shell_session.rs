@@ -7,9 +7,9 @@
 use crate::endgame_watch;
 use crate::streams::Streams as _;
 use crate::{
-    alphabet, census, display, endgame, equity, error, fash, game_config, game_state, infer, klv,
-    kwg, move_filter, move_picker, movegen, notation, parallelism, play_scorer, racks, simmer,
-    text, win_pct, word_anagrams,
+    alphabet, census, display, endgame, equity, error, fash, game_config, game_state, infer,
+    inferred, klv, kwg, move_filter, move_picker, movegen, notation, parallelism, play_scorer,
+    racks, simmer, text, win_pct, word_anagrams,
 };
 use rand::{RngExt, SeedableRng};
 use std::io::Write;
@@ -187,6 +187,33 @@ struct ChallengeFacts {
     named: Vec<Vec<u8>>,
     exchange: bool,
     forbidden: bool,
+    before: game_state::GameState,
+}
+
+// in points to the challenger
+struct ChallengeSide {
+    spread: f64,
+    best: f64,
+    reply: f64,
+}
+
+impl ChallengeSide {
+    fn value(&self) -> f64 {
+        self.spread + self.best - self.reply
+    }
+}
+
+// withdrawn: the move's tiles are back on its rack, known
+struct ChallengeValues {
+    stand: ChallengeSide,
+    withdrawn: ChallengeSide,
+}
+
+// a challenge naming no words is of every word it made
+enum BotPick {
+    Play(movegen::Play),
+    Challenge(Vec<String>),
+    Nothing,
 }
 
 impl ChallengeFacts {
@@ -1213,6 +1240,9 @@ pub struct Session {
     game_config: std::sync::Arc<game_config::GameConfig>,
     spare_state: std::cell::Cell<Option<game_state::GameState>>, // next deal's
     played_line: String,       // the command line a computer's play is run as
+    challenged: movegen::Play, // the move a challenge's values are of
+    challenge_tiles: Vec<u8>,  // the tiles that move placed
+    challenge_kept: infer::PackedLeaves, // those, as the leave known held
     played_words: Vec<String>, // that command's words, kept from play to play
     spare_unseen: std::cell::Cell<Vec<u8>>, // the unseen tiles last shown
     game_before: Option<Game>, // the game before the last change
@@ -1276,7 +1306,7 @@ pub struct Session {
     kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
     pause: Flag, // stops a job's step
     dropped: Flag, // a bot job's move no longer wanted
-    bot_pick: Option<movegen::Play>, // a bot job's move, once picked
+    bot_pick: Option<BotPick>, // a bot job's pick, once made
     bot_job: Option<BotJob>, // the job of the bot to move at the game's end
     bot_job_kept: Option<BotJob>, // one let go, its memory for the next
     pass_stop: Flag, // a solve's, at a pass
@@ -2266,6 +2296,11 @@ impl Session {
             game_config: std::sync::Arc::clone(game_config),
             spare_state: Default::default(),
             played_line: String::new(),
+            challenged: movegen::Play::Exchange {
+                tiles: [][..].into(),
+            },
+            challenge_tiles: Vec::new(),
+            challenge_kept: infer::PackedLeaves::new(),
             played_words: Vec::new(),
             spare_unseen: Default::default(),
             game_before: None,
@@ -3111,6 +3146,7 @@ impl Session {
         });
         self.sim_exact = other.sim_exact;
         self.sim_cut_bingo = other.sim_cut_bingo;
+        self.challenge_rule.clone_from(&other.challenge_rule);
         self.quiet = other.quiet;
         self.memory.clone_from(&other.memory);
         self.sim_memory.clone_from(&other.sim_memory);
@@ -4305,11 +4341,24 @@ impl Session {
             && self.players.iter().zip(&job.players).all(same_kind)
     }
 
-    // whether a bot is to move in the position shown, the game not over
-    fn bot_to_move(&self) -> bool {
-        self.game.is_some()
-            && self.final_scores.is_none()
-            && matches!(self.players[self.state.turn as usize], PlayerKind::Bot(_))
+    // once the game is over, the bot after the last mover
+    fn acting_bot(&self) -> Option<usize> {
+        let game = self.game.as_ref()?;
+        let acting = match self.final_scores {
+            None => self.state.turn as usize,
+            Some(_) => (game.first_turn() + game.at) % self.players.len(),
+        };
+        matches!(self.players[acting], PlayerKind::Bot(_)).then_some(acting)
+    }
+
+    fn bot_acts(&self) -> bool {
+        match self.acting_bot().map(|acting| &self.players[acting]) {
+            Some(PlayerKind::Bot(bot)) => {
+                self.final_scores.is_none()
+                    || !matches!(bot.args.challenge, move_picker::BotChallenge::Never)
+            }
+            _ => false,
+        }
     }
 
     // the game's last move shown, as goto end shows it, where it is not
@@ -4331,11 +4380,39 @@ impl Session {
     // current job; where no bot is to move there, that is kept (a job of no
     // number), so that the end is not looked at again till it changes
     fn bot_job_start(&mut self) -> error::Returns<()> {
-        let Some(game) = &self.game else {
+        let Some(mut job) = self.bot_job_record()? else {
             return Ok(());
         };
-        if !(self.players.iter()).any(|player| matches!(player, PlayerKind::Bot(_))) {
+        let at_end = (self.game.as_ref()).is_some_and(|game| game.at == game.turns.len());
+        if at_end && !self.bot_acts() {
+            self.bot_job = Some(job);
             return Ok(());
+        }
+        let mut session = self.job_session()?;
+        if let Err(err) = session.show_end() {
+            self.spares.push(session);
+            return Err(err);
+        }
+        if !session.bot_acts() {
+            self.spares.push(session);
+            self.bot_job = Some(job);
+            return Ok(());
+        }
+        let n = self.add_job(&Work::Bot, session)?;
+        job.number = Some(n);
+        self.bot_job = Some(job);
+        self.share_threads(Some(n))?;
+        self.spawn_work(n, Session::bot_job_move)
+    }
+
+    // the record of a bot job for the game's end, none where there is no game
+    // or no bot in it; made in the memory of the one let go last, if any
+    fn bot_job_record(&mut self) -> error::Returns<Option<BotJob>> {
+        let Some(game) = &self.game else {
+            return Ok(None);
+        };
+        if !(self.players.iter()).any(|player| matches!(player, PlayerKind::Bot(_))) {
+            return Ok(None);
         }
         let at_end = game.at == game.turns.len();
         let kinds = (self.players.iter()).map(|player| match player {
@@ -4343,7 +4420,6 @@ impl Session {
             PlayerKind::Given => PlayerKind::Given,
             PlayerKind::Bot(bot) => PlayerKind::Bot(std::sync::Arc::clone(bot)),
         });
-        // made in the memory of the one let go last, if any
         let mut job = match self.bot_job_kept.take() {
             Some(mut job) => {
                 job.number = None;
@@ -4366,43 +4442,26 @@ impl Session {
             job.game.at = job.game.turns.len();
             job.game.rack = None;
         }
-        if at_end && !self.bot_to_move() {
-            self.bot_job = Some(job);
-            return Ok(());
-        }
-        let mut session = self.job_session()?;
-        if let Err(err) = session.show_end() {
-            self.spares.push(session);
-            return Err(err);
-        }
-        if !session.bot_to_move() {
-            self.spares.push(session);
-            self.bot_job = Some(job);
-            return Ok(());
-        }
-        let n = self.add_job(&Work::Bot, session)?;
-        job.number = Some(n);
-        self.bot_job = Some(job);
-        self.share_threads(Some(n))?;
-        self.spawn_work(n, Session::bot_job_move)
+        Ok(Some(job))
     }
 
-    // a bot job's work: the move of the bot to move, kept in bot_pick
+    // a bot job's work: the pick of the bot that acts, kept in bot_pick
     fn bot_job_move(&mut self) -> error::Returns<()> {
         self.bot_pick = None;
-        let PlayerKind::Bot(bot) = &self.players[self.state.turn as usize] else {
+        let acting = self.acting_bot().ok_or("no bot to move")?;
+        let PlayerKind::Bot(bot) = &self.players[acting] else {
             return Err("no bot to move".into());
         };
         let bot = std::sync::Arc::clone(bot);
-        self.bot_pick = Some(self.bot_move(&bot.args, &bot.files)?);
+        self.bot_pick = Some(self.bot_picks(&bot)?);
         Ok(())
     }
 
-    // bot job n ended, let go: the move it picked, if any, played at the
-    // game's end where that is still the end it searched, and a job started
-    // for the next bot to move; with none picked (it failed), the next command
-    // typed starts another
-    fn bot_job_ended(&mut self, n: usize, picked: Option<movegen::Play>) -> error::Returns<()> {
+    // bot job n ended, let go: what it picked, if any, done at the game's end
+    // where that is still the end it searched, and a job started for the next
+    // bot to act; with none picked (it failed), the next command typed starts
+    // another
+    fn bot_job_ended(&mut self, n: usize, picked: Option<BotPick>) -> error::Returns<()> {
         let job = self.bot_job.take_if(|job| job.number == Some(n));
         self.kill_job(n)?;
         let ends_as = job.as_ref().is_some_and(|job| self.ends_as(job));
@@ -4411,23 +4470,29 @@ impl Session {
         }
         match picked {
             None => Ok(()),
-            Some(play) if ends_as => {
-                self.play_at_end(&play)?;
+            Some(pick) if ends_as => {
+                let challenged = matches!(pick, BotPick::Challenge(_));
+                self.play_at_end(pick)?;
+                // this end is done with: not looked at again till it changes
+                if self.final_scores.is_some() && (challenged || self.bot_job_kept.is_some()) {
+                    self.bot_job = self.bot_job_record()?;
+                    return Ok(());
+                }
                 self.bots_move(true)
             }
             Some(_) => self.bots_move(true),
         }
     }
 
-    // a bot's move played at the game's end, logged as its play: where an
-    // earlier move is shown, logged between a goto end and a goto back (with
-    // the rack given there given again), the move shown left as it was, only
-    // the bot's move said
-    fn play_at_end(&mut self, play: &movegen::Play) -> error::Returns<()> {
+    // a bot's pick done at the game's end, logged as its play or challenge:
+    // where an earlier move is shown, logged between a goto end and a goto back
+    // (with the rack given there given again), the move shown left as it was,
+    // only the bot's move said
+    fn play_at_end(&mut self, pick: BotPick) -> error::Returns<()> {
         let game = self.game.as_ref().ok_or("no game: new first")?;
         let shown = game.at;
         if shown == game.turns.len() {
-            return self.bot_plays(play);
+            return self.bot_does(pick);
         }
         let rack = game.rack.clone();
         let printing = std::mem::replace(&mut self.printing, false);
@@ -4435,7 +4500,7 @@ impl Session {
             session.run_one(line, &Command::Move(commands::MoveCommand::Goto { n }))
         };
         let played = goto(self, "goto end", commands::Upto::End)
-            .and_then(|()| self.bot_plays(play))
+            .and_then(|()| self.bot_does(pick))
             .and_then(|()| goto(self, &format!("goto {shown}"), commands::Upto::Move(shown)))
             .and_then(|()| match rack {
                 Some(rack) => {
@@ -4467,23 +4532,221 @@ impl Session {
         })
     }
 
+    fn bot_does(&mut self, pick: BotPick) -> error::Returns<()> {
+        match pick {
+            BotPick::Play(play) => self.bot_plays(&play),
+            BotPick::Challenge(words) => self.bot_challenges(words),
+            BotPick::Nothing => Ok(()),
+        }
+    }
+
+    // run as the challenge command it is logged as
+    fn bot_challenges(&mut self, words: Vec<String>) -> error::Returns<()> {
+        let game = self.game.as_ref().ok_or("no game: new first")?;
+        let challenger = (game.first_turn() + game.at) % self.players.len();
+        let mut line = std::mem::take(&mut self.played_line);
+        line.clear();
+        line.push_str("challenge");
+        for word in &words {
+            line.push(' ');
+            line.push_str(word);
+        }
+        let command = Command::Move(commands::MoveCommand::Challenge { words });
+        let ran = (|| {
+            writeln!(self.out(), "player {}: {line}", challenger + 1)?;
+            self.run_one(&line, &command)
+        })();
+        self.played_line = line;
+        ran
+    }
+
+    fn bot_picks(&mut self, bot: &Bot) -> error::Returns<BotPick> {
+        if let Some(words) = self.bot_challenge(&bot.args)? {
+            return Ok(BotPick::Challenge(words));
+        }
+        if self.final_scores.is_some() {
+            return Ok(BotPick::Nothing);
+        }
+        Ok(BotPick::Play(self.bot_move(&bot.args, &bot.files)?))
+    }
+
+    // the words to name: none is every word it made
+    fn bot_challenge(&mut self, bot: &move_picker::BotArgs) -> error::Returns<Option<Vec<String>>> {
+        if matches!(bot.challenge, move_picker::BotChallenge::Never) {
+            return Ok(None);
+        }
+        let players = self.players.len();
+        let Some(game) = &self.game else {
+            return Ok(None);
+        };
+        let Some(last) = game.at.checked_sub(1) else {
+            return Ok(None);
+        };
+        let challenger = (game.first_turn() + game.at) % players;
+        let maker = (game.first_turn() + last) % players;
+        if matches!(self.players[maker], PlayerKind::Bot(_))
+            || Self::challengeable(&self.game, players).is_err()
+        {
+            return Ok(None);
+        }
+        let facts = self.challenge_facts(&[])?;
+        if facts.exchange && !facts.forbidden {
+            return Ok(None);
+        }
+        let mut words = Vec::new();
+        if matches!(bot.challenge, move_picker::BotChallenge::Advantage) {
+            if facts.stands() {
+                return Ok(None);
+            }
+            if self.challenge_rule != ChallengeRule::Triple && !facts.forbidden {
+                let mut gen_moves = bot.gen_moves(&self.game_config, self.kwg()?);
+                gen_moves.tilt_by_rng(&mut self.position_seed().rng());
+                let values = self.challenge_values(&mut gen_moves, &facts, (challenger, maker))?;
+                if values.withdrawn.value() < values.stand.value() {
+                    return Ok(None);
+                }
+            }
+            let mut named = Vec::<&Vec<u8>>::new();
+            for word in &facts.invalid {
+                if !named.contains(&word) {
+                    named.push(word);
+                    let mut text = String::new();
+                    self.push_word(&mut text, word)?;
+                    words.push(text);
+                }
+            }
+        }
+        Ok(Some(words))
+    }
+
+    // a move that ended the game stands at the final spread; no reply counts 0
+    fn challenge_values(
+        &mut self,
+        gen_moves: &mut move_filter::GenMoves<'_>,
+        facts: &ChallengeFacts,
+        (challenger, maker): (usize, usize),
+    ) -> error::Returns<ChallengeValues> {
+        let game = self.game.as_ref().ok_or("no game: new first")?;
+        let last = game.at.checked_sub(1).ok_or("no move to challenge")?;
+        self.challenged.clone_from(&game.turns[last].play);
+        let mut rng = game.seed.rng();
+        let scale = f64::from(equity::SCALE);
+        let spread =
+            |challenger: i32, maker: i32| (i64::from(challenger) - i64::from(maker)) as f64 / scale;
+        let before = &facts.before;
+        let spread_before = spread(
+            before.players[challenger].score.raw(),
+            before.players[maker].score.raw(),
+        );
+        let withdrawn = self.challenge_side(gen_moves, before, challenger, spread_before, true)?;
+        let stand = match &self.final_scores {
+            Some(scores) => ChallengeSide {
+                spread: spread(scores[challenger], scores[maker]),
+                best: 0.0,
+                reply: 0.0,
+            },
+            None => {
+                let mut after = facts.before.clone();
+                after.play(&self.game_config, &mut rng, &self.challenged)?;
+                let spread_after = spread(
+                    after.players[challenger].score.raw(),
+                    after.players[maker].score.raw(),
+                );
+                self.challenge_side(gen_moves, &after, challenger, spread_after, false)?
+            }
+        };
+        Ok(ChallengeValues { stand, withdrawn })
+    }
+
+    fn challenge_side(
+        &mut self,
+        gen_moves: &mut move_filter::GenMoves<'_>,
+        state: &game_state::GameState,
+        challenger: usize,
+        spread: f64,
+        withdrawn: bool,
+    ) -> error::Returns<ChallengeSide> {
+        self.challenge_kept.clear();
+        if withdrawn {
+            match &self.challenged {
+                movegen::Play::Exchange { tiles } => {
+                    self.challenge_tiles.clear();
+                    self.challenge_tiles.extend_from_slice(tiles);
+                }
+                play => inferred::placed_tiles(play, &mut self.challenge_tiles),
+            }
+            self.challenge_kept.push(&self.challenge_tiles, 1.0)?;
+        }
+        let vocab = self.vocab()?;
+        let player = &state.players[challenger];
+        let board_snapshot =
+            &movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &vocab, &self.klv);
+        gen_moves.gen_moves(
+            &mut self.move_generator,
+            board_snapshot,
+            &player.rack,
+            player.num_exchanges,
+            1,
+            None,
+        )?;
+        let best = self.move_generator.plays.first().ok_or("no move")?;
+        let reply = if self
+            .game_config
+            .supports(game_config::Op::Inference)
+            .is_ok()
+        {
+            let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
+            infer::reply_to(
+                tables,
+                &mut self.infer_generator,
+                board_snapshot,
+                &player.rack,
+                &self.challenge_kept,
+                &best.play,
+                self.threads,
+            )?
+            .map_or(0.0, |reply| reply.mean)
+        } else {
+            0.0
+        };
+        Ok(ChallengeSide {
+            spread,
+            best: best.equity.as_f64(),
+            reply,
+        })
+    }
+
     // while the side to move is the computer's, the game is not over, and its
     // last move is shown, the computer moves, logged as its play
     fn bots_move_here(&mut self) -> error::Returns<()> {
         loop {
+            let Some(acting) = self.acting_bot() else {
+                return Ok(());
+            };
+            let PlayerKind::Bot(bot) = &self.players[acting] else {
+                return Ok(());
+            };
             let Some(game) = &self.game else {
                 return Ok(());
             };
-            let mover = self.state.turn as usize;
-            let PlayerKind::Bot(bot) = &self.players[mover] else {
-                return Ok(());
-            };
-            if self.final_scores.is_some() || game.at != game.turns.len() {
+            if game.at != game.turns.len() {
                 return Ok(());
             }
             let bot = std::sync::Arc::clone(bot);
-            let play = self.bot_move(&bot.args, &bot.files)?;
-            self.bot_plays(&play)?;
+            let over = self.final_scores.is_some();
+            // a game over has its end looked at once, till it changes
+            if over
+                && (matches!(bot.args.challenge, move_picker::BotChallenge::Never)
+                    || (self.bot_job.as_ref()).is_some_and(|job| self.ends_as(job)))
+            {
+                return Ok(());
+            }
+            let pick = self.bot_picks(&bot)?;
+            self.bot_does(pick)?;
+            if over && self.final_scores.is_some() {
+                self.bot_job = self.bot_job_record()?;
+                return Ok(());
+            }
         }
     }
 
@@ -4828,6 +5091,7 @@ impl Session {
                     words: args,
                 }) = command
                 {
+                    Self::challengeable(&self.game, self.players.len())?;
                     Some(self.challenge_facts(args)?)
                 } else {
                     None
@@ -6433,13 +6697,19 @@ impl Session {
         Ok((replay, rng))
     }
 
+    // the last move shown
+    fn last_turn(game: &Option<Game>) -> Result<&Turn, &'static str> {
+        let game = game.as_ref().ok_or("no game: new first")?;
+        let turn = game.at.checked_sub(1).map(|at| &game.turns[at]);
+        turn.ok_or("no move to challenge")
+    }
+
     // the last move, if it can be challenged: not one the game was lost on,
     // nor one taken back, nor one that stood a challenge, nor a pass or a
     // turn lost, which has nothing to challenge
     fn challengeable(game: &Option<Game>, players: usize) -> Result<&Turn, &'static str> {
+        let turn = Self::last_turn(game)?;
         let game = game.as_ref().ok_or("no game: new first")?;
-        let turn = game.at.checked_sub(1).map(|at| &game.turns[at]);
-        let turn = turn.ok_or("no move to challenge")?;
         if turn.loser().is_some() {
             return Err("the game was lost on a challenge");
         }
@@ -6463,7 +6733,7 @@ impl Session {
 
     // a move the rules forbid does not stand, whatever its words
     fn challenge_facts(&mut self, args: &[String]) -> error::Returns<ChallengeFacts> {
-        let turn = Self::challengeable(&self.game, self.players.len())?;
+        let turn = Self::last_turn(&self.game)?;
         let exchange = matches!(turn.play, movegen::Play::Exchange { .. });
         // the rules' checks, on the game as it stood before the move
         let before = self.state_before_last()?;
@@ -6519,6 +6789,7 @@ impl Session {
             named,
             exchange,
             forbidden,
+            before,
         })
     }
 
@@ -11910,7 +12181,12 @@ pub mod tests {
     #[inline]
     fn a_bot_player_moves_when_its_turn_comes_and_a_replay_adds_no_move() {
         let mut first = session();
-        for line in ["player 2 bot", "new 7", "rack AETAETE", "play 8G AT"] {
+        for line in [
+            "player 2 bot --challenge never",
+            "new 7",
+            "rack AETAETE",
+            "play 8G AT",
+        ] {
             run(&mut first, line).unwrap();
         }
         // the bot answered the typed move, logged as its play
@@ -12820,6 +13096,7 @@ pub mod tests {
                 picker: move_picker::PlayerPicker::Deft,
                 positional: Some(path.into()),
                 win_pct: Some(format!("{path}.csv").into()),
+                challenge: move_picker::BotChallenge::Always,
                 ..move_picker::BotArgs::hasty()
             };
             let line = format!("player 2 bot {}", bot.words());
