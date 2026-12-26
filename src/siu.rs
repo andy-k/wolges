@@ -434,7 +434,7 @@ struct SimRow {
     deals: Option<usize>, // every one there is, if valued over them all
     pruned: bool,
     pinned: bool,
-    plies: Vec<(f64, f64, f64, f64)>,
+    plies: Vec<(f64, f64, f64, f64)>, // those a rollout reached
 }
 
 struct SimSearch {
@@ -1934,12 +1934,12 @@ where
             }
             if times.is_past(Some(report_at)) {
                 search.said_at = times.now();
-                self.read_rows(&mut sim);
+                let plies = self.read_rows(&mut sim);
                 self.say_progress(sim.iterations(), times, say)?;
-                self.say_rows(search.top, say)?;
+                self.say_rows((search.top, plies), say)?;
             }
         };
-        self.read_rows(&mut sim);
+        let plies = self.read_rows(&mut sim);
         let iterations = sim.iterations();
         self.sim = Some(sim);
         self.last = Last::Sim;
@@ -1948,7 +1948,7 @@ where
             self.rollouts(),
             times.ms(),
         ));
-        self.say_rows(search.top, say)?;
+        self.say_rows((search.top, plies), say)?;
         let settled = iterations > 0 && self.rows.iter().all(|row| row.deals.is_some());
         if iterations <= 1 && reason != "iterations" && !settled {
             let best = self.static_best(&search.only, "the sim was cut short", say)?;
@@ -1958,9 +1958,8 @@ where
         Ok(Stepped::Done(best.transpose()?))
     }
 
-    // the candidates, the leader first
-    fn read_rows(&mut self, sim: &mut Sim<K::Moves, LEAN>) {
-        let plies = sim.listed_plies();
+    // the candidates, the leader first, and how many plies each lists
+    fn read_rows(&mut self, sim: &mut Sim<K::Moves, LEAN>) -> usize {
         let mean_and_error = |stats: &stats::Stats| {
             let count = stats.count();
             let error = match count > 0.0 {
@@ -1969,12 +1968,10 @@ where
             };
             (stats.mean(), error)
         };
-        let unreached = sim::SimPly::unreached();
         self.rows.clear();
         self.rows
             .extend((0..).zip(sim.candidates()).map(|(joined, c)| {
-                let ply = |k| {
-                    let ply = c.plies.get(k).unwrap_or(&unreached);
+                let ply = |ply: &sim::SimPly| {
                     let score = &ply.score;
                     let (mean, sd) = (score.mean(), score.standard_deviation());
                     (mean, sd, ply.bingo.mean(), score.count())
@@ -1989,7 +1986,7 @@ where
                     deals: c.exact.map(|row| row.deals),
                     pruned: matches!(c.state, sim::SimState::Pruned),
                     pinned: c.pinned,
-                    plies: (0..plies).map(ply).collect(),
+                    plies: c.plies.iter().map(ply).collect(),
                 }
             }));
         (self.rows).sort_unstable_by(|a, b| {
@@ -1998,6 +1995,7 @@ where
                 .then_with(|| b.objective.total_cmp(&a.objective))
                 .then_with(|| a.joined.cmp(&b.joined))
         });
+        sim.listed_plies()
     }
 
     fn rollouts(&self) -> f64 {
@@ -2021,8 +2019,10 @@ where
         Ok(())
     }
 
-    // the best top candidates, and any pinned
-    fn say_rows(&self, top: usize, say: &mut Say<'_>) -> Said<()> {
+    // the best top candidates, and any pinned, each with so many plies, one no
+    // rollout has reached yet as sim::SimPly::unreached
+    fn say_rows(&self, (top, plies): (usize, usize), say: &mut Say<'_>) -> Said<()> {
+        let mut text = String::new();
         for (rank, row) in self.rows.iter().enumerate() {
             if rank >= top && !row.pinned {
                 continue;
@@ -2040,15 +2040,26 @@ where
             if row.pruned {
                 line.push_str(" pruned 1");
             }
-            for (k, &(mean, sd, bingo, count)) in (1..).zip(&row.plies) {
+            let mut line = line.into_bytes();
+            for k in 0..plies {
+                let reached = row.plies.get(k);
+                let &(mean, sd, bingo, count) = reached.unwrap_or(&(0.0, 0.0, 0.0, 0.0));
+                let ply = k + 1;
+                text.clear();
                 write!(
-                    line,
-                    " ply{k}score {mean:.3} ply{k}sd {sd:.3} ply{k}bingo {:.3} ply{k}iters {count}",
+                    text,
+                    " ply{ply}score {mean:.3} ply{ply}sd {sd:.3} ply{ply}bingo {:.3} ply{ply}iters {count}",
                     bingo * 100.0
                 )
                 .ok();
+                // no ply after one not reached has a shorter text
+                let alike = if reached.is_some() { 1 } else { plies - k };
+                let more = text.len().saturating_mul(alike);
+                endgame::room_in(self.memory.as_ref(), &mut line, more)
+                    .map_err(|e| said("bad-position")(e.into()))?;
+                line.extend_from_slice(text.as_bytes());
             }
-            say(&line);
+            say(&String::from_utf8_lossy(&line));
         }
         Ok(())
     }
