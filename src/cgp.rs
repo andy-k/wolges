@@ -249,6 +249,25 @@ fn read_place(
     })
 }
 
+// the racks of a rack field, a / between them, but not one in brackets
+fn each_rack(racks: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(racks);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let mut at = 0;
+        while let Some(found) = text[at..].find(['/', '[']) {
+            let here = at + found;
+            if text[here..].starts_with('/') {
+                rest = Some(&text[here + 1..]);
+                return Some(&text[..here]);
+            }
+            at = text[here..].find(']').map_or(here + 1, |end| here + end);
+        }
+        rest = None;
+        Some(text)
+    })
+}
+
 // whether a token begins an operation: a dash and a letter (a negative number
 // has a digit after its dash)
 fn is_op(token: &str) -> bool {
@@ -299,7 +318,7 @@ impl Cgp {
             .parse(board)?
             .to_vec();
         let reader = alphabet::AlphabetReader::new_for_racks(alphabet);
-        let racks = (racks.split('/'))
+        let racks = each_rack(racks)
             .map(|rack| {
                 let mut tiles = Vec::new();
                 reader.set_word(rack, &mut tiles).map(|()| tiles)
