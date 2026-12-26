@@ -1,6 +1,5 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use wolges::game_kind::Words;
 use wolges::{endgame_watch, error, game_args, siu_driver};
 
 #[global_allocator]
@@ -25,7 +24,7 @@ struct Cli {
 
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
-    Ok(siu_driver::run::<Words, false>(
+    Ok(siu_driver::run_words(
         cli.game.make_game_config()?,
         endgame_watch::memory_limit(cli.max_memory)?,
     )?)

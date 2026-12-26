@@ -5,7 +5,7 @@
 use super::{
     endgame, error,
     game_config::GameConfig,
-    game_kind::{Arms, GameKind},
+    game_kind::{Arms, GameKind, Words},
     siu::{Engine, Next, line_in_search},
 };
 use std::io::{BufRead as _, Write as _};
@@ -62,6 +62,11 @@ where
         }
     })?;
     Ok(given)
+}
+
+// the engine of words, compiled here with what the library shares
+pub fn run_words(rules: GameConfig, memory: Option<endgame::MemoryLimit>) -> error::Returns<()> {
+    run::<Words, false>(rules, memory)
 }
 
 // the engine of a kind of game, from its first line to quit or the last

@@ -4,7 +4,7 @@
 // waits for, and the commands that run a line, kept apart from the line
 // editor that reads the lines
 
-use crate::game_kind::{Arms, GameKind};
+use crate::game_kind::{Arms, GameKind, Words};
 use crate::{endgame, error, rlhelper, shell_session, text};
 use rustyline::ExternalPrinter as _;
 use shell_session::commands::{Command, Killed};
@@ -592,6 +592,11 @@ pub struct ShellOptions {
     pub threads: Option<i64>,
     pub rules: crate::game_config::GameConfig,
     pub parts: shell_session::PresetParts,
+}
+
+// the shell of words, compiled here with what the library shares
+pub fn run_words_shell(options: ShellOptions) -> error::Returns<()> {
+    run_shell::<Words, false>(options)
 }
 
 // the shell of a kind of game, from its first prompt to its exit
