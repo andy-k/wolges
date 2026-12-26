@@ -386,7 +386,7 @@ impl<N: Node> Kwg<N> {
     // must end its run, so no walk leaves it. an empty lexicon's dawg is one
     // node; its copy stands in for the empty gaddag a classic game enters at
     // node 1.
-    #[inline]
+    #[inline(never)]
     pub(crate) fn from_pieces<Old: Node>(
         base: usize,
         len: usize,
@@ -456,26 +456,29 @@ impl<N: Node> Kwg<N> {
             reading.elts.try_reserve_exact(kwg_len.max(2))?;
         }
         let mut buf = [0u8; PIECE];
+        // out of reading, which each push would write to
+        let mut elts = std::mem::take(&mut reading.elts);
         while reading.at < len {
             let piece = &mut buf[..PIECE.min(len - reading.at)];
             read(base + reading.at, piece);
-            let from = reading.elts.len();
+            let from = elts.len();
             for node in piece.as_chunks::<4>().0 {
                 let node = u32::from_le_bytes(*node);
-                reading.elts.push(N::new(repack_node::<Old, N>(node)?));
+                elts.push(N::new(repack_node::<Old, N>(node)?));
             }
-            let nodes = &reading.elts[from..];
+            let nodes = &elts[from..];
             reading.max_arc_index = (nodes.iter()).fold(reading.max_arc_index, |most, node| {
                 most.max(node.arc_index())
             });
             reading.max_tile = reading.max_tile.max(nodes.iter().map(Node::tile).max());
             reading.at += piece.len();
             if pause.is_some_and(|pause| pause()) {
+                reading.elts = elts;
                 return Ok(None);
             }
         }
-        Self::check_nodes(&mut reading.elts, reading.max_arc_index)?;
-        Ok(Some(Kwg(std::mem::take(&mut reading.elts))))
+        Self::check_nodes(&mut elts, reading.max_arc_index)?;
+        Ok(Some(Kwg(elts)))
     }
 
     // the graph made again in place from buf, in this layout, as
