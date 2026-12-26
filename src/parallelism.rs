@@ -34,6 +34,20 @@ pub fn joined<T>(
         .collect()
 }
 
+// the job on a thread of its own, or given back where the system starts none
+#[inline]
+fn start_job<'s, T: Send + 's, F: FnOnce() -> T + Send + 's>(
+    s: &'s std::thread::Scope<'s, '_>,
+    job: F,
+) -> Result<std::thread::ScopedJoinHandle<'s, Option<T>>, Option<F>> {
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(job)));
+    let taken = std::sync::Arc::clone(&slot);
+    let take = |slot: &std::sync::Mutex<Option<F>>| slot.lock().ok().and_then(|mut job| job.take());
+    std::thread::Builder::new()
+        .spawn_scoped(s, move || take(&taken).map(|job| job()))
+        .map_err(|_| take(&slot))
+}
+
 // what the jobs make, in their order, a thread each, those the system gives no
 // thread run here; else the first error
 #[inline]
@@ -48,25 +62,32 @@ pub fn run_all<T: Send, F: FnOnce() -> error::Returns<T> + Send>(
                 here.push(job);
                 continue;
             }
-            // the job stays in the slot if its thread does not start
-            let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(job)));
-            let taken = std::sync::Arc::clone(&slot);
-            let started = std::thread::Builder::new().spawn_scoped(s, move || {
-                let job = taken.lock().ok().and_then(|mut slot| slot.take());
-                job.ok_or("a thread lost its job")?()
-            });
-            match started {
+            match start_job(s, job) {
                 Ok(handle) => handles.push(handle),
-                Err(_) => here.extend(slot.lock().ok().and_then(|mut slot| slot.take())),
+                Err(job) => here.extend(job),
             }
         }
         let here = here.into_iter().map(|job| job()).collect::<Vec<_>>();
-        let mut made = joined(handles)?;
-        for one in here {
-            made.push(one?);
-        }
-        Ok(made)
+        let made = (handles.into_iter())
+            .map(|handle| match handle.join() {
+                Ok(Some(made)) => made,
+                _ => Err("a thread panicked".into()),
+            })
+            .collect::<Vec<_>>();
+        made.into_iter().chain(here).collect()
     })
+}
+
+// the jobs run, a thread each, those the system gives no thread run here
+#[inline]
+pub(crate) fn fill_all<F: FnOnce() + Send>(jobs: impl Iterator<Item = F>) {
+    std::thread::scope(|s| {
+        for job in jobs {
+            if let Err(Some(job)) = start_job(s, job) {
+                job();
+            }
+        }
+    });
 }
 
 // the numbers from next up to end, each claimed by one thread; a thread that
