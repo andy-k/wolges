@@ -54,7 +54,7 @@ impl Place {
     // each square its word covers, on a board of dim, and the tile there
     fn squares(&self, dim: &matrix::Dim) -> error::Returns<Vec<(usize, u8, bool)>> {
         let mut squares = Vec::with_capacity(self.tiles.len());
-        for (i, &(tile, through)) in (0i8..).zip(&self.tiles) {
+        for (i, &(tile, through)) in (0..=i8::MAX).zip(&self.tiles) {
             let (row, col) = match self.down {
                 true => (self.idx.checked_add(i), Some(self.lane)),
                 false => (Some(self.lane), self.idx.checked_add(i)),

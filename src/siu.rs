@@ -3015,7 +3015,7 @@ fn place(
     } = play
     {
         let strider = game_config.board_layout().dim().lane(*down, *lane);
-        for (i, &tile) in (*idx..).zip(word.iter()) {
+        for (&tile, i) in word.iter().zip(*idx..) {
             if tile != 0 {
                 board[strider.at(i)?] = tile;
             }

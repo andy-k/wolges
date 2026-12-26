@@ -548,7 +548,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
         self.board.copy_from_slice(self.before.board_tiles);
         let dim = self.before.game_config.board_layout().dim();
         let strider = dim.lane(*down, *lane);
-        for (at, &tile) in (*idx..).zip(word.iter()) {
+        for (&tile, at) in word.iter().zip(*idx..) {
             if tile != 0 {
                 self.board[strider.at_in_lane(at)] = tile;
             }

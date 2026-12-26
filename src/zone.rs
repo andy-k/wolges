@@ -181,7 +181,7 @@ fn visit_place(
     if end < usize::from(strider.len().cast_unsigned()) {
         zone(strider.at_in_lane(end as i8));
     }
-    for (pos, &tile) in (idx..).zip(word.iter()) {
+    for (&tile, pos) in word.iter().zip(idx..) {
         if tile == 0 {
             continue;
         }
