@@ -707,7 +707,10 @@ where
     part: Option<endgame::SolvePart>, // where a limit stopped the search
     found: Vec<equity::Equity>,       // the values its searches found
     read: usize,                      // how many it has gone over again
-    paused: bool,                     // whether a search of it stopped
+    paused: bool,                     // whether it stopped, in a search or before a ply
+    // while there is a time to stop at: each ply's move picked by the
+    // generator, and its equity where it is the reply, to be given again
+    picked: Vec<(movegen::Play, Option<equity::Equity>)>,
 }
 
 // a solver kept apart from the tables it was made for (by address)
@@ -1254,6 +1257,7 @@ where
                 found: Vec::new(),
                 read: 0,
                 paused: false,
+                picked: Vec::new(),
             },
             exact_part: None,
             search_scratch: (Vec::new(), Vec::new()),
@@ -1311,7 +1315,8 @@ where
     // its deals: a rollout one stops is paused, its results not to be read,
     // and the next rollout (or value_every_deal) asked of the simmer must be
     // the same, the simmer as it left it, to go on with it as if it was never
-    // stopped, unless drop_paused lets it go
+    // stopped, unless drop_paused lets it go. A rollout is stopped between its
+    // plies too, each one the generator picked given again
     #[inline(always)]
     pub fn search_until(&mut self, until: Option<(endgame::Clock, std::time::Duration)>) {
         self.searcher.until = until;
@@ -2352,8 +2357,11 @@ where
         let searcher = &mut self.searcher;
         if !std::mem::take(&mut searcher.paused) {
             searcher.found.clear();
+            searcher.picked.clear();
         }
         searcher.read = 0;
+        // the plies picked before, and whether this call picked one more
+        let (mut picks_read, mut picked_more) = (0, false);
         // the generator starts from its state on the start board, kept the
         // first time it generated there, so it brings up only the lanes this
         // rollout changes rather than also undoing the last rollout's; not
@@ -2455,8 +2463,26 @@ where
             // candidate's, nor a pass the opponents make by choice
             let generated = ply > 0
                 && !(self.opponents_pass && self.game_state.turn != self.initial_game_state.turn);
+            let again = match generated {
+                true => self.searcher.picked.get(picks_read),
+                false => None,
+            };
+            picks_read += usize::from(generated);
+            if generated
+                && again.is_none()
+                && picked_more
+                && (self.searcher.until).is_some_and(|(clock, until)| clock() >= until)
+            {
+                self.searcher.paused = true;
+                return Ok(false);
+            }
             if ply == 0 {
                 copy_within(&self.room, &mut next_play, candidate_play);
+            } else if let Some((play, reply_equity)) = again {
+                copy_within(&self.room, &mut next_play, play);
+                if ply == 1 {
+                    self.reply_equity = *reply_equity;
+                }
             } else if self.opponents_pass && self.game_state.turn != self.initial_game_state.turn {
                 next_play = movegen::Play::Exchange {
                     tiles: [][..].into(),
@@ -2531,6 +2557,16 @@ where
                     &mut next_play,
                     &self.move_generator.plays()[0].play,
                 );
+            }
+            if generated && self.searcher.until.is_some() && picks_read > self.searcher.picked.len()
+            {
+                picked_more = true;
+                let reply_equity = self.reply_equity.filter(|_| ply == 1);
+                let mut held = movegen::Play::Exchange {
+                    tiles: [][..].into(),
+                };
+                copy_within(&self.room, &mut held, &next_play);
+                self.searcher.picked.push((held, reply_equity));
             }
             if census.is_some() {
                 let dim = game_config.board_layout().dim();
