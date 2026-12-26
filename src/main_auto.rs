@@ -12,8 +12,11 @@ use wolges::{
 
 // its counting allocator and --max-memory; its endgame watching goes unused
 #[allow(dead_code)]
-mod endgame_watch;
-mod game_args;
+use wolges::endgame_watch;
+
+#[global_allocator]
+static ALLOCATOR: endgame_watch::Counting = endgame_watch::Counting;
+use wolges::game_args;
 
 type HarvestWriter = Arc<Mutex<BufWriter<File>>>;
 type GameRng = rand_xoshiro::Xoshiro256PlusPlus;

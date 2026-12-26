@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use wolges::{error, game_config};
+use crate::{error, game_config};
 
 // the game a binary plays: a bundled preset or a preset file, and what
 // replaces each of its parts.
@@ -13,7 +13,7 @@ pub struct GameArgs {
         value_name = "NAME",
         help = "a bundled preset, by its name (english if no --preset-file)"
     )]
-    pub(crate) preset: Option<String>,
+    pub preset: Option<String>,
     #[arg(
         long,
         value_name = "FILE",
@@ -21,13 +21,13 @@ pub struct GameArgs {
         conflicts_with = "preset",
         help = "a preset file, instead of a bundled preset"
     )]
-    pub(crate) preset_file: Option<std::path::PathBuf>,
+    pub preset_file: Option<std::path::PathBuf>,
     #[arg(
         long = game_config::TILES_KEY,
         value_name = "NAME",
         help = "bundled tiles, by their name, instead of the preset's"
     )]
-    pub(crate) tiles: Option<String>,
+    pub tiles: Option<String>,
     #[arg(
         long = game_config::TILES_FILE_KEY,
         value_name = "FILE",
@@ -35,13 +35,13 @@ pub struct GameArgs {
         conflicts_with = "tiles",
         help = "a tiles file, instead of the preset's tiles"
     )]
-    pub(crate) tiles_file: Option<std::path::PathBuf>,
+    pub tiles_file: Option<std::path::PathBuf>,
     #[arg(
         long = game_config::BOARD_KEY,
         value_name = "NAME",
         help = "a bundled board, by its name, instead of the preset's"
     )]
-    pub(crate) board: Option<String>,
+    pub board: Option<String>,
     #[arg(
         long = game_config::BOARD_FILE_KEY,
         value_name = "FILE",
@@ -49,7 +49,7 @@ pub struct GameArgs {
         conflicts_with = "board",
         help = "a board file, instead of the preset's board"
     )]
-    pub(crate) board_file: Option<std::path::PathBuf>,
+    pub board_file: Option<std::path::PathBuf>,
     #[command(flatten)]
     rules: RulesArgs,
 }

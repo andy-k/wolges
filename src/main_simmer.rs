@@ -8,8 +8,11 @@ use wolges::{
 
 // its counting allocator and --max-memory; its endgame watching goes unused
 #[allow(dead_code)]
-mod endgame_watch;
-mod game_args;
+use wolges::endgame_watch;
+
+#[global_allocator]
+static ALLOCATOR: endgame_watch::Counting = endgame_watch::Counting;
+use wolges::game_args;
 
 // most of this is copied from main_endgame.
 // parsing board into Vec<Vec<i8>> then back into Vec<u8> does not make sense,

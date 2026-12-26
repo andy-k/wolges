@@ -1,8 +1,11 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
+use wolges::endgame_watch;
 use wolges::{error, text};
-mod endgame_watch;
-mod game_args;
+
+#[global_allocator]
+static ALLOCATOR: endgame_watch::Counting = endgame_watch::Counting;
+use wolges::game_args;
 mod rlhelper;
 mod shell_session;
 #[cfg(test)]

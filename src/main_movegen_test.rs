@@ -3,7 +3,7 @@
 use std::io::Write as _;
 use wolges::{alphabet, display, error, fash, game_config, klv, kwg, movegen, return_error, text};
 
-mod game_args;
+use wolges::game_args;
 
 const LEXICON_LINES: usize = 2;
 

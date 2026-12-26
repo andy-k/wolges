@@ -3,12 +3,12 @@
 // what a program that solves endgames uses to watch them: a count of the bytes
 // it holds, for --max-memory, and a listener that prints a solve's progress
 
+use crate::{endgame, error};
 use std::alloc::GlobalAlloc;
-use wolges::{endgame, error};
 
 // count every block that the program holds, as it is allocated and freed, for
 // --max-memory
-struct Counting;
+pub struct Counting;
 
 static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -73,9 +73,6 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
 // the bytes the program holds, as its allocator counts them
 #[inline(always)]
 pub fn held_bytes() -> usize {
@@ -96,7 +93,7 @@ pub fn memory_limit(gb: f64) -> error::Returns<Option<endgame::MemoryLimit>> {
     } else if gb.is_finite() && gb > 0.0 {
         let bytes = (gb * 1e9).round();
         if !(0.0..2.0f64.powi(usize::BITS as i32)).contains(&bytes) {
-            wolges::return_error!(format!("--max-memory is too large: {gb} GB"));
+            crate::return_error!(format!("--max-memory is too large: {gb} GB"));
         }
         Ok(Some(endgame::MemoryLimit {
             bytes: bytes as usize,
@@ -104,7 +101,7 @@ pub fn memory_limit(gb: f64) -> error::Returns<Option<endgame::MemoryLimit>> {
             reserved: Some(&RESERVED),
         }))
     } else {
-        wolges::return_error!("--max-memory is gigabytes, 0 or more".to_string());
+        crate::return_error!("--max-memory is gigabytes, 0 or more".to_string());
     }
 }
 

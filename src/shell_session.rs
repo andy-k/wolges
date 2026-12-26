@@ -4,9 +4,9 @@
 // themselves, which save writes out and source replays to build the same state
 // again
 
-use crate::endgame_watch;
 use rand::{RngExt, SeedableRng};
 use std::io::Write;
+use wolges::endgame_watch;
 use wolges::streams::Streams as _;
 use wolges::{
     alphabet, census, display, endgame, equity, error, fash, game_config, game_state, infer, klv,
@@ -5835,7 +5835,7 @@ impl Session {
 
     // the tiles and the board the rules played by are made of, as the options
     // the session's rules were made by name them (preset show writes them)
-    pub(crate) fn name_parts(&mut self, game: &crate::game_args::GameArgs) -> error::Returns<()> {
+    pub(crate) fn name_parts(&mut self, game: &wolges::game_args::GameArgs) -> error::Returns<()> {
         self.preset_parts = preset_parts_on(game, &self.preset_parts)?;
         Ok(())
     }
@@ -9931,7 +9931,7 @@ type PresetParts = (game_config::PartSource, game_config::PartSource);
 // their names, a file's as it names them, read from disk), else those given,
 // each replaced by its option
 fn preset_parts_on(
-    game: &crate::game_args::GameArgs,
+    game: &wolges::game_args::GameArgs,
     given: &PresetParts,
 ) -> error::Returns<PresetParts> {
     let named = |name: &str| game_config::PartSource::Name(name.to_owned());
@@ -11702,9 +11702,6 @@ pub(crate) mod tests {
         assert!(std::sync::Arc::ptr_eq(&session.game_config, &held));
         assert_eq!(log_of(&session), logged);
     }
-
-    // english jumbled: the english tiles and board under the jumbled rules, a
-    // set apart from english's
 
     // the tables built for rules are let go when the rules change, those built
     // again after the rules come back holding what tables built fresh do

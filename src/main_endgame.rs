@@ -6,8 +6,11 @@ use wolges::{
     movegen, notation, parallelism, play_scorer, text,
 };
 
-mod endgame_watch;
-mod game_args;
+use wolges::endgame_watch;
+
+#[global_allocator]
+static ALLOCATOR: endgame_watch::Counting = endgame_watch::Counting;
+use wolges::game_args;
 
 static USED_STDOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
