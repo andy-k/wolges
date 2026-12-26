@@ -14734,6 +14734,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             game_config::GameRules::Classic | game_config::GameRules::Woadwage => false,
             game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => true,
         };
+        self.working_buffer.by_score = true;
         if jumbled {
             let walk = self.working_buffer.jumbled.walk;
             self.working_buffer.jumbled.walk = JUMBLED_ONCE_PER_RACK_TILES;
@@ -14750,6 +14751,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
                 false,
             );
             self.working_buffer.jumbled.walk = walk;
+            self.working_buffer.by_score = false;
             self.working_buffer.pool.walked = walked;
             return;
         }
@@ -14765,6 +14767,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             || deltas.try_reserve(longest).is_err()
             || word.try_reserve(longest).is_err()
         {
+            self.working_buffer.by_score = false;
             self.working_buffer.pool = PoolScratch {
                 walked,
                 letters,
@@ -14807,6 +14810,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             klv::AdjustLeave::Identity,
             EquityPredicate::RejectAll,
         );
+        self.working_buffer.by_score = false;
         self.working_buffer.pool = PoolScratch {
             walked,
             letters,
@@ -15000,6 +15004,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         self.working_buffer.jumbled.walk = JUMBLED_BEST_PER_RACK_TILES;
         self.working_buffer.jumbled.window = window;
         self.working_buffer.jumbled.seen = 0;
+        self.working_buffer.by_score = true;
         self.gen_sheet_impl(
             &params,
             PlacePredicate::Dyn(&mut |down, lane, idx, word: &[u8], score: equity::Equity| {
@@ -15012,6 +15017,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             EquityPredicate::RejectAll,
             false,
         );
+        self.working_buffer.by_score = false;
         let seen = self.working_buffer.jumbled.seen;
         self.working_buffer.jumbled.window = 0..u64::MAX;
         self.working_buffer.jumbled.seen = 0;
