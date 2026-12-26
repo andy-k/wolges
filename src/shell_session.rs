@@ -2937,7 +2937,12 @@ impl Session {
                 | commands::Sim::Emptying { .. }
                 | commands::Sim::Exact { .. }
                 | commands::Sim::Split { .. }
-                | commands::Sim::CutBingo { .. } => Ok(None),
+                | commands::Sim::CutBingo { .. } => {
+                    if let Ok(n) = self.current_of(&Work::Sim) {
+                        self.kill_job(n)?;
+                    }
+                    Ok(None)
+                }
                 _ => {
                     let adds = matches!(what, commands::Sim::Add(_) | commands::Sim::Pin(_));
                     let n = match self.current_of(&Work::Sim) {
@@ -3143,6 +3148,13 @@ impl Session {
         self.names.clone_from(&other.names);
         self.public_view = other.public_view;
         self.peg.clone_from(&other.peg);
+        if self.sim_endgame != other.sim_endgame
+            || self.sim_emptying != other.sim_emptying
+            || self.sim_exact != other.sim_exact
+            || self.sim_split != other.sim_split
+        {
+            self.sim_kept = None;
+        }
         self.sim_endgame = (other.sim_endgame.as_ref()).map(|search| simmer::EndgameSearch {
             plies: search.plies,
             most_in_bag: search.most_in_bag,

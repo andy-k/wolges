@@ -551,6 +551,7 @@ pub struct ExactRow {
 // place of the generator's moves played out: plies deep, the spread at the end
 // the search finds counted; only where the bag at the decision held at most
 // most_in_bag tiles, if given
+#[derive(PartialEq)]
 pub struct EndgameSearch {
     pub plies: std::num::NonZeroU8,
     pub most_in_bag: Option<usize>,
@@ -570,6 +571,7 @@ impl EndgameSearch {
 // tiles, in a rollout: of its best moves by equity, as many as moves, the one
 // worth the most, a move emptying the bag by what follows it searched plies
 // deep, any other by its equity (pick_by_emptying_search)
+#[derive(PartialEq)]
 pub struct EmptyingSearch {
     pub moves: std::num::NonZeroUsize,
     pub plies: std::num::NonZeroU8,
