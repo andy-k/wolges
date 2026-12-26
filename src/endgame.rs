@@ -9285,6 +9285,15 @@ where
         let total = progress.class_count(class);
         let root = (class, progress.challenged_off);
         if results.play.as_ref() != Some(play) || results.outcomes.len() != total {
+            results.outcomes.clear();
+            results.leads.clear();
+            let memory = limits.memory.as_ref();
+            if room_in(memory, &mut results.outcomes, total).is_err()
+                || room_in(memory, &mut results.leads, total).is_err()
+            {
+                results.play = None;
+                return Ok(Err(Stop::Memory));
+            }
             match &mut results.play {
                 Some(held) => held.clone_from(play),
                 None => results.play = Some(play.clone()),
@@ -9337,8 +9346,13 @@ where
         order: &[u8],
         limits: &Limits,
     ) -> error::Returns<Result<PegLine, Stop>> {
+        if order.len() != progress.position.bag_size {
+            return Err("a line: no such order of the bag".into());
+        }
         let class = progress.draw_class(play);
         let root = (class, progress.challenged_off);
+        let finding = BagLimits::new(limits, None);
+        finding.may_stop.set(limits.is_limited());
         // the order's place: its split's grouped orders after those of the
         // splits before, its first group's, then its rest's
         let LineRoom {
@@ -9355,17 +9369,24 @@ where
             *bag.get_mut(tile as usize)
                 .ok_or("a line: a tile not in the game")? += 1;
         }
-        let mut place = 0;
+        let mut place = 0usize;
         let mut found = false;
         for (_, split_bag, _) in &progress.splits {
+            if let Err(e) = finding.stop_if_passed(&self.work_buffer.table) {
+                return line_stopped(Err(e), &finding);
+            }
             if split_bag == bag {
                 found = true;
                 break;
             }
-            place += class_count_of(split_bag, class);
+            place = place.saturating_add(class_count_of(split_bag, class));
         }
-        if !found || order.len() < class {
+        if !found {
             return Err("a line: no such order of the bag".into());
+        }
+        // more orders than a list can hold
+        if place.saturating_add(class_count_of(bag, class)) == usize::MAX {
+            return Ok(Err(Stop::Memory));
         }
         first.clear();
         first.resize(bag.len(), 0);
@@ -9376,6 +9397,13 @@ where
         rest.extend(bag.iter().zip(first.iter()).map(|(&b, &f)| b - f));
         place += first_group_place(bag, first, group);
         place += order_rank(&order[class..], rest, left);
+        let limits = &Limits {
+            time: (limits.time).map(|time| time.saturating_sub(finding.t0.elapsed())),
+            states: limits.states,
+            memory: limits.memory.clone(),
+            clock: limits.clock,
+            stop: limits.stop.clone(),
+        };
         let walked =
             self.with_line_search(progress, play, limits, |search, position, splits, _, _| {
                 let model = position.model.reply().unwrap_or(ADVERSARIAL);
@@ -17219,6 +17247,10 @@ where
             later: Vec::new(),
         };
         for (opp_rack, bag, _) in splits {
+            if walk.base >= at.end {
+                break;
+            }
+            self.stop_at_a_limit()?;
             let count = class_count_of(bag, class);
             let asked = walk.base < at.end && at.start < walk.base + count;
             let base = walk.base;
