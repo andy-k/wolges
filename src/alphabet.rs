@@ -104,46 +104,51 @@ impl Alphabet {
     pub fn new_static_from_text(s: &str) -> error::Returns<Self> {
         let mut tiles = Vec::new();
         for line_str in text::lines(s) {
-            let mut tokens = line_str.split_whitespace();
-            // there is minimal error handling...
-            let label = tokens.next().ok_or("not enough tokens")?.into();
-            let blank_label = tokens.next().ok_or("not enough tokens")?.into();
-            let freq = u8::from_str(tokens.next().ok_or("not enough tokens")?)?;
-            let score = i8::from_str(tokens.next().ok_or("not enough tokens")?)?;
-            let is_vowel = match u8::from_str(tokens.next().ok_or("not enough tokens")?)? {
-                0 => false,
-                1 => true,
-                _ => Err("invalid bool")?,
-            };
-            let num_alias_labels = usize::from_str(tokens.next().ok_or("not enough tokens")?)?;
-            let mut alias_labels = Vec::with_capacity(num_alias_labels);
-            for _ in 0..num_alias_labels {
-                alias_labels.push(tokens.next().ok_or("not enough tokens")?.into());
-            }
-            let num_alias_blank_labels =
-                usize::from_str(tokens.next().ok_or("not enough tokens")?)?;
-            let mut alias_blank_labels = Vec::with_capacity(num_alias_blank_labels);
-            for _ in 0..num_alias_blank_labels {
-                alias_blank_labels.push(tokens.next().ok_or("not enough tokens")?.into());
-            }
-            if tokens.next().is_some() {
-                return Err("too many tokens".into());
-            }
-            tiles.push(Tile {
-                label,
-                blank_label,
-                freq,
-                scaled_score: i32::from(score) * equity::SCALE,
-                score,
-                is_vowel,
-                alias_labels,
-                alias_blank_labels,
-            });
+            tiles.push(Self::tile_of_line(line_str).map_err(|e| format!("{line_str}: {e}"))?);
         }
         if !(1..=64).contains(&tiles.len()) {
             return Err("an alphabet has from 1 to 64 tiles".into());
         }
         Ok(Self::new_static(tiles))
+    }
+
+    // a line of a tiles file as a tile; its errors are said by the caller with
+    // the line
+    fn tile_of_line(line_str: &str) -> error::Returns<Tile> {
+        let mut tokens = line_str.split_whitespace();
+        // there is minimal error handling...
+        let label = tokens.next().ok_or("not enough tokens")?.into();
+        let blank_label = tokens.next().ok_or("not enough tokens")?.into();
+        let freq = u8::from_str(tokens.next().ok_or("not enough tokens")?)?;
+        let score = i8::from_str(tokens.next().ok_or("not enough tokens")?)?;
+        let is_vowel = match u8::from_str(tokens.next().ok_or("not enough tokens")?)? {
+            0 => false,
+            1 => true,
+            _ => Err("invalid bool")?,
+        };
+        let num_alias_labels = usize::from_str(tokens.next().ok_or("not enough tokens")?)?;
+        let mut alias_labels = Vec::with_capacity(num_alias_labels);
+        for _ in 0..num_alias_labels {
+            alias_labels.push(tokens.next().ok_or("not enough tokens")?.into());
+        }
+        let num_alias_blank_labels = usize::from_str(tokens.next().ok_or("not enough tokens")?)?;
+        let mut alias_blank_labels = Vec::with_capacity(num_alias_blank_labels);
+        for _ in 0..num_alias_blank_labels {
+            alias_blank_labels.push(tokens.next().ok_or("not enough tokens")?.into());
+        }
+        if tokens.next().is_some() {
+            return Err("too many tokens".into());
+        }
+        Ok(Tile {
+            label,
+            blank_label,
+            freq,
+            scaled_score: i32::from(score) * equity::SCALE,
+            score,
+            is_vowel,
+            alias_labels,
+            alias_blank_labels,
+        })
     }
 
     #[inline(always)]
