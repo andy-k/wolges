@@ -4503,6 +4503,14 @@ fn leave_value_of<const BAG_TERM: bool, L: kwg::Node>(
 // what a walk along a run of the word graph's nodes knows of the tiles ahead
 // of it in the run
 trait RunLetters: Copy {
+    // whether only a jumbled game's walk is given it, and when that leaves off
+    const JUMBLED: bool = false;
+
+    #[inline(always)]
+    fn stop(&self) -> Option<Stop<'_>> {
+        None
+    }
+
     // whether the run from node p on may hold a tile in candidates
     fn may_hold(self, p: u32, candidates: u64) -> bool;
 
@@ -4534,6 +4542,30 @@ trait RunLetters: Copy {
             }
             p += 1;
         }
+    }
+}
+
+// nothing of the runs, and a jumbled game's walk alone, left off where Stop
+// says so
+#[derive(Clone, Copy)]
+struct Stopping<'a>(Stop<'a>);
+
+impl RunLetters for Stopping<'_> {
+    const JUMBLED: bool = true;
+
+    #[inline(always)]
+    fn stop(&self) -> Option<Stop<'_>> {
+        Some(self.0)
+    }
+
+    #[inline(always)]
+    fn may_hold(self, _p: u32, _candidates: u64) -> bool {
+        true
+    }
+
+    #[inline(always)]
+    fn from(self, _p: u32) -> Option<u64> {
+        None
     }
 }
 
@@ -6380,6 +6412,10 @@ struct JumbledMultisets {
     budget: u64,      // blank choices a part walk has left
     designation: u32, // the current multiset's next blank choice
     stopped: Option<(u64, u32)>, // where a part walk stopped
+
+    look_at: u64,         // the multiset to look whether to ask Stop before
+    unasked: u64,         // orders gone through since Stop was asked
+    left_at: Option<u64>, // the multiset a list was left off at
 }
 
 // copied field by field, a copy into a held value made in place
@@ -6404,6 +6440,9 @@ impl Clone for JumbledMultisets {
             budget: self.budget,
             designation: self.designation,
             stopped: self.stopped,
+            look_at: self.look_at,
+            unasked: self.unasked,
+            left_at: self.left_at,
         }
     }
 
@@ -6426,6 +6465,68 @@ impl Clone for JumbledMultisets {
         self.budget = source.budget;
         self.designation = source.designation;
         self.stopped = source.stopped;
+        self.look_at = source.look_at;
+        self.unasked = source.unasked;
+        self.left_at = source.left_at;
+    }
+}
+
+// asked now and then by a walk that lists plays: whether to leave off
+type Stop<'a> = &'a dyn Fn() -> bool;
+
+// how many multisets a jumbled walk goes through between two looks whether to
+// ask Stop, and how many orders of tiles before it does
+const MULTISETS_BETWEEN_LOOKS: u64 = if cfg!(test) { 1 } else { 1 << 5 };
+const ORDERS_BETWEEN_STOPS: u64 = if cfg!(test) { 1 } else { 1 << 14 };
+
+// what is left of a span's multisets past the next look whether to ask Stop
+struct RestOfSpan<'a> {
+    at: usize,
+    end: usize,
+    look: usize, // before this one, which may be past the end
+    orders: u64, // of the multisets between two looks, at most
+    unasked: u64,
+    stop: Option<Stop<'a>>,
+    stopped: bool,
+}
+
+impl RestOfSpan<'_> {
+    #[inline(always)]
+    fn none() -> Self {
+        Self {
+            at: 0,
+            end: 0,
+            look: 0,
+            orders: 0,
+            unasked: 0,
+            stop: None,
+            stopped: false,
+        }
+    }
+
+    // the first of the next multisets, the others up to the next look in list
+    #[inline(always)]
+    fn next(&mut self, list: &mut std::ops::Range<usize>) -> Option<usize> {
+        match self.at == self.end {
+            true => None,
+            false => self.look_on(list),
+        }
+    }
+
+    #[cold]
+    fn look_on(&mut self, list: &mut std::ops::Range<usize>) -> Option<usize> {
+        self.unasked = self.unasked.saturating_add(self.orders);
+        if self.unasked >= ORDERS_BETWEEN_STOPS {
+            self.unasked = 0;
+            self.stopped = self.stop.is_some_and(|stop| stop());
+            if self.stopped {
+                return None;
+            }
+        }
+        self.look = self.at + MULTISETS_BETWEEN_LOOKS as usize;
+        *list = self.at..self.end.min(self.look);
+        self.at = list.end;
+        list.next()
     }
 }
 
@@ -6845,6 +6946,7 @@ const JUMBLED_EVERY_ARRANGEMENT: u8 = 0;
 const JUMBLED_ONCE_PER_SCORE: u8 = 1;
 const JUMBLED_ONCE_PER_RACK_TILES: u8 = 2;
 const JUMBLED_BEST_PER_RACK_TILES: u8 = 3;
+const JUMBLED_LEFT_OFF: u8 = 4; // every arrangement, Stop looked at
 
 mod jumbled_walk {
     pub trait Sealed {}
@@ -7148,6 +7250,9 @@ impl JumbledMultisets {
             budget: u64::MAX,
             designation: 0,
             stopped: None,
+            look_at: 0,
+            unasked: 0,
+            left_at: None,
         }
     }
 
@@ -7195,6 +7300,9 @@ impl JumbledMultisets {
         self.budget = u64::MAX;
         self.designation = 0;
         self.stopped = None;
+        self.look_at = 0;
+        self.unasked = 0;
+        self.left_at = None;
     }
 
     // a new generation's rack: no set of forced letters is kept
@@ -7280,6 +7388,49 @@ impl JumbledMultisets {
         }
     }
 
+    // a span's list that reaches the next look, or begins before the window,
+    // counted in seen and cut to the multisets up to the look: the rest of it
+    #[cold]
+    fn look_in<'a>(
+        &mut self,
+        list: &mut std::ops::Range<usize>,
+        num_played: u8,
+        stop: Option<Stop<'a>>,
+    ) -> RestOfSpan<'a> {
+        let all = list.len() as u64;
+        self.trim(list);
+        self.seen += all;
+        if list.start == list.end {
+            return RestOfSpan::none();
+        }
+        let from = self.seen - list.len() as u64;
+        // a list gone on with looks once it has gone somewhere
+        self.look_at = (self.look_at).max(self.window.start + MULTISETS_BETWEEN_LOOKS);
+        let look = list.start + self.look_at.saturating_sub(from) as usize;
+        let end = list.end;
+        list.end = end.min(look);
+        RestOfSpan {
+            at: list.end,
+            end,
+            look,
+            orders: (1..=u64::from(num_played)).fold(MULTISETS_BETWEEN_LOOKS, u64::saturating_mul),
+            unasked: self.unasked,
+            stop,
+            stopped: false,
+        }
+    }
+
+    // after such a span: where the next look is, and whether it was left off
+    #[cold]
+    fn looked_in(&mut self, rest: &RestOfSpan<'_>) -> bool {
+        self.unasked = rest.unasked;
+        self.look_at = self.seen + rest.look.saturating_sub(rest.end) as u64;
+        if rest.stopped {
+            self.left_at = Some(self.seen - (rest.end - rest.at) as u64);
+        }
+        rest.stopped
+    }
+
     // a list's multisets out of the window taken off its ends: how many there
     // were before it and after
     #[inline]
@@ -7328,29 +7479,56 @@ fn gen_jumbled_place_moves<
             gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_EVERY_ARRANGEMENT, _, _, _>(
                 params,
                 single_tile_plays,
-                opening,
+                (opening, None),
             )
         }
         JUMBLED_ONCE_PER_SCORE => {
             gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_ONCE_PER_SCORE, _, _, _>(
                 params,
                 single_tile_plays,
-                opening,
+                (opening, None),
             )
         }
         JUMBLED_BEST_PER_RACK_TILES => {
             gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_BEST_PER_RACK_TILES, _, _, _>(
                 params,
                 single_tile_plays,
-                opening,
+                (opening, None),
             )
         }
         _ => gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_ONCE_PER_RACK_TILES, _, _, _>(
             params,
             single_tile_plays,
-            opening,
+            (opening, None),
         ),
     }
+}
+
+// gen_jumbled_place_moves of a list that stop may leave off
+#[inline]
+fn gen_jumbled_place_moves_until<
+    'a,
+    const BAG_TERM: bool,
+    CallbackType: FnMut(i8, &[u8], i32, i32) -> i32,
+    N: kwg::Node,
+    L: kwg::Node,
+>(
+    params: &'a mut GenPlaceMovesParams<'a, CallbackType, N, L>,
+    single_tile_plays: bool,
+    opening: Option<bool>,
+    stop: Option<Stop<'_>>,
+) {
+    if params.jumbled.splits.out_of_memory
+        || stops_walk(params.threshold)
+        || params.jumbled.left_at.is_some()
+    {
+        return;
+    }
+    gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_LEFT_OFF, _, _, _>(
+        params,
+        single_tile_plays,
+        (opening, stop),
+    );
 }
 
 struct Collect<'a, N: kwg::Node> {
@@ -7517,7 +7695,7 @@ fn gen_jumbled_place_moves_walk<
 >(
     params: &'a mut GenPlaceMovesParams<'a, CallbackType, N, L>,
     single_tile_plays: bool,
-    opening: Option<bool>,
+    (opening, stop): (Option<bool>, Option<Stop<'_>>),
 ) {
     // sorted_squares holds the squares by weight, highest first;
     // perpendicular_from is by place, to the span's end.
@@ -8407,7 +8585,10 @@ fn gen_jumbled_place_moves_walk<
                         _ => {}
                     }
                     let mut fixed = 0i32;
-                    if WALK != JUMBLED_EVERY_ARRANGEMENT && !list.is_empty() {
+                    if WALK != JUMBLED_EVERY_ARRANGEMENT
+                        && WALK != JUMBLED_LEFT_OFF
+                        && !list.is_empty()
+                    {
                         let mut word_multiplier = 1i32;
                         let mut perpendicular = 0i32;
                         for idx in idx_l..=idx_r {
@@ -8490,7 +8671,21 @@ fn gen_jumbled_place_moves_walk<
                                 || through > idx_r
                                 || env.params.board_strip[through as usize] != 0
                         });
-                    for which in list {
+                    // a span done before the next look at Stop is only counted
+                    let mut rest = RestOfSpan::none();
+                    if WALK == JUMBLED_LEFT_OFF {
+                        let jumbled = &mut env.params.jumbled;
+                        let seen = jumbled.seen + list.len() as u64;
+                        if seen <= jumbled.look_at {
+                            jumbled.seen = seen;
+                        } else {
+                            rest = jumbled.look_in(&mut list, num_played, stop);
+                        }
+                    }
+                    while let Some(which) = match WALK {
+                        JUMBLED_LEFT_OFF => list.next().or_else(|| rest.next(&mut list)),
+                        _ => list.next(),
+                    } {
                         let at = env.params.jumbled.by_size[which];
                         if WALK == JUMBLED_BEST_PER_RACK_TILES {
                             let seen = env.params.jumbled.seen;
@@ -8614,7 +8809,7 @@ fn gen_jumbled_place_moves_walk<
                                 continue;
                             }
                         }
-                        if WALK != JUMBLED_EVERY_ARRANGEMENT {
+                        if WALK != JUMBLED_EVERY_ARRANGEMENT && WALK != JUMBLED_LEFT_OFF {
                             walk_splits::<BAG_TERM, WALK, _, _, _>(&mut env, at, fixed);
                             if stops_walk(env.params.threshold) {
                                 return;
@@ -8659,6 +8854,12 @@ fn gen_jumbled_place_moves_walk<
                     }
                     if WALK == JUMBLED_BEST_PER_RACK_TILES {
                         env.params.jumbled.seen += after;
+                    }
+                    if WALK == JUMBLED_LEFT_OFF
+                        && rest.stop.is_some()
+                        && env.params.jumbled.looked_in(&rest)
+                    {
+                        return;
                     }
                 }
                 let next = idx_r + 1;
@@ -8712,6 +8913,15 @@ fn gen_place_moves_lean<
     left_bounds: &'a [i32],
     runs: R,
 ) {
+    if R::JUMBLED {
+        let stop = runs.stop();
+        return gen_jumbled_place_moves_until::<BAG_TERM, _, _, _>(
+            params,
+            single_tile_plays,
+            None,
+            stop,
+        );
+    }
     match params.board_snapshot.game_config.game_rules() {
         game_config::GameRules::Classic => {
             gen_classic_place_moves_lean::<LEAVES, BAG_TERM, _, _, _, _>(
@@ -13044,6 +13254,48 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
     }
 
     #[inline(always)]
+    fn gen_raw_lanes_until<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        run_letter_bits: Option<&[u64]>,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        lanes: (u128, u128),
+        limit: Option<HeldBytes>,
+        stop: impl Fn() -> bool,
+    ) -> error::Returns<Listed> {
+        if may_leave_off(board_snapshot.game_config, rack) {
+            return self.gen_raw_until(board_snapshot, rack, (lanes, None), limit, &stop);
+        }
+        let cut =
+            self.gen_raw_lanes::<LEAN, N, L>(run_letter_bits, board_snapshot, rack, lanes, limit)?;
+        Ok(if cut { Listed::Refused } else { Listed::Whole })
+    }
+
+    #[inline(always)]
+    fn gen_raw_placements_until<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        num_exchanges_by_this_player: i16,
+        limit: Option<HeldBytes>,
+        stop: impl Fn() -> bool,
+    ) -> error::Returns<Listed> {
+        if may_leave_off(board_snapshot.game_config, rack) {
+            let every = (u128::MAX, u128::MAX);
+            let what = (every, Some(num_exchanges_by_this_player));
+            return self.gen_raw_until(board_snapshot, rack, what, limit, &stop);
+        }
+        let cut = self.gen_raw_all::<LEAN, N, L>(
+            board_snapshot,
+            rack,
+            num_exchanges_by_this_player,
+            PassPolicy::OnlyWhenForced,
+            limit,
+        )?;
+        Ok(if cut { Listed::Refused } else { Listed::Whole })
+    }
+
+    #[inline(always)]
     fn gen_raw_all<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &BoardSnapshot<'_, N, L>,
@@ -13288,6 +13540,31 @@ pub struct KurniaMoveGenerator<
     working_buffer: WorkingBuffer<G, BAG_TERM, S>,
     pub plays: Vec<ValuedMove>,
     empty_klvs: klv::EmptyKlvs, // a census's, made at its first use
+    left_off: Option<Box<LeftOff>>,
+}
+
+// whether these rules' list of a rack's plays may be long enough to leave off:
+// a jumbled one of a rack that holds a blank and is not short
+#[inline(always)]
+fn may_leave_off(game_config: &game_config::GameConfig, rack: &[u8]) -> bool {
+    if !matches!(game_config.game_rules(), game_config::GameRules::Jumbled) || rack.len() < 4 {
+        return false;
+    }
+    match rack.iter().filter(|&&tile| tile == 0).count() {
+        0 => rack.len() > 8,
+        1 => rack.len() > 5,
+        _ => true,
+    }
+}
+
+// a list of plays left off at a multiset of its walk, and what it is of
+struct LeftOff {
+    board: Box<[u8]>,
+    rack: Vec<u8>, // sorted
+    lanes: (u128, u128),
+    exchanges: Option<i16>, // how many were made, none for lanes alone
+    from: u64,
+    plays: Vec<ValuedMove>,
 }
 
 impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool, S: BoardStore>
@@ -13299,6 +13576,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             working_buffer: self.working_buffer.clone(),
             plays: self.plays.clone(),
             empty_klvs: klv::EmptyKlvs::default(),
+            left_off: None,
         }
     }
 
@@ -13442,6 +13720,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             working_buffer: WorkingBuffer::new(game_config, endgame::Room::of(None)),
             plays: Vec::new(),
             empty_klvs: klv::EmptyKlvs::default(),
+            left_off: None,
         }
     }
 
@@ -13455,6 +13734,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             working_buffer,
             plays: Vec::new(),
             empty_klvs: klv::EmptyKlvs::default(),
+            left_off: None,
         })
     }
 
@@ -13745,6 +14025,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     // call this before passing a different kwg.
     #[inline(always)]
     pub fn reset_for_another_kwg(&mut self) {
+        self.left_off = None;
         self.working_buffer.reset_for_another_kwg();
     }
 
@@ -13754,6 +14035,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     // idle holds what the board and rack size alone; the key check memo, made
     // at first use, is let go to be made again
     pub fn shrink_walk_buffers(&mut self) {
+        self.left_off = None;
         let w = &mut self.working_buffer;
         self.plays.clear();
         self.plays.shrink_to_fit();
@@ -14072,6 +14354,100 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         Ok(stopped)
     }
 
+    // a jumbled game's list as gen_raw_lanes makes it, or, the exchanges made
+    // given, as gen_raw_all does (its lanes every one), left off where stop
+    // says so
+    fn gen_raw_until<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        (lanes, exchanges): ((u128, u128), Option<i16>),
+        limit: Option<HeldBytes>,
+        stop: Stop<'_>,
+    ) -> error::Returns<Listed> {
+        check_exchange_limit(board_snapshot.game_config)?;
+        let (mut from, mut before) = (0, Vec::new());
+        if let Some(part) = self.left_off.take()
+            && part.lanes == lanes
+            && part.exchanges == exchanges
+            && *part.board == *board_snapshot.board_tiles
+            && part.rack.len() == rack.len()
+        {
+            let mut sorted = rack.to_vec();
+            sorted.sort_unstable();
+            if sorted == part.rack {
+                from = part.from;
+                before = part.plays;
+            }
+        }
+        let w = &mut self.working_buffer;
+        w.jumbled.window.start = from;
+        w.jumbled.seen = 0;
+        w.jumbled.unasked = 0;
+        // a list gone on with is counted span by span up to where it was left
+        w.jumbled.look_at = match from {
+            0 => MULTISETS_BETWEEN_LOOKS,
+            _ => 0,
+        };
+        w.lane_rows = G::of_u128(lanes.0);
+        w.lane_cols = G::of_u128(lanes.1);
+        let pass_policy = match exchanges {
+            Some(_) => PassPolicy::OnlyWhenForced,
+            None => PassPolicy::AsACandidate,
+        };
+        let made = exchanges.unwrap_or(0);
+        let refused = match limit {
+            Some(limit) => self.gen_moves_raw_all_unsorted_within(
+                board_snapshot,
+                rack,
+                made,
+                pass_policy,
+                Stopping(stop),
+                limit,
+            ),
+            None => self.gen_moves_raw_all_unsorted_within(
+                board_snapshot,
+                rack,
+                made,
+                pass_policy,
+                Stopping(stop),
+                (),
+            ),
+        };
+        if !before.is_empty() {
+            if let Some(forced) = self.plays.last()
+                && exchanges.is_some()
+                && matches!(&forced.play, Play::Exchange { tiles } if tiles.is_empty())
+            {
+                self.plays.pop();
+            }
+            before.append(&mut self.plays);
+            self.plays = before;
+        }
+        let w = &mut self.working_buffer;
+        w.jumbled.window.start = 0;
+        w.jumbled.seen = 0;
+        w.lane_rows = !G::from(0);
+        w.lane_cols = !G::from(0);
+        Ok(match w.jumbled.left_at.take() {
+            _ if refused => Listed::Refused,
+            None => Listed::Whole,
+            Some(from) => {
+                let mut rack = rack.to_vec();
+                rack.sort_unstable();
+                self.left_off = Some(Box::new(LeftOff {
+                    board: board_snapshot.board_tiles.into(),
+                    rack,
+                    lanes,
+                    exchanges,
+                    from,
+                    plays: std::mem::take(&mut self.plays),
+                }));
+                Listed::LeftOff
+            }
+        })
+    }
+
     #[inline]
     fn gen_moves_raw_all_unsorted_impl<'a, R: 'a + RunLetters, N: kwg::Node, L: kwg::Node>(
         &mut self,
@@ -14172,6 +14548,11 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             &multi_leaves,
             found_place_move,
         );
+        if R::JUMBLED && working_buffer.jumbled.left_at.is_some() {
+            self.plays = vec_moves;
+            working_buffer.multi_leaves = multi_leaves;
+            return stopped || working_buffer.room.refused();
+        }
         kurnia_gen_exchange_moves(
             board_snapshot,
             working_buffer,
@@ -16955,7 +17336,7 @@ fn walk_jumbled_star_lanes<
     multi_leaves: &'a klv::MultiLeaves,
     lanes: [Option<(bool, i8, i8)>; 2],
     threshold: i32,
-    found_place_move: FoundPlaceMoveFn<'_>,
+    (found_place_move, stop): (FoundPlaceMoveFn<'_>, Option<Stop<'_>>),
 ) {
     let game_config = board_snapshot.game_config;
     let dim = game_config.board_layout().dim();
@@ -16980,76 +17361,79 @@ fn walk_jumbled_star_lanes<
             .raw();
             threshold
         };
-        gen_jumbled_place_moves::<BAG_TERM, _, _, _>(
-            &mut GenPlaceMovesParams {
-                board_snapshot,
-                board_strip: if down {
-                    &working_buffer.transposed_board_tiles[start..end]
-                } else {
-                    &board_snapshot.board_tiles[start..end]
-                },
-                allowed_strip: if down {
-                    &working_buffer.allowed_for_down_plays[start..end]
-                } else {
-                    &working_buffer.allowed_for_across_plays[start..end]
-                },
-                cross_set_buffer_strip: if down {
-                    &working_buffer.cross_set_buffer_for_across_plays[start..end]
-                } else {
-                    &working_buffer.cross_set_buffer_for_down_plays[start..end]
-                },
-                remaining_word_multipliers_strip: if down {
-                    &working_buffer.remaining_word_multipliers_for_down_plays[start..end]
-                } else {
-                    &working_buffer.remaining_word_multipliers_for_across_plays[start..end]
-                },
-                remaining_tile_multipliers_strip: if down {
-                    &working_buffer.remaining_tile_multipliers_for_down_plays[start..end]
-                } else {
-                    &working_buffer.remaining_tile_multipliers_for_across_plays[start..end]
-                },
-                face_value_scores_strip: if down {
-                    &working_buffer.face_value_scores_for_down_plays[start..end]
-                } else {
-                    &working_buffer.face_value_scores_for_across_plays[start..end]
-                },
-                perpendicular_word_multipliers_strip: if down {
-                    &working_buffer.perpendicular_word_multipliers_for_down_plays[start..end]
-                } else {
-                    &working_buffer.perpendicular_word_multipliers_for_across_plays[start..end]
-                },
-                perpendicular_scores_strip: if down {
-                    &working_buffer.perpendicular_scores_for_down_plays[start..end]
-                } else {
-                    &working_buffer.perpendicular_scores_for_across_plays[start..end]
-                },
-                rack_tally: &mut working_buffer.rack_tally,
-                rack_bits: working_buffer.rack_bits,
-                word_strip_buffer: if down {
-                    &mut working_buffer.word_buffer_for_down_plays[start..end]
-                } else {
-                    &mut working_buffer.word_buffer_for_across_plays[start..end]
-                },
-                num_max_played,
-                num_min_played: 0,
-                anchor,
-                leftmost: 0,
-                rightmost: len as i8,
-                callback: &mut callback as &mut dyn FnMut(i8, &[u8], i32, i32) -> i32,
-                multi_leaves,
-                num_tiles_in_bag: working_buffer.num_tiles_in_bag,
-                play_out_bonus: working_buffer.play_out_bonus,
-                jumbled: &mut working_buffer.jumbled,
-                woadwage: &mut working_buffer.woadwage,
-                spell: &mut working_buffer.spell,
-                is_census: working_buffer.is_census,
-                no_leaves: working_buffer.no_leaves,
-                threshold: first_threshold,
-                best_leave_values: &working_buffer.best_leave_values,
+        let params = &mut GenPlaceMovesParams {
+            board_snapshot,
+            board_strip: if down {
+                &working_buffer.transposed_board_tiles[start..end]
+            } else {
+                &board_snapshot.board_tiles[start..end]
             },
-            !down,
-            Some(down),
-        );
+            allowed_strip: if down {
+                &working_buffer.allowed_for_down_plays[start..end]
+            } else {
+                &working_buffer.allowed_for_across_plays[start..end]
+            },
+            cross_set_buffer_strip: if down {
+                &working_buffer.cross_set_buffer_for_across_plays[start..end]
+            } else {
+                &working_buffer.cross_set_buffer_for_down_plays[start..end]
+            },
+            remaining_word_multipliers_strip: if down {
+                &working_buffer.remaining_word_multipliers_for_down_plays[start..end]
+            } else {
+                &working_buffer.remaining_word_multipliers_for_across_plays[start..end]
+            },
+            remaining_tile_multipliers_strip: if down {
+                &working_buffer.remaining_tile_multipliers_for_down_plays[start..end]
+            } else {
+                &working_buffer.remaining_tile_multipliers_for_across_plays[start..end]
+            },
+            face_value_scores_strip: if down {
+                &working_buffer.face_value_scores_for_down_plays[start..end]
+            } else {
+                &working_buffer.face_value_scores_for_across_plays[start..end]
+            },
+            perpendicular_word_multipliers_strip: if down {
+                &working_buffer.perpendicular_word_multipliers_for_down_plays[start..end]
+            } else {
+                &working_buffer.perpendicular_word_multipliers_for_across_plays[start..end]
+            },
+            perpendicular_scores_strip: if down {
+                &working_buffer.perpendicular_scores_for_down_plays[start..end]
+            } else {
+                &working_buffer.perpendicular_scores_for_across_plays[start..end]
+            },
+            rack_tally: &mut working_buffer.rack_tally,
+            rack_bits: working_buffer.rack_bits,
+            word_strip_buffer: if down {
+                &mut working_buffer.word_buffer_for_down_plays[start..end]
+            } else {
+                &mut working_buffer.word_buffer_for_across_plays[start..end]
+            },
+            num_max_played,
+            num_min_played: 0,
+            anchor,
+            leftmost: 0,
+            rightmost: len as i8,
+            callback: &mut callback as &mut dyn FnMut(i8, &[u8], i32, i32) -> i32,
+            multi_leaves,
+            num_tiles_in_bag: working_buffer.num_tiles_in_bag,
+            play_out_bonus: working_buffer.play_out_bonus,
+            jumbled: &mut working_buffer.jumbled,
+            woadwage: &mut working_buffer.woadwage,
+            spell: &mut working_buffer.spell,
+            is_census: working_buffer.is_census,
+            no_leaves: working_buffer.no_leaves,
+            threshold: first_threshold,
+            best_leave_values: &working_buffer.best_leave_values,
+        };
+        let opening = Some(down);
+        match stop {
+            None => gen_jumbled_place_moves::<BAG_TERM, _, _, _>(params, !down, opening),
+            Some(_) => {
+                gen_jumbled_place_moves_until::<BAG_TERM, _, _, _>(params, !down, opening, stop)
+            }
+        }
     }
 }
 
@@ -17377,6 +17761,16 @@ fn gen_empty_board_place_moves_made<
     let board_layout = game_config.board_layout();
     let dim = board_layout.dim();
     let lanes = opening_lanes(board_layout, working_buffer);
+    if R::JUMBLED {
+        return walk_jumbled_star_lanes(
+            board_snapshot,
+            working_buffer,
+            multi_leaves,
+            lanes,
+            threshold,
+            (found_place_move, runs.stop()),
+        );
+    }
     match game_config.game_rules() {
         game_config::GameRules::Classic => {}
         game_config::GameRules::JumbledWoadwage => {
@@ -17396,7 +17790,7 @@ fn gen_empty_board_place_moves_made<
                 multi_leaves,
                 lanes,
                 threshold,
-                found_place_move,
+                (found_place_move, None),
             );
         }
         game_config::GameRules::Woadwage => {
@@ -24573,6 +24967,98 @@ pub(crate) mod tests {
         }
         assert_eq!(made[0], made[1]);
         assert!(!made[0].1.is_empty(), "generated nothing at all");
+    }
+
+    // told to stop at every look, a jumbled list goes on where it was left
+    // off, the rack in any order, and ends as the list made whole, each other
+    // list asked on the way whole too
+    #[test]
+    fn a_jumbled_list_left_off_ends_as_one_made_whole() {
+        let gc = game_config::make_jumbled_english_game_config();
+        let kwg = std::sync::Arc::new(test_kad(&gc, SWEEP_WORDS));
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let empty = vec![0u8; 15 * 15];
+        let mut placed = empty.clone();
+        placed[7 * 15 + 6..][..3].copy_from_slice(&parse_test_rack(gc.alphabet(), "ANT"));
+        let every = (u128::MAX, u128::MAX);
+        for (board, tiles) in [
+            (&empty, "?ANTS?"),
+            (&empty, "ANTS"),
+            (&placed, "?ANTS?"),
+            (&placed, "AENST"),
+        ] {
+            let snapshot = BoardSnapshot::new(board, &gc, &vocab, &klv);
+            let rack = parse_test_rack(gc.alphabet(), tiles);
+            let mut turned = rack.clone();
+            let mut moves = KurniaMoveGenerator::new(&gc);
+            let mut whole = |lanes| {
+                let cut = match lanes {
+                    Some(lanes) => {
+                        moves.gen_raw_lanes::<true, _, _>(None, &snapshot, &rack, lanes, None)
+                    }
+                    None => {
+                        let forced = PassPolicy::OnlyWhenForced;
+                        moves.gen_raw_all::<true, _, _>(&snapshot, &rack, 0, forced, None)
+                    }
+                };
+                assert!(!cut.unwrap());
+                std::mem::take(&mut moves.plays)
+            };
+            let all = whole(Some(every));
+            let mut looks = 0;
+            for lanes in [Some(every), Some((1 << 7, 0)), None] {
+                let want = whole(lanes);
+                let mut moves = KurniaMoveGenerator::new(&gc);
+                let mut asked = 0;
+                loop {
+                    turned.rotate_left(1);
+                    let listed = match lanes {
+                        Some(lanes) => moves.gen_raw_lanes_until::<true, _, _>(
+                            None,
+                            &snapshot,
+                            &turned,
+                            lanes,
+                            None,
+                            || true,
+                        ),
+                        None => moves.gen_raw_placements_until::<true, _, _>(
+                            &snapshot,
+                            &turned,
+                            0,
+                            None,
+                            || true,
+                        ),
+                    };
+                    if let Listed::Whole = listed.unwrap() {
+                        break;
+                    }
+                    assert!(moves.plays.is_empty());
+                    asked += 1;
+                    // one asked whole on the way leaves what was left off
+                    let other =
+                        moves.gen_raw_lanes::<true, _, _>(None, &snapshot, &rack, every, None);
+                    assert!(!other.unwrap() && moves.plays == all);
+                }
+                assert!(moves.plays == want, "{tiles} {asked}");
+                looks += asked;
+                // another list in its place is made from its first play
+                let left =
+                    moves
+                        .gen_raw_placements_until::<true, _, _>(&snapshot, &rack, 0, None, || true);
+                let listed = moves.gen_raw_lanes_until::<true, _, _>(
+                    None,
+                    &snapshot,
+                    &rack,
+                    (0, 1 << 7),
+                    None,
+                    || false,
+                );
+                assert!(left.is_ok() && matches!(listed.unwrap(), Listed::Whole));
+                assert!(moves.plays == whole(Some((0, 1 << 7))));
+            }
+            assert!(looks > 9 || tiles.len() < 6, "{tiles} {looks}");
+        }
     }
 
     #[inline]
