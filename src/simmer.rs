@@ -172,35 +172,44 @@ pub struct DrawValue {
 }
 
 // each draw of k tiles from a tally, as the tally drawn (added to drawn from
-// at on) and its ways, the product of each letter's choice; no draw is held,
-// and the first error any draw's f gives stops the walk
+// at on) and its ways, the product of each letter's choice; no draw is held.
+// f says whether to go on, and the first error it gives stops the walk; given
+// the draw it stopped after, the walk goes on from the next one. Whether every
+// draw is given
 fn each_draw_tally(
     tally: &[u8],
     k: u8,
-    at: usize,
+    (at, after): (usize, Option<&[u8]>),
     drawn: &mut [u8],
     ways: Ways,
-    f: &mut impl FnMut(&[u8], Ways) -> error::Returns<()>,
-) -> error::Returns<()> {
+    f: &mut impl FnMut(&[u8], Ways) -> error::Returns<bool>,
+) -> error::Returns<bool> {
     if k == 0 {
-        return f(drawn, ways);
+        return match after {
+            Some(_) => Ok(true),
+            None => f(drawn, ways),
+        };
     }
     if at >= tally.len() {
-        return Ok(());
+        return Ok(true);
     }
     // as few of this letter as the letters after it leave to draw (as
     // each_draw_with)
     let rest = tally[at + 1..].iter().map(|&n| u16::from(n)).sum::<u16>();
     let least = u16::from(k).saturating_sub(rest) as u8;
-    for j in least..=k.min(tally[at]) {
+    let first = after.map_or(least, |after| after[at]);
+    for j in first..=k.min(tally[at]) {
         drawn[at] = j;
         let these = ways
             .clone()
             .times_choose(u16::from(tally[at]), u16::from(j));
-        each_draw_tally(tally, k - j, at + 1, drawn, these, f)?;
+        let at = (at + 1, after.filter(|_| j == first));
+        if !each_draw_tally(tally, k - j, at, drawn, these, f)? {
+            return Ok(false);
+        }
     }
     drawn[at] = 0;
-    Ok(())
+    Ok(true)
 }
 
 // every draw the bag allows a leave, prepared once and asked of many times:
@@ -218,6 +227,30 @@ pub struct DrawValueRoom {
     mean: f64,
     deviation: f64,
     ways: Option<Ways>, // none until a prepare ends
+}
+
+// how far a prepare of a DrawValueRoom is: the draws valued, all of them or
+// not yet, and of those the ones added up
+pub struct Drawing {
+    ways: u128, // of the draws valued
+    drawn: bool,
+    added: usize,
+    mean: f64,
+    square: f64,
+}
+
+impl Drawing {
+    pub fn begin() -> Self {
+        // as a sum of floats begins
+        let none = std::iter::empty::<f64>().sum();
+        Self {
+            ways: 0,
+            drawn: false,
+            added: 0,
+            mean: none,
+            square: none,
+        }
+    }
 }
 
 impl DrawValueRoom {
@@ -246,8 +279,21 @@ impl DrawValueRoom {
         leave: &[u8],
         bag: &[u8],
         k: u8,
-        mut value_of: impl FnMut(&[u8]) -> error::Returns<f64>,
+        value_of: impl FnMut(&[u8]) -> error::Returns<f64>,
     ) -> error::Returns<()> {
+        self.prepare_on((leave, bag, k), &mut Drawing::begin(), value_of, &|_| false)?;
+        Ok(())
+    }
+
+    // prepare_by, going on from where drawing is until paused, given how many
+    // draws are done, says to pause: whether it is done
+    pub fn prepare_on(
+        &mut self,
+        (leave, bag, k): (&[u8], &[u8], u8),
+        drawing: &mut Drawing,
+        mut value_of: impl FnMut(&[u8]) -> error::Returns<f64>,
+        paused: &impl Fn(usize) -> bool,
+    ) -> error::Returns<bool> {
         self.ways = None;
         let Self {
             rack,
@@ -257,51 +303,90 @@ impl DrawValueRoom {
             weights,
             ..
         } = self;
-        rack.clear();
-        rack.extend_from_slice(leave);
-        draws.clear();
-        values.clear();
-        weights.clear();
         // every draw's ways: where they fit a u128, each draw's do, and each
         // weight is its ways over their sum; past it, its share of all
         let unseen = bag.iter().map(|&n| u16::from(n)).sum::<u16>();
         let all = Ways::Exact(1).times_choose(unseen, u16::from(k));
-        let mut ways = 0u128;
-        draw.clear();
-        draw.resize(bag.len(), 0);
-        let all = all.clone();
-        each_draw_tally(bag, k, 0, draw, Ways::Exact(1), &mut |draw, w| {
-            for ((held, &kept), &drawn) in rack.iter_mut().zip(leave).zip(draw) {
-                *held = kept + drawn;
-            }
-            values.push(value_of(rack)?);
-            draws.extend_from_slice(draw);
-            weights.push(match (w.clone(), all.clone()) {
-                // a draw's ways are part of all's, so their sum fits as all
-                // does
-                (Ways::Exact(w), Ways::Exact(_)) => {
-                    ways += w;
-                    w as f64
-                }
-                _ => w.of(1.0, all.clone()),
-            });
-            Ok(())
-        })?;
-        if let Ways::Exact(_) = all {
-            let total = ways as f64;
-            weights.iter_mut().for_each(|weight| *weight /= total);
+        let first = !drawing.drawn && drawing.ways == 0 && drawing.added == 0;
+        if first {
+            draws.clear();
+            values.clear();
+            weights.clear();
         }
-        let mean = (values.iter().zip(weights.iter()))
-            .map(|(&value, &weight)| weight * value)
-            .sum::<f64>();
-        let square = (values.iter().zip(weights.iter()))
-            .map(|(&value, &weight)| weight * value * value)
-            .sum::<f64>();
+        if !drawing.drawn {
+            rack.clear();
+            rack.extend_from_slice(leave);
+            let after = (!values.is_empty()).then(|| draws[draws.len() - bag.len()..].to_vec());
+            draw.clear();
+            draw.resize(bag.len(), 0);
+            let all = all.clone();
+            let ways = &mut drawing.ways;
+            let done = each_draw_tally(
+                bag,
+                k,
+                (0, after.as_deref()),
+                draw,
+                Ways::Exact(1),
+                &mut |draw, w| {
+                    for ((held, &kept), &drawn) in rack.iter_mut().zip(leave).zip(draw) {
+                        *held = kept + drawn;
+                    }
+                    values.push(value_of(rack)?);
+                    draws.extend_from_slice(draw);
+                    weights.push(match (w.clone(), all.clone()) {
+                        // a draw's ways are part of all's, so their sum fits
+                        // as all does
+                        (Ways::Exact(w), Ways::Exact(_)) => {
+                            *ways += w;
+                            w as f64
+                        }
+                        _ => w.of(1.0, all.clone()),
+                    });
+                    Ok(!paused(values.len()))
+                },
+            )?;
+            if !done {
+                return Ok(false);
+            }
+            drawing.drawn = true;
+        }
+        let total = match all {
+            Ways::Exact(_) => Some(drawing.ways as f64),
+            _ => None,
+        };
+        while let (Some(&value), Some(weight)) =
+            (values.get(drawing.added), weights.get_mut(drawing.added))
+        {
+            if let Some(total) = total {
+                *weight /= total;
+            }
+            drawing.mean += *weight * value;
+            drawing.square += *weight * value * value;
+            drawing.added += 1;
+            if paused(drawing.added) {
+                return Ok(false);
+            }
+        }
+        let (mean, square) = (drawing.mean, drawing.square);
         self.letters = bag.len();
         self.mean = mean;
         self.deviation = (square - mean * mean).max(0.0).sqrt();
         self.ways = Some(all);
-        Ok(())
+        Ok(true)
+    }
+
+    // nothing prepared, its memory kept
+    pub fn forget(&mut self) {
+        self.ways = None;
+        self.draws.clear();
+        self.values.clear();
+        self.weights.clear();
+    }
+
+    // the draws valued so far
+    #[inline(always)]
+    pub fn valued(&self) -> usize {
+        self.values.len()
     }
 
     // the mean and the standard deviation of the value over every draw

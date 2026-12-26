@@ -80,9 +80,13 @@ impl Host {
 }
 
 // the draws draw_value_prepare valued, kept for draw_value_of until the next
-// prepare (one prepared board an instance), the rack each rack generated is
-// written in, and its count of the racks; buffers kept, only grown
-type DrawValueRoom = (simmer::DrawValueRoom, Vec<u8>, Vec<usize>);
+// prepare (one prepared board an instance), and the rack each rack generated
+// is written in; buffers kept, only grown
+type DrawValueRoom = (simmer::DrawValueRoom, Vec<u8>);
+
+fn empty_draw_value_room() -> DrawValueRoom {
+    (simmer::DrawValueRoom::empty(), Vec::new())
+}
 
 // what a page asks of a kind of game past what the shell does
 pub trait PageKind: GameKind {
@@ -237,6 +241,7 @@ pub struct Page<K: PageKind> {
     // and the table loaded again or evicted takes them along
     infer_tables: std::sync::Mutex<Option<HeldInfer>>,
     draw_values: std::sync::Mutex<DrawValueRoom>,
+    draw_value_jobs: std::sync::Mutex<Jobs<DrawValueJob<K>>>,
     inferences: std::sync::Mutex<Inferences<K>>,
     threats: std::sync::Mutex<ThreatsMade<K>>,
     sims: std::sync::Mutex<Sims<K>>,
@@ -308,11 +313,8 @@ impl<K: PageKind> Page<K> {
             rules: std::sync::Arc::new(std::sync::RwLock::new(cached)),
             late_kwgs: Default::default(),
             infer_tables: Default::default(),
-            draw_values: std::sync::Mutex::new((
-                simmer::DrawValueRoom::empty(),
-                Vec::new(),
-                Vec::new(),
-            )),
+            draw_values: std::sync::Mutex::new(empty_draw_value_room()),
+            draw_value_jobs: Default::default(),
             inferences: Default::default(),
             threats: Default::default(),
             sims: Default::default(),
@@ -1123,8 +1125,139 @@ impl From<simmer::Ways> for DrawsCount {
     }
 }
 
+// a draw_value_prepare under way. The room it fills is the page's, which has
+// nothing prepared till it is done
+struct DrawValueJob<K: PageKind> {
+    kwg: std::sync::Arc<CachedKwg>,
+    klv: std::sync::Arc<CachedKlv>,
+    game_config: std::sync::Arc<CachedRules<K>>,
+    move_generator: K::Moves,
+    kibitzer: kibitzer::Kibitzer,
+    kept: Vec<u8>,
+    unseen: Vec<u8>,
+    draws: usize,
+    room: DrawValueRoom,
+    by: ValuedBy,
+}
+
+// how a draw's rack is valued: each generated while they are few (and under
+// rules no sheet is made for), else by the census sheet in the inference
+// tables of its rules and leave table, kept for the next call as infer keeps
+// them
+enum ValuedBy {
+    Generation(simmer::Drawing),
+    Sheet(Box<ValuedBySheet>),
+}
+
+struct ValuedBySheet {
+    held: HeldInfer,
+    filling: Option<klv::TallyLeaves>,
+    listing: infer::Listing,
+}
+
+impl<K: PageKind> Job<K> for DrawValueJob<K> {
+    const NAME: &'static str = "draw_value";
+
+    fn go_on(&mut self, pause: Option<infer::Pause<'_>>) -> Result<Option<String>, String> {
+        let vocab = movegen::Vocab::bare(&self.kwg.kwg);
+        let board_snapshot = &movegen::BoardSnapshot::new(
+            &self.kibitzer.board_tiles,
+            &self.game_config,
+            &vocab,
+            &self.klv.klv,
+        );
+        let (value_room, rack) = &mut self.room;
+        let draw = (&self.kept[..], &self.unseen[..]);
+        let done = match &mut self.by {
+            ValuedBy::Generation(drawing) => infer::draw_value_generated_on(
+                (value_room, rack),
+                &mut self.move_generator,
+                board_snapshot,
+                draw,
+                drawing,
+                pause,
+            ),
+            ValuedBy::Sheet(sheet) => {
+                let ValuedBySheet {
+                    held,
+                    filling,
+                    listing,
+                } = &mut **sheet;
+                if let Some(walk) = filling {
+                    if !(held.tables).fill_leaves(&self.klv.klv, walk, pause) {
+                        return Ok(None);
+                    }
+                    *filling = None;
+                }
+                infer::draw_value_listed_on(
+                    &mut held.tables,
+                    value_room,
+                    &mut self.move_generator,
+                    board_snapshot,
+                    draw,
+                    listing,
+                    pause,
+                )
+            }
+        }
+        .map_err(wolges_err)?;
+        if !done {
+            return Ok(None);
+        }
+        let (mean, sd, ways) = value_room.prepared().ok_or("no draws prepared")?;
+        serde_json::to_string(&DrawValuePrepared {
+            mean,
+            sd,
+            draws: ways.into(),
+        })
+        .map(Some)
+        .map_err(err_to_str)
+    }
+
+    // the sheet, where one is made, and the draws valued count alike
+    fn walked(&self) -> f64 {
+        let valued = self.room.0.valued() as f64 / self.draws.max(1) as f64;
+        match &self.by {
+            ValuedBy::Generation(_) => valued,
+            ValuedBy::Sheet(sheet) => (sheet.listing.walked() + valued) / 2.0,
+        }
+    }
+
+    fn let_go(self, page: &Page<K>) {
+        self.game_config.give_back(self.move_generator);
+        // not over what another prepared meanwhile
+        if let Ok(mut room) = page.draw_values.lock()
+            && (self.room.0.prepared().is_some() || room.0.prepared().is_none())
+        {
+            *room = self.room;
+        }
+        if let ValuedBy::Sheet(sheet) = self.by {
+            page.give_back_infer_tables((sheet.held, sheet.filling), &self.klv);
+        }
+    }
+}
+
 impl<K: PageKind> Page<K> {
     pub fn draw_value_prepare(&self, req_str: &str) -> Result<String, String> {
+        self.whole(self.draw_value_job(req_str)?)
+    }
+
+    // draw_value_new: draw_value_prepare in steps (Job). What was prepared
+    // before is let go
+    pub fn draw_value_new(&self, req_str: &str) -> Result<u32, String> {
+        let job = self.draw_value_job(req_str)?;
+        (self.draw_value_jobs.lock().map_err(err_to_str)?).hold(Some(Box::new(job)))
+    }
+
+    pub fn draw_value_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        self.step_on(&self.draw_value_jobs, handle, req_str)
+    }
+
+    pub fn draw_value_free(&self, handle: u32) -> Result<(), String> {
+        self.free_job(&self.draw_value_jobs, handle)
+    }
+
+    fn draw_value_job(&self, req_str: &str) -> Result<DrawValueJob<K>, String> {
         let req = serde_json::from_str::<DrawValuePrepareRequest>(req_str).map_err(err_to_str)?;
         let Tables {
             kwg,
@@ -1137,49 +1270,41 @@ impl<K: PageKind> Page<K> {
             .prepare_of::<ScorerOf<K>>(&game_config, &[], &req.board_tiles)
             .map_err(wolges_err)?;
         let len = usize::from(game_config.alphabet().len());
-        let kept = tally_of(len, "kept", &req.kept)?;
-        let unseen = tally_of(len, "unseen", &req.unseen)?;
-        let (kept, unseen) = (&kept[..len], &unseen[..len]);
+        let kept = tally_of(len, "kept", &req.kept)?[..len].to_vec();
+        let unseen = tally_of(len, "unseen", &req.unseen)?[..len].to_vec();
+        let k = infer::draw_size(&game_config, &kept, &unseen).map_err(wolges_err)?;
+        let move_generator = game_config.own_generator()?;
         let vocab = movegen::Vocab::bare(&kwg.kwg);
-        let board_snapshot =
-            &movegen::BoardSnapshot::new(&kibitzer.board_tiles, &game_config, &vocab, &klv.klv);
-        let mut move_generator = game_config.lend()?;
-        // each rack generated while the draws are few, else the census sheet
-        // in the inference tables of these rules and this leave table, kept
-        // for the next call as infer keeps them (rules no sheet is made for
-        // generate each rack)
-        let mut room = self.draw_values.lock().map_err(err_to_str)?;
-        let (value_room, rack, ways) = &mut *room;
-        let k = infer::draw_size(&game_config, kept, unseen).map_err(wolges_err)?;
-        let generate = (game_config.supports(game_config::Op::Inference).is_err())
-            || infer::draw_value_generates(&game_config, &vocab, (kept, unseen, k), ways);
-        if generate {
-            infer::draw_value_generated(
-                (value_room, rack),
-                &mut *move_generator,
-                board_snapshot,
-                (kept, unseen),
-            )
+        let mut ways = Vec::new();
+        let draws = infer::count_tallies_of_size_in(&unseen, usize::from(k), &mut ways);
+        let generate = K::Moves::infers_by_rack()
+            || (game_config.supports(game_config::Op::Inference).is_err())
+            || infer::draw_value_generates(&game_config, &vocab, (&kept, &unseen, k), &mut ways);
+        let by = if generate {
+            ValuedBy::Generation(simmer::Drawing::begin())
         } else {
-            let mut cached = self.infer_tables.lock().map_err(err_to_str)?;
-            let tables =
-                held_infer_tables::<K>(&mut cached, (&req.rules, &req.leave), &game_config, &klv)?;
-            infer::draw_value_best(
-                tables,
-                value_room,
-                &mut *move_generator,
-                board_snapshot,
-                (kept, unseen),
-            )
-        }
-        .map_err(wolges_err)?;
-        let (mean, sd, ways) = value_room.prepared().ok_or("no draws prepared")?;
-        serde_json::to_string(&DrawValuePrepared {
-            mean,
-            sd,
-            draws: ways.into(),
+            let (held, filling) = self.take_infer_tables((req.rules, req.leave), &game_config)?;
+            ValuedBy::Sheet(Box::new(ValuedBySheet {
+                held,
+                filling,
+                listing: infer::Listing::begin(),
+            }))
+        };
+        let mut room = self.draw_values.lock().map_err(err_to_str)?;
+        room.0.forget();
+        let room = std::mem::replace(&mut *room, empty_draw_value_room());
+        Ok(DrawValueJob {
+            kwg,
+            klv,
+            game_config,
+            move_generator,
+            kibitzer,
+            kept,
+            unseen,
+            draws,
+            room,
+            by,
         })
-        .map_err(err_to_str)
     }
 
     pub fn draw_value_of(&self, req_str: &str) -> Result<String, String> {
@@ -1290,28 +1415,6 @@ struct HeldInfer {
     rules: String,
     leave: String,
     tables: infer::InferTables,
-}
-
-// the inference tables of these rules and this leave table: the set held if it
-// is theirs, else made in its place
-fn held_infer_tables<'a, K: PageKind>(
-    cached: &'a mut Option<HeldInfer>,
-    (rules, leave): (&str, &str),
-    game_config: &game_config::GameConfig,
-    klv: &CachedKlv,
-) -> Result<&'a mut infer::InferTables, String> {
-    if !(cached.as_ref()).is_some_and(|held| held.rules == rules && held.leave == leave) {
-        // the set held goes before the next is made, never two at once
-        *cached = None;
-        let tables = infer::InferTables::of::<K::Moves, _>(game_config, &klv.klv, None)
-            .map_err(wolges_err)?;
-        *cached = Some(HeldInfer {
-            rules: rules.to_owned(),
-            leave: leave.to_owned(),
-            tables,
-        });
-    }
-    Ok(&mut cached.as_mut().ok_or("no inference tables")?.tables)
 }
 
 // prune_pays: rules, a board as endgame_new takes one, and how many searches
@@ -1729,6 +1832,103 @@ struct Made<T> {
     live: fash::MyHashMap<u32, T>,
 }
 
+impl<T> Made<T> {
+    fn hold(&mut self, made: T) -> Result<u32, String> {
+        let handle = (self.made.checked_add(1)).ok_or("too many handles given")?;
+        self.live.try_reserve(1).map_err(|_| OUT_OF_MEMORY)?;
+        self.made = handle;
+        self.live.insert(handle, made);
+        Ok(handle)
+    }
+}
+
+// a call X of the page asked in steps: X_new makes the job and gives its
+// handle, X_step takes it on, X_free lets it go. The job owns all it reads and
+// what it has found; X itself is a job taken to its end
+trait Job<K: PageKind>: Sized {
+    // X, as its messages name it
+    const NAME: &'static str;
+
+    // goes on till done or told to pause (none: till done): X's answer, once
+    // it is done
+    fn go_on(&mut self, pause: Option<infer::Pause<'_>>) -> Result<Option<String>, String>;
+
+    // how far it is, from 0 to 1
+    fn walked(&self) -> f64;
+
+    // the rooms it took given back to the page: done, refused, or freed
+    fn let_go(self, page: &Page<K>);
+}
+
+// the jobs of one X by handle, none for one that is done
+type Jobs<J> = Made<Option<Box<J>>>;
+
+// what a step may take
+#[derive(serde::Deserialize)]
+struct StepRequest {
+    // the most milliseconds, null for no limit
+    #[serde(deserialize_with = "nullable")]
+    ms: Option<f64>,
+}
+
+impl<K: PageKind> Page<K> {
+    // whether a call or a step given these milliseconds is to pause
+    fn late(&self, ms: Option<f64>) -> Result<Option<impl Fn() -> bool + Sync + use<K>>, String> {
+        let now = self.host.now;
+        Ok(deadline_in(ms, &now)?.map(|deadline| move || now() >= deadline))
+    }
+
+    // X: a job taken to its end
+    fn whole<J: Job<K>>(&self, mut job: J) -> Result<String, String> {
+        let answer = job.go_on(None);
+        job.let_go(self);
+        answer?.ok_or_else(|| format!("{}: not done", J::NAME))
+    }
+
+    // X_step: {"done":false,"walked"}, or once done {"done":true,"walked":1.0,
+    // "answer"}, X's answer. A job that is done or that a step refuses is let
+    // go, its handle left for X_free
+    fn step_on<J: Job<K>>(
+        &self,
+        jobs: &std::sync::Mutex<Jobs<J>>,
+        handle: u32,
+        req_str: &str,
+    ) -> Result<String, String> {
+        let req = serde_json::from_str::<StepRequest>(req_str).map_err(err_to_str)?;
+        let late = self.late(req.ms)?;
+        let mut jobs = jobs.lock().map_err(err_to_str)?;
+        let held = (jobs.live.get_mut(&handle)).ok_or_else(|| no_job::<K, J>(handle))?;
+        let job = (held.as_mut()).ok_or_else(|| format!("{} {handle} is done", J::NAME))?;
+        let answer = job.go_on(late.as_ref().map(|late| late as infer::Pause<'_>));
+        if let Ok(None) = answer {
+            return Ok(format!(r#"{{"done":false,"walked":{:?}}}"#, job.walked()));
+        }
+        if let Some(job) = held.take() {
+            job.let_go(self);
+        }
+        let answer = answer?.unwrap_or_default();
+        Ok(format!(r#"{{"done":true,"walked":1.0,"answer":{answer}}}"#))
+    }
+
+    // X_free
+    fn free_job<J: Job<K>>(
+        &self,
+        jobs: &std::sync::Mutex<Jobs<J>>,
+        handle: u32,
+    ) -> Result<(), String> {
+        let job = (jobs.lock().map_err(err_to_str)?.live.remove(&handle))
+            .ok_or_else(|| no_job::<K, J>(handle))?;
+        if let Some(job) = job {
+            job.let_go(self);
+        }
+        Ok(())
+    }
+}
+
+fn no_job<K: PageKind, J: Job<K>>(handle: u32) -> String {
+    format!("{} {handle}: none such, or freed", J::NAME)
+}
+
 impl<T> Default for Made<T> {
     fn default() -> Self {
         Self {
@@ -1766,14 +1966,6 @@ struct InferRequest {
     #[serde(deserialize_with = "nullable")]
     inferred: Option<u32>,
     put_back: Vec<u8>,
-}
-
-// the most milliseconds infer or a step of infer_step may take, null for no
-// limit
-#[derive(serde::Deserialize)]
-struct InferLimit {
-    #[serde(deserialize_with = "nullable")]
-    ms: Option<f64>,
 }
 
 // a leave a player may have kept, and its weight
@@ -1858,16 +2050,6 @@ enum Inference<K: PageKind> {
 
 // the inferences made and begun, by handle; a handle is never used twice
 type Inferences<K> = Made<Inference<K>>;
-
-impl<K: PageKind> Inferences<K> {
-    fn insert(&mut self, inference: Inference<K>) -> Result<u32, String> {
-        let handle = (self.made.checked_add(1)).ok_or("too many inferences made")?;
-        self.live.try_reserve(1).map_err(|_| OUT_OF_MEMORY)?;
-        self.made = handle;
-        self.live.insert(handle, inference);
-        Ok(handle)
-    }
-}
 
 // a step of infer_step: whether the inference is done; how far the listing of
 // the plays that the board lets any rack make has got, from 0 to 1; the racks
@@ -2081,18 +2263,16 @@ impl<K: PageKind> InferJob<K> {
 impl<K: PageKind> Page<K> {
     // the leaves inferred, as InferAnswer
     pub fn infer(&self, req_str: &str) -> Result<String, String> {
-        let now = self.host.now;
         let req = serde_json::from_str::<InferRequest>(req_str).map_err(err_to_str)?;
-        let limit = serde_json::from_str::<InferLimit>(req_str).map_err(err_to_str)?;
-        let deadline = deadline_in(limit.ms, &now)?;
-        let late = move || deadline.is_some_and(|deadline| now() >= deadline);
+        let limit = serde_json::from_str::<StepRequest>(req_str).map_err(err_to_str)?;
+        let late = self.late(limit.ms)?;
         let mut job = self.infer_job(req)?;
-        let ended = (job.go_on(deadline.is_some().then_some(&late)))
+        let ended = (job.go_on(late.as_ref().map(|late| late as infer::Pause<'_>)))
             .map(|ended| ended.unwrap_or_else(|| job.stopped()));
-        self.let_go_of_infer(job)?;
+        self.let_go_of_infer(job);
         let (inferred, mut answer) = ended?;
         let mut inferences = self.inferences.lock().map_err(err_to_str)?;
-        answer.handle = inferences.insert(Inference::Made(inferred))?;
+        answer.handle = inferences.hold(Inference::Made(inferred))?;
         drop(inferences);
         serde_json::to_string(&answer).map_err(err_to_str)
     }
@@ -2102,24 +2282,22 @@ impl<K: PageKind> Page<K> {
     pub fn infer_new(&self, req_str: &str) -> Result<u32, String> {
         let req = serde_json::from_str::<InferRequest>(req_str).map_err(err_to_str)?;
         let job = Box::new(self.infer_job(req)?);
-        (self.inferences.lock().map_err(err_to_str)?).insert(Inference::Begun(job))
+        (self.inferences.lock().map_err(err_to_str)?).hold(Inference::Begun(job))
     }
 
     // an inference begun taken on, for up to ms (none: to its end). Once done
     // its handle is as one that infer gives; an inference that a step refuses
     // is let go
     pub fn infer_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
-        let now = self.host.now;
-        let limit = serde_json::from_str::<InferLimit>(req_str).map_err(err_to_str)?;
-        let deadline = deadline_in(limit.ms, &now)?;
-        let late = move || deadline.is_some_and(|deadline| now() >= deadline);
+        let limit = serde_json::from_str::<StepRequest>(req_str).map_err(err_to_str)?;
+        let late = self.late(limit.ms)?;
         let mut inferences = self.inferences.lock().map_err(err_to_str)?;
         let job = match inferences.live.get_mut(&handle) {
             Some(Inference::Begun(job)) => job,
             Some(Inference::Made(_)) => return Err(format!("inference {handle} is done")),
             None => return Err(no_inference(handle)),
         };
-        let ended = job.go_on(Some(&late)).transpose();
+        let ended = (job.go_on(late.as_ref().map(|late| late as infer::Pause<'_>))).transpose();
         let mut step = InferStep {
             done: false,
             walked: job.partway.walked(),
@@ -2129,7 +2307,7 @@ impl<K: PageKind> Page<K> {
         };
         if let Some(ended) = ended {
             if let Some(Inference::Begun(job)) = inferences.live.remove(&handle) {
-                self.let_go_of_infer(*job)?;
+                self.let_go_of_infer(*job);
             }
             let (inferred, mut answer) = ended?;
             answer.handle = handle;
@@ -2192,21 +2370,7 @@ impl<K: PageKind> Page<K> {
             after => (infer::Carried::default(), after),
         };
         let move_generator = game_config.own_generator()?;
-        // the set held goes before another is made, never two at once
-        let (held, filling) = match self.infer_tables.lock().map_err(err_to_str)?.take() {
-            Some(held) if held.rules == req.rules && held.leave == req.leave => (held, None),
-            other => {
-                drop(other);
-                let (tables, filling) =
-                    infer::InferTables::unfilled::<K::Moves>(&game_config).map_err(wolges_err)?;
-                let held = HeldInfer {
-                    rules: req.rules,
-                    leave: req.leave,
-                    tables,
-                };
-                (held, filling)
-            }
-        };
+        let (held, filling) = self.take_infer_tables((req.rules, req.leave), &game_config)?;
         Ok(InferJob {
             kwg,
             klv,
@@ -2238,11 +2402,49 @@ impl<K: PageKind> Page<K> {
         })
     }
 
-    // an inference's tables and generator given back, for the next one; tables
-    // not filled in, or of a leave table loaded again or evicted since, are
-    // let
-    // go
-    fn let_go_of_infer(&self, job: InferJob<K>) -> Result<(), String> {
+    // the inference tables of these rules and this leave table, for a job to
+    // hold: the set kept if it is theirs, else one made in its place, whose
+    // leaves' worths are filled in from the walk given with it
+    fn take_infer_tables(
+        &self,
+        (rules, leave): (String, String),
+        game_config: &game_config::GameConfig,
+    ) -> Result<(HeldInfer, Option<klv::TallyLeaves>), String> {
+        // the set kept goes before another is made, never two at once
+        match self.infer_tables.lock().map_err(err_to_str)?.take() {
+            Some(held) if held.rules == rules && held.leave == leave => return Ok((held, None)),
+            other => drop(other),
+        }
+        let (tables, filling) =
+            infer::InferTables::unfilled::<K::Moves>(game_config).map_err(wolges_err)?;
+        let held = HeldInfer {
+            rules,
+            leave,
+            tables,
+        };
+        Ok((held, filling))
+    }
+
+    // a job's tables kept for the next one; those not filled in, or of a leave
+    // table loaded again or evicted since, are let go
+    fn give_back_infer_tables(
+        &self,
+        (held, filling): (HeldInfer, Option<klv::TallyLeaves>),
+        klv: &std::sync::Arc<CachedKlv>,
+    ) {
+        let current = self.klvs.read().is_ok_and(|klvs| {
+            (klvs.get(&held.leave)).is_some_and(|loaded| std::sync::Arc::ptr_eq(loaded, klv))
+        });
+        if current
+            && filling.is_none()
+            && let Ok(mut kept) = self.infer_tables.lock()
+        {
+            *kept = Some(held);
+        }
+    }
+
+    // an inference's tables and generator given back, for the next one
+    fn let_go_of_infer(&self, job: InferJob<K>) {
         let InferJob {
             klv,
             game_config,
@@ -2252,13 +2454,7 @@ impl<K: PageKind> Page<K> {
             ..
         } = job;
         game_config.give_back(move_generator);
-        let current = (self.klvs.read().map_err(err_to_str)?)
-            .get(&held.leave)
-            .is_some_and(|loaded| std::sync::Arc::ptr_eq(loaded, &klv));
-        if current && filling.is_none() {
-            *self.infer_tables.lock().map_err(err_to_str)? = Some(held);
-        }
-        Ok(())
+        self.give_back_infer_tables((held, filling), &klv);
     }
 
     // the inference of this handle, for its player's next move to go on from,
@@ -2305,9 +2501,10 @@ impl<K: PageKind> Page<K> {
         let mut inferences = self.inferences.lock().map_err(err_to_str)?;
         match inferences.live.remove(&handle) {
             Some(Inference::Begun(job)) => self.let_go_of_infer(*job),
-            Some(Inference::Made(_)) => Ok(()),
-            None => Err(no_inference(handle)),
+            Some(Inference::Made(_)) => {}
+            None => return Err(no_inference(handle)),
         }
+        Ok(())
     }
 
     // an inference as bytes, for infer_import in another instance: the count
@@ -2337,7 +2534,7 @@ impl<K: PageKind> Page<K> {
         })?;
         let read_for =
             (made.racks.as_ref()).map(|racks| (racks.pool().to_vec(), racks.rack_size()));
-        (self.inferences.lock().map_err(err_to_str)?).insert(Inference::Made(Inferred {
+        (self.inferences.lock().map_err(err_to_str)?).hold(Inference::Made(Inferred {
             made,
             read_for,
             challenged_off: false,
@@ -10007,6 +10204,54 @@ mod tests {
                 .draw_value_of(&format!(r#"{{"drawn":{drawn}}}"#))
                 .unwrap_err();
             assert!(err.starts_with("drawn: "), "{err}");
+        }
+        // draw_value_step to its end answers as draw_value_prepare does,
+        // however short each step, and leaves the same draws prepared; one let
+        // go on the way leaves none
+        for (board, kept, unseen) in [
+            (cat_board(), vec![A, T, A, T], vec![S, S, E, T, B]),
+            (cat_board(), vec![], [[S, E, A, T], [B, D, E, A]].concat()),
+            (
+                serde_json::to_string(&vec![vec![0i8; 15]; 15]).unwrap(),
+                vec![A, T],
+                [&[S, S, E, T, B, B, 0], &[A, A, T, D, D, I, G][..]].concat(),
+            ),
+        ] {
+            let request = format!(
+                r#"{{"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame","kept":{kept:?},"unseen":{unseen:?}}}"#,
+            );
+            let drawn = format!(r#"{{"drawn":{:?}}}"#, &unseen[..7 - kept.len()]);
+            let whole = page().draw_value_prepare(&request).unwrap();
+            let value = page().draw_value_of(&drawn).unwrap();
+            let step = |handle| timed(|| page().draw_value_step(handle, r#"{"ms":0}"#));
+            let dropped = page().draw_value_new(&request).unwrap();
+            step(dropped).unwrap();
+            page().draw_value_free(dropped).unwrap();
+            assert!(page().draw_value_of(&drawn).is_err());
+            assert_eq!(
+                step(dropped),
+                Err(format!("draw_value {dropped}: none such, or freed"))
+            );
+            let handle = page().draw_value_new(&request).unwrap();
+            let (mut steps, mut walked) = (1, 0.0);
+            let last = loop {
+                let answer = step(handle).unwrap();
+                let told = report(&answer);
+                if told["done"] == true {
+                    break answer;
+                }
+                assert!((walked..=1.0).contains(&told["walked"].as_f64().unwrap()));
+                walked = told["walked"].as_f64().unwrap();
+                steps += 1;
+            };
+            assert!(steps > 3);
+            assert_eq!(
+                last,
+                format!(r#"{{"done":true,"walked":1.0,"answer":{whole}}}"#)
+            );
+            assert_eq!(page().draw_value_of(&drawn).unwrap(), value);
+            assert_eq!(step(handle), Err(format!("draw_value {handle} is done")));
+            page().draw_value_free(handle).unwrap();
         }
     }
 
