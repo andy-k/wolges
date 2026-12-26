@@ -1,12 +1,16 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::Session;
+use crate::game_kind::{Arms, GameKind};
 use crate::{error, movegen, prune};
 use std::io::Write;
 
 const USAGE: &str = "prune pays USES, or prune FILE [--replace]";
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // prune pays USES: whether a graph of the lexicon pruned for the board
     // shown pays for that many searches on it, as a sim decides for itself;
     // prune FILE: that graph, the lexicon's words the board can still take

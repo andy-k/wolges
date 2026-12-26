@@ -1,10 +1,14 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::Session;
-use crate::{alphabet, error, game_config, win_pct, woadwage, word_anagrams};
+use crate::game_kind::{Arms, GameKind};
+use crate::{alphabet, error, win_pct, word_anagrams};
 use std::io::Write;
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // each word as the game's rules take it: a word of the lexicon (classic),
     // an arrangement of one (jumbled), or each way it reads as a word or two
     // joined (woadwage, and jumbled woadwage with arrangements), a line a word
@@ -12,30 +16,10 @@ impl Session {
         let graph = self.kwg()?;
         let alphabet = self.game_config.alphabet();
         let reader = alphabet::AlphabetReader::new_for_words(alphabet);
-        let rules = self.game_config.game_rules();
         let mut tiles = Vec::new();
         for arg in args {
             reader.set_word(arg, &mut tiles)?;
-            // a blank stands for its letter
-            for tile in tiles.iter_mut() {
-                *tile &= 0x7f;
-            }
-            let readings = match rules {
-                game_config::GameRules::Classic | game_config::GameRules::Woadwage => {
-                    woadwage::partitionings(graph, &tiles)
-                }
-                game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => {
-                    woadwage::jumbled_partitionings(graph, &tiles)
-                }
-            };
-            // one-word rules take the word whole only
-            let one_word = matches!(
-                rules,
-                game_config::GameRules::Classic | game_config::GameRules::Jumbled
-            );
-            let readings = (readings.into_iter())
-                .filter(|&first| !one_word || first == tiles.len())
-                .collect::<Vec<_>>();
+            let readings = K::readings(graph, &self.game_config, &tiles);
             let word = |range: std::ops::Range<usize>| -> error::Returns<String> {
                 Ok((tiles[range].iter())
                     .map(|&tile| alphabet.of_board(tile))

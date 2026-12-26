@@ -11,6 +11,11 @@ use crate::{
     inferred, klv, kwg, move_filter, move_picker, movegen, notation, opponent, parallelism,
     play_scorer, racks, simmer, text, win_pct, word_anagrams,
 };
+use crate::{
+    game_kind::{Arms, GameKind, ScorerOf, Words},
+    movegen::Moves as _,
+    play_scorer::Scores as _,
+};
 use rand::{RngExt, SeedableRng};
 use std::io::Write;
 
@@ -420,7 +425,7 @@ fn shown_width(value: impl std::fmt::Display) -> usize {
 // of it; under it, the words it formed that the lexicon lacks, then its other
 // rows, in their place under the player column; last, the rows after the last
 // move
-fn write_move_rows(
+fn write_move_rows<K: GameKind>(
     out: &mut impl Write,
     moves: &[ListedMove],
     last: &[String],
@@ -449,7 +454,7 @@ fn write_move_rows(
         }
         writeln!(out)?;
         if !listed.phonies.is_empty() {
-            writeln!(out, "{indent}not in the lexicon: {}", listed.phonies)?;
+            writeln!(out, "{indent}{}: {}", K::INVALID, listed.phonies)?;
         }
         for row in &listed.under {
             writeln!(out, "{indent}{row}")?;
@@ -690,38 +695,40 @@ fn bot_files(bot: &move_picker::BotArgs) -> error::Returns<BotFiles> {
 pub type Flag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 // an endgame solver the shell keeps for a lexicon, made at its first use
-type ShellSolver = endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>;
-type AnySolver<const TWO_PLAYERS: bool> = endgame::EndgameSolver<
-    'static,
-    kwg::Node24,
-    kwg::Node24,
-    false,
-    movegen::KurniaMoveGenerator,
-    TWO_PLAYERS,
->;
+type AnySolver<M, const LEAN: bool, const TWO_PLAYERS: bool> =
+    endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24, LEAN, M, TWO_PLAYERS>;
 
 type KeptBy<T> = fash::MyHashMap<std::path::PathBuf, T>;
 
-trait KeptSolvers: Sized {
+trait KeptSolvers<M: movegen::Moves, const LEAN: bool>: Sized
+where
+    endgame::Arm<LEAN>: Arms<M>,
+{
     fn kept<'k>(
-        two: &'k mut KeptBy<AnySolver<true>>,
-        any: &'k mut KeptBy<AnySolver<false>>,
+        two: &'k mut KeptBy<AnySolver<M, LEAN, true>>,
+        any: &'k mut KeptBy<AnySolver<M, LEAN, false>>,
     ) -> &'k mut KeptBy<Self>;
 }
 
-impl KeptSolvers for AnySolver<true> {
+impl<M: movegen::Moves, const LEAN: bool> KeptSolvers<M, LEAN> for AnySolver<M, LEAN, true>
+where
+    endgame::Arm<LEAN>: Arms<M>,
+{
     fn kept<'k>(
-        two: &'k mut KeptBy<AnySolver<true>>,
-        _: &'k mut KeptBy<AnySolver<false>>,
+        two: &'k mut KeptBy<AnySolver<M, LEAN, true>>,
+        _: &'k mut KeptBy<AnySolver<M, LEAN, false>>,
     ) -> &'k mut KeptBy<Self> {
         two
     }
 }
 
-impl KeptSolvers for AnySolver<false> {
+impl<M: movegen::Moves, const LEAN: bool> KeptSolvers<M, LEAN> for AnySolver<M, LEAN, false>
+where
+    endgame::Arm<LEAN>: Arms<M>,
+{
     fn kept<'k>(
-        _: &'k mut KeptBy<AnySolver<true>>,
-        any: &'k mut KeptBy<AnySolver<false>>,
+        _: &'k mut KeptBy<AnySolver<M, LEAN, true>>,
+        any: &'k mut KeptBy<AnySolver<M, LEAN, false>>,
     ) -> &'k mut KeptBy<Self> {
         any
     }
@@ -760,15 +767,19 @@ impl EndgameOf {
 
 // a search with tiles in the bag, with the move it values (none: the best
 // move), as sim add takes one
-type PlayedSearch = (Option<(movegen::Play, bool)>, endgame::PegBagProgress);
+type PlayedSearch<const LEAN: bool> =
+    (Option<(movegen::Play, bool)>, endgame::PegBagProgress<LEAN>);
 
 // an endgame command's solves, kept to go on with when the same position is
 // solved again: what they were of, and with tiles in the bag their searches.
 // The solver is kept as they left it, its table and a pass a limit stopped
 // with it
-struct KeptEndgame {
+struct KeptEndgame<const LEAN: bool>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     of: EndgameOf,
-    searches: Vec<PlayedSearch>,
+    searches: Vec<PlayedSearch<LEAN>>,
     steer: Steer,
     first_moves: endgame::FirstMoves, // with the bag empty, endgame moves's
     orders: Vec<endgame::PegOrderResults>, // each move's, endgame orders's
@@ -846,7 +857,10 @@ pub enum Event {
 // bot job go, when it is to be stopped (timeout), whether it was stopped,
 // the threads it runs on, which thread it last ran on (counted by its
 // session's spawned), and its session, on its thread or held
-struct JobSlot {
+struct JobSlot<K: GameKind, const LEAN: bool>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     number: usize,
     kind: &'static str,
     at: String,
@@ -860,19 +874,26 @@ struct JobSlot {
     stopped: bool,
     threads: usize,
     spawn: u64,
-    run: Option<JobRun>,
+    run: Option<JobRun<K, LEAN>>,
 }
 
 // a job's thread, which gives back its session and the error it ended with
-type JobThread = std::thread::JoinHandle<(Box<Session>, Option<String>)>;
+type JobThread<K, const LEAN: bool> =
+    std::thread::JoinHandle<(Box<Session<K, LEAN>>, Option<String>)>;
 
-enum JobRun {
-    Running(JobThread),
-    Held(Box<Session>),
+enum JobRun<K: GameKind, const LEAN: bool>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
+    Running(JobThread<K, LEAN>),
+    Held(Box<Session<K, LEAN>>),
 }
 
 // whether a job's thread runs, not held by pause (a bot job's waits so)
-fn runs(job: &JobSlot) -> bool {
+fn runs<K: GameKind, const LEAN: bool>(job: &JobSlot<K, LEAN>) -> bool
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     matches!(job.run, Some(JobRun::Running(_))) && !job.stopped
 }
 
@@ -1238,7 +1259,10 @@ fn clock_time_text(ms: i64) -> String {
     }
 }
 
-pub struct Session {
+pub struct Session<K: GameKind = Words, const LEAN: bool = false>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     game_config: std::sync::Arc<game_config::GameConfig>,
     spare_state: std::cell::Cell<Option<game_state::GameState>>, // next deal's
     played_line: String,       // the command line a computer's play is run as
@@ -1259,8 +1283,8 @@ pub struct Session {
     run_letters_found: fash::MyHashMap<usize, kwg::RunBits>, // by kwg address
     klvs_read: fash::MyHashMap<KlvRead, std::sync::Arc<klv::Klv<kwg::Node24>>>,
     vocabs_built: std::cell::RefCell<VocabsBuilt>,
-    endgame_solvers: KeptBy<ShellSolver>, // by lexicon path
-    players_endgame_solvers: KeptBy<AnySolver<false>>,
+    endgame_solvers: KeptBy<AnySolver<K::Moves, LEAN, true>>, // by lexicon path
+    players_endgame_solvers: KeptBy<AnySolver<K::Moves, LEAN, false>>,
     infer_tables: Option<(usize, infer::InferTables)>, // built when used
     bot_leaves: Option<KeptBotLeaves>,                 // built when used
     game: Option<Game>,
@@ -1269,27 +1293,27 @@ pub struct Session {
     final_scores: Option<Vec<i32>>,
     game_over: bool,      // whether the game's last move ends it
     loser: Option<usize>, // the player that lost the game on a challenge
-    move_generator: movegen::KurniaMoveGenerator,
-    infer_generator: movegen::KurniaMoveGenerator,
+    move_generator: K::Moves,
+    infer_generator: K::Moves,
     hooks: Vec<crate::hooks::Hook>, // the last hooks listed, for the next
     score_state: Option<game_state::GameState>, // score's, for a player given
     score_words: (Vec<u8>, Vec<usize>), // score's missing words, each's end
     pruning: (Vec<crate::bites::Bites>, crate::build::Builder), // prune's
-    threats: Option<threats::HeldThreats>, // the last threats question asked
-    threats_room: Option<crate::threats::ThreatsRoom<movegen::KurniaMoveGenerator>>,
+    threats: Option<threats::HeldThreats<K::Moves>>, // the last threats question asked
+    threats_room: Option<crate::threats::ThreatsRoom<K::Moves>>,
     draw_value: Option<draw_value::DrawValueHeld>,
     infer_fuzz: f64,    // how fast inferred racks grow unlikely
     weigh_passes: bool, // whether an inference weighs a pass too
     infer_scratch: inference::InferScratch,
-    play_scorer: play_scorer::PlayScorer,
-    sim: Option<rollouts::ShellSim>, // of the position shown; a change ends it
-    sim_generator: Option<movegen::KurniaMoveGenerator>, // its field's
-    sim_kept: Option<rollouts::KeptSim>, // an ended sim, for the next
-    sim_made_for: [usize; 4],        // the sim's tables, by address
-    players: Vec<PlayerKind>,        // as many as the rules say
-    racks_given: Vec<bool>,          // by player, whether its rack is given
-    names: Vec<(String, String)>,    // a player's nickname and full name
-    default_names: Vec<(String, String)>, // a new game's names
+    play_scorer: ScorerOf<K>,
+    sim: Option<rollouts::ShellSim<K::Moves, LEAN>>, // of the position shown; a change ends it
+    sim_generator: Option<K::Moves>,                 // its field's
+    sim_kept: Option<rollouts::KeptSim<K::Moves, LEAN>>, // an ended sim, for the next
+    sim_made_for: [usize; 4],                        // the sim's tables, by address
+    players: Vec<PlayerKind>,                        // as many as the rules say
+    racks_given: Vec<bool>,                          // by player, whether its rack is given
+    names: Vec<(String, String)>,                    // a player's nickname and full name
+    default_names: Vec<(String, String)>,            // a new game's names
     challenge_rule: ChallengeRule,
     public_view: bool, // a sim's inference knows neither rack, as an annotator
     peg: PegSettings,  // how an endgame searches with tiles in the bag
@@ -1307,7 +1331,7 @@ pub struct Session {
     sim_memory: Option<endgame::MemoryLimit>, // a sim's memory cap
     table_reserve: usize, // the bytes an endgame's table starts with
     reserve_typed: bool, // a reserve typed since the last solve, to size it
-    kept_endgame: Option<KeptEndgame>, // the last endgame's, to go on with
+    kept_endgame: Option<KeptEndgame<LEAN>>, // the last endgame's, to go on with
     pause: Flag, // stops a job's step
     dropped: Flag, // a bot job's move no longer wanted
     bot_pick: Option<BotPick>, // a bot job's pick, once made
@@ -1316,11 +1340,11 @@ pub struct Session {
     pass_stop: Flag, // a solve's, at a pass
     pass_ended: Flag, // a pass ended there
     printer: Option<Printer>, // main_shell's, for a job's lines
-    jobs: Vec<JobSlot>,
-    spawned: u64,              // the job threads started
-    current: Option<usize>,    // the job sim and endgame commands act on (fg)
-    next_job: usize,           // the number the next job takes
-    spares: Vec<Box<Session>>, // the sessions of jobs killed, for the next
+    jobs: Vec<JobSlot<K, LEAN>>,
+    spawned: u64,                       // the job threads started
+    current: Option<usize>,             // the job sim and endgame commands act on (fg)
+    next_job: usize,                    // the number the next job takes
+    spares: Vec<Box<Session<K, LEAN>>>, // the sessions of jobs killed, for the next
     events: std::sync::mpsc::Sender<Event>,
     inbox: std::sync::mpsc::Receiver<Event>,
     live: bool,           // whether the prompt shows, so that lines go above it
@@ -1336,7 +1360,7 @@ pub struct Session {
     listed: Option<Listed>, // the last list of moves shown
     listed_moves: Vec<(movegen::Play, bool)>, // as sim add holds each
     preset_parts: PresetParts, // the rules' tiles and board, as named
-    words_session: Option<Box<Session>>, // gcg words' own, kept for the next
+    words_session: Option<Box<Session<K, LEAN>>>, // gcg words' own, kept for the next
     flipped: std::sync::Arc<std::sync::atomic::AtomicBool>, // jobs share it
     threads: usize,       // what a sim, an inference, and a pre-endgame run on
     line_words: [LineWords; 2], // read's words as it rewrites them
@@ -1362,13 +1386,14 @@ type LeavesKept = (
 // leave's own value in the leave values read, as gen lists it beside the move:
 // "LE +2.614"; the value whatever the bag holds, so a leave reads the same in
 // every line
-fn kept_text<'a>(
+fn kept_text<'a, S: play_scorer::Scores>(
     alphabet: &'a alphabet::Alphabet,
     klv: &'a klv::Klv<kwg::Node24>,
     rack: &'a [u8],
     play: &'a movegen::Play,
-) -> KeptText<'a> {
+) -> KeptText<'a, S> {
     KeptText {
+        scorer: std::marker::PhantomData,
         alphabet,
         klv,
         rack,
@@ -1376,14 +1401,15 @@ fn kept_text<'a>(
     }
 }
 
-struct KeptText<'a> {
+struct KeptText<'a, S> {
+    scorer: std::marker::PhantomData<S>,
     alphabet: &'a alphabet::Alphabet,
     klv: &'a klv::Klv<kwg::Node24>,
     rack: &'a [u8],
     play: &'a movegen::Play,
 }
 
-impl std::fmt::Display for KeptText<'_> {
+impl<S: play_scorer::Scores> std::fmt::Display for KeptText<'_, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // a count a tile: the file formats number at most 64 tiles
         let mut taken = [0u8; 64];
@@ -1396,7 +1422,7 @@ impl std::fmt::Display for KeptText<'_> {
             movegen::Play::Exchange { tiles } => tiles.iter().for_each(|&tile| take(tile)),
             movegen::Play::Place { word, .. } => (word.iter())
                 .filter(|&&tile| tile != 0)
-                .for_each(|&tile| take(if tile & 0x80 != 0 { 0 } else { tile })),
+                .for_each(|&tile| take(S::held_tile(tile))),
         }
         // the rack's tiles less the first of each taken
         let mut tally = [0u8; 64];
@@ -1454,6 +1480,12 @@ struct Ranked {
     best_text: String,
     best_bingo: bool, // whether the best takes a whole rack
     equity: f64,
+}
+
+// a line of the game's, with its article
+fn a_line<K: GameKind>() -> String {
+    let vowel = K::LINE.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {}", if vowel { "an" } else { "a" }, K::LINE)
 }
 
 // a file name from a home directory, as the path it names: ~ alone, or ~ and a
@@ -2274,7 +2306,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     pub fn new(
         quiet: bool,
         memory: Option<endgame::MemoryLimit>,
@@ -2320,8 +2355,8 @@ impl Session {
             final_scores: None,
             game_over: false,
             loser: None,
-            move_generator: movegen::KurniaMoveGenerator::new(game_config),
-            infer_generator: movegen::KurniaMoveGenerator::new(game_config),
+            move_generator: K::Moves::new_in(game_config),
+            infer_generator: K::Moves::new_in(game_config),
             hooks: Vec::new(),
             score_state: None,
             score_words: (Vec::new(), Vec::new()),
@@ -2332,7 +2367,7 @@ impl Session {
             infer_fuzz: infer::FUZZ,
             weigh_passes: false,
             infer_scratch: inference::InferScratch::new(),
-            play_scorer: play_scorer::PlayScorer::new(),
+            play_scorer: ScorerOf::<K>::new(),
             sim: None,
             sim_generator: None,
             sim_kept: None,
@@ -3041,7 +3076,7 @@ impl Session {
     }
 
     // a session for a job, of the position shown: a spare one, else a new one
-    fn job_session(&mut self) -> error::Returns<Box<Session>> {
+    fn job_session(&mut self) -> error::Returns<Box<Session<K, LEAN>>> {
         let mut session = match self.spares.pop() {
             Some(session) => session,
             None => Box::new(Session::new(
@@ -3061,7 +3096,11 @@ impl Session {
 
     // a new job doing work, held, on session, of the position it shows: its
     // number
-    fn add_job(&mut self, work: &Work, mut session: Box<Session>) -> error::Returns<usize> {
+    fn add_job(
+        &mut self,
+        work: &Work,
+        mut session: Box<Session<K, LEAN>>,
+    ) -> error::Returns<usize> {
         let number = self.take_job_number();
         session.job_number = Some(number);
         session.inferences.clone_from(&self.inferences);
@@ -3100,8 +3139,8 @@ impl Session {
         if !std::sync::Arc::ptr_eq(&self.game_config, &other.game_config) {
             self.game_config = std::sync::Arc::clone(&other.game_config);
             self.readers = Readers::new(&other.game_config);
-            self.move_generator = movegen::KurniaMoveGenerator::new(&other.game_config);
-            self.infer_generator = movegen::KurniaMoveGenerator::new(&other.game_config);
+            self.move_generator = K::Moves::new_in(&other.game_config);
+            self.infer_generator = K::Moves::new_in(&other.game_config);
             // what was made for the rules gone, known by their address, which
             // rules made later may come to have
             self.infer_tables = None;
@@ -3211,7 +3250,7 @@ impl Session {
     }
 
     // job n's slot
-    fn job_slot(&mut self, n: usize) -> error::Returns<&mut JobSlot> {
+    fn job_slot(&mut self, n: usize) -> error::Returns<&mut JobSlot<K, LEAN>> {
         let slot = self.jobs.iter_mut().find(|job| job.number == n);
         Ok(slot.ok_or_else(|| format!("no job {n}"))?)
     }
@@ -3231,7 +3270,7 @@ impl Session {
     fn spawn_work(
         &mut self,
         n: usize,
-        work: impl FnOnce(&mut Session) -> error::Returns<()> + Send + 'static,
+        work: impl FnOnce(&mut Session<K, LEAN>) -> error::Returns<()> + Send + 'static,
     ) -> error::Returns<()> {
         let events = self.events.clone();
         self.spawned += 1;
@@ -3403,7 +3442,7 @@ impl Session {
     // the threads shared among the running jobs and job starting, if it is
     // one: the first of them the one more where they do not divide evenly
     fn share_threads(&mut self, starting: Option<usize>) -> error::Returns<()> {
-        let sharing = |job: &JobSlot| starting == Some(job.number) || runs(job);
+        let sharing = |job: &JobSlot<K, LEAN>| starting == Some(job.number) || runs(job);
         let jobs = self.jobs.iter().filter(|job| sharing(job)).count();
         if jobs == 0 {
             return Ok(());
@@ -3721,7 +3760,7 @@ impl Session {
                         endgame::PegBagRoots::Only(self.root_moves(&state, only)?)
                     }
                 };
-                let search = pre_endgame_progress(
+                let search = pre_endgame_progress::<ScorerOf<K>, LEAN>(
                     &self.game_config,
                     (&state, &rack, &opponent_known),
                     (bag_size, unknown),
@@ -3910,10 +3949,10 @@ impl Session {
         state: &game_state::GameState,
         renew: bool,
         limits: &endgame::Limits,
-        kept: &mut KeptEndgame,
+        kept: &mut KeptEndgame<LEAN>,
     ) -> error::Returns<()>
     where
-        AnySolver<TWO_PLAYERS>: KeptSolvers,
+        AnySolver<K::Moves, LEAN, TWO_PLAYERS>: KeptSolvers<K::Moves, LEAN>,
     {
         let mut given = match &kept.steer.only {
             Some(only) => Some(self.root_moves(state, only)?),
@@ -4660,7 +4699,7 @@ impl Session {
             },
             None => {
                 let mut after = facts.before.clone();
-                after.play(&self.game_config, &mut rng, &self.challenged)?;
+                after.play_of::<ScorerOf<K>, _>(&self.game_config, &mut rng, &self.challenged)?;
                 let spread_after = spread(
                     after.players[challenger].score.raw(),
                     after.players[maker].score.raw(),
@@ -4686,7 +4725,7 @@ impl Session {
                     self.challenge_tiles.clear();
                     self.challenge_tiles.extend_from_slice(tiles);
                 }
-                play => inferred::placed_tiles(play, &mut self.challenge_tiles),
+                play => inferred::placed_tiles_of::<ScorerOf<K>>(play, &mut self.challenge_tiles),
             }
             self.challenge_kept.push(&self.challenge_tiles, 1.0)?;
         }
@@ -4694,15 +4733,18 @@ impl Session {
         let player = &state.players[challenger];
         let board_snapshot =
             &movegen::BoardSnapshot::new(&state.board_tiles, &self.game_config, &vocab, &self.klv);
-        gen_moves.gen_moves(
-            &mut self.move_generator,
-            board_snapshot,
-            &player.rack,
-            player.num_exchanges,
-            1,
-            None,
+        self.move_generator.gen_by(
+            gen_moves,
+            &movegen::GenMovesParams {
+                board_snapshot,
+                rack: &player.rack,
+                max_gen: 1,
+                num_exchanges_by_this_player: player.num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            },
         )?;
-        let best = self.move_generator.plays.first().ok_or("no move")?;
+        let best = self.move_generator.plays().first().ok_or("no move")?;
         let reply = if self
             .game_config
             .supports(game_config::Op::Inference)
@@ -4906,7 +4948,7 @@ impl Session {
                 // flags alone, the rules played by, only the flags' parts
                 // changed
                 let parts = preset_parts_on(game_args, &self.preset_parts)?;
-                let game_config = game_args.make_game_config_on(Some(&self.game_config))?;
+                let game_config = K::rules(game_args, &self.game_config)?;
                 self.use_rules(std::sync::Arc::new(game_config))?;
                 self.preset_parts = parts;
                 String::new()
@@ -5901,12 +5943,12 @@ impl Session {
                         // a gcg load job's session only fetches the file: the
                         // shell loads it once the job ends (join_job)
                         if self.job_number.is_some() {
-                            self.fetched = Some(gcg_bytes(&source, &self.pause)?);
+                            self.fetched = Some(gcg_bytes(K::PROGRAM, &source, &self.pause)?);
                             return Ok(());
                         }
                         // the last gcg load wins: one still fetching stops
                         self.stop_gcg_loads()?;
-                        self.load_gcg_bytes(&gcg_bytes(&source, &self.pause)?)?;
+                        self.load_gcg_bytes(&gcg_bytes(K::PROGRAM, &source, &self.pause)?)?;
                         // a game read from a file has it as its own
                         if let GcgSource::File(path) = &source
                             && let Some(game) = &mut self.game
@@ -6113,8 +6155,8 @@ impl Session {
             Ok(())
         })?;
         self.state = game_state::GameState::new(&game_config);
-        self.move_generator = movegen::KurniaMoveGenerator::new(&game_config);
-        self.infer_generator = movegen::KurniaMoveGenerator::new(&game_config);
+        self.move_generator = K::Moves::new_in(&game_config);
+        self.infer_generator = K::Moves::new_in(&game_config);
         self.sim = None;
         self.sim_generator = None;
         self.sim_kept = None;
@@ -6182,9 +6224,9 @@ impl Session {
         &mut self,
         state: &game_state::GameState,
         renew: bool,
-    ) -> error::Returns<AnySolver<TWO_PLAYERS>>
+    ) -> error::Returns<AnySolver<K::Moves, LEAN, TWO_PLAYERS>>
     where
-        AnySolver<TWO_PLAYERS>: KeptSolvers,
+        AnySolver<K::Moves, LEAN, TWO_PLAYERS>: KeptSolvers<K::Moves, LEAN>,
     {
         if !state.bag.is_empty() {
             return Err("the bag is not empty, and an endgame needs it to be".into());
@@ -6207,13 +6249,13 @@ impl Session {
     fn take_solver<const TWO_PLAYERS: bool>(
         &mut self,
         renew: bool,
-    ) -> error::Returns<AnySolver<TWO_PLAYERS>>
+    ) -> error::Returns<AnySolver<K::Moves, LEAN, TWO_PLAYERS>>
     where
-        AnySolver<TWO_PLAYERS>: KeptSolvers,
+        AnySolver<K::Moves, LEAN, TWO_PLAYERS>: KeptSolvers<K::Moves, LEAN>,
     {
         let vocab = &self.vocab()?;
         let path = &self.kwg.as_ref().ok_or("no kwg: kwg FILE first")?.0;
-        let kept = AnySolver::<TWO_PLAYERS>::kept(
+        let kept = AnySolver::<K::Moves, LEAN, TWO_PLAYERS>::kept(
             &mut self.endgame_solvers,
             &mut self.players_endgame_solvers,
         );
@@ -6232,7 +6274,7 @@ impl Session {
                     &self.game_config,
                     vocab,
                     self.run_letters()?.of(vocab.words())?,
-                    movegen::KurniaMoveGenerator::new(&self.game_config),
+                    K::Moves::new_in(&self.game_config),
                 )?
             }
         };
@@ -6245,13 +6287,13 @@ impl Session {
     // a solver take_endgame_solver took out, kept for the lexicon's next
     fn keep_endgame_solver<const TWO_PLAYERS: bool>(
         &mut self,
-        solver: AnySolver<TWO_PLAYERS>,
+        solver: AnySolver<K::Moves, LEAN, TWO_PLAYERS>,
     ) -> error::Returns<()>
     where
-        AnySolver<TWO_PLAYERS>: KeptSolvers,
+        AnySolver<K::Moves, LEAN, TWO_PLAYERS>: KeptSolvers<K::Moves, LEAN>,
     {
         let path = &self.kwg.as_ref().ok_or("no kwg: kwg FILE first")?.0;
-        AnySolver::<TWO_PLAYERS>::kept(
+        AnySolver::<K::Moves, LEAN, TWO_PLAYERS>::kept(
             &mut self.endgame_solvers,
             &mut self.players_endgame_solvers,
         )
@@ -6273,7 +6315,7 @@ impl Session {
         (t0, printer): (std::time::Instant, Option<&Printer>),
     ) -> error::Returns<SteeredSolve>
     where
-        AnySolver<TWO_PLAYERS>: KeptSolvers,
+        AnySolver<K::Moves, LEAN, TWO_PLAYERS>: KeptSolvers<K::Moves, LEAN>,
     {
         use std::fmt::Write as _;
         let (game_config, walk, klv) = (
@@ -6379,11 +6421,12 @@ impl Session {
         renew: bool,
     ) -> error::Returns<Option<movegen::Play>>
     where
-        AnySolver<TWO_PLAYERS>: KeptSolvers,
+        AnySolver<K::Moves, LEAN, TWO_PLAYERS>: KeptSolvers<K::Moves, LEAN>,
     {
         let mut solver = self.take_endgame_solver::<TWO_PLAYERS>(state, renew)?;
-        let solve =
-            |solver: &mut AnySolver<TWO_PLAYERS>| solver.solved_move(state.turn, limits, &mut None);
+        let solve = |solver: &mut AnySolver<K::Moves, LEAN, TWO_PLAYERS>| {
+            solver.solved_move(state.turn, limits, &mut None)
+        };
         let play = if self.quiet {
             solve(&mut solver)
         } else {
@@ -6591,9 +6634,7 @@ impl Session {
                         let mut needed: Vec<u8> =
                             tiles.iter().copied().filter(|&t| t != 0).collect();
                         for tile in needed.iter_mut() {
-                            if *tile & 0x80 != 0 {
-                                *tile = 0;
-                            }
+                            *tile = ScorerOf::<K>::held_tile(*tile);
                         }
                         let rack = completed(&state.current_player().rack, &needed);
                         state.players[state.turn as usize].rack = rack;
@@ -6682,9 +6723,7 @@ impl Session {
                 )?;
                 tiles.retain(|&tile| tile != 0);
                 for tile in tiles.iter_mut() {
-                    if *tile & 0x80 != 0 {
-                        *tile = 0;
-                    }
+                    *tile = ScorerOf::<K>::held_tile(*tile);
                 }
             }
             _ => {}
@@ -6702,7 +6741,9 @@ impl Session {
         let mut state = (self.spare_state.take())
             .unwrap_or_else(|| game_state::GameState::new(&self.game_config));
         match &game.position {
-            Some(position) => position.deal(&self.game_config, &mut state, &mut rng)?,
+            Some(position) => {
+                position.deal::<ScorerOf<K>>(&self.game_config, &mut state, &mut rng)?
+            }
             None => state.reset_and_draw_tiles_double_ended(&self.game_config, &mut rng),
         }
         let (players, first) = (self.players.len(), game.first_turn());
@@ -6732,23 +6773,23 @@ impl Session {
     }
 
     // the last move shown
-    fn last_turn(game: &Option<Game>) -> Result<&Turn, &'static str> {
+    fn last_turn(game: &Option<Game>) -> error::Returns<&Turn> {
         let game = game.as_ref().ok_or("no game: new first")?;
         let turn = game.at.checked_sub(1).map(|at| &game.turns[at]);
-        turn.ok_or("no move to challenge")
+        Ok(turn.ok_or("no move to challenge")?)
     }
 
     // the last move, if it can be challenged: not one the game was lost on,
     // nor one taken back, nor one that stood a challenge, nor a pass or a
     // turn lost, which has nothing to challenge
-    fn challengeable(game: &Option<Game>, players: usize) -> Result<&Turn, &'static str> {
+    fn challengeable(game: &Option<Game>, players: usize) -> error::Returns<&Turn> {
         let turn = Self::last_turn(game)?;
         let game = game.as_ref().ok_or("no game: new first")?;
         if turn.loser().is_some() {
-            return Err("the game was lost on a challenge");
+            return Err("the game was lost on a challenge".into());
         }
         if turn.withdrawn() {
-            return Err("the last move was withdrawn already");
+            return Err("the last move was withdrawn already".into());
         }
         // a penalty to the challenger after it, of any points (none under
         // minus 0), is what a challenge that stood under minus leaves (a file
@@ -6757,10 +6798,10 @@ impl Session {
         let penalized = (turn.after.iter())
             .any(|after| matches!(after, After::Penalty(player, _) if *player == challenger));
         if turn.bonus().is_some() || penalized {
-            return Err("the last move stood a challenge already");
+            return Err("the last move stood a challenge already".into());
         }
         if matches!(&turn.play, movegen::Play::Exchange { tiles } if tiles.is_empty()) {
-            return Err("the last move made no word to challenge");
+            return Err(format!("the last move made no {} to challenge", K::LINE).into());
         }
         Ok(turn)
     }
@@ -6792,25 +6833,28 @@ impl Session {
         let board_snapshot =
             &movegen::BoardSnapshot::new(board_before, &self.game_config, &held_walk, &self.klv);
         let mut made = Vec::<Vec<u8>>::new();
-        self.play_scorer
-            .words_all(board_snapshot, &turn.play, |word: &[u8]| {
+        let mut invalid = Vec::<Vec<u8>>::new();
+        let play = &turn.play;
+        K::each_line(
+            &mut self.play_scorer,
+            board_snapshot,
+            play,
+            |word, valid| {
                 if !made.iter().any(|w| w == word) {
                     made.push(word.to_vec());
                 }
-                true
-            });
-        let mut invalid = Vec::<Vec<u8>>::new();
-        self.play_scorer
-            .find_invalid_words(board_snapshot, &turn.play, |word: &[u8]| {
-                invalid.push(word.to_vec())
-            });
+                if !valid {
+                    invalid.push(word.to_vec());
+                }
+            },
+        );
         let mut named = Vec::<Vec<u8>>::new();
         let reader = alphabet::AlphabetReader::new_for_words(self.game_config.alphabet());
         for arg in args {
             let mut word = Vec::new();
             reader.set_word(arg, &mut word)?;
             if !made.contains(&word) {
-                return Err(format!("{arg}: not a word the last move made").into());
+                return Err(format!("{arg}: not {} the last move made", a_line::<K>()).into());
             }
             if !named.contains(&word) {
                 named.push(word);
@@ -6844,7 +6888,7 @@ impl Session {
         let (mut replay, mut rng) = self.dealt(game)?;
         for turn in &game.turns[..last] {
             let held = replay.ready_rack(&self.game_config, turn)?;
-            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            replay.play_turn::<ScorerOf<K>>(&self.game_config, &mut rng, turn)?;
             replay.end_of_turn(&self.game_config, turn, held)?;
             replay.state.next_turn()?;
         }
@@ -6893,7 +6937,7 @@ impl Session {
                     hidden: turn.hidden,
                 });
             }
-            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            replay.play_turn::<ScorerOf<K>>(&self.game_config, &mut rng, turn)?;
             final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
             loser = turn.loser();
             if final_scores.is_none() {
@@ -6941,7 +6985,7 @@ impl Session {
         let mut over = false;
         for turn in &game.turns {
             let held = replay.ready_rack(&self.game_config, turn)?;
-            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            replay.play_turn::<ScorerOf<K>>(&self.game_config, &mut rng, turn)?;
             over = replay.end_of_turn(&self.game_config, turn, held)?.is_some();
             if !over {
                 replay.state.next_turn()?;
@@ -7042,7 +7086,7 @@ impl Session {
         // noted only where lines print: not while a file's game is read in
         if self.printing {
             let mut phonies = String::new();
-            write_phonies(
+            write_phonies::<K>(
                 &mut self.play_scorer,
                 board_snapshot,
                 &play,
@@ -7050,7 +7094,7 @@ impl Session {
                 None,
             )?;
             if !phonies.is_empty() {
-                writeln!(self.out(), "not in the lexicon: {phonies}")?;
+                writeln!(self.out(), "{}: {phonies}", K::INVALID)?;
             }
         }
         Ok(play)
@@ -7236,10 +7280,11 @@ impl Session {
                 }
             }
             unseen.sort_unstable();
-            let (vowels, consonants, blanks) = vowels_consonants_blanks(alphabet, &unseen);
+            let mut kinds = String::new();
+            K::write_kinds(&mut kinds, alphabet, &unseen)?;
             let written = writeln!(
                 out,
-                "unseen by player {}: {} {} (vowels {vowels}, consonants {consonants}, blanks {blanks})",
+                "unseen by player {}: {} {} ({kinds})",
                 turn + 1,
                 unseen.len(),
                 GroupedTiles {
@@ -7256,7 +7301,7 @@ impl Session {
     // the moves list (write_move_rows) of the game's moves (ListedMove)
     fn move_rows(&mut self, out: &mut impl Write) -> error::Returns<()> {
         let (moves, last) = self.listed_moves()?;
-        write_move_rows(out, &moves, &last)
+        write_move_rows::<K>(out, &moves, &last)
     }
 
     // the moves list as a scoresheet (list --sheet): a column a player, headed
@@ -7310,7 +7355,7 @@ impl Session {
         // the number, its dot and space, the cells, and a bar between
         let wide = wn + 2 + cell_widths.iter().sum::<usize>() + 3 * (players - 1);
         if columns != 0 && wide > columns {
-            return write_move_rows(out, &moves, &last);
+            return write_move_rows::<K>(out, &moves, &last);
         }
         let indent = " ".repeat(wn + 2);
         // a row of cells, each padded to its width, a bar between, up to its
@@ -7356,7 +7401,7 @@ impl Session {
             for listed in turn.iter().flatten().map(|&at| &moves[at]) {
                 let mut said = listed.said.clone();
                 if !listed.phonies.is_empty() {
-                    said.push(format!("not in the lexicon: {}", listed.phonies));
+                    said.push(format!("{}: {}", K::INVALID, listed.phonies));
                 }
                 if !said.is_empty() {
                     let said = said.join("; ");
@@ -7405,7 +7450,7 @@ impl Session {
                 None => self.shown_play(&turn.play, board_snapshot)?,
             };
             let (mut phonies, mut also) = (String::new(), String::new());
-            write_phonies(
+            write_phonies::<K>(
                 &mut self.play_scorer,
                 board_snapshot,
                 &turn.play,
@@ -7441,7 +7486,7 @@ impl Session {
                 said.push(format!("withdrawn, scored {}", board + turn.adjust()));
             }
             let before = replay.state.players[mover].score.descaled().raw();
-            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            replay.play_turn::<ScorerOf<K>>(&self.game_config, &mut rng, turn)?;
             let final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
             // its player's total before the penalties after it, which their
             // rows give
@@ -7619,15 +7664,17 @@ impl Session {
             vocab,
             &self.klv,
         );
-        self.move_generator
-            .gen_moves_unfiltered(&movegen::GenMovesParams {
+        self.move_generator.gen_best::<LEAN, _, _>(
+            &movegen::GenMovesParams {
                 board_snapshot,
                 rack: &self.state.current_player().rack,
                 max_gen: n,
                 num_exchanges_by_this_player: self.state.current_player().num_exchanges,
                 pass_policy: movegen::PassPolicy::AsACandidate,
                 dynamic_leaves: None,
-            })?;
+            },
+            None,
+        )?;
         let mut shown = std::mem::take(&mut self.shown_kept);
         let rack = &self.state.current_player().rack;
         let alphabet = self.game_config.alphabet();
@@ -7642,7 +7689,7 @@ impl Session {
         };
         let mut found = false;
         let listed = (|| -> error::Returns<()> {
-            for (i, valued) in self.move_generator.plays.iter().enumerate() {
+            for (i, valued) in self.move_generator.plays().iter().enumerate() {
                 self.write_shown_play(&valued.play, board_snapshot, &mut shown)?;
                 let ahead = played.is_some_and(|played| same_move(&valued.play, played));
                 found |= ahead;
@@ -7652,7 +7699,7 @@ impl Session {
                     mark(ahead),
                     i + 1,
                     valued.equity.as_f64(),
-                    kept_text(alphabet, &self.klv, rack, &valued.play),
+                    kept_text::<ScorerOf<K>>(alphabet, &self.klv, rack, &valued.play),
                 )?;
             }
             Ok(())
@@ -7784,16 +7831,18 @@ impl Session {
         let equity = equity::Equity::new(equity);
         let mut asked = 1;
         loop {
-            self.move_generator
-                .gen_moves_unfiltered(&movegen::GenMovesParams {
+            self.move_generator.gen_best::<LEAN, _, _>(
+                &movegen::GenMovesParams {
                     board_snapshot,
                     rack: &self.state.current_player().rack,
                     max_gen: asked,
                     num_exchanges_by_this_player: self.state.current_player().num_exchanges,
                     pass_policy: movegen::PassPolicy::AsACandidate,
                     dynamic_leaves: None,
-                })?;
-            let plays = &self.move_generator.plays;
+                },
+                None,
+            )?;
+            let plays = self.move_generator.plays();
             let all = plays.len() < asked;
             if all || plays.last().is_none_or(|last| last.equity <= equity) {
                 let best = plays.first().ok_or("no move to rank against")?;
@@ -7804,7 +7853,7 @@ impl Session {
                 let best_text = format!(
                     "{} {}",
                     self.shown_play(&best.play, board_snapshot)?,
-                    kept_text(
+                    kept_text::<ScorerOf<K>>(
                         self.game_config.alphabet(),
                         &self.klv,
                         &self.state.current_player().rack,
@@ -7998,7 +8047,7 @@ impl Session {
     // the moves the generator made last, as the last list of moves shown's
     fn list_plays(&mut self) {
         self.listed_moves.clear();
-        let listed = self.move_generator.plays.iter();
+        let listed = self.move_generator.plays().iter();
         (self.listed_moves).extend(listed.map(|valued| (valued.play.clone(), false)));
     }
 
@@ -8032,22 +8081,24 @@ impl Session {
             &self.klv,
         );
         let rack = &self.state.current_player().rack;
-        self.move_generator
-            .gen_moves_unfiltered(&movegen::GenMovesParams {
+        self.move_generator.gen_best::<LEAN, _, _>(
+            &movegen::GenMovesParams {
                 board_snapshot,
                 rack,
                 max_gen: n,
                 num_exchanges_by_this_player: self.state.current_player().num_exchanges,
                 pass_policy: movegen::PassPolicy::AsACandidate,
                 dynamic_leaves: None,
-            })?;
+            },
+            None,
+        )?;
         let mut out = self.out();
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
         let mut shown = std::mem::take(&mut self.shown_kept);
         let listed = (|| -> error::Returns<()> {
             use std::fmt::Write as _;
-            for (i, valued) in self.move_generator.plays.iter().enumerate() {
+            for (i, valued) in self.move_generator.plays().iter().enumerate() {
                 let equity = valued.equity.as_f64();
                 shown.clear();
                 write!(shown, "{}", valued.play.fmt(board_snapshot)?)?;
@@ -8178,7 +8229,7 @@ impl Session {
             return Ok(play);
         }
         let positional = positional.as_ref().map(move_picker::PositionalTerm::copied);
-        let mut end: Option<move_picker::MovePicker<kwg::Node24, kwg::Node24>> =
+        let mut end: Option<move_picker::MovePicker<kwg::Node24, kwg::Node24, K::Moves, LEAN>> =
             bot.end_picker()?;
         let sims = bot.simmer() && !(bag_empty && end.is_some());
         let (kept, packed) = if sims {
@@ -8240,7 +8291,9 @@ impl Session {
             {
                 // the leaves its rollouts value, from the tiles unseen at its
                 // decision, as the leave program's compare does
-                let mut pool = self.game_config.tiles_off_board(&self.state.board_tiles)?;
+                let mut pool = Vec::new();
+                (self.game_config)
+                    .tiles_off_board_of::<ScorerOf<K>>(&self.state.board_tiles, &mut pool)?;
                 (self.game_config).take_rack(&mut pool, &self.state.current_player().rack)?;
                 simmer.set_rollout_klv(std::sync::Arc::new(census::rollout_pool_klv(
                     lat, add, full_v, &klv, &pool,
@@ -8322,7 +8375,7 @@ impl Session {
                 (t0.elapsed() - paused).as_secs_f64() * 1000.0,
             )?;
         }
-        Ok(self.move_generator.plays[0].play.clone())
+        Ok(self.move_generator.plays()[0].play.clone())
     }
 
     // the milliseconds a bot may think about its move: the player to move's
@@ -8521,7 +8574,7 @@ impl Session {
     // scratch's unseen: those off the board less its rack
     fn unseen_by_side_to_move(&mut self) -> error::Returns<()> {
         let unseen = &mut self.infer_scratch.unseen;
-        (self.game_config).tiles_off_board_into(&self.state.board_tiles, unseen)?;
+        (self.game_config).tiles_off_board_of::<ScorerOf<K>>(&self.state.board_tiles, unseen)?;
         (self.game_config).take_rack(unseen, &self.state.current_player().rack)?;
         Ok(())
     }
@@ -8707,7 +8760,7 @@ impl Session {
         }
         if let Some(turn) = withdrawn(last_at) {
             let scratch = &mut self.infer_scratch;
-            crate::inferred::placed_tiles(&turn.play, &mut scratch.placed);
+            inferred::placed_tiles_of::<ScorerOf<K>>(&turn.play, &mut scratch.placed);
             let held = (&mut scratch.spare, &mut scratch.tiles);
             crate::inferred::with_placed_back(leaves, &scratch.placed, held)?;
             std::mem::swap(leaves, &mut scratch.spare);
@@ -9253,10 +9306,10 @@ impl Session {
                 && turn.withdrawn()
             {
                 let placed = word.iter().filter(|&&tile| tile != 0);
-                let placed = placed.map(|&tile| if tile & 0x80 != 0 { 0 } else { tile });
+                let placed = placed.map(|&tile| ScorerOf::<K>::held_tile(tile));
                 game_state::use_tiles(&mut left, placed)?;
             }
-            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            replay.play_turn::<ScorerOf<K>>(&self.game_config, &mut rng, turn)?;
             final_scores = replay.end_of_turn(&self.game_config, turn, held)?;
             let after_rack = &replay.state.players[mover].rack;
             let after_rack = rack_text(
@@ -9407,7 +9460,7 @@ impl Session {
     // gains on the spread from the position it is played from
     fn endgame_line<const TWO_PLAYERS: bool>(
         &self,
-        solver: &mut AnySolver<TWO_PLAYERS>,
+        solver: &mut AnySolver<K::Moves, LEAN, TWO_PLAYERS>,
         state: &game_state::GameState,
     ) -> error::Returns<Vec<String>> {
         let mut line = Vec::new();
@@ -9433,7 +9486,7 @@ impl Session {
                     )
                 )?
             ));
-            state.play(&self.game_config, &mut rng, play)?;
+            state.play_of::<ScorerOf<K>, _>(&self.game_config, &mut rng, play)?;
             state.next_turn()?;
         }
         Ok(text)
@@ -9570,7 +9623,8 @@ impl Session {
             let taken_back = if turn.withdrawn() { "\twithdrawn" } else { "" };
             let mut kind = "main";
             let mut written: error::Returns<()> = Ok(());
-            self.play_scorer.words_all(
+            K::each_line(
+                &mut self.play_scorer,
                 &movegen::BoardSnapshot::new(
                     &replay.state.board_tiles,
                     &self.game_config,
@@ -9578,7 +9632,7 @@ impl Session {
                     &self.klv,
                 ),
                 &turn.play,
-                |word: &[u8]| {
+                |word, _| {
                     let word = (word.iter())
                         .map(|&tile| alphabet.of_board(tile))
                         .collect::<Option<String>>();
@@ -9593,11 +9647,10 @@ impl Session {
                         };
                     }
                     kind = "cross";
-                    true
                 },
             );
             written?;
-            replay.play_turn(&self.game_config, &mut rng, turn)?;
+            replay.play_turn::<ScorerOf<K>>(&self.game_config, &mut rng, turn)?;
             if replay.end_of_turn(&self.game_config, turn, held)?.is_some() {
                 break;
             }
@@ -9705,8 +9758,8 @@ fn infer_tables_for<'a>(
 // board shows them, a comma and a space between; and in the same pass, if also
 // is given, each word it forms after its own (the words across it) written
 // after what also holds, the same way. A tile with no name is an error
-fn write_phonies(
-    play_scorer: &mut play_scorer::PlayScorer,
+fn write_phonies<K: GameKind>(
+    play_scorer: &mut ScorerOf<K>,
     board_snapshot: &movegen::BoardSnapshot<'_, kwg::Node24, kwg::Node24>,
     play: &movegen::Play,
     text: &mut String,
@@ -9727,7 +9780,7 @@ fn write_phonies(
             }
         }
     };
-    play_scorer.find_words(board_snapshot, play, |word: &[u8], valid| {
+    K::each_line(play_scorer, board_snapshot, play, |word, valid| {
         if !valid {
             write(text, at, word);
         }
@@ -9825,23 +9878,15 @@ impl std::fmt::Display for GroupedTiles<'_> {
     }
 }
 
-// how many of the tiles are vowels, consonants, and blanks, by the alphabet's
-// marks (a blank is neither)
-fn vowels_consonants_blanks(alphabet: &alphabet::Alphabet, tiles: &[u8]) -> (usize, usize, usize) {
-    let blanks = tiles.iter().filter(|&&tile| tile == 0).count();
-    let vowels = tiles
-        .iter()
-        .filter(|&&tile| tile != 0 && alphabet.is_vowel(tile))
-        .count();
-    (vowels, tiles.len() - vowels - blanks, blanks)
-}
-
-fn listened<T, const TWO_PLAYERS: bool>(
-    solver: &mut AnySolver<TWO_PLAYERS>,
+fn listened<T, M: movegen::Moves, const LEAN: bool, const TWO_PLAYERS: bool>(
+    solver: &mut AnySolver<M, LEAN, TWO_PLAYERS>,
     quiet: bool,
     printer: Option<&Printer>,
-    f: impl FnOnce(&mut AnySolver<TWO_PLAYERS>) -> T,
-) -> T {
+    f: impl FnOnce(&mut AnySolver<M, LEAN, TWO_PLAYERS>) -> T,
+) -> T
+where
+    endgame::Arm<LEAN>: Arms<M>,
+{
     if quiet {
         return f(solver);
     }
@@ -9960,8 +10005,8 @@ fn say_how_far(how_far: &std::sync::Mutex<String>, depth: i8) -> error::Returns<
 // got in how_far. The listener raises pass_stop there (and as the limits' stop
 // is raised), which stops the solve to read the move, and pass_ended; the
 // solve then goes on
-fn solve_endgame_by_passes<const TWO_PLAYERS: bool>(
-    solver: &mut AnySolver<TWO_PLAYERS>,
+fn solve_endgame_by_passes<M: movegen::Moves, const LEAN: bool, const TWO_PLAYERS: bool>(
+    solver: &mut AnySolver<M, LEAN, TWO_PLAYERS>,
     state: &game_state::GameState,
     limits: &endgame::Limits,
     (quiet, printer): (bool, Option<&Printer>),
@@ -9970,7 +10015,10 @@ fn solve_endgame_by_passes<const TWO_PLAYERS: bool>(
         std::sync::Arc<std::sync::atomic::AtomicBool>,
     ),
     ((t0, name, how_far), roots): (Passes<'_>, &mut Option<endgame::RootMoves>),
-) -> error::Returns<endgame::Solved> {
+) -> error::Returns<endgame::Solved>
+where
+    endgame::Arm<LEAN>: Arms<M>,
+{
     use std::sync::atomic::Ordering::SeqCst;
     let stop = limits.stop.clone();
     let stopped = move || stop.as_ref().is_some_and(|stop| stop.load(SeqCst));
@@ -10083,18 +10131,22 @@ struct PreEndgame {
 // and what is known of the other's, not yet begun: bag_size of the tiles they
 // cannot see off the other's rack, unknown of those on their own rack
 // (PegBagChoices::mover_unknown), valuing roots
-fn pre_endgame_progress(
+fn pre_endgame_progress<S: play_scorer::Scores, const LEAN: bool>(
     game_config: &game_config::GameConfig,
     (state, rack, opponent_known): (&game_state::GameState, &[u8], &[u8]),
     (bag_size, unknown): (usize, usize),
     (roots, peg): (endgame::PegBagRoots, &PegSettings),
-) -> error::Returns<endgame::PegBagProgress> {
+) -> error::Returns<endgame::PegBagProgress<LEAN>>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+{
     if state.players.len() != 2 {
         return Err("a pre-endgame is solved with two players".into());
     }
     let mover = state.turn as usize;
     let other = 1 - mover;
-    let mut unseen = game_config.tiles_off_board(&state.board_tiles)?;
+    let mut unseen = Vec::new();
+    game_config.tiles_off_board_of::<S>(&state.board_tiles, &mut unseen)?;
     game_config.take_rack(&mut unseen, rack)?;
     let score_diff = equity::Equity::new(
         (state.players[mover].score.raw())
@@ -10124,7 +10176,10 @@ fn pre_endgame_progress(
         mover_unknown: unknown,
         roots,
     };
-    endgame::PegBagProgress::new(game_config, position, choices)
+    Ok(
+        endgame::PegBagProgress::<LEAN>::new_within_of::<S>(game_config, position, choices, None)?
+            .ok_or("no memory for the draws")?,
+    )
 }
 
 // what a pre-endgame's search (pre_endgame_progress's) values for the move
@@ -10142,13 +10197,16 @@ fn played_roots((play, withdrawn): (&movegen::Play, bool)) -> endgame::PegBagRoo
 // from where its search last stopped; with passes, each pass said as it ends
 // (unless quiet): its depth, the time since t0, its best move, its value, and
 // how many moves it valued, and how far it has got in how_far
-fn solve_pre_endgame(
-    solver: &mut endgame::EndgameSolver<'static, kwg::Node24, kwg::Node24>,
-    progress: &mut endgame::PegBagProgress,
+fn solve_pre_endgame<M: movegen::Moves, const LEAN: bool>(
+    solver: &mut AnySolver<M, LEAN, true>,
+    progress: &mut endgame::PegBagProgress<LEAN>,
     limits: &endgame::Limits,
     (quiet, printer, threads): (bool, Option<&Printer>, usize),
     (passes, first): (Option<Passes<'_>>, &[movegen::Play]),
-) -> error::Returns<PreEndgame> {
+) -> error::Returns<PreEndgame>
+where
+    endgame::Arm<LEAN>: Arms<M>,
+{
     // a pass's line: its depth (i8::MAX: to the end), its best move, its
     // value, and how many moves it valued
     let say_pass = |depth: i8,
@@ -10406,13 +10464,17 @@ fn path_to_write(path: std::path::PathBuf, replace: bool) -> std::path::PathBuf 
 
 // the GCG file's bytes, read or fetched; a fetch failing is an error line, and
 // so is stop raised before the site answers (fetched_unless)
-fn gcg_bytes(source: &GcgSource, stop: &std::sync::atomic::AtomicBool) -> error::Returns<Vec<u8>> {
+fn gcg_bytes(
+    program: &'static str,
+    source: &GcgSource,
+    stop: &std::sync::atomic::AtomicBool,
+) -> error::Returns<Vec<u8>> {
     // a generic name, and no limit on the time a site takes: a fetch waits as
     // long as it does; Woogles says why it gives no game in the reply of a
     // failing status, so that status is read as a reply there
-    let agent = |status_as_error| {
+    let agent = move |status_as_error| {
         ureq::Agent::config_builder()
-            .user_agent("wolges-shell")
+            .user_agent(format!("{program}-shell"))
             .http_status_as_error(status_as_error)
             .build()
             .new_agent()
@@ -10930,7 +10992,7 @@ impl Replay {
     // play a turn's move, or count it as challenged off if it was taken back;
     // then give its bonus and its misscore to its mover, and take its
     // penalties off their players
-    fn play_turn(
+    fn play_turn<S: play_scorer::Scores>(
         &mut self,
         game_config: &game_config::GameConfig,
         rng: &mut GameRng,
@@ -10940,7 +11002,7 @@ impl Replay {
             self.state.challenged_off(game_config);
         } else {
             self.hold_hidden(turn)?;
-            self.state.play(game_config, rng, &turn.play)?;
+            self.state.play_of::<S, _>(game_config, rng, &turn.play)?;
         }
         let state = &mut self.state;
         let mover = state.turn as usize;
@@ -11293,7 +11355,7 @@ pub mod tests {
     // for this state, within the limits: returns what it found, and the
     // solver's best line can be read
     fn solve_endgame<const TWO_PLAYERS: bool>(
-        solver: &mut AnySolver<TWO_PLAYERS>,
+        solver: &mut AnySolver<movegen::KurniaMoveGenerator, false, TWO_PLAYERS>,
         state: &game_state::GameState,
         limits: &endgame::Limits,
         quiet: bool,
@@ -15266,7 +15328,7 @@ pub mod tests {
             run(&mut session, "endgame").unwrap();
             let mut solver = session.take_solver::<true>(true).unwrap();
             let state = &session.state;
-            let mut progress = pre_endgame_progress(
+            let mut progress = pre_endgame_progress::<play_scorer::PlayScorer, false>(
                 game_config,
                 (state, &state.players[0].rack, &[]),
                 (state.bag.len(), 0),
@@ -15545,8 +15607,12 @@ pub mod tests {
         let dealt = peg_values(&mut session, &board, (&[1], 2, 1), [0, 0], None);
         let parts = (&filled, &[1][..], &[][..]);
         let every = endgame::PegBagRoots::Every;
-        let progress =
-            pre_endgame_progress(&session.game_config, parts, (2, 1), (every, &session.peg));
+        let progress = pre_endgame_progress::<play_scorer::PlayScorer, false>(
+            &session.game_config,
+            parts,
+            (2, 1),
+            (every, &session.peg),
+        );
         let mut progress = progress.unwrap();
         let solved = pre_endgame_solved(&mut session, &mut progress);
         assert!(solved.best_move.as_ref() == Some(&dealt[0].0));
@@ -16044,8 +16110,12 @@ pub mod tests {
         for (play, withdrawn) in [(&phony, false), (&phony, true)] {
             let parts = (&state, &[1, 5][..], &[][..]);
             let roots = played_roots((play, withdrawn));
-            let progress =
-                pre_endgame_progress(&session.game_config, parts, (1, 0), (roots, &session.peg));
+            let progress = pre_endgame_progress::<play_scorer::PlayScorer, false>(
+                &session.game_config,
+                parts,
+                (1, 0),
+                (roots, &session.peg),
+            );
             let mut progress = progress.unwrap();
             let solved = pre_endgame_solved(&mut session, &mut progress);
             let model = endgame::PegModel::InfoSets;
@@ -16976,10 +17046,13 @@ pub mod tests {
         let alphabet = game_config.alphabet();
         // a blank, A, B, E, Z, a blank
         assert_eq!(
-            vowels_consonants_blanks(alphabet, &[0, 1, 2, 5, 26, 0]),
+            crate::game_kind::vowels_consonants_blanks(alphabet, &[0, 1, 2, 5, 26, 0]),
             (2, 2, 2)
         );
-        assert_eq!(vowels_consonants_blanks(alphabet, &[]), (0, 0, 0));
+        assert_eq!(
+            crate::game_kind::vowels_consonants_blanks(alphabet, &[]),
+            (0, 0, 0)
+        );
     }
 
     #[test]
@@ -19088,7 +19161,7 @@ pub mod tests {
             (session.move_generator.plays.clone().iter())
                 .map(|valued| {
                     let shown = valued.play.fmt(board_snapshot).unwrap().to_string();
-                    let kept = kept_text(
+                    let kept = kept_text::<play_scorer::PlayScorer>(
                         session.game_config.alphabet(),
                         &session.klv,
                         &rack,

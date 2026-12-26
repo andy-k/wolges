@@ -2,6 +2,9 @@
 
 use super::opponent_rack::Told;
 use super::{Session, commands, coordinates, say_on};
+use crate::game_kind::{Arms, GameKind};
+use crate::movegen::Moves as _;
+use crate::play_scorer::Scores as _;
 use crate::{
     equity, error, glance, inferred, kwg, move_filter, move_picker, movegen, opponent, sim, simmer,
     text,
@@ -12,18 +15,22 @@ use std::io::Write;
 // steps prune: by the move picker's budget, until one candidate is left (one
 // that sim ITERS or sim add starts, of the move picker's field), or else as
 // sim prune sets, if at all (one sim new starts, of the caller's plays alone)
-pub(super) struct ShellSim {
-    pub(super) sim: SimBox,
+pub(super) struct ShellSim<M: movegen::Moves, const LEAN: bool>
+where
+    crate::endgame::Arm<LEAN>: Arms<M>,
+{
+    pub(super) sim: SimBox<M, LEAN>,
     pub(super) budget: bool,
     pub(super) pruning: Option<sim::Pruning>,
 }
 
 // an ended sim, kept for the next on the same tables, which it names by
 // address: the rules, the lexicon, its anagram tables, and the leaves
-pub(super) type KeptSim = ([usize; 4], SimBox);
+pub(super) type KeptSim<M, const LEAN: bool> = ([usize; 4], SimBox<M, LEAN>);
 
 // a sim, boxed: tens of kilobytes held by the session, never on the stack
-pub(super) type SimBox = Box<sim::Sim<'static, kwg::Node24, kwg::Node24>>;
+pub(super) type SimBox<M, const LEAN: bool> =
+    Box<sim::Sim<'static, kwg::Node24, kwg::Node24, M, LEAN>>;
 
 type Opponent = (
     Vec<u8>,
@@ -43,7 +50,10 @@ pub(super) enum SimVerb {
     Resume,
 }
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // a sim command but a sim of so many iterations: whether it was a setting
     // (sim endgame, sim emptying, sim exact, sim split, sim replies on or off,
     // or sim cutbingo), which ends the sim and the one kept for the next
@@ -113,7 +123,7 @@ impl Session {
     }
 
     // the ended sim kept for the next, if it was on these tables, else none
-    fn kept_sim(&mut self, made_for: [usize; 4]) -> Option<SimBox> {
+    fn kept_sim(&mut self, made_for: [usize; 4]) -> Option<SimBox<K::Moves, LEAN>> {
         match self.sim_kept.take() {
             Some((was_for, sim)) if was_for == made_for => Some(sim),
             _ => None,
@@ -141,7 +151,7 @@ impl Session {
         opponent: opponent::OpponentRack<'_>,
         (plies, opponents_pass, seed): (Option<usize>, bool, super::GameSeed),
         (part, parts): (u64, std::num::NonZeroU64),
-    ) -> error::Returns<SimBox> {
+    ) -> error::Returns<SimBox<K::Moves, LEAN>> {
         if self.game.is_none() {
             return Err("no game: new first".into());
         }
@@ -215,7 +225,7 @@ impl Session {
     // picker's sim starts one: its field, the opponent's rack drawn as a
     // simmer bot draws it, and the position's own seed, so that a sim of it
     // repeats; pruned by the budget
-    pub(super) fn sim_started(&mut self) -> error::Returns<&mut ShellSim> {
+    pub(super) fn sim_started(&mut self) -> error::Returns<&mut ShellSim<K::Moves, LEAN>> {
         let plies = Some(move_picker::DEFAULT_NUM_SIM_PLIES);
         self.sim_started_with((plies, self.position_seed()), move_picker::SIMMER_FIELD)
     }
@@ -226,7 +236,7 @@ impl Session {
         &mut self,
         (plies, seed): (Option<usize>, super::GameSeed),
         max_gen: usize,
-    ) -> error::Returns<&mut ShellSim> {
+    ) -> error::Returns<&mut ShellSim<K::Moves, LEAN>> {
         if self.sim.is_none() {
             if self.final_scores.is_some() {
                 return Err("the game is over".into());
@@ -250,8 +260,8 @@ impl Session {
             let rolled = (plies, false, seed);
             let mut made = self.begin_sim(opponent, rolled, (0, std::num::NonZeroU64::MIN))?;
             let (vocab, klv) = (self.vocab()?, self.klv.clone());
-            let mut field = (self.sim_generator.take())
-                .unwrap_or_else(|| movegen::KurniaMoveGenerator::new(&self.game_config));
+            let mut field =
+                (self.sim_generator.take()).unwrap_or_else(|| K::Moves::new_in(&self.game_config));
             let made_field = move_picker::gen_simmer_candidates(
                 &mut move_filter::GenMoves::Unfiltered,
                 &mut field,
@@ -266,7 +276,7 @@ impl Session {
                 max_gen,
             );
             if made_field.is_ok() {
-                for valued in &field.plays {
+                for valued in field.plays() {
                     let equity = f64::from(valued.equity.raw()) / f64::from(equity::SCALE);
                     let held = (&valued.play, false, equity);
                     made.change_at(&sim::SimChange::Add, None, None, held);
@@ -288,7 +298,7 @@ impl Session {
         Ok(self.sim.as_mut().ok_or("no sim: sim first")?)
     }
 
-    pub(super) fn sim_mut(&mut self) -> error::Returns<&mut ShellSim> {
+    pub(super) fn sim_mut(&mut self) -> error::Returns<&mut ShellSim<K::Moves, LEAN>> {
         Ok(self.sim.as_mut().ok_or("no sim: sim first")?)
     }
 

@@ -1,6 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Session, commands};
+use crate::game_kind::{Arms, GameKind, ScorerOf};
 use crate::{error, infer, opponent};
 
 // what a command is told of the opponent's rack: the tiles known to be on it,
@@ -57,7 +58,10 @@ fn packed(listed: &[(Vec<u8>, f64)], leaves: &mut infer::PackedLeaves) -> error:
     Ok(())
 }
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // what a command is told of the opponent's rack, read: --known TILES,
     // --inferred N (the inference job N holds), and --kept LEAVE WEIGHT ...,
     // its leaves and weights in pairs
@@ -111,7 +115,8 @@ impl Session {
         if let Some(n) = told.inferred {
             let made = self.inference_of_job(n)?;
             let unseen = &mut self.infer_scratch.unseen;
-            (self.game_config).tiles_off_board_into(&self.state.board_tiles, unseen)?;
+            (self.game_config)
+                .tiles_off_board_of::<ScorerOf<K>>(&self.state.board_tiles, unseen)?;
             (self.game_config).take_rack(unseen, &self.state.current_player().rack)?;
             let opponent_rack = (self.game_config.rack_size() as usize)
                 .min(unseen.iter().map(|&count| count as usize).sum());
@@ -141,7 +146,7 @@ impl Session {
             }
         };
         let unseen = &mut self.infer_scratch.unseen;
-        (self.game_config).tiles_off_board_into(&self.state.board_tiles, unseen)?;
+        (self.game_config).tiles_off_board_of::<ScorerOf<K>>(&self.state.board_tiles, unseen)?;
         (self.game_config).take_rack(unseen, &self.state.current_player().rack)?;
         let opponent_rack = (self.game_config.rack_size() as usize)
             .min(unseen.iter().map(|&count| count as usize).sum());

@@ -8,6 +8,7 @@
 // a file written flipped as the game mirrored across its diagonal
 
 use super::{Session, commands};
+use crate::game_kind::{Arms, GameKind};
 use crate::{display, error, kwg, matrix, movegen, notation};
 use std::io::Write;
 
@@ -82,7 +83,10 @@ pub(super) fn traded(coord: &str) -> Option<Coord> {
     Some(traded)
 }
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // whether coordinates are shown and typed flipped
     pub(super) fn flipped(&self) -> bool {
         self.flipped.load(std::sync::atomic::Ordering::Relaxed)

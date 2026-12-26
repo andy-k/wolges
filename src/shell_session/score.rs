@@ -1,13 +1,18 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{PlayerKind, Session, completed, coordinates};
-use crate::{equity, error, game_state, matrix, movegen, notation, play_scorer};
+use crate::game_kind::{Arms, GameKind, ScorerOf};
+use crate::play_scorer::Scores as _;
+use crate::{equity, error, game_state, kwg, matrix, move_filter, movegen, notation};
 use std::io::Write;
 
 const USAGE: &str =
     "score MOVE ..., each MOVE as play takes it: pass, exch TILES, 8D WORD, or N of the last list";
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // each move given (as play takes it, several in a row), checked and scored
     // on the position shown without being played, the side to move's rack as
     // play takes it, a line each: its equity and the move as the scorer writes
@@ -104,16 +109,22 @@ impl Session {
         let state = &*self.exchange_checked(state, &play);
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
         let (invalid, ends) = &mut self.score_words;
-        let scored = (self.play_scorer).score_play(board_snapshot, state, play, (invalid, ends));
+        let scored = score_play::<K>(&mut self.play_scorer, board_snapshot, state, play);
         self.score_state = scratch;
-        let (canonical, play, equity) = match scored? {
-            play_scorer::ScoredPlay::Refused(e) => return Err(e),
-            play_scorer::ScoredPlay::Scored {
-                canonical,
-                play,
-                equity,
-            } => (canonical, play, equity),
-        };
+        let (canonical, play, equity) = scored?;
+        invalid.clear();
+        ends.clear();
+        K::each_line(
+            &mut self.play_scorer,
+            board_snapshot,
+            &play,
+            |line, valid| {
+                if !valid {
+                    invalid.extend_from_slice(line);
+                    ends.push(invalid.len());
+                }
+            },
+        );
         write!(
             out,
             "{:>8.3} {}",
@@ -131,12 +142,10 @@ impl Session {
         let alphabet = self.game_config.alphabet();
         let starts = std::iter::once(0).chain(ends.iter().copied());
         for (k, (from, &to)) in starts.zip(ends.iter()).enumerate() {
-            let before = if k == 0 {
-                "; not in the lexicon: "
-            } else {
-                ", "
-            };
-            write!(out, "{before}")?;
+            match k {
+                0 => write!(out, "; {}: ", K::INVALID)?,
+                _ => write!(out, ", ")?,
+            }
             for &tile in &invalid[from..to] {
                 write!(
                     out,
@@ -148,6 +157,26 @@ impl Session {
         writeln!(out)?;
         Ok(())
     }
+}
+
+// a play checked, whether it was written as the scorer writes it, the play as
+// it does, scored, and its static equity
+fn score_play<K: GameKind>(
+    scorer: &mut ScorerOf<K>,
+    board_snapshot: &movegen::BoardSnapshot<'_, kwg::Node24, kwg::Node24>,
+    state: &game_state::GameState,
+    play: movegen::Play,
+) -> error::Returns<(bool, movegen::Play, i32)> {
+    let adjusted = scorer.validate_play(board_snapshot, state, &play)?;
+    let canonical = adjusted.is_none();
+    let mut play = adjusted.unwrap_or(play);
+    let points = scorer.compute_score(board_snapshot, &play);
+    if let movegen::Play::Place { score, .. } = &mut play {
+        *score = equity::Equity::new(points);
+    }
+    let scale = move_filter::LEAVE_SCALE_DENOM;
+    let equity = scorer.compute_equity(board_snapshot, state, &play, scale, points)?;
+    Ok((canonical, play, equity))
 }
 
 // a move as typed, its words a space apart

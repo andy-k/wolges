@@ -4,6 +4,7 @@ use super::{
     After, Ranked, Session, Turn, how_solved, kept_text, listened, moves_deep, same_move,
     takes_whole_rack,
 };
+use crate::game_kind::{Arms, GameKind, ScorerOf};
 use crate::{endgame, equity, error, move_filter, move_picker, movegen, sim, simmer, text};
 use std::io::Write;
 
@@ -71,7 +72,10 @@ enum Graded {
     EndgameResult(f64), // the chance to win lost
 }
 
-impl Session {
+impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
+where
+    crate::endgame::Arm<LEAN>: Arms<K::Moves>,
+{
     // review: the game shown walked from its first move to its last on a spare
     // session, the game shown here unmoved, each move given a line
     // (review_move): a graded one its rank, an ungraded one why; then each
@@ -536,7 +540,7 @@ impl Session {
                 "{}{} {}",
                 self.shown_play(best.0, board_snapshot)?,
                 if best.1 { " withdrawn" } else { "" },
-                kept_text(self.game_config.alphabet(), &self.klv, rack, best.0),
+                kept_text::<ScorerOf<K>>(self.game_config.alphabet(), &self.klv, rack, best.0),
             );
             let bingo = takes_whole_rack(best.0, self.game_config.rack_size());
             Ok(Some((
