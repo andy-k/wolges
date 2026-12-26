@@ -104,6 +104,12 @@ mod tests {
     use wolges::build;
 
     #[test]
+    #[inline]
+    fn the_command_line_is_sound() {
+        <super::Cli as clap::CommandFactory>::command().debug_assert();
+    }
+
+    #[test]
     fn a_question_is_answered() {
         let game_config = std::sync::Arc::new(game_config::make_english_game_config());
         let mut words: Vec<wolges::bites::Bites> = vec![[1u8, 20][..].into(), [20u8, 1][..].into()];

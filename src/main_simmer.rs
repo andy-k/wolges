@@ -170,3 +170,12 @@ fn refuse_a_wider_graph<N: kwg::Node>(
         error::ShellWord(kwg_path),
     ));
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[inline]
+    fn the_command_line_is_sound() {
+        <super::Cli as clap::CommandFactory>::command().debug_assert();
+    }
+}

@@ -1431,6 +1431,12 @@ mod tests {
 
     #[test]
     #[inline]
+    fn the_command_line_is_sound() {
+        <super::Cli as clap::CommandFactory>::command().debug_assert();
+    }
+
+    #[test]
+    #[inline]
     fn trim_keeps_the_words_whose_tiles_fit() {
         let english = alphabet::make_english_alphabet();
         let reader = alphabet::AlphabetReader::new_for_racks(&english);

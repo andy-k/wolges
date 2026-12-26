@@ -8991,6 +8991,12 @@ mod tests {
 
     #[test]
     #[inline]
+    fn the_command_line_is_sound() {
+        <super::Cli<super::Words> as clap::CommandFactory>::command().debug_assert();
+    }
+
+    #[test]
+    #[inline]
     fn compare_reports_combine_by_their_blocks() {
         let two = "\
 4000 games (2000 pairs):
