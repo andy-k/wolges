@@ -267,7 +267,7 @@ impl GameState {
                 current_player.score = new_score;
 
                 // place the tiles
-                for (i, &tile) in (*idx..).zip(word.iter()) {
+                for (&tile, i) in word.iter().zip(*idx..) {
                     if tile != 0 {
                         self.board_tiles[strider.at_in_lane(i)] = tile;
                     }
