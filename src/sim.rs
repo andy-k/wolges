@@ -72,8 +72,9 @@ pub enum SimChange {
 // the plies each rollout plays after its candidate (none: every ply to the
 // game's end; past them, while the bag is empty, it plays on to the game's
 // end), whether every player but the mover's passes in them, the seed their
-// draws come from, and which part of how many the sim is (its iterations part
-// + 1, part + 1 + parts, and so on of one sim's)
+// draws come from, which part of how many the sim is (its iterations part
+// + 1, part + 1 + parts, and so on of one sim's), and whether its iterations
+// draw the blanks by stratum
 pub struct SimParams<'a> {
     pub board_tiles: &'a [u8],
     pub rack: &'a [u8],
@@ -88,6 +89,7 @@ pub struct SimParams<'a> {
     pub seed: crate::streams::Seed<simmer::DefaultRng>,
     pub part: u64,
     pub parts: std::num::NonZeroU64,
+    pub stratified: bool,
 }
 
 // how a step prunes: every so many of the sim's iterations, each running
@@ -238,6 +240,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
             seed,
             part,
             parts,
+            stratified,
         } = params;
         self.plays.plays.clear();
         self.engine.clear_candidates();
@@ -336,6 +339,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
                 packed: &packed,
                 part,
                 parts,
+                stratified,
             },
         )?;
         let mover = &mut game_state.players[turn].rack;
@@ -748,6 +752,7 @@ mod tests {
                 seed: crate::streams::Seed::Short(seed),
                 part,
                 parts: std::num::NonZeroU64::new(parts).ok_or("parts: 0")?,
+                stratified: true,
             },
         )
     }

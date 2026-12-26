@@ -540,6 +540,7 @@ pub struct Simmer<
     part: u64,               // a sim begin_open began: its part
     parts: u64,              // of how many parts
     open: bool,              // whether begin_open began it
+    stratified: bool,        // blanks drawn by stratum
     lean: bool,              // whether its rollouts take the lean arm
     behind: Vec<bool>,       // scratch its looks and changes use
     spare_state: game_state::GameState,
@@ -608,6 +609,7 @@ struct Job {
     hi: u64,
     decision_seed: u64,
     part: (u64, u64),
+    stratified: bool,
     lean: bool,
     plies: usize,
     memory: Option<endgame::MemoryLimit>,
@@ -732,6 +734,7 @@ struct RowsOf<'a, 'g, N: kwg::Node, L: kwg::Node> {
     pause: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     plies: usize,     // the most plies a row lists
     part: (u64, u64), // which part of how many the sim is
+    stratified: bool, // blanks drawn by stratum
     to_win: bool,     // its objective the chance to win
 }
 
@@ -803,7 +806,10 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         let sim_iter = (part + 1).wrapping_add(parts.wrapping_mul(sim_iter - 1));
         simmer.restore_prepared(pristine);
         simmer.reseed(mix(self.decision_seed, sim_iter));
-        simmer.prepare_iteration(Some(stratum_at(self.decision_seed, sim_iter)))?;
+        simmer.prepare_iteration(
+            self.stratified
+                .then(|| stratum_at(self.decision_seed, sim_iter)),
+        )?;
         for (play, challenged_off) in plays {
             if exact
                 && !challenged_off
@@ -1166,6 +1172,7 @@ pub struct Opening<'o> {
     pub packed: &'o [simmer::KeptLeaves],
     pub part: u64,
     pub parts: std::num::NonZeroU64,
+    pub stratified: bool,
 }
 
 // at a look, budget the decision's, at iterations: each candidate behind the
@@ -1390,6 +1397,7 @@ impl<
             part: 0,
             parts: 1,
             open: false,
+            stratified: true,
             lean: false,
             behind: Vec::new(),
             spare_state: game_state::GameState::new(game_config),
@@ -3218,6 +3226,7 @@ impl<
             pause: self.pause.clone(),
             plies: self.num_sim_plies.unwrap_or(usize::MAX),
             part: (self.part, self.parts),
+            stratified: self.stratified,
             to_win: self.to_win,
         };
         let rack_size = usize::from(self.game_config.rack_size());
@@ -3384,6 +3393,7 @@ impl<
             pause: self.pause.clone(),
             plies: self.num_sim_plies.unwrap_or(usize::MAX),
             part: (self.part, self.parts),
+            stratified: self.stratified,
             to_win: self.to_win,
         }
     }
@@ -3483,6 +3493,7 @@ impl<
                 pause: self.pause.clone(),
                 plies: self.num_sim_plies.unwrap_or(usize::MAX),
                 part: (self.part, self.parts),
+                stratified: self.stratified,
                 to_win: self.to_win,
             };
             self.simmer
@@ -3543,6 +3554,7 @@ impl<
                         hi: block.lo + hi as u64,
                         decision_seed: self.decision_seed,
                         part: (self.part, self.parts),
+                        stratified: self.stratified,
                         lean: self.lean,
                         plies: self.num_sim_plies.unwrap_or(usize::MAX),
                         memory: self.memory.clone(),
@@ -3650,6 +3662,7 @@ impl<
                         pause: job.pause,
                         plies: job.plies,
                         part: job.part,
+                        stratified: job.stratified,
                         to_win: job.to_win,
                     };
                     let (lo, hi) = (job.lo, job.hi);
@@ -3997,7 +4010,7 @@ impl<
         packed: &[simmer::KeptLeaves],
     ) -> error::Returns<()> {
         self.prepare_decision(game_state, (kept_leaves, packed), false)?;
-        (self.part, self.parts, self.open, self.lean) = (0, 1, false, false);
+        (self.part, self.parts, self.open, self.stratified, self.lean) = (0, 1, false, true, false);
         self.candidates = self.take_candidates(move_generator.plays.len());
         self.next_stream_id = self.candidates.len() as u64;
         self.retired.clear();
@@ -4042,7 +4055,8 @@ impl<
         self.clear_candidates();
         self.decision_t0 = None;
         self.ticked = 0;
-        (self.part, self.parts, self.open, self.lean) = (opening.part, parts, true, false);
+        (self.part, self.parts, self.open, self.stratified, self.lean) =
+            (opening.part, parts, true, opening.stratified, false);
         Ok(())
     }
 
@@ -5750,6 +5764,7 @@ mod tests {
                 seed: crate::streams::Seed::Short(3),
                 part: 0,
                 parts: std::num::NonZeroU64::MIN,
+                stratified: true,
             },
         )
         .unwrap();
@@ -9323,6 +9338,7 @@ mod tests {
             pause: None,
             plies: usize::MAX,
             part: (0, 1),
+            stratified: true,
             to_win: false,
         };
         let policy = |exact_emptying| simmer::RolloutPolicy {
