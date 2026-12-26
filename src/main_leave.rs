@@ -2439,6 +2439,7 @@ fn generate_autoplay_logs<
             }
             csv_out.serialize((&cur_rack_ser, summary_points(fv.millipoints), fv.count))?;
         }
+        csv_out.flush()?;
     }
 
     let secs = t0.elapsed().as_secs();
@@ -2885,6 +2886,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         }
         csv_out.serialize((&cur_rack_ser, summary_points(fv.millipoints), fv.count))?;
     }
+    csv_out.flush()?;
     let secs = t0.elapsed().as_secs();
     let games = completed_games.load(std::sync::atomic::Ordering::Relaxed);
     let samples = completed_samples.load(std::sync::atomic::Ordering::Relaxed);
@@ -3177,6 +3179,7 @@ fn generate_summary<Readable: std::io::Read, W: std::io::Write>(
         }
         csv_out.serialize((&cur_rack_ser, summary_points(fv.millipoints), fv.count))?;
     }
+    csv_out.flush()?;
 
     Ok(())
 }
@@ -3379,6 +3382,7 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
             }
             csv_out.serialize((&cur_rack_ser, summary_points(fv.millipoints), fv.count))?;
         }
+        csv_out.flush()?;
         return Ok(());
     }
 
@@ -3441,6 +3445,7 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
             move_loss.get(k).copied().unwrap_or(0.0),
         ))?;
     }
+    csv_out.flush()?;
 
     Ok(())
 }
@@ -5216,6 +5221,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
         };
         */
     }
+    csv_out.flush()?;
 
     Ok(())
 }
@@ -5903,6 +5909,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                 mutex_guard.move_loss.get(*k).copied().unwrap_or(0.0),
             ))?;
         }
+        csv_out.flush()?;
     }
 
     let secs = t0.elapsed().as_secs();
