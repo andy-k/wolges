@@ -286,7 +286,7 @@ impl Session {
                 opponent: opponent::OpponentRack {
                     known,
                     kept,
-                    inferred: (inferred.as_ref()).map(|(n, made)| (*n as u32, made)),
+                    inferred: (inferred.as_ref()).map(|(n, made)| (Some(*n as u32), made)),
                 },
                 count: Some(count),
                 seed,
