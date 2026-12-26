@@ -12228,6 +12228,22 @@ pub trait Moves: Sized + Send + 'static {
         lanes: Option<(u128, u128)>,
     ) -> error::Returns<()>;
 
+    // gen_best on every lane, refused where the limit has no room for it
+    fn gen_best_within<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        params: &GenMovesParams<'_, N, L>,
+        memory: &Option<endgame::MemoryLimit>,
+    ) -> error::Returns<()> {
+        self.begin_within(memory.clone());
+        let generated = self.gen_best::<LEAN, N, L>(params, None);
+        let refused = self.out_of_memory();
+        self.begin_within(None);
+        match refused {
+            true => Err(endgame::Refused.into()),
+            false => generated,
+        }
+    }
+
     // every placement on the lanes and a pass, unsorted, their equity unset;
     // true: cut short by the limit
     fn gen_raw_lanes<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
