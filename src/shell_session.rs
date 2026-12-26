@@ -7196,7 +7196,7 @@ impl Session {
             for player in 0..final_scores.len() {
                 let lost = time(player);
                 if lost != 0 {
-                    write!(out, ", {} -{lost} for time", named(player))?;
+                    write!(out, ", {} {:+} for time", named(player), -lost)?;
                 }
             }
             writeln!(out)?;
