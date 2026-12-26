@@ -287,90 +287,13 @@ fn iter_dawg<
     on_in: &mut In,
     on_out: &mut Out,
 ) -> error::Returns<()> {
-    struct Env<
-        'a,
-        F: FnMut(&str) -> error::Returns<()>,
-        In: FnMut(u8) -> error::Returns<Option<u8>>,
-        Out: FnMut(u8) -> error::Returns<()>,
-        A: AlphabetLabel,
-        R: WgReader,
-    > {
-        a: &'a A,
-        r: &'a R,
-        b: &'a [u8],
-        s: &'a mut String,
-        blank_str: Option<&'a str>,
-        accepts: &'a mut F,
-        on_in: &'a mut In,
-        on_out: &'a mut Out,
-        runs_on_path: Vec<bool>,
-    }
-    fn iter<
-        F: FnMut(&str) -> error::Returns<()>,
-        In: FnMut(u8) -> error::Returns<Option<u8>>,
-        Out: FnMut(u8) -> error::Returns<()>,
-        A: AlphabetLabel,
-        R: WgReader,
-    >(
-        env: &mut Env<'_, F, In, Out, A, R>,
+    // a run the walk is inside: where it starts, how long the word is before
+    // it, the last of its tiles walked, and what on_in gave for that one
+    struct Run {
         first_p: usize,
-    ) -> error::Returns<()> {
-        // a run entered again before the walk leaves it is a loop
-        match env.runs_on_path.get_mut(first_p) {
-            None => return Err("out of bounds".into()),
-            Some(true) => {
-                return Err(format!("the word graph loops back to node {first_p}").into());
-            }
-            Some(on_path) => *on_path = true,
-        }
-        let l = env.s.len();
-        let mut prev_tile = 0u8;
-        let mut took_any = false;
-        loop {
-            let mut p = first_p;
-            let mut next_p = !0usize;
-            loop {
-                if p >= env.r.len(env.b) {
-                    return Err("out of bounds".into());
-                }
-                let t = env.r.tile(env.b, p);
-                if (!took_any || t > prev_tile) && (next_p == !0 || t < env.r.tile(env.b, next_p)) {
-                    next_p = p;
-                }
-                if env.r.is_end(env.b, p) {
-                    break;
-                }
-                p += 1;
-            }
-            if next_p == !0 {
-                break;
-            }
-            let p = next_p;
-            let t = env.r.tile(env.b, p);
-            prev_tile = t;
-            took_any = true;
-            if A::is_verbatim() {
-                env.a.label(env.s, t)?;
-            } else if t == 0 {
-                env.s.push_str(env.blank_str.ok_or("invalid tile")?);
-            } else if t & 0x80 == 0 {
-                env.a.label(env.s, t)?;
-            } else {
-                return Err("invalid tile".into());
-            }
-            if let Some(b) = (env.on_in)(t)? {
-                if env.r.accepts(env.b, p) {
-                    (env.accepts)(env.s)?;
-                }
-                if env.r.arc_index(env.b, p) != 0 {
-                    iter(env, env.r.arc_index(env.b, p))?;
-                }
-                (env.on_out)(b)?;
-            }
-            env.s.truncate(l);
-        }
-        env.runs_on_path[first_p] = false;
-        Ok(())
+        word_len: usize,
+        tile: Option<u8>,
+        given: u8,
     }
     // an arc of 0 is no list: the graph holds no words there
     if initial_idx == 0 {
@@ -379,20 +302,79 @@ fn iter_dawg<
     if initial_idx >= r.len(b) {
         return Err("out of bounds".into());
     }
-    iter(
-        &mut Env {
-            a,
-            r,
-            b,
-            s: &mut String::new(),
-            blank_str,
-            accepts,
-            on_in,
-            on_out,
-            runs_on_path: vec![false; r.len(b)],
-        },
-        initial_idx,
-    )
+    let mut s = String::new();
+    let mut runs_on_path = vec![false; r.len(b)];
+    let mut runs = Vec::new();
+    let mut entered = Some(initial_idx);
+    loop {
+        if let Some(first_p) = entered.take() {
+            // a run entered again before the walk leaves it is a loop
+            match runs_on_path.get_mut(first_p) {
+                None => return Err("out of bounds".into()),
+                Some(true) => {
+                    return Err(format!("the word graph loops back to node {first_p}").into());
+                }
+                Some(on_path) => *on_path = true,
+            }
+            runs.push(Run {
+                first_p,
+                word_len: s.len(),
+                tile: None,
+                given: 0,
+            });
+        }
+        let Some(run) = runs.last_mut() else {
+            return Ok(());
+        };
+        let mut p = run.first_p;
+        let mut next_p = !0usize;
+        loop {
+            if p >= r.len(b) {
+                return Err("out of bounds".into());
+            }
+            let t = r.tile(b, p);
+            if run.tile.is_none_or(|prev| t > prev) && (next_p == !0 || t < r.tile(b, next_p)) {
+                next_p = p;
+            }
+            if r.is_end(b, p) {
+                break;
+            }
+            p += 1;
+        }
+        if next_p == !0 {
+            runs_on_path[run.first_p] = false;
+            runs.pop();
+            if let Some(run) = runs.last() {
+                on_out(run.given)?;
+                s.truncate(run.word_len);
+            }
+            continue;
+        }
+        let p = next_p;
+        let t = r.tile(b, p);
+        run.tile = Some(t);
+        if A::is_verbatim() {
+            a.label(&mut s, t)?;
+        } else if t == 0 {
+            s.push_str(blank_str.ok_or("invalid tile")?);
+        } else if t & 0x80 == 0 {
+            a.label(&mut s, t)?;
+        } else {
+            return Err("invalid tile".into());
+        }
+        if let Some(given) = on_in(t)? {
+            run.given = given;
+            if r.accepts(b, p) {
+                accepts(&s)?;
+            }
+            if r.arc_index(b, p) != 0 {
+                entered = Some(r.arc_index(b, p));
+                continue;
+            }
+            on_out(given)?;
+        }
+        s.truncate(run.word_len);
+    }
 }
 
 static USED_STDOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2919,7 +2901,7 @@ fn kwg_hitcheck(
         num_cache_sets: u32,
         misses: u64,
         prefetches: u64,
-        cache_set_content: Vec<Vec<usize>>,
+        cache_set_content: fash::MyHashMap<usize, Vec<usize>>, // of each set visited
     }
 
     impl Cache {
@@ -2928,7 +2910,7 @@ fn kwg_hitcheck(
             let byte_idx = p << 2; // because p is an idx to u32.
             let cache_line_idx = byte_idx / self.cache_line_size as usize; // these are cached together.
             let cache_set_idx = cache_line_idx % self.num_cache_sets as usize; // it can only go here.
-            let mut cache_set = &mut self.cache_set_content[cache_set_idx];
+            let mut cache_set = self.cache_set_content.entry(cache_set_idx).or_default();
             if let Some(pos) = cache_set.iter().rposition(|&x| x == cache_line_idx) {
                 // to simulate FIFO instead of LRU, disable this by changing < to >.
                 if pos < cache_set.len() - 1 {
@@ -2950,11 +2932,11 @@ fn kwg_hitcheck(
             // prefetch the following cache set.
             let prev_cache_line_idx = cache_line_idx.saturating_sub(1);
             let prev_cache_set_idx = prev_cache_line_idx % self.num_cache_sets as usize; // it can only go here.
-            cache_set = &mut self.cache_set_content[prev_cache_set_idx];
+            cache_set = (self.cache_set_content.entry(prev_cache_set_idx)).or_default();
             if cache_set.contains(&prev_cache_line_idx) {
                 let next_cache_line_idx = cache_line_idx.saturating_add(1);
                 let next_cache_set_idx = next_cache_line_idx % self.num_cache_sets as usize; // it can only go here.
-                cache_set = &mut self.cache_set_content[next_cache_set_idx];
+                cache_set = (self.cache_set_content.entry(next_cache_set_idx)).or_default();
                 if let Some(next_pos) = cache_set.iter().rposition(|&x| x == next_cache_line_idx) {
                     // to simulate FIFO instead of LRU, disable this by changing < to >.
                     if next_pos < cache_set.len() - 1 {
@@ -2984,48 +2966,30 @@ fn kwg_hitcheck(
         num_cache_sets,
         misses: 0,
         prefetches: 0,
-        cache_set_content: Vec::with_capacity(num_cache_sets as usize),
+        cache_set_content: fash::MyHashMap::default(),
     };
-    for _ in 0..num_cache_sets {
-        c.cache_set_content
-            .push(Vec::with_capacity(cache_set_associativity as usize));
-    }
 
-    struct Env<'a, R: WgReader> {
-        ret: &'a mut String,
-        r: &'a R,
-        b: &'a [u8],
-        c: &'a mut Cache,
-    }
-    fn iter<R: WgReader>(env: &mut Env<'_, R>, mut p: usize) -> error::Returns<()> {
-        loop {
-            if p >= env.r.len(env.b) {
-                return Err("out of bounds".into());
-            }
-            env.c.visit(env.ret, p)?;
-            if env.r.arc_index(env.b, p) != 0 {
-                iter(env, env.r.arc_index(env.b, p))?;
-                env.c.visit(env.ret, p)?; // is_end is usually read after returning.
-            }
-            if env.r.is_end(env.b, p) {
-                break;
-            }
-            p += 1;
+    let mut p = initial_idx;
+    let mut before = Vec::new(); // the nodes whose arcs the walk is inside
+    'walk: loop {
+        if p >= r.len(b) {
+            return Err("out of bounds".into());
         }
-        Ok(())
+        c.visit(ret, p)?;
+        if r.arc_index(b, p) != 0 {
+            before.push(p);
+            p = r.arc_index(b, p);
+            continue;
+        }
+        while r.is_end(b, p) {
+            let Some(last) = before.pop() else {
+                break 'walk;
+            };
+            p = last;
+            c.visit(ret, p)?; // is_end is usually read after returning.
+        }
+        p += 1;
     }
-    if initial_idx >= r.len(b) {
-        return Err("out of bounds".into());
-    }
-    iter(
-        &mut Env {
-            ret,
-            r,
-            b,
-            c: &mut c,
-        },
-        initial_idx,
-    )?;
 
     writeln!(
         ret,
