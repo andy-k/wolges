@@ -2248,6 +2248,9 @@ pub struct PackedLeaves {
     ends: Vec<u32>,
     weights: Vec<f64>,
     sums: Vec<f64>,
+    // the tiles every leave is of, a count each, and the most it holds, where
+    // known (say_drawn_from)
+    drawn_from: Option<(Vec<u8>, usize)>,
 }
 
 // how far normalize_from is: the leaves done, their weights' sum before, and
@@ -2273,7 +2276,18 @@ impl PackedLeaves {
             ends: Vec::with_capacity(leaves),
             weights: Vec::with_capacity(leaves),
             sums: Vec::with_capacity(leaves),
+            drawn_from: None,
         }
+    }
+
+    // every leave is of these tiles, a count each, and of at most so many
+    pub fn say_drawn_from(&mut self, tiles: Vec<u8>, most: usize) {
+        self.drawn_from = Some((tiles, most));
+    }
+
+    #[inline(always)]
+    pub fn are_drawn_from(&self, tiles: &[u8], most: usize) -> bool {
+        (self.drawn_from.as_ref()).is_some_and(|(of, held)| of == tiles && *held == most)
     }
 
     // room for this many more leaves of these many more tiles in all, or the
@@ -2309,6 +2323,7 @@ impl PackedLeaves {
         self.ends.clear();
         self.weights.clear();
         self.sums.clear();
+        self.drawn_from = None;
     }
 
     // a leave and its weight after the others; refused for a weight below 0,
