@@ -840,6 +840,22 @@ impl Lanes {
     };
 }
 
+// whether to stop a list, asked as it is made: past the time from t0, or told
+// to stop
+#[inline(always)]
+fn stops_list<'s>(
+    limited: bool,
+    time: Option<std::time::Duration>,
+    t0: &'s Option<Started>,
+    stop: &'s Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> impl Fn() -> bool + 's {
+    move || {
+        limited
+            && ((stop.as_ref()).is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+                || (time.zip(t0.as_ref())).is_some_and(|(limit, t0)| t0.elapsed() >= limit))
+    }
+}
+
 #[inline(always)]
 fn lanes_below(n: i8) -> u128 {
     !(!0 << n)
@@ -2315,6 +2331,7 @@ where
     searched: u64,      // this solve's nodes, for progress
     cut_short: bool,    // a limit stopped this pass
     movegen_cut: bool,
+    left_off: bool,
     memory_cut: bool,    // the memory limit, and no other, stopped this solve
     in_bag: Option<u64>, // with a tile in the bag: endgames so far
     in_bag_moves: Option<(usize, usize)>, // root moves valued so far, of all
@@ -2329,6 +2346,8 @@ where
     stopped: Option<(u64, u8, i8, equity::Equity, equity::Equity)>,
     resumed: u64,            // passes resumed from an earlier step
     line: Option<Box<Line>>, // the line collect_pv read last
+    stuck: (u64, [Option<bool>; 2]),
+    listed_root: Option<(u64, u8)>, // whose moves the first ply's list has
     refutations: Vec<Option<RefutingPlacement>>,
     two_tile_plays: Vec<movegen::ValuedMove>,
     unchanged: Vec<usize>,
@@ -2406,6 +2425,7 @@ where
             searched: 0,
             cut_short: false,
             movegen_cut: false,
+            left_off: false,
             memory_cut: false,
             in_bag: None,
             in_bag_moves: None,
@@ -2420,6 +2440,8 @@ where
             stopped: None,
             resumed: 0,
             line: None,
+            stuck: (0, [None; 2]),
+            listed_root: None,
             refutations: Vec::new(),
             two_tile_plays: Vec::new(),
             unchanged: Vec::new(),
@@ -2474,6 +2496,7 @@ where
             searched,
             cut_short,
             movegen_cut,
+            left_off,
             memory_cut,
             in_bag,
             in_bag_moves,
@@ -2514,6 +2537,7 @@ where
         *searched = 0;
         *cut_short = false;
         *movegen_cut = false;
+        *left_off = false;
         *memory_cut = false;
         *in_bag = None;
         *in_bag_moves = None;
@@ -2622,6 +2646,10 @@ where
         self.generated += 1;
         self.serials[ply] = self.generated;
         self.movegen_cut = false;
+        self.left_off = false;
+        if ply == 0 {
+            self.listed_root = None;
+        }
     }
 
     // the lane pool; never on the lean arm, which holds none
@@ -3369,13 +3397,12 @@ pub struct Solved {
 }
 
 // where a solve in parts (EndgameSolver::solve_to_depth_in_parts) stopped: the
-// depth of its last pass, whether a limit stopped that pass partway, the value
-// of the last pass it finished, and whether its passes go by twos
+// depth of its last pass, whether a limit stopped that pass partway, and the
+// value of the last pass it finished
 pub struct SolvePart {
     depth: i8,
     searching: bool,
     last: Option<equity::Equity>,
-    by_twos: bool,
 }
 
 // how far a solve has got, sent to its listener at every node, and at each
@@ -5279,7 +5306,13 @@ where
     ) -> error::Returns<()> {
         let work_buffer = &mut self.work_buffer;
         let t1 = (self.progress.is_some()).then(|| Started::now(work_buffer.clock));
-        work_buffer.movegen_cut |= work_buffer.movegen.gen_raw_lanes::<LEAN, _, _>(
+        let stop = stops_list(
+            work_buffer.resumable && work_buffer.check_limits,
+            work_buffer.time_limit,
+            &work_buffer.t0,
+            &work_buffer.stop_limit,
+        );
+        let listed = work_buffer.movegen.gen_raw_lanes_until::<LEAN, _, _>(
             work_buffer.run_letter_bits.as_deref(),
             &movegen::BoardSnapshot::new(
                 &work_buffer.board_tiles,
@@ -5290,7 +5323,13 @@ where
             player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx),
             (rows, cols),
             limit,
+            stop,
         )?;
+        match listed {
+            movegen::Listed::Whole => {}
+            movegen::Listed::Refused => work_buffer.movegen_cut = true,
+            movegen::Listed::LeftOff => work_buffer.left_off = true,
+        }
         if let Some(t1) = t1 {
             work_buffer.dur_movegen += t1.elapsed();
         }
@@ -5602,7 +5641,7 @@ where
                 (walk_rows, walk_cols)
             };
             self.walk_with_rack(player_idx, lanes, limit.clone())?;
-            if self.work_buffer.movegen_cut {
+            if self.work_buffer.movegen_cut || self.work_buffer.left_off {
                 return Ok(());
             }
         }
@@ -5829,6 +5868,9 @@ where
                 }
             }
         }
+        if ply == 0 && self.their_words.as_ref().is_none_or(|their| !their.set) {
+            work_buffer.listed_root = Some((work_buffer.key, player_idx));
+        }
         Ok(())
     }
 
@@ -5853,13 +5895,36 @@ where
     }
 
     // whether holder holds a tile that none of their moves on the board as it
-    // stands places
-    fn stuck(&mut self, holder: u8) -> error::Returns<bool> {
+    // stands places, kept for its key; none where the list of them was left
+    // off
+    fn stuck(&mut self, holder: u8, limited: bool) -> error::Returns<Option<bool>> {
         if !TWO_PLAYERS {
-            return Ok(false);
+            return Ok(Some(false));
         }
         self.reset_position();
         let work_buffer = &mut self.work_buffer;
+        if work_buffer.stuck.0 != work_buffer.key {
+            work_buffer.stuck = (work_buffer.key, [None; 2]);
+        }
+        if let known @ Some(_) = work_buffer.stuck.1[holder as usize] {
+            return Ok(known);
+        }
+        let rack = &work_buffer.racks[holder as usize];
+        let slots = RackSlots::of(rack);
+        let is_stuck = |places: u32| {
+            (0..rack.len())
+                .any(|slot| (slot == 0 || rack[slot - 1] != rack[slot]) && places >> slot & 1 == 0)
+        };
+        let placed = |places: u32, play: &movegen::Play| match play {
+            movegen::Play::Place { word, .. } => places | slots.places::<M::Scorer>(word, false),
+            movegen::Play::Exchange { .. } => places,
+        };
+        if limited && work_buffer.listed_root == Some((work_buffer.key, holder)) {
+            let plays = work_buffer.lists[0].iter().map(|candidate| &candidate.play);
+            let stuck = is_stuck(plays.fold(0, placed));
+            work_buffer.stuck.1[holder as usize] = Some(stuck);
+            return Ok(Some(stuck));
+        }
         let limit = work_buffer
             .memory_limit
             .as_ref()
@@ -5867,8 +5932,7 @@ where
                 memory: limit.clone(),
                 kept: work_buffer.held_kept,
             });
-        let rack = &work_buffer.racks[holder as usize];
-        let cut = work_buffer.movegen.gen_raw_lanes::<LEAN, _, _>(
+        let listed = work_buffer.movegen.gen_raw_lanes_until::<LEAN, _, _>(
             work_buffer.run_letter_bits.as_deref(),
             &movegen::BoardSnapshot::new(
                 &work_buffer.board_tiles,
@@ -5879,24 +5943,43 @@ where
             rack,
             (!0, !0),
             limit,
+            stops_list(
+                work_buffer.resumable && limited,
+                work_buffer.time_limit,
+                &work_buffer.t0,
+                &work_buffer.stop_limit,
+            ),
         )?;
-        if cut {
-            return Ok(false);
+        match listed {
+            movegen::Listed::Whole => {}
+            movegen::Listed::Refused => return Ok(Some(false)),
+            movegen::Listed::LeftOff => return Ok(None),
         }
-        let slots = RackSlots::of(rack);
-        let mut places = 0u32;
-        for valued in work_buffer.movegen.plays().iter() {
-            if let movegen::Play::Place { word, .. } = &valued.play {
-                places |= slots.places::<M::Scorer>(word, false);
-            }
-        }
-        Ok((0..rack.len())
-            .any(|slot| (slot == 0 || rack[slot - 1] != rack[slot]) && places >> slot & 1 == 0))
+        let plays = work_buffer
+            .movegen
+            .plays()
+            .iter()
+            .map(|valued| &valued.play);
+        let stuck = is_stuck(plays.fold(0, placed));
+        work_buffer.stuck.1[holder as usize] = Some(stuck);
+        Ok(Some(stuck))
     }
 
-    // whether either player holds a tile none of their moves places
-    fn either_stuck(&mut self, player_idx: u8) -> error::Returns<bool> {
-        Ok(self.stuck(player_idx)? || self.stuck(player_idx ^ 1)?)
+    // whether the passes go by twos from the first: the deepest is odd, and
+    // either player holds a tile none of their moves places; none as stuck
+    fn by_twos(
+        &mut self,
+        player_idx: u8,
+        deepest: usize,
+        limited: bool,
+    ) -> error::Returns<Option<bool>> {
+        if deepest <= 2 || deepest.is_multiple_of(2) {
+            return Ok(Some(false));
+        }
+        match self.stuck(player_idx, limited)? {
+            Some(false) => self.stuck(player_idx ^ 1, limited),
+            stuck => Ok(stuck),
+        }
     }
 
     // start a search of the position to solve within the limits, on the clock
@@ -5964,9 +6047,6 @@ where
         // pass, under a limit too: a stopped solve answers from the latest
         // pass it finished
         let limited = limits.is_limited();
-        // an odd deepest pass with a tile of either player's stuck goes by
-        // twos from the first
-        let by_twos = deepest > 2 && deepest % 2 == 1 && self.either_stuck(player_idx)?;
         let mut max_depth = 0i8;
         // deepening on from a depth a solve before it finished on this table,
         // with the value found there: short of the deepest pass, to search it
@@ -5982,6 +6062,25 @@ where
         let mut look_from =
             1 + u64::from(self.work_buffer.resumable && self.work_buffer.pending.is_some());
         while (max_depth as usize) < deepest {
+            let by_twos = if max_depth == 1 || max_depth == 0 && !limited {
+                self.by_twos(player_idx, deepest, limited)?
+            } else {
+                Some(false)
+            };
+            let Some(by_twos) = by_twos else {
+                let work_buffer = &mut self.work_buffer;
+                work_buffer.answer = (work_buffer.root_best != NO_PLAY)
+                    .then_some(work_buffer.root_best)
+                    .zip(last_valuation);
+                return Ok(Solved {
+                    value: last_valuation,
+                    depth: work_buffer.finished,
+                    exact: false,
+                    partway: None,
+                    out_of_memory: false,
+                    out_of_memory_in_moves: false,
+                });
+            };
             max_depth = if max_depth == 0 && !limited {
                 // with no limit, the first pass needs no value to fall back on
                 (if by_twos { 3 } else { 2 }).min(deepest as i8)
@@ -6690,7 +6789,6 @@ where
                     depth: 0,
                     searching: false,
                     last: None,
-                    by_twos: deepest > 2 && deepest % 2 == 1 && self.either_stuck(player_idx)?,
                 }
             }
         };
@@ -6705,9 +6803,18 @@ where
                 if at.depth as usize >= deepest {
                     break;
                 }
+                let by_twos = if at.depth == 1 || at.depth == 0 && !limited {
+                    self.by_twos(player_idx, deepest, limited)?
+                } else {
+                    Some(false)
+                };
+                let Some(by_twos) = by_twos else {
+                    *part = Some(at);
+                    return Ok(None);
+                };
                 at.depth = if at.depth == 0 && !limited {
-                    (if at.by_twos { 3 } else { 2 }).min(deepest as i8)
-                } else if at.depth == 0 || (at.depth == 1 && !at.by_twos) {
+                    (if by_twos { 3 } else { 2 }).min(deepest as i8)
+                } else if at.depth == 0 || (at.depth == 1 && !by_twos) {
                     at.depth + 1
                 } else {
                     (at.depth + 2).min(deepest as i8)
@@ -7228,7 +7335,7 @@ where
         } else {
             self.generate(ply, player_idx, TWO_PLAYERS && depth >= 3)?;
         }
-        if self.work_buffer.movegen_cut {
+        if self.work_buffer.movegen_cut || self.work_buffer.left_off {
             let work_buffer = &mut self.work_buffer;
             work_buffer.cut_short = true;
             work_buffer.pending = Some(Pending::Node(node, root));
@@ -8522,6 +8629,7 @@ where
         let work_buffer = &mut self.work_buffer;
         let pass = work_buffer.stopped.take()?;
         let pending = work_buffer.pending.take()?;
+        work_buffer.listed_root = None;
         Some(Stopped {
             frames: std::mem::take(&mut work_buffer.frames),
             pending,
@@ -8555,6 +8663,7 @@ where
         work_buffer.stopped = Some(stopped.pass);
         work_buffer.proven = stopped.proven;
         work_buffer.lists = stopped.lists;
+        work_buffer.listed_root = None;
         work_buffer.orders = stopped.orders;
         work_buffer.zones = stopped.zones;
         work_buffer.spent = stopped.spent;
