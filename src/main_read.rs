@@ -294,6 +294,13 @@ fn iter_dawg<
         word_len: usize,
         tile: Option<u8>,
         given: u8,
+        barren: bool, // no word met in it, every arc walked
+    }
+    #[derive(Clone, PartialEq)]
+    enum Seen {
+        New,
+        OnPath,
+        Barren,
     }
     // an arc of 0 is no list: the graph holds no words there
     if initial_idx == 0 {
@@ -303,24 +310,25 @@ fn iter_dawg<
         return Err("out of bounds".into());
     }
     let mut s = String::new();
-    let mut runs_on_path = vec![false; r.len(b)];
+    let mut seen = vec![Seen::New; r.len(b)];
     let mut runs = Vec::new();
     let mut entered = Some(initial_idx);
     loop {
         if let Some(first_p) = entered.take() {
             // a run entered again before the walk leaves it is a loop
-            match runs_on_path.get_mut(first_p) {
+            match seen.get_mut(first_p) {
                 None => return Err("out of bounds".into()),
-                Some(true) => {
+                Some(Seen::OnPath) => {
                     return Err(format!("the word graph loops back to node {first_p}").into());
                 }
-                Some(on_path) => *on_path = true,
+                Some(seen) => *seen = Seen::OnPath,
             }
             runs.push(Run {
                 first_p,
                 word_len: s.len(),
                 tile: None,
                 given: 0,
+                barren: true,
             });
         }
         let Some(run) = runs.last_mut() else {
@@ -342,9 +350,11 @@ fn iter_dawg<
             p += 1;
         }
         if next_p == !0 {
-            runs_on_path[run.first_p] = false;
+            let barren = run.barren;
+            seen[run.first_p] = if barren { Seen::Barren } else { Seen::New };
             runs.pop();
-            if let Some(run) = runs.last() {
+            if let Some(run) = runs.last_mut() {
+                run.barren &= barren;
                 on_out(run.given)?;
                 s.truncate(run.word_len);
             }
@@ -365,13 +375,17 @@ fn iter_dawg<
         if let Some(given) = on_in(t)? {
             run.given = given;
             if r.accepts(b, p) {
+                run.barren = false;
                 accepts(&s)?;
             }
-            if r.arc_index(b, p) != 0 {
-                entered = Some(r.arc_index(b, p));
+            let arc = r.arc_index(b, p);
+            if arc != 0 && seen.get(arc) != Some(&Seen::Barren) {
+                entered = Some(arc);
                 continue;
             }
             on_out(given)?;
+        } else {
+            run.barren = false;
         }
         s.truncate(run.word_len);
     }
