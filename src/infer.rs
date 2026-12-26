@@ -5,7 +5,7 @@
 // move falls short of that rack's best play, valued the way the census sheet
 // values a board
 
-use super::{bites, census, equity, error, game_config, klv, kwg, movegen, play_scorer};
+use super::{bites, census, endgame, equity, error, game_config, klv, kwg, movegen, play_scorer};
 use play_scorer::Scores as _;
 
 // how far, in points of equity, a sim takes the opponent's last move to fall
@@ -574,10 +574,10 @@ impl WeighScratch {
     }
 }
 
-type Pause<'p> = &'p (dyn Fn() -> bool + Sync);
+pub type Pause<'p> = &'p (dyn Fn() -> bool + Sync);
 
 // how far an inference is that InferTables holds the rest of
-pub(crate) struct Partway {
+pub struct Partway {
     stage: Stage,
     weighed: usize, // chunks of racks
     g0: i32,
@@ -594,7 +594,7 @@ enum Stage {
 }
 
 impl Partway {
-    pub(crate) fn begin() -> Self {
+    pub fn begin() -> Self {
         Self {
             stage: Stage::Begin,
             weighed: 0,
@@ -1208,7 +1208,8 @@ pub struct InferTables {
     held: HeldScratch,
     carry: CarryScratch,
     replies: Vec<ReplyLane>,
-    reply_sums: Vec<ReplySums>, // reply_to's, a kept leave each
+    reply_sums: Vec<ReplySums>,           // reply_to's, a kept leave each
+    memory: Option<endgame::MemoryLimit>, // racks weighed one at a time keep to it
 }
 
 // a thread's scratch in reply_to: its weigh scratch, ways, and tally, the sums
@@ -1281,7 +1282,34 @@ impl InferTables {
             carry: CarryScratch::default(),
             replies: Vec::new(),
             reply_sums: Vec::new(),
+            memory: None,
         }
+    }
+
+    // the tables that M's inferences read: new's, or, where M infers by rack,
+    // no leave table
+    pub fn of<M: movegen::Moves, L: kwg::Node>(
+        game_config: &game_config::GameConfig,
+        klv: &klv::Klv<L>,
+        memory: Option<endgame::MemoryLimit>,
+    ) -> error::Returns<Self> {
+        let mut tables = if M::infers_by_rack() {
+            let lat = census::MultisetLattice::new(
+                game_config.alphabet().len() as usize,
+                game_config.rack_size() as usize,
+            )?;
+            Self::sharing(
+                game_config,
+                &InferLeaves {
+                    lat: lat.into(),
+                    leave: Vec::new().into(),
+                },
+            )
+        } else {
+            Self::new(game_config, klv)?
+        };
+        tables.memory = memory;
+        Ok(tables)
     }
 }
 
@@ -1359,12 +1387,13 @@ pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     (kept, bag): (&[u8], &[u8]),
 ) -> error::Returns<()> {
     let k = draw_size(board_snapshot.game_config, kept, bag)?;
-    let generate = draw_value_generates(
-        board_snapshot.vocab,
-        board_snapshot.board_tiles,
-        (bag, k),
-        &mut tables.weigh.ways,
-    );
+    let generate = M::infers_by_rack()
+        || draw_value_generates(
+            board_snapshot.vocab,
+            board_snapshot.board_tiles,
+            (bag, k),
+            &mut tables.weigh.ways,
+        );
     draw_value_valued(
         tables,
         room,
@@ -1508,6 +1537,18 @@ impl PackedLeaves {
         self.sums.try_reserve_exact(leaves)
     }
 
+    fn room_in(
+        &mut self,
+        memory: Option<&endgame::MemoryLimit>,
+        leaves: usize,
+        tiles: usize,
+    ) -> Result<(), endgame::Refused> {
+        endgame::room_in(memory, &mut self.tiles, tiles)?;
+        endgame::room_in(memory, &mut self.ends, leaves)?;
+        endgame::room_in(memory, &mut self.weights, leaves)?;
+        endgame::room_in(memory, &mut self.sums, leaves)
+    }
+
     // no leaves, the memory kept
     #[inline]
     pub fn clear(&mut self) {
@@ -1594,13 +1635,14 @@ impl PackedLeaves {
 }
 
 // what the watcher knew of the mover's rack before its move: nothing, so that
-// it is any rack the unseen tiles could make, or what the inference of the
+// it is any rack the unseen tiles could make, what the inference of the
 // mover's last move carried, with the tiles the watcher has put back in the
-// bag since (those it exchanged)
+// bag since (those it exchanged), or tiles that it held
 #[derive(Clone)]
 pub enum Held<'a> {
     Any,
     Kept(&'a Carried, &'a [u8]),
+    Known(&'a [u8]),
 }
 
 // what the inference of a move carries to the mover's next: the tiles unseen
@@ -2707,7 +2749,7 @@ pub fn kept_leaves_carried_into<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
 
 // kept_leaves_carried_into, going on from partway and stopping when told to
 // pause: whether it is done
-pub(crate) fn kept_leaves_carried_in_steps<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+pub fn kept_leaves_carried_in_steps<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
     move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
@@ -2792,6 +2834,17 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
     ): (InferOptions, Option<(&mut Partway, Pause<'_>)>),
     (leaves, mut carried): (&mut PackedLeaves, Option<&mut Carried>),
 ) -> error::Returns<bool> {
+    if M::infers_by_rack() {
+        return kept_leaves_by_rack(
+            tables,
+            move_generator,
+            board_snapshot,
+            watcher_rack,
+            (play, held),
+            (fuzz, weigh_passes, steps),
+            (leaves, carried),
+        );
+    }
     let mut whole = Partway::begin();
     let (partway, pause) = match steps {
         Some((partway, pause)) => (partway, Some(pause)),
@@ -2890,10 +2943,25 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         Held::Kept(from, put_back) if hold((from, put_back), pool, held_scratch) => Some(from),
         _ => None,
     };
+    let known = match held {
+        Held::Known(known) if !known.is_empty() => {
+            held_scratch.rack.clear();
+            held_scratch.rack.resize(num_letters, 0);
+            Some(known)
+        }
+        _ => None,
+    };
     let mut add = |rank: u32, ln_prior: f64, gap: i32, kept: u32| {
-        let ln_prior = match carried_from {
-            Some(from) => held_ln_prior(lat, ln_binom, from, held_scratch, rank),
-            None => ln_prior,
+        let ln_prior = match (carried_from, known) {
+            (Some(from), _) => held_ln_prior(lat, ln_binom, from, held_scratch, rank),
+            (None, Some(known)) => {
+                lat.unrank_in_lattice(rank as usize, &mut held_scratch.rack);
+                match holds(&held_scratch.rack, known) {
+                    true => ln_prior,
+                    false => f64::NEG_INFINITY,
+                }
+            }
+            (None, None) => ln_prior,
         };
         if ln_prior != f64::NEG_INFINITY {
             add(rank, ln_prior, gap, kept);
@@ -3050,6 +3118,253 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
             _ => {}
         }
     }
+    Ok(true)
+}
+
+// whether a rack (a count each tile) holds every one of these tiles
+#[inline]
+fn holds(rack: &[u8], tiles: &[u8]) -> bool {
+    tiles.iter().all(|&tile| {
+        let wanted = tiles.iter().filter(|&&other| other == tile).count();
+        rack.get(usize::from(tile))
+            .is_some_and(|&count| usize::from(count) >= wanted)
+    })
+}
+
+// size tiles of avail (a count each tile), taken from the last tile on, into
+// cur from the tile from on
+#[inline]
+fn fill_last(avail: &[u8], cur: &mut [u8], from: usize, mut size: usize) {
+    for (cur, &count) in cur[from..].iter_mut().zip(&avail[from..]).rev() {
+        *cur = size.min(usize::from(count)) as u8;
+        size -= usize::from(*cur);
+    }
+}
+
+// the tally after cur, as each_tally_of_size orders them; false: cur is the
+// last
+#[inline]
+fn next_tally(avail: &[u8], cur: &mut [u8]) -> bool {
+    let mut after = 0;
+    for tile in (0..cur.len()).rev() {
+        if after > 0 && cur[tile] < avail[tile] {
+            cur[tile] += 1;
+            fill_last(avail, cur, tile + 1, after - 1);
+            return true;
+        }
+        after += usize::from(cur[tile]);
+    }
+    false
+}
+
+// kept_leaves_packed_impl where M infers by rack: an exchange's rack keeps
+// those of its leaves worth most, its chance split evenly over them. Nothing
+// is carried on, and what was carried is not read
+fn kept_leaves_by_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    tables: &mut InferTables,
+    move_generator: &mut M,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    watcher_rack: &[u8],
+    (play, held): (&movegen::Play, Held<'_>),
+    (fuzz, weigh_passes, steps): (f64, bool, Option<(&mut Partway, Pause<'_>)>),
+    (leaves, carried): (&mut PackedLeaves, Option<&mut Carried>),
+) -> error::Returns<bool> {
+    let mut whole = Partway::begin();
+    let (partway, pause) = match steps {
+        Some((partway, pause)) => (partway, Some(pause)),
+        None => (&mut whole, None),
+    };
+    let game_config = board_snapshot.game_config;
+    let board_tiles = board_snapshot.board_tiles;
+    let num_letters = usize::from(game_config.alphabet().len());
+    let rack_size = usize::from(game_config.rack_size());
+    let fuzz = equity_fuzz(fuzz)?;
+    let begins = partway.stage == Stage::Begin;
+    if begins {
+        leaves.clear();
+        if let Some(carried) = carried {
+            carried.clear();
+        }
+        // what a stopped inference left
+        tables.racks = Vec::new();
+    }
+    let InferTables {
+        lat,
+        pool,
+        placed,
+        avail,
+        racks,
+        ranks,
+        kept,
+        tiles: rack_tiles,
+        weigh,
+        keeps,
+        memory,
+        ..
+    } = tables;
+    let memory = memory.as_ref();
+    game_config.tiles_off_board_of::<M::Scorer>(board_tiles, pool)?;
+    game_config.take_rack(pool, watcher_rack)?;
+    let pool_size = pool.iter().map(|&count| usize::from(count)).sum::<usize>();
+    if pool_size <= rack_size {
+        return Ok(true);
+    }
+    let bag = pool_size - rack_size;
+    placed.clear();
+    placed.resize(num_letters, 0);
+    let (exchanged, move_value) =
+        move_tiles_and_value(&mut M::Scorer::new(), board_snapshot, play, placed)?;
+    if placed.iter().zip(pool.iter()).any(|(&p, &u)| p > u) {
+        return_error!("the move places tiles the watcher holds or the board has".into());
+    }
+    let num_placed = placed
+        .iter()
+        .map(|&count| usize::from(count))
+        .sum::<usize>();
+    let tells = match exchanged {
+        Some(_) => game_config.bag_allows_exchange(bag),
+        None => num_placed < bag && (num_placed != 0 || weigh_passes),
+    };
+    if !tells {
+        return Ok(true);
+    }
+    // the tiles every rack holds, then those left to deal it from
+    let required = &mut *kept;
+    required.clear();
+    required.resize(num_letters, 0);
+    if let Held::Known(known) = held {
+        for &tile in known {
+            *(required.get_mut(usize::from(tile))).ok_or("no such tile")? += 1;
+        }
+    }
+    for (need, &placed) in required.iter_mut().zip(placed.iter()) {
+        *need = placed.max(*need);
+    }
+    let num_required = required
+        .iter()
+        .map(|&count| usize::from(count))
+        .sum::<usize>();
+    if num_required > rack_size || required.iter().zip(pool.iter()).any(|(&r, &u)| r > u) {
+        return Ok(true);
+    }
+    avail.clear();
+    avail.extend(pool.iter().zip(required.iter()).map(|(&u, &r)| u - r));
+    let WeighScratch { cap, cur, rack, .. } = weigh;
+    if begins {
+        cur.clear();
+        cur.resize(num_letters, 0);
+        fill_last(avail, cur, 0, rack_size - num_required);
+        partway.g0 = i32::MAX;
+        partway.stage = Stage::Weigh;
+    }
+    if partway.stage == Stage::Weigh {
+        rack.clear();
+        rack.resize(num_letters, 0);
+        cap.clear();
+        cap.resize(num_letters + 1, 0);
+        loop {
+            rack_tiles.clear();
+            for (tile, (held, (&drawn, &required))) in
+                (0u8..).zip(rack.iter_mut().zip(cur.iter().zip(required.iter())))
+            {
+                *held = drawn + required;
+                rack_tiles.extend(std::iter::repeat_n(tile, usize::from(*held)));
+            }
+            let params = movegen::GenMovesParams {
+                board_snapshot,
+                rack: rack_tiles,
+                max_gen: 1,
+                num_exchanges_by_this_player: 0,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            };
+            move_generator.gen_best::<true, _, _>(&params, None)?;
+            if move_generator.out_of_memory() {
+                return Err(Box::new(endgame::Refused));
+            }
+            let best = (move_generator.plays().first())
+                .ok_or("no move generated")?
+                .equity
+                .raw();
+            let chance = (rack.iter().zip(pool.iter()))
+                .map(|(&held, &unseen)| binom(usize::from(unseen), usize::from(held)) as f64)
+                .product::<f64>();
+            let klv = board_snapshot.klv;
+            let KeepScratch { keep, .. } = keeps;
+            keep.clear();
+            match exchanged {
+                None => {
+                    keep.extend(rack.iter().zip(placed.iter()).map(|(&r, &p)| r - p));
+                    let value = move_value + klv.leave_value_from_tally(keep).raw();
+                    let gap = (best - value).max(0);
+                    partway.g0 = partway.g0.min(gap);
+                    endgame::room_in(memory, racks, 1)?;
+                    racks.push((lat.rank_in_lattice(keep), gap, chance));
+                }
+                Some(thrown) => {
+                    for tile in (0..num_letters).rev() {
+                        cap[tile] = cap[tile + 1] + usize::from(rack[tile]);
+                    }
+                    keep.resize(num_letters, 0);
+                    ranks.clear();
+                    let mut most = i32::MIN;
+                    let size = rack_size.saturating_sub(thrown);
+                    each_tally_of_size(rack, cap, 0, size, keep, &mut |leave| {
+                        let value = klv.leave_value_from_tally(leave).raw();
+                        if value > most {
+                            most = value;
+                            ranks.clear();
+                        }
+                        if value == most {
+                            ranks.push(lat.rank_in_lattice(leave));
+                        }
+                    });
+                    let gap = (best - most).max(0);
+                    partway.g0 = partway.g0.min(gap);
+                    endgame::room_in(memory, racks, ranks.len())?;
+                    let share = chance / ranks.len() as f64;
+                    racks.extend(ranks.iter().map(|&leave| (leave, gap, share)));
+                }
+            }
+            if !next_tally(avail, cur) {
+                partway.stage = Stage::Keep;
+                break;
+            }
+            if pause.is_some_and(|pause| pause()) {
+                return Ok(false);
+            }
+        }
+    }
+    let mut racks = std::mem::take(racks);
+    racks.sort_unstable_by(|a, b| {
+        (a.0.cmp(&b.0))
+            .then(a.1.cmp(&b.1))
+            .then(a.2.total_cmp(&b.2))
+    });
+    let g0 = partway.g0;
+    racks.dedup_by(|later, first| {
+        let same = (later.0, later.1) == (first.0, first.1);
+        if same {
+            first.2 += later.2;
+        }
+        same
+    });
+    let count = racks.chunk_by(|a, b| a.0 == b.0).count();
+    leaves.room_in(memory, count, count * lat.rack_size())?;
+    for racks in racks.chunk_by(|a, b| a.0 == b.0) {
+        let weight = (racks.iter())
+            .map(|&(_, gap, chance)| chance * fuzz_ln_weight(gap, g0, fuzz).exp())
+            .sum::<f64>();
+        if weight > 0.0 {
+            lat.unrank_in_lattice(racks[0].0 as usize, kept);
+            rack_tiles.clear();
+            for (tile, &count) in (0u8..).zip(kept.iter()) {
+                rack_tiles.extend(std::iter::repeat_n(tile, usize::from(count)));
+            }
+            leaves.push(rack_tiles, weight)?;
+        }
+    }
+    partway.stage = Stage::Carry;
     Ok(true)
 }
 

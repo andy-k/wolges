@@ -12248,6 +12248,13 @@ pub trait Moves: Sized + Send + 'static {
     // plays to a walk of their own
     fn walks_pool_twice(game_config: &game_config::GameConfig) -> bool;
 
+    // whether an inference generates each rack's best move and reads each
+    // leave as it needs it, with no table of every multiset
+    #[inline(always)]
+    fn infers_by_rack() -> bool {
+        false
+    }
+
     // each multiset's best score into sheet, by its rank in the lattice; how
     // many plays were weighed
     fn fill_sheet<N: kwg::Node, L: kwg::Node>(
