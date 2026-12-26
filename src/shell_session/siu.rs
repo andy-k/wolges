@@ -625,6 +625,7 @@ impl Session {
                 stop,
                 &mut |_, _| Ok(std::time::Duration::ZERO),
             )
+            .map(|(stepped, _)| stepped)
             .map_err(said("bad-position"))
     }
 
