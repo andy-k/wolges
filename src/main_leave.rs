@@ -3701,8 +3701,9 @@ impl BoardOrder {
     }
 }
 
+// each run of generations of as many boards: how many, and the boards of each
 #[inline]
-fn parse_board_counts(spec: &str) -> error::Returns<Vec<u64>> {
+fn parse_board_counts(spec: &str) -> error::Returns<Vec<(usize, u64)>> {
     let mut out = Vec::new();
     for part in spec.split(',') {
         let part = part.trim();
@@ -3710,13 +3711,13 @@ fn parse_board_counts(spec: &str) -> error::Returns<Vec<u64>> {
             return Err("census board-count spec has an empty element".into());
         }
         if let Some((k, n)) = part.split_once('x') {
-            let k: u64 = k.trim().parse()?;
+            let k: usize = k.trim().parse()?;
             let n: u64 = n.trim().parse()?;
-            for _ in 0..k {
-                out.push(n);
+            if k > 0 {
+                out.push((k, n));
             }
         } else {
-            out.push(part.parse()?);
+            out.push((1, part.parse()?));
         }
     }
     if out.is_empty() {
@@ -3730,7 +3731,7 @@ fn parse_board_counts(spec: &str) -> error::Returns<Vec<u64>> {
 // generation before it made (for the first, leave0's and leave1's), and its
 // seed is one more than that one's
 struct CensusParams {
-    board_counts: Vec<u64>,
+    board_counts: Vec<(usize, u64)>, // parse_board_counts's
     seed: Option<RunSeed>,
     threads: usize,
     min_boards: u64,
@@ -4655,7 +4656,13 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
         )?;
     }
 
-    let gens = board_counts.len();
+    let gens = (board_counts.iter())
+        .try_fold(0usize, |gens, &(runs, _)| gens.checked_add(runs))
+        .ok_or("census has more generations than can be counted")?;
+    let max_boards = (board_counts.iter().map(|&(_, n)| n).max())
+        .unwrap_or(1)
+        .max(1);
+    let board_counts = (board_counts.iter()).flat_map(|&(runs, n)| std::iter::repeat_n(n, runs));
     let run_epoch = run_stamp();
     let lat_len = lat.len();
     let lo = lat.full_rack_start();
@@ -4665,13 +4672,12 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
     } else {
         census_possible_full_racks(&base_freqs, rack_size)
     };
-    let max_boards = board_counts.iter().copied().max().unwrap_or(1).max(1);
     let num_threads = threads.max(1).min(usize::try_from(max_boards)?);
     writeln!(
         boxed_stdout_or_stderr(),
         "census: {num_threads} {} over [{}] boards/gen",
         text::plural(&num_threads, "thread", "threads"),
-        error::Joined(&board_counts, ", ")
+        error::Joined(board_counts.clone(), ", ")
     )?;
 
     // every multiset the tiles hold, and a generation's table's klv2 but its
@@ -4715,7 +4721,7 @@ fn generate_census_leaves<N: kwg::Node + Sync + Send>(
     let sums_from = if completion_weights { 0 } else { lo };
 
     let mut klvs = (arc_klv0, arc_klv1);
-    for (g, &gen_boards) in board_counts.iter().enumerate() {
+    for (g, gen_boards) in board_counts.enumerate() {
         let gen_seed = seed.wrapping_add(g as u64);
         // each multiset's leave from player 1's leaves, from one walk of them
         let mut leave = lat.dense(0i32)?;
@@ -9204,25 +9210,24 @@ WCMP_P2_SCORE 402.000000
     #[test]
     #[inline]
     fn parse_board_counts_expands_repeats() {
-        assert_eq!(parse_board_counts("256").unwrap(), vec![256]);
+        let expanded = |spec| {
+            (parse_board_counts(spec).unwrap().into_iter())
+                .flat_map(|(runs, n)| std::iter::repeat_n(n, runs))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(expanded("256"), vec![256]);
         assert_eq!(
-            parse_board_counts("100,200,200,300,500,500,500").unwrap(),
+            expanded("100,200,200,300,500,500,500"),
             vec![100, 200, 200, 300, 500, 500, 500]
         );
 
         assert_eq!(
-            parse_board_counts("100,2x200,300,3x500").unwrap(),
+            expanded("100,2x200,300,3x500"),
             vec![100, 200, 200, 300, 500, 500, 500]
         );
-        assert_eq!(
-            parse_board_counts("4x256").unwrap(),
-            vec![256, 256, 256, 256]
-        );
+        assert_eq!(expanded("4x256"), vec![256, 256, 256, 256]);
 
-        assert_eq!(
-            parse_board_counts("100, 2x200").unwrap(),
-            vec![100, 200, 200]
-        );
+        assert_eq!(expanded("100, 2x200"), vec![100, 200, 200]);
         assert!(parse_board_counts("").is_err());
         assert!(parse_board_counts("abc").is_err());
         assert!(parse_board_counts("1,,2").is_err());
