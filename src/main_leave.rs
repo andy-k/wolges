@@ -24,7 +24,7 @@ use leave_shared::{
     claim_output_path, compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv,
     read_kwg, run_stamp, seed_or_random, use_writer, write_whole, write_whole_by,
 };
-use wolges::move_picker::{BotArgs, BotTables, EndPicker, PlayerPicker, picker_name};
+use wolges::move_picker::{BotArgs, BotChallenge, BotTables, EndPicker, PlayerPicker, picker_name};
 use wolges::streams::{Streams, census_mix64};
 
 static BASE62: &[u8; 62] = b"\
@@ -638,6 +638,7 @@ impl Compare {
                 endgame: self.p0_endgame.clone(),
                 tilt: self.p0_tilt,
                 fresh: self.p0_fresh,
+                challenge: BotChallenge::Never,
             },
             BotArgs {
                 picker: self.p1_picker.clone(),
@@ -654,6 +655,7 @@ impl Compare {
                 endgame: self.p1_endgame.clone(),
                 tilt: self.p1_tilt,
                 fresh: self.p1_fresh,
+                challenge: BotChallenge::Never,
             },
         ]
     }
