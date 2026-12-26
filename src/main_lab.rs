@@ -18,12 +18,16 @@ use wolges::{
 use wolges::game_args;
 use wolges::infer_fit::{InferFit, InferFitParams, infer_fit};
 use wolges::leave_shared::{
-    BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,
-    claim_output_path, compare_hasty_params, lexicon_holds, make_reader, read_klv, read_kwg,
-    run_stamp, seed_or_random, use_writer, write_whole,
+    GameRng, RunSeed, boxed_stdout_or_stderr, claim_output_path, compare_hasty_params,
+    lexicon_holds, make_reader, read_klv, read_kwg, run_stamp, seed_or_random, use_writer,
+    write_whole,
 };
 use wolges::move_picker::checked_rounded_millipoints;
+use wolges::movegen::BestMove;
 use wolges::streams::Streams;
+
+// the words' walk for one best move
+type Bulk = <movegen::KurniaMoveGenerator as movegen::Moves>::Best;
 
 #[derive(clap::Args)]
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
@@ -789,7 +793,7 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     let claims = parallelism::Claims { next: claimed, end: num_tasks };
                     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
                     // the side that knows every word plays only its top plays
-                    let mut top_generator = BulkGenerator::new(game_config, false);
+                    let mut top_generator = Bulk::new(game_config, false);
                     let mut checker = move_filter::LimitedVocabChecker::new();
                     let mut sorted = Vec::new();
                     let mut game_state = game_state::GameState::new(game_config);
@@ -821,7 +825,7 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                                     pass_policy: movegen::PassPolicy::OnlyWhenForced,
                                     dynamic_leaves: None,
                                 };
-                                let plays = if (game_state.turn == 0) != swapped {
+                                let best = if (game_state.turn == 0) != swapped {
                                     move_generator.gen_moves_filtered(
                                     &params,
                                     movegen::PlacePredicate::Dyn(
@@ -848,15 +852,14 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                                     klv::AdjustLeave::Identity,
                                     movegen::EquityPredicate::AcceptAll,
                                 )?;
-                                    &move_generator.plays[..]
+                                    &move_generator.plays[0]
                                 } else {
-                                    top_generator.gen_moves_unfiltered(&params)?;
-                                    top_generator.plays()
+                                    top_generator.best(&params)?
                                 };
                                 game_state.play(
                                     game_config,
                                     &mut rng,
-                                    &plays[0].play,
+                                    &best.play,
                                 )?;
                                 match game_state.check_game_ended(game_config, &mut final_scores)? {
                                     game_state::CheckGameEnded::PlayedOut
@@ -1678,7 +1681,7 @@ fn cannot_fit(columns: &PositionalColumns, column: usize) -> String {
 
 #[inline]
 fn play_out_hasty<N: kwg::Node, L: kwg::Node>(
-    generator: &mut CompareMoveGenerator<false>,
+    generator: &mut Bulk,
     (game_config, graphs, klv): PositionalTables<'_, N, L>,
     state: &mut game_state::GameState,
     rng: &mut GameRng,
@@ -1697,7 +1700,7 @@ fn play_out_hasty<N: kwg::Node, L: kwg::Node>(
             &board_snapshot,
             state.current_player(),
         ))?;
-        state.play(game_config, rng, play)?;
+        state.play(game_config, rng, &play.play)?;
     }
     Ok(())
 }
@@ -1767,7 +1770,7 @@ impl PositionalColumns {
 }
 
 struct PositionalWork {
-    hasty: CompareMoveGenerator<false>,
+    hasty: Bulk,
     copy: game_state::GameState,
     final_scores: Vec<i32>,
     after: Vec<u8>,
@@ -1923,7 +1926,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                 let mut candidates = movegen::KurniaMoveGenerator::new(game_config);
                 let mut game_state = game_state::GameState::new(game_config);
                 let mut work = PositionalWork {
-                    hasty: CompareMoveGenerator::<false>::new(game_config),
+                    hasty: Bulk::new(game_config, false),
                     copy: game_state.clone(),
                     final_scores: vec![0; game_config.num_players() as usize],
                     after: Vec::new(),
@@ -1968,7 +1971,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                             }
                         }
                         let params = compare_hasty_params(&board_snapshot, player);
-                        let best = work.hasty.best(&params)?;
+                        let best = &work.hasty.best(&params)?.play;
                         let play = match &mut play {
                             Some(play) => {
                                 play.clone_from(best);
