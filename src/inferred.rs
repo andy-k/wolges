@@ -113,6 +113,31 @@ pub fn choose(n: usize, k: usize) -> f64 {
     (0..k).fold(1.0, |ways, i| ways * (n - i) as f64 / (i + 1) as f64)
 }
 
+// tiles dealt from left (a count each tile) to a rack till it holds size, each
+// tile left as likely, and the rack put in tile order
+pub(crate) fn deal_to<R: rand::Rng + ?Sized>(
+    rack: &mut Vec<u8>,
+    size: usize,
+    left: &mut [u8],
+    rng: &mut R,
+) {
+    use rand::RngExt as _;
+    let mut more = left.iter().map(|&count| usize::from(count)).sum::<usize>();
+    while rack.len() < size && more > 0 {
+        let mut at = rng.random_range(0..more);
+        for (tile, count) in (0u8..).zip(left.iter_mut()) {
+            if at < usize::from(*count) {
+                *count -= 1;
+                rack.push(tile);
+                break;
+            }
+            at -= usize::from(*count);
+        }
+        more -= 1;
+    }
+    rack.sort_unstable();
+}
+
 // into held, each leave of leaves with the tiles of a play challenged off as
 // well (they went back on the rack), in tile order, its weight as it was;
 // tiles is the scratch a leave is made in

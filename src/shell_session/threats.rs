@@ -428,6 +428,7 @@ where
         let now = || t0.elapsed().as_secs_f64() * 1000.0;
         let step = crate::threats::ThreatsStep {
             half: None,
+            draws: false,
             deadline: None,
             stop: Some(&self.pause),
             every: Some(super::REPORT_EVERY.as_secs_f64() * 1000.0),
@@ -474,6 +475,7 @@ fn write_answer<M: movegen::Moves>(
     };
     let step = crate::threats::ThreatsStep {
         half: None,
+        draws: false,
         deadline: None,
         stop: None,
         every: None,
