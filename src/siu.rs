@@ -1924,7 +1924,9 @@ where
                 )
                 .map_err(said("bad-position"))?;
             stepped = true;
-            if made < asked_for && !cut && !is_raised(&self.stop) {
+            // late, one iteration is asked for whatever is raised: with none
+            // made, the sim has nothing to run
+            if made < asked_for && (late || !cut && !is_raised(&self.stop)) {
                 break match why {
                     sim::SimStop::Memory => "memory",
                     _ => "budget",
