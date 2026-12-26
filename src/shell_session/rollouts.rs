@@ -194,6 +194,7 @@ impl Session {
                         threads: self.threads,
                         policy,
                         win_pct_table: None,
+                        keeps_moves: false,
                     },
                     params,
                 )

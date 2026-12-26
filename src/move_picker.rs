@@ -3,7 +3,7 @@
 use super::zone::{Footprint, Squares, footprint_on_board, zone_lanes_on_board};
 use super::{
     anagrams, bites, build, endgame, equity, error, fash, game_config, game_state, glance, infer,
-    klv, kwg, move_filter, movegen, sim, simmer, stats, text, win_pct,
+    klv, kwg, matrix, move_filter, movegen, sim, simmer, stats, text, win_pct,
 };
 use rand::SeedableRng;
 use std::io::Write;
@@ -23,6 +23,7 @@ struct Candidate {
     spread_stats: stats::Stats, // the equity's part in points
     leaves_stats: stats::Stats, // the equity's part in leaves
     plies: Vec<sim::SimPly>,    // each ply's
+    moves: Vec<sim::PlyMoves>,  // each ply's, if keeps_moves
     random_wins: Vec<f64>,      // as wins, the opponent's rack random
     random_equities: Vec<f64>,  // as equities, the opponent's rack random
     id: Option<u32>,            // the caller's for it
@@ -49,6 +50,7 @@ impl Candidate {
             spread_stats: stats::Stats::new(),
             leaves_stats: stats::Stats::new(),
             plies: Vec::new(),
+            moves: Vec::new(),
             random_wins: Vec::new(),
             random_equities: Vec::new(),
             id: None,
@@ -63,6 +65,22 @@ impl Candidate {
             (true, _) => sim::SimState::Running,
             (false, true) => sim::SimState::Paused,
             (false, false) => sim::SimState::Pruned,
+        }
+    }
+
+    // adds a rollout's moves, one a ply
+    #[inline(always)]
+    fn take_moves(
+        &mut self,
+        moves: &[movegen::Play],
+        rules: (&matrix::Dim, usize),
+        memory: Option<&endgame::MemoryLimit>,
+    ) {
+        while self.moves.len() < moves.len() {
+            self.moves.push(sim::PlyMoves::none(rules.0));
+        }
+        for (ply, (play, taken)) in moves.iter().zip(&mut self.moves).enumerate() {
+            taken.take((play, ply), rules, memory);
         }
     }
 
@@ -724,7 +742,9 @@ pub struct Simmer<
     behind: Vec<bool>,      // scratch its looks and changes use
     spare_state: game_state::GameState,
     spare_packed: Vec<simmer::KeptLeaves>,
-    to_win: bool, // wins first, then the spread
+    to_win: bool,                 // wins first, then the spread
+    reply_tiles: Vec<(u64, u64)>, // Sim::reply_racks's counts
+    reply_racks: u64,
 }
 
 // what a sim's late graph is pruned with, kept from one decision to the next:
@@ -852,6 +872,10 @@ pub struct SimRows {
     pub plies: Vec<simmer::PlyPlayed>,
     pub random_win_rate: Vec<f64>,
     pub random_equity: Vec<f64>,
+    // if keeps_moves: each rollout's moves, and Sim::reply_racks's counts
+    pub(crate) moves: Vec<movegen::Play>,
+    pub(crate) reply_tiles: Vec<(u64, u64)>,
+    pub(crate) reply_racks: u64,
 }
 
 impl SimRows {
@@ -867,6 +891,9 @@ impl SimRows {
         self.plies.clear();
         self.random_win_rate.clear();
         self.random_equity.clear();
+        self.moves.clear();
+        self.reply_tiles.clear();
+        self.reply_racks = 0;
     }
 
     // none, to be filled
@@ -882,6 +909,9 @@ impl SimRows {
             plies: Vec::new(),
             random_win_rate: Vec::new(),
             random_equity: Vec::new(),
+            moves: Vec::new(),
+            reply_tiles: Vec::new(),
+            reply_racks: 0,
         }
     }
 
@@ -906,6 +936,16 @@ impl SimRows {
                     && endgame::room_in(memory, &mut self.num_plies, num_plies).is_ok()))
     }
 
+    fn take_reply_rack(&mut self, rack: &[u8], alphabet_len: u8) {
+        self.reply_tiles.resize(usize::from(alphabet_len), (0, 0));
+        for (tile, (racks, tiles)) in (0u8..).zip(&mut self.reply_tiles) {
+            let held = rack.iter().filter(|&&held| held == tile).count() as u64;
+            *racks += u64::from(held > 0);
+            *tiles += held;
+        }
+        self.reply_racks += 1;
+    }
+
     // append a copy of the rows of the iterations that follow these
     #[inline(always)]
     fn extend_from(&mut self, later: &SimRows) {
@@ -919,12 +959,24 @@ impl SimRows {
         self.random_win_rate
             .extend_from_slice(&later.random_win_rate);
         self.random_equity.extend_from_slice(&later.random_equity);
+        self.moves.extend_from_slice(&later.moves);
+        add_reply_tiles(&mut self.reply_tiles, &later.reply_tiles);
+        self.reply_racks += later.reply_racks;
     }
 
     // append the rows of the iterations that follow these
     #[inline]
     pub fn extend(&mut self, later: SimRows) {
         self.extend_from(&later);
+    }
+}
+
+fn add_reply_tiles(sums: &mut Vec<(u64, u64)>, more: &[(u64, u64)]) {
+    if sums.len() < more.len() {
+        sums.resize(more.len(), (0, 0));
+    }
+    for (sum, more) in sums.iter_mut().zip(more) {
+        *sum = (sum.0 + more.0, sum.1 + more.1);
     }
 }
 
@@ -1166,6 +1218,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         if from.is_none() {
             self.draw_iteration(simmer, pristine, sim_iter)?;
         }
+        let mut racked = rolled > 0 && rows.reply_racks > 0;
         for (play, challenged_off) in plays.clone().skip(rolled) {
             if exact && let Some(Some(row)) = simmer.exact_row((play, challenged_off)) {
                 rows.objective.push(row.objective);
@@ -1214,6 +1267,17 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
                 }
                 rows.plies.extend_from_slice(&played[..num_plies]);
                 rows.num_plies.push(num_plies);
+                let (moves, reply_rack) = simmer.moves_played();
+                if !moves.is_empty() {
+                    if endgame::room_in(self.memory.as_ref(), &mut rows.moves, num_plies).is_err() {
+                        return Err(out_of_memory());
+                    }
+                    rows.moves.extend_from_slice(&moves[..num_plies]);
+                    if !racked {
+                        racked = true;
+                        rows.take_reply_rack(reply_rack, self.game_config.alphabet().len());
+                    }
+                }
             }
         }
         if simmer.out_of_memory() {
@@ -1343,6 +1407,7 @@ pub struct OpenCandidate<'c> {
     pub leaves: &'c stats::Stats,
     pub win: &'c stats::Stats,
     pub plies: &'c [sim::SimPly],
+    pub(crate) moves: &'c [sim::PlyMoves],
     pub random_wins: &'c [f64],
     pub random_equities: &'c [f64],
     pub exact: Option<&'c simmer::ExactRow>,
@@ -1362,7 +1427,7 @@ pub fn is_out_of_memory(e: &error::BoxAnyError) -> bool {
 fn take_rows<const OBSERVE: bool>(
     candidates: &mut [Candidate],
     rows: &SimRows,
-    (iterations, rack_size, to_win): (usize, usize, bool),
+    (iterations, dim, rack_size, to_win): (usize, &matrix::Dim, usize, bool),
     (turn, num_players): (usize, usize),
     memory: Option<&endgame::MemoryLimit>,
     offsets: &mut Vec<usize>,
@@ -1421,6 +1486,10 @@ fn take_rows<const OBSERVE: bool>(
                     rack_size,
                     (turn, num_players),
                 );
+                if !rows.moves.is_empty() {
+                    let moves = &rows.moves[offsets[k]..offsets[k] + rows.num_plies[k]];
+                    candidate.take_moves(moves, (dim, rack_size), memory);
+                }
             }
         }
     }
@@ -1633,6 +1702,7 @@ pub struct OpenRun<'a> {
     pub to_win: bool,
     pub infer_leaves: Option<&'a infer::InferLeaves>, // none: its own
     pub fresh: Option<u64>,
+    pub keeps_moves: bool, // counts what the rollouts play
 }
 
 pub struct SimmerParams<'a> {
@@ -1725,6 +1795,7 @@ where
             to_win,
             infer_leaves,
             fresh,
+            keeps_moves: false,
         };
         Self::made(
             (game_config, vocab, klv),
@@ -1758,7 +1829,7 @@ where
         mut rng: R,
     ) -> Self {
         let decision_seed = rng.next_u64();
-        Self {
+        let mut made = Self {
             game_config: game_config.clone(),
             #[cfg(not(target_family = "wasm"))]
             kwg: vocab.shared_words().clone(),
@@ -1835,7 +1906,13 @@ where
             spare_state: game_state::GameState::new(game_config),
             spare_packed: Vec::new(),
             to_win: params.to_win,
+            reply_tiles: Vec::new(),
+            reply_racks: 0,
+        };
+        if params.keeps_moves {
+            made.simmer.keep_moves();
         }
+        made
     }
 
     #[inline]
@@ -3711,11 +3788,18 @@ where
                 take_rows::<OBSERVE>(
                     &mut candidates,
                     &rows,
-                    (1, rack_size, self.to_win),
+                    (
+                        1,
+                        self.game_config.board_layout().dim(),
+                        rack_size,
+                        self.to_win,
+                    ),
                     (turn, num_players),
                     memory.as_ref(),
                     &mut self.ply_offsets,
                 )?;
+                add_reply_tiles(&mut self.reply_tiles, &rows.reply_tiles);
+                self.reply_racks += rows.reply_racks;
                 self.iters_done = sim_iter;
                 tick(
                     self.decision_t0,
@@ -3919,7 +4003,12 @@ where
         take_rows::<OBSERVE>(
             &mut self.candidates,
             rows,
-            (more, rack_size, self.to_win),
+            (
+                more,
+                self.game_config.board_layout().dim(),
+                rack_size,
+                self.to_win,
+            ),
             (
                 usize::from(self.prepared_pristine.turn),
                 usize::from(self.game_config.num_players()),
@@ -3927,6 +4016,8 @@ where
             self.memory.as_ref(),
             &mut self.ply_offsets,
         )?;
+        add_reply_tiles(&mut self.reply_tiles, &rows.reply_tiles);
+        self.reply_racks += rows.reply_racks;
         self.iters_done = block.hi;
         let budget = self.num_sim_iters;
         tick(
@@ -4565,6 +4656,12 @@ where
         self.next_stream_id = 0;
         self.retired.clear();
         self.iters_done = 0;
+        self.reply_tiles.clear();
+        self.reply_racks = 0;
+    }
+
+    pub(crate) fn reply_racks(&self) -> (&[(u64, u64)], u64) {
+        (&self.reply_tiles, self.reply_racks)
     }
 
     // a sim its caller begins on the position, as opening says, with no
@@ -5008,6 +5105,7 @@ where
                 leaves: &c.leaves_stats,
                 win: &c.win_rate_stats,
                 plies: &c.plies,
+                moves: &c.moves,
                 random_wins: &c.random_wins,
                 random_equities: &c.random_equities,
                 exact: (self.simmer.exact_row((&valued.play, c.challenged_off))).flatten(),
@@ -5246,6 +5344,8 @@ where
                     rack_size,
                     of_players,
                 );
+                let dim = self.game_config.board_layout().dim();
+                candidate.take_moves(&rows.moves, (dim, rack_size), memory);
                 rolled += 1;
             }
             Ok(None)
@@ -6539,6 +6639,7 @@ mod tests {
                     exact_split: 0,
                 },
                 win_pct_table: None,
+                keeps_moves: false,
             },
             sim::SimParams {
                 board_tiles: &board,
