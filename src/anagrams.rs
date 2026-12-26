@@ -1209,22 +1209,39 @@ fn dawg_words<N: kwg::Node>(g: &kwg::Kwg<N>, ledger: &mut Ledger) -> error::Retu
 // g's dawg refused if it loops, by a walk that marks each node while what
 // follows it is walked: a byte a node, where the lean arm needs no word count
 fn refuse_a_loop<N: kwg::Node>(g: &kwg::Kwg<N>, ledger: &mut Ledger) -> error::Returns<Option<()>> {
-    fn visit<N: kwg::Node>(g: &kwg::Kwg<N>, p: i32, state: &mut [u8]) -> error::Returns<()> {
-        match state[p as usize] {
-            1 => return Err(format!("the word graph loops back to node {p}").into()),
-            2 => return Ok(()),
-            _ => {}
+    // the nodes begun wait in a list for what follows them
+    fn visit<N: kwg::Node>(g: &kwg::Kwg<N>, mut p: i32, state: &mut [u8]) -> error::Returns<()> {
+        let mut waiting = Vec::new();
+        loop {
+            state[p as usize] = 1;
+            let node = g.node_in_run(p);
+            let after = if node.is_end() { 0 } else { p + 1 };
+            let mut unvisited = None;
+            for next in [node.arc_index(), after] {
+                if next > 0 {
+                    match state[next as usize] {
+                        1 => {
+                            return Err(format!("the word graph loops back to node {next}").into());
+                        }
+                        2 => {}
+                        _ => {
+                            unvisited = Some(next);
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(next) = unvisited {
+                waiting.push(p);
+                p = next;
+                continue;
+            }
+            state[p as usize] = 2;
+            match waiting.pop() {
+                Some(before) => p = before,
+                None => return Ok(()),
+            }
         }
-        state[p as usize] = 1;
-        let node = g.node_in_run(p);
-        if node.arc_index() > 0 {
-            visit(g, node.arc_index(), state)?;
-        }
-        if !node.is_end() {
-            visit(g, p + 1, state)?;
-        }
-        state[p as usize] = 2;
-        Ok(())
     }
     if ledger.take(g.0.len()).is_none() {
         return Ok(None);

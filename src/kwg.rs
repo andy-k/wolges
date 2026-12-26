@@ -480,41 +480,66 @@ impl<N: Node> Kwg<N> {
         }
     }
 
-    fn count_words_at(&self, word_counts: &mut [u32], p: i32) -> error::Returns<u32> {
-        if p as usize >= word_counts.len() {
-            return Ok(0);
-        }
-        if word_counts[p as usize] == !0 {
-            return Err(format!("the word graph loops back to node {p}").into());
-        };
-        if word_counts[p as usize] == 0 {
-            word_counts[p as usize] = !0; // marker
-            let node = self.node_in_run(p);
-            let count = u64::from(node.accepts())
-                + if node.arc_index() != 0 {
-                    u64::from(self.count_words_at(word_counts, node.arc_index())?)
-                } else {
-                    0
-                }
-                + if node.is_end() {
-                    0
-                } else {
-                    u64::from(self.count_words_at(word_counts, p + 1)?)
-                };
-            if count >= u64::from(!0u32) {
-                return Err("the word graph holds too many words to count".into());
+    // each node's words, into word_counts, all 0 at first; an arc past its end
+    // counts none. The nodes begun whose own arcs are still being counted wait
+    // in a list, not on the call stack, which a long enough word would outgrow
+    fn count_words(&self, word_counts: &mut [u32]) -> error::Returns<()> {
+        const UNCOUNTED: u32 = 0;
+        const BEGUN: u32 = !0;
+        const NONE: u32 = !0 - 1; // counted, and no words
+        let mut waiting = Vec::new();
+        for from in (0..word_counts.len()).rev() {
+            let mut p = i32::try_from(from)?;
+            if word_counts[from] != UNCOUNTED {
+                continue;
             }
-            word_counts[p as usize] = count as u32;
+            loop {
+                let node = self.node_in_run(p);
+                word_counts[p as usize] = BEGUN;
+                let mut count = u64::from(node.accepts());
+                let mut uncounted = None;
+                let after = if node.is_end() { 0 } else { p + 1 };
+                for next in [node.arc_index(), after] {
+                    if next == 0 {
+                        continue;
+                    }
+                    match word_counts.get(next as usize) {
+                        Some(&UNCOUNTED) => {
+                            uncounted = Some(next);
+                            break;
+                        }
+                        Some(&BEGUN) => {
+                            return Err(format!("the word graph loops back to node {next}").into());
+                        }
+                        Some(&NONE) | None => {}
+                        Some(&words) => count += u64::from(words),
+                    }
+                }
+                if let Some(next) = uncounted {
+                    waiting.push(p);
+                    p = next;
+                    continue;
+                }
+                if count >= u64::from(NONE) {
+                    return Err("the word graph holds too many words to count".into());
+                }
+                word_counts[p as usize] = if count == 0 { NONE } else { count as u32 };
+                match waiting.pop() {
+                    Some(before) => p = before,
+                    None => break,
+                }
+            }
         }
-        Ok(word_counts[p as usize])
+        for count in word_counts {
+            *count = if *count == NONE { 0 } else { *count };
+        }
+        Ok(())
     }
 
     #[inline(always)]
     pub fn count_words_alloc(&self) -> error::Returns<Box<[u32]>> {
         let mut word_counts = vec![0u32; self.0.len()];
-        for p in (0..word_counts.len()).rev() {
-            self.count_words_at(&mut word_counts, i32::try_from(p)?)?;
-        }
+        self.count_words(&mut word_counts)?;
         Ok(word_counts.into_boxed_slice())
     }
 
@@ -735,36 +760,40 @@ impl<N: Node> Kwg<N> {
         marks: &mut Vec<u8>,
         word_counts: &mut Vec<u32>,
     ) -> error::Returns<()> {
-        fn max_from<N: Node>(nodes: &Kwg<N>, vis: &mut [u8], mut p: i32) -> i32 {
+        // the runs still to walk wait in runs
+        fn max_from<N: Node>(nodes: &Kwg<N>, vis: &mut [u8], runs: &mut Vec<u32>) -> i32 {
             let mut ret = 0;
-            loop {
-                let p_byte_index = (p as usize) / 8;
-                let p_bit = 1 << (p as usize % 8);
-                if vis[p_byte_index] & p_bit != 0 {
-                    break;
+            runs.push(0);
+            while let Some(run) = runs.pop() {
+                let mut p = run as i32;
+                loop {
+                    let p_byte_index = (p as usize) / 8;
+                    let p_bit = 1 << (p as usize % 8);
+                    if vis[p_byte_index] & p_bit != 0 {
+                        break;
+                    }
+                    vis[p_byte_index] |= p_bit;
+                    let arc = nodes.node_in_run(p).arc_index();
+                    if arc != 0 && vis[(arc as usize) / 8] & (1 << (arc as usize % 8)) == 0 {
+                        runs.push(arc as u32);
+                    }
+                    if nodes.node_in_run(p).is_end() {
+                        break;
+                    }
+                    p += 1;
                 }
-                vis[p_byte_index] |= p_bit;
-                if nodes.node_in_run(p).arc_index() != 0 {
-                    ret = ret.max(max_from(nodes, vis, nodes.node_in_run(p).arc_index()));
-                }
-                if nodes.node_in_run(p).is_end() {
-                    break;
-                }
-                p += 1;
+                ret = ret.max(p);
             }
-            ret.max(p)
+            ret
         }
         marks.clear();
         marks.reserve_exact(self.0.len().div_ceil(8));
         marks.resize(self.0.len().div_ceil(8), 0);
-        let required_size = max_from(self, marks, 0) as usize + 1;
         word_counts.clear();
+        let required_size = max_from(self, marks, word_counts) as usize + 1;
         word_counts.reserve_exact(required_size);
         word_counts.resize(required_size, 0);
-        for p in (0..word_counts.len()).rev() {
-            self.count_words_at(word_counts, p as i32)?;
-        }
-        Ok(())
+        self.count_words(word_counts)
     }
 
     #[inline(always)]
