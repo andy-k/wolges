@@ -1,11 +1,17 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
+use super::game_kind::{Arms, GameKind, ScorerOf};
+use super::leave::LeaveKind;
+use super::movegen::BestMove;
+use super::players::{
+    KlvPair, LastMoves, PlayerArgs, PlayerBot, PlayerLimits, PlayerTables, checked_bots, turn_seed,
+};
 use super::{
     alphabet, bag, bites, build, display, endgame, endgame_watch, equity, error, fash, flags,
-    game_args, game_config, game_state, game_timers, infer, klv, kwg, move_filter, move_picker,
-    movegen, play_scorer, racks, stats,
+    game_args, game_config, game_state, game_timers, klv, kwg, move_filter, movegen, play_scorer,
+    stats,
     streams::{self, Streams},
-    text, whole_file,
+    text,
 };
 use rand::prelude::*;
 use std::fs::File;
@@ -17,13 +23,9 @@ type GameRng = rand_xoshiro::Xoshiro256PlusPlus;
 type AutoSeed = streams::Seed<GameRng>;
 
 #[derive(clap::Parser)]
-#[command(version = super::VERSION)]
-#[command(arg(crate::twin!(kbwg, "no-kbwg")))]
-#[command(arg(crate::twin!(lean, "no-lean")))]
-#[command(arg(crate::twin!(racks_build, "no-krt-build")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
 #[command(after_help = flags::TWINS_HELP)]
-struct Cli {
+struct Cli<K: LeaveKind> {
     #[arg(
         long,
         value_name = "GB",
@@ -34,9 +36,8 @@ struct Cli {
                 left"
     )]
     max_memory: f64,
-    #[arg(long, help = "the word graph is a kbwg")]
-    #[arg(overrides_with = "kbwg_twin")]
-    kbwg: bool,
+    #[command(flatten)]
+    format: K::Format,
     #[arg(
         long,
         value_name = "FILE",
@@ -53,26 +54,30 @@ struct Cli {
     first_game: Option<u64>,
     #[arg(long, help = AutoSeed::help("the games' seed; prints the one it picks if omitted"))]
     seed: Option<AutoSeed>,
-    #[arg(long, help = "generate with the lean arm")]
-    #[arg(overrides_with = "lean_twin")]
-    lean: bool,
-    #[arg(long, help = "the word graph")]
-    kwg: String,
-    #[arg(long, help = "the leaves (- for none)")]
-    klv: String,
+    #[command(flatten)]
+    arm: K::Arm,
+    #[command(flatten)]
+    graph: K::NamedGraph,
     #[arg(
-        long = "krt",
-        value_name = "FILE",
-        help = "the rack table the leaves make (leave racks), read for each full rack in place of walking the leaves"
+        long,
+        required_unless_present_all = ["klv0", "klv1"],
+        help = "the leaves (- for none): both players', each but where --p1-klv or --p2-klv names its own"
     )]
-    racks: Option<String>,
+    klv: Option<String>,
     #[arg(
-        long = "krt-build",
-        conflicts_with = "racks",
-        help = "make the rack table the leaves make (leave racks) from them at the start in place of reading one"
+        long = "p1-klv",
+        value_name = "KLV",
+        help = "player 1's leaves (- for none)"
     )]
-    #[arg(overrides_with = "racks_build_twin")]
-    racks_build: bool,
+    klv0: Option<String>,
+    #[arg(
+        long = "p2-klv",
+        value_name = "KLV",
+        help = "player 2's leaves (- for none)"
+    )]
+    klv1: Option<String>,
+    #[command(flatten)]
+    players: PlayerArgs<K::Tilts>,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
@@ -80,9 +85,16 @@ struct Cli {
     game: game_args::GameArgs,
 }
 
-// the auto program
-pub fn main() -> error::MainReturns {
-    let cli: Cli = clap::Parser::parse();
+// the auto program of a game; LEAN_ONLY as leave's
+pub fn main<K: LeaveKind, const LEAN_ONLY: bool>() -> error::MainReturns
+where
+    endgame::Arm<LEAN_ONLY>: Arms<K::Moves>,
+{
+    let commands = <Cli<K> as clap::CommandFactory>::command()
+        .name(K::PROGRAM)
+        .version(K::VERSION);
+    let cli = <Cli<K> as clap::FromArgMatches>::from_arg_matches(&commands.get_matches())
+        .unwrap_or_else(|e| e.exit());
     if false {
         let mut rng = rand::rngs::ChaCha20Rng::from_seed(*b"the seed is an array of 32 bytes");
         writeln!(std::io::stdout(), "{:?}", rng.get_seed())?;
@@ -122,7 +134,7 @@ pub fn main() -> error::MainReturns {
         return Ok(());
     }
 
-    let game_config = std::sync::Arc::new(cli.game.make_game_config()?);
+    let game_config = std::sync::Arc::new(K::game_config(&cli.game)?);
     if cli.harvest.is_some() {
         game_config.supports(game_config::Op::Endgame)?;
     }
@@ -133,76 +145,46 @@ pub fn main() -> error::MainReturns {
         Some(path) => Some(Arc::new(Mutex::new(BufWriter::new(File::create(path)?)))),
         None => None,
     };
-    let klv = if cli.klv == "-" {
-        klv::Klv::<kwg::Node24>::empty()?
-    } else {
-        klv::kbwg_from_bytes_alloc(whole_file::read_whole(&cli.klv)?)?
+    let bots = checked_bots(&game_config, cli.players.bots(K::tilts(&cli.players.tilts)))?;
+    let klvs = [&cli.klv0, &cli.klv1].map(|own| own.as_deref().or(cli.klv.as_deref()));
+    let [Some(klv0), Some(klv1)] = klvs else {
+        return Err("each player needs its leaves (- for none)".into());
     };
-    let klv = std::sync::Arc::new(match (&cli.racks, cli.racks_build) {
-        (Some(path), _) => {
-            let krt = whole_file::read_whole(path)?;
-            racks::RackTable::check_krt(&krt, game_config.alphabet().len())
-                .map_err(|e| format!("{}: {e}", error::ShellWord(path)))?;
-            let table = racks::RackTable::from_krt(&klv, &krt);
-            klv.with_racks(table)
-        }
-        (None, true) => {
-            let table = racks::RackTable::from_klv(&klv, &game_config, 1)?;
-            klv.with_racks(table)
-        }
-        (None, false) => klv,
-    });
-    game_config.check_klv(&klv)?;
-    let kwg = std::sync::Arc::new(kwg::kbwg_from_bytes_alloc(
-        whole_file::read_whole(&cli.kwg)?,
-        cli.kbwg,
-    )?);
-    refuse_a_wider_graph(&kwg, &game_config, &cli.kwg)?;
-    // the graph these rules generate on, made of it if it is of another kind
-    let kwg = movegen::graph_for_rules(&game_config, &kwg)?;
+    let klvs = cli.players.read_leaves(&game_config, [klv0, klv1], 1)?;
+    let kwg = std::sync::Arc::new(K::read_named_graph(&game_config, &cli.graph, &cli.format)?);
     let seed = AutoSeed::or_random(cli.seed.as_ref())?;
     writeln!(std::io::stdout(), "seed: {seed}")?;
-    Ok(do_it(
-        &kwg,
-        &klv,
-        &game_config,
-        harvest,
-        (cli.games, cli.first_game.unwrap_or(0), &seed),
-        (
-            cli.lean,
-            cli.quiet,
-            endgame_watch::memory_limit(cli.max_memory)?,
-        ),
-        &mut std::io::stdout(),
-    )?)
-}
-
-#[inline]
-fn refuse_a_wider_graph<N: kwg::Node>(
-    kwg: &kwg::Kwg<N>,
-    game_config: &game_config::GameConfig,
-    kwg_path: &str,
-) -> error::Returns<()> {
-    let alphabet_len = game_config.alphabet().len();
-    if kwg.fits_alphabet(alphabet_len) {
-        return Ok(());
+    let games = (cli.games, cli.first_game.unwrap_or(0), &seed);
+    let limits = PlayerLimits {
+        sim_threads: cli.players.sim_threads.get(),
+        quiet: cli.quiet,
+        memory: endgame_watch::memory_limit(cli.max_memory)?,
+    };
+    let out = &mut std::io::stdout();
+    let players = (&bots, &klvs, &limits);
+    if K::lean(&cli.arm) {
+        do_it::<K, true, LEAN_ONLY>(&kwg, &game_config, players, harvest, games, out)?;
+    } else {
+        do_it::<K, false, LEAN_ONLY>(&kwg, &game_config, players, harvest, games, out)?;
     }
-    crate::return_error!(format!(
-        "{} has tiles past this game's {alphabet_len}",
-        error::ShellWord(kwg_path),
-    ));
+    Ok(())
 }
 
-#[inline(always)]
-fn do_it(
+type BestOf<K> = <<K as GameKind>::Moves as movegen::Moves>::Best;
+
+fn do_it<K: LeaveKind, const LEAN: bool, const LEAN_ONLY: bool>(
     kwg: &std::sync::Arc<kwg::Kwg<kwg::Node24>>,
-    klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
     game_config: &std::sync::Arc<game_config::GameConfig>,
+    (bots, (klv0, klv1), limits): (&[PlayerBot; 2], &KlvPair, &PlayerLimits),
     harvest: Option<HarvestWriter>,
     (games, first_game, seed): (Option<u64>, u64, &AutoSeed),
-    (lean, quiet, memory): (bool, bool, Option<endgame::MemoryLimit>),
     out: &mut impl Write,
-) -> error::Returns<()> {
+) -> error::Returns<()>
+where
+    endgame::Arm<LEAN>: endgame::ArmPool,
+    endgame::Arm<LEAN_ONLY>: Arms<K::Moves>,
+{
+    let klv = klv0;
     let mut fen_parser =
         display::BoardFenParser::new(game_config.alphabet(), game_config.board_layout());
     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
@@ -210,49 +192,21 @@ fn do_it(
     let vocab = movegen::Vocab::new(
         game_config,
         kwg,
-        if lean {
+        if LEAN {
             movegen::Tables::RackLengths
         } else {
             movegen::Tables::Anagrams
         },
     )?;
 
-    let mut filtered_movegen_0 = move_filter::GenMoves::Tilt {
-        tilt: move_filter::Tilt::new(game_config, kwg, move_filter::Tilt::length_importances()),
-        bot_level: 1,
-    };
-    let mut filtered_movegen_1 = move_filter::GenMoves::Unfiltered;
-    if true {
-        filtered_movegen_0 = move_filter::GenMoves::Unfiltered;
-    }
-
-    let mut move_picker_0 = move_picker::MovePicker::Hasty;
-    let mut move_picker_1 = move_picker::MovePicker::Simmer(Box::new(move_picker::Simmer::new(
-        game_config,
-        &vocab,
-        klv,
-        move_picker::SimmerParams {
-            num_sim_iters: move_picker::DEFAULT_NUM_SIM_ITERS,
-            num_sim_plies: move_picker::DEFAULT_NUM_SIM_PLIES,
-            sim_threads: 1,
-            win_pct_table: None,
-            quiet,
-            memory,
-            positional: None,
-            dynamic_root: None,
-            turn_time: None,
-            endgame_search: None,
-            emptying_search: None,
-            exact_emptying: false,
-            exact_split: 0,
-            to_win: false,
-            infer_leaves: None,
-            fresh: None,
-        },
-    )?));
-    if true {
-        move_picker_1 = move_picker::MovePicker::Hasty;
-    }
+    let tables = PlayerTables::new::<K::Moves>(game_config, [klv0, klv1], bots, 1)?;
+    let mut bots = tables.players::<K, _, LEAN, LEAN_ONLY>(
+        bots,
+        (game_config, &vocab, kwg),
+        [klv0, klv1],
+        limits,
+    )?;
+    let mut generator = BestOf::<K>::new(game_config, LEAN);
 
     let mut score_stats = (0..game_config.num_players())
         .map(|_| stats::Stats::new())
@@ -334,7 +288,7 @@ fn do_it(
         let smaller_vocab = movegen::Vocab::new(
             game_config,
             &smaller_kwg,
-            if lean {
+            if LEAN {
                 movegen::Tables::RackLengths
             } else {
                 movegen::Tables::Anagrams
@@ -401,16 +355,7 @@ fn do_it(
     let mut final_scores = vec![0i32; game_state.players.len()];
     let mut display_scores = vec![0i32; game_state.players.len()];
     let t0 = std::time::Instant::now();
-    // the last move and the board before it, for a sim to infer from: kept
-    // from game to game, the move there from the second turn of a game on
-    let mut last_board = game_state.board_tiles.to_vec();
-    let mut last_play: Option<movegen::Play> = None;
-    // each player's inference of its opponent, carried to its next, and the
-    // tiles it has put back since, with the next carry's buffer: kept from
-    // game to game, emptied at the start of each
-    let mut carried = vec![infer::Carried::default(); game_state.players.len()];
-    let mut put_back = vec![Vec::new(); game_state.players.len()];
-    let mut next_carried = infer::Carried::default();
+    let mut last = LastMoves::new(&game_state);
     let graphs = &vocab;
     loop {
         rng = GameRng::from_stream(
@@ -424,11 +369,10 @@ fn do_it(
         // it
         game_state.turn = rng.random_range(0..game_config.num_players());
         final_scores.iter_mut().for_each(|s| *s = 0);
-        carried.iter_mut().for_each(infer::Carried::clear);
-        put_back.iter_mut().for_each(Vec::clear);
+        last.clear();
 
         timers.reset_to(15 * 1000);
-        let mut has_last = false;
+        let mut num_turns = 0u64;
 
         loop {
             timers.set_turn(i8::try_from(game_state.turn)?)?;
@@ -454,13 +398,10 @@ fn do_it(
                 }
             }
 
-            let filtered_movegen = if game_state.turn == 0 {
-                &mut filtered_movegen_0
-            } else {
-                &mut filtered_movegen_1
-            };
-            if let move_filter::GenMoves::Tilt { tilt, bot_level } = filtered_movegen {
-                tilt.tilt_by_rng(&mut rng, *bot_level);
+            let at = usize::from(game_state.turn != 0);
+            let player = &mut bots[at];
+            let tilt = player.draw_tilt(&mut rng);
+            if let Some(tilt) = tilt {
                 writeln!(
                     &mut *out,
                     "Effective tilt: tilt factor = {}/{}, leave scale = {}/{}",
@@ -470,13 +411,9 @@ fn do_it(
                     move_filter::LEAVE_SCALE_DENOM
                 )?;
             }
+            let leave_scale = tilt.map_or(move_filter::LEAVE_SCALE_DENOM, |tilt| tilt.leave_scale);
 
-            let move_picker = if game_state.turn == 0 {
-                &mut move_picker_0
-            } else {
-                &mut move_picker_1
-            };
-
+            let klv = [klv0, klv1][at];
             let board_snapshot =
                 &movegen::BoardSnapshot::new(&game_state.board_tiles, game_config, graphs, klv);
 
@@ -529,7 +466,7 @@ fn do_it(
                     let smaller_vocab = movegen::Vocab::new(
                         game_config,
                         &smaller_kwg,
-                        if lean {
+                        if LEAN {
                             movegen::Tables::RackLengths
                         } else {
                             movegen::Tables::Anagrams
@@ -589,12 +526,6 @@ fn do_it(
                 game_config::GameRules::Classic | game_config::GameRules::Woadwage => false,
                 game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => false,
             } {
-                let leave_scale = if let move_filter::GenMoves::Tilt { tilt, .. } = filtered_movegen
-                {
-                    tilt.leave_scale
-                } else {
-                    move_filter::LEAVE_SCALE_DENOM
-                };
                 move_generator.gen_moves_filtered(
                     &movegen::GenMovesParams {
                         board_snapshot,
@@ -690,41 +621,18 @@ fn do_it(
             if false {
                 move_generator.reset_for_another_kwg();
             }
-            let player = game_state.turn as usize;
-            move_picker.pick_a_move_after(
-                filtered_movegen,
-                &mut move_generator,
+            let play = player.pick(
+                &mut generator,
                 board_snapshot,
                 &game_state,
-                &game_state.current_player().rack,
-                (
-                    last_play
-                        .as_ref()
-                        .filter(|_| has_last)
-                        .map(|play| move_picker::LastMove {
-                            board_before: &last_board,
-                            play,
-                            held: infer::Held::Kept(&carried[player], &put_back[player]),
-                        }),
-                    &mut next_carried,
-                ),
+                &mut last,
+                &turn_seed(seed, first_game.wrapping_add(games_played), num_turns),
             )?;
-            std::mem::swap(&mut carried[player], &mut next_carried);
-            let plays = &mut move_generator.plays;
-            let play = &plays[0].play; // assume at least there's always Pass
+            num_turns += 1;
             writeln!(&mut *out, "Playing: {}", play.fmt(board_snapshot)?)?;
 
-            put_back[player].clear();
-            if let movegen::Play::Exchange { tiles } = play {
-                put_back[player].extend_from_slice(tiles);
-            }
-            last_board.copy_from_slice(&game_state.board_tiles);
-            match &mut last_play {
-                Some(last_play) => last_play.clone_from(play),
-                None => last_play = Some(play.clone()),
-            }
-            has_last = true;
-            game_state.play(game_config, &mut rng, play)?;
+            last.set(&game_state, play);
+            game_state.play_of::<ScorerOf<K>, _>(game_config, &mut rng, play)?;
 
             match game_state.check_game_ended(game_config, &mut final_scores)? {
                 game_state::CheckGameEnded::PlayedOut => {
@@ -852,6 +760,7 @@ mod tests {
     #[test]
     fn one_seed_plays_the_same_games_twice() {
         use super::*;
+        use crate::{game_kind::Words, move_picker};
         let game_config = std::sync::Arc::new(game_config::make_english_game_config());
         let mut words = [
             "AA", "AB", "AD", "AE", "AG", "AH", "AI", "AL", "AM", "AN", "AR", "AS", "AT", "AW",
@@ -881,13 +790,20 @@ mod tests {
         let played = || {
             let mut out = Vec::new();
             let games = (Some(3), 0, &seed);
-            do_it(
+            let bots = [move_picker::BotArgs::hasty(), move_picker::BotArgs::hasty()];
+            let bots = checked_bots(&game_config, bots).unwrap();
+            let klvs = (klv.clone(), klv.clone());
+            let limits = PlayerLimits {
+                sim_threads: 1,
+                quiet: false,
+                memory: None,
+            };
+            do_it::<Words, false, false>(
                 &kwg,
-                &klv,
                 &game_config,
+                (&bots, &klvs, &limits),
                 None,
                 games,
-                (false, false, None),
                 &mut out,
             )
             .unwrap();
