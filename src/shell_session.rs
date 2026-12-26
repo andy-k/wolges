@@ -1240,7 +1240,7 @@ pub struct Session {
     game_config: std::sync::Arc<game_config::GameConfig>,
     spare_state: std::cell::Cell<Option<game_state::GameState>>, // next deal's
     played_line: String,       // the command line a computer's play is run as
-    challenged: movegen::Play, // the move a challenge's values are of
+    challenged: movegen::Play, // the move a challenge's values, or gen's marks, are of
     challenge_tiles: Vec<u8>,  // the tiles that move placed
     challenge_kept: infer::PackedLeaves, // those, as the leave known held
     played_words: Vec<String>, // that command's words, kept from play to play
@@ -7595,12 +7595,24 @@ impl Session {
         let rack = &self.state.current_player().rack;
         let alphabet = self.game_config.alphabet();
         let mut out = self.out();
+        let played = (self.game.as_ref())
+            .and_then(|game| game.turns.get(game.at))
+            .map(|turn| &turn.play);
+        let mark = |ahead: bool| match (played, ahead) {
+            (Some(_), true) => "~",
+            (Some(_), false) => " ",
+            (None, _) => "",
+        };
+        let mut found = false;
         let listed = (|| -> error::Returns<()> {
             for (i, valued) in self.move_generator.plays.iter().enumerate() {
                 self.write_shown_play(&valued.play, board_snapshot, &mut shown)?;
+                let ahead = played.is_some_and(|played| same_move(&valued.play, played));
+                found |= ahead;
                 writeln!(
                     out,
-                    "{:>3}. {:>8.3} {shown} {}",
+                    "{}{:>3}. {:>8.3} {shown} {}",
+                    mark(ahead),
                     i + 1,
                     valued.equity.as_f64(),
                     kept_text(alphabet, &self.klv, rack, &valued.play),
@@ -7612,6 +7624,38 @@ impl Session {
         listed?;
         self.list_here();
         self.list_plays();
+        let unlisted =
+            !found && (self.game.as_ref()).is_some_and(|game| game.turns.get(game.at).is_some());
+        if unlisted {
+            self.played_standing()?;
+        }
+        Ok(())
+    }
+
+    fn played_standing(&mut self) -> error::Returns<()> {
+        let game = self.game.as_ref().ok_or("no game: new first")?;
+        let turn = game.turns.get(game.at).ok_or("no move after")?;
+        self.challenged.clone_from(&turn.play);
+        let play = std::mem::replace(
+            &mut self.challenged,
+            movegen::Play::Exchange {
+                tiles: [][..].into(),
+            },
+        );
+        let vocab = self.vocab()?;
+        let board_snapshot = &movegen::BoardSnapshot::new(
+            &self.state.board_tiles,
+            &self.game_config,
+            &vocab,
+            &self.klv,
+        );
+        let shown = self.shown_play(&play, board_snapshot)?;
+        let standing = self.standing(&play);
+        self.challenged = play;
+        match standing? {
+            Some(standing) => writeln!(self.out(), "~ {shown}: {standing}")?,
+            None => writeln!(self.out(), "~ {shown}")?,
+        }
         Ok(())
     }
 
