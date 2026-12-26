@@ -10099,6 +10099,14 @@ where
             memory_stopped.fetch_or(limits.memory_stopped.get(), Relaxed);
             Ok((mine, false))
         };
+        // a thread with no room for its solver takes no task
+        let none_of = |e: error::BoxAnyError| -> error::Returns<Share> {
+            if e.is::<MemoryRefused>() {
+                Ok((Vec::new(), false))
+            } else {
+                Err(e)
+            }
+        };
         let valued = &state.searched;
         let hand_overs = &hand_overs[..];
         let memory = limits.memory.clone();
@@ -10146,7 +10154,7 @@ where
                     let own = Self::of_helper(gc, graphs, run_letters, helper, fresh);
                     let mut own = match own {
                         Ok(own) => own,
-                        Err(e) => return (Err(e), table, lanes, None),
+                        Err(e) => return (none_of(e), table, lanes, None),
                     };
                     if let Some(table) = table {
                         // made by a solver of this game and lexicon, so taken
@@ -10162,7 +10170,7 @@ where
                             let mut lanes = Default::default();
                             own.work_buffer.swap_lanes(&mut lanes);
                             let table = own.take_table();
-                            return (Err(e), Some(table), lanes, Some(own.into_helper()));
+                            return (none_of(e), Some(table), lanes, Some(own.into_helper()));
                         }
                     };
                     let mut search = BagSearch {
