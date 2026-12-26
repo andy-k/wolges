@@ -1373,9 +1373,8 @@ where
         self.initial_game_state.clone_from(game_state);
         self.game_state.clone_from(game_state);
         self.initial_score_spread = game_state.current_player().score.raw()
-            - (0..)
-                .zip(game_state.players.iter())
-                .filter(|&(i, _)| i != game_state.turn)
+            - (game_state.players.iter().enumerate())
+                .filter(|&(i, _)| i != usize::from(game_state.turn))
                 .map(|(_, player)| player.score.raw())
                 .max()
                 .unwrap_or(0);
@@ -2992,12 +2991,12 @@ where
     #[inline(always)]
     pub fn final_equity_spread(&self) -> error::Returns<i32> {
         let mut best_opponent_equity = i32::MIN;
-        for (i, player) in (0..).zip(self.game_state.players.iter()) {
-            if i != self.initial_game_state.turn {
+        for (i, player) in self.game_state.players.iter().enumerate() {
+            if i != usize::from(self.initial_game_state.turn) {
                 let opponent_equity = player
                     .score
                     .raw()
-                    .checked_add(self.last_seen_leave_values[i as usize])
+                    .checked_add(self.last_seen_leave_values[i])
                     .ok_or("score overflow")?;
                 if opponent_equity > best_opponent_equity {
                     best_opponent_equity = opponent_equity;
