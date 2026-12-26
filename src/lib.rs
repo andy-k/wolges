@@ -74,6 +74,7 @@ pub mod shell_session;
 pub mod sim;
 pub mod simmer;
 pub mod siu;
+pub mod siu_driver;
 pub mod stats;
 pub mod streams;
 pub mod text;
