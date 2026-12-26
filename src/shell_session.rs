@@ -63,16 +63,6 @@ const REPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 // the end of a refusal that a nonstandard game would not make
 const NONSTANDARD: &str = "(nonstandard on takes it)";
 
-// the play checks a game can still break at a table, which a nonstandard game
-// lets stand
-const RULED_OUT: &[&str] = &[
-    "not enough tiles to allow exchanges",
-    "no exchanges left for this player",
-    "word is too short",
-    "word does not cover starting square",
-    "word is detached from existing tiles",
-];
-
 // a move of the game, with: the rack its mover was given before it, if any
 // (for a player given, what it was known to hold plus what the move needed,
 // exch N needing none);
@@ -6792,7 +6782,7 @@ impl Session {
             &checked,
             &turn.play,
         ))
-        .is_err_and(|e| RULED_OUT.contains(&e.to_string().as_str()));
+        .is_err_and(|e| play_scorer::RULED_OUT.contains(&e.to_string().as_str()));
         let board_before = &self
             .moves_shown
             .last()
@@ -7033,7 +7023,10 @@ impl Session {
                 Ok(valid) => valid.unwrap_or(play),
                 // what the rules forbid but a game can still show: a
                 // nonstandard game takes such a move as played
-                Err(e) => match (RULED_OUT.contains(&e.to_string().as_str()), nonstandard) {
+                Err(e) => match (
+                    play_scorer::RULED_OUT.contains(&e.to_string().as_str()),
+                    nonstandard,
+                ) {
                     (true, true) => play,
                     (true, false) => return Err(format!("{e} {NONSTANDARD}").into()),
                     (false, _) => return Err(e),
