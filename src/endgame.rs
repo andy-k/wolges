@@ -3662,14 +3662,7 @@ where
         game_config: &'a game_config::GameConfig,
         graphs: &movegen::Vocab<N>,
     ) -> error::Returns<Self> {
-        // the lean arm's tables hold the graph's run letters; else they are
-        // found here, as this is made once for its graph
-        let run_letters = match graphs.rack_lengths() {
-            Some(rack_lengths) => rack_lengths.run_letters().of(graphs.words())?,
-            None => graphs.words().run_letters(),
-        };
-        let movegen = movegen::KurniaMoveGenerator::new(game_config);
-        Self::with_generator(game_config, graphs, run_letters, movegen)
+        Self::new_of(game_config, graphs)
     }
 }
 
@@ -3678,6 +3671,21 @@ impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, M: movegen::Moves, const 
 where
     Arm<LEAN>: ArmPool,
 {
+    // as new, for any game's moves
+    pub fn new_of(
+        game_config: &'a game_config::GameConfig,
+        graphs: &movegen::Vocab<N>,
+    ) -> error::Returns<Self> {
+        // the lean arm's tables hold the graph's run letters; else they are
+        // found here, as this is made once for its graph
+        let run_letters = match graphs.rack_lengths() {
+            Some(rack_lengths) => rack_lengths.run_letters().of(graphs.words())?,
+            None => graphs.words().run_letters(),
+        };
+        let movegen = M::new_in(game_config);
+        Self::with_generator(game_config, graphs, run_letters, movegen)
+    }
+
     // as new, generating by the caller's move generator (the wasm's, in u32),
     // with the run letters found where the graph loaded
     // (kwg::Kwg::run_letters);
