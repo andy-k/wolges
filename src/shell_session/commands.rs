@@ -743,6 +743,9 @@ pub enum Sim {
         #[arg(value_name = "N")]
         most: usize,
     },
+    // a candidate's, or whether sims keep them
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+    Replies(Replies),
     // its count, or off for none
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     #[command(name = "cutbingo")]
@@ -754,6 +757,28 @@ pub enum Sim {
         #[command(subcommand)]
         off: Option<Off>,
     },
+}
+
+// the candidate whose replies are listed, how many of them (none: all), and
+// whether only those of a whole rack; or whether sims keep them
+#[derive(Clone, clap::Args)]
+#[command(arg(crate::twin!(bingos, "no-bingos")))]
+pub struct Replies {
+    #[command(flatten)]
+    pub held: Held,
+    #[arg(long, value_name = "N")]
+    pub count: Option<usize>,
+    #[arg(long)]
+    #[arg(overrides_with = "bingos_twin")]
+    pub bingos: bool,
+    #[command(subcommand)]
+    pub keep: Option<KeepReplies>,
+}
+
+#[derive(Clone, PartialEq, clap::Subcommand)]
+pub enum KeepReplies {
+    On,
+    Off,
 }
 
 // a setting's values taken away
