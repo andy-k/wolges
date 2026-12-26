@@ -3,8 +3,8 @@
 // an engine for a front end that speaks SIU: lines in, lines out
 
 use super::{
-    alphabet, cgp, endgame, equity, error, game_config, game_state, infer, inferred, klv, kwg,
-    move_filter, move_picker, movegen, opponent, parallelism, play_scorer, sim, simmer, stats,
+    alphabet, cgp, display, endgame, equity, error, game_config, game_state, infer, inferred, klv,
+    kwg, move_filter, move_picker, movegen, opponent, parallelism, play_scorer, sim, simmer, stats,
     streams, win_pct,
 };
 use rand::SeedableRng as _;
@@ -36,6 +36,19 @@ pub enum Next {
 const REPORT_EVERY: Duration = Duration::from_secs(1);
 
 const CHALLENGE_RULES: &[&str] = &["single", "double", "triple", "five_point", "ten_point"];
+
+const RESULTS: &[&str] = &[
+    "heatmap",
+    "scores",
+    "lanes",
+    "followups",
+    "tiles",
+    "outcomes",
+    "leave",
+    "leaves",
+    "leavetiles",
+    "pegtiles",
+];
 
 // the WinPctTable that is no file
 const OWN_WIN_PCT: &str = "wolges";
@@ -468,6 +481,14 @@ impl Search {
     }
 }
 
+// what the last search left for result
+enum Last {
+    None,
+    Infer,
+    Sim,
+    Peg(Box<PegSearch>),
+}
+
 // a search under way, since when on the clock, till when, and its threads
 struct Running {
     search: Search,
@@ -505,6 +526,7 @@ pub struct Engine {
     sim: Option<Box<Sim>>,
     sim_of: Option<usize>, // the threads sim was made for, none if it is stale
     read: Option<(usize, inferred::Inferred)>, // the player inferred, and what
+    last: Last,
     rows: Vec<SimRow>,
     position: Option<Position>,
     running: Option<Running>,
@@ -537,6 +559,7 @@ impl Engine {
             sim: None,
             sim_of: None,
             read: None,
+            last: Last::None,
             rows: Vec::new(),
             position: None,
             running: None,
@@ -564,7 +587,11 @@ impl Engine {
                 say("readyok");
                 Ok(())
             }
-            "siunewgame" | "stop" => Ok(()),
+            "siunewgame" => {
+                self.forget();
+                Ok(())
+            }
+            "stop" => Ok(()),
             "quit" => return Next::Quit,
             "setoption" => self.set_option(args, files),
             "position" => self.set_position(args, files, say),
@@ -573,8 +600,9 @@ impl Engine {
                 Err(e) => Err(e),
             },
             "result" => {
-                let kind = args.first().unwrap_or(&"");
-                say(&format!("info string error unsupported-result {kind}"));
+                if let Err(e) = self.result(args, say) {
+                    say(&error_line(&e));
+                }
                 say("resultok");
                 Ok(())
             }
@@ -594,6 +622,7 @@ impl Engine {
         say(concat!("id author ", env!("CARGO_PKG_AUTHORS")));
         say("id protocol siu 0.3");
         say("capability gen sim infer endgame peg auto stream stop seed top");
+        say(&format!("results {}", RESULTS.join(" ")));
         say("option name DataPath type string");
         say("option name Lexicon type string");
         say("option name Leaves type string");
@@ -792,6 +821,7 @@ impl Engine {
                 ),
                 None => "info string the tiles are again the program's own".to_string(),
             });
+            self.forget();
             self.move_generator = movegen::KurniaMoveGenerator::new(&game_config);
             self.play_scorer = play_scorer::PlayScorer::new();
             self.written = Arc::new(game_config.alphabet().bracketed());
@@ -832,6 +862,7 @@ impl Engine {
         say: &mut Say<'_>,
     ) -> Said<()> {
         self.position = None;
+        self.forget();
         let Some((&"cgp", rest)) = args.split_first() else {
             return Err("bad-position position cgp CGP [moves MOVE ...]".to_string());
         };
@@ -1229,6 +1260,7 @@ impl Engine {
         self.position()?;
         let go = Go::read(args)?;
         self.lexicon()?;
+        self.forget();
         let threads = go.threads.unwrap_or(self.threads);
         let t0 = (self.clock)();
         self.stop.store(false, SeqCst);
@@ -1240,6 +1272,13 @@ impl Engine {
             search: Search::Asked(Box::new(go)),
         });
         Ok(())
+    }
+
+    fn forget(&mut self) {
+        self.read = None;
+        if let Last::Peg(peg) = std::mem::replace(&mut self.last, Last::None) {
+            self.keep_solver(peg.solver);
+        }
     }
 
     // the search goes on, for about this time if given, twice as long at each
@@ -1330,7 +1369,6 @@ impl Engine {
                     self.read_plays(&go.also)?;
                 }
                 go.mode = mode;
-                self.read = None;
                 Ok(Stepped::Going(Search::Infer(Box::new((
                     go,
                     Inferring {
@@ -1602,13 +1640,18 @@ impl Engine {
         let mut at = Vec::new();
         made.likeliest(search.0.top.unwrap_or(usize::MAX), &mut at);
         for i in at {
-            say(&format!(
-                "info infer leave {} prob {:.6}",
-                self.tiles_text(made.leaves.leave(i as usize)),
-                made.leaves.weight(i as usize)
-            ));
+            say(&self.leave_line(made, i as usize));
         }
+        self.last = Last::Infer;
         Ok(Stepped::Done(None))
+    }
+
+    fn leave_line(&self, made: &inferred::Inferred, i: usize) -> String {
+        format!(
+            "info infer leave {} prob {:.6}",
+            self.tiles_text(made.leaves.leave(i)),
+            made.leaves.weight(i)
+        )
     }
 
     fn begin_sim(&mut self, go: &Go, times: &Times, threads: usize) -> Said<Stepped> {
@@ -1665,6 +1708,7 @@ impl Engine {
                         exact_split: 1,
                     },
                     win_pct_table: self.win_pct.as_ref().map(|(_, table)| table),
+                    keeps_moves: true,
                 },
                 params,
             )
@@ -1782,6 +1826,7 @@ impl Engine {
         self.read_rows(&mut sim);
         let iterations = sim.iterations();
         self.sim = Some(sim);
+        self.last = Last::Sim;
         say(&format!(
             "info sim status {reason} iters {iterations} rollouts {} time {} threads {threads}",
             self.rollouts(),
@@ -2409,8 +2454,358 @@ impl Engine {
                 self.static_best(&only, "no move valued yet", say)?
             }
         };
-        self.keep_solver(search.solver);
+        self.last = Last::Peg(search);
         Ok(Stepped::Done(best))
+    }
+
+    fn result(&mut self, args: &[&str], say: &mut Say<'_>) -> Said<()> {
+        let (&kind, args) = args.split_first().unwrap_or((&"", &[]));
+        let ply = |args: &[&str]| -> Said<usize> {
+            (args.get(1).and_then(|ply| ply.parse::<usize>().ok()))
+                .and_then(|ply| ply.checked_sub(1))
+                .ok_or_else(|| "no-result".to_string())
+        };
+        let word = args.first().copied().unwrap_or_default();
+        match kind {
+            "heatmap" => self.say_heatmap(word, ply(args)?, say),
+            "scores" => self.say_scores(word, ply(args)?, say),
+            "lanes" => self.say_lanes(word, ply(args)?, say),
+            "followups" => self.say_followups(word, ply(args)?, say),
+            "tiles" => self.say_reply_tiles(say),
+            "leave" => self.say_leave(args, say),
+            "leaves" => self.say_leaves(args, say),
+            "leavetiles" => self.say_leave_tiles(say),
+            "outcomes" => self.say_outcomes(word, say),
+            "pegtiles" => self.say_peg_tiles(word, say),
+            kind => Err(format!("unsupported-result {kind}")),
+        }
+    }
+
+    // gives f what the last sim's rollouts of this move did at a ply, from 0,
+    // and the words that name both
+    fn with_moves(
+        &mut self,
+        (word, ply): (&str, usize),
+        f: impl FnOnce(&Self, &sim::PlyMoves, &str) -> Said<()>,
+    ) -> Said<()> {
+        if !matches!(self.last, Last::Sim) {
+            return Err("no-result".to_string());
+        }
+        let play = self.read_play(word)?;
+        let mut sim = self.sim.take().ok_or("no-result")?;
+        let said = match sim.candidates().find(|c| *c.play == play) {
+            None => Err(format!("bad-move {word}")),
+            Some(c) => match c.moves.get(ply) {
+                None => Err("no-result".to_string()),
+                Some(moves) => (self.move_text(&play))
+                    .and_then(|text| f(self, moves, &format!("move {text} ply {}", ply + 1))),
+            },
+        };
+        self.sim = Some(sim);
+        said
+    }
+
+    fn say_heatmap(&mut self, word: &str, ply: usize, say: &mut Say<'_>) -> Said<()> {
+        self.with_moves((word, ply), |_, moves, of| {
+            let mut line = format!("info heatmap {of} total {} counts", moves.total);
+            for count in &moves.squares {
+                write!(line, " {count}").ok();
+            }
+            say(&line);
+            Ok(())
+        })
+    }
+
+    fn say_scores(&mut self, word: &str, ply: usize, say: &mut Say<'_>) -> Said<()> {
+        self.with_moves((word, ply), |_, moves, of| {
+            let mut scores = (moves.scores.iter())
+                .map(|(&score, &count)| (score, count))
+                .collect::<Vec<_>>();
+            scores.sort_unstable();
+            let mut line = format!("info scores {of} total {} counts", moves.total);
+            for (score, count) in scores {
+                write!(line, " {}:{count}", in_points(score)).ok();
+            }
+            say(&line);
+            Ok(())
+        })
+    }
+
+    fn say_lanes(&mut self, word: &str, ply: usize, say: &mut Say<'_>) -> Said<()> {
+        self.with_moves((word, ply), |engine, moves, of| {
+            let rows = engine.game_config.board_layout().dim().rows as usize;
+            for (at, lane) in moves.lanes.iter().enumerate() {
+                let Some(best) = &lane.best else {
+                    continue;
+                };
+                let name = match at.checked_sub(rows) {
+                    None => (at + 1).to_string(),
+                    Some(column) => display::column(column as i8)
+                        .map_err(said("bad-move"))?
+                        .to_string(),
+                };
+                let most = match best {
+                    movegen::Play::Place { score, .. } => score.raw(),
+                    movegen::Play::Exchange { .. } => 0,
+                };
+                say(&format!(
+                    "info lane {of} lane {name} count {} meanscore {:.3} maxscore {} bingos {} best {}",
+                    lane.count,
+                    lane.score as f64 / f64::from(equity::SCALE) / lane.count as f64,
+                    in_points(most),
+                    lane.bingos,
+                    engine.kept_move_text(best)?,
+                ));
+            }
+            let placements = moves.lanes.iter().map(|lane| lane.count).sum::<u64>();
+            say(&format!(
+                "info lanes {of} total {} placements {placements} single {} scoreless {}",
+                moves.total, moves.single, moves.scoreless,
+            ));
+            Ok(())
+        })
+    }
+
+    fn say_followups(&mut self, word: &str, ply: usize, say: &mut Say<'_>) -> Said<()> {
+        self.with_moves((word, ply), |engine, moves, of| {
+            if ply >= sim::PLIES_KEPT {
+                return Err("no-result".to_string());
+            }
+            let mut replies = moves.moves.iter().collect::<Vec<_>>();
+            replies.sort_unstable_by_key(|(_, seen)| (std::cmp::Reverse(seen.count), seen.first));
+            for (play, seen) in replies {
+                let placed = match play {
+                    movegen::Play::Place { word, .. } => (word.iter())
+                        .filter(|&&tile| tile & simmer::THROUGH == 0)
+                        .count(),
+                    movegen::Play::Exchange { .. } => 0,
+                };
+                say(&format!(
+                    "info followup {of} reply {} count {} score {} bingo {}",
+                    engine.kept_move_text(play)?,
+                    seen.count,
+                    in_points(seen.score),
+                    u8::from(placed == usize::from(engine.game_config.rack_size())),
+                ));
+            }
+            say(&format!(
+                "info followups {of} total {} other {}",
+                moves.total, moves.other
+            ));
+            Ok(())
+        })
+    }
+
+    // a move of simmer::Simmer::moves_played
+    fn kept_move_text(&self, play: &movegen::Play) -> Said<String> {
+        let mut text = String::new();
+        match play {
+            movegen::Play::Exchange { .. } => {
+                write_move((&self.game_config, &self.written), &[], play, &mut text)?
+            }
+            movegen::Play::Place {
+                down,
+                lane,
+                idx,
+                word,
+                ..
+            } => {
+                let through = |tile: u8| tile & simmer::THROUGH != 0;
+                let place = cgp::Place {
+                    down: *down,
+                    lane: *lane,
+                    idx: *idx,
+                    tiles: (word.iter())
+                        .map(|&tile| (tile & !simmer::THROUGH, through(tile)))
+                        .collect(),
+                };
+                (place.write(&self.written, &mut text)).map_err(said("bad-move"))?;
+            }
+        }
+        Ok(text)
+    }
+
+    fn say_reply_tiles(&mut self, say: &mut Say<'_>) -> Said<()> {
+        let sim = match (&self.last, &self.sim) {
+            (Last::Sim, Some(sim)) => sim,
+            _ => return Err("no-result".to_string()),
+        };
+        let (tiles, racks) = sim.reply_racks();
+        if racks == 0 {
+            return Err("no-result".to_string());
+        }
+        for (tile, (present, count)) in (0u8..).zip(tiles) {
+            say(&format!(
+                "info tiles tile {} present {present} count {count}",
+                self.tiles_text(&[tile])
+            ));
+        }
+        say(&format!("info tiles racks {racks}"));
+        Ok(())
+    }
+
+    fn inferred(&self) -> Said<&inferred::Inferred> {
+        let read = match self.last {
+            Last::Infer | Last::Sim => self.read.as_ref(),
+            Last::None | Last::Peg(_) => None,
+        };
+        (read.map(|(_, made)| made)).ok_or_else(|| "no-result".to_string())
+    }
+
+    fn read_tiles(&self, word: &str) -> Said<Vec<u8>> {
+        match word {
+            "-" => Ok(Vec::new()),
+            word => self.rack_of(word).map_err(|_| format!("bad-tiles {word}")),
+        }
+    }
+
+    fn say_leave(&mut self, args: &[&str], say: &mut Say<'_>) -> Said<()> {
+        let made = self.inferred()?;
+        let mut unseen = Vec::new();
+        let state = &self.position()?.state;
+        (self
+            .game_config
+            .tiles_off_board_into(&state.board_tiles, &mut unseen))
+        .and_then(|()| (self.game_config).take_rack(&mut unseen, &state.current_player().rack))
+        .map_err(said("bad-position"))?;
+        for word in args {
+            let leave = self.read_tiles(word)?;
+            let found = made.find_leave(&leave, &unseen, (&mut Vec::new(), &mut Vec::new()));
+            let why = match found {
+                inferred::LeaveFound::Weight(weight) => format!("prob {weight:.6}"),
+                inferred::LeaveFound::CannotBeMade => "excluded impossible".to_string(),
+                inferred::LeaveFound::WrongSize => "excluded wrong-size".to_string(),
+                inferred::LeaveFound::ZeroWeight => "excluded ruled-out".to_string(),
+            };
+            say(&format!(
+                "info infer leave {} {why}",
+                self.tiles_text(&leave)
+            ));
+        }
+        Ok(())
+    }
+
+    // leaves [contains TILES] [top N]
+    fn say_leaves(&mut self, args: &[&str], say: &mut Say<'_>) -> Said<()> {
+        let made = self.inferred()?;
+        let (mut holding, mut top) = (Vec::new(), usize::MAX);
+        for pair in args.chunks(2) {
+            match pair {
+                ["contains", tiles] => holding = self.read_tiles(tiles)?,
+                ["top", n] => {
+                    top = n
+                        .parse()
+                        .map_err(|_| format!("unsupported-result leaves top {n}"))?
+                }
+                _ => return Err(format!("unsupported-result leaves {}", pair.join(" "))),
+            }
+        }
+        let (mut at, mut left) = (Vec::new(), Vec::new());
+        made.likeliest(usize::MAX, &mut at);
+        at.retain(|&i| opponent::holds_known(made.leaves.leave(i as usize), &holding, &mut left));
+        for &i in at.iter().take(top) {
+            say(&self.leave_line(made, i as usize));
+        }
+        let matched = (at.iter())
+            .map(|&i| made.leaves.weight(i as usize))
+            .sum::<f64>();
+        say(&format!(
+            "info infer matched {} prob {matched:.6}",
+            at.len()
+        ));
+        Ok(())
+    }
+
+    fn say_leave_tiles(&mut self, say: &mut Say<'_>) -> Said<()> {
+        let leaves = &self.inferred()?.leaves;
+        let letters = usize::from(self.game_config.alphabet().len());
+        let mut chances = vec![(0.0, 0.0); letters];
+        let mut counts = vec![0u8; letters];
+        for i in 0..leaves.len() {
+            counts.fill(0);
+            for &tile in leaves.leave(i) {
+                counts[usize::from(tile)] += 1;
+            }
+            for ((held, expected), &count) in chances.iter_mut().zip(&counts) {
+                *held += leaves.weight(i) * f64::from(u8::from(count > 0));
+                *expected += leaves.weight(i) * f64::from(count);
+            }
+        }
+        for (tile, (held, expected)) in (0u8..).zip(chances) {
+            if held > 0.0 {
+                say(&format!(
+                    "info infer leavetile {} prob {held:.6} expected {expected:.6}",
+                    self.tiles_text(&[tile])
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // gives f a move's orderings in the last pre-endgame, those alike at once:
+    // the tiles the move draws, the tiles left, the place in OUTCOMES, and how
+    // many, as two factors
+    fn with_orderings(
+        &mut self,
+        word: &str,
+        mut f: impl FnMut(&[u8], &[u8], usize, (&endgame::BigInt, i128)),
+    ) -> Said<String> {
+        if !matches!(self.last, Last::Peg(_)) {
+            return Err("no-result".to_string());
+        }
+        let play = self.read_play(word)?;
+        let text = self.move_text(&play)?;
+        let Last::Peg(peg) = &mut self.last else {
+            return Err("no-result".to_string());
+        };
+        match each_ordering(&mut peg.progress, &play, &mut f) {
+            true => Ok(format!("move {text}")),
+            false => Err(format!("bad-move {word}")),
+        }
+    }
+
+    fn say_outcomes(&mut self, word: &str, say: &mut Say<'_>) -> Said<()> {
+        let mut found = Vec::new();
+        let of = self.with_orderings(word, |first, rest, outcome, count| {
+            // first is drawn in any order
+            let mut orders = Vec::new();
+            each_order(&mut first.to_vec(), 0, &mut |first| {
+                orders.push([first, rest].concat());
+            });
+            let each = count.1 / orders.len() as i128;
+            let each = endgame::BigInt::product(count.0, each);
+            found.push((orders, outcome, each));
+        })?;
+        for (orders, outcome, each) in found {
+            for order in &orders {
+                say(&format!(
+                    "info outcome {of} bag {} outcome {} count {each}",
+                    self.tiles_text(order),
+                    OUTCOMES[outcome].1,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn say_peg_tiles(&mut self, word: &str, say: &mut Say<'_>) -> Said<()> {
+        let letters = usize::from(self.game_config.alphabet().len());
+        let mut by_tile = (0..letters).map(|_| no_orderings()).collect::<Vec<_>>();
+        let of = self.with_orderings(word, |first, _, outcome, count| {
+            for &tile in first {
+                by_tile[usize::from(tile)][outcome].add_product(count.0, count.1);
+            }
+        })?;
+        for (tile, counts) in (0u8..).zip(&by_tile) {
+            if counts.iter().any(|count| count.as_f64() > 0.0) {
+                let [won, tied, lost] = counts;
+                say(&format!(
+                    "info pegtile {of} tile {} win {won} draw {tied} loss {lost}",
+                    self.tiles_text(&[tile])
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2420,9 +2815,7 @@ fn no_orderings() -> [endgame::BigInt; 3] {
     std::array::from_fn(|_| endgame::BigInt::zero())
 }
 
-// gives f a move's orderings, those alike at once: the tiles the move draws,
-// the tiles left, the place in OUTCOMES, and how many, as two factors; false
-// if the search has not valued the move
+// as Engine::with_orderings; false if the search has not valued the play
 fn each_ordering(
     progress: &mut endgame::PegBagProgress,
     play: &movegen::Play,
@@ -2441,6 +2834,23 @@ fn each_ordering(
         true
     });
     true
+}
+
+// gives f each different order of tiles, sorted at first, that keeps those
+// before at in place
+fn each_order(tiles: &mut Vec<u8>, at: usize, f: &mut impl FnMut(&[u8])) {
+    if at == tiles.len() {
+        f(tiles);
+        return;
+    }
+    for i in at..tiles.len() {
+        if i > at && tiles[i] == tiles[i - 1] {
+            continue;
+        }
+        tiles[at..=i].rotate_right(1);
+        each_order(tiles, at + 1, f);
+        tiles[at..=i].rotate_left(1);
+    }
 }
 
 fn set_up(solver: &mut Solver, state: &game_state::GameState) {
@@ -2476,6 +2886,10 @@ fn left_of<'l>(
 // a pre-endgame move's orderings won, a draw half
 fn points_of(row: &endgame::PegBagMove) -> f64 {
     (row.adversarial_won_halves.as_ref()).map_or(0.0, |halves| halves.as_f64() / 2.0)
+}
+
+fn in_points(score: i32) -> i32 {
+    equity::Equity::new(score).descaled().raw()
 }
 
 // a play's tiles put on the board it is of

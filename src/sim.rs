@@ -1,8 +1,8 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{
-    endgame, equity, error, game_config, game_state, klv, kwg, move_filter, move_picker, movegen,
-    opponent, play_scorer, simmer, stats, win_pct,
+    endgame, equity, error, fash, game_config, game_state, klv, kwg, matrix, move_filter,
+    move_picker, movegen, opponent, play_scorer, simmer, stats, win_pct,
 };
 
 // where a sim's candidate stands
@@ -76,6 +76,136 @@ impl SimPly {
             score: stats::Stats::new(),
             bingo: stats::Stats::new(),
             lead: stats::Stats::new(),
+        }
+    }
+}
+
+// at how many plies each move is kept
+pub(crate) const PLIES_KEPT: usize = 2;
+
+// what a candidate's rollouts played at one ply
+pub(crate) struct PlyMoves {
+    pub(crate) total: u64,
+    pub(crate) squares: Vec<u64>,
+    pub(crate) scores: fash::MyHashMap<i32, u64>,
+    pub(crate) lanes: Vec<LaneMoves>,
+    pub(crate) single: u64,
+    pub(crate) scoreless: u64,
+    pub(crate) moves: fash::MyHashMap<movegen::Play, MovesAlike>,
+    pub(crate) other: u64,
+}
+
+pub(crate) struct LaneMoves {
+    pub(crate) count: u64,
+    pub(crate) score: i64,
+    pub(crate) bingos: u64,
+    pub(crate) best: Option<movegen::Play>, // the first of the best score
+}
+
+// the moves alike but for their score: how many, the first one's score, and
+// when it came
+pub(crate) struct MovesAlike {
+    pub(crate) count: u64,
+    pub(crate) score: i32,
+    pub(crate) first: u64,
+}
+
+impl PlyMoves {
+    pub(crate) fn none(dim: &matrix::Dim) -> Self {
+        let (rows, cols) = (dim.rows as usize, dim.cols as usize);
+        Self {
+            total: 0,
+            squares: vec![0; rows * cols],
+            scores: fash::MyHashMap::default(),
+            lanes: (0..rows + cols)
+                .map(|_| LaneMoves {
+                    count: 0,
+                    score: 0,
+                    bingos: 0,
+                    best: None,
+                })
+                .collect(),
+            single: 0,
+            scoreless: 0,
+            moves: fash::MyHashMap::default(),
+            other: 0,
+        }
+    }
+
+    // adds a move of simmer::Simmer::moves_played, at a ply from 0
+    pub(crate) fn take(
+        &mut self,
+        (play, ply): (&movegen::Play, usize),
+        (dim, rack_size): (&matrix::Dim, usize),
+        memory: Option<&endgame::MemoryLimit>,
+    ) {
+        self.total += 1;
+        let mut made = 0;
+        let mut alike = play.clone();
+        if let movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word,
+            score,
+        } = play
+        {
+            made = score.raw();
+            let strider = dim.lane(*down, *lane);
+            let mut placed = 0;
+            for (i, _) in (*idx..)
+                .zip(word.iter())
+                .filter(|(_, tile)| *tile & simmer::THROUGH == 0)
+            {
+                self.squares[strider.at_in_lane(i)] += 1;
+                placed += 1;
+            }
+            if placed > 1 {
+                let from = if *down { dim.rows as usize } else { 0 };
+                let lane = &mut self.lanes[from + *lane as usize];
+                lane.count += 1;
+                lane.score += i64::from(made);
+                lane.bingos += u64::from(placed == rack_size);
+                let best = lane.best.as_ref().map(|best| match best {
+                    movegen::Play::Place { score, .. } => score.raw(),
+                    movegen::Play::Exchange { .. } => 0,
+                });
+                if best.is_none_or(|best| made > best) {
+                    lane.best = Some(play.clone());
+                }
+            } else {
+                self.single += 1;
+            }
+            if let movegen::Play::Place { score, .. } = &mut alike {
+                *score = equity::Equity::ZERO;
+            }
+        } else {
+            self.scoreless += 1;
+        }
+        *self.scores.entry(made).or_insert(0) += 1;
+        if ply < PLIES_KEPT {
+            if let Some(seen) = self.moves.get_mut(&alike) {
+                seen.count += 1;
+            } else if memory.is_none_or(|memory| memory.has_room(self.growth())) {
+                let first = self.total;
+                let seen = MovesAlike {
+                    count: 1,
+                    score: made,
+                    first,
+                };
+                self.moves.insert(alike, seen);
+            } else {
+                self.other += 1;
+            }
+        }
+    }
+
+    // the most bytes one more move takes
+    fn growth(&self) -> usize {
+        let one = std::mem::size_of::<(movegen::Play, MovesAlike)>() + 1;
+        match self.moves.len() < self.moves.capacity() {
+            true => 0,
+            false => 4 * one * (self.moves.len() + 4),
         }
     }
 }
@@ -331,6 +461,7 @@ pub struct SimRun<'a, 'v, N: kwg::Node, L: kwg::Node> {
     pub threads: usize,
     pub policy: simmer::RolloutPolicy,
     pub win_pct_table: Option<&'v std::sync::Arc<win_pct::WinPctTable>>,
+    pub keeps_moves: bool, // counts what each candidate's rollouts play
 }
 
 impl<
@@ -355,6 +486,7 @@ where
             threads,
             policy,
             win_pct_table,
+            keeps_moves,
         } = run;
         let engine = move_picker::Simmer::open(
             game_config,
@@ -363,6 +495,7 @@ where
             move_picker::OpenRun {
                 sim_threads: threads,
                 win_pct_table: win_pct_table.cloned(),
+                keeps_moves,
                 quiet: true,
                 memory: None,
                 positional: policy.positional,
@@ -824,6 +957,13 @@ where
         self.engine.leader_is_certain(doubt)
     }
 
+    // with keeps_moves, the opponent's racks when they replied, one for each
+    // iteration: for each tile, how many racks held it and how many there were
+    // in all of them; then how many racks
+    pub(crate) fn reply_racks(&self) -> (&[(u64, u64)], u64) {
+        self.engine.reply_racks()
+    }
+
     // the iterations left before it may next retire a candidate
     pub(crate) fn iters_to_next_look(&self) -> u64 {
         self.engine.iters_to_next_look()
@@ -998,6 +1138,7 @@ mod tests {
                     exact_split: 0,
                 },
                 win_pct_table: None,
+                keeps_moves: false,
             },
             SimParams {
                 board_tiles: &game_state.board_tiles,

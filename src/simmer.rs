@@ -458,6 +458,9 @@ type Searched<'v, N> = (&'v movegen::Vocab<N>, Option<(u8, &'v movegen::Vocab<N>
 // the generator a simmer draws with unless it is given another.
 pub type DefaultRng = rand_xoshiro::Xoshiro256PlusPlus;
 
+// set in a tile of moves_played that was on the board before the move
+pub(crate) const THROUGH: u8 = 0x40;
+
 // a ply a rollout played after its candidate: the play's score, in
 // millipoints, and how many tiles it placed (none for an exchange or a pass)
 #[derive(Clone)]
@@ -951,6 +954,11 @@ pub struct Simmer<
     last_seen_leave_values: Box<[i32]>,
     final_scores: Box<[i32]>,
     plies_played: Vec<PlyPlayed>, // the last rollout's, after its candidate
+    keeps_moves: bool,
+    // with keeps_moves: the move of each of plies_played, with every tile of
+    // its word, and the rack the first was played from
+    moves_played: Vec<movegen::Play>,
+    reply_rack: Vec<u8>,
     reply_equity: Option<equity::Equity>, // last rollout's ply-1 reply's value
     #[cfg(not(target_family = "wasm"))]
     preempty: Option<crate::move_filter::GenMoves<'static>>,
@@ -1140,6 +1148,9 @@ where
                 .into_boxed_slice(),
             final_scores: vec![0; game_config.num_players() as usize].into_boxed_slice(),
             plies_played: Vec::new(),
+            keeps_moves: false,
+            moves_played: Vec::new(),
+            reply_rack: Vec::new(),
             reply_equity: None,
             #[cfg(not(target_family = "wasm"))]
             preempty: None,
@@ -1319,6 +1330,7 @@ where
         self.exact_emptying = other.exact_emptying;
         self.exact_split = other.exact_split;
         self.exact_rows.clone_from(&other.exact_rows);
+        self.keeps_moves = other.keeps_moves;
         Ok(())
     }
 
@@ -2269,6 +2281,8 @@ where
         // reset leave values from previous iteration
         self.last_seen_leave_values.iter_mut().for_each(|m| *m = 0);
         self.plies_played.clear();
+        self.moves_played.clear();
+        self.reply_rack.clear();
         self.reply_equity = None;
         // a rollout that needs randomness snapshots the rng into a local copy,
         // so the shared state stays put for the next candidate.
@@ -2444,6 +2458,9 @@ where
                 touched.1 |= cols;
             }
             if ply > 0 {
+                if self.keeps_moves {
+                    self.keep_move(game_config, &next_play, ply);
+                }
                 self.plies_played.push_in(
                     &self.room,
                     match &next_play {
@@ -2971,6 +2988,46 @@ where
     #[inline(always)]
     pub fn plies_played(&self) -> &[PlyPlayed] {
         &self.plies_played
+    }
+
+    pub(crate) fn keep_moves(&mut self) {
+        self.keeps_moves = true;
+    }
+
+    // the move of each of plies_played, and the rack the first was played from
+    pub(crate) fn moves_played(&self) -> (&[movegen::Play], &[u8]) {
+        (&self.moves_played, &self.reply_rack)
+    }
+
+    #[cold]
+    fn keep_move(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        play: &movegen::Play,
+        ply: usize,
+    ) {
+        if ply == 1 {
+            let rack = &self.game_state.current_player().rack;
+            self.reply_rack.extend_from_slice(rack);
+        }
+        let mut kept = play.clone();
+        if let movegen::Play::Place {
+            down,
+            lane,
+            idx,
+            word,
+            ..
+        } = &mut kept
+        {
+            let strider = game_config.board_layout().dim().lane(*down, *lane);
+            let board = &self.game_state.board_tiles;
+            let tiles = (*idx..).zip(word.iter()).map(|(i, &tile)| match tile {
+                0 => board[strider.at_in_lane(i)] | THROUGH,
+                tile => tile,
+            });
+            *word = tiles.collect::<Vec<_>>()[..].into();
+        }
+        self.moves_played.push_in(&self.room, kept);
     }
 
     // the equity of the opponent's reply at ply 1 in the last rollout, as the
