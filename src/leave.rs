@@ -6557,7 +6557,7 @@ fn census_one_board<K: GameKind, N: kwg::Node, L: kwg::Node>(
     let board_layout = game_config.board_layout();
     let num_letters = alphabet.len() as usize;
     let rack_size = game_config.rack_size() as usize;
-    let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
+    let mut fen_parser = display::BoardFenParser::new(alphabet.recorded(), board_layout);
     let board_tiles = fen_parser.parse(board_fen)?.to_vec();
     let tiles_on_board = board_tiles.iter().filter(|&&t| t != 0).count();
     let phase = BoardPhase::of_board(&board_tiles, &game_config);
@@ -6959,7 +6959,7 @@ fn infer_one_move<K: LeaveKind, N: kwg::Node, L: kwg::Node>(
     let board_layout = game_config.board_layout();
     let num_letters = alphabet.len() as usize;
     let rack_size = game_config.rack_size() as usize;
-    let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
+    let mut fen_parser = display::BoardFenParser::new(alphabet.recorded(), board_layout);
     let board_tiles = fen_parser.parse(&params.board)?.to_vec();
     let mut pool = off_board::<K>(&game_config, &board_tiles)?;
     let mut watcher_rack = Vec::new();
@@ -7190,7 +7190,8 @@ fn board_openness<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + Sync +
     let alphabet = game_config.alphabet();
     let num_letters = alphabet.len() as usize;
     let rack_size = game_config.rack_size() as usize;
-    let mut fen_parser = display::BoardFenParser::new(alphabet, game_config.board_layout());
+    let mut fen_parser =
+        display::BoardFenParser::new(alphabet.recorded(), game_config.board_layout());
     // the boards one after another, each this many squares
     let dim = game_config.board_layout().dim();
     let area = dim.rows as usize * dim.cols as usize;
@@ -7408,7 +7409,7 @@ fn inspect_dynamic_leaves<K: GameKind, L: kwg::Node>(
     let mut rack = Vec::new();
     alphabet::AlphabetReader::new_for_racks(alphabet).set_word(rack_str, &mut rack)?;
     rack.sort_unstable();
-    let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
+    let mut fen_parser = display::BoardFenParser::new(alphabet.recorded(), board_layout);
     let mut pool = off_board::<K>(&game_config, fen_parser.parse(board_fen)?)?;
     game_config.take_rack(&mut pool, &rack)?;
     let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
@@ -7592,7 +7593,7 @@ fn inspect_position<K: GameKind, L: kwg::Node>(
     let dim = board_layout.dim();
     let num_letters = alphabet.len() as usize;
     let rack_size = game_config.rack_size() as usize;
-    let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
+    let mut fen_parser = display::BoardFenParser::new(alphabet.recorded(), board_layout);
     let board_tiles = fen_parser.parse(fen)?.to_vec();
     display::write_board(
         &mut boxed_stdout_or_stderr(),
@@ -7907,7 +7908,7 @@ fn harvest_boards_impl<K: GameKind, N: kwg::Node, L: kwg::Node, const LEAN: bool
             writeln!(
                 line,
                 "{}",
-                display::BoardFenner::new(alphabet, board_layout, board_tiles),
+                display::BoardFenner::new(alphabet.recorded(), board_layout, board_tiles),
             )?;
             hash = fnv1a64(hash, &line);
             boards += 1;
@@ -7915,7 +7916,7 @@ fn harvest_boards_impl<K: GameKind, N: kwg::Node, L: kwg::Node, const LEAN: bool
             writeln!(
                 out,
                 "{}",
-                display::BoardFenner::new(alphabet, board_layout, board_tiles),
+                display::BoardFenner::new(alphabet.recorded(), board_layout, board_tiles),
             )?;
         }
         Ok(())
@@ -8088,7 +8089,7 @@ fn board_stats<K: GameKind>(
     let mut ticked = 0u64;
     let alphabet = game_config.alphabet();
     let board_layout = game_config.board_layout();
-    let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
+    let mut fen_parser = display::BoardFenParser::new(alphabet.recorded(), board_layout);
     let mut boards = 0u64;
     let mut area = stats::Stats::new();
     let mut words = stats::Stats::new();
