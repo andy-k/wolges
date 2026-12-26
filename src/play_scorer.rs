@@ -685,7 +685,7 @@ impl PlayScorer {
                 recounted_equity -= kept_tiles_penalty * equity::SCALE;
             } else {
                 let mut unplayed_tiles_worth = 0;
-                for (player_idx, player) in (0u8..).zip(game_state.players.iter()) {
+                for (player, player_idx) in game_state.players.iter().zip(0u8..) {
                     if player_idx != game_state.turn {
                         let their_tile_worth = player
                             .rack
