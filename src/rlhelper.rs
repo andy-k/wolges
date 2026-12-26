@@ -7,11 +7,10 @@ pub type ShortForm = (&'static str, &'static [&'static str]);
 
 // the line editor's helper, its commands the shell's commands as the
 // subcommands of that one
-#[derive(rustyline_derive::Helper)]
+#[derive(rustyline_derive::Helper, rustyline_derive::Validator)]
 pub struct MyHelper {
     completer: rustyline::completion::FilenameCompleter,
     highlighter: rustyline::highlight::MatchingBracketHighlighter,
-    validator: rustyline::validate::MatchingBracketValidator,
     hinter: rustyline::hint::HistoryHinter,
     colored_prompt: String,
     commands: crate::shell_session::commands::Shared,
@@ -335,19 +334,6 @@ impl rustyline::highlight::Highlighter for MyHelper {
     }
 }
 
-impl rustyline::validate::Validator for MyHelper {
-    fn validate(
-        &self,
-        ctx: &mut rustyline::validate::ValidationContext<'_>,
-    ) -> rustyline::Result<rustyline::validate::ValidationResult> {
-        self.validator.validate(ctx)
-    }
-
-    fn validate_while_typing(&self) -> bool {
-        self.validator.validate_while_typing()
-    }
-}
-
 // a line editor whose Tab completes the subcommands of commands (and the short
 // forms), their flags, and the values those take, else files
 #[inline(always)]
@@ -372,7 +358,6 @@ fn new_helper(
         highlighter: rustyline::highlight::MatchingBracketHighlighter::new(),
         hinter: rustyline::hint::HistoryHinter {},
         colored_prompt: ">> ".to_owned(),
-        validator: rustyline::validate::MatchingBracketValidator::new(),
         commands,
         short_forms,
         probe: Default::default(),

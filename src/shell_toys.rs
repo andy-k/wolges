@@ -44,14 +44,12 @@ mod rustyline_toy {
     use rustyline::highlight::Highlighter as _;
     use rustyline::hint::Hinter as _;
     use rustyline::history::History as _;
-    use rustyline::validate::Validator as _;
 
     // a line editor's helper made of rustyline's own parts, as the shell's
-    #[derive(rustyline_derive::Helper)]
+    #[derive(rustyline_derive::Helper, rustyline_derive::Validator)]
     struct Toy {
         completer: rustyline::completion::FilenameCompleter,
         highlighter: rustyline::highlight::MatchingBracketHighlighter,
-        validator: rustyline::validate::MatchingBracketValidator,
         hinter: rustyline::hint::HistoryHinter,
     }
 
@@ -104,25 +102,11 @@ mod rustyline_toy {
         }
     }
 
-    impl rustyline::validate::Validator for Toy {
-        fn validate(
-            &self,
-            ctx: &mut rustyline::validate::ValidationContext<'_>,
-        ) -> rustyline::Result<rustyline::validate::ValidationResult> {
-            self.validator.validate(ctx)
-        }
-
-        fn validate_while_typing(&self) -> bool {
-            self.validator.validate_while_typing()
-        }
-    }
-
     fn toy() -> Toy {
         Toy {
             completer: rustyline::completion::FilenameCompleter::new(),
             highlighter: rustyline::highlight::MatchingBracketHighlighter::new(),
             hinter: rustyline::hint::HistoryHinter {},
-            validator: rustyline::validate::MatchingBracketValidator::new(),
         }
     }
 
@@ -159,7 +143,6 @@ mod rustyline_toy {
         assert_eq!(helper.highlight("a", 0), "a");
         assert_eq!(helper.highlight_hint("h"), "[h]");
         assert_eq!(helper.highlight_prompt(">> ", true), ">> ");
-        assert!(!helper.validate_while_typing());
 
         let mut rl = rustyline::Editor::<Toy, rustyline::history::DefaultHistory>::new().unwrap();
         rl.set_helper(Some(toy()));
