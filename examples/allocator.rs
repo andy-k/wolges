@@ -286,7 +286,6 @@ mod pool {
             &pool,
             (all, all),
             0..u64::MAX,
-            None,
             &mut counted,
         );
         assert!(count > 0);
@@ -300,7 +299,6 @@ mod pool {
                 &pool,
                 (all, all),
                 0..u64::MAX,
-                None,
                 &mut counted,
             )
         });
