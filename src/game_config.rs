@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{alphabet, board_layout, census, equity, error, klv, kwg, racks, text};
+use super::{alphabet, board_layout, census, equity, error, klv, kwg, play_scorer, racks, text};
 use std::str::FromStr;
 
 #[derive(Clone)]
@@ -1480,13 +1480,22 @@ impl GameConfig {
         board_tiles: &[u8],
         off_board: &mut Vec<u8>,
     ) -> error::Returns<()> {
+        self.tiles_off_board_of::<play_scorer::PlayScorer>(board_tiles, off_board)
+    }
+
+    // the same, of a game whose placed tiles S reads
+    #[inline]
+    pub fn tiles_off_board_of<S: play_scorer::Scores>(
+        &self,
+        board_tiles: &[u8],
+        off_board: &mut Vec<u8>,
+    ) -> error::Returns<()> {
         let alphabet = self.alphabet();
         off_board.clear();
         off_board.extend((0..alphabet.len()).map(|tile| alphabet.freq(tile)));
         for &tile in board_tiles {
             if tile != 0 {
-                let tile = if tile & 0x80 != 0 { 0 } else { tile };
-                match off_board.get_mut(tile as usize) {
+                match off_board.get_mut(usize::from(S::held_tile(tile))) {
                     Some(count) if *count > 0 => *count -= 1,
                     _ => return_error!("the board holds more of a tile than the bag has".into()),
                 }
