@@ -6529,9 +6529,15 @@ pub struct PoolFloor(i32);
 
 // where a part walk of a window stopped: the multiset, and its blank choice
 // the next part starts from; a classic game's, its window's start with the
-// placement and path SpellPart stopped at
+// placement and path SpellPart stopped at; and how many plays the part met,
+// where that is not how many it gave
 #[derive(Default)]
-pub struct PoolPart(Option<(u64, u32)>, Option<(u64, u32)>, Vec<u32>);
+pub struct PoolPart(
+    Option<(u64, u32)>,
+    Option<(u64, u32)>,
+    Vec<u32>,
+    Option<u64>,
+);
 
 impl PoolPart {
     // the multiset the walk stopped in, none when it walked its window
@@ -6547,6 +6553,11 @@ impl PoolPart {
     // the place to go on from, where the walk before stopped in unit at
     pub fn from(&self, at: u64) -> Option<u32> {
         (self.0.or(self.1)).and_then(|(stopped, from)| (stopped == at).then_some(from))
+    }
+
+    // the plays behind the multisets given
+    pub fn met(&mut self) -> &mut Option<u64> {
+        &mut self.3
     }
 
     // room for what else says where it stopped

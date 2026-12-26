@@ -1546,14 +1546,15 @@ impl<M: movegen::Moves> Threats<M> {
         }
     }
 
+    // how many units its lanes hold, and how many plays it gave, if counted
     fn snapshot_walk<N: kwg::Node, L: kwg::Node>(
         &mut self,
         tables: &ThreatsTables<'_, N, L>,
         pass: ThreatPass,
         top: &mut ThreatTop,
-    ) -> Option<u64> {
+    ) -> Option<(u64, u64)> {
         if self.pool.is_empty() {
-            return Some(0);
+            return Some((0, 0));
         }
         let board_snapshot = movegen::BoardSnapshot::new(
             &self.board_tiles,
@@ -1569,7 +1570,7 @@ impl<M: movegen::Moves> Threats<M> {
         let lane_reach = &mut self.lane;
         let stride = self.cols.max(self.lanes - self.cols);
         let square_best = &mut self.square_best;
-        let count = &mut self.count;
+        let mut given = 0;
         let most = top.most;
         let key = &mut self.key;
         let mut held = true;
@@ -1599,7 +1600,7 @@ impl<M: movegen::Moves> Threats<M> {
                 }
             };
             if aggregate {
-                *count += 1;
+                given += 1;
                 for at in placed_squares((down, lane, idx, word), cols) {
                     square_best[at] = square_best[at].max(score);
                     let along = if down { at / cols } else { at % cols };
@@ -1625,7 +1626,7 @@ impl<M: movegen::Moves> Threats<M> {
             ThreatPass::Top(window, floor) => movegen::PoolPass::Top(window, most, lists, floor),
         };
         let seen = (self.move_generator).walk_pool(&board_snapshot, &self.pool, pass, found);
-        (held && !self.move_generator.out_of_memory()).then_some(seen)
+        (held && !self.move_generator.out_of_memory()).then_some((seen, given))
     }
 
     // the walk under way, lane by lane, till the deadline (none: to its end)
@@ -1775,7 +1776,10 @@ impl<M: movegen::Moves> Threats<M> {
             let walked_lane = self.snapshot_walk(tables, pass, &mut top);
             walk.top = top;
             match walked_lane {
-                Some(seen) => walk.seen = seen,
+                Some((seen, given)) => {
+                    walk.seen = seen;
+                    self.count += walk.part.met().take().unwrap_or(given);
+                }
                 None => {
                     self.out_of_memory = true;
                     self.walk = Some(walk);
