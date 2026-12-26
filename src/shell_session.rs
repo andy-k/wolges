@@ -4792,23 +4792,29 @@ where
                 dynamic_leaves: None,
             },
         )?;
+        let mut rng = self.position_seed().rng();
         let best = self.move_generator.plays().first().ok_or("no move")?;
         let reply = if self
             .game_config
             .supports(game_config::Op::Inference)
             .is_ok()
         {
-            let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
-            infer::reply_to(
+            let tables = infer_tables_for::<K::Moves>(
+                &mut self.infer_tables,
+                &self.game_config,
+                &self.klv,
+                &self.memory,
+            )?;
+            infer::reply_over(
                 tables,
                 &mut self.infer_generator,
                 board_snapshot,
                 &player.rack,
                 &self.challenge_kept,
                 &best.play,
-                self.threads,
+                (self.threads, move_picker::DEFAULT_NUM_SIM_ITERS, &mut rng),
             )?
-            .map_or(0.0, |reply| reply.mean)
+            .map_or(0.0, |(reply, _)| reply.mean)
         } else {
             0.0
         };
@@ -8113,9 +8119,10 @@ where
     }
 
     // the side to move's N best moves by equity, each with the opponent's best
-    // reply over every rack they could hold, weighed by the leaves kept they
-    // hold (none: every rack as it is dealt): its mean, its spread, its chance
-    // to play a whole rack, and the move's equity less the mean
+    // reply over every rack they could hold (or as many drawn as a sim has
+    // iterations, where a game infers by rack), weighed by the leaves kept
+    // they hold (none: every rack as it is dealt): its mean, its spread, its
+    // chance to play a whole rack, and the move's equity less the mean
     fn best_replies(&mut self, n: usize, kept: &infer::PackedLeaves) -> error::Returns<()> {
         if self.game.is_none() {
             return Err("no game: new first".into());
@@ -8141,7 +8148,13 @@ where
         )?;
         let mut out = self.out();
         let (flipped, dim) = (self.flipped(), self.game_config.board_layout().dim());
-        let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
+        let seed = self.position_seed();
+        let tables = infer_tables_for::<K::Moves>(
+            &mut self.infer_tables,
+            &self.game_config,
+            &self.klv,
+            &self.memory,
+        )?;
         let mut shown = std::mem::take(&mut self.shown_kept);
         let listed = (|| -> error::Returns<()> {
             use std::fmt::Write as _;
@@ -8154,18 +8167,22 @@ where
                     flipped,
                     dim,
                 );
-                match infer::reply_to(
+                match infer::reply_over(
                     tables,
                     &mut self.infer_generator,
                     board_snapshot,
                     rack,
                     kept,
                     &valued.play,
-                    self.threads,
+                    (
+                        self.threads,
+                        move_picker::DEFAULT_NUM_SIM_ITERS,
+                        &mut seed.rng(),
+                    ),
                 )? {
-                    Some(reply) => writeln!(
+                    Some((reply, drawn)) => writeln!(
                         out,
-                        "{:>3}. {:>8.3} {:<24} reply {:>7.2} sd {:>6.2} bingo {:>5.1}% net {:>+8.2}",
+                        "{:>3}. {:>8.3} {:<24} reply {:>7.2} sd {:>6.2} bingo {:>5.1}% net {:>+8.2}{}",
                         i + 1,
                         equity,
                         shown,
@@ -8173,6 +8190,7 @@ where
                         reply.variance.sqrt(),
                         100.0 * reply.bingo,
                         equity - reply.mean,
+                        drawn.map_or_else(String::new, |racks| format!(", {racks} racks drawn")),
                     )?,
                     None => writeln!(
                         out,
@@ -8595,7 +8613,12 @@ where
         // after an exchange, the whole racks its mover may hold now in place
         // of the keeps (the draw came before the tiles thrown back went in),
         // so that what deals from them deals no tile thrown back
-        let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
+        let tables = infer_tables_for::<K::Moves>(
+            &mut self.infer_tables,
+            &self.game_config,
+            &self.klv,
+            &self.memory,
+        )?;
         infer::exchange_racks_into(tables, &carried, leaves)?;
         Ok(())
     }
@@ -8608,7 +8631,12 @@ where
         let Some((mover, carried)) = self.infer_last_into(&mut leaves)? else {
             return Ok(Vec::new());
         };
-        let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
+        let tables = infer_tables_for::<K::Moves>(
+            &mut self.infer_tables,
+            &self.game_config,
+            &self.klv,
+            &self.memory,
+        )?;
         let racks = infer::ExchangeRacks::of(tables, &carried);
         let racks = self.faced_packed(&mut leaves, racks)?;
         Ok(vec![simmer::KeptLeaves {
@@ -8752,7 +8780,12 @@ where
         // the move taken back at a place of the moves shown, if it was
         let turns = self.game.as_ref().map_or(&[][..], |game| &game.turns[..]);
         let withdrawn = |at: usize| turns.get(at).filter(|turn| turn.withdrawn());
-        let tables = infer_tables_for(&mut self.infer_tables, &self.game_config, &self.klv)?;
+        let tables = infer_tables_for::<K::Moves>(
+            &mut self.infer_tables,
+            &self.game_config,
+            &self.klv,
+            &self.memory,
+        )?;
         let (mut carried, mut next) = (infer::Carried::default(), infer::Carried::default());
         // the tiles the watcher has put back in the bag since the mover's last
         // move, and whether they are known (an exchange no one saw is not)
@@ -8766,6 +8799,12 @@ where
                     known &= !shown.hidden;
                     put_back.extend_from_slice(tiles);
                 }
+                continue;
+            }
+            // by rack, an inference reads nothing carried
+            if K::Moves::infers_by_rack() && at != last_at {
+                put_back.clear();
+                known = true;
                 continue;
             }
             let watcher: &[u8] = if self.public_view {
@@ -9784,10 +9823,11 @@ fn bot_leaves_for(
     Ok(made)
 }
 
-fn infer_tables_for<'a>(
+fn infer_tables_for<'a, M: movegen::Moves>(
     kept: &'a mut Option<(usize, infer::InferTables)>,
     game_config: &std::sync::Arc<game_config::GameConfig>,
     klv: &std::sync::Arc<klv::Klv<kwg::Node24>>,
+    memory: &Option<endgame::MemoryLimit>,
 ) -> error::Returns<&'a mut infer::InferTables> {
     let made_for = std::sync::Arc::as_ptr(game_config).addr();
     if kept
@@ -9796,7 +9836,8 @@ fn infer_tables_for<'a>(
     {
         *kept = None;
         game_config.supports(game_config::Op::Inference)?;
-        *kept = Some((made_for, infer::InferTables::new(game_config, klv)?));
+        let made = infer::InferTables::of::<M, _>(game_config, klv, memory.clone())?;
+        *kept = Some((made_for, made));
     }
     Ok(&mut kept.as_mut().unwrap().1)
 }

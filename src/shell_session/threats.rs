@@ -40,6 +40,23 @@ struct Listing {
     grid: bool,
 }
 
+impl Listing {
+    // refuses what an answer over racks drawn, asked for as another listing
+    // says, does not hold
+    fn is_told_by(&self, asked: &Self) -> error::Returns<()> {
+        if self.square.is_some() && self.square != asked.square {
+            return Err("threats show: the question was not asked of that square".into());
+        }
+        if self.count > asked.count {
+            return Err("threats show: the question was not asked for that many plays".into());
+        }
+        if (self.squares || self.grid) && !(asked.squares || asked.grid) {
+            return Err("threats show: the question was not asked of the squares".into());
+        }
+        Ok(())
+    }
+}
+
 const USAGE: &str = "threats [MOVE] --count N [--square SQUARE] [--squares] [--grid] [--unseen TILES] [--seed S] [--known TILES] [--kept LEAVE WEIGHT ...], or threats show [--count N] [--square SQUARE] [--squares] [--grid]";
 
 impl<M: movegen::Moves> HeldThreats<M> {
@@ -175,6 +192,9 @@ where
             let listing = self.read_listing(*count, shown)?;
             let flipped = self.flipped();
             let held = (self.threats.as_mut()).ok_or("no threats question yet: threats first")?;
+            if K::Moves::infers_by_rack() {
+                listing.is_told_by(&held.listing)?;
+            }
             return write_answer(held, (&listing, flipped), out);
         }
         let listing = self.read_listing(asked.count, &asked.shown)?;
@@ -189,7 +209,7 @@ where
         let position = self.endgame_of();
         if let Some(mut held) = self.threats.take() {
             if held.asked == *asked && held.position.same_as(&position) {
-                self.weigh_threats(&mut held)?;
+                self.weigh_threats(&mut held, &listing)?;
                 let listing = std::mem::replace(&mut held.listing, listing);
                 let written = write_answer(&mut held, (&listing, self.flipped()), out);
                 held.listing = listing;
@@ -283,21 +303,21 @@ where
         let seed = (asked.seed)
             .clone()
             .unwrap_or_else(|| self.position_seed().cast());
-        let made = Question::new(
-            &rules,
-            &mut room,
-            crate::threats::ThreatsQuestion {
-                board_tiles: &board,
-                unseen: &self.infer_scratch.unseen,
-                opponent: opponent::OpponentRack {
-                    known,
-                    kept,
-                    inferred: (inferred.as_ref()).map(|(n, made)| (Some(*n as u32), made)),
-                },
-                count: Some(count),
-                seed,
+        let question = crate::threats::ThreatsQuestion {
+            board_tiles: &board,
+            unseen: &self.infer_scratch.unseen,
+            opponent: opponent::OpponentRack {
+                known,
+                kept,
+                inferred: (inferred.as_ref()).map(|(n, made)| (Some(*n as u32), made)),
             },
-        );
+            count: Some(count),
+            seed,
+        };
+        let made = match K::Moves::infers_by_rack() {
+            true => Question::begin(&rules, &mut room, question),
+            false => Question::new(&rules, &mut room, question),
+        };
         self.threats_room = Some(room);
         let mut held = HeldThreats {
             question: made?,
@@ -315,7 +335,7 @@ where
             },
             position,
         };
-        self.weigh_threats(&mut held)?;
+        self.weigh_threats(&mut held, &listing)?;
         let written = write_answer(&mut held, (&listing, self.flipped()), out);
         held.listing = listing;
         self.threats = Some(held);
@@ -415,7 +435,11 @@ where
     // the question weighed to its end in one step, how far it has got said
     // each REPORT_EVERY (for ps); the pause flag (a job stopped, or Ctrl+C in
     // a file sourced) stops it where it is, its answer then not exact
-    fn weigh_threats(&mut self, held: &mut HeldThreats<K::Moves>) -> error::Returns<()> {
+    fn weigh_threats(
+        &mut self,
+        held: &mut HeldThreats<K::Moves>,
+        listing: &Listing,
+    ) -> error::Returns<()> {
         if self.pause.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(());
         }
@@ -424,6 +448,18 @@ where
             vocab: &held.vocab,
             no_leaves: &held.no_leaves,
         };
+        if K::Moves::infers_by_rack() {
+            return held.question.draw_racks(
+                &tables,
+                crate::threats::ThreatsDraw {
+                    racks: usize::try_from(move_picker::DEFAULT_NUM_SIM_ITERS)?,
+                    squares: listing.squares || listing.grid,
+                    count: listing.count,
+                    square: listing.square,
+                    stop: Some(&self.pause),
+                },
+            );
+        }
         let t0 = std::time::Instant::now();
         let now = || t0.elapsed().as_secs_f64() * 1000.0;
         let step = crate::threats::ThreatsStep {
@@ -486,12 +522,16 @@ fn write_answer<M: movegen::Moves>(
     let answer = held
         .question
         .step(&tables, step, &|| 0.0, &mut |_, _| Ok(()))?;
+    let racks = match M::infers_by_rack() {
+        true => answer.samples,
+        false => answer.racks,
+    };
     write!(
         out,
         "{}: {} {}, {} {}, expected best {:.2}",
         coordinates::shown_text(held.of.clone(), flipped, dim),
-        answer.racks,
-        text::plural(&answer.racks, "rack", "racks"),
+        racks,
+        text::plural(&racks, "rack", "racks"),
         answer.count,
         text::plural(&answer.count, "play", "plays"),
         answer.expected_best
@@ -499,7 +539,9 @@ fn write_answer<M: movegen::Moves>(
     if let Some(bingo) = answer.bingo {
         write!(out, ", bingo {:.2}%", 100.0 * bingo)?;
     }
-    if answer.exact {
+    if M::infers_by_rack() {
+        writeln!(out, ", the racks drawn")?;
+    } else if answer.exact {
         writeln!(out, ", exact")?;
     } else {
         writeln!(
