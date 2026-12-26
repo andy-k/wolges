@@ -797,7 +797,7 @@ enum Stage {
 }
 
 // the racks, or the leaves, gone through before asking whether to pause
-const PAUSE_AFTER: usize = if cfg!(test) { 1 << 4 } else { 1 << 10 };
+pub(crate) const PAUSE_AFTER: usize = if cfg!(test) { 1 << 4 } else { 1 << 10 };
 
 // how many of these to go through at a time
 fn at_a_time(all: usize, pause: Option<Pause<'_>>) -> usize {
@@ -811,6 +811,22 @@ fn at_a_time(all: usize, pause: Option<Pause<'_>>) -> usize {
 #[inline(always)]
 pub(crate) fn paused_after(done: usize, pause: Option<Pause<'_>>) -> bool {
     pause.is_some_and(|pause| done.is_multiple_of(PAUSE_AFTER) && pause())
+}
+
+// items in order, in place: whether they are, or it was told to pause
+#[inline(always)]
+pub(crate) fn sort_in_parts<T>(
+    items: &mut [T],
+    order: impl Fn(&T, &T) -> std::cmp::Ordering,
+    (at, pause): (&mut usize, Option<Pause<'_>>),
+) -> bool {
+    match pause {
+        None => {
+            items.sort_unstable_by(order);
+            true
+        }
+        Some(pause) => sort_in_steps(items, order, (at, pause)),
+    }
 }
 
 impl Partway {

@@ -1,5 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
+use super::infer::{PAUSE_AFTER, Pause, paused_after, sort_in_parts};
 use super::{bites, endgame, error, game_config, kwg};
 
 // how a build's lists grow: room in list for more items, or refused
@@ -31,6 +32,84 @@ impl Growth for &endgame::MemoryLimit {
     fn room<T>(self, list: &mut Vec<T>, more: usize) -> Result<(), Self::Refused> {
         endgame::room_in(Some(self), list, more)
     }
+}
+
+// a build that goes on in parts: its stage, how far that is, and what its
+// stages leave for the next that the builder does not hold
+pub struct BuildPart {
+    stage: Stage,
+    at: usize,
+    dawg_start_state: u32,
+    gaddag_start_state: u32,
+    num_written: u32,
+    next: Option<u32>, // the list a walk stopped before, its stack kept
+}
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Stage {
+    Alphagrams,
+    SortAlphagrams,
+    Begin,
+    Dawg,
+    Drowwords,
+    SortDrowwords,
+    Gaddag,
+    Reorder,
+    Heads,
+    FirstHeads,
+    ToEnd,
+    Ways,
+    InDawg,
+    Order,
+    SortOrder,
+    Place,
+    Write,
+    Done,
+}
+
+impl BuildPart {
+    pub fn begin() -> Self {
+        Self {
+            stage: Stage::Alphagrams,
+            at: 0,
+            dawg_start_state: 0,
+            gaddag_start_state: 0,
+            num_written: 0,
+            next: None,
+        }
+    }
+
+    // about how much of the build is done, from 0 to 1
+    pub fn walked(&self) -> f64 {
+        f64::from(self.stage as u8) / f64::from(Stage::Done as u8)
+    }
+
+    fn to(&mut self, stage: Stage) {
+        self.stage = stage;
+        self.at = 0;
+    }
+}
+
+// each of len items, from the at-th on, a few at a time, till told to pause:
+// whether all are done
+#[inline(always)]
+fn in_parts(
+    (at, pause): (&mut usize, Option<Pause<'_>>),
+    len: usize,
+    mut each: impl FnMut(std::ops::Range<usize>) -> error::Returns<()>,
+) -> error::Returns<bool> {
+    while *at < len {
+        let end = match pause {
+            None => len,
+            Some(_) => len.min(*at + PAUSE_AFTER),
+        };
+        each(*at..end)?;
+        *at = end;
+        if pause.is_some_and(|pause| pause()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // Unconfirmed entries.
@@ -258,7 +337,57 @@ impl<G: Growth> StateMaker<'_, G> {
         Ok(ret)
     }
 
-    // transition_stack is the builder's, emptied here
+    // make_dawg's words numbered some
+    #[inline(always)]
+    fn add_words<W: MachineWords + ?Sized>(
+        &mut self,
+        transition_stack: &mut TransitionStack<'_>,
+        sorted_machine_words: &W,
+        (dawg_start_state, is_gaddag_phase): (u32, bool),
+        some: std::ops::Range<usize>,
+    ) -> error::Returns<()> {
+        // each list's address held here, not read again for each state
+        let mut maker = StateMaker {
+            states: &mut *self.states,
+            states_finder: &mut *self.states_finder,
+            growth: self.growth.clone(),
+        };
+        let mut stack = TransitionStack {
+            transitions: &mut *transition_stack.transitions,
+            indexes: &mut *transition_stack.indexes,
+        };
+        for machine_word_index in some {
+            let this_word = sorted_machine_words.word(machine_word_index);
+            let this_word_len = this_word.len();
+            let mut prefix_len = 0;
+            if machine_word_index > 0 {
+                let prev_word = sorted_machine_words.word(machine_word_index - 1);
+                let prev_word_len = stack.indexes.len(); // this can be one less than prev_word.len() for gaddag
+                let min_word_len = this_word_len.min(prev_word_len);
+                while prefix_len < min_word_len && prev_word[prefix_len] == this_word[prefix_len] {
+                    prefix_len += 1;
+                }
+                for _ in prefix_len..prev_word_len {
+                    stack.pop(&mut maker)?;
+                }
+            }
+            for tile in &this_word[prefix_len..this_word_len] {
+                stack.push(tile, maker.growth.clone())?;
+            }
+            let transitions_len = stack.transitions.len();
+            if is_gaddag_phase && this_word[this_word_len - 1] == 0 {
+                stack.indexes.pop().unwrap();
+                stack.transitions[transitions_len - 1].arc_index = sorted_machine_words
+                    .turnaround_target(machine_word_index, maker.states, dawg_start_state);
+            } else {
+                stack.transitions[transitions_len - 1].accepts = true;
+            }
+        }
+        Ok(())
+    }
+
+    // transition_stack is the builder's, emptied before the first word; none
+    // when told to pause
     #[inline(always)]
     fn make_dawg<W: MachineWords + ?Sized>(
         &mut self,
@@ -266,40 +395,23 @@ impl<G: Growth> StateMaker<'_, G> {
         sorted_machine_words: &W,
         dawg_start_state: u32,
         is_gaddag_phase: bool,
-    ) -> error::Returns<u32> {
-        transition_stack.transitions.clear();
-        transition_stack.indexes.clear();
-        for machine_word_index in 0..sorted_machine_words.num_words() {
-            let this_word = sorted_machine_words.word(machine_word_index);
-            let this_word_len = this_word.len();
-            let mut prefix_len = 0;
-            if machine_word_index > 0 {
-                let prev_word = sorted_machine_words.word(machine_word_index - 1);
-                let prev_word_len = transition_stack.indexes.len(); // this can be one less than prev_word.len() for gaddag
-                let min_word_len = this_word_len.min(prev_word_len);
-                while prefix_len < min_word_len && prev_word[prefix_len] == this_word[prefix_len] {
-                    prefix_len += 1;
-                }
-                for _ in prefix_len..prev_word_len {
-                    transition_stack.pop(self)?;
-                }
-            }
-            for tile in &this_word[prefix_len..this_word_len] {
-                transition_stack.push(tile, self.growth.clone())?;
-            }
-            let transitions_len = transition_stack.transitions.len();
-            if is_gaddag_phase && this_word[this_word_len - 1] == 0 {
-                transition_stack.indexes.pop().unwrap();
-                transition_stack.transitions[transitions_len - 1].arc_index = sorted_machine_words
-                    .turnaround_target(machine_word_index, self.states, dawg_start_state);
-            } else {
-                transition_stack.transitions[transitions_len - 1].accepts = true;
-            }
+        (at, pause): (&mut usize, Option<Pause<'_>>),
+    ) -> error::Returns<Option<u32>> {
+        if *at == 0 {
+            transition_stack.transitions.clear();
+            transition_stack.indexes.clear();
+        }
+        let phase = (dawg_start_state, is_gaddag_phase);
+        let all = in_parts((at, pause), sorted_machine_words.num_words(), |some| {
+            self.add_words(transition_stack, sorted_machine_words, phase, some)
+        })?;
+        if !all {
+            return Ok(None);
         }
         for _ in 0..transition_stack.indexes.len() {
             transition_stack.pop(self)?;
         }
-        self.make_state(&transition_stack.transitions[..])
+        self.make_state(&transition_stack.transitions[..]).map(Some)
     }
 }
 
@@ -420,14 +532,18 @@ impl PackedWords {
     // in ascending order of their tiles: by key, and by the tiles past it when
     // two keys tie (as when one word is the other and a 0 past it)
     #[inline(always)]
-    fn sort(&mut self) {
+    fn sort(&mut self, part: (&mut usize, Option<Pause<'_>>)) -> bool {
         let tiles = &self.tiles[..];
-        self.words.sort_unstable_by(|a, b| {
-            a.key.cmp(&b.key).then_with(|| {
-                tiles[a.start as usize..(a.start + a.len) as usize]
-                    .cmp(&tiles[b.start as usize..(b.start + b.len) as usize])
-            })
-        });
+        sort_in_parts(
+            &mut self.words,
+            |a, b| {
+                a.key.cmp(&b.key).then_with(|| {
+                    tiles[a.start as usize..(a.start + a.len) as usize]
+                        .cmp(&tiles[b.start as usize..(b.start + b.len) as usize])
+                })
+            },
+            part,
+        )
     }
 
     // each word once, once they are sorted
@@ -442,10 +558,11 @@ impl PackedWords {
     }
 }
 
-// machine_drowwords, the builder's, emptied here; each turnaround's target in
-// the dawg made of machine_words (states, from dawg_start_state) is found from
-// the nodes of the prefix this word shares with the last one walked. Each list
-// grows by growth
+// machine_drowwords, the builder's, emptied before the first word, not yet
+// sorted; each turnaround's target in the dawg made of machine_words (states,
+// from dawg_start_state) is found from the nodes of the prefix this word
+// shares with the last one walked. Each list grows by growth. Whether every
+// word is done, or it was told to pause
 #[inline]
 fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
     machine_words: &W,
@@ -453,75 +570,80 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
     dawg_start_state: u32,
     machine_drowwords: &mut PackedWords,
     growth: G,
-) -> error::Returns<()> {
-    machine_drowwords.tiles.clear();
-    machine_drowwords.words.clear();
-    machine_drowwords.path.clear();
-    growth.clone().room(&mut machine_drowwords.path, 1)?;
-    machine_drowwords.path.push(dawg_start_state);
-    machine_drowwords.path_tiles.clear();
-    for machine_word_index in 0..machine_words.num_words() {
-        let this_word = machine_words.word(machine_word_index);
-        let this_word_len = this_word.len();
-        let mut prefix_len = 0;
-        if machine_word_index > 0 {
-            let prev_word = machine_words.word(machine_word_index - 1);
-            let prev_word_len = prev_word.len();
-            // - 1 because CAR -> CARE means we still need to emit RAC@.
-            let max_prefix_len = this_word_len.min(prev_word_len - 1);
-            while prefix_len < max_prefix_len && prev_word[prefix_len] == this_word[prefix_len] {
-                prefix_len += 1;
+    (at, pause): (&mut usize, Option<Pause<'_>>),
+) -> error::Returns<bool> {
+    if *at == 0 {
+        machine_drowwords.tiles.clear();
+        machine_drowwords.words.clear();
+        machine_drowwords.path.clear();
+        growth.clone().room(&mut machine_drowwords.path, 1)?;
+        machine_drowwords.path.push(dawg_start_state);
+        machine_drowwords.path_tiles.clear();
+    }
+    in_parts((at, pause), machine_words.num_words(), |some| {
+        for machine_word_index in some {
+            let this_word = machine_words.word(machine_word_index);
+            let this_word_len = this_word.len();
+            let mut prefix_len = 0;
+            if machine_word_index > 0 {
+                let prev_word = machine_words.word(machine_word_index - 1);
+                let prev_word_len = prev_word.len();
+                // - 1 because CAR -> CARE means we still need to emit RAC@.
+                let max_prefix_len = this_word_len.min(prev_word_len - 1);
+                while prefix_len < max_prefix_len && prev_word[prefix_len] == this_word[prefix_len]
+                {
+                    prefix_len += 1;
+                }
             }
-        }
-        // CARE = ERAC, RAC@, AC@, C@
-        let start = machine_drowwords.tiles.len();
-        growth
-            .clone()
-            .room(&mut machine_drowwords.tiles, this_word_len)?;
-        machine_drowwords
-            .tiles
-            .extend(this_word.iter().rev().copied());
-        machine_drowwords.end_word(start, 0, growth.clone())?;
-        let num_prefixes = this_word_len - prefix_len;
-        if num_prefixes >= 2 {
-            // the walk keeps the prefix it shares with this word, and goes on
-            // to the prefix one tile short of it
-            let PackedWords {
-                path, path_tiles, ..
-            } = machine_drowwords;
-            let mut num_kept = 0;
-            let max_kept = path_tiles.len().min(this_word_len - 1);
-            while num_kept < max_kept && path_tiles[num_kept] == this_word[num_kept] {
-                num_kept += 1;
-            }
-            path.truncate(num_kept + 1);
-            path_tiles.truncate(num_kept);
-            growth.clone().room(path, this_word_len - 1 - num_kept)?;
-            growth
-                .clone()
-                .room(path_tiles, this_word_len - 1 - num_kept)?;
-            for &tile in &this_word[num_kept..this_word_len - 1] {
-                let p = *path.last().unwrap();
-                path.push(dawg_target(states, p, std::iter::once(tile)));
-                path_tiles.push(tile);
-            }
-        }
-        for drow_prefix_len in 1..num_prefixes {
+            // CARE = ERAC, RAC@, AC@, C@
             let start = machine_drowwords.tiles.len();
-            let target_len = this_word_len - drow_prefix_len;
             growth
                 .clone()
-                .room(&mut machine_drowwords.tiles, target_len + 1)?;
+                .room(&mut machine_drowwords.tiles, this_word_len)?;
             machine_drowwords
                 .tiles
-                .extend(this_word[..target_len].iter().rev().copied());
-            machine_drowwords.tiles.push(0); // the '@'
-            let turnaround_target = machine_drowwords.path[target_len];
-            machine_drowwords.end_word(start, turnaround_target, growth.clone())?;
+                .extend(this_word.iter().rev().copied());
+            machine_drowwords.end_word(start, 0, growth.clone())?;
+            let num_prefixes = this_word_len - prefix_len;
+            if num_prefixes >= 2 {
+                // the walk keeps the prefix it shares with this word, and goes
+                // on to the prefix one tile short of it
+                let PackedWords {
+                    path, path_tiles, ..
+                } = machine_drowwords;
+                let mut num_kept = 0;
+                let max_kept = path_tiles.len().min(this_word_len - 1);
+                while num_kept < max_kept && path_tiles[num_kept] == this_word[num_kept] {
+                    num_kept += 1;
+                }
+                path.truncate(num_kept + 1);
+                path_tiles.truncate(num_kept);
+                growth.clone().room(path, this_word_len - 1 - num_kept)?;
+                growth
+                    .clone()
+                    .room(path_tiles, this_word_len - 1 - num_kept)?;
+                for &tile in &this_word[num_kept..this_word_len - 1] {
+                    let p = *path.last().unwrap();
+                    path.push(dawg_target(states, p, std::iter::once(tile)));
+                    path_tiles.push(tile);
+                }
+            }
+            for drow_prefix_len in 1..num_prefixes {
+                let start = machine_drowwords.tiles.len();
+                let target_len = this_word_len - drow_prefix_len;
+                growth
+                    .clone()
+                    .room(&mut machine_drowwords.tiles, target_len + 1)?;
+                machine_drowwords
+                    .tiles
+                    .extend(this_word[..target_len].iter().rev().copied());
+                machine_drowwords.tiles.push(0); // the '@'
+                let turnaround_target = machine_drowwords.path[target_len];
+                machine_drowwords.end_word(start, turnaround_target, growth.clone())?;
+            }
         }
-    }
-    machine_drowwords.sort();
-    Ok(())
+        Ok(())
+    })
 }
 
 // AlphaDawg is DawgOnly on make_alphagrams(machine_words).
@@ -529,34 +651,40 @@ fn gen_machine_drowwords<W: MachineWords + ?Sized, G: Growth>(
 pub fn make_alphagrams(machine_words: &[bites::Bites]) -> error::Returns<Box<[bites::Bites]>> {
     let mut machine_dorws = PackedWords::default();
     // with no limit, nothing is refused
-    fill_packed_alphagrams(machine_words, &mut machine_dorws, NoLimit)?;
+    fill_packed_alphagrams(machine_words, &mut machine_dorws, NoLimit, (&mut 0, None))?;
+    machine_dorws.sort((&mut 0, None));
+    machine_dorws.dedup();
     Ok((0..machine_dorws.num_words())
         .map(|index| machine_dorws.word(index).into())
         .collect())
 }
 
-// make_alphagrams packed into machine_dorws, the builder's, emptied here, each
-// list grown by growth
+// make_alphagrams packed into machine_dorws, the builder's, emptied before the
+// first, not yet sorted, each list grown by growth; whether all are done, or
+// it was told to pause
 #[inline]
 fn fill_packed_alphagrams<G: Growth>(
     machine_words: &[bites::Bites],
     machine_dorws: &mut PackedWords,
     growth: G,
-) -> error::Returns<()> {
-    machine_dorws.tiles.clear();
-    machine_dorws.words.clear();
-    for this_word in machine_words {
-        let start = machine_dorws.tiles.len();
-        growth
-            .clone()
-            .room(&mut machine_dorws.tiles, this_word.len())?;
-        machine_dorws.tiles.extend_from_slice(this_word);
-        machine_dorws.tiles[start..].sort_unstable();
-        machine_dorws.end_word(start, 0, growth.clone())?;
+    part: (&mut usize, Option<Pause<'_>>),
+) -> error::Returns<bool> {
+    if *part.0 == 0 {
+        machine_dorws.tiles.clear();
+        machine_dorws.words.clear();
     }
-    machine_dorws.sort();
-    machine_dorws.dedup();
-    Ok(())
+    in_parts(part, machine_words.len(), |some| {
+        for this_word in &machine_words[some] {
+            let start = machine_dorws.tiles.len();
+            growth
+                .clone()
+                .room(&mut machine_dorws.tiles, this_word.len())?;
+            machine_dorws.tiles.extend_from_slice(this_word);
+            machine_dorws.tiles[start..].sort_unstable();
+            machine_dorws.end_word(start, 0, growth.clone())?;
+        }
+        Ok(())
+    })
 }
 
 // build formats
@@ -611,6 +739,9 @@ struct StatesDefragger<'a, G: Growth> {
     growth: G,                           // how the walk's lists grow
     refused: Option<G::Refused>,         // one refused: it places no more
     too_many_nodes: bool,
+    pause: Option<Pause<'a>>,
+    next: Option<u32>, // where a walk was told to pause: the list it goes on to
+    walked: usize,     // lists gone through
 }
 
 impl<G: Growth> StatesDefragger<'_, G> {
@@ -640,8 +771,19 @@ impl<G: Growth> StatesDefragger<'_, G> {
         mut leave: impl FnMut(&mut Self, u32, u32),
     ) {
         // a list's head, its next arc to follow, what enter returned
-        self.stack.clear();
+        let pauses = self.pause.is_some();
+        match pauses.then(|| self.next.take()).flatten() {
+            Some(next) => p = next,
+            None => self.stack.clear(),
+        }
         loop {
+            if pauses {
+                self.walked += 1;
+                if paused_after(self.walked, self.pause) {
+                    self.next = Some(p);
+                    return;
+                }
+            }
             p = self.head_indexes[p as usize];
             if self.destination[p as usize] == 0 {
                 // temp value to break self-cycles.
@@ -850,14 +992,26 @@ impl<G: Growth> StatesDefragger<'_, G> {
         if !self.room(order, self.states.len()) {
             return;
         }
-        order.extend((1..self.states.len()).map(|p| {
+        self.keys_by_ways(num_ways, in_front, 1..self.states.len(), order);
+        order.sort_unstable();
+    }
+
+    // the keys of some states, put after order's
+    #[inline(always)]
+    fn keys_by_ways(
+        &self,
+        num_ways: &[u32],
+        in_front: impl Fn(usize) -> bool,
+        some: std::ops::Range<usize>,
+        order: &mut Vec<u128>,
+    ) {
+        order.extend(some.map(|p| {
             let field = u32::BITS;
             (u128::from(!in_front(p)) << (field * 3))
                 | (u128::from(!num_ways[p]) << (field * 2))
                 | (u128::from(!self.to_end_lens[p]) << field)
                 | p as u128
         }));
-        order.sort_unstable();
     }
 
     #[inline(always)]
@@ -893,60 +1047,104 @@ impl<G: Growth> StatesDefragger<'_, G> {
             + u32::from(*params.block_len.last().unwrap());
     }
 
-    // order, used_in_dawg, and params are the builder's, emptied here
+    // the stages from InDawg to Place; order, used_in_dawg, and params are the
+    // builder's, emptied here. Whether all are done, or it was told to pause
     #[inline]
     fn build_wolges(
         &mut self,
         num_ways: &[u32],
         build_content: &BuildContent,
-        dawg_start_state: u32,
+        part: &mut BuildPart,
         order: &mut Vec<u128>,
         used_in_dawg: &mut Vec<bool>,
         params: &mut StateDefraggerExperimentalParams<'_>,
-    ) {
-        match build_content {
-            BuildContent::DawgOnly => {
-                // All nodes are dawg nodes.
-                self.order_by_ways(num_ways, |_| false, order);
-            }
-            BuildContent::Gaddawg => {
+    ) -> error::Returns<bool> {
+        let (pause, states) = (self.pause, self.states);
+        let gaddawg = matches!(build_content, BuildContent::Gaddawg);
+        if part.stage == Stage::InDawg {
+            // with a dawg alone, all nodes are dawg nodes.
+            if gaddawg {
                 // Check which nodes are used in dawg.
-                used_in_dawg.clear();
-                if !self.room(used_in_dawg, self.states.len()) {
-                    return;
-                }
-                used_in_dawg.resize(self.states.len(), false);
-                used_in_dawg
-                    .iter_mut()
-                    .take(dawg_start_state as usize + 1)
-                    .skip(1)
-                    .for_each(|m| *m = true);
-                for p in dawg_start_state as usize + 1..self.states.len() {
-                    if used_in_dawg[self.states[p].next_index as usize] {
-                        used_in_dawg[p] = true
+                let first = part.dawg_start_state as usize + 1;
+                if part.at == 0 {
+                    used_in_dawg.clear();
+                    if !self.room(used_in_dawg, states.len()) {
+                        return Ok(true);
                     }
+                    used_in_dawg.resize(states.len(), false);
+                    used_in_dawg[..first]
+                        .iter_mut()
+                        .skip(1)
+                        .for_each(|m| *m = true);
                 }
-                self.order_by_ways(num_ways, |p| used_in_dawg[p], order);
+                if !in_parts((&mut part.at, pause), states.len() - first, |some| {
+                    for p in first + some.start..first + some.end {
+                        if used_in_dawg[states[p].next_index as usize] {
+                            used_in_dawg[p] = true
+                        }
+                    }
+                    Ok(())
+                })? {
+                    return Ok(false);
+                }
             }
+            part.to(Stage::Order);
         }
-
-        params.clear();
-        if !self.room(params.block_len, 1)
-            || !self.room(&mut params.blocks_with_len[self.num_written as usize], 1)
-        {
-            return;
+        if part.stage == Stage::Order {
+            if part.at == 0 {
+                order.clear();
+                if !self.room(order, states.len()) {
+                    return Ok(true);
+                }
+            }
+            if !in_parts((&mut part.at, pause), states.len() - 1, |some| {
+                let some = some.start + 1..some.end + 1;
+                match gaddawg {
+                    true => self.keys_by_ways(num_ways, |p| used_in_dawg[p], some, order),
+                    false => self.keys_by_ways(num_ways, |_| false, some, order),
+                }
+                Ok(())
+            })? {
+                return Ok(false);
+            }
+            part.to(Stage::SortOrder);
         }
-        // num_written is either 1 or 2, both are < 16.
-        params.block_len.push(self.num_written as u8);
-        params.blocks_with_len[self.num_written as usize].push(0u32);
-        for &key in order.iter() {
-            self.defrag_cache_friendly(params, Self::ordered_state_index(key));
+        if part.stage == Stage::SortOrder {
+            if !sort_in_parts(order, u128::cmp, (&mut part.at, pause)) {
+                return Ok(false);
+            }
+            params.clear();
+            if !self.room(params.block_len, 1)
+                || !self.room(&mut params.blocks_with_len[self.num_written as usize], 1)
+            {
+                return Ok(true);
+            }
+            // num_written is either 1 or 2, both are < 16.
+            params.block_len.push(self.num_written as u8);
+            params.blocks_with_len[self.num_written as usize].push(0u32);
+            part.to(Stage::Place);
+        }
+        self.next = part.next.take();
+        let mut goes_on = self.next.is_some();
+        for (at, &key) in order.iter().enumerate().skip(part.at) {
+            let p = Self::ordered_state_index(key);
+            let head = self.head_indexes[p as usize];
+            if self.destination[head as usize] != 0 && !goes_on {
+                continue;
+            }
+            goes_on = false;
+            self.defrag_cache_friendly(params, p);
             if self.refused.is_some() || self.too_many_nodes {
-                return;
+                return Ok(true);
+            }
+            if pause.is_some() && self.next.is_some() {
+                (part.at, part.next) = (at, self.next.take());
+                return Ok(false);
             }
         }
         self.num_written = ((params.block_len.len() as u32 - 1) << 4)
             + u32::from(*params.block_len.last().unwrap());
+        Ok(true)
     }
 
     // encoding: little endian of
@@ -989,11 +1187,51 @@ impl<G: Growth> StatesDefragger<'_, G> {
         }
     }
 
-    // into ret, the builder's, emptied here
+    // into ret, the builder's, emptied before the first state; whether every
+    // state is done, or it was told to pause
     #[inline]
     fn to_vec<const VARIANT: u8>(
         &self,
-        build_content: BuildContent,
+        build_content: &BuildContent,
+        dawg_start_state: u32,
+        gaddag_start_state: u32,
+        ret: &mut Vec<u8>,
+        at: &mut usize,
+    ) -> error::Returns<bool> {
+        if *at == 0 {
+            self.write_starts::<VARIANT>(build_content, dawg_start_state, gaddag_start_state, ret);
+        }
+        in_parts((at, self.pause), self.states.len() - 1, |some| {
+            for mut p in some.start + 1..some.end + 1 {
+                let mut dp = self.destination[p] as usize;
+                if dp == 0 {
+                    continue;
+                }
+                dp *= 4;
+                loop {
+                    let np = self.states[p].next_index;
+                    self.write_node::<VARIANT>(
+                        &mut ret[dp..],
+                        self.states[p].arc_index,
+                        IsEnd(np == 0),
+                        Accepts(self.states[p].accepts),
+                        self.states[p].tile,
+                    );
+                    if np == 0 {
+                        break;
+                    }
+                    p = np as usize;
+                    dp += 4;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[inline(always)]
+    fn write_starts<const VARIANT: u8>(
+        &self,
+        build_content: &BuildContent,
         dawg_start_state: u32,
         gaddag_start_state: u32,
         ret: &mut Vec<u8>,
@@ -1019,54 +1257,48 @@ impl<G: Growth> StatesDefragger<'_, G> {
                 );
             }
         }
-        for mut p in 1..self.states.len() {
-            let mut dp = self.destination[p] as usize;
-            if dp == 0 {
-                continue;
-            }
-            dp *= 4;
-            loop {
-                let np = self.states[p].next_index;
-                self.write_node::<VARIANT>(
-                    &mut ret[dp..],
-                    self.states[p].arc_index,
-                    IsEnd(np == 0),
-                    Accepts(self.states[p].accepts),
-                    self.states[p].tile,
-                );
-                if np == 0 {
-                    break;
-                }
-                p = np as usize;
-                dp += 4;
-            }
-        }
     }
 }
 
-// each gen_* below fills its output, the builder's, emptied first
+// each gen_* below fills its output, the builder's, emptied first; whether it
+// is full, or it was told to pause
 #[inline]
 fn gen_head_indexes<G: Growth>(
     states: &[State],
     head_indexes: &mut Vec<u32>,
     growth: G,
-) -> error::Returns<()> {
+    part: (&mut usize, Option<Pause<'_>>),
+) -> error::Returns<bool> {
     let states_len = states.len();
-    head_indexes.clear();
-    growth.room(head_indexes, states_len)?;
-    head_indexes.extend(0..u32::try_from(states_len)?);
+    if *part.0 == 0 {
+        head_indexes.clear();
+        growth.room(head_indexes, states_len)?;
+        head_indexes.extend(0..u32::try_from(states_len)?);
+    }
 
     // point to immediate prev.
-    for p in (1..states_len).rev() {
-        head_indexes[states[p].next_index as usize] = u32::try_from(p)?;
-    }
+    in_parts(part, states_len - 1, |some| {
+        for p in (states_len - some.end..states_len - some.start).rev() {
+            head_indexes[states[p].next_index as usize] = u32::try_from(p)?;
+        }
+        Ok(())
+    })
     // head_indexes[0] is garbage, does not matter.
+}
 
-    // adjust to point to prev heads instead.
-    for p in (1..states_len).rev() {
-        head_indexes[p] = head_indexes[head_indexes[p] as usize];
-    }
-    Ok(())
+// gen_head_indexes', adjusted to point to prev heads instead.
+#[inline]
+fn follow_head_indexes(
+    head_indexes: &mut [u32],
+    part: (&mut usize, Option<Pause<'_>>),
+) -> error::Returns<bool> {
+    let states_len = head_indexes.len();
+    in_parts(part, states_len - 1, |some| {
+        for p in (states_len - some.end..states_len - some.start).rev() {
+            head_indexes[p] = head_indexes[head_indexes[p] as usize];
+        }
+        Ok(())
+    })
 }
 
 #[inline]
@@ -1074,19 +1306,24 @@ fn gen_to_end_lens<G: Growth>(
     states: &[State],
     to_end_lens: &mut Vec<u32>,
     growth: G,
-) -> Result<(), G::Refused> {
+    part: (&mut usize, Option<Pause<'_>>),
+) -> error::Returns<bool> {
     let states_len = states.len();
-    to_end_lens.clear();
-    growth.room(to_end_lens, states_len)?;
-    to_end_lens.resize(states_len, 1);
-
-    for p in 1..states_len {
-        let next = states[p].next_index;
-        if next != 0 {
-            to_end_lens[p] += to_end_lens[next as usize];
-        }
+    if *part.0 == 0 {
+        to_end_lens.clear();
+        growth.room(to_end_lens, states_len)?;
+        to_end_lens.resize(states_len, 1);
     }
-    Ok(())
+
+    in_parts(part, states_len - 1, |some| {
+        for p in some.start + 1..some.end + 1 {
+            let next = states[p].next_index;
+            if next != 0 {
+                to_end_lens[p] += to_end_lens[next as usize];
+            }
+        }
+        Ok(())
+    })
 }
 
 #[inline]
@@ -1097,28 +1334,33 @@ fn gen_num_ways<G: Growth>(
     gaddag_start_state: u32,
     num_ways: &mut Vec<u32>,
     growth: G,
-) -> Result<(), G::Refused> {
+    part: (&mut usize, Option<Pause<'_>>),
+) -> error::Returns<bool> {
     let states_len = states.len();
-    num_ways.clear();
-    growth.room(num_ways, states_len)?;
-    num_ways.resize(states_len, 0);
+    if *part.0 == 0 {
+        num_ways.clear();
+        growth.room(num_ways, states_len)?;
+        num_ways.resize(states_len, 0);
 
-    num_ways[dawg_start_state as usize] = 1;
-    match build_content {
-        BuildContent::DawgOnly => {}
-        BuildContent::Gaddawg => {
-            num_ways[gaddag_start_state as usize] = 1;
+        num_ways[dawg_start_state as usize] = 1;
+        match build_content {
+            BuildContent::DawgOnly => {}
+            BuildContent::Gaddawg => {
+                num_ways[gaddag_start_state as usize] = 1;
+            }
         }
     }
-    for p in (1..states_len).rev() {
-        let this_num_ways = num_ways[p];
-        let state = &states[p];
-        for p_dest in [state.next_index, state.arc_index] {
-            let v = &mut num_ways[p_dest as usize];
-            *v = v.saturating_add(this_num_ways);
+    in_parts(part, states_len - 1, |some| {
+        for p in (states_len - some.end..states_len - some.start).rev() {
+            let this_num_ways = num_ways[p];
+            let state = &states[p];
+            for p_dest in [state.next_index, state.arc_index] {
+                let v = &mut num_ways[p_dest as usize];
+                *v = v.saturating_add(this_num_ways);
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[inline]
@@ -1245,7 +1487,7 @@ fn reorder_states(
     } = buffers;
 
     let states_len = states.len();
-    gen_to_end_lens(states, to_end_lens, NoLimit)?;
+    gen_to_end_lens(states, to_end_lens, NoLimit, (&mut 0, None))?;
 
     is_head.clear();
     is_head.resize(states_len, false);
@@ -1607,6 +1849,28 @@ impl Builder {
         }
     }
 
+    // build_for_game_within in parts, each going on from part till told to
+    // pause: whether the graph is built (built gives it). The words are the
+    // same each time, and nothing else is built between
+    pub fn build_for_game_on(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        machine_words: &[bites::Bites],
+        memory: Option<&endgame::MemoryLimit>,
+        part: (&mut BuildPart, Option<Pause<'_>>),
+    ) -> error::Returns<bool> {
+        match memory {
+            None => self.build_for_game_part(game_config, machine_words, NoLimit, part),
+            Some(memory) => self.build_for_game_part(game_config, machine_words, memory, part),
+        }
+    }
+
+    // the last graph built
+    #[inline(always)]
+    pub fn built(&self) -> &[u8] {
+        &self.out
+    }
+
     // build_for_game, each list grown by growth
     #[inline]
     fn build_for_game_by<G: Growth>(
@@ -1615,20 +1879,33 @@ impl Builder {
         machine_words: &[bites::Bites],
         growth: G,
     ) -> error::Returns<&[u8]> {
+        let mut part = BuildPart::begin();
+        self.build_for_game_part(game_config, machine_words, growth, (&mut part, None))?;
+        Ok(&self.out)
+    }
+
+    #[inline]
+    fn build_for_game_part<G: Growth>(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        machine_words: &[bites::Bites],
+        growth: G,
+        (part, pause): (&mut BuildPart, Option<Pause<'_>>),
+    ) -> error::Returns<bool> {
         match game_config.game_rules() {
             game_config::GameRules::Classic | game_config::GameRules::Woadwage => self
-                .do_build::<2, _, _>(
-                    BuildContent::Gaddawg,
-                    BuildLayout::Wolges,
-                    BuildOrder::Sorted,
+                .build_part::<2, _, _>(
+                    &BuildContent::Gaddawg,
+                    &BuildLayout::Wolges,
+                    &BuildOrder::Sorted,
                     machine_words,
                     growth,
-                )?,
+                    (part, pause),
+                ),
             game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => {
-                self.build_alphagrams_by(machine_words, growth)?;
+                self.build_alphagrams_part(machine_words, growth, (part, pause))
             }
         }
-        Ok(&self.out)
     }
 
     #[inline]
@@ -1637,33 +1914,48 @@ impl Builder {
         machine_words: &[bites::Bites],
         memory: Option<&endgame::MemoryLimit>,
     ) -> error::Returns<&[u8]> {
+        let mut part = BuildPart::begin();
         match memory {
-            None => self.build_alphagrams_by(machine_words, NoLimit),
-            Some(memory) => self.build_alphagrams_by(machine_words, memory),
-        }
+            None => self.build_alphagrams_part(machine_words, NoLimit, (&mut part, None)),
+            Some(memory) => self.build_alphagrams_part(machine_words, memory, (&mut part, None)),
+        }?;
+        Ok(&self.out)
     }
 
     #[inline]
-    fn build_alphagrams_by<G: Growth>(
+    fn build_alphagrams_part<G: Growth>(
         &mut self,
         machine_words: &[bites::Bites],
         growth: G,
-    ) -> error::Returns<&[u8]> {
+        (part, pause): (&mut BuildPart, Option<Pause<'_>>),
+    ) -> error::Returns<bool> {
+        if part.stage == Stage::Alphagrams {
+            let alphagrams = &mut self.alphagrams;
+            let from = (&mut part.at, pause);
+            if !fill_packed_alphagrams(machine_words, alphagrams, growth.clone(), from)? {
+                return Ok(false);
+            }
+            part.to(Stage::SortAlphagrams);
+        }
+        if part.stage == Stage::SortAlphagrams {
+            if !self.alphagrams.sort((&mut part.at, pause)) {
+                return Ok(false);
+            }
+            self.alphagrams.dedup();
+            part.to(Stage::Begin);
+        }
         // lent to the build, then put back for the next
-        let mut alphagrams = std::mem::take(&mut self.alphagrams);
-        let built = fill_packed_alphagrams(machine_words, &mut alphagrams, growth.clone())
-            .and_then(|()| {
-                self.do_build::<2, _, _>(
-                    BuildContent::DawgOnly,
-                    BuildLayout::Wolges,
-                    BuildOrder::Sorted,
-                    &alphagrams,
-                    growth,
-                )
-            });
+        let alphagrams = std::mem::take(&mut self.alphagrams);
+        let built = self.build_part::<2, _, _>(
+            &BuildContent::DawgOnly,
+            &BuildLayout::Wolges,
+            &BuildOrder::Sorted,
+            &alphagrams,
+            growth,
+            (part, pause),
+        );
         self.alphagrams = alphagrams;
-        built?;
-        Ok(&self.out)
+        built
     }
 
     // machine_words must be sorted and unique. Every list grows by growth (a
@@ -1677,11 +1969,31 @@ impl Builder {
         machine_words: &W,
         growth: G,
     ) -> error::Returns<()> {
-        // a word ends on an accepting arc, so an empty word has nowhere to
-        // end; sorted, it can only come first
-        if machine_words.num_words() > 0 && machine_words.word(0).is_empty() {
-            return_error!("a word graph cannot hold an empty word".into());
-        }
+        let mut part = BuildPart::begin();
+        self.build_part::<VARIANT, _, _>(
+            &build_content,
+            &build_layout,
+            &build_order,
+            machine_words,
+            growth,
+            (&mut part, None),
+        )?;
+        Ok(())
+    }
+
+    // do_build in parts, each going on from part till told to pause: whether
+    // the graph is built. Only BuildOrder::Sorted and BuildLayout::Wolges stop
+    // within every stage
+    #[inline]
+    fn build_part<const VARIANT: u8, W: MachineWords + ?Sized, G: Growth>(
+        &mut self,
+        build_content: &BuildContent,
+        build_layout: &BuildLayout,
+        build_order: &BuildOrder,
+        machine_words: &W,
+        growth: G,
+        (part, pause): (&mut BuildPart, Option<Pause<'_>>),
+    ) -> error::Returns<bool> {
         let Self {
             states,
             states_finder,
@@ -1703,181 +2015,259 @@ impl Builder {
             out,
         } = self;
 
-        // The sink state always exists.
-        states.clear();
-        growth.clone().room(states, 1)?;
-        states.push(State {
-            tile: 0,
-            accepts: false,
-            arc_index: 0,
-            next_index: 0,
-        });
+        if part.stage <= Stage::Begin {
+            // a word ends on an accepting arc, so an empty word has nowhere to
+            // end; sorted, it can only come first
+            if machine_words.num_words() > 0 && machine_words.word(0).is_empty() {
+                return_error!("a word graph cannot hold an empty word".into());
+            }
+            // The sink state always exists.
+            states.clear();
+            growth.clone().room(states, 1)?;
+            states.push(State {
+                tile: 0,
+                accepts: false,
+                arc_index: 0,
+                next_index: 0,
+            });
 
-        // room for a state a word, or for as many as the last build made
-        states_finder.clear(
-            machine_words.num_words().max(states_finder.len),
-            growth.clone(),
-        )?;
-        states_finder.find_or_insert(&states[0], 0, growth.clone())?;
-
-        let mut state_maker = StateMaker {
-            states,
-            states_finder,
-            growth: growth.clone(),
-        };
-        let mut transition_stack = TransitionStack {
-            transitions,
-            indexes,
-        };
-        let dawg_start_state =
-            state_maker.make_dawg(&mut transition_stack, machine_words, 0, false)?;
-        let gaddag_start_state = match build_content {
-            BuildContent::DawgOnly => 0,
-            BuildContent::Gaddawg => {
-                gen_machine_drowwords(
+            // room for a state a word, or for as many as the last build made
+            states_finder.clear(
+                machine_words.num_words().max(states_finder.len),
+                growth.clone(),
+            )?;
+            states_finder.find_or_insert(&states[0], 0, growth.clone())?;
+            part.to(Stage::Dawg);
+        }
+        if part.stage <= Stage::Gaddag {
+            let mut state_maker = StateMaker {
+                states,
+                states_finder,
+                growth: growth.clone(),
+            };
+            let mut transition_stack = TransitionStack {
+                transitions,
+                indexes,
+            };
+            if part.stage == Stage::Dawg {
+                let from = (&mut part.at, pause);
+                let Some(made) =
+                    state_maker.make_dawg(&mut transition_stack, machine_words, 0, false, from)?
+                else {
+                    return Ok(false);
+                };
+                part.dawg_start_state = made;
+                part.gaddag_start_state = 0;
+                part.to(match build_content {
+                    BuildContent::DawgOnly => Stage::Reorder,
+                    BuildContent::Gaddawg => Stage::Drowwords,
+                });
+            }
+            if part.stage == Stage::Drowwords {
+                if !gen_machine_drowwords(
                     machine_words,
                     state_maker.states,
-                    dawg_start_state,
+                    part.dawg_start_state,
                     machine_drowwords,
                     growth.clone(),
-                )?;
-                state_maker.make_dawg(
+                    (&mut part.at, pause),
+                )? {
+                    return Ok(false);
+                }
+                part.to(Stage::SortDrowwords);
+            }
+            if part.stage == Stage::SortDrowwords {
+                if !machine_drowwords.sort((&mut part.at, pause)) {
+                    return Ok(false);
+                }
+                part.to(Stage::Gaddag);
+            }
+            if part.stage == Stage::Gaddag {
+                let Some(made) = state_maker.make_dawg(
                     &mut transition_stack,
                     machine_drowwords,
-                    dawg_start_state,
+                    part.dawg_start_state,
                     true,
+                    (&mut part.at, pause),
                 )?
+                else {
+                    return Ok(false);
+                };
+                part.gaddag_start_state = made;
+                part.to(Stage::Reorder);
             }
-        };
+        }
 
-        let (states, dawg_start_state, gaddag_start_state) = match build_order {
-            BuildOrder::Sorted => (&states[..], dawg_start_state, gaddag_start_state),
-            BuildOrder::Reordered => {
-                let (dawg_start_state, gaddag_start_state) = reorder_states(
+        if part.stage == Stage::Reorder {
+            if matches!(build_order, BuildOrder::Reordered) {
+                (part.dawg_start_state, part.gaddag_start_state) = reorder_states(
                     states,
-                    &build_content,
-                    dawg_start_state,
-                    gaddag_start_state,
+                    build_content,
+                    part.dawg_start_state,
+                    part.gaddag_start_state,
                     reorder,
                     states_finder,
                     transitions,
                 )?;
-                (
-                    &reorder.new_states[..],
-                    dawg_start_state,
-                    gaddag_start_state,
-                )
             }
-        };
-
-        match build_layout {
-            BuildLayout::Legacy
-            | BuildLayout::MagpieMerged
-            | BuildLayout::Experimental
-            | BuildLayout::Wolges => gen_head_indexes(states, head_indexes, growth.clone())?,
-            BuildLayout::Magpie => head_indexes.clear(),
+            part.to(Stage::Heads);
         }
-        gen_to_end_lens(states, to_end_lens, growth.clone())?;
-        destination.clear();
-        growth.clone().room(destination, states.len())?;
-        destination.resize(states.len(), 0);
+        let states = match build_order {
+            BuildOrder::Sorted => &states[..],
+            BuildOrder::Reordered => &reorder.new_states[..],
+        };
+        let (dawg_start_state, gaddag_start_state) =
+            (part.dawg_start_state, part.gaddag_start_state);
+
+        if part.stage == Stage::Heads {
+            match build_layout {
+                BuildLayout::Legacy
+                | BuildLayout::MagpieMerged
+                | BuildLayout::Experimental
+                | BuildLayout::Wolges => {
+                    let from = (&mut part.at, pause);
+                    if !gen_head_indexes(states, head_indexes, growth.clone(), from)? {
+                        return Ok(false);
+                    }
+                }
+                BuildLayout::Magpie => head_indexes.clear(),
+            }
+            part.to(Stage::FirstHeads);
+        }
+        if part.stage == Stage::FirstHeads {
+            if !head_indexes.is_empty()
+                && !follow_head_indexes(head_indexes, (&mut part.at, pause))?
+            {
+                return Ok(false);
+            }
+            part.to(Stage::ToEnd);
+        }
+        if part.stage == Stage::ToEnd {
+            let from = (&mut part.at, pause);
+            if !gen_to_end_lens(states, to_end_lens, growth.clone(), from)? {
+                return Ok(false);
+            }
+            destination.clear();
+            growth.clone().room(destination, states.len())?;
+            destination.resize(states.len(), 0);
+            destination[0] = !0; // useful for empty lexicon
+            part.num_written = match build_content {
+                BuildContent::DawgOnly => 1,
+                BuildContent::Gaddawg => 2,
+            };
+            part.to(Stage::Ways);
+        }
+        if part.stage == Stage::Ways {
+            if matches!(
+                build_layout,
+                BuildLayout::Experimental | BuildLayout::Wolges
+            ) && !gen_num_ways(
+                states,
+                build_content,
+                dawg_start_state,
+                gaddag_start_state,
+                num_ways,
+                growth.clone(),
+                (&mut part.at, pause),
+            )? {
+                return Ok(false);
+            }
+            part.to(Stage::InDawg);
+        }
         let mut states_defragger = StatesDefragger {
             states,
             head_indexes,
             to_end_lens,
             destination,
-            num_written: match build_content {
-                BuildContent::DawgOnly => 1,
-                BuildContent::Gaddawg => 2,
-            },
+            num_written: part.num_written,
             stack,
             growth: growth.clone(),
             refused: None,
             too_many_nodes: false,
+            pause,
+            next: None,
+            walked: 0,
         };
-        let mut params = StateDefraggerExperimentalParams {
-            block_len,
-            blocks_with_len,
-        };
-        states_defragger.destination[0] = !0; // useful for empty lexicon
-        match build_layout {
-            BuildLayout::Legacy => states_defragger.defrag_legacy(dawg_start_state),
-            BuildLayout::Magpie => states_defragger.defrag_magpie(dawg_start_state),
-            BuildLayout::MagpieMerged => states_defragger.defrag_magpie_merged(dawg_start_state),
-            BuildLayout::Experimental => {
-                gen_num_ways(
-                    states,
-                    &build_content,
-                    dawg_start_state,
-                    gaddag_start_state,
-                    num_ways,
-                    NoLimit,
-                )?;
-                gen_top_indexes(states, states_defragger.head_indexes, top_indexes)?;
-                states_defragger.build_experimental(num_ways, top_indexes, order, &mut params)
-            }
-            BuildLayout::Wolges => {
-                gen_num_ways(
-                    states,
-                    &build_content,
-                    dawg_start_state,
-                    gaddag_start_state,
-                    num_ways,
-                    growth.clone(),
-                )?;
-                states_defragger.build_wolges(
-                    num_ways,
-                    &build_content,
-                    dawg_start_state,
-                    order,
-                    used_in_dawg,
-                    &mut params,
-                )
-            }
-        }
-        match build_content {
-            BuildContent::DawgOnly => {}
-            BuildContent::Gaddawg => match build_layout {
-                BuildLayout::Legacy => states_defragger.defrag_legacy(gaddag_start_state),
-                BuildLayout::Magpie => states_defragger.defrag_magpie(gaddag_start_state),
+        if part.stage < Stage::Write {
+            let mut params = StateDefraggerExperimentalParams {
+                block_len,
+                blocks_with_len,
+            };
+            match build_layout {
+                BuildLayout::Legacy => states_defragger.defrag_legacy(dawg_start_state),
+                BuildLayout::Magpie => states_defragger.defrag_magpie(dawg_start_state),
                 BuildLayout::MagpieMerged => {
-                    states_defragger.defrag_magpie_merged(gaddag_start_state)
+                    states_defragger.defrag_magpie_merged(dawg_start_state)
                 }
-                BuildLayout::Experimental | BuildLayout::Wolges => {}
-            },
-        }
-        states_defragger.destination[0] = 0; // useful for empty lexicon
-        if states_defragger.too_many_nodes {
-            return Err("too many word graph nodes".into());
-        }
-        if let Some(refused) = states_defragger.refused.take() {
-            return Err(refused.into());
-        }
-
-        if states_defragger.num_written
-            > match VARIANT {
-                1 => 0x400000,
-                2 => 0x1000000,
-                _ => 0,
+                BuildLayout::Experimental => {
+                    gen_top_indexes(states, states_defragger.head_indexes, top_indexes)?;
+                    states_defragger.build_experimental(num_ways, top_indexes, order, &mut params)
+                }
+                BuildLayout::Wolges => {
+                    if !states_defragger.build_wolges(
+                        num_ways,
+                        build_content,
+                        part,
+                        order,
+                        used_in_dawg,
+                        &mut params,
+                    )? {
+                        return Ok(false);
+                    }
+                }
             }
-        {
-            // the format can only have 0x400000 elements, each has 4 bytes
-            return_error!(format!(
-                "this format cannot have {} {}",
-                states_defragger.num_written,
-                crate::text::plural(&states_defragger.num_written, "node", "nodes")
-            ));
-        }
+            match build_content {
+                BuildContent::DawgOnly => {}
+                BuildContent::Gaddawg => match build_layout {
+                    BuildLayout::Legacy => states_defragger.defrag_legacy(gaddag_start_state),
+                    BuildLayout::Magpie => states_defragger.defrag_magpie(gaddag_start_state),
+                    BuildLayout::MagpieMerged => {
+                        states_defragger.defrag_magpie_merged(gaddag_start_state)
+                    }
+                    BuildLayout::Experimental | BuildLayout::Wolges => {}
+                },
+            }
+            states_defragger.destination[0] = 0; // useful for empty lexicon
+            if states_defragger.too_many_nodes {
+                return Err("too many word graph nodes".into());
+            }
+            if let Some(refused) = states_defragger.refused.take() {
+                return Err(refused.into());
+            }
 
-        out.clear();
-        growth.room(out, (states_defragger.num_written as usize) * 4)?;
-        states_defragger.to_vec::<VARIANT>(
-            build_content,
-            dawg_start_state,
-            gaddag_start_state,
-            out,
-        );
-        Ok(())
+            if states_defragger.num_written
+                > match VARIANT {
+                    1 => 0x400000,
+                    2 => 0x1000000,
+                    _ => 0,
+                }
+            {
+                // the format can only have 0x400000 elements, each has 4 bytes
+                return_error!(format!(
+                    "this format cannot have {} {}",
+                    states_defragger.num_written,
+                    crate::text::plural(&states_defragger.num_written, "node", "nodes")
+                ));
+            }
+
+            out.clear();
+            growth.room(out, (states_defragger.num_written as usize) * 4)?;
+            part.num_written = states_defragger.num_written;
+            part.to(Stage::Write);
+        }
+        if part.stage == Stage::Write {
+            if !states_defragger.to_vec::<VARIANT>(
+                build_content,
+                dawg_start_state,
+                gaddag_start_state,
+                out,
+                &mut part.at,
+            )? {
+                return Ok(false);
+            }
+            part.to(Stage::Done);
+        }
+        Ok(true)
     }
 }
 
