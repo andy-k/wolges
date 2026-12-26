@@ -3665,43 +3665,23 @@ fn reply_sums(
     Ok(sums)
 }
 
-// the opponent's reply to a move, the board the one before it and the rack the
-// mover's then: the opponent holds a full rack of what the mover could not
-// see, and may exchange when the bag the mover draws from still holds enough
-// after. Their rack is any full rack of that pool, by its chance to be dealt;
-// or, given the leaves their last move kept as kept_leaves weighs them, one of
-// those, by its weight, drawn to a full rack from the rest of the pool by the
-// draw's chance, as a sim draws it. None when there is no bag to reply from:
-// the pool holds no more than a rack, or the mover's draw empties the bag (an
-// endgame, the solver's). The racks are weighed on this many threads.
-#[inline]
-pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+// the tables' pool and tiles made what the opponent replies from and the board
+// it replies on, and whether it may exchange then: none where there is no bag
+// to reply from
+fn reply_position<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     tables: &mut InferTables,
-    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     mover_rack: &[u8],
-    kept: &PackedLeaves,
     play: &movegen::Play,
-    threads: usize,
-) -> error::Returns<Option<Reply>> {
+) -> error::Returns<Option<bool>> {
     let game_config = board_snapshot.game_config;
     let num_letters = game_config.alphabet().len() as usize;
     let rack_size = game_config.rack_size() as usize;
     let InferTables {
-        lat,
-        leave,
-        sheet,
-        movegen_rack,
-        blank_deltas,
         pool,
         placed: used,
         avail: held,
-        kept: tally,
         tiles: board_tiles,
-        weigh,
-        ways,
-        replies,
-        reply_sums: kept_sums,
         ..
     } = tables;
     game_config.tiles_off_board_of::<M::Scorer>(board_snapshot.board_tiles, pool)?;
@@ -3757,7 +3737,51 @@ pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     if drawn >= bag {
         return Ok(None);
     }
-    let can_exchange = game_config.bag_allows_exchange(bag - drawn);
+    Ok(Some(game_config.bag_allows_exchange(bag - drawn)))
+}
+
+// the opponent's reply to a move, the board the one before it and the rack the
+// mover's then: the opponent holds a full rack of what the mover could not
+// see, and may exchange when the bag the mover draws from still holds enough
+// after. Their rack is any full rack of that pool, by its chance to be dealt;
+// or, given the leaves their last move kept as kept_leaves weighs them, one of
+// those, by its weight, drawn to a full rack from the rest of the pool by the
+// draw's chance, as a sim draws it. None when there is no bag to reply from:
+// the pool holds no more than a rack, or the mover's draw empties the bag (an
+// endgame, the solver's). The racks are weighed on this many threads.
+#[inline]
+pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    tables: &mut InferTables,
+    move_generator: &mut M,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    mover_rack: &[u8],
+    kept: &PackedLeaves,
+    play: &movegen::Play,
+    threads: usize,
+) -> error::Returns<Option<Reply>> {
+    let Some(can_exchange) = reply_position::<_, _, M>(tables, board_snapshot, mover_rack, play)?
+    else {
+        return Ok(None);
+    };
+    let game_config = board_snapshot.game_config;
+    let num_letters = game_config.alphabet().len() as usize;
+    let rack_size = game_config.rack_size() as usize;
+    let InferTables {
+        lat,
+        leave,
+        sheet,
+        movegen_rack,
+        blank_deltas,
+        pool,
+        kept: tally,
+        tiles: board_tiles,
+        weigh,
+        ways,
+        replies,
+        reply_sums: kept_sums,
+        ..
+    } = tables;
+    let pool_size: usize = pool.iter().map(|&c| c as usize).sum();
     infer_sheet_for(
         move_generator,
         board_tiles,
@@ -3907,6 +3931,157 @@ pub fn reply_to<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         variance: square / weight - mean * mean,
         bingo: bingo / weight,
     }))
+}
+
+// reply_to, or, where M infers by rack, the reply over the racks the opponent
+// could hold if they are no more than this many, else over this many drawn as
+// they are dealt; with how many were drawn, none where every rack counted. By
+// rack, a reply is worth its score alone, no leave with it, and bingo is the
+// chance that a rack's best one takes all of it
+pub fn reply_over<N: kwg::Node, L: kwg::Node, M: movegen::Moves, R: rand::Rng + ?Sized>(
+    tables: &mut InferTables,
+    move_generator: &mut M,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    mover_rack: &[u8],
+    kept: &PackedLeaves,
+    play: &movegen::Play,
+    (threads, racks, rng): (usize, u64, &mut R),
+) -> error::Returns<Option<(Reply, Option<u64>)>> {
+    use rand::RngExt as _;
+    if !M::infers_by_rack() {
+        let reply = reply_to(
+            tables,
+            move_generator,
+            board_snapshot,
+            mover_rack,
+            kept,
+            play,
+            threads,
+        )?;
+        return Ok(reply.map(|reply| (reply, None)));
+    }
+    if reply_position::<_, _, M>(tables, board_snapshot, mover_rack, play)?.is_none() {
+        return Ok(None);
+    }
+    let InferTables {
+        pool,
+        avail,
+        kept: tally,
+        tiles: board_tiles,
+        movegen_rack: rack,
+        weigh,
+        ..
+    } = tables;
+    let rack_size = usize::from(board_snapshot.game_config.rack_size());
+    let no_leaves = klv::Klv::<L>::empty()?;
+    let board_snapshot = movegen::BoardSnapshot::new(
+        board_tiles,
+        board_snapshot.game_config,
+        board_snapshot.vocab,
+        &no_leaves,
+    );
+    // the pool less a leave, into avail
+    let without = |avail: &mut Vec<u8>, leave: &[u8]| -> error::Returns<()> {
+        avail.clear();
+        avail.extend_from_slice(pool);
+        if leave.len() > rack_size {
+            return_error!("a kept leave is not in the pool".into());
+        }
+        for &tile in leave {
+            match avail.get_mut(usize::from(tile)) {
+                Some(count) if *count > 0 => *count -= 1,
+                _ => return_error!("a kept leave is not in the pool".into()),
+            }
+        }
+        Ok(())
+    };
+    let leaves = kept.len().max(1);
+    let leave = |at: usize| match kept.is_empty() {
+        true => (&[][..], 1.0),
+        false => (kept.leave(at), kept.weight(at)),
+    };
+    let mut every = 0usize;
+    for at in 0..leaves {
+        let (leave, _) = leave(at);
+        without(avail, leave)?;
+        let more = rack_size - leave.len();
+        every = every.saturating_add(count_tallies_of_size_in(avail, more, &mut weigh.ways));
+    }
+    let (mut total, mut mean, mut squares, mut bingos) = (0.0, 0.0, 0.0, 0.0);
+    let mut add = |rack: &[u8], weight: f64| -> error::Returns<()> {
+        move_generator.gen_best::<true, _, _>(
+            &movegen::GenMovesParams {
+                board_snapshot: &board_snapshot,
+                rack,
+                max_gen: 1,
+                num_exchanges_by_this_player: 0,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            },
+            None,
+        )?;
+        let best = move_generator.plays().first().ok_or("no move generated")?;
+        let worth = best.equity.as_f64();
+        total += weight;
+        mean += weight * worth;
+        squares += weight * worth * worth;
+        if let movegen::Play::Place { word, .. } = &best.play
+            && word.iter().filter(|&&tile| tile != 0).count() == rack_size
+        {
+            bingos += weight;
+        }
+        Ok(())
+    };
+    let exact = u64::try_from(every).is_ok_and(|every| every <= racks);
+    if exact {
+        for at in 0..leaves {
+            let (leave, weight) = leave(at);
+            without(avail, leave)?;
+            let left = avail.iter().map(|&n| usize::from(n)).sum::<usize>();
+            let more = rack_size - leave.len();
+            let deals = binom(left, more) as f64;
+            tally.clear();
+            tally.resize(avail.len(), 0);
+            fill_last(avail, tally, 0, more);
+            loop {
+                rack.clear();
+                rack.extend_from_slice(leave);
+                for (tile, &count) in (0u8..).zip(tally.iter()) {
+                    rack.extend(std::iter::repeat_n(tile, usize::from(count)));
+                }
+                rack.sort_unstable();
+                let ways = (avail.iter().zip(tally.iter()))
+                    .map(|(&n, &k)| binom(usize::from(n), usize::from(k)) as f64)
+                    .product::<f64>();
+                add(rack, weight * ways / deals)?;
+                if !next_tally(avail, tally) {
+                    break;
+                }
+            }
+        }
+    } else {
+        for _ in 0..racks {
+            rack.clear();
+            if !kept.is_empty() {
+                rack.extend_from_slice(kept.pick(rng.random::<f64>() * kept.total()));
+            }
+            without(avail, rack)?;
+            crate::inferred::deal_to(rack, rack_size, avail, rng);
+            add(rack, 1.0)?;
+        }
+    }
+    if total <= 0.0 {
+        return_error!("the kept leaves weigh nothing".into());
+    }
+    let mean = mean / total;
+    Ok(Some((
+        Reply {
+            mean,
+            variance: squares / total - mean * mean,
+            bingo: bingos / total,
+        },
+        (!exact).then_some(racks),
+    )))
 }
 
 #[cfg(test)]
