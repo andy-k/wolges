@@ -505,59 +505,78 @@ struct StudyParams<'a> {
     quiet: bool,
 }
 
-// find every word of the lexicon that uses all of a rack's tiles, given its
-// key (its tiles sorted); tally must be all zeros on entry (a tile's count at
-// its index), and is left so
-fn rack_words<N: kwg::Node>(
-    kwg: &kwg::Kwg<N>,
-    key: &[u8],
-    tally: &mut [u8],
-    found: &mut Vec<bites::Bites>,
-) {
-    for &tile in key {
-        tally[tile as usize] += 1;
-    }
-    found.clear();
-    let root = kwg.0[0].arc_index();
-    words_of_rack(kwg, root, tally, key.len(), &mut Vec::new(), found);
-    for &tile in key {
-        tally[tile as usize] -= 1;
-    }
+// a run of the dawg's arcs a search is inside: the arc it is at, whether the
+// word is still its first, and what is done of that arc
+struct RackRun {
+    p: i32,
+    first: bool,
+    step: RackStep,
 }
 
-// find the words that use all the tiles a tally holds: from p, a run of the
-// dawg's arcs, with left tiles still to place and the word so far
+enum RackStep {
+    Reached,
+    Placed,
+    Joined,
+}
+
+// find the words that use all the tiles a tally holds (a tile's count at its
+// index), left of them, and with joined, two words end to end; the tally is
+// left as it was
 fn words_of_rack<N: kwg::Node>(
     kwg: &kwg::Kwg<N>,
-    mut p: i32,
-    tally: &mut [u8],
-    left: usize,
-    word: &mut Vec<u8>,
+    joined: bool,
+    tally: &mut [u32],
+    mut left: usize,
     found: &mut Vec<bites::Bites>,
 ) {
-    if p <= 0 {
-        return;
-    }
-    loop {
-        let node = kwg.0[(p).cast_unsigned() as usize];
+    let root = kwg.0[0].arc_index();
+    let begin = |p, first| {
+        (p > 0).then_some(RackRun {
+            p,
+            first,
+            step: RackStep::Reached,
+        })
+    };
+    let mut word = Vec::new();
+    let mut runs = Vec::new();
+    runs.extend(begin(root, true));
+    while let Some(run) = runs.last_mut() {
+        let node = kwg.0[(run.p).cast_unsigned() as usize];
         let tile = node.tile() as usize;
-        if tally.get(tile).is_some_and(|&n| n > 0) {
-            tally[tile] -= 1;
-            word.push(tile as u8);
-            if left == 1 {
-                if node.accepts() {
+        match run.step {
+            RackStep::Reached if left > 0 && tally.get(tile).is_some_and(|&n| n > 0) => {
+                run.step = RackStep::Placed;
+                tally[tile] -= 1;
+                left -= 1;
+                word.push(tile as u8);
+                if left > 0 {
+                    let first = run.first;
+                    runs.extend(begin(node.arc_index(), first));
+                } else if node.accepts() {
                     found.push(word[..].into());
                 }
-            } else {
-                words_of_rack(kwg, node.arc_index(), tally, left - 1, word, found);
+                continue;
             }
-            word.pop();
-            tally[tile] += 1;
+            RackStep::Reached => {}
+            RackStep::Placed => {
+                run.step = RackStep::Joined;
+                if joined && left > 0 && run.first && node.accepts() {
+                    runs.extend(begin(root, false));
+                }
+                continue;
+            }
+            RackStep::Joined => {
+                word.pop();
+                left += 1;
+                tally[tile] += 1;
+            }
         }
         if node.is_end() {
-            return;
+            runs.pop();
+        } else {
+            run.p += 1;
+            run.step = RackStep::Reached;
         }
-        p += 1;
     }
 }
 
@@ -566,27 +585,22 @@ fn study_rack_words<N: kwg::Node>(
     kwg: &kwg::Kwg<N>,
     rules: &game_config::GameRules,
     key: &[u8],
-    (tally, spelled): (&mut [u8], &mut Vec<u8>),
+    (tally, spelled): (&mut [u32], &mut Vec<u8>),
     found: &mut Vec<bites::Bites>,
 ) {
+    found.clear();
+    tally.fill(0);
+    for &tile in key {
+        tally[tile as usize] += 1;
+    }
     match rules {
-        game_config::GameRules::Classic => rack_words(kwg, key, tally, found),
+        game_config::GameRules::Classic => words_of_rack(kwg, false, tally, key.len(), found),
         game_config::GameRules::Woadwage => {
-            found.clear();
-            for &tile in key {
-                tally[tile as usize] += 1;
-            }
-            spelled.clear();
-            let root = kwg.0[0].arc_index();
-            joined_words_of_rack(kwg, (root, true), tally, key.len(), spelled, found);
-            for &tile in key {
-                tally[tile as usize] -= 1;
-            }
+            words_of_rack(kwg, true, tally, key.len(), found);
             found.sort_unstable();
             found.dedup();
         }
         game_config::GameRules::Jumbled => {
-            found.clear();
             spelled.clear();
             spelled.extend_from_slice(key);
             if lexicon_holds(kwg, false, spelled) {
@@ -594,94 +608,60 @@ fn study_rack_words<N: kwg::Node>(
             }
         }
         game_config::GameRules::JumbledWoadwage => {
-            found.clear();
-            for &tile in key {
-                tally[tile as usize] += 1;
-            }
             spelled.clear();
             spelled.extend_from_slice(key);
-            let held = lexicon_holds(kwg, false, spelled)
-                || splits_in_two(kwg, kwg.0[0].arc_index(), tally, key.len(), spelled);
-            for &tile in key {
-                tally[tile as usize] -= 1;
-            }
-            if held {
+            if lexicon_holds(kwg, false, spelled) || splits_in_two(kwg, tally, key.len(), spelled) {
                 found.push(key.into());
             }
         }
     }
 }
 
-fn joined_words_of_rack<N: kwg::Node>(
-    kwg: &kwg::Kwg<N>,
-    (mut p, first): (i32, bool),
-    tally: &mut [u8],
-    left: usize,
-    word: &mut Vec<u8>,
-    found: &mut Vec<bites::Bites>,
-) {
-    if p <= 0 {
-        return;
-    }
-    loop {
-        let node = kwg.0[(p).cast_unsigned() as usize];
-        let tile = node.tile() as usize;
-        if tally.get(tile).is_some_and(|&n| n > 0) {
-            tally[tile] -= 1;
-            word.push(tile as u8);
-            if left == 1 {
-                if node.accepts() {
-                    found.push(word[..].into());
-                }
-            } else {
-                joined_words_of_rack(kwg, (node.arc_index(), first), tally, left - 1, word, found);
-                if first && node.accepts() {
-                    let root = kwg.0[0].arc_index();
-                    joined_words_of_rack(kwg, (root, false), tally, left - 1, word, found);
-                }
-            }
-            word.pop();
-            tally[tile] += 1;
-        }
-        if node.is_end() {
-            return;
-        }
-        p += 1;
-    }
-}
-
+// whether the tiles a tally holds, left of them, are two words' tiles
 fn splits_in_two<N: kwg::Node>(
     kwg: &kwg::Kwg<N>,
-    mut p: i32,
-    tally: &mut [u8],
-    left: usize,
+    tally: &mut [u32],
+    mut left: usize,
     rest: &mut Vec<u8>,
 ) -> bool {
-    if p <= 0 || left < 2 {
-        return false;
+    // the runs begun, each at an arc, and whether its tile is placed
+    let mut runs = Vec::new();
+    let root = kwg.0[0].arc_index();
+    if root > 0 {
+        runs.push((root, false));
     }
-    loop {
-        let node = kwg.0[(p).cast_unsigned() as usize];
+    while let Some((p, placed)) = runs.last_mut() {
+        let node = kwg.0[(*p).cast_unsigned() as usize];
         let tile = node.tile() as usize;
-        if tally.get(tile).is_some_and(|&n| n > 0) {
+        if *placed {
+            left += 1;
+            tally[tile] += 1;
+        } else if left > 1 && tally.get(tile).is_some_and(|&n| n > 0) {
+            *placed = true;
+            left -= 1;
             tally[tile] -= 1;
-            let found = node.accepts() && {
+            if node.accepts() {
                 rest.clear();
                 for (t, &n) in tally.iter().enumerate() {
                     rest.extend(std::iter::repeat_n(t as u8, n as usize));
                 }
-                lexicon_holds(kwg, false, rest)
-            } || splits_in_two(kwg, node.arc_index(), tally, left - 1, rest);
-            tally[tile] += 1;
-            if found {
-                return true;
+                if lexicon_holds(kwg, false, rest) {
+                    return true;
+                }
             }
+            if node.arc_index() > 0 {
+                runs.push((node.arc_index(), false));
+            }
+            continue;
         }
         if node.is_end() {
-            return false;
+            runs.pop();
+        } else {
+            *p += 1;
+            *placed = false;
         }
-        p += 1;
     }
+    false
 }
 
 // make four study lists from a playability run's word file, ranked by count,
@@ -715,6 +695,7 @@ fn study_lists<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         )?;
         csv_out.serialize((size, name, words, games, wins))?;
     }
+    csv_out.flush()?;
     let secs = t0.elapsed().as_secs();
     writeln!(
         boxed_stdout_or_stderr(),
@@ -802,7 +783,7 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     }
     racks.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut lists = Vec::<(usize, &'static str, fash::MyHashSet<bites::Bites>)>::new();
-    let mut tally = vec![0u8; alphabet.len() as usize];
+    let mut tally = vec![0u32; alphabet.len() as usize];
     let mut spelled = Vec::new();
     for &size in sizes {
         let mut known = fash::MyHashSet::<bites::Bites>::default();
@@ -2795,7 +2776,7 @@ mod tests {
         ] {
             std::fs::write(&path, file).unwrap();
             let kwg = kwg::kbwg_from_bytes_alloc(kwg_bytes.to_vec(), false).unwrap();
-            let mut tally = vec![0u8; game_config.alphabet().len() as usize];
+            let mut tally = vec![0u32; game_config.alphabet().len() as usize];
             let (mut found, mut spelled) = (Vec::new(), Vec::new());
             let mut key = vec![1u8, 5, 20];
             study_rack_words(
@@ -2841,7 +2822,6 @@ mod tests {
                 );
                 assert!(!found.contains(joined), "{rules}");
             }
-            assert!(tally.iter().all(|&n| n == 0), "{rules}");
             let study = |game_config: game_config::GameConfig| {
                 study_results(
                     game_config,
