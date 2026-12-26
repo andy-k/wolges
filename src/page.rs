@@ -172,6 +172,7 @@ pub struct Page<K: PageKind> {
     inferences: std::sync::Mutex<Inferences>,
     threats: std::sync::Mutex<ThreatsMade<K>>,
     sims: std::sync::Mutex<Sims<K>>,
+    endgames: std::sync::Mutex<Endgames<K>>,
     shortlists: std::sync::Mutex<Shortlists<K>>,
 }
 
@@ -226,6 +227,7 @@ impl<K: PageKind> Page<K> {
             inferences: Default::default(),
             threats: Default::default(),
             sims: Default::default(),
+            endgames: Default::default(),
             shortlists: Default::default(),
         })
     }
@@ -472,6 +474,22 @@ impl<K: PageKind> CachedRules<K> {
                 Ok(movegen)
             }
             None => Ok(K::Moves::new_in(&self.game_config)),
+        }
+    }
+
+    // own_generator's, one made within memory (none: no limit): none where it
+    // has no room
+    fn own_generator_within(
+        &self,
+        memory: Option<endgame::MemoryLimit>,
+    ) -> Result<Option<K::Moves>, String> {
+        let free = self.movegens.lock().map_err(err_to_str)?.pop();
+        match free {
+            Some(mut movegen) => {
+                movegen.reset_for_another_kwg();
+                Ok(Some(movegen))
+            }
+            None => Ok(K::Moves::new_within(&self.game_config, memory)),
         }
     }
 
@@ -1286,6 +1304,23 @@ fn pruned_kwg<K: PageKind>(
     Ok(graph)
 }
 
+// pruned_kwg's graph with its run letters, each growth of the prune, the
+// build, the graph, and the run letters taken only within memory: none where
+// it has not room for the prune or the graph, and no run letters where it has
+// not room for them (whatever it took let go). Nothing of the prune is kept
+// past it
+fn pruned_kwg_within<K: PageKind>(
+    game_config: &CachedRules<K>,
+    board_tiles: &[u8],
+    lexicon: &CachedKwg,
+    memory: &endgame::MemoryLimit,
+) -> Result<Option<kwg::RunGraph<kwg::Node24>>, String> {
+    Ok(
+        pruned_graph_within(game_config, board_tiles, lexicon, memory)?
+            .map(|graph| kwg::RunGraph::new_if(graph, |bytes| memory.has_room(bytes))),
+    )
+}
+
 // pruned_kwg_within's graph, with no run letters
 fn pruned_graph_within<K: PageKind>(
     game_config: &CachedRules<K>,
@@ -1549,6 +1584,20 @@ fn decode_json_play(play: &kibitzer::JsonPlay) -> Result<movegen::Play, String> 
         }
     }
     Ok(play.into())
+}
+
+fn decode_root_plays(
+    requested: &[kibitzer::JsonPlay],
+    field: &str,
+) -> Result<Vec<movegen::Play>, String> {
+    let mut plays = Vec::new();
+    plays
+        .try_reserve_exact(requested.len())
+        .map_err(|_| OUT_OF_MEMORY)?;
+    for (i, play) in requested.iter().enumerate() {
+        plays.push(decode_json_play(play).map_err(|err| format!("{field}[{i}]: {err}"))?);
+    }
+    Ok(plays)
 }
 
 // a cap of these bytes over a page of so many: the page's where it has grown
@@ -2062,6 +2111,24 @@ impl<K: PageKind> Page<K> {
         })
         .map_err(err_to_str)
     }
+}
+
+// tiles known to be on the opponent's rack (a request's field what): no more
+// than that rack holds, all among the tiles unseen (a tally)
+fn check_known(
+    what: &str,
+    known: &[u8],
+    opponent_rack: usize,
+    unseen: &[u8],
+) -> Result<(), String> {
+    opponent::check_known(
+        format_args!("{what}"),
+        known,
+        opponent_rack,
+        unseen,
+        &mut Vec::new(),
+    )
+    .map_err(wolges_err)
 }
 
 // the fields that say what is known of the opponent's rack, as the library
@@ -2689,6 +2756,18 @@ impl<K: PageKind> Shortlist<K> {
             .get(id as usize)
             .ok_or_else(|| format!("shortlist move {id}: none such"))
     }
+}
+
+fn copy_plays<K: PageKind>(shared: &Shared<K>, ids: &[u32]) -> Result<Vec<movegen::Play>, String> {
+    let shortlist = shared.lock().map_err(err_to_str)?;
+    let mut plays = Vec::new();
+    plays
+        .try_reserve_exact(ids.len())
+        .map_err(|_| OUT_OF_MEMORY)?;
+    for &id in ids {
+        plays.push(shortlist.play(id)?.clone());
+    }
+    Ok(plays)
 }
 
 impl<K: PageKind> Page<K> {
@@ -3695,6 +3774,10 @@ impl<K: PageKind> Page<K> {
     }
 }
 
+const STANDING_ABSENT: u8 = 0;
+const STANDING_RUNNING: u8 = 1;
+const STANDING_PAUSED: u8 = 2;
+
 // what a change does to each play given
 pub enum SimChange {
     Add,
@@ -4064,12 +4147,2221 @@ impl<K: PageKind> Page<K> {
     }
 }
 
+// endgame_new: a position (rack, board, lexicon, rules, each player's score in
+// points, the player to move, and the scoreless turns and the passes in a row
+// so far), and the most memory the page may hold while it solves, in MiB. With
+// none (null), the solver's table grows until the page refuses it more; a
+// caller whose page may be refused sooner than it can cope with (a phone's
+// browser) gives one. With a tile in the bag the rack is full and the position
+// holds the tiles known to be on the opponent's rack ([] for none); with two
+// or more, the model and the exchanges below are the position's too
+#[derive(serde::Deserialize)]
+struct EndgameNewRequest {
+    #[serde(deserialize_with = "nullable")]
+    shortlist: Option<u32>,
+    #[serde(deserialize_with = "nullable")]
+    root_ids: Option<Vec<u32>>,
+    rack: Vec<u8>,
+    #[serde(rename = "board")]
+    board_tiles: Vec<Vec<i8>>,
+    lexicon: String,
+    rules: String,
+    scores: Vec<i32>,
+    turn: u8,
+    zero_turns: u16,
+    pass_turns: u16,
+    known: Vec<u8>,
+    #[serde(deserialize_with = "nullable")]
+    max_memory_mb: Option<usize>,
+    #[serde(deserialize_with = "nullable")]
+    root_moves: Option<Vec<kibitzer::JsonPlay>>,
+    // the solver's table from the start, in MiB (none or 0: it grows from one
+    // bucket), held to half of max_memory_mb, as a growing table holds its old
+    // buckets beside the new ones
+    #[serde(deserialize_with = "nullable")]
+    reserve_mb: Option<usize>,
+    // the lexicon is already this board's prune (build_kbwg's), taken as it
+    // is: never pruned again
+    pruned: bool,
+    // with a tile in the bag: what each player knows once the first move is
+    // made ("info_sets", "determinized", "random_draws", "adversarial", or
+    // "cooperative", wolges's PegModel; no default), and with two tiles or
+    // more the exchanges each player has made
+    #[serde(deserialize_with = "nullable")]
+    model: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    exchanges: Option<[i16; 2]>,
+    // with a tile in the bag, how many tiles the mover holds more than rack,
+    // which no one knows, taken off the tiles the mover cannot see as the
+    // opponent's are (0: the rack is full)
+    mover_unknown: usize,
+    // an endgame whose table this one takes, and its graph when this board
+    // holds every tile of its board, the bag empty or not in either
+    #[serde(deserialize_with = "nullable")]
+    warm_from: Option<u32>,
+    // with two tiles or more in the bag, part k of n: the search values only
+    // the splits whose index is k mod n, so n endgames (a page's workers), one
+    // a part, value every split between them once; each candidate's draws of
+    // all n, weighed by their counts, are the whole search's
+    #[serde(deserialize_with = "nullable")]
+    part: Option<[usize; 2]>,
+    // with two tiles or more in the bag, whether the search's early passes
+    // value every move fast by its equity where a line still leaves tiles in
+    // the bag (each such value an estimate, the answer then not exact), later
+    // passes refining them to exact; off unless asked
+    estimates: bool,
+    #[serde(deserialize_with = "nullable")]
+    cuts: Option<bool>,
+}
+
+// endgame_step: at most this many milliseconds (none: no limit); 0 reads the
+// last answer. With an empty bag, first_moves_ms asks for every first move's
+// value too, on the table the steps kept, in at most that many milliseconds
+// more. With two tiles or more in the bag, draws_of asks for the draws of the
+// candidate it names (DrawsOf). brief asks for the answer's state alone: no
+// candidates, draws, tiles, or line, unless draws_of or candidates_range asks.
+// candidates_range [from, to] gives only the candidates from the first to
+// before the second (each past the last read as the last) and
+// candidates_total, how many there are in all, and the candidate draws_of
+// names, when it is not among them, as drawn; the search is the same
+#[derive(serde::Deserialize)]
+struct EndgameStepRequest {
+    #[serde(deserialize_with = "nullable")]
+    ms: Option<f64>,
+    #[serde(deserialize_with = "nullable")]
+    priority: Option<Vec<kibitzer::JsonPlay>>,
+    #[serde(deserialize_with = "nullable")]
+    first_moves_ms: Option<f64>,
+    #[serde(deserialize_with = "nullable")]
+    draws_of: Option<DrawsOf>,
+    // with draws_of, its rows from the first given to before the second
+    #[serde(deserialize_with = "nullable")]
+    draws_range: Option<[usize; 2]>,
+    // with draws_of, each row's drawn from the first given to before the
+    // second
+    #[serde(deserialize_with = "nullable")]
+    drawn_range: Option<[usize; 2]>,
+    #[serde(deserialize_with = "nullable")]
+    candidates_range: Option<[usize; 2]>,
+    brief: bool,
+}
+
+// the candidate draws_of names, as read before the step's solve: its index, or
+// its play with the id or the JSON that named it
+enum DrawsNamed {
+    Index(usize),
+    Id(u32, movegen::Play),
+    Play(String, movegen::Play),
+}
+
+// the candidate draws_of names, by one of these
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum DrawsOf {
+    // its index in the answer's candidates
+    Index(usize),
+    Id { id: u32 },
+    // its play, as a candidate's play reads
+    Play(kibitzer::JsonPlay),
+}
+
+// endgame_step's answer with only some of its candidates, the count of all,
+// and the candidate draws_of names when it is not among them
+#[derive(serde::Serialize)]
+struct EndgamePage<'a> {
+    #[serde(flatten)]
+    answer: &'a EndgameAnswer,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidates_total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drawn: Option<EndgameDrawn>,
+}
+
+// a candidate with its draws, outside the candidates a page lists, and its
+// index in them all
+#[derive(serde::Serialize)]
+struct EndgameDrawn {
+    index: usize,
+    #[serde(flatten)]
+    candidate: EndgameCandidate,
+}
+
+// an answer as JSON with only the candidates it holds in the range, the list
+// kept whole
+fn page_json(answer: &mut EndgameAnswer, range: [usize; 2]) -> Result<String, String> {
+    let mut all = answer.candidates.take();
+    let total = all.as_ref().map(Vec::len);
+    let [from, to] = range.map(|at| at.min(total.unwrap_or(0)));
+    let to = to.max(from);
+    let after = all.as_mut().map(|all| all.split_off(to));
+    answer.candidates = all.as_mut().map(|all| all.split_off(from));
+    let json = serde_json::to_string(&EndgamePage {
+        answer,
+        candidates_total: total,
+        drawn: None,
+    });
+    if let (Some(all), Some(shown), Some(after)) = (&mut all, answer.candidates.take(), after) {
+        all.extend(shown);
+        all.extend(after);
+    }
+    answer.candidates = all;
+    json.map_err(err_to_str)
+}
+
+// endgame_step's answer when brief: its fields of the state, as they are
+#[derive(serde::Serialize)]
+struct EndgameBrief<'a> {
+    bag: usize,
+    steps: u64,
+    nodes: u64,
+    exact: bool,
+    play: &'a Option<kibitzer::JsonPlay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<f64>,
+    spread: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth: Option<i8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    win: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endgames: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moves: Option<[usize; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth_in_progress: Option<Option<i8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    part: Option<[usize; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    out_of_memory_in: Option<&'static str>,
+    stopped: Option<&'static str>,
+}
+
+// a ply of an endgame's line: the play, and its mover's gain on the other from
+// there to the game's end, in points
+#[derive(serde::Serialize)]
+struct EndgamePly {
+    play: kibitzer::JsonPlay,
+    value: f64,
+}
+
+// tiles the bag may hold: the deals that give them, the play's gain if they
+// are the bag's, in points, and its chance to win then; with the random_draws
+// model, the tiles the play then draws, each draw with the same (drawn: its
+// deals within the set, its gain, its chance)
+#[derive(serde::Serialize)]
+struct EndgameBagDraw {
+    tiles: Vec<u8>,
+    #[serde(serialize_with = "exact_count")]
+    count: endgame::BigInt,
+    value: f64,
+    win: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    drawn: Vec<EndgameBagDraw>,
+    // of a set under draws_of: how many draws its whole drawn holds
+    // (drawn_range pages them)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drawn_total: Option<usize>,
+}
+
+// a play the search valued: the share of the deals it wins (a tie counted
+// half; with an empty bag, 1, a half, or 0 by the lead it ends with) and its
+// mean gain, in points; with one tile in the bag, its gain for each tile the
+// bag may be; with two or more, for each set it may hold; and whether its
+// value is exact
+#[derive(serde::Serialize)]
+struct EndgameCandidate {
+    play: kibitzer::JsonPlay,
+    win: Option<f64>,
+    value: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draws: Option<Vec<EndgameBagDraw>>,
+    // with two or more in the bag, the deals its draws count
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "exact_count_of"
+    )]
+    deals: Option<endgame::BigInt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    won: Option<Option<f64>>, // of those, the deals won, a tie counted half
+    // with two or more in the bag, the bag orders, the orders the bag may be
+    // drawn in over those deals (EndgameSolver's PegBagProgress::bag_orders),
+    // and of those, the bag orders it wins, a tie counted half (null until
+    // valued)
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "exact_count_of"
+    )]
+    bag_orders: Option<endgame::BigInt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bag_orders_won: Option<Option<f64>>,
+    // under a reply model (adversarial, cooperative), both walked at once: of
+    // the bag orders, those it wins under each, a tie counted half (null until
+    // valued)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bag_orders_won_adversarial: Option<Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bag_orders_won_cooperative: Option<Option<f64>>,
+    // those orders as the exact whole numbers they are twice (a win two, a tie
+    // one), null until valued
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "exact_count_of_valued"
+    )]
+    bag_orders_won_adversarial_halves: Option<Option<endgame::BigInt>>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "exact_count_of_valued"
+    )]
+    bag_orders_won_cooperative_halves: Option<Option<endgame::BigInt>>,
+    // with draws_of: the rows its whole draws hold (draws_range pages them)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draws_total: Option<usize>,
+    exact: bool,
+    // the bag search stopped valuing it once it could not win as often as the
+    // best, or as often but by no more: win is then its most, value null
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
+}
+
+// a count written as the exact number it is
+fn exact_count<S: serde::Serializer>(
+    count: &endgame::BigInt,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match count.to_i128() {
+        Some(count) => serializer.serialize_i128(count),
+        None => exact_count_wide(count, serializer),
+    }
+}
+
+#[cold]
+fn exact_count_wide<S: serde::Serializer>(
+    count: &endgame::BigInt,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    serde_json::value::RawValue::from_string(count.to_string())
+        .map_err(serde::ser::Error::custom)?
+        .serialize(serializer)
+}
+
+fn exact_count_of<S: serde::Serializer>(
+    count: &Option<endgame::BigInt>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match count {
+        Some(count) => exact_count(count, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
+fn exact_count_of_valued<S: serde::Serializer>(
+    count: &Option<Option<endgame::BigInt>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match count {
+        Some(Some(count)) => exact_count(count, serializer),
+        _ => serializer.serialize_none(),
+    }
+}
+
+// a move's splits with two or more in the bag, as the page reads them, each
+// with the draws the move makes there where the model has them
+fn bag_draws(
+    rows: endgame::PegBagRows,
+    lead: f64,
+    drawn_range: Option<[usize; 2]>,
+) -> Vec<EndgameBagDraw> {
+    (rows.hypotheses.into_iter().zip(rows.wins).zip(rows.draws))
+        .map(|(((tiles, count, margin), win), draws)| {
+            let total = draws.len();
+            let [from, to] = drawn_range.unwrap_or([0, total]).map(|at| at.min(total));
+            EndgameBagDraw {
+                tiles,
+                count,
+                value: points(margin) - lead,
+                win,
+                drawn: (draws.into_iter())
+                    .skip(from)
+                    .take(to.saturating_sub(from))
+                    .map(|draw| EndgameBagDraw {
+                        tiles: draw.tiles,
+                        count: draw.ways,
+                        value: points(draw.margin) - lead,
+                        win: draw.win,
+                        drawn: Vec::new(),
+                        drawn_total: None,
+                    })
+                    .collect(),
+                drawn_total: Some(total),
+            }
+        })
+        .collect()
+}
+
+// endgame_step's answer: the bag's tiles, the steps that solved and the nodes
+// they searched, whether the answer is the endgame's own (the solve finished),
+// the play to make and its gain for the side to move to the game's end (none
+// before a step solved), and the lead it then ends with, in points; with an
+// empty bag the depth searched and the line; with tiles in it the share of the
+// deals the play wins, the endgames searched, the moves its pass has valued of
+// all it values, and the gain for each tile the bag may be (one tile), or
+// every play valued, best first, each with its deals (two or more: a play's
+// draws, the best's too, come by draws_of)
+#[derive(serde::Serialize)]
+struct EndgameAnswer {
+    bag: usize,
+    steps: u64,
+    nodes: u64,
+    exact: bool,
+    play: Option<kibitzer::JsonPlay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<f64>,
+    spread: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth: Option<i8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<Vec<EndgamePly>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    win: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidates: Option<Vec<EndgameCandidate>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endgames: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moves: Option<[usize; 2]>,
+    // with tiles in the bag, the depth of the pass under way, which moves
+    // counts (127 for a pass to the end); null before the search began and
+    // once it is done
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth_in_progress: Option<Option<i8>>,
+    // the part of the search it is, k of n (endgame_new's part)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    part: Option<[usize; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    out_of_memory_in: Option<&'static str>,
+    stopped: Option<&'static str>, // "time" or "memory": what stopped it short
+}
+
+// what stopped a step's search short of the game's end, none if nothing did
+fn stopped_by(exact: bool, out_of_memory: bool) -> Option<&'static str> {
+    if exact {
+        None
+    } else if out_of_memory {
+        Some("memory")
+    } else {
+        Some("time")
+    }
+}
+
+// an endgame a caller steps and frees: its rules and its own word graph, of
+// the lexicon's words its board can still take, as wolges's endgame command
+// prunes its graph (each held here at one address, for the solver's table to
+// be given back to, so the lexicon's name may be evicted while it lives), the
+// position (the board, the side to move's rack, the tiles it cannot see with
+// each one's count, how many are in the bag, the player to move, its lead in
+// millipoints, and the passes and scoreless turns before it), the memory cap,
+// the solver's table between steps, with tiles in the bag the search so far
+// (one tile's, or two or more's), and the last answer
+struct Endgame<K: PageKind> {
+    shortlist: Option<Shared<K>>,
+    priority: Option<std::sync::Arc<[movegen::Play]>>,
+    game_config: std::sync::Arc<CachedRules<K>>,
+    kwg: std::sync::Arc<EndgameGraph>, // with its run letters, found as it was made
+    lexicon: String,                   // the lexicon its graph was pruned from
+    rules: String,                     // and the rules it was asked of
+    board_tiles: Vec<u8>,
+    rack: Vec<u8>,
+    unseen: Vec<u8>,
+    in_bag: bool,
+    bag: usize,
+    peg_bag: Option<endgame::PegBagProgress<true>>,
+    root_moves: Option<endgame::RootMoves>,
+    root_plays: Vec<movegen::Play>, // an empty bag's root moves, made at its first change
+    steered: Vec<(movegen::Play, u8)>, // those not running
+    running: Option<Option<endgame::RootMoves>>, // the rest, once one is not: none if none
+    keep_first_moves: bool,
+    turn: u8,
+    lead: i32,
+    scores: [i32; 2], // each player's, in points, as endgame_new took them
+    pass_turns: u16,
+    zero_turns: u16,
+    max_memory: Option<usize>,
+    page: fn() -> usize, // the page's memory, which the cap is at least
+    reserve: usize,      // the table's bytes a first step reserves, 0 for none
+    table: Option<endgame::KeptTable>,
+    // the solver earlier steps kept, taken apart from what it borrows
+    solver: Option<endgame::KeptSolver<kwg::Node24, K::Moves, true>>,
+    finished: Option<(i8, equity::Equity)>, // an empty bag's deepest pass done, its value
+    nodes: u64,                             // the nodes an empty bag's steps searched
+    answer: EndgameAnswer,
+    orders: Vec<endgame::PegOrderResults>, // walked since the last step
+}
+
+impl EndgameAnswer {
+    // whether an empty bag's answer gives way to a later step's: the step's is
+    // exact, or deeper, or at its depth worth more (a play the step proved
+    // better); a step deepens on from the depth the steps before it finished,
+    // and one stopped in its first pass answers from that depth
+    fn gives_way_to(&self, step: &EndgameAnswer) -> bool {
+        self.play.is_none()
+            || step.exact
+            || step.depth > self.depth
+            || (step.depth == self.depth && step.value > self.value)
+    }
+
+    // a later step's answer taken when this one gives way to it, always with a
+    // tile in the bag (its search resumes, so its answer only deepens); the
+    // depth never falls, as an exact answer may come from a shallower search
+    // than one before it, the table holding what that one finished. Otherwise
+    // only its counts of steps and nodes are taken
+    fn take(&mut self, step: EndgameAnswer, in_bag: bool) {
+        if in_bag || self.gives_way_to(&step) {
+            let depth = step.depth.max(self.depth);
+            *self = EndgameAnswer { depth, ..step };
+        } else {
+            self.steps = step.steps;
+            self.nodes = step.nodes;
+        }
+    }
+}
+
+// the endgames made, by handle; a handle is never used twice
+type Endgames<K> = Made<Endgame<K>>;
+
+fn no_endgame(handle: u32) -> String {
+    format!("endgame {handle}: none such, or freed")
+}
+
+fn points(equity: equity::Equity) -> f64 {
+    equity.raw() as f64 / equity::SCALE as f64
+}
+
+// an endgame's graph: the one pruned for it, with its run letters, or, where a
+// cap had not room for the prune, its lexicon's own, held as the lexicon is
+// and with none, which gives the same answers, only slower
+enum EndgameGraph {
+    Pruned(kwg::RunGraph<kwg::Node24>),
+    Lexicon(std::sync::Arc<CachedKwg>, kwg::RunBits),
+}
+
+impl EndgameGraph {
+    fn of_lexicon(lexicon: std::sync::Arc<CachedKwg>) -> Self {
+        let none = lexicon.kwg.run_bits_if(|_| false);
+        Self::Lexicon(lexicon, none)
+    }
+
+    fn kwg(&self) -> &std::sync::Arc<Kwg> {
+        match self {
+            Self::Pruned(graph) => graph.kwg(),
+            Self::Lexicon(lexicon, _) => &lexicon.kwg,
+        }
+    }
+
+    fn run_letters(&self) -> Result<kwg::RunLetters<'_>, String> {
+        match self {
+            Self::Pruned(graph) => Ok(graph.run_letters()),
+            Self::Lexicon(lexicon, none) => none.of(&lexicon.kwg).map_err(wolges_err),
+        }
+    }
+}
+
+// a step's solver: the one earlier steps kept, else one made within the step's
+// cap, none where it has no room
+macro_rules! step_solver {
+    ($endgame: expr, $vocab: expr, $memory: expr) => {
+        match $endgame.solver.take() {
+            Some(kept) => endgame::EndgameSolver::with_kept(
+                &$endgame.game_config,
+                $vocab,
+                $endgame.kwg.run_letters()?,
+                kept,
+            )
+            .map(Some),
+            None => {
+                match $endgame.game_config.own_generator_within($memory)? {
+                    Some(movegen) => endgame::EndgameSolver::<
+                        kwg::Node24,
+                        kwg::Node24,
+                        true,
+                        K::Moves,
+                    >::with_generator_within(
+                        &$endgame.game_config,
+                        $vocab,
+                        $endgame.kwg.run_letters()?,
+                        movegen,
+                        (&$endgame.game_config.no_leaves, $memory),
+                    ),
+                    None => Ok(None),
+                }
+            }
+        }
+        .map_err(wolges_err)?
+    };
+}
+
+impl<K: PageKind> Endgame<K> {
+    // the step's cap, held as memory counts it (none: no cap)
+    fn cap(&self, memory: fn() -> usize) -> Option<endgame::MemoryLimit> {
+        (self.max_memory).map(|bytes| endgame::MemoryLimit {
+            bytes: cap_bytes(bytes, (self.page)()),
+            held: memory,
+            reserved: Some(&RESERVED),
+        })
+    }
+
+    // the table's bytes a first step reserves: under a cap, no more than half
+    // the room it leaves, as a growing table holds its old buckets beside the
+    // new ones, so the reserving never passes it
+    fn reserve_in(&self, memory: fn() -> usize) -> usize {
+        self.max_memory.map_or(self.reserve, |bytes| {
+            self.reserve
+                .min(cap_bytes(bytes, (self.page)()).saturating_sub(memory()) / 2)
+        })
+    }
+
+    // a valued move's rows, of the splits from..to, valued again on the table
+    // earlier steps kept as the steps valued them, under the memory cap; or
+    // why some are missing
+    fn draws(
+        &mut self,
+        play: &movegen::Play,
+        rows: std::ops::Range<usize>,
+        clock: endgame::Clock,
+        memory: fn() -> usize,
+    ) -> Result<Result<endgame::PegBagRows, endgame::PegBagRowsMissing>, String> {
+        let cap = self.cap(memory);
+        let Some(progress) = self.peg_bag.as_mut() else {
+            return Err("draws_of: only with tiles in the bag".into());
+        };
+        let vocab = movegen::Vocab::bare(self.kwg.kwg());
+        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
+            return Ok(Err(endgame::PegBagRowsMissing::Stopped {
+                out_of_memory: true,
+            }));
+        };
+        if let Some(table) = self.table.take()
+            && solver.give_table(table).is_err()
+        {
+            return Err("endgame: its table belongs to other tables".into());
+        }
+        // shaped as a step's limits, which always have a time, but with no end
+        let limits = endgame::Limits {
+            time: Some(std::time::Duration::MAX),
+            states: None,
+            memory: cap,
+            clock: Some(clock),
+            stop: None,
+        };
+        let found = solver.peg_bag_rows(progress, play, rows, &limits);
+        self.table = Some(solver.take_table());
+        self.solver = Some(solver.into_kept());
+        found.map_err(wolges_err)
+    }
+
+    // with tiles in the bag, a play's line to the game's end for one order of
+    // the bag (EndgameSolver::peg_line), on the table earlier steps kept,
+    // under the memory cap and in at most ms on the clock (none: no limit);
+    // none where a limit stopped it, with whether the cap did, the line asked
+    // again going on where it stopped
+    fn line(
+        &mut self,
+        play: &movegen::Play,
+        order: &[u8],
+        (ms, clock): (Option<f64>, endgame::Clock),
+        memory: fn() -> usize,
+    ) -> Result<(Option<endgame::PegLine>, bool), String> {
+        let cap = self.cap(memory);
+        let Some(progress) = self.peg_bag.as_mut() else {
+            return Err("endgame_line: only with tiles in the bag".into());
+        };
+        let vocab = movegen::Vocab::bare(self.kwg.kwg());
+        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
+            return Ok((None, true));
+        };
+        if let Some(table) = self.table.take()
+            && solver.give_table(table).is_err()
+        {
+            return Err("endgame: its table belongs to other tables".into());
+        }
+        let limits = endgame::Limits {
+            time: ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.0)),
+            states: None,
+            memory: cap,
+            clock: Some(clock),
+            stop: None,
+        };
+        let found = solver.peg_line(progress, play, order, &limits);
+        self.table = Some(solver.take_table());
+        self.solver = Some(solver.into_kept());
+        match found.map_err(wolges_err)? {
+            Ok(line) => Ok((Some(line), false)),
+            Err(stop) => Ok((None, matches!(stop, endgame::Stop::Memory))),
+        }
+    }
+
+    // with tiles in the bag, a play's results over the grouped bag orders of
+    // its class at (EndgameSolver::peg_orders), walked on from those walked
+    // before since the last step, on the table earlier steps kept, under the
+    // memory cap: where they are kept (none where the cap refused the walk
+    // room), and, where a limit stopped the walk, whether the cap did
+    fn bag_orders(
+        &mut self,
+        play: &movegen::Play,
+        at: std::ops::Range<usize>,
+        clock: endgame::Clock,
+        memory: fn() -> usize,
+        time: Option<std::time::Duration>,
+    ) -> Result<(Option<usize>, Option<bool>), String> {
+        let cap = self.cap(memory);
+        let Some(progress) = self.peg_bag.as_mut() else {
+            return Err("endgame_bag_orders: only with tiles in the bag".into());
+        };
+        let vocab = movegen::Vocab::bare(self.kwg.kwg());
+        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
+            return Ok((None, Some(true)));
+        };
+        if let Some(table) = self.table.take()
+            && solver.give_table(table).is_err()
+        {
+            return Err("endgame: its table belongs to other tables".into());
+        }
+        let limits = endgame::Limits {
+            time,
+            states: None,
+            memory: cap,
+            clock: Some(clock),
+            stop: None,
+        };
+        let kept = (self.orders.iter()).position(|kept| kept.play.as_ref() == Some(play));
+        let kept = kept.unwrap_or_else(|| {
+            self.orders.push(endgame::PegOrderResults::NONE);
+            self.orders.len() - 1
+        });
+        let found = solver.peg_orders(progress, play, at, &limits, &mut self.orders[kept]);
+        self.table = Some(solver.take_table());
+        self.solver = Some(solver.into_kept());
+        match found.map_err(wolges_err)? {
+            Ok(_) => Ok((Some(kept), None)),
+            Err(stop) => Ok((Some(kept), Some(matches!(stop, endgame::Stop::Memory)))),
+        }
+    }
+
+    // the play at a place in the answer's candidates (listed's order): the
+    // moves valued, best first, then the rest
+    fn candidate(&self, index: usize) -> Option<movegen::Play> {
+        let progress = self.peg_bag.as_ref()?;
+        let valued = progress.answer_total();
+        if index < valued {
+            let found = progress.answer_moves(index..index + 1);
+            return found.first().map(|valued| valued.play.clone());
+        }
+        progress.answer_unvalued().nth(index - valued).cloned()
+    }
+
+    // with tiles in the bag, the answer's candidates at the places given, best
+    // first, from the search; with two or more, the one at the place draws
+    // names takes those draws, of so many rows
+    fn listed(
+        &self,
+        places: std::ops::Range<usize>,
+        draws: Option<(usize, Vec<EndgameBagDraw>, usize)>,
+    ) -> Vec<EndgameCandidate> {
+        let lead = points(equity::Equity::new(self.lead));
+        let Some(progress) = self.peg_bag.as_ref() else {
+            return Vec::new();
+        };
+        let (_, deals) = progress.splits();
+        let deals_f64 = deals.as_f64();
+        let bag_orders = progress.bag_orders();
+        let bag_orders_f64 = bag_orders.as_f64();
+        let replies = progress.walks_both_replies();
+        let from = places.start;
+        // the moves valued, best first, then those not yet valued, each with
+        // its win, value, and wins null
+        let valued_total = progress.answer_total();
+        // their places in the range, counted from the first of them
+        let unvalued =
+            places.start.saturating_sub(valued_total)..places.end.saturating_sub(valued_total);
+        // each valued move's bag orders won a whole or half count, rounded so
+        // from the share's sum
+        let mut listed = (progress.answer_moves(places.clone()).into_iter())
+            .map(|valued| EndgameCandidate {
+                play: (&valued.play).into(),
+                win: Some(valued.win_pct),
+                value: (valued.expected_margin).map(|margin| points(margin) - lead),
+                draws: None,
+                deals: Some(deals.clone()),
+                won: Some(Some(valued.win_pct * deals_f64)),
+                bag_orders: Some(bag_orders.clone()),
+                bag_orders_won: Some(Some((valued.win_pct * bag_orders_f64 * 2.0).round() / 2.0)),
+                bag_orders_won_adversarial: replies.then_some(
+                    (valued.adversarial_won_halves.as_ref()).map(|halves| halves.as_f64() / 2.0),
+                ),
+                bag_orders_won_cooperative: replies.then_some(
+                    (valued.cooperative_won_halves.as_ref()).map(|halves| halves.as_f64() / 2.0),
+                ),
+                bag_orders_won_adversarial_halves: replies.then_some(valued.adversarial_won_halves),
+                bag_orders_won_cooperative_halves: replies.then_some(valued.cooperative_won_halves),
+                draws_total: None,
+                exact: valued.exact,
+                cut: valued.cut,
+            })
+            .collect::<Vec<_>>();
+        let unvalued = (progress.answer_unvalued())
+            .skip(unvalued.start)
+            .take(unvalued.len());
+        listed.extend(unvalued.map(|play| EndgameCandidate {
+            play: play.into(),
+            win: None,
+            value: None,
+            draws: None,
+            deals: Some(deals.clone()),
+            won: Some(None),
+            bag_orders: Some(bag_orders.clone()),
+            bag_orders_won: Some(None),
+            bag_orders_won_adversarial: replies.then_some(None),
+            bag_orders_won_cooperative: replies.then_some(None),
+            bag_orders_won_adversarial_halves: replies.then_some(None),
+            bag_orders_won_cooperative_halves: replies.then_some(None),
+            draws_total: None,
+            exact: false,
+            cut: false,
+        }));
+        if let Some((at, draws, rows)) = draws
+            && let Some(candidate) = at.checked_sub(from).and_then(|at| listed.get_mut(at))
+        {
+            candidate.draws = Some(draws);
+            candidate.draws_total = Some(rows);
+        }
+        listed
+    }
+
+    // the answer as JSON, its candidates listed from the search with tiles in
+    // the bag (listed)
+    fn answer_json(
+        &mut self,
+        draws: Option<(usize, Vec<EndgameBagDraw>, usize)>,
+    ) -> Result<String, String> {
+        if self.peg_bag.is_none() {
+            return serde_json::to_string(&self.answer).map_err(err_to_str);
+        }
+        let listed = self.listed(0..usize::MAX, draws);
+        let kept = self.answer.candidates.replace(listed);
+        let json = serde_json::to_string(&self.answer);
+        self.answer.candidates = kept;
+        json.map_err(err_to_str)
+    }
+
+    // the answer as JSON with only its candidates in the range, and how many
+    // there are in all (as answer_json lists them); the one with the draws
+    // given comes as drawn when it is not in the range
+    fn answer_page(
+        &mut self,
+        range: [usize; 2],
+        draws: Option<(usize, Vec<EndgameBagDraw>, usize)>,
+    ) -> Result<String, String> {
+        let Some(progress) = &self.peg_bag else {
+            return page_json(&mut self.answer, range);
+        };
+        let total = progress.answer_total() + progress.answer_unvalued().count();
+        let [from, to] = range.map(|at| at.min(total));
+        let places = from..to.max(from);
+        let (inside, outside) = match draws {
+            Some(draws) if places.contains(&draws.0) => (Some(draws), None),
+            draws => (None, draws),
+        };
+        let drawn = outside.and_then(|draws| {
+            let index = draws.0;
+            let candidate = self
+                .listed(index..index.saturating_add(1), Some(draws))
+                .pop()?;
+            Some(EndgameDrawn { index, candidate })
+        });
+        let listed = self.listed(places, inside);
+        let kept = self.answer.candidates.replace(listed);
+        let json = serde_json::to_string(&EndgamePage {
+            answer: &self.answer,
+            candidates_total: Some(total),
+            drawn,
+        });
+        self.answer.candidates = kept;
+        json.map_err(err_to_str)
+    }
+
+    // the candidate draws_of names, read as far as the step's solve cannot
+    // change it, its play taken from the shortlist or decoded
+    fn draws_named(&self, draws_of: DrawsOf) -> Result<DrawsNamed, String> {
+        Ok(match draws_of {
+            DrawsOf::Index(i) => DrawsNamed::Index(i),
+            DrawsOf::Id { id } => {
+                let shared = attached(&self.shortlist)?;
+                let shortlist = shared.lock().map_err(err_to_str)?;
+                DrawsNamed::Id(id, shortlist.play(id)?.clone())
+            }
+            DrawsOf::Play(play) => {
+                let decoded = decode_json_play(&play).map_err(|e| format!("draws_of: {e}"))?;
+                DrawsNamed::Play(serde_json::to_string(&play).map_err(err_to_str)?, decoded)
+            }
+        })
+    }
+
+    // the place in the answer's candidates of the one draws_of names
+    fn place_of(&self, named: DrawsNamed) -> Result<usize, String> {
+        match named {
+            DrawsNamed::Index(i) => Ok(i),
+            DrawsNamed::Id(id, play) => self
+                .draws_place(&play)
+                .0
+                .ok_or_else(|| format!("draws_of: shortlist move {id} has no draws")),
+            DrawsNamed::Play(json, play) => {
+                let (at, total) = self.draws_place(&play);
+                at.ok_or_else(|| {
+                    format!("draws_of: {json} is no candidate of the {total} with draws")
+                })
+            }
+        }
+    }
+
+    fn draws_place(&self, play: &movegen::Play) -> (Option<usize>, usize) {
+        if let Some(progress) = self.peg_bag.as_ref() {
+            return (progress.answer_place(play), progress.answer_total());
+        }
+        (None, 0)
+    }
+
+    // the side to move's rack and the other's, by player
+    fn racks(&self) -> [Vec<u8>; 2] {
+        let mut racks = [Vec::new(), Vec::new()];
+        racks[self.turn as usize].extend_from_slice(&self.rack);
+        racks[1 - self.turn as usize].extend(
+            (0u8..)
+                .zip(&self.unseen)
+                .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
+        );
+        racks
+    }
+
+    // with an empty bag, a root move's change, as a sim's candidate's: what it
+    // was before (absent for a play that is no root move)
+    fn change_root(
+        &mut self,
+        play: &movegen::Play,
+        change: &SimChange,
+        memory: fn() -> usize,
+    ) -> Result<u8, String> {
+        if self.root_plays.is_empty() {
+            let cap = self.cap(memory);
+            let vocab = movegen::Vocab::bare(self.kwg.kwg());
+            let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
+                return Err(OUT_OF_MEMORY.into());
+            };
+            let racks = self.racks();
+            solver.init_after_scoreless_turns(
+                &self.board_tiles,
+                [&racks[0], &racks[1]],
+                self.pass_turns,
+                self.zero_turns,
+            );
+            let plays = solver.root_plays(self.turn, &mut self.root_moves);
+            self.solver = Some(solver.into_kept());
+            self.root_plays = plays.map_err(wolges_err)?.ok_or(OUT_OF_MEMORY)?;
+        }
+        if !self.root_plays.contains(play) {
+            return Ok(STANDING_ABSENT);
+        }
+        let listed = self.steered.iter().position(|(other, _)| other == play);
+        let was = listed.map_or(STANDING_RUNNING, |k| self.steered[k].1);
+        let now = match change {
+            SimChange::Add if was == STANDING_ABSENT => STANDING_RUNNING,
+            SimChange::Resume if was == STANDING_PAUSED => STANDING_RUNNING,
+            SimChange::Remove => STANDING_ABSENT,
+            SimChange::Pause if was == STANDING_RUNNING => STANDING_PAUSED,
+            _ => was,
+        };
+        match listed {
+            _ if now == was => return Ok(was),
+            Some(k) if now == STANDING_RUNNING => {
+                self.steered.remove(k);
+            }
+            Some(k) => self.steered[k].1 = now,
+            None => self.steered.push((play.clone(), now)),
+        }
+        let running = (self.root_plays.iter())
+            .filter(|play| self.steered.iter().all(|(other, _)| other != *play))
+            .cloned()
+            .collect::<Vec<_>>();
+        self.running = if self.steered.is_empty() {
+            None
+        } else if running.is_empty() {
+            Some(None)
+        } else {
+            let mut state = game_state::GameState::new(&self.game_config);
+            state.board_tiles.copy_from_slice(&self.board_tiles);
+            state.turn = self.turn;
+            state.players[self.turn as usize]
+                .rack
+                .clone_from(&self.rack);
+            state.bag.set_from_iter([]);
+            let mut taken = Taken::<PlayScoreRoom<K>>::from(&self.game_config.play_score_rooms)?;
+            Some(Some(
+                endgame::RootMoves::checked(
+                    &movegen::BoardSnapshot::new(
+                        &state.board_tiles,
+                        &self.game_config,
+                        &movegen::Vocab::bare(self.kwg.kwg()),
+                        &self.game_config.no_leaves,
+                    ),
+                    &state,
+                    running,
+                    &mut taken.ps,
+                )
+                .map_err(wolges_err)?,
+            ))
+        };
+        // the answer is searched afresh among the running moves
+        self.finished = None;
+        let a = &mut self.answer;
+        (a.play, a.value, a.exact, a.depth) = (None, None, false, Some(0));
+        a.spread = points(equity::Equity::new(self.lead));
+        a.line = Some(Vec::new());
+        self.order_paused();
+        Ok(was)
+    }
+
+    // with an empty bag, the paused moves' first-move rows taken from the
+    // answer, which they stay in as they were
+    fn paused_rows(&mut self) -> Option<Vec<EndgameCandidate>> {
+        let old = self.answer.candidates.take()?;
+        let paused = (self.steered.iter())
+            .filter(|&&(_, standing)| standing == STANDING_PAUSED)
+            .map(|(play, _)| kibitzer::JsonPlay::from(play))
+            .collect::<Vec<_>>();
+        Some(
+            old.into_iter()
+                .filter(|row| paused.contains(&row.play))
+                .collect(),
+        )
+    }
+
+    // with an empty bag, the first moves listed without the removed ones, the
+    // paused ones last
+    fn order_paused(&mut self) {
+        if self.steered.is_empty() {
+            return;
+        }
+        let Some(listed) = self.answer.candidates.as_mut() else {
+            return;
+        };
+        let standing = |row: &EndgameCandidate| {
+            (self.steered.iter())
+                .find(|(play, _)| kibitzer::JsonPlay::from(play) == row.play)
+                .map(|&(_, standing)| standing)
+        };
+        listed.retain(|row| standing(row) != Some(STANDING_ABSENT));
+        listed.sort_by_key(|row| standing(row).is_some());
+    }
+
+    // one solve of at most ms on the clock (none: no limit), on the table
+    // earlier steps kept
+    fn solve(
+        &mut self,
+        ms: Option<f64>,
+        clock: endgame::Clock,
+        memory: fn() -> usize,
+        priority: &[movegen::Play],
+    ) -> Result<(), String> {
+        // the bag orders walked go with the search they were walked on
+        self.orders.clear();
+        if matches!(self.running, Some(None)) {
+            return Ok(());
+        }
+        let cap = self.cap(memory);
+        let vocab = movegen::Vocab::bare(self.kwg.kwg());
+        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
+            self.answer.stopped = Some("memory");
+            return Ok(());
+        };
+        match self.table.take() {
+            Some(table) => {
+                if solver.give_table(table).is_err() {
+                    return Err("endgame: its table belongs to other tables".into());
+                }
+            }
+            None if self.reserve != 0 => {
+                solver.reserve_table(self.reserve_in(memory));
+            }
+            None => {}
+        }
+        let limits = endgame::Limits {
+            time: ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.0)),
+            states: None,
+            memory: cap,
+            clock: Some(clock),
+            stop: None,
+        };
+        let lead = points(equity::Equity::new(self.lead));
+        let steps = self.answer.steps + 1;
+        let answer = if let Some(progress) = self.peg_bag.as_mut() {
+            let peg = solver.resume_peg_best(progress, &limits, 1, priority);
+            let peg = peg
+                .map_err(wolges_err)
+                .and_then(|peg| peg.map_err(|unsupported| unsupported.to_string()));
+            let peg = match peg {
+                Ok(peg) => peg,
+                Err(e) => {
+                    self.table = Some(solver.take_table());
+                    self.solver = Some(solver.into_kept());
+                    return Err(e);
+                }
+            };
+            // the search's margins are the leads the game ends with; none yet
+            // when a limit stopped it before it valued a move, as before a
+            // step
+            let valued = peg.best_move.is_some();
+            let value = valued.then(|| points(peg.expected_margin) - lead);
+            let (endgames, nodes) = progress.searched();
+            let (k, n) = progress.part_of();
+            EndgameAnswer {
+                stopped: stopped_by(peg.exact, peg.out_of_memory),
+                part: (n > 1).then_some([k, n]),
+                out_of_memory_in: None,
+                bag: self.bag,
+                steps,
+                nodes,
+                exact: peg.exact,
+                play: peg.best_move.as_ref().map(Into::into),
+                value,
+                spread: lead + value.unwrap_or(0.0),
+                depth: Some(peg.depth),
+                line: None,
+                win: valued.then_some(peg.win_pct),
+                // listed from the search as a read asks (listed)
+                candidates: Some(Vec::new()),
+                endgames: Some(endgames),
+                moves: progress.moves().map(|(valued, of)| [valued, of]),
+                depth_in_progress: Some(progress.depth_under_way()),
+            }
+        } else {
+            let mut racks = [Vec::new(), Vec::new()];
+            racks[self.turn as usize].extend_from_slice(&self.rack);
+            racks[1 - self.turn as usize].extend(
+                (0u8..)
+                    .zip(&self.unseen)
+                    .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
+            );
+            solver.init_after_scoreless_turns(
+                &self.board_tiles,
+                [&racks[0], &racks[1]],
+                self.pass_turns,
+                self.zero_turns,
+            );
+            let root_moves = match &mut self.running {
+                Some(running) => running,
+                None => &mut self.root_moves,
+            };
+            let solved = match self.finished {
+                Some(finished) => {
+                    solver.solve_within_after(self.turn, &limits, finished, root_moves)
+                }
+                None => solver.solve_within(self.turn, &limits, root_moves),
+            };
+            let solved = match solved {
+                Ok(solved) => solved,
+                Err(e) => {
+                    self.table = Some(solver.take_table());
+                    self.solver = Some(solver.into_kept());
+                    return Err(wolges_err(e));
+                }
+            };
+            self.nodes += solver.searched();
+            if let Some(value) = solved.value {
+                self.finished = Some((solved.depth, value));
+            }
+            let mut line = Vec::new();
+            solver
+                .collect_pv(self.turn, &mut line, root_moves)
+                .map_err(wolges_err)?;
+            let value = solved.value.map(points);
+            EndgameAnswer {
+                stopped: stopped_by(solved.exact, solved.out_of_memory),
+                part: None,
+                out_of_memory_in: solved.out_of_memory_in_moves.then_some("moves"),
+                bag: 0,
+                steps,
+                nodes: self.nodes,
+                exact: solved.exact,
+                play: line.first().map(|(_, play)| play.into()),
+                value,
+                spread: lead + value.unwrap_or(0.0),
+                depth: Some(solved.depth),
+                line: Some(
+                    (line.iter())
+                        .map(|(value, play)| EndgamePly {
+                            play: play.into(),
+                            value: points(*value),
+                        })
+                        .collect(),
+                ),
+                win: None,
+                candidates: None,
+                endgames: None,
+                moves: None,
+                depth_in_progress: None,
+            }
+        };
+        self.table = Some(solver.take_table());
+        self.solver = Some(solver.into_kept());
+        let candidates = if self.keep_first_moves {
+            Some(self.answer.candidates.take())
+        } else if !self.in_bag && !self.steered.is_empty() {
+            Some(self.paused_rows())
+        } else {
+            None
+        };
+        self.answer.take(answer, self.in_bag);
+        if let Some(candidates) = candidates {
+            self.answer.candidates = candidates;
+        }
+        Ok(())
+    }
+
+    // with an empty bag, every first move's value, on the table the steps
+    // kept, in at most ms milliseconds, into the answer's candidates: best
+    // first, each exact once no line is cut short; one a limit stopped before
+    // its first depth is left out
+    fn value_first_moves(
+        &mut self,
+        ms: f64,
+        clock: endgame::Clock,
+        memory: fn() -> usize,
+        priority: &[movegen::Play],
+    ) -> Result<(), String> {
+        if matches!(self.running, Some(None)) {
+            return Ok(());
+        }
+        let cap = self.cap(memory);
+        let vocab = movegen::Vocab::bare(self.kwg.kwg());
+        let Some(mut solver) = step_solver!(self, &vocab, cap.clone()) else {
+            self.answer.stopped = Some("memory");
+            return Ok(());
+        };
+        match self.table.take() {
+            Some(table) => {
+                if solver.give_table(table).is_err() {
+                    return Err("endgame: its table belongs to other tables".into());
+                }
+            }
+            None if self.reserve != 0 => {
+                solver.reserve_table(self.reserve_in(memory));
+            }
+            None => {}
+        }
+        let limits = endgame::Limits {
+            time: Some(std::time::Duration::from_secs_f64(ms / 1000.0)),
+            states: None,
+            memory: cap,
+            clock: Some(clock),
+            stop: None,
+        };
+        let lead = points(equity::Equity::new(self.lead));
+        let mut racks = [Vec::new(), Vec::new()];
+        racks[self.turn as usize].extend_from_slice(&self.rack);
+        racks[1 - self.turn as usize].extend(
+            (0u8..)
+                .zip(&self.unseen)
+                .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count as usize)),
+        );
+        solver.init_after_scoreless_turns(
+            &self.board_tiles,
+            [&racks[0], &racks[1]],
+            self.pass_turns,
+            self.zero_turns,
+        );
+        let root_moves = match &mut self.running {
+            Some(running) => running,
+            None => &mut self.root_moves,
+        };
+        let valued = solver.value_first_moves(self.turn, &limits, root_moves, priority);
+        self.nodes += solver.searched();
+        self.table = Some(solver.take_table());
+        self.solver = Some(solver.into_kept());
+        let valued = valued.map_err(wolges_err)?;
+        let candidates = (valued.iter())
+            .filter_map(|first| {
+                let value = points(first.value?);
+                let spread = lead + value;
+                Some(EndgameCandidate {
+                    play: (&first.play).into(),
+                    win: Some(if spread > 0.0 {
+                        1.0
+                    } else if spread < 0.0 {
+                        0.0
+                    } else {
+                        0.5
+                    }),
+                    value: Some(value),
+                    draws: None,
+                    deals: None,
+                    won: None,
+                    bag_orders: None,
+                    bag_orders_won: None,
+                    bag_orders_won_adversarial: None,
+                    bag_orders_won_cooperative: None,
+                    bag_orders_won_adversarial_halves: None,
+                    bag_orders_won_cooperative_halves: None,
+                    draws_total: None,
+                    exact: first.exact,
+                    cut: false,
+                })
+            })
+            .collect::<Vec<_>>();
+        if self.keep_first_moves {
+            let kept = self.answer.candidates.get_or_insert_default();
+            // each kept move's place by its play's hash, made once a step
+            let hasher = fash::MyHasherDefault::default();
+            let mut place_of_hash = fash::MyHashMap::<u64, usize>::default();
+            if kept.try_reserve(candidates.len()).is_err()
+                || (place_of_hash.try_reserve(kept.len() + candidates.len())).is_err()
+            {
+                return Err(OUT_OF_MEMORY.into());
+            }
+            for (at, old) in kept.iter().enumerate() {
+                place_of_hash
+                    .entry(json_play_hash(&hasher, &old.play))
+                    .or_insert(at);
+            }
+            for candidate in candidates {
+                let hash = json_play_hash(&hasher, &candidate.play);
+                let at = match place_of_hash.get(&hash) {
+                    Some(&at) if kept[at].play == candidate.play => Some(at),
+                    // another play has its hash: it is kept if it is found
+                    Some(_) => kept.iter().position(|old| old.play == candidate.play),
+                    None => None,
+                };
+                match at {
+                    Some(at) if !kept[at].exact || candidate.exact => kept[at] = candidate,
+                    None => {
+                        place_of_hash.entry(hash).or_insert(kept.len());
+                        kept.push(candidate);
+                    }
+                    _ => {}
+                }
+            }
+            kept.sort_by(|a, b| match (b.value, a.value) {
+                (Some(b), Some(a)) => b.total_cmp(&a),
+                (b, a) => b.is_some().cmp(&a.is_some()),
+            });
+        } else {
+            let mut candidates = candidates;
+            candidates.extend(self.paused_rows().into_iter().flatten());
+            self.answer.candidates = Some(candidates);
+        }
+        self.order_paused();
+        Ok(())
+    }
+}
+
+// a refusal of wolges's root move check, naming the field the plays came in
+// (wolges names them root_moves)
+fn root_moves_refusal(err: error::BoxAnyError, field: &str) -> String {
+    let message = wolges_err(err);
+    match message.strip_prefix("root_moves") {
+        Some(rest) => format!("{field}{rest}"),
+        None => message,
+    }
+}
+
+// a play's hash by what its JSON holds, equal plays hashing alike
+fn json_play_hash(hasher: &fash::MyHasherDefault, play: &kibitzer::JsonPlay) -> u64 {
+    use std::hash::BuildHasher;
+    match play {
+        kibitzer::JsonPlay::Exchange { tiles } => hasher.hash_one((0u8, tiles)),
+        kibitzer::JsonPlay::Play {
+            down,
+            lane,
+            idx,
+            word,
+            score,
+        } => hasher.hash_one((1u8, down, lane, idx, word, score)),
+    }
+}
+
+impl<K: PageKind> Page<K> {
+    // a new endgame's handle
+    pub fn endgame_new(&self, req_str: &str) -> Result<u32, String> {
+        let (memory, page) = (self.host.held, self.host.size);
+        let req = serde_json::from_str::<EndgameNewRequest>(req_str).map_err(err_to_str)?;
+        let kwg = (self
+            .kwgs
+            .read()
+            .map_err(err_to_str)?
+            .get(&req.lexicon)
+            .cloned())
+        .ok_or("missing kwg")?;
+        let game_config = (self
+            .rules
+            .read()
+            .map_err(err_to_str)?
+            .get(&req.rules)
+            .cloned())
+        .ok_or("missing game_config")?;
+        if !kwg.fits_alphabet(game_config.alphabet().len()) {
+            return Err(format!(
+                "lexicon: has tiles the {} rules do not have",
+                error::Quoted(&req.rules)
+            ));
+        }
+        if game_config.num_players() != 2 {
+            return Err("endgame: the rules are not for two players".into());
+        }
+        let rack_size = game_config.rack_size() as usize;
+        if req.rack.is_empty() {
+            return Err("endgame: the rack is empty".into());
+        }
+        if req.rack.len() > rack_size {
+            return Err(format!(
+                "rack: max {rack_size} tiles, found {} tiles",
+                req.rack.len()
+            ));
+        }
+        let turn = req.turn as usize;
+        if turn >= 2 {
+            return Err(format!("turn: must be >= 0 and < 2, found {turn}"));
+        }
+        if req.scores.len() != 2 {
+            return Err(format!(
+                "scores: length must be 2, found {}",
+                req.scores.len()
+            ));
+        }
+        // a request's scores are points; the game keeps millipoints
+        let scores = (req.scores.iter())
+            .map(|&points| points.checked_mul(equity::SCALE))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|scores| scores[turn].checked_sub(scores[1 - turn]))
+            .ok_or_else(|| {
+                format!(
+                    "scores: each must be within {} points, and their difference too, found [{}]",
+                    i32::MAX / equity::SCALE,
+                    error::Joined(&req.scores, ", ")
+                )
+            })?;
+        // a cap past what the page can have is never reached
+        // the cap in bytes, as many as a usize holds at most (on wasm32, 4096
+        // MiB shifted would wrap to none)
+        let max_memory = req.max_memory_mb.map(|mb| mb.saturating_mul(1 << 20));
+        let limit = max_memory.map(|bytes| endgame::MemoryLimit {
+            bytes: cap_bytes(bytes, page()),
+            held: memory,
+            reserved: Some(&RESERVED),
+        });
+
+        let mut kibitzer = kibitzer::Kibitzer::new();
+        kibitzer
+            .prepare(&game_config, &req.rack, &req.board_tiles)
+            .map_err(wolges_err)?;
+        let shortlist = self.attach_shortlist(
+            req.shortlist,
+            &req.rules,
+            &kwg,
+            &kibitzer.board_tiles,
+            &req.rack,
+        )?;
+        if req.root_moves.is_some() && req.root_ids.is_some() {
+            return Err("give root_moves or root_ids, not both".into());
+        }
+        // the tiles the side to move cannot see: the other side's rack, and
+        // the bag's, if any
+        let unseen = kibitzer.available_tally.clone();
+        let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
+        // the other side holding no tiles went out, so the game is over
+        if num_unseen == 0 {
+            return Err("endgame: the other side holds no tiles, so the game is over".into());
+        }
+        let bag = num_unseen.saturating_sub(rack_size);
+        let in_bag = bag != 0;
+        if in_bag && req.rack.len() != rack_size && req.mover_unknown == 0 {
+            return Err("endgame: with a tile in the bag the rack must be full".into());
+        }
+        // with two tiles or more in the bag, what each player knows and the
+        // exchanges made are the position's too
+        let committed_exchange = bag == 1 && game_config.exchange_tile_limit() <= 1;
+        let bag_options = req.estimates || req.cuts.is_some() || req.part.is_some();
+        let bag_search = if in_bag {
+            let fields_required = bag >= 2 || committed_exchange || bag_options;
+            let model = match req.model.as_deref() {
+                Some("info_sets") => endgame::PegModel::InfoSets,
+                Some("determinized") => endgame::PegModel::Determinized,
+                Some("random_draws") => endgame::PegModel::RandomDraws,
+                Some("adversarial") => endgame::PegModel::Adversarial,
+                Some("cooperative") => endgame::PegModel::Cooperative,
+                found => {
+                    let quoted;
+                    let found: &dyn std::fmt::Display = match found {
+                        Some(found) => {
+                            quoted = error::Quoted(found);
+                            &quoted
+                        }
+                        None => &"none",
+                    };
+                    return Err(format!(
+                        "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with {bag} tiles in the bag, found {found}"
+                    ));
+                }
+            };
+            let exchanges = match req.exchanges {
+                Some(made) => made,
+                None if !fields_required => [0, 0],
+                None => {
+                    return Err(format!(
+                        "exchanges: each player's, with {bag} tiles in the bag"
+                    ));
+                }
+            };
+            if exchanges.iter().any(|&made| made < 0) {
+                return Err(format!(
+                    "exchanges: each must be >= 0, found [{}]",
+                    error::Joined(&exchanges, ", ")
+                ));
+            }
+            // the opponent's rack is full with a tile in the bag
+            check_known("known", &req.known, rack_size, &unseen)?;
+            Some((model, exchanges))
+        } else {
+            None
+        };
+        let mut rack = req.rack;
+        rack.sort_unstable();
+        let root_field = if req.root_ids.is_some() {
+            "root_ids"
+        } else {
+            "root_moves"
+        };
+        let root_plays = match (req.root_moves, req.root_ids) {
+            (Some(requested), None) => Some(decode_root_plays(&requested, "root_moves")?),
+            (None, Some(ids)) => Some(copy_plays(attached(&shortlist)?, &ids)?),
+            (None, None) => None,
+            (Some(_), Some(_)) => unreachable!("root lists already checked"),
+        };
+        let mut root_moves = if let Some(plays) = root_plays {
+            let mut state = game_state::GameState::new(&game_config);
+            state.board_tiles.copy_from_slice(&kibitzer.board_tiles);
+            state.turn = req.turn;
+            state.players[turn].rack.clone_from(&rack);
+            state.players[turn].num_exchanges =
+                bag_search.as_ref().map_or(0, |(_, made)| made[turn]);
+            state.bag.set_from_iter(std::iter::repeat_n(0, bag));
+            let mut taken = Taken::<PlayScoreRoom<K>>::from(&game_config.play_score_rooms)?;
+            Some(
+                endgame::RootMoves::checked(
+                    &movegen::BoardSnapshot::new(
+                        &state.board_tiles,
+                        &game_config,
+                        &movegen::Vocab::bare(&kwg.kwg),
+                        &game_config.no_leaves,
+                    ),
+                    &state,
+                    plays,
+                    &mut taken.ps,
+                )
+                .map_err(|err| root_moves_refusal(err, root_field))?,
+            )
+        } else {
+            None
+        };
+        let peg_bag = match bag_search {
+            Some((model, exchanges)) => {
+                // the position's splits, taken only where the cap has room for
+                // them
+                let progress = endgame::PegBagProgress::new_within(
+                    &game_config,
+                    endgame::PegBagPosition {
+                        mover: req.turn,
+                        board: kibitzer.board_tiles.clone(),
+                        mover_rack: rack.clone(),
+                        unseen_tally: unseen.clone(),
+                        bag_size: bag,
+                        score_diff: equity::Equity::new(scores),
+                        scoreless: [req.pass_turns, req.zero_turns],
+                        exchanges,
+                        model,
+                        opponent_known: req.known,
+                    },
+                    endgame::PegBagChoices {
+                        part: req.part.map_or((0, 1), |[k, n]| (k, n)),
+                        estimates: req.estimates,
+                        cuts: req.cuts != Some(false),
+                        mover_unknown: req.mover_unknown,
+                        roots: match root_moves.take() {
+                            Some(root_moves) => endgame::PegBagRoots::Only(root_moves),
+                            None => endgame::PegBagRoots::Every,
+                        },
+                    },
+                    limit.as_ref(),
+                )
+                .map_err(wolges_err)?
+                .ok_or(OUT_OF_MEMORY)?;
+                Some(progress)
+            }
+            None => None,
+        };
+        // an endgame warmed by one before it (warm_from), of the same rules
+        // and
+        // lexicon: the new one takes that one's table, which then leaves that
+        // one, whose later steps start cold, and is given over to a graph
+        // pruned anew from the lexicon's own, never that one's: a phony left
+        // on the board since lets a valid move make a word that one's prune
+        // dropped. The bag may hold tiles in either, as a search with tiles in
+        // the bag keeps what its endgames learn in the same table. Taken last,
+        // so a request refused leaves the table where it was
+        let warm = match req.warm_from {
+            None => None,
+            Some(from) => {
+                let endgames = self.endgames.lock().map_err(err_to_str)?;
+                let source = endgames
+                    .live
+                    .get(&from)
+                    .ok_or_else(|| format!("warm_from: {}", no_endgame(from)))?;
+                if source.rules != req.rules || source.lexicon != req.lexicon {
+                    return Err(format!(
+                        "warm_from: endgame {from} has other rules or another lexicon"
+                    ));
+                }
+                // the source's own game_config too: a table goes only to a
+                // solver of the very tables it was made with
+                Some((from, std::sync::Arc::clone(&source.game_config)))
+            }
+        };
+        // a graph pruned here, with its run letters; under a cap, pruned
+        // within it, and where it has not room for the prune the lexicon's own
+        // graph, whatever the prune took let go (the prune is for speed alone)
+        let pruned = |game_config: &CachedRules<K>| -> Result<_, String> {
+            // a graph pruned already is taken with its run letters, where they
+            // fit
+            if req.pruned {
+                let bits = kwg.kwg.run_bits_if(|bytes| {
+                    limit.as_ref().is_none_or(|memory| memory.has_room(bytes))
+                });
+                return Ok(std::sync::Arc::new(EndgameGraph::Lexicon(
+                    std::sync::Arc::clone(&kwg),
+                    bits,
+                )));
+            }
+            let Some(memory) = &limit else {
+                let pruned = pruned_kwg(game_config, &kibitzer.board_tiles, &kwg)?;
+                return Ok(std::sync::Arc::new(EndgameGraph::Pruned(
+                    kwg::RunGraph::new(pruned),
+                )));
+            };
+            let pruned = pruned_kwg_within(game_config, &kibitzer.board_tiles, &kwg, memory)?;
+            Ok(std::sync::Arc::new(match pruned {
+                Some(pruned) => EndgameGraph::Pruned(pruned),
+                None => EndgameGraph::of_lexicon(std::sync::Arc::clone(&kwg)),
+            }))
+        };
+        let (game_config, kwg, table) = match warm {
+            Some((from, game_config)) => {
+                let kwg = pruned(&game_config)?;
+                let table = (self
+                    .endgames
+                    .lock()
+                    .map_err(err_to_str)?
+                    .live
+                    .get_mut(&from))
+                .ok_or_else(|| format!("warm_from: {}", no_endgame(from)))?
+                .table
+                .take()
+                .map(|table| table.for_another_graph(&movegen::Vocab::bare(kwg.kwg())));
+                (game_config, kwg, table)
+            }
+            None => (
+                std::sync::Arc::clone(&game_config),
+                pruned(&game_config)?,
+                None,
+            ),
+        };
+        let reserve = (req.reserve_mb.unwrap_or(0).saturating_mul(1 << 20))
+            .min(max_memory.map_or(usize::MAX, |bytes| cap_bytes(bytes, page()) / 2));
+        let endgame = Endgame {
+            shortlist,
+            priority: None,
+            game_config,
+            kwg,
+            lexicon: req.lexicon,
+            rules: req.rules,
+            board_tiles: kibitzer.board_tiles.clone(),
+            rack,
+            unseen,
+            in_bag,
+            bag,
+            peg_bag,
+            root_moves,
+            root_plays: Vec::new(),
+            steered: Vec::new(),
+            running: None,
+            keep_first_moves: false,
+            turn: req.turn,
+            lead: scores,
+            scores: [req.scores[0], req.scores[1]],
+            pass_turns: req.pass_turns,
+            zero_turns: req.zero_turns,
+            max_memory,
+            page,
+            reserve,
+            table,
+            solver: None,
+            finished: None,
+            nodes: 0,
+            orders: Vec::new(),
+            answer: EndgameAnswer {
+                stopped: None,
+                part: req.part.filter(|&[_, n]| n > 1),
+                out_of_memory_in: None,
+                bag,
+                steps: 0,
+                nodes: 0,
+                exact: false,
+                play: None,
+                value: None,
+                spread: points(equity::Equity::new(scores)),
+                depth: Some(0),
+                line: (!in_bag).then(Vec::new),
+                win: None,
+                candidates: in_bag.then(Vec::new),
+                endgames: in_bag.then_some(0),
+                moves: None,
+                depth_in_progress: in_bag.then_some(None),
+            },
+        };
+
+        let mut endgames = self.endgames.lock().map_err(err_to_str)?;
+        let handle = endgames
+            .made
+            .checked_add(1)
+            .ok_or("too many endgames made")?;
+        endgames.made = handle;
+        endgames.live.insert(handle, endgame);
+        Ok(handle)
+    }
+
+    // order pending first plays for subsequent steps. An empty array clears
+    // it.
+    pub fn endgame_prioritize(&self, handle: u32, ids: &[u32]) -> Result<(), String> {
+        let mut endgames = self.endgames.lock().map_err(err_to_str)?;
+        let endgame = endgames
+            .live
+            .get_mut(&handle)
+            .ok_or_else(|| no_endgame(handle))?;
+        if ids.is_empty() {
+            endgame.priority = None;
+        } else {
+            let shortlist = attached(&endgame.shortlist)?;
+            endgame.priority = Some(copy_plays(shortlist, ids)?.into());
+            if endgame.bag == 0 {
+                endgame.keep_first_moves = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn endgame_change_plays(
+        &self,
+        handle: u32,
+        plays: &[movegen::Play],
+        change: SimChange,
+    ) -> Result<Vec<u8>, String> {
+        let mut endgames = self.endgames.lock().map_err(err_to_str)?;
+        let endgame = endgames
+            .live
+            .get_mut(&handle)
+            .ok_or_else(|| no_endgame(handle))?;
+        let peg_change = || match change {
+            SimChange::Add => endgame::PegBagChange::Add,
+            SimChange::Remove => endgame::PegBagChange::Remove,
+            SimChange::Pause => endgame::PegBagChange::Pause,
+            SimChange::Resume => endgame::PegBagChange::Resume,
+        };
+        let standing = |was| match was {
+            endgame::PegBagStanding::Absent => STANDING_ABSENT,
+            endgame::PegBagStanding::Running => STANDING_RUNNING,
+            endgame::PegBagStanding::Paused => STANDING_PAUSED,
+        };
+        let mut before = Vec::new();
+        before
+            .try_reserve_exact(plays.len())
+            .map_err(|_| OUT_OF_MEMORY)?;
+        for play in plays {
+            let was = if let Some(progress) = endgame.peg_bag.as_mut() {
+                standing(progress.change(play, peg_change()))
+            } else {
+                endgame.change_root(play, &change, self.host.held)?
+            };
+            before.push(was);
+        }
+        if !plays.is_empty() {
+            endgame.answer.exact = false;
+        }
+        Ok(before)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct EndgameChanged {
+    play: kibitzer::JsonPlay,
+    was: &'static str,
+}
+
+impl<K: PageKind> Page<K> {
+    pub fn endgame_change(
+        &self,
+        handle: u32,
+        plays_str: &str,
+        change: SimChange,
+    ) -> Result<String, String> {
+        let requested =
+            serde_json::from_str::<Vec<kibitzer::JsonPlay>>(plays_str).map_err(err_to_str)?;
+        let plays = decode_root_plays(&requested, "plays")?;
+        let before = self.endgame_change_plays(handle, &plays, change)?;
+        let answer = (plays.iter().zip(before))
+            .map(|(play, was)| EndgameChanged {
+                play: play.into(),
+                was: ["absent", "running", "paused"][was as usize],
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_string(&answer).map_err(err_to_str)
+    }
+
+    pub fn endgame_change_ids(
+        &self,
+        handle: u32,
+        ids: &[u32],
+        change: SimChange,
+    ) -> Result<Vec<u8>, String> {
+        let plays = {
+            let endgames = self.endgames.lock().map_err(err_to_str)?;
+            let endgame = endgames
+                .live
+                .get(&handle)
+                .ok_or_else(|| no_endgame(handle))?;
+            copy_plays(attached(&endgame.shortlist)?, ids)?
+        };
+        self.endgame_change_plays(handle, &plays, change)
+    }
+
+    // a step of an endgame, as EndgameAnswer
+    pub fn endgame_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        let (clock, memory) = (self.host.clock, self.host.held);
+        let req = serde_json::from_str::<EndgameStepRequest>(req_str).map_err(err_to_str)?;
+        let ms = match req.ms {
+            Some(ms) if ms >= 0.0 && ms.is_finite() => Some(ms),
+            Some(ms) => return Err(format!("ms: {ms} is not a time to run")),
+            None => None,
+        };
+        let mut endgames = self.endgames.lock().map_err(err_to_str)?;
+        let endgame = endgames
+            .live
+            .get_mut(&handle)
+            .ok_or_else(|| no_endgame(handle))?;
+        if let Some(ms) = req.first_moves_ms {
+            if !(ms >= 0.0 && ms.is_finite()) {
+                return Err(format!("first_moves_ms: {ms} is not a time to run"));
+            }
+            if endgame.bag != 0 {
+                return Err(
+                    "first_moves_ms: with tiles in the bag every move is valued in candidates"
+                        .into(),
+                );
+            }
+        }
+        // the answer asked for, checked before the step's solve, so that a
+        // step refused for it changes nothing
+        if req.draws_of.is_none() && req.draws_range.is_some() {
+            return Err("draws_range: it pages draws_of's rows, so give draws_of".into());
+        }
+        if req.draws_of.is_none() && req.drawn_range.is_some() {
+            return Err("drawn_range: it pages draws_of's drawn rows, so give draws_of".into());
+        }
+        let draws_of = (req.draws_of)
+            .map(|draws_of| endgame.draws_named(draws_of))
+            .transpose()?;
+        let inline = (req.priority.as_ref())
+            .map(|plays| decode_root_plays(plays, "priority"))
+            .transpose()?;
+        if inline.as_ref().is_some_and(|plays| !plays.is_empty()) && endgame.bag == 0 {
+            endgame.keep_first_moves = true;
+        }
+        let kept = endgame.priority.clone();
+        let priority = inline.as_deref().or(kept.as_deref()).unwrap_or(&[]);
+        // an exact answer stays: no solve can better it
+        if ms.is_none_or(|ms| ms > 0.0) && !endgame.answer.exact {
+            endgame.solve(ms, clock, memory, priority)?;
+        }
+        if let Some(ms) = req.first_moves_ms {
+            endgame.value_first_moves(ms, clock, memory, priority)?;
+        }
+        let no_draws = endgame.peg_bag.is_none();
+        if req.brief && (draws_of.is_none() || no_draws) && req.candidates_range.is_none() {
+            let a = &endgame.answer;
+            let brief = EndgameBrief {
+                bag: a.bag,
+                steps: a.steps,
+                nodes: a.nodes,
+                exact: a.exact,
+                play: &a.play,
+                value: a.value,
+                spread: a.spread,
+                depth: a.depth,
+                win: a.win,
+                endgames: a.endgames,
+                moves: a.moves,
+                depth_in_progress: a.depth_in_progress,
+                part: a.part,
+                out_of_memory_in: a.out_of_memory_in,
+                stopped: a.stopped,
+            };
+            return serde_json::to_string(&brief).map_err(err_to_str);
+        }
+        let Some(draws_of) = draws_of else {
+            if let Some(range) = req.candidates_range {
+                return endgame.answer_page(range, None);
+            }
+            return endgame.answer_json(None);
+        };
+        if no_draws {
+            return match req.candidates_range {
+                Some(range) => endgame.answer_page(range, None),
+                None => endgame.answer_json(None),
+            };
+        }
+        let i = endgame.place_of(draws_of)?;
+        let listed = endgame.peg_bag.as_ref().map(|progress| {
+            let total = progress.answer_total();
+            (progress.answer_moves(i..i.saturating_add(1)).pop(), total)
+        });
+        let Some((Some(valued), _)) = listed else {
+            return Err(format!(
+                "draws_of: {i} is no candidate of the {} with draws",
+                listed.map_or(0, |(_, total)| total)
+            ));
+        };
+        let play = valued.play.clone();
+        let lead = points(equity::Equity::new(endgame.lead));
+        let total = endgame.peg_bag.as_ref().map_or(0, |p| p.splits().0);
+        let [from, to] = req
+            .draws_range
+            .unwrap_or([0, total])
+            .map(|at| at.min(total));
+        let to = to.max(from);
+        let rows = match endgame.draws(&play, from..to, clock, memory)? {
+            Ok(rows) => rows,
+            Err(endgame::PegBagRowsMissing::Stopped {
+                out_of_memory: true,
+            }) => {
+                // the cap stopped the rows: the answer as it is, saying so
+                let a = &mut endgame.answer;
+                let (was, was_in) = (a.stopped, a.out_of_memory_in);
+                (a.stopped, a.out_of_memory_in) = (Some("memory"), Some("draws"));
+                let answer = match req.candidates_range {
+                    Some(range) => endgame.answer_page(range, None),
+                    None => endgame.answer_json(None),
+                };
+                let a = &mut endgame.answer;
+                (a.stopped, a.out_of_memory_in) = (was, was_in);
+                return answer;
+            }
+            Err(missing) => return Err(format!("draws_of: no rows, {missing}")),
+        };
+        let draws = bag_draws(rows, lead, req.drawn_range);
+        if let Some(range) = req.candidates_range {
+            return endgame.answer_page(range, Some((i, draws, total)));
+        }
+        endgame.answer_json(Some((i, draws, total)))
+    }
+}
+
+// endgame_line: a play and one order of the bag's tiles, as drawn, and at most
+// this many milliseconds (none: no limit)
+#[derive(serde::Deserialize)]
+struct EndgameLineRequest {
+    play: kibitzer::JsonPlay,
+    order: Vec<u8>,
+    #[serde(deserialize_with = "nullable")]
+    ms: Option<f64>,
+}
+
+// a ply of endgame_line's line: the player that makes it and the play
+#[derive(serde::Serialize)]
+struct EndgameLinePly {
+    player: u8,
+    play: kibitzer::JsonPlay,
+}
+
+// endgame_line's line, each ply as EndgameLinePly, written from the line found
+struct EndgameLineJson<'a>(&'a [(u8, movegen::Play)]);
+
+impl serde::Serialize for EndgameLineJson<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|(player, play)| EndgameLinePly {
+            player: *player,
+            play: play.into(),
+        }))
+    }
+}
+
+// endgame_line's answer: the line, each player's score at the game's end, in
+// points, and the mover's outcome ("win", "draw", or "loss"), each none where
+// a limit stopped it; and what did, as EndgameAnswer's
+#[derive(serde::Serialize)]
+struct EndgameLineAnswer<'a> {
+    line: Option<EndgameLineJson<'a>>,
+    scores: Option<[f64; 2]>,
+    outcome: Option<&'static str>,
+    stopped: Option<&'static str>,
+}
+
+impl<K: PageKind> Page<K> {
+    // a play's line to the game's end for one order of the bag, as
+    // EndgameLineAnswer
+    pub fn endgame_line(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        let (clock, memory) = (self.host.clock, self.host.held);
+        let req = serde_json::from_str::<EndgameLineRequest>(req_str).map_err(err_to_str)?;
+        let ms = match req.ms {
+            Some(ms) if ms >= 0.0 && ms.is_finite() => Some(ms),
+            Some(ms) => return Err(format!("ms: {ms} is not a time to run")),
+            None => None,
+        };
+        let play = decode_json_play(&req.play).map_err(|e| format!("play: {e}"))?;
+        let mut endgames = self.endgames.lock().map_err(err_to_str)?;
+        let endgame = endgames
+            .live
+            .get_mut(&handle)
+            .ok_or_else(|| no_endgame(handle))?;
+        let (line, out_of_memory) = endgame.line(&play, &req.order, (ms, clock), memory)?;
+        let scores = |line: &endgame::PegLine| {
+            [0, 1].map(|player| f64::from(endgame.scores[player]) + points(line.gained[player]))
+        };
+        let answer = EndgameLineAnswer {
+            line: line.as_ref().map(|line| EndgameLineJson(&line.plays)),
+            scores: line.as_ref().map(scores),
+            outcome: line.as_ref().map(|line| match line.outcome {
+                std::cmp::Ordering::Greater => "win",
+                std::cmp::Ordering::Equal => "draw",
+                std::cmp::Ordering::Less => "loss",
+            }),
+            stopped: stopped_by(line.is_some(), out_of_memory),
+        };
+        serde_json::to_string(&answer).map_err(err_to_str)
+    }
+}
+
+// the tiles a play plays: a placement's on the board, an exchange's thrown
+// back, none for a pass
+fn tiles_played(play: &movegen::Play) -> usize {
+    match play {
+        movegen::Play::Place { word, .. } => word.iter().filter(|&&tile| tile != 0).count(),
+        movegen::Play::Exchange { tiles } => tiles.len(),
+    }
+}
+
+// endgame_bag_orders's request, read by hand: plays, by their places in the
+// last answer's candidates; from, the first grouped bag order of the page; and
+// count, how many of them (null: to the end). A field missing or of another
+// type is refused as serde_json refuses one, at the request's end
+fn bag_orders_request(req_str: &str) -> Result<BagOrdersAsked, String> {
+    let req = serde_json::from_str::<serde_json::Value>(req_str).map_err(err_to_str)?;
+    // where serde_json points: the request's last character
+    let end = req_str.trim_end();
+    let line = end.matches('\n').count() + 1;
+    let column = end.len() - end.rfind('\n').map_or(0, |at| at + 1);
+    let refused = |message: String| format!("{message} at line {line} column {column}");
+    let field =
+        |name: &str| (req.get(name)).ok_or_else(|| refused(format!("missing field `{name}`")));
+    let read = |e: serde_json::Error| refused(e.to_string());
+    let plays = serde_json::from_value::<Vec<usize>>(field("plays")?.clone()).map_err(read)?;
+    let from = serde_json::from_value::<usize>(field("from")?.clone()).map_err(read)?;
+    let count = serde_json::from_value::<Option<usize>>(field("count")?.clone()).map_err(read)?;
+    let ms = match serde_json::from_value::<Option<f64>>(field("ms")?.clone()).map_err(read)? {
+        Some(ms) if ms >= 0.0 && ms.is_finite() => Some(ms),
+        Some(ms) => return Err(format!("ms: {ms} is not a time to run")),
+        None => None,
+    };
+    Ok((plays, from, count, ms))
+}
+
+// an endgame_bag_orders request: the plays' places, the page's first order and
+// how many, and the most milliseconds to walk (none: no limit)
+type BagOrdersAsked = (Vec<usize>, usize, Option<usize>, Option<f64>);
+
+impl<K: PageKind> Page<K> {
+    // which bag orders each play asked wins: classes, one for each count of
+    // tiles played among the plays asked (tiles, total, and the page asked of
+    // its grouped orders, each its groups and the told-apart orders it stands
+    // for), and plays (index, tiles, and over the page, results and margins;
+    // under a reply model, both walked at once, each model's too)
+    pub fn endgame_bag_orders(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        let (clock, memory) = (self.host.clock, self.host.held);
+        let (plays, from, count, ms) = bag_orders_request(req_str)?;
+        let started = clock();
+        let mut stopped = false;
+        let mut out_of_memory = false;
+        let mut endgames = self.endgames.lock().map_err(err_to_str)?;
+        let endgame = endgames
+            .live
+            .get_mut(&handle)
+            .ok_or_else(|| no_endgame(handle))?;
+        if endgame.peg_bag.is_none() {
+            return Err("endgame_bag_orders: only with tiles in the bag".into());
+        }
+        // the answer's two lists, written as they are made, in the frozen
+        // order of their fields
+        let (mut classes, mut played) = (String::new(), String::new());
+        let mut listed = Vec::new();
+        for &index in &plays {
+            let play = (endgame.candidate(index))
+                .ok_or_else(|| format!("plays: no candidate {index} in the last answer"))?;
+            let tiles = tiles_played(&play);
+            let Some(progress) = endgame.peg_bag.as_mut() else {
+                return Err("endgame_bag_orders: only with tiles in the bag".into());
+            };
+            let class = progress.draw_class(&play);
+            let total = progress.class_count(class);
+            let from = from.min(total);
+            let to = count.map_or(total, |count| from.saturating_add(count).min(total));
+            if !listed.contains(&tiles) {
+                listed.push(tiles);
+                if !classes.is_empty() {
+                    classes.push(',');
+                }
+                classes.push_str(&format!(r#"{{"tiles":{tiles},"total":{total},"orders":["#));
+                let mut first_order = true;
+                progress.class_orders(class, from, |at, first, rest, told, deals| {
+                    if at >= to {
+                        return false;
+                    }
+                    if !first_order {
+                        classes.push(',');
+                    }
+                    first_order = false;
+                    classes.push_str(r#"{"groups":["#);
+                    let mut groups = 0;
+                    let mut group = |tiles: &[u8]| {
+                        if groups > 0 {
+                            classes.push(',');
+                        }
+                        groups += 1;
+                        classes.push('[');
+                        for (i, tile) in tiles.iter().enumerate() {
+                            if i > 0 {
+                                classes.push(',');
+                            }
+                            classes.push_str(&tile.to_string());
+                        }
+                        classes.push(']');
+                    };
+                    if !first.is_empty() {
+                        group(first);
+                    }
+                    for tile in rest {
+                        group(std::slice::from_ref(tile));
+                    }
+                    let count = endgame::BigInt::product(deals, told.into());
+                    classes.push_str(&format!(r#"],"count":{count}}}"#));
+                    true
+                });
+                classes.push_str("]}");
+            }
+            // the time asked less what the plays before took, the walk stopped
+            // once it is spent
+            let spent = clock().saturating_sub(started);
+            let time =
+                ms.map(|ms| std::time::Duration::from_secs_f64(ms / 1000.0).saturating_sub(spent));
+            let (kept, stop) = endgame.bag_orders(&play, from..to, clock, memory, time)?;
+            if let Some(by_cap) = stop {
+                stopped = true;
+                out_of_memory |= by_cap;
+            }
+            // none kept: the cap refused the walk room, every order unwalked
+            let results = kept.map(|kept| &endgame.orders[kept]);
+            if !played.is_empty() {
+                played.push(',');
+            }
+            played.push_str(&format!(r#"{{"index":{index},"tiles":{tiles},"#));
+            let all = results.map(|results| (&results.outcomes[..], &results.leads[..]));
+            push_bag_results(&mut played, "", all, from..to)?;
+            // under a reply model, each model's results and margins too
+            let progress = endgame.peg_bag.as_ref();
+            if progress.is_some_and(|progress| progress.walks_both_replies()) {
+                let models = results.map(|results| [&results.adversarial, &results.cooperative]);
+                for (i, name) in ["adversarial", "cooperative"].into_iter().enumerate() {
+                    let all = models.map(|models| (&models[i].outcomes[..], &models[i].leads[..]));
+                    played.push(',');
+                    push_bag_results(&mut played, name, all, from..to)?;
+                }
+            }
+            played.push('}');
+        }
+        let stopped =
+            serde_json::to_string(&stopped_by(!stopped, out_of_memory)).map_err(err_to_str)?;
+        Ok(format!(
+            r#"{{"classes":[{classes}],"plays":[{played}],"stopped":{stopped}}}"#
+        ))
+    }
+}
+
+// a play's results and margins over the orders at, as endgame_bag_orders
+// writes them (named for a reply model: results_<name>, margins_<name>), each
+// order "?" with margin 0 where none are kept
+fn push_bag_results(
+    played: &mut String,
+    name: &str,
+    all: Option<(&[u8], &[i32])>,
+    at: std::ops::Range<usize>,
+) -> Result<(), String> {
+    let suffix = if name.is_empty() { "" } else { "_" };
+    played.push_str(r#""results"#);
+    played.push_str(suffix);
+    played.push_str(name);
+    played.push_str(r#"":""#);
+    for i in at.clone() {
+        played.push(all.map_or('?', |(outcomes, _)| outcomes[i] as char));
+    }
+    played.push_str(r#"","margins"#);
+    played.push_str(suffix);
+    played.push_str(name);
+    played.push_str(r#"":["#);
+    for i in at.clone() {
+        if i > at.start {
+            played.push(',');
+        }
+        let lead = all.map_or(0, |(_, leads)| leads[i]);
+        let margin = points(equity::Equity::new(lead));
+        played.push_str(&serde_json::to_string(&margin).map_err(err_to_str)?);
+    }
+    played.push(']');
+    Ok(())
+}
+
+impl<K: PageKind> Page<K> {
+    // an endgame let go, with its table and the tables it holds
+    pub fn endgame_free(&self, handle: u32) -> Result<(), String> {
+        let mut endgames = self.endgames.lock().map_err(err_to_str)?;
+        endgames
+            .live
+            .remove(&handle)
+            .map(|_| ())
+            .ok_or_else(|| no_endgame(handle))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     type Kind = Words;
     type Rules = CachedRules<Kind>;
+    type Movegen = <Kind as GameKind>::Moves;
+
     thread_local! {
         // the time in milliseconds that this thread's page reads next as its
         // now and as its clock, how far a read moves each, and the bytes it is
@@ -4114,6 +6406,14 @@ mod tests {
 
     fn page() -> &'static Page<Kind> {
         &PAGE
+    }
+
+    // asks on a clock that reads 0, 1, 2, ... ms, then lets it stand
+    fn ticking<T>(ask: impl FnOnce() -> T) -> T {
+        CLOCK.set([0.0, 1.0]);
+        let answer = ask();
+        CLOCK.set([CLOCK.get()[0], 0.0]);
+        answer
     }
 
     // the same of its now
@@ -4351,6 +6651,29 @@ mod tests {
     fn threats_step_request(given: &str) -> String {
         sent(
             serde_json::json!({"ms": null, "count": null, "square": null}),
+            given,
+        )
+    }
+
+    fn endgame_new_request(given: &str) -> String {
+        sent(
+            serde_json::json!({
+                "shortlist": null, "root_ids": null, "known": [], "max_memory_mb": null,
+                "root_moves": null, "reserve_mb": null, "pruned": false, "model": null,
+                "exchanges": null, "warm_from": null, "part": null, "estimates": false,
+                "cuts": null, "mover_unknown": 0,
+            }),
+            given,
+        )
+    }
+
+    fn endgame_step_request(given: &str) -> String {
+        sent(
+            serde_json::json!({
+                "ms": null, "priority": null, "first_moves_ms": null, "draws_of": null,
+                "draws_range": null, "drawn_range": null, "candidates_range": null,
+                "brief": false,
+            }),
             given,
         )
     }
@@ -7157,6 +9480,765 @@ mod tests {
         serde_json::to_string(&board).unwrap()
     }
 
+    // an endgame of the late board, player 0 to move, with what more is given
+    fn endgame_of(lexicon: &str, rack: &[u8], others: &[u8], more: &str) -> Result<u32, String> {
+        tiny_lexicon(lexicon);
+        let racks = rack.iter().chain(others).copied().collect::<Vec<_>>();
+        page().endgame_new(&endgame_new_request(&format!(
+                r#"{{"rack":{rack:?},"board":{},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#,
+                late_board(&racks)
+            )))
+    }
+
+    fn endgame_step(handle: u32, req: &str) -> serde_json::Value {
+        report(
+            &page()
+                .endgame_step(handle, &endgame_step_request(req))
+                .unwrap(),
+        )
+    }
+
+    fn with_draws(handle: u32, answer: &serde_json::Value) -> Vec<serde_json::Value> {
+        (0..answer["candidates"].as_array().unwrap().len())
+            .map(|i| {
+                let one = endgame_step(handle, &format!(r#"{{"ms":0,"draws_of":{i}}}"#));
+                one["candidates"][i].clone()
+            })
+            .collect()
+    }
+
+    // an answer says what stopped its search short of the end (nothing before
+    // a step solves, and nothing once exact), and with tiles in the bag each
+    // candidate says the deals it wins, a tie counted half
+    #[test]
+    fn an_endgame_says_what_stopped_it_and_the_deals_each_play_wins() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        for model in ["info_sets", "random_draws"] {
+            let handle = endgame_of(
+                "tiny-endgame-won",
+                &rack,
+                &others,
+                &format!(r#","model":"{model}","exchanges":[0,0]"#),
+            )
+            .unwrap();
+            let before = endgame_step(handle, r#"{"ms":0}"#);
+            assert!(before["stopped"].is_null(), "{before}");
+            let answer = endgame_step(handle, r#"{"ms":null}"#);
+            assert_eq!(answer["exact"], true, "{answer}");
+            assert!(answer["stopped"].is_null(), "{answer}");
+            let candidates = answer["candidates"].as_array().unwrap();
+            assert!(!candidates.is_empty());
+            for candidate in candidates {
+                let deals = candidate["deals"].as_f64().unwrap();
+                let win = candidate["win"].as_f64().unwrap();
+                let won = candidate["won"].as_f64().unwrap();
+                assert!((won - win * deals).abs() < 1e-9, "{candidate}");
+                assert!((0.0..=deals).contains(&won), "{candidate}");
+            }
+            let brief = endgame_step(handle, r#"{"ms":0,"brief":true}"#);
+            assert!(brief["stopped"].is_null(), "{brief}");
+            page().endgame_free(handle).unwrap();
+        }
+    }
+
+    #[test]
+    fn shortlist_moves_survive_switching_from_sim_to_endgame_and_back() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let lexicon = "tiny-end-shortlist-switch";
+        tiny_lexicon(lexicon);
+        let all_tiles = [rack.as_slice(), others.as_slice()].concat();
+        let mut request = serde_json::json!({
+            "rack": rack,
+            "board": report(&late_board(&all_tiles)),
+            "lexicon": lexicon,
+            "rules": "CrosswordGame",
+            "scores": [0, 0],
+            "turn": 0,
+            "zero_turns": 0,
+            "pass_turns": 0,
+            "model": "random_draws",
+            "exchanges": [0, 0],
+            "cuts": false,
+            "leave": "noleave",
+            "plies": 2,
+            "seed": 7,
+        });
+        let reference = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        let full = endgame_step(reference, r#"{"ms":60000}"#);
+        assert_eq!(full["exact"], true);
+        let play = &full["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["play"]["action"] == "play")
+            .unwrap()["play"];
+        let shortlist = page().shortlist_new(&request.to_string()).unwrap();
+        let ids = page()
+            .shortlist_add(
+                shortlist,
+                &format!("[{},{PASS}]", sim_play(&play.to_string())),
+            )
+            .unwrap();
+        request["shortlist"] = serde_json::json!(shortlist);
+
+        let sim = page()
+            .sim_new(&sim_new_request(&request.to_string()))
+            .unwrap();
+        assert_eq!(
+            page().sim_change_ids(sim, &ids, SimChange::Add).unwrap(),
+            [0, 0]
+        );
+        page().sim_free(sim).unwrap();
+
+        let endgame = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        page().endgame_prioritize(endgame, &[ids[1]]).unwrap();
+        assert!(page().endgame_prioritize(endgame, &[u32::MAX]).is_err());
+        let saved = page().endgames.lock().unwrap().live[&endgame]
+            .priority
+            .clone();
+        assert!(matches!(
+            saved.unwrap().as_ref(),
+            [movegen::Play::Exchange { tiles }] if tiles.is_empty()
+        ));
+        assert_eq!(endgame_step(endgame, r#"{"ms":0}"#)["exact"], false);
+        let solved = endgame_step(endgame, r#"{"ms":60000}"#);
+        assert_eq!(full["candidates"], solved["candidates"]);
+        let by_id = format!(
+            r#"{{"ms":0,"draws_of":{{"id":{}}},"candidates_range":[0,0]}}"#,
+            ids[0]
+        );
+        let by_play = format!(r#"{{"ms":0,"draws_of":{play},"candidates_range":[0,0]}}"#);
+        assert_eq!(
+            endgame_step(endgame, &by_id),
+            endgame_step(endgame, &by_play)
+        );
+        page().endgame_prioritize(endgame, &[]).unwrap();
+        page().endgame_free(endgame).unwrap();
+
+        request["root_ids"] = serde_json::json!([ids[0]]);
+        let fixed = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        let one = endgame_step(fixed, r#"{"ms":60000}"#);
+        assert_eq!(one["exact"], true);
+        assert_eq!(one["play"], *play);
+        assert_eq!(one["candidates"].as_array().unwrap().len(), 1);
+        page().endgame_free(fixed).unwrap();
+        request["root_ids"] = serde_json::json!([ids[1], ids[1]]);
+        let twice = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        let answer = endgame_step(twice, r#"{"ms":60000}"#);
+        assert_eq!(answer["candidates"].as_array().unwrap().len(), 1);
+        page().endgame_free(twice).unwrap();
+        request["root_ids"] = serde_json::json!([ids[0]]);
+        page().endgame_free(reference).unwrap();
+        let resumed = page()
+            .sim_new(&sim_new_request(&request.to_string()))
+            .unwrap();
+        assert_eq!(
+            page()
+                .sim_change_ids(resumed, &ids, SimChange::Add)
+                .unwrap(),
+            [0, 0]
+        );
+        page().sim_free(resumed).unwrap();
+        page().shortlist_free(shortlist).unwrap();
+    }
+
+    #[test]
+    fn an_endgame_takes_a_sims_changes_to_its_moves() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let lexicon = "tiny-end-steer";
+        tiny_lexicon(lexicon);
+        let all_tiles = [rack.as_slice(), others.as_slice()].concat();
+        let mut request = serde_json::json!({
+            "rack": rack, "board": report(&late_board(&all_tiles)), "lexicon": lexicon,
+            "rules": "CrosswordGame", "scores": [0, 0], "turn": 0, "zero_turns": 0,
+            "pass_turns": 0, "model": "random_draws", "exchanges": [0, 0], "cuts": false,
+        });
+        let reference = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        let full = endgame_step(reference, r#"{"ms":60000}"#);
+        assert_eq!(full["exact"], true);
+        let rows = full["candidates"].as_array().unwrap();
+        assert!(rows.len() >= 2);
+        let first = rows[0]["play"].clone();
+        let change = |endgame: u32, change: SimChange| {
+            report(
+                &page()
+                    .endgame_change(endgame, &format!("[{first}]"), change)
+                    .unwrap(),
+            )[0]["was"]
+                .clone()
+        };
+        let endgame = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        assert_eq!(change(endgame, SimChange::Pause), "running");
+        assert_eq!(change(endgame, SimChange::Resume), "paused");
+        assert_eq!(endgame_step(endgame, r#"{"ms":60000}"#), full);
+        assert_eq!(change(endgame, SimChange::Pause), "running");
+        let paused = endgame_step(endgame, r#"{"ms":60000}"#);
+        assert_ne!(paused["play"], first);
+        let listed = paused["candidates"].as_array().unwrap();
+        assert!(listed.len() == rows.len() && listed.last().unwrap()["play"] == first);
+        assert_eq!(change(endgame, SimChange::Resume), "paused");
+        assert_eq!(
+            endgame_step(endgame, r#"{"ms":60000}"#)["candidates"],
+            full["candidates"]
+        );
+        let shortlist = page().shortlist_new(&request.to_string()).unwrap();
+        let ids = page()
+            .shortlist_add(shortlist, &format!("[{}]", sim_play(&first.to_string())))
+            .unwrap();
+        request["shortlist"] = serde_json::json!(shortlist);
+        let endgame = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        endgame_step(endgame, r#"{"ms":60000}"#);
+        assert_eq!(
+            page()
+                .endgame_change_ids(endgame, &ids, SimChange::Remove)
+                .unwrap(),
+            [1]
+        );
+        let removed = endgame_step(endgame, r#"{"ms":0}"#);
+        assert_eq!(
+            removed["candidates"].as_array().unwrap().len() + 1,
+            rows.len()
+        );
+        assert_eq!(
+            page()
+                .endgame_change_ids(endgame, &ids, SimChange::Add)
+                .unwrap(),
+            [0]
+        );
+        assert_eq!(
+            endgame_step(endgame, r#"{"ms":60000}"#)["candidates"],
+            full["candidates"]
+        );
+        page().endgame_free(endgame).unwrap();
+        page().shortlist_free(shortlist).unwrap();
+        page().endgame_free(reference).unwrap();
+        let one = [S, B, D, F, G, H, I, E, S, B, D, F, G, H, I];
+        request["board"] = report(&late_board(&one));
+        request.as_object_mut().unwrap().remove("shortlist");
+        let reference = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        let full = endgame_step(reference, r#"{"ms":60000}"#);
+        assert_eq!(full["exact"], true);
+        assert_eq!(full["bag"], 1);
+        let rows = full["candidates"].as_array().unwrap();
+        assert!(rows.len() >= 2);
+        let first = rows[0]["play"].clone();
+        let change = |endgame: u32, change: SimChange| {
+            report(
+                &page()
+                    .endgame_change(endgame, &format!("[{first}]"), change)
+                    .unwrap(),
+            )[0]["was"]
+                .clone()
+        };
+        let endgame = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        assert_eq!(change(endgame, SimChange::Pause), "running");
+        assert_eq!(change(endgame, SimChange::Resume), "paused");
+        assert_eq!(endgame_step(endgame, r#"{"ms":60000}"#), full);
+        assert_eq!(change(endgame, SimChange::Pause), "running");
+        let paused = endgame_step(endgame, r#"{"ms":60000}"#);
+        assert_ne!(paused["play"], first);
+        let listed = paused["candidates"].as_array().unwrap();
+        assert!(listed.len() == rows.len() && *listed.last().unwrap() == rows[0]);
+        assert_eq!(change(endgame, SimChange::Remove), "paused");
+        let removed = endgame_step(endgame, r#"{"ms":0}"#);
+        assert_eq!(removed["candidates"].as_array().unwrap()[..], rows[1..]);
+        assert_eq!(change(endgame, SimChange::Add), "absent");
+        assert_eq!(
+            endgame_step(endgame, r#"{"ms":60000}"#)["candidates"],
+            full["candidates"]
+        );
+        page().endgame_free(endgame).unwrap();
+        page().endgame_free(reference).unwrap();
+    }
+
+    #[test]
+    fn an_empty_bags_endgame_takes_a_sims_changes_to_its_moves() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H];
+        let lexicon = "tiny-end-steer-empty";
+        tiny_lexicon(lexicon);
+        let all_tiles = [rack.as_slice(), others.as_slice()].concat();
+        let request = serde_json::json!({
+            "rack": rack, "board": report(&late_board(&all_tiles)), "lexicon": lexicon,
+            "rules": "CrosswordGame", "scores": [0, 0], "turn": 0, "zero_turns": 0,
+            "pass_turns": 0,
+        });
+        let step = r#"{"ms":60000,"first_moves_ms":60000}"#;
+        let reference = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        let full = endgame_step(reference, step);
+        assert_eq!(full["exact"], true);
+        assert_eq!(full["bag"], 0);
+        let rows = full["candidates"].as_array().unwrap();
+        assert!(rows.len() >= 2);
+        let first = rows[0]["play"].clone();
+        assert_eq!(full["play"], first);
+        let change = |endgame: u32, play: &serde_json::Value, change: SimChange| {
+            report(
+                &page()
+                    .endgame_change(endgame, &format!("[{play}]"), change)
+                    .unwrap(),
+            )[0]["was"]
+                .clone()
+        };
+        // what a step answers, not how it searched (a warm table finishes
+        // sooner, with a shorter line)
+        let answered = |a: &serde_json::Value| {
+            ["play", "value", "exact", "candidates"].map(|key| a[key].clone())
+        };
+        let endgame = page()
+            .endgame_new(&endgame_new_request(&request.to_string()))
+            .unwrap();
+        assert_eq!(change(endgame, &first, SimChange::Pause), "running");
+        assert_eq!(change(endgame, &first, SimChange::Resume), "paused");
+        assert_eq!(endgame_step(endgame, step), full);
+        assert_eq!(change(endgame, &first, SimChange::Pause), "running");
+        assert_eq!(change(endgame, &first, SimChange::Pause), "paused");
+        let paused = endgame_step(endgame, step);
+        assert_eq!(paused["exact"], true);
+        assert_eq!(paused["play"], rows[1]["play"]);
+        assert_eq!(paused["value"], rows[1]["value"]);
+        let listed = paused["candidates"].as_array().unwrap();
+        assert_eq!(listed.len(), rows.len());
+        assert_eq!(listed[..rows.len() - 1], rows[1..]);
+        assert_eq!(*listed.last().unwrap(), rows[0]);
+        assert_eq!(change(endgame, &first, SimChange::Resume), "paused");
+        assert_eq!(answered(&endgame_step(endgame, step)), answered(&full));
+        let removed = report(
+            &page()
+                .endgame_change(endgame, &format!("[{first}]"), SimChange::Remove)
+                .unwrap(),
+        );
+        assert_eq!(removed[0]["was"], "running");
+        let without = endgame_step(endgame, step);
+        assert_eq!(without["play"], rows[1]["play"]);
+        assert_eq!(without["candidates"].as_array().unwrap()[..], rows[1..]);
+        assert_eq!(change(endgame, &first, SimChange::Pause), "absent");
+        assert_eq!(change(endgame, &first, SimChange::Add), "absent");
+        assert_eq!(answered(&endgame_step(endgame, step)), answered(&full));
+        let exchange = serde_json::json!({"action": "exchange", "tiles": [B]});
+        assert_eq!(change(endgame, &exchange, SimChange::Add), "absent");
+        for row in rows {
+            change(endgame, &row["play"], SimChange::Pause);
+        }
+        let held = endgame_step(endgame, step);
+        assert_eq!(held["candidates"].as_array().unwrap().len(), rows.len());
+        page().endgame_free(endgame).unwrap();
+        page().endgame_free(reference).unwrap();
+    }
+
+    fn first_timed_bag_move(
+        mut fresh: impl FnMut() -> u32,
+        step: impl Fn(u32, u64) -> serde_json::Value,
+    ) -> (u32, serde_json::Value) {
+        for ms in 1..=60_000 {
+            let handle = fresh();
+            let answer = step(handle, ms);
+            if answer["moves"][0].as_u64().unwrap_or(0) != 0 {
+                assert_eq!(answer["moves"][0], 1, "{answer}");
+                assert_eq!(answer["exact"], false, "{answer}");
+                return (handle, answer);
+            }
+            page().endgame_free(handle).unwrap();
+        }
+        panic!("the timed step did not value a move");
+    }
+
+    #[test]
+    fn an_endgame_uses_the_saved_order_in_a_timed_step() {
+        let lexicon = "tiny-end-shortlist-order";
+        tiny_lexicon(lexicon);
+        let rack = [S, B, D, F, G, H, I];
+        let tiles = [S, B, D, F, G, H, I, E, S, B, D, F, G, H, I];
+        let request = serde_json::json!({
+            "rack": rack, "board": report(&late_board(&tiles)), "lexicon": lexicon,
+            "rules": "CrosswordGame", "scores": [0, 0], "turn": 0, "zero_turns": 0,
+            "pass_turns": 0, "model": "random_draws",
+        });
+        let (endgame, short) = first_timed_bag_move(
+            || {
+                let shortlist = page().shortlist_new(&request.to_string()).unwrap();
+                let ids = page()
+                    .shortlist_add(shortlist, &format!("[{PASS}]"))
+                    .unwrap();
+                let mut attached = request.clone();
+                attached["shortlist"] = serde_json::json!(shortlist);
+                let endgame = page()
+                    .endgame_new(&endgame_new_request(&attached.to_string()))
+                    .unwrap();
+                page().endgame_prioritize(endgame, &ids).unwrap();
+                page().shortlist_free(shortlist).unwrap();
+                endgame
+            },
+            |handle, ms| {
+                let step = endgame_step_request(&serde_json::json!({"ms":ms}).to_string());
+                report(&ticking(|| page().endgame_step(handle, &step)).unwrap())
+            },
+        );
+        assert_eq!(short["candidates"][0]["play"], report(PASS), "{short}");
+        assert!(endgame_step(endgame, r#"{"ms":60000}"#)["exact"] == true);
+        page().endgame_free(endgame).unwrap();
+    }
+
+    #[test]
+    fn a_committed_one_tile_request_requires_an_explicit_position() {
+        let lexicon = "tiny-end-committed-fields";
+        let rules = "CrosswordGame/spanish";
+        tiny_lexicon(lexicon);
+        let rack = [A, A, E, E, S, T, C];
+        let unseen = [A, A, E, E, B, D, H, T];
+        let tiles = rack.into_iter().chain(unseen).collect::<Vec<_>>();
+        let mut request = serde_json::json!({
+            "rack": rack, "board": report(&late_board_of(rules, &tiles)), "lexicon": lexicon,
+            "rules": rules, "scores": [0, 0], "turn": 0, "zero_turns": 0, "pass_turns": 0,
+        });
+        let make =
+            |req: &serde_json::Value| page().endgame_new(&endgame_new_request(&req.to_string()));
+        assert!(make(&request).unwrap_err().starts_with("model:"));
+        request["model"] = serde_json::json!("random_draws");
+        assert!(make(&request).unwrap_err().starts_with("exchanges:"));
+        request["exchanges"] = serde_json::json!([0, 0]);
+        let reference = make(&request).unwrap();
+        let full = endgame_step(reference, r#"{"ms":60000}"#);
+        assert_eq!(full["exact"], true);
+        assert_eq!(full["bag"], 1);
+        let rows = full["candidates"].as_array().unwrap();
+        assert!(rows.len() >= 2);
+        let first = rows[0]["play"].clone();
+        let change = |endgame: u32, change: SimChange| {
+            report(
+                &page()
+                    .endgame_change(endgame, &format!("[{first}]"), change)
+                    .unwrap(),
+            )[0]["was"]
+                .clone()
+        };
+        let endgame = make(&request).unwrap();
+        assert_eq!(endgame_step(endgame, r#"{"ms":60000}"#), full);
+        assert_eq!(change(endgame, SimChange::Pause), "running");
+        let paused = endgame_step(endgame, r#"{"ms":60000}"#);
+        assert_ne!(paused["play"], first);
+        let listed = paused["candidates"].as_array().unwrap();
+        assert_eq!(listed.last().unwrap()["play"], first, "{paused}");
+        assert_eq!(change(endgame, SimChange::Resume), "paused");
+        assert_eq!(
+            endgame_step(endgame, r#"{"ms":60000}"#)["candidates"],
+            full["candidates"]
+        );
+        page().endgame_free(endgame).unwrap();
+        page().endgame_free(reference).unwrap();
+        request["root_moves"] = serde_json::json!([report(PASS)]);
+        page().endgame_free(make(&request).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_endgame_can_value_just_one_selected_root_play() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        for bag in 0..=2 {
+            let others = &others[..7 + bag];
+            let more = if bag == 2 {
+                r#","model":"random_draws","exchanges":[0,0]"#
+            } else {
+                r#","model":"random_draws""#
+            };
+            let solve = if bag == 0 {
+                r#"{"ms":60000,"first_moves_ms":60000}"#
+            } else {
+                r#"{"ms":60000}"#
+            };
+            let lexicon = format!("tiny-end-root-{bag}");
+            let full = endgame_of(&lexicon, &rack, others, more).unwrap();
+            let answer = endgame_step(full, solve);
+            assert_eq!(answer["exact"], true, "{answer}");
+            let candidates = answer["candidates"].as_array().unwrap();
+            let chosen = candidates
+                .iter()
+                .rev()
+                .find(|play| play["play"]["action"] == "play")
+                .unwrap();
+            assert!(candidates.len() > 1, "{answer}");
+            let play = &chosen["play"];
+            let root = format!(r#"{more},"root_moves":[{play}],"warm_from":{full}"#);
+            let selected = endgame_of(&lexicon, &rack, others, &root).unwrap();
+            let scoped = endgame_step(selected, solve);
+            assert_eq!(scoped["exact"], true, "{scoped}");
+            assert_eq!(scoped["play"], *play);
+            assert_eq!(scoped["value"], chosen["value"]);
+            assert_eq!(scoped["candidates"], serde_json::json!([chosen]));
+            if bag == 2 {
+                let full_rows = endgame_step(full, &format!(r#"{{"ms":0,"draws_of":{play}}}"#));
+                let scoped_rows = endgame_step(selected, r#"{"ms":0,"draws_of":0}"#);
+                let candidate = full_rows["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["play"] == *play)
+                    .unwrap();
+                assert_eq!(scoped_rows["candidates"][0]["draws"], candidate["draws"]);
+            }
+            page().endgame_free(selected).unwrap();
+            page().endgame_free(full).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_empty_bags_step_takes_a_priority_without_first_moves_ms() {
+        let solve = |step: &str| {
+            let handle =
+                endgame_of("tiny-end-priority-alone", &[S, E, A, T], &[A, T, E], "").unwrap();
+            let answer = endgame_step(handle, step);
+            page().endgame_free(handle).unwrap();
+            answer
+        };
+        let plain = solve(r#"{"ms":60000}"#);
+        let steered = solve(r#"{"ms":60000,"priority":[{"action":"exchange","tiles":[]}]}"#);
+        assert_eq!(plain["exact"], true);
+        for field in ["play", "value", "win", "exact"] {
+            assert_eq!(steered[field], plain[field], "{field}");
+        }
+    }
+
+    #[test]
+    fn an_endgame_keeps_first_move_values_between_priority_steps() {
+        let handle = endgame_of("tiny-end-priority-empty", &[S, E, A, T], &[A, T, E], "").unwrap();
+        let plain = endgame_step(handle, r#"{"ms":0,"first_moves_ms":60000}"#);
+        let candidates = plain["candidates"].as_array().unwrap();
+        assert!(candidates.len() > 1);
+        let pass = serde_json::json!({"action":"exchange","tiles":[]});
+        let place = &candidates
+            .iter()
+            .find(|row| row["play"]["action"] == "play")
+            .unwrap()["play"];
+        for play in [&pass, place] {
+            let request = serde_json::json!({"ms":0,"first_moves_ms":0,"priority":[play]});
+            let changed = report(
+                &ticking(|| {
+                    page().endgame_step(handle, &endgame_step_request(&request.to_string()))
+                })
+                .unwrap(),
+            );
+            for old in candidates {
+                assert!(changed["candidates"].as_array().unwrap().contains(old));
+            }
+        }
+        let solved = endgame_step(handle, r#"{"ms":60000}"#);
+        assert_eq!(solved["exact"], true);
+        for old in candidates {
+            assert!(solved["candidates"].as_array().unwrap().contains(old));
+        }
+        page().endgame_free(handle).unwrap();
+    }
+
+    #[test]
+    fn a_one_tile_step_values_the_preferred_pending_move_first() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I];
+        let pass = serde_json::json!({"action":"exchange","tiles":[]});
+        let no_cuts = r#","model":"random_draws","exchanges":[0,0],"cuts":false"#;
+        let (handle, answer) = first_timed_bag_move(
+            || endgame_of("tiny-end-priority-bag", &rack, &others, no_cuts).unwrap(),
+            |handle, ms| {
+                let request = endgame_step_request(
+                    &serde_json::json!({"ms":ms,"priority":[pass]}).to_string(),
+                );
+                report(&ticking(|| page().endgame_step(handle, &request)).unwrap())
+            },
+        );
+        assert_eq!(answer["candidates"][0]["play"], pass, "{answer}");
+        let full = endgame_step(handle, r#"{"ms":60000}"#);
+        assert_eq!(full["exact"], true);
+        assert!(full["candidates"].as_array().unwrap().len() > 1);
+        let reference = endgame_of("tiny-end-priority-reference", &rack, &others, no_cuts).unwrap();
+        let reference_answer = endgame_step(reference, r#"{"ms":60000}"#);
+        assert_eq!(full["candidates"], reference_answer["candidates"]);
+        page().endgame_free(handle).unwrap();
+        page().endgame_free(reference).unwrap();
+    }
+
+    #[test]
+    fn an_endgame_refuses_invalid_root_plays_when_created() {
+        let rack = [S, E, A, T];
+        let others = [A, T, E];
+        for (root, error) in [
+            ("[]", "root_moves: expected at least 1 play"),
+            (
+                r#"[{"action":"exchange","tiles":[19]}]"#,
+                "root_moves[0]: exchange is unavailable",
+            ),
+            (
+                r#"[{"action":"play","down":false,"lane":2,"idx":5,"word":[-128,0],"score":0}]"#,
+                "root_moves[0]: invalid blank tile",
+            ),
+            (
+                r#"[{"action":"play","down":false,"lane":2,"idx":5,"word":[19,0],"score":2147483647}]"#,
+                "root_moves[0]: score out of range",
+            ),
+        ] {
+            let more = format!(r#","root_moves":{root}"#);
+            let refused = endgame_of("tiny-end-root-invalid", &rack, &others, &more).unwrap_err();
+            assert_eq!(refused, error);
+        }
+    }
+
+    // a step refused for the answer it asks for is refused before its solve,
+    // so the endgame is as it was
+    #[test]
+    fn a_refused_step_leaves_its_endgame_unsolved() {
+        let (rack, others) = ([S, E, A, T], [A, T, E]);
+        let handle = endgame_of("tiny-end-refused-step", &rack, &others, "").unwrap();
+        let refused = ticking(|| {
+            page().endgame_step(
+                handle,
+                &endgame_step_request(r#"{"ms":60000,"draws_range":[0,1]}"#),
+            )
+        })
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            "draws_range: it pages draws_of's rows, so give draws_of"
+        );
+        let unsolved = endgame_step(handle, r#"{"ms":0}"#);
+        assert_eq!(unsolved["exact"], false, "{unsolved}");
+        assert_eq!(
+            endgame_step(handle, r#"{"ms":0,"brief":true,"candidates_range":[0,1]}"#),
+            endgame_step(handle, r#"{"ms":0,"candidates_range":[0,1]}"#)
+        );
+        assert_eq!(endgame_step(handle, r#"{"ms":60000}"#)["exact"], true);
+        page().endgame_free(handle).unwrap();
+    }
+
+    // an empty bag asked for every first move's value: each exact, best first,
+    // the first the answer's play and value, none worth more; with tiles in
+    // the bag the asking is refused (candidates hold them already)
+    #[test]
+    fn an_endgame_values_every_first_move_when_asked() {
+        let (rack, others) = ([S, E, A, T], [A, T, E]);
+        let handle = endgame_of("tiny-end-first", &rack, &others, "").unwrap();
+        let plain = endgame_step(handle, r#"{"ms":60000}"#);
+        assert!(plain.get("candidates").is_none(), "{plain}");
+        let answer = endgame_step(handle, r#"{"ms":0,"first_moves_ms":60000}"#);
+        let candidates = answer["candidates"].as_array().unwrap();
+        assert!(candidates.len() > 1, "{answer}");
+        assert_eq!(candidates[0]["value"], answer["value"]);
+        assert!(candidates.iter().all(|c| c["exact"] == true), "{answer}");
+        let best = answer["value"].as_f64().unwrap();
+        assert!(
+            candidates
+                .iter()
+                .all(|c| c["value"].as_f64().unwrap() <= best),
+            "{answer}"
+        );
+        for pair in candidates.windows(2) {
+            assert!(pair[0]["value"].as_f64() >= pair[1]["value"].as_f64());
+        }
+        let bag = endgame_of(
+            "tiny-end-first-bag",
+            &[S, E, A, T, C, A, T],
+            &[A, T, E, S, E, A, T, E],
+            r#","model":"random_draws""#,
+        )
+        .unwrap();
+        assert!(
+            page()
+                .endgame_step(bag, &endgame_step_request(r#"{"ms":0,"first_moves_ms":1}"#))
+                .is_err()
+        );
+    }
+
+    // an empty bag: the other side holds the tiles unseen, and the answer is
+    // wolges's own solve of the position, its line played from its first move
+    #[test]
+    fn an_endgame_answers_as_wolges_solves_it() {
+        let (rack, others) = ([S, E, A, T], [A, T, E]);
+        let handle = endgame_of("tiny-end-solve", &rack, &others, "").unwrap();
+        // read before any step: nothing solved, the shape already whole
+        let before = endgame_step(handle, r#"{"ms":0}"#);
+        assert_eq!(
+            before,
+            serde_json::json!({"bag": 0, "steps": 0, "nodes": 0, "exact": false,
+                "play": null, "spread": 0.0, "depth": 0, "line": [],
+                "stopped": null})
+        );
+        let answer = endgame_step(handle, r#"{"ms":60000}"#);
+        assert_eq!(answer["bag"], 0);
+        assert_eq!(answer["steps"], 1);
+        assert!(answer["nodes"].as_u64().unwrap() > 0, "{answer}");
+        assert_eq!(answer["exact"], true);
+        assert_eq!(answer["play"], answer["line"][0]["play"]);
+        assert_eq!(answer["value"], answer["line"][0]["value"]);
+        assert_eq!(answer["spread"], answer["value"]);
+
+        // wolges's solver on the same position
+        let Tables {
+            kwg, game_config, ..
+        } = page()
+            .tables("tiny-end-solve", "noleave", "CrosswordGame")
+            .unwrap();
+        let mut kibitzer = kibitzer::Kibitzer::new();
+        let board = serde_json::from_str::<Vec<Vec<i8>>>(&late_board(
+            &rack.iter().chain(&others).copied().collect::<Vec<_>>(),
+        ))
+        .unwrap();
+        kibitzer.prepare(&game_config, &rack, &board).unwrap();
+        let vocab = movegen::Vocab::bare(&kwg.kwg);
+        let mut solver =
+            endgame::EndgameSolver::<kwg::Node24, kwg::Node24, true, Movegen>::with_generator(
+                &game_config,
+                &vocab,
+                kwg.kwg.run_letters(),
+                movegen::KurniaMoveGenerator::try_new(&game_config).unwrap(),
+            )
+            .unwrap();
+        let mut sorted = rack.to_vec();
+        sorted.sort_unstable();
+        solver.init(&kibitzer.board_tiles, [&sorted, &others]);
+        let value = solver.solve(0, &mut None).unwrap();
+        assert_eq!(answer["value"].as_f64().unwrap(), points(value));
+
+        // an exact answer stays: a later step solves nothing, and ms 0 reads
+        // it
+        assert_eq!(endgame_step(handle, r#"{"ms":1000}"#), answer);
+        assert_eq!(endgame_step(handle, r#"{"ms":0}"#), answer);
+        // an endgame keeps its own graph: one made before its lexicon is
+        // evicted solves after it as the first did
+        let again = endgame_of("tiny-end-solve", &rack, &others, "").unwrap();
+        assert!(page().evict_kwg("tiny-end-solve").unwrap());
+        assert_eq!(endgame_step(again, r#"{"ms":60000}"#), answer);
+        page().endgame_free(again).unwrap();
+        page().endgame_free(handle).unwrap();
+        for err in [
+            page()
+                .endgame_step(handle, &endgame_step_request(r#"{"ms":1}"#))
+                .unwrap_err(),
+            page().endgame_free(handle).unwrap_err(),
+        ] {
+            assert!(err.contains("freed"), "{err}");
+        }
+    }
+
     // prune_pays for one use answers as sim_new chooses, on an early board
     // (its own graph), one of a bag of about 15, and a late one (both a graph
     // pruned for it); none is refused
@@ -7190,6 +10272,1675 @@ mod tests {
             assert_eq!(req(0), req(1));
         }
         page().forget_late_kwg("tiny-prune-pays").unwrap();
+    }
+
+    // build_kbwg's bytes, precached as a kbwg and given with pruned: true,
+    // answer an endgame and a sim (classic and jumbled) as the lexicon whole
+    // does, pruned by endgame_new and sim_new; a cap with no room refuses the
+    // bytes, out of memory
+    #[test]
+    fn a_board_pruned_ahead_answers_as_one_pruned_by_the_request() {
+        let (rack, others) = ([S, E, A, T], [A, T, E]);
+        let racks = rack.iter().chain(&others).copied().collect::<Vec<_>>();
+        for (rules, jumbled) in [("CrosswordGame", false), ("WordSmog", true)] {
+            let lexicon = format!("tiny-ahead-{rules}");
+            tiny_lexicon_for(&lexicon, jumbled);
+            let board = late_board_of(rules, &racks);
+            let build = format!(r#"{{"lexicon":"{lexicon}","rules":"{rules}","board":{board}"#);
+            let bytes = page()
+                .build_kbwg(&format!(r#"{build},"max_memory_mb":null}}"#))
+                .unwrap();
+            let pruned_key = format!("{lexicon}-pruned");
+            let graph = Kwg::from_reader::<kwg::Node24>(bytes.len(), |at, piece| {
+                piece.copy_from_slice(&bytes[at..at + piece.len()])
+            })
+            .unwrap();
+            page()
+                .kwgs
+                .write()
+                .unwrap()
+                .insert(pruned_key.clone(), CachedKwg::new(graph).into());
+            let new = |lexicon: &str, more: &str| {
+                page().endgame_new(&endgame_new_request(&format!(
+                        r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#
+                    )))
+                .unwrap()
+            };
+            let answer = |handle| {
+                let answer = endgame_step(handle, r#"{"ms":60000}"#);
+                page().endgame_free(handle).unwrap();
+                answer
+            };
+            let whole = answer(new(&lexicon, ""));
+            assert_eq!(
+                answer(new(&pruned_key, r#","pruned":true"#)),
+                whole,
+                "{rules}"
+            );
+            let sim = |lexicon: &str, more: &str| {
+                let sim = page().sim_new(&sim_new_request(&format!(
+                    r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","leave":"noleave","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"seed":7,"plies":2{more}}}"#
+                )))
+                .unwrap();
+                sim_add(sim, &format!("[{PASS}]")).unwrap();
+                let answer = step(sim, r#"{"iterations":8,"prune":false}"#);
+                page().sim_free(sim).unwrap();
+                answer
+            };
+            assert_eq!(
+                sim(&pruned_key, r#","pruned":true"#),
+                sim(&lexicon, ""),
+                "{rules}"
+            );
+            let refused = holding(1 << 20, 0, || {
+                page().build_kbwg(&format!(r#"{build},"max_memory_mb":1}}"#))
+            });
+            assert_eq!(refused, Err(OUT_OF_MEMORY.to_string()), "{rules}");
+            let none = page().build_kbwg(&format!(r#"{build},"max_memory_mb":0}}"#));
+            assert_eq!(none, Err(OUT_OF_MEMORY.to_string()), "{rules}");
+        }
+    }
+
+    // the same on the super board and under jumbled rules, on a graph of the
+    // words' alphagrams: the answer is wolges's own solve of each
+    #[test]
+    fn an_endgame_answers_as_wolges_solves_it_on_super_and_jumbled_rules() {
+        let (rack, others) = ([S, E, A, T], [A, T, E]);
+        let racks = rack.iter().chain(&others).copied().collect::<Vec<_>>();
+        for (rules, jumbled) in [("CrosswordGameSuper", false), ("WordSmog", true)] {
+            let lexicon = format!("tiny-end-{rules}");
+            tiny_lexicon_for(&lexicon, jumbled);
+            let board = late_board_of(rules, &racks);
+            let handle = page().endgame_new(&endgame_new_request(&format!(
+                    r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","rules":"{rules}","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}}"#
+                )))
+            .unwrap();
+            let answer = endgame_step(handle, r#"{"ms":60000}"#);
+            assert_eq!(answer["exact"], true, "{rules}");
+            assert_eq!(answer["play"], answer["line"][0]["play"], "{rules}");
+
+            let Tables {
+                kwg, game_config, ..
+            } = page().tables(&lexicon, "noleave", rules).unwrap();
+            let mut kibitzer = kibitzer::Kibitzer::new();
+            let board = serde_json::from_str::<Vec<Vec<i8>>>(&board).unwrap();
+            kibitzer.prepare(&game_config, &rack, &board).unwrap();
+            let vocab = movegen::Vocab::bare(&kwg.kwg);
+            let mut solver =
+                endgame::EndgameSolver::<kwg::Node24, kwg::Node24, true, Movegen>::with_generator(
+                    &game_config,
+                    &vocab,
+                    kwg.kwg.run_letters(),
+                    movegen::KurniaMoveGenerator::try_new(&game_config).unwrap(),
+                )
+                .unwrap();
+            let mut sorted = rack.to_vec();
+            sorted.sort_unstable();
+            solver.init(&kibitzer.board_tiles, [&sorted, &others]);
+            let value = solver.solve(0, &mut None).unwrap();
+            assert_eq!(answer["value"].as_f64().unwrap(), points(value), "{rules}");
+            page().endgame_free(handle).unwrap();
+        }
+    }
+
+    // one tile in the bag: each tile it may be, weighed by how many of it are
+    // unseen; the value is their weighted mean, the win their weighted share
+    #[test]
+    fn an_endgame_with_a_tile_in_the_bag_weighs_each_tile() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I];
+        let handle =
+            endgame_of("tiny-end-bag", &rack, &others, r#","model":"random_draws""#).unwrap();
+        // read before any step: no depth searched, nothing to play, no gain,
+        // and no win
+        let before = endgame_step(handle, r#"{"ms":0}"#);
+        assert_eq!(
+            before,
+            serde_json::json!({"bag": 1, "steps": 0, "nodes": 0, "exact": false,
+                "play": null, "spread": 0.0, "depth": 0, "candidates": [],
+                "endgames": 0, "depth_in_progress": null,
+                "stopped": null})
+        );
+        let answer = endgame_step(handle, r#"{"ms":60000}"#);
+        assert_eq!(answer["bag"], 1);
+        assert_eq!(answer["exact"], true);
+        // the endgames it searched and their nodes, and every move of its last
+        // pass valued
+        assert!(answer["endgames"].as_u64().unwrap() > 0, "{answer}");
+        assert!(answer["nodes"].as_u64().unwrap() > 0, "{answer}");
+        let moves = answer["moves"].as_array().unwrap();
+        assert!(
+            moves[1].as_u64().unwrap() > 0 && moves[0] == moves[1],
+            "{answer}"
+        );
+        assert!(answer["depth"].as_i64().unwrap() >= 1, "{answer}");
+        assert!(answer["play"].is_object(), "{answer}");
+        let candidates = answer["candidates"].as_array().unwrap();
+        assert!(!candidates.is_empty(), "{answer}");
+        assert_eq!(candidates[0]["play"], answer["play"]);
+        assert_eq!(candidates[0]["value"], answer["value"]);
+        assert_eq!(candidates[0]["win"], answer["win"]);
+        assert_eq!(candidates[0]["exact"], true, "{answer}");
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate["deals"] == others.len()),
+            "{answer}"
+        );
+        let drawn = endgame_step(handle, r#"{"ms":0,"draws_of":0}"#);
+        let draws = drawn["candidates"][0]["draws"].as_array().unwrap();
+        assert_eq!(drawn["candidates"][0]["draws_total"], draws.len());
+        assert!(
+            draws
+                .iter()
+                .all(|d| d["tiles"].as_array().unwrap().len() == 1)
+        );
+        let count = |t: &serde_json::Value| t["count"].as_f64().unwrap();
+        let value = |t: &serde_json::Value| t["value"].as_f64().unwrap();
+        let total = draws.iter().map(count).sum::<f64>();
+        assert_eq!(total, others.len() as f64);
+        let mean = draws.iter().map(|t| count(t) * value(t)).sum::<f64>() / total;
+        assert!(
+            (answer["value"].as_f64().unwrap() - mean).abs() < 0.001,
+            "{answer}"
+        );
+        let won = draws
+            .iter()
+            .map(|t| count(t) * t["win"].as_f64().unwrap())
+            .sum::<f64>()
+            / total;
+        assert!(
+            (answer["win"].as_f64().unwrap() - won).abs() < 1e-6,
+            "{answer}"
+        );
+        let paged = endgame_step(handle, r#"{"ms":0,"draws_of":0,"draws_range":[1,2]}"#);
+        assert_eq!(paged["candidates"][0]["draws"][0], draws[1]);
+        page().endgame_free(handle).unwrap();
+        let empty = endgame_of("tiny-end-bag", &[S, E, A, T], &[A, T, E], "").unwrap();
+        let plain = endgame_step(empty, r#"{"ms":60000}"#);
+        assert_eq!(endgame_step(empty, r#"{"ms":0,"draws_of":0}"#), plain);
+        assert_eq!(
+            endgame_step(empty, r#"{"ms":0,"brief":true,"draws_of":0}"#),
+            endgame_step(empty, r#"{"ms":0,"brief":true}"#)
+        );
+        page().endgame_free(empty).unwrap();
+    }
+
+    // tiles known to be on the opponent's rack, with a tile in the bag: the
+    // bag never holds them, so each play keeps its draws but those of a known
+    // tile, as they were, and its value is their weighted mean; known tiles
+    // not all among the tiles unseen, or more than the opponent's rack holds,
+    // are refused, and an empty bag does not read them
+    #[test]
+    fn a_pre_endgame_keeps_the_known_tiles_on_the_opponents_rack() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I];
+        let more = |known: &str| {
+            format!(r#","model":"random_draws","exchanges":[0,0],"cuts":false{known}"#)
+        };
+        let solve = |known: &str| {
+            let handle = endgame_of("tiny-end-known", &rack, &others, &more(known)).unwrap();
+            let mut answer = endgame_step(handle, r#"{"ms":60000}"#);
+            assert_eq!(answer["exact"], true, "{answer}");
+            answer["candidates"] = serde_json::Value::Array(with_draws(handle, &answer));
+            page().endgame_free(handle).unwrap();
+            answer
+        };
+        let blind = solve("");
+        let knowing = solve(&format!(r#","known":[{E}]"#));
+        // a candidate's draws in one order, those of an E left out when asked
+        let draws = |candidate: &serde_json::Value, but_e: bool| {
+            let mut rows = (candidate["draws"].as_array().unwrap().iter())
+                .filter(|row| !but_e || row["tiles"] != serde_json::json!([E]))
+                .map(|row| row.to_string())
+                .collect::<Vec<_>>();
+            rows.sort_unstable();
+            rows
+        };
+        let before = blind["candidates"].as_array().unwrap();
+        let after = knowing["candidates"].as_array().unwrap();
+        assert_eq!(after.len(), before.len(), "{knowing}");
+        let mut changed = false;
+        for candidate in after {
+            let was = (before.iter())
+                .find(|was| was["play"] == candidate["play"])
+                .unwrap();
+            assert_eq!(draws(candidate, false), draws(was, true), "{candidate}");
+            let rows = candidate["draws"].as_array().unwrap();
+            let count = |row: &serde_json::Value| row["count"].as_f64().unwrap();
+            let total = rows.iter().map(count).sum::<f64>();
+            let mean = (rows.iter())
+                .map(|row| count(row) * row["value"].as_f64().unwrap())
+                .sum::<f64>()
+                / total;
+            let value = candidate["value"].as_f64().unwrap();
+            assert!((value - mean).abs() < 0.001, "{candidate}");
+            changed |= (value - was["value"].as_f64().unwrap()).abs() >= 0.001;
+        }
+        assert!(changed, "{blind} {knowing}");
+        for (known, refused) in [
+            (
+                format!("[{A}]"),
+                format!("known: [{A}] are not all among the tiles unseen"),
+            ),
+            (
+                format!("[{E},{E}]"),
+                format!("known: [{E}, {E}] are not all among the tiles unseen"),
+            ),
+            (
+                format!("{others:?}"),
+                format!(
+                    "known: {} tiles, but the opponent's rack holds {}",
+                    others.len(),
+                    rack.len()
+                ),
+            ),
+        ] {
+            let asked = more(&format!(r#","known":{known}"#));
+            let err = endgame_of("tiny-end-known", &rack, &others, &asked).unwrap_err();
+            assert_eq!(err, refused);
+        }
+        let empty = endgame_of(
+            "tiny-end-known",
+            &[S, E, A, T],
+            &[A, T, E],
+            &format!(r#","known":[{S}]"#),
+        );
+        page().endgame_free(empty.unwrap()).unwrap();
+    }
+
+    // a range of the candidates reads the whole answer's from the first to
+    // before the second, the rest of it the same, with the count of all; a
+    // draws_of within the range comes with it; brief gives the range too
+    #[test]
+    fn a_range_of_candidates_reads_that_slice_of_the_whole() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let more = r#","model":"random_draws","exchanges":[0,0]"#;
+        let handle = endgame_of("tiny-end-pages", &rack, &others, more).unwrap();
+        let whole = endgame_step(handle, r#"{"ms":60000}"#);
+        assert_eq!(whole["exact"], true, "{whole}");
+        let all = whole["candidates"].as_array().unwrap();
+        let n = all.len();
+        assert!(n >= 3, "{whole}");
+        for [from, to] in [
+            [0, n],
+            [0, 1],
+            [1, 3],
+            [n - 1, n + 5],
+            [n + 2, n + 9],
+            [2, 1],
+        ] {
+            let part = endgame_step(
+                handle,
+                &format!(r#"{{"ms":0,"candidates_range":[{from},{to}]}}"#),
+            );
+            let (from, to) = (from.min(n), to.min(n).max(from.min(n)));
+            assert_eq!(part["candidates"].as_array().unwrap()[..], all[from..to]);
+            assert_eq!(part["candidates_total"], n);
+            let mut rest = part.as_object().unwrap().clone();
+            rest.remove("candidates");
+            rest.remove("candidates_total");
+            let mut whole_rest = whole.as_object().unwrap().clone();
+            whole_rest.remove("candidates");
+            assert_eq!(rest, whole_rest);
+        }
+        let one = endgame_step(handle, r#"{"ms":0,"draws_of":1}"#);
+        let paged = endgame_step(handle, r#"{"ms":0,"draws_of":1,"candidates_range":[1,2]}"#);
+        assert_eq!(paged["candidates"][0], one["candidates"][1]);
+        assert!(paged["candidates"][0]["draws"].is_array(), "{paged}");
+        assert!(paged.get("drawn").is_none(), "{paged}");
+        // a draws_of outside the range comes as drawn, with its index
+        let first = endgame_step(handle, r#"{"ms":0,"draws_of":0}"#);
+        let outside = endgame_step(handle, r#"{"ms":0,"draws_of":0,"candidates_range":[1,2]}"#);
+        let mut drawn = outside["drawn"].clone();
+        assert_eq!(
+            drawn.as_object_mut().unwrap().remove("index"),
+            Some(0.into())
+        );
+        assert_eq!(drawn, first["candidates"][0]);
+        assert!(drawn["draws"].is_array(), "{outside}");
+        assert_eq!(outside["candidates"][0], all[1]);
+        // an empty range lists none, the one draws_of names still drawn
+        let none = endgame_step(
+            handle,
+            r#"{"ms":0,"draws_of":1,"draws_range":[0,1],"candidates_range":[0,0]}"#,
+        );
+        assert_eq!(none["candidates"], serde_json::json!([]));
+        assert_eq!(none["candidates_total"], n);
+        assert_eq!(none["drawn"]["index"], 1);
+        assert_eq!(none["drawn"]["draws"].as_array().unwrap().len(), 1);
+        assert!(
+            none["drawn"]["draws_total"].as_u64().unwrap() >= 1,
+            "{none}"
+        );
+        // the whole answer as it was, after the pages
+        assert_eq!(endgame_step(handle, r#"{"ms":0}"#), whole);
+        assert_eq!(
+            endgame_step(handle, r#"{"ms":0,"brief":true,"candidates_range":[0,1]}"#),
+            endgame_step(handle, r#"{"ms":0,"candidates_range":[0,1]}"#)
+        );
+        page().endgame_free(handle).unwrap();
+    }
+
+    // draws_of a candidate's play reads as draws_of its index, the candidate
+    // in the range asked or not; a play no candidate has is refused, named
+    #[test]
+    fn draws_of_a_play_reads_as_draws_of_its_index() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let more = r#","model":"random_draws","exchanges":[0,0]"#;
+        let handle = endgame_of("tiny-end-by-play", &rack, &others, more).unwrap();
+        let whole = endgame_step(handle, r#"{"ms":60000}"#);
+        assert_eq!(whole["exact"], true, "{whole}");
+        let all = whole["candidates"].as_array().unwrap();
+        let n = all.len();
+        assert!(n >= 3, "{whole}");
+        for i in [0, 1, n - 1] {
+            let play = &all[i]["play"];
+            for more in [
+                "",
+                r#","candidates_range":[0,1]"#,
+                r#","candidates_range":[1,3]"#,
+                r#","draws_range":[0,1]"#,
+            ] {
+                let by_index = endgame_step(handle, &format!(r#"{{"ms":0,"draws_of":{i}{more}}}"#));
+                let by_play =
+                    endgame_step(handle, &format!(r#"{{"ms":0,"draws_of":{play}{more}}}"#));
+                assert_eq!(by_play, by_index, "{i}{more}");
+            }
+        }
+        // outside the range, the play's candidate comes as drawn
+        let last = &all[n - 1]["play"];
+        let outside = endgame_step(
+            handle,
+            &format!(r#"{{"ms":0,"draws_of":{last},"candidates_range":[0,1]}}"#),
+        );
+        assert_eq!(outside["drawn"]["index"], n - 1);
+        assert!(outside["drawn"]["draws"].is_array(), "{outside}");
+        // as the page reads it: no candidates, the play's drawn
+        let part = endgame_step(
+            handle,
+            &format!(
+                r#"{{"ms":0,"draws_of":{last},"draws_range":[0,1],"candidates_range":[0,0]}}"#
+            ),
+        );
+        assert_eq!(part["candidates"], serde_json::json!([]));
+        assert_eq!(part["drawn"]["index"], n - 1);
+        assert_eq!(part["drawn"]["draws"].as_array().unwrap().len(), 1);
+        let none = endgame_step_request(&format!(
+            r#"{{"ms":0,"draws_of":{{"action":"exchange","tiles":[{J}]}}}}"#
+        ));
+        let refused = page().endgame_step(handle, &none).unwrap_err();
+        assert!(
+            refused.contains(r#"{"action":"exchange","tiles":[10]}"#),
+            "{refused}"
+        );
+        page().endgame_free(handle).unwrap();
+    }
+
+    // two tiles in the bag with estimates asked for, and no limit: the answer
+    // the steps end on is the one without them, every candidate exact; one
+    // tile in the bag then searches as two do, and an empty bag ignores it
+    #[test]
+    fn an_endgame_asked_for_estimates_ends_as_one_without() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let solve = |more: &str| {
+            let more = format!(r#","model":"random_draws","exchanges":[0,0]{more}"#);
+            let handle = endgame_of("tiny-end-estimates", &rack, &others, &more).unwrap();
+            let answer = endgame_step(handle, r#"{"ms":60000}"#);
+            page().endgame_free(handle).unwrap();
+            answer
+        };
+        let plain = solve("");
+        let estimated = solve(r#","estimates":true"#);
+        assert_eq!(estimated["exact"], true, "{estimated}");
+        let one = endgame_of(
+            "tiny-end-estimates",
+            &rack,
+            &others[1..],
+            r#","model":"random_draws","exchanges":[0,0],"estimates":true"#,
+        )
+        .unwrap();
+        let answer = endgame_step(one, r#"{"ms":60000}"#);
+        assert_eq!(
+            (answer["bag"].clone(), answer["exact"].clone()),
+            (1.into(), true.into())
+        );
+        page().endgame_free(one).unwrap();
+        for field in ["play", "value", "win", "draws", "candidates"] {
+            assert_eq!(estimated[field], plain[field], "{field}");
+        }
+        let empty = endgame_of(
+            "tiny-end-estimates",
+            &[S, E, A, T],
+            &[A, T, E],
+            r#","estimates":true"#,
+        );
+        let empty = empty.unwrap();
+        assert_eq!(endgame_step(empty, r#"{"ms":60000}"#)["exact"], true);
+        page().endgame_free(empty).unwrap();
+    }
+
+    #[test]
+    fn an_endgame_asked_for_cuts_answers_as_one_without() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let solve = |more: &str| {
+            let more = format!(r#","model":"random_draws","exchanges":[0,0]{more}"#);
+            let handle = endgame_of("tiny-end-cuts", &rack, &others, &more).unwrap();
+            let answer = endgame_step(handle, r#"{"ms":60000}"#);
+            page().endgame_free(handle).unwrap();
+            answer
+        };
+        let plain = solve("");
+        let cut = solve(r#","cuts":true"#);
+        let whole = solve(r#","cuts":false"#);
+        let null = solve(r#","cuts":null"#);
+        for field in ["play", "value", "win"] {
+            assert_eq!(cut[field], plain[field], "{field}");
+            assert_eq!(whole[field], plain[field], "{field}");
+        }
+        let cut_values = |answer: &serde_json::Value| {
+            (answer["candidates"].as_array().unwrap().iter())
+                .filter(|candidate| candidate["cut"] == true)
+                .map(|candidate| candidate["value"].is_null())
+                .collect::<Vec<_>>()
+        };
+        assert!(cut_values(&whole).is_empty());
+        for answer in [&plain, &null, &cut] {
+            let cut_rows = cut_values(answer);
+            assert!(!cut_rows.is_empty() && cut_rows.iter().all(|&null| null));
+        }
+        let empty = endgame_of(
+            "tiny-end-cuts",
+            &[S, E, A, T],
+            &[A, T, E],
+            r#","cuts":true"#,
+        );
+        let empty = empty.unwrap();
+        assert_eq!(endgame_step(empty, r#"{"ms":60000}"#)["exact"], true);
+        page().endgame_free(empty).unwrap();
+    }
+
+    // two tiles in the bag searched in two parts (a page's two workers): each
+    // part says it is one, and each candidate's draws from both are the whole
+    // search's; an empty bag ignores a part
+    #[test]
+    fn an_endgame_in_parts_draws_what_the_whole_does() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let solve = |part: &str| {
+            let more = format!(r#","model":"random_draws","exchanges":[0,0]{part}"#);
+            let handle = endgame_of("tiny-end-parts", &rack, &others, &more).unwrap();
+            let mut answer = endgame_step(handle, r#"{"ms":60000}"#);
+            answer["candidates"] = serde_json::Value::Array(with_draws(handle, &answer));
+            page().endgame_free(handle).unwrap();
+            answer
+        };
+        let whole = solve("");
+        assert!(whole.get("part").is_none(), "{whole}");
+        let parts = [solve(r#","part":[0,2]"#), solve(r#","part":[1,2]"#)];
+        assert_eq!(parts[0]["part"], serde_json::json!([0, 2]));
+        assert_eq!(parts[1]["part"], serde_json::json!([1, 2]));
+        let mut merged = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for part in &parts {
+            assert_eq!(part["exact"], true, "{part}");
+            for candidate in part["candidates"].as_array().unwrap() {
+                let at = merged.entry(candidate["play"].to_string()).or_default();
+                for draw in candidate["draws"].as_array().unwrap() {
+                    at.push(draw.to_string());
+                }
+            }
+        }
+        let candidates = whole["candidates"].as_array().unwrap();
+        assert_eq!(merged.len(), candidates.len(), "{whole}");
+        for candidate in candidates {
+            let mut want = (candidate["draws"].as_array().unwrap().iter())
+                .map(|draw| draw.to_string())
+                .collect::<Vec<_>>();
+            let mut got = merged.remove(&candidate["play"].to_string()).unwrap();
+            want.sort_unstable();
+            got.sort_unstable();
+            assert_eq!(got, want, "{candidate}");
+        }
+        let empty = endgame_of(
+            "tiny-end-parts",
+            &[S, E, A, T],
+            &[A, T, E],
+            r#","part":[0,2]"#,
+        );
+        let empty = empty.unwrap();
+        assert_eq!(endgame_step(empty, r#"{"ms":60000}"#)["exact"], true);
+        page().endgame_free(empty).unwrap();
+        // a part past the last is refused with wolges's message, unquoted
+        let more = r#","model":"random_draws","exchanges":[0,0],"part":[2,2]"#;
+        assert_eq!(
+            endgame_of("tiny-end-parts", &rack, &others, more).unwrap_err(),
+            "part: k below n, found 2 of 2"
+        );
+    }
+
+    // endgame_bag_orders: each play's class lists its grouped bag orders once,
+    // their counts summing to bag_orders, the orders a play wins (a tie half)
+    // being bag_orders_won where its win is the share of orders it wins (the
+    // determinized and reply models), and a page is the whole list's part;
+    // endgame_line of a play's first order ends as its result says
+    #[test]
+    fn an_endgames_bag_orders_list_each_grouped_order_once() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        for model in ["determinized", "adversarial", "cooperative"] {
+            let more = format!(r#","model":"{model}","exchanges":[0,0],"cuts":false"#);
+            let handle = endgame_of("tiny-end-bag2", &rack, &others, &more).unwrap();
+            let answer = endgame_step(handle, r#"{"ms":null}"#);
+            let candidates = answer["candidates"].as_array().unwrap();
+            let plays = (0..candidates.len()).collect::<Vec<_>>();
+            let asked = |plays: &[usize], from: usize, count: Option<usize>| {
+                let count = count.map_or("null".to_string(), |count| count.to_string());
+                let req =
+                    format!(r#"{{"plays":{plays:?},"from":{from},"count":{count},"ms":null}}"#);
+                report(&page().endgame_bag_orders(handle, &req).unwrap())
+            };
+            let all = asked(&plays, 0, None);
+            let classes = all["classes"].as_array().unwrap();
+            for (i, played) in all["plays"].as_array().unwrap().iter().enumerate() {
+                assert_eq!(played["index"], i);
+                let class = (classes.iter())
+                    .find(|class| class["tiles"] == played["tiles"])
+                    .unwrap();
+                let orders = class["orders"].as_array().unwrap();
+                let results = played["results"].as_str().unwrap().as_bytes();
+                assert_eq!(orders.len(), class["total"].as_u64().unwrap() as usize);
+                assert_eq!(results.len(), orders.len(), "{model} {i}");
+                assert_eq!(played["margins"].as_array().unwrap().len(), orders.len());
+                let (mut counted, mut won) = (0, 0.0);
+                for (order, &result) in orders.iter().zip(results) {
+                    let count = order["count"].as_u64().unwrap();
+                    counted += count;
+                    won += match result {
+                        b'W' => count as f64,
+                        b'T' => count as f64 / 2.0,
+                        _ => 0.0,
+                    };
+                }
+                let candidate = &candidates[i];
+                assert_eq!(counted, candidate["bag_orders"].as_u64().unwrap());
+                let listed = candidate["bag_orders_won"].as_f64().unwrap();
+                assert!((won - listed).abs() < 1e-9, "{model} {i}: {won} {listed}");
+                // under a reply model each model's results too, and its orders
+                // won (a tie half) as the candidate says, exactly
+                if model != "determinized" {
+                    for name in ["adversarial", "cooperative"] {
+                        let field = |what: &str| played[format!("{what}_{name}")].clone();
+                        let results = field("results").as_str().unwrap().as_bytes().to_vec();
+                        assert_eq!(results.len(), orders.len(), "{model} {i} {name}");
+                        let margins = field("margins").as_array().unwrap().len();
+                        assert_eq!(margins, orders.len(), "{model} {i} {name}");
+                        let won = (orders.iter().zip(&results))
+                            .map(|(order, &result)| {
+                                let count = order["count"].as_u64().unwrap() as f64;
+                                match result {
+                                    b'W' => count,
+                                    b'T' => count / 2.0,
+                                    _ => 0.0,
+                                }
+                            })
+                            .sum::<f64>();
+                        let listed = candidate[format!("bag_orders_won_{name}")].as_f64();
+                        assert_eq!(listed, Some(won), "{model} {i} {name}");
+                    }
+                }
+                // the first order's line
+                let order = (orders[0]["groups"].as_array().unwrap().iter())
+                    .flat_map(|group| group.as_array().unwrap().clone())
+                    .collect::<Vec<_>>();
+                let req = serde_json::json!({
+                    "play": candidate["play"],
+                    "order": order,
+                    "ms": null,
+                });
+                let line = page().endgame_line(handle, &req.to_string());
+                let line = report(&line.unwrap());
+                let outcome = match results[0] {
+                    b'W' => "win",
+                    b'T' => "draw",
+                    _ => "loss",
+                };
+                assert_eq!(line["outcome"], outcome, "{model} {i}");
+            }
+            // its fields in the frozen order, and a request's field missing or
+            // of another type refused as serde_json refuses one
+            let raw = page()
+                .endgame_bag_orders(handle, r#"{"plays":[0],"from":0,"count":1,"ms":null}"#)
+                .unwrap();
+            for shape in [
+                r#"{"classes":[{"tiles":"#,
+                r#","total":"#,
+                r#","orders":[{"groups":[["#,
+                r#"],"count":"#,
+                r#"]}],"plays":[{"index":0,"tiles":"#,
+                r#","results":""#,
+                r#"","margins":["#,
+                r#"]}],"stopped":null}"#,
+            ] {
+                assert!(raw.contains(shape), "{raw}");
+            }
+            // a page of the first play's
+            let part = asked(&[0], 1, Some(1));
+            let whole = all["plays"][0]["results"].as_str().unwrap();
+            assert_eq!(part["plays"][0]["results"], whole[1..2]);
+            let class = &part["classes"][0];
+            let listed = (classes.iter())
+                .find(|listed| listed["tiles"] == class["tiles"])
+                .unwrap();
+            assert_eq!(class["orders"][0], listed["orders"][1]);
+            page().endgame_free(handle).unwrap();
+        }
+    }
+
+    // endgame_bag_orders walks within the ms asked: past it, the orders not
+    // yet walked read "?" (margin 0) and the answer says stopped; asked again
+    // with none, the walk goes on to every order, as a walk never stopped
+    // gives
+    #[test]
+    fn an_endgames_bag_orders_stop_at_the_time_asked_and_go_on() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let more = r#","model":"determinized","exchanges":[0,0],"cuts":false"#;
+        let asked = |handle: u32, ms: &str| {
+            let req = format!(r#"{{"plays":[0],"from":0,"count":null,"ms":{ms}}}"#);
+            report(&page().endgame_bag_orders(handle, &req).unwrap())
+        };
+        // a step stopped at once, so that the walk searches its lines itself
+        let begun = |handle: u32| {
+            let req = endgame_step_request(r#"{"ms":1}"#);
+            ticking(|| page().endgame_step(handle, &req)).unwrap();
+        };
+        let whole = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
+        begun(whole);
+        let all = asked(whole, "null");
+        assert!(all["stopped"].is_null(), "{all}");
+        let handle = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
+        begun(handle);
+        let part = ticking(|| asked(handle, "1"));
+        assert_eq!(part["stopped"], "time", "{part}");
+        let played = &part["plays"][0];
+        let results = played["results"].as_str().unwrap();
+        assert!(results.contains('?'), "{part}");
+        let margins = played["margins"].as_array().unwrap();
+        for (result, margin) in results.chars().zip(margins) {
+            assert!(result != '?' || margin == 0.0, "{part}");
+        }
+        let rest = asked(handle, "null");
+        assert!(rest["stopped"].is_null(), "{rest}");
+        assert_eq!(rest["plays"], all["plays"]);
+        page().endgame_free(whole).unwrap();
+        page().endgame_free(handle).unwrap();
+    }
+
+    // an endgame whose step reached its cap on a page whose memory grew past
+    // the cap (as memory.size, which never shrinks, does), freed: a new
+    // endgame under the same cap is made and solves, what the freed one left
+    // within the page the new one's to take; every measure fixed, so the
+    // tests running beside it, which share the program's count of bytes held,
+    // cannot move it, and the page all memory, so the room their growths
+    // reserve in the program's count cannot take the new one's
+    #[test]
+    fn a_freed_endgame_leaves_the_pages_memory_to_the_next() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        tiny_lexicon("tiny-end-page");
+        let racks = rack.iter().chain(&others).copied().collect::<Vec<_>>();
+        let req = endgame_new_request(&format!(
+            r#"{{"rack":{rack:?},"board":{},"lexicon":"tiny-end-page","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0,"model":"determinized","exchanges":[0,0],"cuts":false,"max_memory_mb":4}}"#,
+            late_board(&racks)
+        ));
+        // the page's memory, grown past the cap of 4 MiB and kept so
+        let handle = holding(0, usize::MAX, || page().endgame_new(&req)).unwrap();
+        // the bytes held, as the step's cap reads them: the page's whole
+        let step = holding(usize::MAX, 0, || {
+            page().endgame_step(handle, &endgame_step_request(r#"{"ms":null}"#))
+        });
+        assert_eq!(report(&step.unwrap())["stopped"], "memory");
+        page().endgame_free(handle).unwrap();
+        // the freed endgame's bytes given back: the new one holds none yet
+        let again = holding(0, usize::MAX, || page().endgame_new(&req)).unwrap();
+        let step = page().endgame_step(again, &endgame_step_request(r#"{"ms":null}"#));
+        let answer = report(&step.unwrap());
+        assert_eq!(answer["exact"], true, "{answer}");
+        page().endgame_free(again).unwrap();
+    }
+
+    // two tiles in the bag: the answer is wolges's own search of the position
+    // (random_draws; info sets is taken the same way, but its search of even
+    // this position is too long for a test), each set of tiles the bag may
+    // hold with its deals, and every play valued, the answer's first
+    #[test]
+    fn an_endgame_with_two_tiles_in_the_bag_is_wolges_s_search() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J];
+        let more = r#","model":"info_sets","exchanges":[0,0],"cuts":false"#;
+        let handle = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
+        assert_eq!(endgame_step(handle, r#"{"ms":0}"#)["bag"], 2);
+        page().endgame_free(handle).unwrap();
+        let (name, model) = ("random_draws", endgame::PegModel::RandomDraws);
+        let more = format!(r#","model":"{name}","exchanges":[0,0],"cuts":false"#);
+        let handle = endgame_of("tiny-end-bag2", &rack, &others, &more).unwrap();
+        let before = endgame_step(handle, r#"{"ms":0}"#);
+        assert_eq!(
+            before,
+            serde_json::json!({"bag": 2, "steps": 0, "nodes": 0, "exact": false,
+                    "play": null, "spread": 0.0, "depth": 0,
+                    "candidates": [], "endgames": 0,
+                    "depth_in_progress": null, "stopped": null}),
+            "{name}"
+        );
+        let answer = endgame_step(handle, r#"{"ms":60000}"#);
+        assert_eq!(answer["bag"], 2, "{name}");
+        assert_eq!(answer["exact"], true, "{name}");
+        assert!(answer["endgames"].as_u64().unwrap() > 0, "{name}: {answer}");
+        assert!(answer["nodes"].as_u64().unwrap() > 0, "{name}: {answer}");
+        let plain = answer["candidates"].as_array().unwrap();
+        assert!(
+            plain.iter().all(|c| c.get("draws").is_none()),
+            "{name}: {answer}"
+        );
+        let candidates = &with_draws(handle, &answer);
+        let past = endgame_step_request(&format!(r#"{{"ms":0,"draws_of":{}}}"#, candidates.len()));
+        assert!(page().endgame_step(handle, &past).is_err(), "{name}");
+        let whole = candidates[0]["draws"].as_array().unwrap();
+        let part = endgame_step(handle, r#"{"ms":0,"draws_of":0,"draws_range":[1,2]}"#);
+        let part = &part["candidates"][0];
+        assert_eq!(part["draws"].as_array().unwrap()[..], whole[1..2], "{name}");
+        assert_eq!(part["draws_total"], whole.len(), "{name}");
+        let past = format!(
+            r#"{{"ms":0,"draws_of":0,"draws_range":[{0},{0}]}}"#,
+            whole.len() + 1
+        );
+        let past = endgame_step(handle, &past);
+        assert_eq!(
+            past["candidates"][0]["draws"],
+            serde_json::json!([]),
+            "{name}"
+        );
+        let alone = endgame_step_request(r#"{"ms":0,"draws_range":[0,1]}"#);
+        assert!(page().endgame_step(handle, &alone).is_err());
+        let brief = endgame_step(handle, r#"{"ms":0,"brief":true}"#);
+        let mut state = answer.clone();
+        for key in ["candidates", "draws", "tiles", "line"] {
+            state.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(brief, state, "{name}");
+        assert_eq!(
+            endgame_step(handle, r#"{"ms":0,"brief":true,"draws_of":0}"#),
+            endgame_step(handle, r#"{"ms":0,"draws_of":0}"#),
+            "{name}"
+        );
+        assert_eq!(answer["play"], candidates[0]["play"], "{name}");
+        assert_eq!(answer["value"], candidates[0]["value"], "{name}");
+        assert_eq!(answer["win"], candidates[0]["win"], "{name}");
+        let all = candidates.len() as u64;
+        assert_eq!(answer["moves"], serde_json::json!([all, all]), "{name}");
+        assert!(answer.get("draws").is_none(), "{name}: {answer}");
+        let draws = candidates[0]["draws"].as_array().unwrap();
+        assert!(
+            draws
+                .iter()
+                .all(|d| d["tiles"].as_array().unwrap().len() == 2),
+            "{name}: {answer}"
+        );
+        // every candidate with its own draws, each with its chance to win,
+        // the chances making the candidate's win
+        for candidate in candidates {
+            let own = candidate["draws"].as_array().unwrap();
+            assert_eq!(own.len(), draws.len(), "{name}: {candidate}");
+            assert_eq!(candidate["exact"], true, "{name}: {candidate}");
+            let total = own
+                .iter()
+                .map(|d| d["count"].as_f64().unwrap())
+                .sum::<f64>();
+            let won = (own.iter())
+                .map(|d| {
+                    let win = d["win"].as_f64().unwrap();
+                    assert!((0.0..=1.0).contains(&win), "{name}: {candidate}");
+                    d["count"].as_f64().unwrap() * win
+                })
+                .sum::<f64>();
+            assert!(
+                (won / total - candidate["win"].as_f64().unwrap()).abs() < 1e-9,
+                "{name}: {candidate}"
+            );
+            assert_eq!(
+                candidate["deals"].as_f64(),
+                Some(total),
+                "{name}: {candidate}"
+            );
+            // under each set, the draws the play makes from it (random_draws),
+            // their deals within the set, their gains, and their chances
+            // making it; a pass draws nothing
+            let passes = candidate["play"]["action"] == "exchange"
+                && candidate["play"]["tiles"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty);
+            for row in own {
+                if passes {
+                    assert!(row.get("drawn").is_none(), "{name}: {row}");
+                    continue;
+                }
+                let drawn = row["drawn"].as_array().unwrap();
+                assert!(!drawn.is_empty(), "{name}: {row}");
+                let deals = drawn
+                    .iter()
+                    .map(|d| d["count"].as_f64().unwrap())
+                    .sum::<f64>();
+                let gain = (drawn.iter())
+                    .map(|d| d["count"].as_f64().unwrap() * d["value"].as_f64().unwrap())
+                    .sum::<f64>()
+                    / deals;
+                let chance = (drawn.iter())
+                    .map(|d| d["count"].as_f64().unwrap() * d["win"].as_f64().unwrap())
+                    .sum::<f64>()
+                    / deals;
+                assert!(
+                    (gain - row["value"].as_f64().unwrap()).abs() < 0.002,
+                    "{name}: {row}"
+                );
+                assert!(
+                    (chance - row["win"].as_f64().unwrap()).abs() < 1e-9,
+                    "{name}: {row}"
+                );
+            }
+        }
+
+        // wolges's search on the same position
+        let Tables {
+            kwg, game_config, ..
+        } = page()
+            .tables("tiny-end-bag2", "noleave", "CrosswordGame")
+            .unwrap();
+        let mut kibitzer = kibitzer::Kibitzer::new();
+        let board = serde_json::from_str::<Vec<Vec<i8>>>(&late_board(
+            &rack.iter().chain(&others).copied().collect::<Vec<_>>(),
+        ))
+        .unwrap();
+        kibitzer.prepare(&game_config, &rack, &board).unwrap();
+        let vocab = movegen::Vocab::bare(&kwg.kwg);
+        let mut solver =
+            endgame::EndgameSolver::<kwg::Node24, kwg::Node24, true, Movegen>::with_generator(
+                &game_config,
+                &vocab,
+                kwg.kwg.run_letters(),
+                movegen::KurniaMoveGenerator::try_new(&game_config).unwrap(),
+            )
+            .unwrap();
+        let mut sorted = rack.to_vec();
+        sorted.sort_unstable();
+        let mut progress = endgame::PegBagProgress::new(
+            &game_config,
+            endgame::PegBagPosition {
+                mover: 0,
+                board: kibitzer.board_tiles.clone(),
+                mover_rack: sorted,
+                unseen_tally: kibitzer.available_tally.clone(),
+                bag_size: 2,
+                score_diff: equity::Equity::ZERO,
+                scoreless: [0, 0],
+                exchanges: [0, 0],
+                model,
+                opponent_known: Vec::new(),
+            },
+            endgame::PegBagChoices {
+                part: (0, 1),
+                estimates: false,
+                cuts: true,
+                mover_unknown: 0,
+                roots: endgame::PegBagRoots::Every,
+            },
+        )
+        .unwrap();
+        let result = solver
+            .resume_peg(&mut progress, &endgame::Limits::NONE, 1, &[])
+            .unwrap()
+            .unwrap();
+        let play: kibitzer::JsonPlay = result.best_move.as_ref().unwrap().into();
+        assert_eq!(
+            answer["play"],
+            serde_json::to_value(&play).unwrap(),
+            "{name}"
+        );
+        assert_eq!(answer["win"].as_f64().unwrap(), result.win_pct, "{name}");
+        assert_eq!(
+            answer["value"].as_f64().unwrap(),
+            points(result.expected_margin),
+            "{name}"
+        );
+        assert_eq!(draws.len(), progress.splits().0, "{name}");
+        page().endgame_free(handle).unwrap();
+    }
+
+    // an empty bag's steps, each 64 reads of the clock, deepen on from the
+    // depth the steps before finished: never a shallower one, and the steps
+    // end with the endgame's own value. Steps that each began at depth 1 again
+    // spent their reads walking the depths done and never got past them
+    #[test]
+    fn an_empty_bags_steps_deepen_on_from_the_depth_finished() {
+        let (rack, others) = ([S, E, A, T, C, A, T], [A, T, E, S, E, A, T]);
+        let handle = endgame_of("tiny-end-deepen", &rack, &others, "").unwrap();
+        let whole = endgame_of("tiny-end-deepen", &rack, &others, "").unwrap();
+        let exact = endgame_step(whole, r#"{"ms":60000}"#);
+        assert_eq!(exact["exact"], true);
+        let mut finished = 0;
+        let mut nodes = 0;
+        for step in 1.. {
+            assert!(step <= 1000, "the steps did not end in a thousand");
+            let answer = report(
+                &ticking(|| page().endgame_step(handle, &endgame_step_request(r#"{"ms":64}"#)))
+                    .unwrap(),
+            );
+            // no step searches fewer nodes, whether its answer is taken or
+            // not (one may spend its reads growing the table)
+            let now = answer["nodes"].as_u64().unwrap();
+            assert!(now >= nodes, "step {step}: {now} nodes after {nodes}");
+            nodes = now;
+            if answer["exact"] == true {
+                assert_eq!(answer["value"], exact["value"]);
+                assert!(step > 2, "{step} steps");
+                break;
+            }
+            let endgames = page().endgames.lock().unwrap();
+            let (depth, _) = endgames.live[&handle].finished.unwrap();
+            assert!(
+                depth >= finished,
+                "step {step}: depth {depth} after {finished}"
+            );
+            assert_eq!(answer["depth"], depth, "step {step}");
+            finished = depth;
+        }
+        page().endgame_free(handle).unwrap();
+        page().endgame_free(whole).unwrap();
+    }
+
+    // a tile in the bag, the search stepped: each step's answer counts more
+    // endgames and nodes, and says how many moves the pass under way has
+    // valued, of all, some step stopping partway through a pass; a last step
+    // with no time limit ends the search, every move of its pass valued
+    #[test]
+    fn a_tile_in_the_bags_steps_count_their_endgames_and_nodes() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I];
+        let handle = endgame_of(
+            "tiny-end-bag-steps",
+            &rack,
+            &others,
+            r#","model":"random_draws""#,
+        )
+        .unwrap();
+        let (mut endgames, mut nodes, mut partway) = (0, 0, false);
+        let mut counted = |answer: &serde_json::Value| {
+            let (now_endgames, now_nodes) = (
+                answer["endgames"].as_u64().unwrap(),
+                answer["nodes"].as_u64().unwrap(),
+            );
+            assert!(now_endgames > endgames, "{answer}");
+            assert!(now_nodes > nodes, "{answer}");
+            (endgames, nodes) = (now_endgames, now_nodes);
+            let moves = answer["moves"].as_array().unwrap();
+            let (valued, of) = (moves[0].as_u64().unwrap(), moves[1].as_u64().unwrap());
+            assert!(valued <= of && of > 0, "{answer}");
+            partway |= valued < of;
+            (valued, of)
+        };
+        for _ in 0..50 {
+            let answer = report(
+                &ticking(|| page().endgame_step(handle, &endgame_step_request(r#"{"ms":4}"#)))
+                    .unwrap(),
+            );
+            assert_eq!(answer["exact"], false, "{answer}");
+            counted(&answer);
+        }
+        let answer = endgame_step(handle, r#"{"ms":60000}"#);
+        assert_eq!(answer["exact"], true, "{answer}");
+        let (valued, of) = counted(&answer);
+        assert_eq!(valued, of);
+        assert!(partway, "no step stopped partway through a pass");
+        page().endgame_free(handle).unwrap();
+    }
+
+    // an empty bag's answer gives way to a step's only when that is exact,
+    // deeper, or at its depth worth more, so a step that stopped sooner than
+    // one before it leaves the deeper answer
+    #[test]
+    fn an_empty_bags_answer_gives_way_only_to_a_better_one() {
+        let answer = |exact: bool, depth: i8, value: f64| EndgameAnswer {
+            stopped: None,
+            part: None,
+            out_of_memory_in: None,
+            bag: 0,
+            steps: 1,
+            nodes: 0,
+            exact,
+            play: Some(kibitzer::JsonPlay::Exchange {
+                tiles: Vec::new().into(),
+            }),
+            value: Some(value),
+            spread: value,
+            depth: Some(depth),
+            line: Some(Vec::new()),
+            win: None,
+            candidates: None,
+            endgames: None,
+            moves: None,
+            depth_in_progress: None,
+        };
+        let held = answer(false, 3, 5.0);
+        assert!(held.gives_way_to(&answer(false, 4, -9.0)), "deeper");
+        assert!(held.gives_way_to(&answer(false, 3, 6.0)), "worth more");
+        assert!(held.gives_way_to(&answer(true, 2, 1.0)), "exact");
+        assert!(!held.gives_way_to(&answer(false, 3, 5.0)), "the same");
+        assert!(!held.gives_way_to(&answer(false, 3, 4.0)), "worth less");
+        assert!(!held.gives_way_to(&answer(false, 2, 9.0)), "shallower");
+        let mut none = answer(false, 0, 0.0);
+        none.play = None;
+        none.value = None;
+        assert!(none.gives_way_to(&answer(false, 1, -3.0)), "no answer yet");
+        // an exact answer from a shallower search than the one held keeps the
+        // deeper depth; a step that does not give way counts its step
+        let mut held = answer(false, 5, 19.0);
+        held.take(answer(true, 3, 19.0), false);
+        assert!(held.exact, "the exact answer taken");
+        assert_eq!(held.depth, Some(5), "the depth fell");
+        let mut steps = answer(false, 5, 19.0);
+        steps.take(
+            EndgameAnswer {
+                steps: 7,
+                nodes: 99,
+                ..answer(false, 4, 30.0)
+            },
+            false,
+        );
+        assert_eq!(
+            (steps.depth, steps.value, steps.steps, steps.nodes),
+            (Some(5), Some(19.0), 7, 99)
+        );
+        // with a tile in the bag every step's answer is taken, its depth never
+        // below the one before
+        let mut in_bag = answer(false, 2, 1.0);
+        in_bag.take(answer(false, 1, 2.0), true);
+        assert_eq!((in_bag.depth, in_bag.value), (Some(2), Some(2.0)));
+    }
+
+    // a request that gives no memory caps none, the table growing until the
+    // page refuses it more; one that gives MiB caps that many
+    #[test]
+    fn an_endgame_caps_its_memory_only_when_asked() {
+        for (more, cap) in [
+            ("", None),
+            (r#","max_memory_mb":300"#, Some(300 << 20)),
+            (
+                r#","max_memory_mb":4096"#,
+                Some(4096usize.saturating_mul(1 << 20)),
+            ),
+            (
+                &format!(r#","max_memory_mb":{}"#, usize::MAX)[..],
+                Some(usize::MAX),
+            ),
+        ] {
+            let handle = endgame_of("tiny-end-cap", &[S], &[A, T], more).unwrap();
+            let max_memory = page().endgames.lock().unwrap().live[&handle].max_memory;
+            assert_eq!(max_memory, cap, "{more}");
+            page().endgame_free(handle).unwrap();
+        }
+    }
+
+    // a step says it is out of memory exactly when it stops short of exact
+    // holding its cap (1 MiB, less than a buffer kept while it steps holds,
+    // whatever other tests hold), in an empty bag's search and in a
+    // pre-endgame's; one with no cap never says so
+    #[test]
+    fn an_endgame_step_says_when_it_is_out_of_memory() {
+        let cases = [
+            (&[S, E, A, T][..], &[A, T, E][..], ""),
+            (
+                &[S, B, D, F, G, H, I][..],
+                &[E, S, B, D, F, G, H, I, J][..],
+                r#","model":"random_draws","exchanges":[0,0]"#,
+            ),
+        ];
+        // a reading of 2 MiB held, past the 1 MiB cap
+        let over = 2 << 20;
+        for (rack, others, model) in cases {
+            for (cap, out) in [("", false), (r#","max_memory_mb":1"#, true)] {
+                let more = format!("{model}{cap}");
+                let handle = endgame_of("tiny-end-oom", rack, others, &more).unwrap();
+                let answer = report(
+                    &holding(over, 0, || {
+                        page().endgame_step(handle, &endgame_step_request(r#"{"ms":60000}"#))
+                    })
+                    .unwrap(),
+                );
+                let short = answer["exact"] == false;
+                assert_eq!(
+                    answer["stopped"] == "memory",
+                    out && short,
+                    "{more}: {answer}"
+                );
+                page().endgame_free(handle).unwrap();
+            }
+        }
+    }
+
+    // an endgame made under a cap prunes its graph within it: with the
+    // program holding all but a byte of the cap the prune has no room, and the
+    // endgame takes its lexicon's own graph instead (a pre-endgame, whose own
+    // splits have no room either, is out of memory); holding nothing, it takes
+    // the pruned one. Either way its answer is the one with no cap
+    #[test]
+    fn an_endgame_whose_prune_has_no_room_solves_on_its_lexicon() {
+        let cases = [
+            (&[S, E, A, T][..], &[A, T, E][..], ""),
+            (
+                &[S, B, D, F, G, H, I][..],
+                &[E, S, B, D, F, G, H, I, J][..],
+                r#","model":"random_draws","exchanges":[0,0]"#,
+            ),
+        ];
+        let lexicon = "tiny-end-new-room";
+        tiny_lexicon(lexicon);
+        for (rack, others, model) in cases {
+            let racks = rack.iter().chain(others).copied().collect::<Vec<_>>();
+            let req = |more: &str| {
+                endgame_new_request(&format!(
+                    r#"{{"rack":{rack:?},"board":{},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{model}{more}}}"#,
+                    late_board(&racks)
+                ))
+            };
+            let free = page().endgame_new(&req("")).unwrap();
+            let free_answer = endgame_step(free, r#"{"ms":60000}"#);
+            page().endgame_free(free).unwrap();
+            for (held, on_lexicon) in [((1 << 20) - 1, true), (0, false)] {
+                HELD.set(held);
+                let capped = page().endgame_new(&req(r#","max_memory_mb":1"#));
+                // a pre-endgame's own splits (the position, not the prune)
+                // have no room either: out of memory
+                if on_lexicon && !model.is_empty() {
+                    assert_eq!(capped, Err(OUT_OF_MEMORY.to_string()), "{model}");
+                    continue;
+                }
+                let capped = capped.unwrap();
+                let graph = matches!(
+                    *page().endgames.lock().unwrap().live[&capped].kwg,
+                    EndgameGraph::Lexicon(..)
+                );
+                assert_eq!(graph, on_lexicon, "{model} {held}");
+                HELD.set(0);
+                let capped_answer = report(
+                    &page()
+                        .endgame_step(capped, &endgame_step_request(r#"{"ms":60000}"#))
+                        .unwrap(),
+                );
+                assert_eq!(capped_answer, free_answer, "{model} {held}");
+                page().endgame_free(capped).unwrap();
+            }
+        }
+    }
+
+    // a pre-endgame step whose cap (1 MiB) leaves no room at all takes none:
+    // it answers out of memory with no move valued and no root list kept
+    // (moves null), and once the room is there it answers as a step with no
+    // cap does
+    #[test]
+    fn a_pre_endgame_step_with_no_room_takes_none() {
+        let (rack, others) = ([S, B, D, F, G, H, I], [E, S, B, D, F, G, H, I, J]);
+        let model = r#","model":"random_draws","exchanges":[0,0]"#;
+        let lexicon = "tiny-end-no-room";
+        let free = endgame_of(lexicon, &rack, &others, model).unwrap();
+        let free_answer = endgame_step(free, r#"{"ms":60000}"#);
+        page().endgame_free(free).unwrap();
+        let capped = format!(r#"{model},"max_memory_mb":1"#);
+        let handle = endgame_of(lexicon, &rack, &others, &capped).unwrap();
+        HELD.set((1 << 20) - 1);
+        let step = || {
+            report(
+                &page()
+                    .endgame_step(handle, &endgame_step_request(r#"{"ms":60000}"#))
+                    .unwrap(),
+            )
+        };
+        let refused = step();
+        assert_eq!(refused["stopped"], "memory", "{refused}");
+        assert_eq!(refused["moves"], serde_json::Value::Null, "{refused}");
+        assert_eq!(refused["play"], serde_json::Value::Null, "{refused}");
+        HELD.set(0);
+        let mut roomy = step();
+        assert_ne!(roomy["stopped"], "memory", "{roomy}");
+        roomy
+            .as_object_mut()
+            .unwrap()
+            .insert("steps".into(), 1.into());
+        assert_eq!(roomy, free_answer);
+        page().endgame_free(handle).unwrap();
+    }
+
+    // draws_of stopped by the cap (1 MiB, less than a buffer kept holds) says
+    // so in out_of_memory_in, the answer otherwise the step's own: its play,
+    // value, win, moves, and candidates, none with draws. The one test whose
+    // cap reads the allocator's own count, moved by a real allocation (other
+    // tests' allocations only add to it)
+    #[test]
+    fn draws_of_stopped_by_the_cap_says_so_and_answers_as_a_step() {
+        let handle = endgame_of(
+            "tiny-end-oom-draws",
+            &[S, B, D, F, G, H, I],
+            &[E, S, B, D, F, G, H, I, J],
+            r#","model":"random_draws","exchanges":[0,0]"#,
+        )
+        .unwrap();
+        let step = endgame_step(handle, r#"{"ms":60000}"#);
+        assert_ne!(step["stopped"], "memory", "{step}");
+        let roomy = endgame_step(handle, r#"{"ms":0,"draws_of":0}"#);
+        assert!(roomy["candidates"][0]["draws"].is_array(), "{roomy}");
+        page()
+            .endgames
+            .lock()
+            .unwrap()
+            .live
+            .get_mut(&handle)
+            .unwrap()
+            .max_memory = Some(1 << 20);
+        let mut stopped = holding(2 << 20, 0, || {
+            endgame_step(handle, r#"{"ms":0,"draws_of":0}"#)
+        });
+        assert_eq!(stopped["stopped"], "memory", "{stopped}");
+        assert_eq!(stopped["out_of_memory_in"], "draws", "{stopped}");
+        let fields = stopped.as_object_mut().unwrap();
+        fields.insert("stopped".into(), step["stopped"].clone());
+        fields.remove("out_of_memory_in");
+        assert_eq!(stopped, step);
+        for field in ["play", "value", "win", "moves", "candidates"] {
+            assert!(step.get(field).is_some(), "{field}: {step}");
+        }
+        page().endgame_free(handle).unwrap();
+    }
+
+    // an endgame warmed by one on a board without a phony played since
+    // answers as a cold one does: CAT, a Q under its A, and an O put under its
+    // C (OQ no word) leave COD to play down from C, a word no valid move could
+    // make on the board before the O
+    #[test]
+    fn a_warm_endgame_after_a_phony_answers_as_a_cold_one() {
+        const D: u8 = 4;
+        const O: u8 = 15;
+        const Q: u8 = 17;
+        let lexicon = "tiny-end-warm-phony";
+        let mut words = [&[C, A, T][..], &[C, O, D]]
+            .iter()
+            .map(|&word| word.into())
+            .collect::<Vec<bites::Bites>>();
+        words.sort_unstable();
+        let bytes = build::build(
+            build::BuildContent::Gaddawg,
+            build::BuildLayout::Wolges,
+            build::BuildOrder::Sorted,
+            &words,
+        )
+        .unwrap();
+        let graph = Kwg::from_reader::<kwg::Node22>(bytes.len(), |at, piece| {
+            piece.copy_from_slice(&bytes[at..at + piece.len()])
+        })
+        .unwrap();
+        page()
+            .kwgs
+            .write()
+            .unwrap()
+            .insert(lexicon.into(), CachedKwg::new(graph).into());
+        let board_with = |put: &[(usize, usize, u8)]| {
+            let mut board =
+                serde_json::from_str::<Vec<Vec<i8>>>(&late_board(&[D, O, E, Q])).unwrap();
+            for &(row, col, tile) in put {
+                board[row][col] = tile as i8;
+            }
+            serde_json::to_string(&board).unwrap()
+        };
+        let endgame_on = |board: &str, others: &[u8], more: &str| {
+            let _ = others;
+            page().endgame_new(&endgame_new_request(&format!(
+                    r#"{{"rack":[{D}],"board":{board},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#
+                )))
+            .unwrap()
+        };
+        let before = board_with(&[(3, 7, Q)]);
+        let after = board_with(&[(3, 7, Q), (3, 6, O)]);
+        let source = endgame_on(&before, &[O, E], "");
+        endgame_step(source, r#"{"ms":60000}"#);
+        let cold = endgame_on(&after, &[E], "");
+        let cold_answer = endgame_step(cold, r#"{"ms":60000}"#);
+        let warm = endgame_on(&after, &[E], &format!(r#","warm_from":{source}"#));
+        let warm_answer = endgame_step(warm, r#"{"ms":60000}"#);
+        for field in ["play", "value", "spread"] {
+            assert_eq!(
+                warm_answer[field], cold_answer[field],
+                "{field}: warm {warm_answer} cold {cold_answer}"
+            );
+        }
+        for handle in [source, cold, warm] {
+            page().endgame_free(handle).unwrap();
+        }
+    }
+
+    // a what-if warmed by an endgame before it answers as a cold one does, on
+    // fewer nodes, taking that one's table; refused from an endgame of another
+    // lexicon, or from no such endgame
+    #[test]
+    fn a_warm_what_if_answers_as_a_cold_one() {
+        let (rack, others) = ([S, E, A, T], [A, T, E]);
+        let lexicon = "tiny-end-warm";
+        let cold = endgame_of(lexicon, &rack, &others, "").unwrap();
+        let cold_answer = endgame_step(cold, r#"{"ms":60000}"#);
+        assert_eq!(cold_answer["exact"], true);
+        let source = endgame_of(lexicon, &rack, &others, "").unwrap();
+        assert_eq!(endgame_step(source, r#"{"ms":60000}"#), cold_answer);
+        let warm = endgame_of(
+            lexicon,
+            &rack,
+            &others,
+            &format!(r#","warm_from":{source}"#),
+        )
+        .unwrap();
+        let warm_answer = endgame_step(warm, r#"{"ms":60000}"#);
+        assert_eq!(warm_answer["exact"], true);
+        for field in ["play", "value", "spread", "line"] {
+            assert_eq!(warm_answer[field], cold_answer[field], "{field}");
+        }
+        assert!(
+            warm_answer["nodes"].as_u64().unwrap() < cold_answer["nodes"].as_u64().unwrap(),
+            "{warm_answer} {cold_answer}"
+        );
+        // the source keeps its answer; its table left it
+        assert_eq!(endgame_step(source, r#"{"ms":0}"#), cold_answer);
+
+        // another lexicon
+        let other = endgame_of("tiny-end-warm-other", &rack, &others, "").unwrap();
+        let err =
+            endgame_of(lexicon, &rack, &others, &format!(r#","warm_from":{other}"#)).unwrap_err();
+        assert!(err.contains("another lexicon"), "{err}");
+        // no such endgame
+        page().endgame_free(cold).unwrap();
+        let err =
+            endgame_of(lexicon, &rack, &others, &format!(r#","warm_from":{cold}"#)).unwrap_err();
+        assert!(err.contains("freed"), "{err}");
+        for handle in [source, warm, other] {
+            page().endgame_free(handle).unwrap();
+        }
+    }
+
+    // the late board of the racks with these tiles put after its last, each
+    // then on the board and unseen no more
+    fn late_board_with(racks: &[u8], put: &[u8]) -> String {
+        let mut board = serde_json::from_str::<Vec<Vec<i8>>>(&late_board(racks)).unwrap();
+        let mut squares = (board[7..].iter_mut().flatten()).skip_while(|tile| **tile != 0);
+        for &tile in put {
+            *squares.next().unwrap() = tile as i8;
+        }
+        serde_json::to_string(&board).unwrap()
+    }
+
+    // an endgame on this board, player 0 to move, with what more is given
+    fn endgame_on(lexicon: &str, rack: &[u8], board: &str, more: &str) -> u32 {
+        tiny_lexicon(lexicon);
+        page().endgame_new(&endgame_new_request(&format!(
+                r#"{{"rack":{rack:?},"board":{board},"lexicon":"{lexicon}","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0{more}}}"#
+            )))
+        .unwrap()
+    }
+
+    // an endgame warmed by another answers as a cold one does, whatever
+    // either's bag holds, on a board holding every tile of that one's or not;
+    // the source's table moves to it, and the source steps on cold. With tiles
+    // in the bag every move is a search of many endgames sharing the one
+    // table, this one's from the source
+    #[test]
+    fn a_warm_endgame_answers_as_a_cold_one_whatever_the_bag() {
+        let rack = [S, B, D, F, G, H, I];
+        let others = [E, S, B, D, F, G, H, I, J, G];
+        let racks = [&rack[..], &others].concat();
+        let model = r#","model":"random_draws","exchanges":[0,0]"#;
+        let rack_of = |put: &[u8]| {
+            let mut left = rack.to_vec();
+            for tile in put {
+                if let Some(at) = left.iter().position(|held| held == tile) {
+                    left.remove(at);
+                }
+            }
+            left
+        };
+        // each a rack, the tiles put on the board, and with them how many
+        // tiles the bag holds
+        let positions = [
+            (rack.to_vec(), &[][..], 3),
+            (rack.to_vec(), &[G][..], 2),
+            (rack.to_vec(), &[G, J][..], 1),
+            (rack_of(&[S, B]), &[G, J, E, S, B][..], 0),
+            (rack_of(&[S, B, D]), &[G, J, E, S, B, H, D][..], 0),
+        ];
+        let lexicon = "tiny-end-warm-bag";
+        let new = |(rack, put, bag): &(Vec<u8>, &[u8], usize), warm: Option<u32>| {
+            let mut more = match bag {
+                0 => String::new(),
+                1 => r#","model":"random_draws""#.into(),
+                _ => model.into(),
+            };
+            if let Some(from) = warm {
+                more += &format!(r#","warm_from":{from}"#);
+            }
+            endgame_on(lexicon, rack, &late_board_with(&racks, put), &more)
+        };
+        let exact = |handle| {
+            let answer = endgame_step(handle, r#"{"ms":60000}"#);
+            assert_eq!(answer["exact"], true, "{answer}");
+            answer
+        };
+        // every source with every target, later or earlier
+        for source in &positions {
+            for target in &positions {
+                let cold = new(target, None);
+                let cold_answer = exact(cold);
+                let from = new(source, None);
+                let from_answer = exact(from);
+                let warm = new(target, Some(from));
+                assert!(page().endgames.lock().unwrap().live[&from].table.is_none());
+                let warm_answer = exact(warm);
+                let of = format!("bag {} from bag {}", target.2, source.2);
+                assert_eq!(warm_answer["bag"], target.2, "{of}");
+                for field in ["play", "value", "spread", "win", "exact"] {
+                    assert_eq!(warm_answer[field], cold_answer[field], "{of}: {field}");
+                }
+                // the source steps on cold, to its answer
+                let again = endgame_step(from, r#"{"ms":60000}"#);
+                for field in ["play", "value", "exact"] {
+                    assert_eq!(again[field], from_answer[field], "{of}: {field}");
+                }
+                for handle in [cold, from, warm] {
+                    page().endgame_free(handle).unwrap();
+                }
+            }
+        }
+    }
+
+    // a game stepped forward and back: an endgame at a turn, the next turn's
+    // warmed by it, and the first again warmed by that, each answering as a
+    // cold one does, the first again on fewer nodes, with the bag empty and
+    // with tiles in it
+    #[test]
+    fn a_warm_endgame_steps_forward_then_back() {
+        let lexicon = "tiny-end-warm-back";
+        let model = r#","model":"random_draws","exchanges":[0,0]"#;
+        let rack = [S, E, A, T, C, A, T];
+        let early = (
+            rack.to_vec(),
+            late_board(&[&rack[..], &[A, T, E, E]].concat()),
+            "",
+        );
+        // the mover's AT on row 0, a word no tile of the late board touches
+        let mut board = serde_json::from_str::<Vec<Vec<i8>>>(&early.1).unwrap();
+        board[0][0..2].copy_from_slice(&[A as i8, T as i8]);
+        let late = (
+            vec![S, E, C, A, T],
+            serde_json::to_string(&board).unwrap(),
+            "",
+        );
+        // with two in the bag, then the mover's CATS, one drawn, and the other
+        // side to move with one in the bag
+        let bag_rack = [S, B, D, F, G, H, I];
+        let bag_others = [E, S, B, D, F, G, H, I, J];
+        let bag_board = late_board(&[&bag_rack[..], &bag_others].concat());
+        let bag_early = (bag_rack.to_vec(), bag_board, model);
+        let mut board = serde_json::from_str::<Vec<Vec<i8>>>(&bag_early.1).unwrap();
+        board[2][9] = S as i8;
+        let bag_late = (
+            bag_others[..7].to_vec(),
+            serde_json::to_string(&board).unwrap(),
+            r#","model":"random_draws""#,
+        );
+        for (t0, t1) in [(early, late), (bag_early, bag_late)] {
+            let answer = |(rack, board, more): &(Vec<u8>, String, &str), warm: Option<u32>| {
+                let warm = warm.map_or(String::new(), |from| format!(r#","warm_from":{from}"#));
+                let handle = endgame_on(lexicon, rack, board, &format!("{more}{warm}"));
+                let answer = endgame_step(handle, r#"{"ms":60000}"#);
+                assert_eq!(answer["exact"], true, "{answer}");
+                (handle, answer)
+            };
+            let (cold0, cold0_answer) = answer(&t0, None);
+            let (cold1, cold1_answer) = answer(&t1, None);
+            let (first, _) = answer(&t0, None);
+            let (next, next_answer) = answer(&t1, Some(first));
+            let (back, back_answer) = answer(&t0, Some(next));
+            for (warm, cold) in [(&next_answer, &cold1_answer), (&back_answer, &cold0_answer)] {
+                for field in ["play", "value", "spread", "win", "exact"] {
+                    assert_eq!(warm[field], cold[field], "{field}: {warm} {cold}");
+                }
+            }
+            let (warm, cold) = (&back_answer["nodes"], &cold0_answer["nodes"]);
+            assert!(warm.as_u64() < cold.as_u64(), "{warm} {cold}");
+            for handle in [cold0, cold1, first, next, back] {
+                page().endgame_free(handle).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_warm_endgame_takes_the_table_rather_than_a_copy_alone() {
+        alone("page::tests::a_warm_endgame_takes_the_table_rather_than_a_copy");
+    }
+
+    // the table a source reserved (8 MiB, far more than an endgame's other
+    // state) moves to the endgame it warms: the page holds no second one as
+    // that one is made, nor as it steps, with the bag empty or not
+    #[test]
+    #[ignore = "run alone by a_warm_endgame_takes_the_table_rather_than_a_copy_alone"]
+    fn a_warm_endgame_takes_the_table_rather_than_a_copy() {
+        let lexicon = "tiny-end-warm-held";
+        ROOM.set(usize::MAX - 1);
+        let held_bytes = || usize::MAX - 1 - ROOM.get();
+        for (rack, others, model) in [
+            (
+                &[S, B, D, F, G, H, I][..],
+                &[E, S, B, D, F, G, H, I, J][..],
+                r#","model":"random_draws","exchanges":[0,0]"#,
+            ),
+            (&[S, E, A, T][..], &[A, T, E][..], ""),
+        ] {
+            let more = format!(r#"{model},"reserve_mb":8"#);
+            let from = endgame_of(lexicon, rack, others, &more).unwrap();
+            let before = held_bytes();
+            endgame_step(from, r#"{"ms":60000}"#);
+            let source = held_bytes();
+            assert!(source - before >= 8 << 20, "{model}: {before} {source}");
+            let more = format!(r#"{model},"warm_from":{from}"#);
+            let warm = endgame_of(lexicon, rack, others, &more).unwrap();
+            let made = held_bytes();
+            assert!(made < source + (1 << 20), "{model}: {source} {made}");
+            let answer = endgame_step(warm, r#"{"ms":60000}"#);
+            assert_eq!(answer["exact"], true, "{answer}");
+            let stepped = held_bytes();
+            assert!(stepped < source + (1 << 20), "{model}: {source} {stepped}");
+            for handle in [from, warm] {
+                page().endgame_free(handle).unwrap();
+            }
+        }
+    }
+
+    // what endgame_new and endgame_step refuse, each before it solves
+    #[test]
+    fn an_endgame_refuses_what_it_cannot_solve() {
+        let full = [S, E, A, T, C, A, T];
+        for (rack, others, more, wanted) in [
+            (
+                &full[..],
+                &[A, T, E, S, E, A, T, E, E][..],
+                r#","exchanges":[0,0]"#,
+                "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with 2 tiles in the bag, found none",
+            ),
+            (
+                &full[..],
+                &[A, T, E, S, E, A, T, E, E][..],
+                r#","model":"blind","exchanges":[0,0]"#,
+                "model: \"info_sets\", \"determinized\", \"random_draws\", \"adversarial\", or \"cooperative\" with 2 tiles in the bag, found \"blind\"",
+            ),
+            (
+                &full[..],
+                &[A, T, E, S, E, A, T, E, E][..],
+                r#","model":"info_sets""#,
+                "exchanges: each player's, with 2 tiles in the bag",
+            ),
+            (
+                &full[..],
+                &[A, T, E, S, E, A, T, E, E][..],
+                r#","model":"info_sets","exchanges":[0,-1]"#,
+                "exchanges: each must be >= 0, found [0, -1]",
+            ),
+            (
+                &[S, E, A, T][..],
+                &[A, T, E, S, E, A, T, E][..],
+                "",
+                "endgame: with a tile in the bag the rack must be full",
+            ),
+            (
+                &[S, E][..],
+                &[][..],
+                "",
+                "endgame: the other side holds no tiles, so the game is over",
+            ),
+        ] {
+            let err = endgame_of("tiny-end-refuse", rack, others, more).unwrap_err();
+            assert_eq!(err, wanted);
+        }
+        let none = endgame_of("tiny-end-refuse", &[S], &[A, T], r#","max_memory_mb":0"#).unwrap();
+        let answer = report(
+            &page()
+                .endgame_step(none, &endgame_step_request(r#"{"ms":60000}"#))
+                .unwrap(),
+        );
+        assert_eq!(answer["stopped"], "memory", "{answer}");
+        page().endgame_free(none).unwrap();
+        tiny_lexicon("tiny-end-refuse");
+        let board = late_board(&[A, T, E]);
+        let err = page().endgame_new(&endgame_new_request(&format!(
+                r#"{{"rack":[],"board":{board},"lexicon":"tiny-end-refuse","rules":"CrosswordGame","scores":[0,0],"turn":0,"zero_turns":0,"pass_turns":0}}"#
+            )))
+        .unwrap_err();
+        assert_eq!(err, "endgame: the rack is empty");
+        let handle = endgame_of("tiny-end-refuse", &[S], &[A, T], "").unwrap();
+        let untimed = endgame_step(handle, "{}");
+        assert_eq!(untimed["exact"], true);
+        assert_eq!(
+            page()
+                .endgame_step(handle, &endgame_step_request(r#"{"ms":-1}"#))
+                .unwrap_err(),
+            "ms: -1 is not a time to run"
+        );
+        page().endgame_free(handle).unwrap();
     }
 
     // more english tiles, none of them in a tiny lexicon's words
@@ -7918,6 +12669,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_endgame_reserving_more_than_the_page_holds_still_answers() {
+        for mb in [usize::MAX, isize::MAX as usize >> 20] {
+            let handle = endgame_of(
+                "tiny-end-reserve",
+                &[S, E, A, T],
+                &[A, T, E],
+                &format!(r#","reserve_mb":{mb}"#),
+            )
+            .unwrap();
+            let answer = endgame_step(handle, r#"{"ms":60000}"#);
+            assert_eq!(answer["exact"], true, "{mb}");
+            page().endgame_free(handle).unwrap();
+        }
+    }
+
     // a json value's keys, sorted
     fn keys_of(value: &serde_json::Value) -> Vec<String> {
         let mut keys = value
@@ -7928,6 +12695,131 @@ mod tests {
             .collect::<Vec<_>>();
         keys.sort_unstable();
         keys
+    }
+
+    // the stable exports' answers keep their keys, on one fixed position
+    #[test]
+    fn the_stable_exports_keep_their_json_keys() {
+        let lexicon = "tiny-stable-keys";
+        tiny_lexicon(lexicon);
+        let position = format!(
+            r#""rack":[{S},{E},{A},{T}],"board":{},"lexicon":"{lexicon}","leave":"noleave","rules":"CrosswordGame""#,
+            cat_board()
+        );
+        let analyzed = report(
+            &page()
+                .analyze(&format!(
+                    r#"{{{position},"count":3,"exchanges":0,"pass_as_candidate":false}}"#
+                ))
+                .unwrap(),
+        );
+        let analyzed_plays = analyzed.as_array().unwrap();
+        assert!(!analyzed_plays.is_empty());
+        for one in analyzed_plays {
+            assert_eq!(
+                keys_of(one),
+                ["action", "down", "equity", "idx", "lane", "score", "word"]
+            );
+        }
+        let scored = report(
+            &page()
+                .play_score(&format!(
+                    r#"{{{position},"plays":[{},{PASS}]}}"#,
+                    analyzed[0]
+                ))
+                .unwrap(),
+        );
+        assert_eq!(
+            keys_of(&scored[0]),
+            [
+                "action",
+                "canonical",
+                "down",
+                "equity",
+                "idx",
+                "invalid_words",
+                "lane",
+                "result",
+                "score",
+                "valid",
+                "word"
+            ]
+        );
+        assert_eq!(
+            keys_of(&scored[1]),
+            [
+                "action",
+                "canonical",
+                "equity",
+                "invalid_words",
+                "result",
+                "tiles",
+                "valid"
+            ]
+        );
+        let hooked = report(
+            &page()
+                .hooks(&format!(
+                    r#"{{"board":{},"lexicon":"{lexicon}","rules":"CrosswordGame"}}"#,
+                    cat_board()
+                ))
+                .unwrap(),
+        );
+        assert_eq!(keys_of(&hooked), ["squares"]);
+        assert_eq!(
+            keys_of(&hooked["squares"][0]),
+            ["across", "col", "down", "row"]
+        );
+        let sim = cat_sim("tiny-stable-keys-sim");
+        let stepped = step(sim, r#"{"iterations":4,"prune":false}"#);
+        assert_eq!(
+            keys_of(&stepped),
+            [
+                "candidates",
+                "iterations",
+                "noise_z",
+                "progress",
+                "stepped",
+                "stopped"
+            ]
+        );
+        let candidate = &stepped["candidates"][0];
+        assert_eq!(
+            keys_of(candidate),
+            [
+                "change",
+                "deals",
+                "equity",
+                "exact",
+                "leaves",
+                "lost",
+                "n",
+                "objective",
+                "play",
+                "plies",
+                "spread",
+                "state",
+                "tied",
+                "win"
+            ]
+        );
+        assert_eq!(keys_of(&candidate["equity"]), ["mean", "variance"]);
+        assert_eq!(
+            keys_of(&candidate["plies"][0]),
+            ["bingo", "lead", "n", "player", "score"]
+        );
+        page().sim_free(sim).unwrap();
+        let endgame = endgame_of("tiny-stable-keys-end", &[S, E, A, T], &[A, T, E], "").unwrap();
+        let solved = endgame_step(endgame, r#"{"ms":60000}"#);
+        assert_eq!(
+            keys_of(&solved),
+            [
+                "bag", "depth", "exact", "line", "nodes", "play", "spread", "steps", "stopped",
+                "value"
+            ]
+        );
+        assert_eq!(keys_of(&solved["line"][0]), ["play", "value"]);
+        page().endgame_free(endgame).unwrap();
     }
 
     // a request of every field, none missing as read, and each left out in
