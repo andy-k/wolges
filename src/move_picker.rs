@@ -4640,6 +4640,23 @@ where
         }
     }
 
+    // another graph of the same words, taken before anything is run
+    pub fn use_words(&mut self, vocab: &movegen::Vocab<N>) {
+        self.graphs = vocab.clone();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.kwg = vocab.shared_words().clone();
+        }
+        self.simmer.reset_for_another_kwg();
+        if let Some(arm) = &mut self.random {
+            arm.simmer.reset_for_another_kwg();
+        }
+    }
+
+    pub fn use_their_words(&mut self, kwg: std::sync::Arc<kwg::Kwg<N>>) {
+        self.their_kwg = Some(kwg);
+    }
+
     // no candidates, in or out, and nothing run
     #[inline]
     pub fn clear_candidates(&mut self) {
