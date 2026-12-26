@@ -382,6 +382,7 @@ fn new_helper(
 #[cfg(test)]
 mod tests {
     use super::{new_helper, offer};
+    use crate::game_kind::Words;
     use crate::shell_session::commands::{SHORT_FORMS, shared_commands, shell_commands};
 
     // what Tab offers at the end of line, the shell's commands its own: where
@@ -410,7 +411,7 @@ mod tests {
     // word in quotes are files the file completer reads
     #[test]
     fn tab_completes_commands_and_short_forms() {
-        let commands = &shell_commands();
+        let commands = &shell_commands::<Words>();
         let offered = |line: &str| offered(commands, line);
         let g = ["g", "gcg", "gen", "gl", "glu", "glw", "glx", "goto", "gs"];
         assert_eq!(offered("g"), Some((0, words(&g), false)));
@@ -453,7 +454,7 @@ mod tests {
     // number, or the like does
     #[test]
     fn tab_completes_subcommands_flags_and_values() {
-        let commands = &shell_commands();
+        let commands = &shell_commands::<Words>();
         let offered = |line: &str| offered(commands, line);
         let none = |at: usize| Some((at, words(&[]), false));
         let files = |at: usize| Some((at, words(&[]), true));
@@ -526,7 +527,7 @@ mod tests {
     // their own definitions name them
     #[test]
     fn tab_completes_bots_and_presets() {
-        let commands = &shell_commands();
+        let commands = &shell_commands::<Words>();
         let offered = |line: &str| offered(commands, line);
         let pickers = ["deft", "dynamic", "hasty", "simmer", "simmer-dynamic-root"];
         assert_eq!(
@@ -561,7 +562,7 @@ mod tests {
 
     #[test]
     fn tab_takes_the_common_prefix_of_what_it_offers() {
-        let helper = new_helper(shared_commands(), SHORT_FORMS);
+        let helper = new_helper(shared_commands::<Words>(), SHORT_FORMS);
         let (start, pairs) = helper.complete_at("player 2 bot sim", 16).unwrap();
         let replacements = pairs
             .iter()

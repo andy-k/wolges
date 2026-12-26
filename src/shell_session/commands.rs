@@ -5,6 +5,7 @@
 // here once into the command and its values, which its handler takes as they
 // are
 
+use crate::game_kind::GameKind;
 use clap::{CommandFactory as _, FromArgMatches as _};
 
 // a line's command, its first word naming it
@@ -1298,11 +1299,9 @@ pub fn long_form(words: &[String], out: &mut super::LineWords) -> bool {
 
 // the commands, each one's usage the rows of help naming it, built once for
 // every line read
-pub fn shell_commands() -> clap::Command {
-    let mut command = with_usages(
-        Typed::command().override_usage("help [WORD]"),
-        &mut Vec::new(),
-    );
+pub fn shell_commands<K: GameKind>() -> clap::Command {
+    let commands = K::commands(Typed::command().override_usage("help [WORD]"));
+    let mut command = with_usages(commands, &super::help_rows::<K>(), &mut Vec::new());
     command.build();
     command
 }
@@ -1310,20 +1309,24 @@ pub fn shell_commands() -> clap::Command {
 // the commands, shared by a shell's sessions and its line editor
 pub type Shared = std::sync::Arc<std::sync::Mutex<clap::Command>>;
 
-pub fn shared_commands() -> Shared {
-    std::sync::Arc::new(std::sync::Mutex::new(shell_commands()))
+pub fn shared_commands<K: GameKind>() -> Shared {
+    std::sync::Arc::new(std::sync::Mutex::new(shell_commands::<K>()))
 }
 
 // each subcommand of command (path its words), and theirs, given as usage the
 // help rows whose words start with its path (but the short forms), a word of
 // the form A|B naming A and B
-fn with_usages(mut command: clap::Command, path: &mut Vec<String>) -> clap::Command {
+fn with_usages(
+    mut command: clap::Command,
+    help: &[super::HelpSection],
+    path: &mut Vec<String>,
+) -> clap::Command {
     let names = (command.get_subcommands())
         .map(|sub| sub.get_name().to_string())
         .collect::<Vec<_>>();
     for name in names {
         path.push(name.clone());
-        let rows = (super::COMMANDS.iter())
+        let rows = (help.iter())
             .filter(|(heading, _)| *heading != "Short forms")
             .flat_map(|(_, rows)| rows.iter())
             .filter(|(form, _)| {
@@ -1351,14 +1354,15 @@ fn with_usages(mut command: clap::Command, path: &mut Vec<String>) -> clap::Comm
             // flags, numbers below 0
             let flagged = (sub.get_arguments())
                 .any(|arg| arg.get_long().is_some() || arg.get_short().is_some());
-            let sub = with_usages(sub, path)
+            let sub = with_usages(sub, help, path)
                 .mut_args(|arg| match arg.is_positional() && !flagged {
                     true => arg.allow_hyphen_values(true),
                     false => arg,
                 })
                 .allow_negative_numbers(flagged);
             if usage.is_empty() {
-                sub
+                // a command this kind of game lacks is offered nowhere
+                sub.hide(true)
             } else {
                 sub.override_usage(usage).about(about)
             }
@@ -1562,7 +1566,7 @@ mod tests {
     // value its own parser reads, as end for goto or off for kibitz
     #[test]
     fn a_command_is_read_into_its_values() {
-        let commands = &mut super::shell_commands();
+        let commands = &mut super::shell_commands::<crate::game_kind::Words>();
         assert_eq!(written("+5"), written("bonus 5"));
         assert_eq!(written("r 2 AB"), written("rack 2 AB"));
         assert_eq!(written("l"), written("list"));
@@ -1581,7 +1585,7 @@ mod tests {
     // reads it; another name is as typed
     #[test]
     fn a_path_from_home_is_found_there() {
-        let commands = &mut super::shell_commands();
+        let commands = &mut super::shell_commands::<crate::game_kind::Words>();
         let home = std::env::home_dir().unwrap();
         let mut path = |line: &str| {
             let words = line.split(' ').map(String::from).collect::<Vec<_>>();
@@ -1599,7 +1603,7 @@ mod tests {
     // the rows of help give the command
     #[test]
     fn a_line_of_no_form_is_refused_with_its_usage() {
-        let commands = &mut super::shell_commands();
+        let commands = &mut super::shell_commands::<crate::game_kind::Words>();
         let refused = read(commands, "goto").unwrap_err();
         assert!(
             refused.ends_with("Usage: goto N\n       goto end"),
@@ -1618,7 +1622,7 @@ mod tests {
     // gl, glw, glx, glu, and gs are gcg load and gcg save written short
     #[test]
     fn gcg_has_short_forms() {
-        let commands = &mut super::shell_commands();
+        let commands = &mut super::shell_commands::<crate::game_kind::Words>();
         for (short, long) in [
             ("gl a.gcg", "gcg load a.gcg"),
             ("glw RSwBsyCj", "gcg load --woogles RSwBsyCj"),
@@ -1640,7 +1644,7 @@ mod tests {
     // with a flag's that steers, nor where the line gives its own
     #[test]
     fn move_runs_find_moves_spaced_or_joined() {
-        let commands = &mut super::shell_commands();
+        let commands = &mut super::shell_commands::<crate::game_kind::Words>();
         let mut runs = |line: &str| {
             let words = line.split(' ').map(String::from).collect::<Vec<_>>();
             let mut runs = Vec::new();
