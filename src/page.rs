@@ -1744,7 +1744,11 @@ impl<T> Default for Made<T> {
 // rack's best (fuzz, in points), and how many of the likeliest leaves to list.
 // The leaves, weighted to sum to 1 and millions of them at times, stay here
 // under a handle sim_new and sim_set take; none when nothing is inferred, as
-// when the bag is empty or the move's draw empties it
+// when the bag is empty or the move's draw empties it. inferred: the handle of
+// the inference of the same player's move before, whose leaves (or racks) the
+// rack is then weighed from; null for from any rack, as where that player made
+// no move before, or the watcher made an exchange since that no one saw.
+// put_back: the tiles the watcher has put back in the bag since that move
 #[derive(serde::Deserialize)]
 struct InferRequest {
     rack: Vec<u8>,
@@ -1759,6 +1763,9 @@ struct InferRequest {
     weigh_passes: bool,
     // tiles the mover is known to have held, null or left out for none
     known_opposing_tiles: Option<Vec<u8>>,
+    #[serde(deserialize_with = "nullable")]
+    inferred: Option<u32>,
+    put_back: Vec<u8>,
 }
 
 // a leave a player may have kept, and its weight
@@ -1797,6 +1804,7 @@ struct Inferred {
     // opponent's rack holds, as infer read them; none for an inference
     // imported without racks
     read_for: Option<(Vec<u8>, usize)>,
+    challenged_off: bool, // the move was, so it says nothing of the next
 }
 
 // the inferences made, by handle; a handle is never used twice
@@ -1838,9 +1846,19 @@ impl<K: PageKind> Page<K> {
         // after an exchange, what it carries too: the racks its mover may hold
         // now
         let exchange = matches!(play, movegen::Play::Exchange { .. });
+        tally_of(kibitzer.available_tally.len(), "put_back", &req.put_back)?;
+        let before = match req.inferred {
+            Some(handle) => self.carried(tables, &game_config, handle)?,
+            None => infer::Carried::default(),
+        };
         let held = match &req.known_opposing_tiles {
-            Some(known) if !known.is_empty() => infer::Held::Known(known),
-            _ => infer::Held::Any,
+            Some(known) if !known.is_empty() => {
+                if req.inferred.is_some() {
+                    return Err("give known_opposing_tiles or inferred, not both".into());
+                }
+                infer::Held::Known(known)
+            }
+            _ => infer::Held::Kept(&before, &req.put_back),
         };
         let mut leaves = infer::PackedLeaves::new();
         let mut carried = infer::Carried::default();
@@ -1899,6 +1917,7 @@ impl<K: PageKind> Page<K> {
             Inferred {
                 made,
                 read_for: Some((unseen, rack)),
+                challenged_off,
             },
         );
         drop(inferences);
@@ -1909,6 +1928,51 @@ impl<K: PageKind> Page<K> {
             tiles,
         })
         .map_err(err_to_str)
+    }
+
+    // what the inference of this handle carries to its player's next, made as
+    // that next asks for it; refused where it is of rules with other tiles or
+    // a larger rack
+    fn carried(
+        &self,
+        tables: &infer::InferTables,
+        game_config: &game_config::GameConfig,
+        handle: u32,
+    ) -> Result<infer::Carried, String> {
+        let before = (self.inference_of(handle)).map_err(|err| format!("inferred: {err}"))?;
+        if K::Moves::infers_by_rack() || before.challenged_off {
+            return Ok(infer::Carried::default());
+        }
+        let racks = before.made.racks.as_ref();
+        let unseen = match (racks, &before.read_for) {
+            (Some(racks), _) => racks.pool(),
+            (None, Some((unseen, _))) => unseen,
+            (None, None) => {
+                return Err(format!(
+                    "inferred: inference {handle} was imported without its tiles unseen"
+                ));
+            }
+        };
+        let size = match racks {
+            Some(racks) => racks.rack_size(),
+            None if before.made.leaves.is_empty() => 0,
+            None => before.made.leaves.leave(0).len(),
+        };
+        let alphabet = game_config.alphabet();
+        if unseen.len() != usize::from(alphabet.len())
+            || (0u8..)
+                .zip(unseen)
+                .any(|(tile, &count)| count > alphabet.freq(tile))
+            || size > usize::from(game_config.rack_size())
+        {
+            return Err(format!("inferred: inference {handle} is of other rules"));
+        }
+        match racks {
+            Some(racks) => Ok(racks.carried()),
+            None => {
+                infer::Carried::of_leaves(tables, &before.made.leaves, unseen).map_err(wolges_err)
+            }
+        }
     }
 
     // an inference let go; a sim given it keeps its leaves
@@ -1952,7 +2016,14 @@ impl<K: PageKind> Page<K> {
         inferences.made = handle;
         let read_for =
             (made.racks.as_ref()).map(|racks| (racks.pool().to_vec(), racks.rack_size()));
-        inferences.live.insert(handle, Inferred { made, read_for });
+        inferences.live.insert(
+            handle,
+            Inferred {
+                made,
+                read_for,
+                challenged_off: false,
+            },
+        );
         Ok(handle)
     }
 }
@@ -6551,7 +6622,10 @@ mod tests {
     // each a request of its kind as json: the fields given, and every other
     // one at the value that turns its option off
     fn infer_request(given: &str) -> String {
-        sent(serde_json::json!({"list": 0, "weigh_passes": false}), given)
+        sent(
+            serde_json::json!({"list": 0, "weigh_passes": false, "inferred": null, "put_back": []}),
+            given,
+        )
     }
 
     fn sim_new_request(given: &str) -> String {
@@ -6724,7 +6798,8 @@ mod tests {
         let mut request = serde_json::json!({
             "rack":[S, E, A, T], "board":report(&cat_board()),
             "lexicon":lexicon, "leave":"noleave", "rules":"CrosswordGame",
-            "play":bad, "fuzz":3.0, "list":0, "weigh_passes":false,
+            "play":bad, "fuzz":3.0, "list":0, "weigh_passes":false, "inferred":null,
+            "put_back":[],
         });
         let err = page().infer(&request.to_string()).unwrap_err();
         assert!(err.contains("invalid blank tile"), "{err}");
@@ -7707,6 +7782,153 @@ mod tests {
         );
     }
 
+    // a player's moves inferred one from another by their handles weigh as the
+    // library's own chain does: an exchange, a play after it, and a pass after
+    // the watcher put a tile back. A move challenged off says nothing of the
+    // next, and a handle let go is refused
+    #[test]
+    fn an_inference_goes_on_from_the_same_players_before_it() {
+        let _one = one_infer_test();
+        let lexicon = "tiny-infer-chain";
+        tiny_lexicon(lexicon);
+        let rack = [S, E, A, T];
+        const EXCHANGE: &str = r#"{"action":"exchange","tiles":[1,1]}"#;
+        let off = LATE_CATS.replace(r#""challenged_off":false"#, r#""challenged_off":true"#);
+        let before = serde_json::from_str::<Vec<Vec<i8>>>(&infer_board()).unwrap();
+        let mut after = before.clone();
+        after[2][9] = S as i8;
+        let ask = |board: &[Vec<i8>], play: &str, (from, put_back): (Option<u32>, &[u8])| {
+            page().infer(&infer_request(
+                &serde_json::json!({
+                    "rack": rack, "board": board, "lexicon": lexicon, "leave": "noleave",
+                    "rules": "CrosswordGame", "play": report(play), "fuzz": infer::FUZZ,
+                    "weigh_passes": true, "inferred": from, "put_back": put_back,
+                })
+                .to_string(),
+            ))
+        };
+        let handle_of = |answer: Result<String, String>| {
+            report(&answer.unwrap())["handle"].as_u64().unwrap() as u32
+        };
+        let leaves_of = |handle: u32| {
+            let made = page().inferences.lock().unwrap().live[&handle].made.clone();
+            (0..made.leaves.len())
+                .map(|i| (made.leaves.leave(i).to_vec(), made.leaves.weight(i)))
+                .collect::<Vec<_>>()
+        };
+
+        let Tables {
+            kwg,
+            klv,
+            game_config,
+        } = page().tables(lexicon, "noleave", "CrosswordGame").unwrap();
+        let mut tables = infer::InferTables::new(&game_config, &klv.klv).unwrap();
+        let mut generator = Movegen::try_new(&game_config).unwrap();
+        let mut carried = infer::Carried::default();
+        type Step<'a> = (&'a [Vec<i8>], &'a str, &'a [u8]);
+        let moves: [Step<'_>; 3] = [
+            (&before, EXCHANGE, &[]),
+            (&before, LATE_CATS, &[]),
+            (&after, PASS, &[T]),
+        ];
+        let (mut handle, mut handles) = (None, Vec::new());
+        for (board, play, put_back) in moves {
+            let made = handle_of(ask(board, play, (handle, put_back)));
+            let mut kibitzer = kibitzer::Kibitzer::new();
+            kibitzer.prepare(&game_config, &rack, board).unwrap();
+            let decoded = (serde_json::from_str::<SimPlay>(play).unwrap())
+                .to_play::<Kind>()
+                .unwrap();
+            let mut infer = |held, carried: &mut infer::Carried| {
+                let mut leaves = infer::PackedLeaves::new();
+                infer::kept_leaves_carried_into_lean(
+                    &mut tables,
+                    &mut generator,
+                    &movegen::BoardSnapshot::new(
+                        &kibitzer.board_tiles,
+                        &game_config,
+                        &movegen::Vocab::bare(&kwg.kwg),
+                        &klv.klv,
+                    ),
+                    &rack,
+                    (&decoded, held),
+                    infer::InferOptions {
+                        fuzz: infer::FUZZ,
+                        threads: 1,
+                        weigh_passes: true,
+                    },
+                    (&mut leaves, Some(carried)),
+                )
+                .unwrap();
+                leaves.normalize();
+                (0..leaves.len())
+                    .map(|i| (leaves.leave(i).to_vec(), leaves.weight(i)))
+                    .collect::<Vec<_>>()
+            };
+            let mut next = infer::Carried::default();
+            let want = infer(infer::Held::Kept(&carried, put_back), &mut next);
+            let alone = infer(infer::Held::Any, &mut infer::Carried::default());
+            assert!(!want.is_empty());
+            assert_eq!(leaves_of(made), want, "{play}");
+            assert_eq!(want == alone, handle.is_none(), "{play}");
+            carried = next;
+            handle = Some(made);
+            handles.push(made);
+        }
+
+        let challenged = handle_of(ask(&before, &off, (Some(handles[0]), &[])));
+        let from_challenged = handle_of(ask(&before, LATE_CATS, (Some(challenged), &[])));
+        let from_any = handle_of(ask(&before, LATE_CATS, (None, &[])));
+        assert_eq!(leaves_of(from_challenged), leaves_of(from_any));
+        assert_eq!(
+            ask(&before, LATE_CATS, (Some(from_any), &[99])),
+            Err("put_back: 99 is no tile of the rules".to_string())
+        );
+        // one of other rules is refused: another game's, of a play and of an
+        // exchange, and one whose bytes hold more of each tile than the game
+        let empty = serde_json::json!(vec![[0i8; 21]; 21]);
+        let of_super =
+            |play: &str| {
+                handle_of(page().infer(&infer_request(
+                &serde_json::json!({
+                    "rack": [], "board": empty, "lexicon": lexicon, "leave": "noleave",
+                    "rules": "CrosswordGameSuper", "play": report(play), "fuzz": infer::FUZZ,
+                })
+                .to_string(),
+            )))
+            };
+        let mut bytes = vec![0u8; 8];
+        bytes.extend([1, 1, 27]);
+        bytes.extend([200u8; 27]);
+        bytes.extend(27u32.to_le_bytes());
+        bytes.extend(
+            [1.0f64 / 27.0; 27]
+                .iter()
+                .flat_map(|weight| weight.to_le_bytes()),
+        );
+        let edited = page().infer_import(&bytes).unwrap();
+        const OPENING: &str = r#"{"action":"play","down":false,"lane":10,"idx":9,"word":[3,1,20],"bonus":0,"challenged_off":false}"#;
+        for other in [of_super(OPENING), of_super(EXCHANGE), edited] {
+            assert_eq!(
+                ask(&before, LATE_CATS, (Some(other), &[])),
+                Err(format!("inferred: inference {other} is of other rules"))
+            );
+            page().infer_free(other).unwrap();
+        }
+        for handle in handles
+            .into_iter()
+            .chain([challenged, from_challenged, from_any])
+        {
+            page().infer_free(handle).unwrap();
+        }
+        assert_eq!(
+            ask(&before, LATE_CATS, (Some(challenged), &[])),
+            Err(format!(
+                "inferred: inference {challenged}: none such, or freed"
+            ))
+        );
+    }
+
     // with the bag empty there is nothing to infer: the mover holds every tile
     // the watcher cannot see
     #[test]
@@ -7749,7 +7971,7 @@ mod tests {
         let count = |more: &str| {
             let answer = report(
                 &page().infer(&format!(
-                    r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-pass","leave":"noleave","rules":"CrosswordGame","play":{PASS},"fuzz":{},"list":0{more}}}"#,
+                    r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-pass","leave":"noleave","rules":"CrosswordGame","play":{PASS},"fuzz":{},"list":0,"inferred":null,"put_back":[]{more}}}"#,
                     cat_board(),
                     infer::FUZZ
                 ))
