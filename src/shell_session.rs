@@ -466,6 +466,12 @@ fn write_move_rows<K: GameKind>(
     Ok(())
 }
 
+// a note as the moves list has it, a row a line, the later ones indented
+fn note_rows(note: &str) -> impl Iterator<Item = String> {
+    let starts = std::iter::once("note: ").chain(std::iter::repeat("      "));
+    (starts.zip(text::lines(note))).map(|(start, line)| format!("{start}{line}"))
+}
+
 // the widest entry of each column of these rows, each entry its printed width
 fn column_widths<const N: usize>(rows: impl IntoIterator<Item = [usize; N]>) -> [usize; N] {
     let mut widths = [0; N];
@@ -7294,9 +7300,10 @@ where
         // the notes on the game, before its first move
         let notes = (game.start.iter())
             .filter_map(|done| match done {
-                Start::Note(note) => Some(format!("note: {note}")),
+                Start::Note(note) => Some(note_rows(note)),
                 Start::Rack(..) => None,
             })
+            .flatten()
             .collect::<Vec<_>>();
         for note in notes {
             writeln!(self.out(), "{note}")?;
@@ -7591,7 +7598,7 @@ where
             let mut under = Vec::new();
             for (k, after) in turn.after.iter().enumerate() {
                 match after {
-                    After::Note(note) => under.push(format!("note: {note}")),
+                    After::Note(note) => under.extend(note_rows(note)),
                     After::Penalty(player, points) => {
                         let later = (turn.after[k + 1..].iter())
                             .filter_map(|after| match after {
@@ -9002,6 +9009,24 @@ where
         }
     }
 
+    // run, as run_line runs it, the note command of a note: a line of it keeps
+    // its words a space apart, and one that would not be read back is quoted
+    // in the line logged
+    fn run_note(&mut self, note: &str) -> error::Returns<()> {
+        let note = (text::lines(note))
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let line = format!("note {note}");
+        let reads = shell_words::split(&line).is_ok_and(|words| words[1..].join(" ") == note);
+        let line = match reads {
+            true => line,
+            false => format!("note {}", error::ShellWord(&note)),
+        };
+        let command = Command::Move(commands::MoveCommand::Note { text: vec![note] });
+        self.run_one(&line, &command)
+    }
+
     // run, as run_line runs it, the nick command that names a player so (by
     // its nickname alone where it has no full name), its words quoted in the
     // line logged as source splits them
@@ -9219,8 +9244,7 @@ where
                         continue;
                     }
                     GcgKind::Note(note) => {
-                        self.run_line(&format!("note {note}"))
-                            .map_err(|e| on_line(line_number, &e))?;
+                        self.run_note(note).map_err(|e| on_line(line_number, &e))?;
                         continue;
                     }
                     end => {
@@ -10911,7 +10935,7 @@ fn gcg_moves(text: &str) -> error::Returns<Vec<GcgMove>> {
                 && !more.is_empty()
             {
                 if !note.is_empty() {
-                    note.push(' ');
+                    note.push('\n');
                 }
                 note.push_str(more);
             }
@@ -15166,7 +15190,59 @@ pub mod tests {
         let game = fifth.game.as_ref().unwrap();
         assert!(game.start == [Start::Note("before any move".into())]);
         assert_eq!(game.turns.len(), 1);
-        assert!(game.turns[0].after == [After::Note("on AT, said over three lines".into())]);
+        assert!(game.turns[0].after == [After::Note("on AT,\nsaid over\nthree lines".into())]);
+    }
+
+    // a note of several lines, and notes with quotes, go out and come back
+    // whole as GCG and as the commands logged; one GCG would read as less is
+    // refused
+    #[test]
+    #[inline]
+    fn a_note_keeps_its_lines_and_its_quotes() {
+        let notes = |session: &Session| {
+            let game = session.game.as_ref().unwrap();
+            (game.start.iter())
+                .filter_map(|done| match done {
+                    Start::Note(note) => Some(note.clone()),
+                    Start::Rack(..) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut first = session();
+        run_split(&mut first, "new 7").unwrap();
+        for note in ["'one\n>two'", "'one\n#two'", "'one\n\ntwo'", "'one \ntwo'"] {
+            assert!(run_split(&mut first, &format!("note {note}")).is_err());
+        }
+        let given = ["one\ntwo's \"2\"", "it's a\\b", "x # y", "plain, but long!"];
+        for note in given {
+            let line = format!("note {}", error::ShellWord(note));
+            run_split(&mut first, &line).unwrap();
+        }
+        first.kwg.as_mut().unwrap().0 = "tiny\n>x.kwg".into();
+        assert_eq!(notes(&first), given);
+        let text = first.gcg_text().unwrap();
+        assert!(
+            text.contains("\n#lexicon tiny\n#note one\ntwo's \"2\"\n"),
+            "{text}"
+        );
+        let mut second = session();
+        second.load_moves(&mut gcg_moves(&text).unwrap()).unwrap();
+        assert_eq!(notes(&second), given);
+        assert!(
+            second
+                .log
+                .lines()
+                .any(|line| line == "note plain, but long!")
+        );
+        let mut third = session();
+        for line in second.log.lines() {
+            run_split(&mut third, line).unwrap();
+        }
+        assert_eq!(notes(&third), given);
+        assert_eq!(
+            note_rows(given[0]).collect::<Vec<_>>(),
+            ["note: one", "      two's \"2\""]
+        );
     }
 
     #[test]
