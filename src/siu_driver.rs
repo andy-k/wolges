@@ -39,6 +39,31 @@ fn say(line: &str) {
     writeln!(out, "{line}").and_then(|()| out.flush()).ok();
 }
 
+// a thread that runs the search of the engine sent to it, and one that hears
+// it end, where the system gives both
+fn search_apart<K: GameKind, const LEAN: bool>(
+    heard: std::sync::mpsc::Sender<Heard<K, LEAN>>,
+) -> std::io::Result<std::sync::mpsc::Sender<Box<Engine<K, LEAN>>>>
+where
+    endgame::Arm<LEAN>: Arms<K::Moves>,
+{
+    let (given, taken) = std::sync::mpsc::channel::<Box<Engine<K, LEAN>>>();
+    let search = std::thread::Builder::new().spawn(move || {
+        let mut engine = taken.recv().ok()?;
+        loop {
+            if let Some(last) = engine.step(None, &mut say) {
+                return Some((engine, last));
+            }
+        }
+    })?;
+    std::thread::Builder::new().spawn(move || {
+        if let Some(searched) = search.join().transpose() {
+            heard.send(Heard::Searched(searched)).ok();
+        }
+    })?;
+    Ok(given)
+}
+
 // the engine of a kind of game, from its first line to quit or the last
 pub fn run<K: GameKind, const LEAN: bool>(
     rules: GameConfig,
@@ -51,7 +76,7 @@ where
     let engine = Engine::<K, LEAN>::new(Arc::new(rules), memory, now, Arc::clone(&stop))?;
     let (heard, hear) = std::sync::mpsc::channel();
     let lines = heard.clone();
-    std::thread::spawn(move || {
+    std::thread::Builder::new().spawn(move || {
         for line in std::io::stdin().lock().split(b'\n') {
             let Ok(line) = line else {
                 break;
@@ -62,22 +87,21 @@ where
             }
         }
         lines.send(Heard::End).ok();
-    });
+    })?;
     let (mut idle, mut quitting) = (Some(Box::new(engine)), false);
     while let Ok(next) = hear.recv() {
         let next = match (next, idle.take()) {
             (Heard::Line(line), Some(mut engine)) => {
                 let next = engine.line(&line, &mut read, &mut say);
                 if let Next::Search = next {
-                    let heard = heard.clone();
-                    let search = std::thread::spawn(move || {
-                        loop {
-                            if let Some(last) = engine.step(None, &mut say) {
-                                return (engine, last);
-                            }
+                    match search_apart(heard.clone()) {
+                        Ok(given) => given.send(engine).map_err(|_| "the search failed")?,
+                        Err(e) => {
+                            engine.leave_off();
+                            say(&format!("info string error cannot-search {e}"));
+                            idle = Some(engine);
                         }
-                    });
-                    std::thread::spawn(move || heard.send(Heard::Searched(search.join())));
+                    }
                 } else {
                     idle = Some(engine);
                 }

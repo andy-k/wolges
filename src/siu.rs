@@ -1364,6 +1364,11 @@ where
         }
     }
 
+    // no search runs: the one asked for is given up
+    pub fn leave_off(&mut self) {
+        self.running = None;
+    }
+
     // the search goes on, for about this time if given, twice as long at each
     // step that gets it nowhere: once it is over, its last line, for the
     // caller to say when it can take the line after it
