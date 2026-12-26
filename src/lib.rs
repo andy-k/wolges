@@ -65,6 +65,7 @@ pub mod shell_driver;
 pub mod shell_session;
 pub mod sim;
 pub mod simmer;
+pub mod siu;
 #[cfg(feature = "shell")]
 pub mod siu_engine;
 pub mod stats;
