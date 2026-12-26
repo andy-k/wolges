@@ -709,22 +709,31 @@ impl<G: Growth> StatesDefragger<'_, G> {
         );
     }
 
-    fn defrag_magpie(&mut self, mut p: u32) {
-        if self.destination[p as usize] != 0 {
-            return;
-        }
-        self.destination[p as usize] = self.num_written;
-        // non-legacy mode reserves the space first.
-        let num = self.to_end_lens[p as usize];
-        self.num_written += num;
+    // the lists begun wait in a list with their next arc to follow
+    fn defrag_magpie(&mut self, p: u32) {
+        let mut waiting = Vec::new();
+        let mut list = p;
         loop {
-            let a = self.states[p as usize].arc_index;
-            if a != 0 {
-                self.defrag_magpie(a);
+            if self.destination[list as usize] == 0 {
+                self.destination[list as usize] = self.num_written;
+                // non-legacy mode reserves the space first.
+                self.num_written += self.to_end_lens[list as usize];
+                waiting.push(list);
             }
-            p = self.states[p as usize].next_index;
-            if p == 0 {
-                break;
+            loop {
+                let Some(p) = waiting.last_mut() else {
+                    return;
+                };
+                if *p == 0 {
+                    waiting.pop();
+                    continue;
+                }
+                let state = &self.states[*p as usize];
+                *p = state.next_index;
+                if state.arc_index != 0 {
+                    list = state.arc_index;
+                    break;
+                }
             }
         }
     }
