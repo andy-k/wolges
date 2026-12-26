@@ -213,7 +213,7 @@ impl Go {
             ("iterations", self.iterations.is_some() && !sim),
             ("candidates", self.candidates.is_some() && !sim),
             ("stopcondition", self.stopcondition.is_some() && !sim),
-            ("firstwin", self.firstwin),
+            ("firstwin", self.firstwin && !is(&[Mode::Endgame])),
             ("useinference", self.useinference && !sim),
             (
                 "seed",
@@ -402,6 +402,7 @@ struct EndgameSearch {
     also_at: usize,                      // the next of also to search
     left: Option<endgame::RootSteering>, // the moves not in lines
     depth: Option<usize>,
+    win: Option<equity::Equity>, // the spread that wins, to stop at one
     nodes: u64,
     stage: Ranking,
     lines: Vec<Line>, // at the depth under way: the best ones, then also's
@@ -1971,6 +1972,17 @@ impl Engine {
             state.bag.remove_tile(tile);
             state.players[other].rack.push(tile);
         }
+        let mover = usize::from(state.turn);
+        let win = match go.firstwin {
+            true => {
+                let least = (state.players[other].score.raw())
+                    .checked_sub(state.players[mover].score.raw())
+                    .and_then(|behind| behind.checked_add(1))
+                    .ok_or("bad-position score overflow")?;
+                Some(equity::Equity::new(least))
+            }
+            false => None,
+        };
         let only = match self.read_plays(&go.only)? {
             plays if plays.is_empty() => None,
             plays => Some(self.roots_of(plays, &state)?),
@@ -1989,6 +2001,7 @@ impl Engine {
             also_at: 0,
             left: None,
             depth: go.depth,
+            win,
             nodes: 0,
             stage: Ranking::First,
             lines: Vec::new(),
@@ -2061,6 +2074,7 @@ impl Engine {
             also_at,
             left,
             depth,
+            win,
             nodes,
             stage,
             lines,
@@ -2110,6 +2124,10 @@ impl Engine {
             }
             return Ok(over);
         };
+        let below = match at {
+            0 => win.unwrap_or(equity::Equity::INFINITY),
+            _ => equity::Equity::INFINITY,
+        };
         let finished = (last.get(at)).and_then(|line| Some((line.depth, line.value?)));
         let (ended, cut) = (Arc::new(AtomicBool::new(false)), Arc::default());
         let limits = endgame::Limits {
@@ -2131,9 +2149,8 @@ impl Engine {
                 Ok(())
             }
         };
-        let solved = solver.listening(watch, |solver| match finished {
-            None => solver.solve_within(turn, &limits, roots),
-            Some(finished) => solver.solve_within_after(turn, &limits, finished, roots),
+        let solved = solver.listening(watch, |solver| {
+            solver.solve_within_below(turn, &limits, finished, below, roots)
         })?;
         *nodes += solver.searched();
         let ended = is_raised(&ended);
@@ -2141,6 +2158,11 @@ impl Engine {
         if !ended && !solved.exact && !(over && at == 0) {
             return Ok(over);
         }
+        let won = solved.exact && solved.value.is_some_and(|value| value >= below);
+        let bound = match at == 0 && solved.exact && win.is_some() {
+            true => " lowerbound 1",
+            false => "",
+        };
         let mut plays = Vec::new();
         solver.collect_pv(turn, &mut plays, roots)?;
         let mut text = format!("depth {} move ", solved.depth);
@@ -2165,7 +2187,7 @@ impl Engine {
         let spread = (solved.value).map_or("-".to_string(), |value| value.to_string());
         write!(
             text,
-            " spread {spread} exact {} nodes {nodes} time {} line {moves}",
+            " spread {spread} exact {}{bound} nodes {nodes} time {} line {moves}",
             u8::from(solved.exact),
             times.ms(),
         )?;
@@ -2190,7 +2212,7 @@ impl Engine {
         } else {
             lines.push(line);
         }
-        Ok(over)
+        Ok(over || won)
     }
 
     fn begin_peg(&mut self, go: &Go, times: &Times, say: &mut Say<'_>) -> Said<Stepped> {
