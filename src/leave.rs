@@ -267,7 +267,7 @@ struct Census<K: LeaveKind> {
     completion_weights: bool,
     #[arg(
         long,
-        help = "subtract each board's fresh-rack mean before averaging leaves"
+        help = "with --completion-weights, subtract each board's fresh-rack mean before averaging leaves"
     )]
     #[arg(overrides_with = "per_board_centering_twin")]
     per_board_centering: bool,
@@ -4600,7 +4600,7 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
             "census: weighting draws after setting aside each leave",
         )?;
     }
-    if per_board_centering {
+    if completion_weights && per_board_centering {
         writeln!(
             boxed_stdout_or_stderr(),
             "census: centering leaves on each board"
