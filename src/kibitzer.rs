@@ -56,7 +56,7 @@ impl From<&movegen::Play> for JsonPlay {
 
 // a tile as JsonPlay's word writes it: 0x81u8, 0x82u8 turned into -1i8, -2i8
 #[inline(always)]
-fn signed_tile(x: u8) -> i8 {
+pub(crate) fn signed_tile(x: u8) -> i8 {
     if x & 0x80 != 0 {
         -((x & !0x80) as i8)
     } else {
