@@ -977,6 +977,13 @@ pub struct Simmer<
     lane_rows_taken: u128,                            // lanes of those replies
     lane_cols_taken: u128,
     lanes_exhausted: bool, // whether the lanes left hold no play
+    // where a game infers by rack: the most a play on each lane left is worth,
+    // by row, then by column, and the place in lane_bests of the play no play
+    // there is better than, if one is; the best exchange seen and its tiles;
+    // and the reply on the start board
+    lane_mosts: Vec<(i32, usize)>,
+    best_exchange: Option<(i32, usize)>,
+    start_reply: Option<movegen::ValuedMove>,
 
     census: std::sync::Arc<SharedCensus>, // the preparation's, its clones' too
     census_taken: Option<TakenCensus>,    // this simmer's, once taken
@@ -1169,6 +1176,14 @@ where
             lane_rows_taken: 0,
             lane_cols_taken: 0,
             lanes_exhausted: false,
+            lane_mosts: if M::infers_by_rack() {
+                let dim = game_config.board_layout().dim();
+                vec![(i32::MAX, usize::MAX); dim.rows as usize + dim.cols as usize]
+            } else {
+                Vec::new()
+            },
+            best_exchange: None,
+            start_reply: None,
 
             census: Default::default(),
             census_taken: None,
@@ -1560,6 +1575,9 @@ where
         self.lane_rows_taken = 0;
         self.lane_cols_taken = 0;
         self.lanes_exhausted = false;
+        self.lane_mosts.fill((i32::MAX, usize::MAX));
+        self.best_exchange = None;
+        self.start_reply = None;
         for (i, player) in self.initial_game_state.players.iter_mut().enumerate() {
             if dealt(i) {
                 self.initial_game_state.bag.return_tiles(&player.rack);
@@ -1932,6 +1950,9 @@ where
         self.lane_rows_taken = 0;
         self.lane_cols_taken = 0;
         self.lanes_exhausted = false;
+        self.lane_mosts.fill((i32::MAX, usize::MAX));
+        self.best_exchange = None;
+        self.start_reply = None;
         let (bag, player) = (&mut state.bag, &mut state.players[dealt]);
         bag.return_tiles(&player.rack);
         player.rack.clear();
@@ -2755,6 +2776,9 @@ where
         candidate_play: &movegen::Play,
         (census, term): (Option<&movegen::LaneCensus>, &T),
     ) -> error::Returns<movegen::ValuedMove> {
+        if M::infers_by_rack() && !T::ANY {
+            return self.reply_by_rack::<LEAN, _, _>(game_config, graphs, klv, candidate_play);
+        }
         let dim = game_config.board_layout().dim();
         let (rows, cols) = zone::zone_lanes_on_board(
             dim,
@@ -2871,6 +2895,140 @@ where
             },
         };
         copy_within(&self.room, &mut reply.play, &chosen.play);
+        Ok(reply)
+    }
+
+    // reply_at_ply_one where a game infers by rack. What is found on a lane
+    // the zone leaves alone, or not found, holds for the iteration's other
+    // candidates
+    fn reply_by_rack<const LEAN: bool, N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        game_config: &game_config::GameConfig,
+        graphs: &'_ movegen::Vocab<N>,
+        klv: &klv::Klv<L>,
+        candidate_play: &movegen::Play,
+    ) -> error::Returns<movegen::ValuedMove> {
+        let copied = |room: &endgame::Room, from: &movegen::ValuedMove| {
+            let mut to = movegen::ValuedMove {
+                equity: from.equity,
+                play: movegen::Play::Exchange {
+                    tiles: [][..].into(),
+                },
+            };
+            copy_within(room, &mut to.play, &from.play);
+            to
+        };
+        let dim = game_config.board_layout().dim();
+        let (rows, cols) = zone::zone_lanes_on_board(
+            dim,
+            &zone::footprint_on_board(dim, &self.initial_game_state.board_tiles, candidate_play)
+                .zone,
+        );
+        let places = (rows, cols) != (0, 0);
+        if !places && let Some(reply) = &self.start_reply {
+            return Ok(copied(&self.room, reply));
+        }
+        let on = |down: bool, lane: i8| ((if down { cols } else { rows }) >> lane) & 1 != 0;
+        let off = (self.lane_bests.iter().enumerate())
+            .filter(|&(_, &(_, down, lane))| !on(down, lane))
+            .min_by(|(_, (a, ..)), (_, (b, ..))| a.cmp(b))
+            .map(|(i, _)| i);
+        let state = &self.game_state;
+        let (bag, player) = (state.bag.len(), &state.players[state.turn as usize]);
+        let floor = off.map(|i| self.lane_bests[i].0.equity);
+        let least = floor.map_or(i32::MIN, |floor| floor.raw()).max(
+            self.best_exchange
+                .filter(|&(_, tiles)| tiles <= bag && game_config.bag_allows_exchange(bag))
+                .map_or(i32::MIN, |(equity, _)| equity),
+        );
+        // every play on an empty board covers the star
+        let layout = game_config.board_layout();
+        let opened = self.opening && on(false, layout.star_row()) && on(true, layout.star_col());
+        let (of_rows, of_cols) = self.lane_mosts.split_at_mut(dim.rows as usize);
+        let may_hold = |mosts: &[(i32, usize)], searched: u128| {
+            (0u32..)
+                .zip(mosts)
+                .filter(|&(lane, _)| !opened && searched >> lane & 1 == 0)
+                .filter(|&(_, &(most, by))| match (off, self.lane_bests.get(by)) {
+                    (Some(i), Some((by, ..))) => *by < self.lane_bests[i].0,
+                    _ => most != i32::MIN && most >= least,
+                })
+                .fold(0, |lanes, (lane, _)| lanes | 1u128 << lane)
+        };
+        let left = (
+            may_hold(of_rows, rows | self.lane_rows_taken),
+            may_hold(of_cols, cols | self.lane_cols_taken),
+        );
+        let params = &movegen::GenMovesParams {
+            board_snapshot: &movegen::BoardSnapshot::of_arm::<LEAN>(
+                &state.board_tiles,
+                game_config,
+                graphs,
+                klv,
+            ),
+            rack: &player.rack,
+            max_gen: 1,
+            num_exchanges_by_this_player: if self.num_sim_plies == 0 {
+                game_config.exchanges_allowed_per_player()
+            } else {
+                player.num_exchanges
+            },
+            pass_policy: movegen::PassPolicy::OnlyWhenForced,
+            dynamic_leaves: None,
+        };
+        let lanes = (rows | left.0, cols | left.1);
+        match floor {
+            Some(floor) => {
+                (self.move_generator).gen_best_from::<LEAN, _, _>(params, lanes, floor)?
+            }
+            None => (self.move_generator).gen_best::<LEAN, _, _>(params, Some(lanes))?,
+        }
+        let found = &self.move_generator.plays()[0];
+        let equity = found.equity.raw();
+        let (most, by, forced_pass) = match &found.play {
+            // one worth less than was asked for may not be the best
+            movegen::Play::Place { .. } if equity < least => {
+                (least.saturating_sub(1), usize::MAX, false)
+            }
+            &movegen::Play::Place { down, lane, .. } if !on(down, lane) => {
+                let copy = (self.lane_bests.room_for(&self.room, 1))
+                    .then(|| self.room.take(endgame::play_bytes(&found.play)))
+                    .flatten();
+                if copy.is_some() {
+                    self.lane_bests.push((found.clone(), down, lane));
+                    if down {
+                        self.lane_cols_taken |= 1 << lane;
+                    } else {
+                        self.lane_rows_taken |= 1 << lane;
+                    }
+                    (equity, self.lane_bests.len() - 1, false)
+                } else {
+                    (equity, usize::MAX, false)
+                }
+            }
+            movegen::Play::Place { .. } => (equity, usize::MAX, false),
+            // of equal equities, a placement is first
+            movegen::Play::Exchange { tiles } if !tiles.is_empty() => {
+                self.best_exchange = Some((equity, tiles.len()));
+                (equity.max(least).saturating_sub(1), usize::MAX, false)
+            }
+            movegen::Play::Exchange { .. } => (least.saturating_sub(1), usize::MAX, true),
+        };
+        for (mosts, lanes) in [(of_rows, left.0), (of_cols, left.1)] {
+            for (lane, of_lane) in mosts.iter_mut().enumerate() {
+                if lanes >> lane & 1 != 0 {
+                    *of_lane = (most, by);
+                }
+            }
+        }
+        let reply = match off {
+            Some(i) if forced_pass || self.lane_bests[i].0 < *found => &self.lane_bests[i].0,
+            _ => found,
+        };
+        let reply = copied(&self.room, reply);
+        if !places {
+            self.start_reply = Some(copied(&self.room, &reply));
+        }
         Ok(reply)
     }
 
