@@ -2332,6 +2332,7 @@ where
     cut_short: bool,    // a limit stopped this pass
     movegen_cut: bool,
     left_off: bool,
+    first_stops: bool,
     memory_cut: bool,    // the memory limit, and no other, stopped this solve
     in_bag: Option<u64>, // with a tile in the bag: endgames so far
     in_bag_moves: Option<(usize, usize)>, // root moves valued so far, of all
@@ -2426,6 +2427,7 @@ where
             cut_short: false,
             movegen_cut: false,
             left_off: false,
+            first_stops: false,
             memory_cut: false,
             in_bag: None,
             in_bag_moves: None,
@@ -5307,7 +5309,7 @@ where
         let work_buffer = &mut self.work_buffer;
         let t1 = (self.progress.is_some()).then(|| Started::now(work_buffer.clock));
         let stop = stops_list(
-            work_buffer.resumable && work_buffer.check_limits,
+            work_buffer.resumable && (work_buffer.check_limits || work_buffer.first_stops),
             work_buffer.time_limit,
             &work_buffer.t0,
             &work_buffer.stop_limit,
@@ -7033,6 +7035,25 @@ where
                 DEFAULT_ASPIRATION_WINDOW_POINTS,
             )
         })
+    }
+
+    // a page's step: solve_within_after, or, no depth finished yet, a solve
+    // whose first list of moves the limits may stop too, no value then found
+    #[inline(always)]
+    pub fn solve_a_step(
+        &mut self,
+        player_idx: u8,
+        limits: &Limits,
+        finished: Option<(i8, equity::Equity)>,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<Solved> {
+        self.work_buffer.first_stops = finished.is_none();
+        let solved = match finished {
+            Some(finished) => self.solve_within_after(player_idx, limits, finished, root_moves),
+            None => self.solve_within(player_idx, limits, root_moves),
+        };
+        self.work_buffer.first_stops = false;
+        solved
     }
 
     // solve_within_after (solve_within if finished is none) that need not tell
