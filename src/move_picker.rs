@@ -1516,6 +1516,7 @@ fn pruning_look(
 pub enum Prune<'p> {
     Budget,
     Every(&'p sim::Pruning),
+    Certain(f64), // the chance taken of retiring the best candidate
     Off,
 }
 
@@ -1539,9 +1540,13 @@ const BUDGET_LOOKS: Looks<'static> = Looks {
 // retired where the stitched boundary holds at every look at once, the chance
 // of ever retiring the best behind another split over the others
 #[inline(always)]
-fn stitched_look(candidates: &mut Vec<Candidate>, retired: &mut Vec<Candidate>, at: u64) {
+fn stitched_look(
+    candidates: &mut Vec<Candidate>,
+    retired: &mut Vec<Candidate>,
+    (at, best_retired): (u64, f64),
+) {
     let others = candidates.len().saturating_sub(1).max(1) as f64;
-    retire_paired(candidates, retired, stitched_z(at, BEST_RETIRED / others));
+    retire_paired(candidates, retired, stitched_z(at, best_retired / others));
 }
 
 // at a look at iterations, as looks says, by the budget if any, to win if
@@ -1559,8 +1564,9 @@ fn look_at(
     match looks.prune {
         Prune::Budget => match budget {
             Some(budget) => budget_look((candidates, retired), (budget, to_win), at),
-            None => stitched_look(candidates, retired, at),
+            None => stitched_look(candidates, retired, (at, BEST_RETIRED)),
         },
+        Prune::Certain(doubt) => stitched_look(candidates, retired, (at, doubt)),
         Prune::Every(pruning) => pruning_look(candidates, retired, pruning, behind),
         Prune::Off => {}
     }
@@ -4717,6 +4723,11 @@ where
                 cadence: PRUNE_CADENCE,
                 least: 1,
             },
+            Prune::Certain(doubt) => Looks {
+                prune: Prune::Certain(doubt),
+                cadence: PRUNE_CADENCE,
+                least: 1,
+            },
             Prune::Budget => BUDGET_LOOKS,
         };
         self.memory = memory;
@@ -4759,6 +4770,24 @@ where
         }
         search_until(self, None);
         Ok((self.iters_done - start, ran?))
+    }
+
+    // whether the leader is the best, but for this chance of an error
+    pub(crate) fn leader_is_certain(&self, doubt: f64) -> bool {
+        let lead = leading(&self.candidates);
+        let others = self.candidates.len().saturating_sub(1).max(1) as f64;
+        let z = stitched_z(self.iters_done, doubt / others);
+        (self.candidates.iter().enumerate()).all(|(at, candidate)| {
+            let leader = &self.candidates[lead];
+            at == lead
+                || behind_paired(
+                    &candidate.objectives,
+                    candidate.first_iter,
+                    &leader.objectives,
+                    leader.first_iter,
+                    z,
+                )
+        })
     }
 
     // the iterations run so far
