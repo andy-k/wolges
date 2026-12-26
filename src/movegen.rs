@@ -2317,7 +2317,7 @@ fn gen_classic_cross_set<'a, N: kwg::Node, L: kwg::Node>(
         if j >= len {
             break;
         }
-        while j + 1 < len && cross_set_buffer[j as usize + 1].b_letter != 0 {
+        while j < len - 1 && cross_set_buffer[j as usize + 1].b_letter != 0 {
             j += 1;
             // [j-1] has left and right.
             let j_end = cross_set_buffer[j as usize].end_range;
