@@ -935,7 +935,7 @@ pub struct ThreatsStep<'s> {
 // square's plays are weighed (else each rack's best play alone), how many of
 // the best plays found are listed (none: as many as the question was asked),
 // the square they all place a tile on (none: any), and a flag that stops it
-// once set
+// once set. An answer's bingo is then a rack's best play taking all of it
 pub struct ThreatsDraw<'s> {
     pub racks: usize,
     pub squares: bool,
@@ -2207,8 +2207,9 @@ impl<M: movegen::Moves> Threats<M> {
                         &mut Default::default(),
                     ),
                     |down, lane, idx, word, score| {
-                        most = most.max(score);
-                        whole |= placed(word) == rack_size;
+                        if score > most {
+                            (most, whole) = (score, placed(word) == rack_size);
+                        }
                         for square in placed_squares((down, lane, idx, word), cols) {
                             let (seen, best) = &mut rack_square[square];
                             if *seen != *stamp {
