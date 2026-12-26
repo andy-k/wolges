@@ -3660,7 +3660,7 @@ fn census_possible_full_racks(freqs: &[u8], rack_size: usize) -> usize {
     for &freq in freqs {
         for size in (1..=rack_size).rev() {
             for k in 1..=(freq as usize).min(size) {
-                ways[size] += ways[size - k];
+                ways[size] = ways[size].saturating_add(ways[size - k]);
             }
         }
     }
@@ -4558,11 +4558,11 @@ fn census_possible_multisets(freqs: &[u8], rack_size: usize) -> usize {
     for &freq in freqs {
         for size in (1..=rack_size).rev() {
             for k in 1..=(freq as usize).min(size) {
-                ways[size] += ways[size - k];
+                ways[size] = ways[size].saturating_add(ways[size - k]);
             }
         }
     }
-    ways.iter().sum()
+    (ways.iter()).fold(0, |sum: usize, &ways| sum.saturating_add(ways))
 }
 
 #[inline]
@@ -4897,6 +4897,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
     let num_letters = game_config.alphabet().len() as usize;
     let mut exchange_buffer = Vec::with_capacity(game_config.rack_size() as usize);
     let mut rack_bytes = Vec::new();
+    let mut tally = vec![0u8; num_letters];
     let rack_reader = alphabet::AlphabetReader::new_for_racks(game_config.alphabet());
     let mut full_rack_map = fash::MyHashMap::<bites::Bites, Cumulate>::default();
     let t0 = std::time::Instant::now();
@@ -4922,6 +4923,14 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
             return Err("a summary line has fewer than 3 fields".into());
         }
         parse_rack(&rack_reader, &record[0], &mut rack_bytes)?;
+        if !leave_rows {
+            tally.fill(0);
+            for &tile in &rack_bytes {
+                let count = &mut tally[tile as usize];
+                *count = (count.checked_add(1))
+                    .ok_or("a summary's rack has more of a tile than any game")?;
+            }
+        }
         let thing = Cumulate {
             equity: f64::from_str(&record[1])?,
             count: u64::from_str(&record[2])?,
@@ -4944,7 +4953,16 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
     // their hash (shard_of), each thread walking every rack in the map's order
     // and summing only its own subracks, so that every sum adds up in the
     // order one thread alone would add it.
-    let num_shards = if leave_rows { 1 } else { threads.max(1) };
+    let num_shards = if leave_rows {
+        1
+    } else {
+        threads.max(1).min(census_possible_multisets(
+            &(0..num_letters as u8)
+                .map(|tile| game_config.alphabet().freq(tile))
+                .collect::<Vec<_>>(),
+            usize::from(leave_size),
+        ))
+    };
     let shard_of = |bytes: &[u8]| -> usize {
         if num_shards == 1 {
             return 0;
@@ -4981,6 +4999,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                 let mut full_rack_tally = vec![0u8; num_letters];
                 let mut subrack_tally = vec![0u8; num_letters];
                 let mut exchange_buffer = Vec::with_capacity(leave_size as usize);
+                let mut fits = true;
                 for (idx, &(k, fv)) in racks.iter().enumerate() {
                     rack_tally.iter_mut().for_each(|m| *m = 0);
                     k.iter().for_each(|&tile| rack_tally[tile as usize] += 1);
@@ -4999,11 +5018,15 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                                 &subrack_tally,
                                 word_prob.bag(),
                             );
+                            // ways past u64 are given as its most
+                            fits &= w != u64::MAX;
                             let (add_equity, add_count) = decompose_contribution(fv, w);
                             match subrack_map.get_mut(subrack_bytes) {
                                 Some((v, support)) => {
                                     v.equity += add_equity;
-                                    v.count += add_count;
+                                    let count = v.count.checked_add(add_count);
+                                    fits &= count.is_some();
+                                    v.count = count.unwrap_or(u64::MAX);
                                     *support = support.saturating_add(fv.count);
                                 }
                                 None => {
@@ -5026,6 +5049,9 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                         max_len: leave_size,
                         exchange_buffer: &mut exchange_buffer,
                     });
+                    if !fits {
+                        return Err("the ways to draw a rack do not fit in u64".into());
+                    }
                     if let Some(tick_periods) = &mut tick_periods {
                         let elapsed_time_secs = t0.elapsed().as_secs();
                         if tick_periods.update(elapsed_time_secs) {
@@ -5113,7 +5139,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                                     .iter()
                                     .for_each(|&tile| rack_tally[tile as usize] += 1);
                                 let mut equity = 0.0f64;
-                                let mut count = 0u64;
+                                let mut count = 0u128;
                                 // combine distinct neighbors with the few samples of self.
                                 generate_neighbors(
                                     &rack_tally,
@@ -5124,7 +5150,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                                     &mut |neighbor_bytes: &[u8]| {
                                         if let Some((v, _)) = subrack(neighbor_bytes) {
                                             equity += v.equity;
-                                            count += v.count;
+                                            count += u128::from(v.count);
                                         }
                                     },
                                 );
