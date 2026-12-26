@@ -15115,6 +15115,7 @@ struct BagValued {
     split_pauses: BagWork<(movegen::Play, usize), SplitWalked>, // by move, split
     line_pauses: BagWork<u64, LinePaused>,
     node_pauses: BagWork<(u64, i8), NodePaused>, // by position, depth
+    info_pauses: BagWork<(u64, i8), InfoPaused>, // by info set, depth
 }
 
 // where a position's moves were valued to when a limit stopped it (node_best):
@@ -15126,6 +15127,35 @@ struct NodePaused {
     done: usize,
     best: (f64, usize),
     exact: bool,
+}
+
+// where an info set's moves were valued to when a limit stopped it
+// (info_best): its lists, and how far
+struct InfoPaused {
+    lists: PlyLists,
+    reached: InfoReached,
+}
+
+// how far info_best got: the moves asked before this place, with how many
+// margins they left; the best chance of them, or with one split their best;
+// and whether all of it was exact
+#[derive(Clone)]
+struct InfoReached {
+    done: usize,
+    margins: usize,
+    floor: Option<f64>,
+    best: (f64, f64, usize),
+    exact: bool,
+}
+
+impl InfoReached {
+    const START: Self = Self {
+        done: 0,
+        margins: 0,
+        floor: None,
+        best: (f64::NEG_INFINITY, f64::NEG_INFINITY, usize::MAX),
+        exact: true,
+    };
 }
 
 // where a line's endgame's solve stopped (line_to_end), by the endgame's key:
@@ -15549,6 +15579,7 @@ impl BagValued {
         self.heap_pauses.clear();
         self.split_pauses.clear();
         self.node_pauses.clear();
+        self.info_pauses.clear();
     }
 
     // nothing valued, as new makes it, each shard emptied in place where no
@@ -19228,47 +19259,41 @@ where
         first: Option<movegen::Play>,
     ) -> error::Returns<(f64, f64)> {
         let was_exact = std::mem::replace(&mut self.exact, true);
-        let made = info.exchanges[info.mover as usize];
-        let (gc, graphs, klv) = (self.gc, self.graphs, self.klv);
         // the moves, and the order they are asked in, in the ply's room
         let mut lists = self.arena.take_lists(self.ply);
+        let at = (key, self.limits.depth.get());
+        let (slot, paused) = self.valued.info_pauses.start(&at, self.limits)?;
+        let mut reached = InfoReached::START;
+        if let Some(paused) = paused {
+            (lists, reached) = (paused.lists, paused.reached);
+        } else if let Err(e) = self.info_listed(info, first.as_ref(), &mut lists) {
+            self.valued.info_pauses.finish(slot, at, None);
+            self.arena.give_lists(self.ply, lists);
+            return Err(e);
+        }
         let PlyLists {
             moves,
             asked,
-            scratch,
             splits,
             num_splits,
             valued,
             margins,
+            ..
         } = &mut lists;
-        moves_of::<LEAN, _, _, M>(
-            self.mg,
-            &movegen::BoardSnapshot::new(&info.board, gc, graphs, klv),
-            &info.rack,
-            made,
-            info.bag_len,
-            (moves, scratch),
-            self.limits,
-        )?;
-        *num_splits = info.splits(self.limits, splits, scratch)?;
-        asked.clear();
-        self.limits.room(asked, moves.len())?;
-        asked.extend(0..moves.len());
-        asked.sort_unstable_by_key(|&i| match &moves[i] {
-            play if first.as_ref() == Some(play) => {
-                (false, std::cmp::Reverse(equity::Equity::INFINITY), i)
-            }
-            movegen::Play::Place { score, .. } => (true, std::cmp::Reverse(*score), i),
-            _ => (true, std::cmp::Reverse(equity::Equity::NEG_INFINITY), i),
-        });
         let splits = &splits[..*num_splits];
         let limits = self.limits;
-        let found = (self.info_best(info, (moves, asked, splits), valued, margins)).and_then(
+        let room = (valued, margins);
+        let found = (self.info_best(info, (moves, asked, splits), room, &mut reached)).and_then(
             |(win, margin, i)| {
                 let _copy = limits.reserve(play_bytes(&moves[i]))?;
                 Ok((win, margin, moves[i].clone()))
             },
         );
+        let paused = (found.is_err() && limits.stopped.get()).then(|| InfoPaused {
+            lists: std::mem::take(&mut lists),
+            reached,
+        });
+        self.valued.info_pauses.finish(slot, at, paused);
         self.arena.give_lists(self.ply, lists);
         let (win, margin, play) = found?;
         let exact = self.exact;
@@ -19281,16 +19306,54 @@ where
         Ok((win, margin))
     }
 
+    // an info set's moves, the order they are asked in, and its splits
+    fn info_listed(
+        &mut self,
+        info: &InfoSet,
+        first: Option<&movegen::Play>,
+        lists: &mut PlyLists,
+    ) -> error::Returns<()> {
+        let PlyLists {
+            moves,
+            asked,
+            scratch,
+            splits,
+            num_splits,
+            ..
+        } = lists;
+        moves_of::<LEAN, _, _, M>(
+            self.mg,
+            &movegen::BoardSnapshot::new(&info.board, self.gc, self.graphs, self.klv),
+            &info.rack,
+            info.exchanges[info.mover as usize],
+            info.bag_len,
+            (moves, scratch),
+            self.limits,
+        )?;
+        *num_splits = info.splits(self.limits, splits, scratch)?;
+        asked.clear();
+        self.limits.room(asked, moves.len())?;
+        asked.extend(0..moves.len());
+        asked.sort_unstable_by_key(|&i| match &moves[i] {
+            play if first == Some(play) => (false, std::cmp::Reverse(equity::Equity::INFINITY), i),
+            movegen::Play::Place { score, .. } => (true, std::cmp::Reverse(*score), i),
+            _ => (true, std::cmp::Reverse(equity::Equity::NEG_INFINITY), i),
+        });
+        Ok(())
+    }
+
     // the best of the moves at info, asked in this order, over these splits,
     // as info_value finds it: its chance, its margin, and its place in moves;
-    // valued and margins the room it keeps the moves at the best chance in
+    // valued and margins the room it keeps the moves at the best chance in; on
+    // from where reached says, which then says how far
     fn info_best(
         &mut self,
         info: &InfoSet,
         (moves, asked, splits): (&[movegen::Play], &[usize], &[Split]),
-        valued: &mut Vec<(usize, f64)>,
-        margins: &mut Vec<Option<f64>>,
+        (valued, margins): (&mut Vec<(usize, f64)>, &mut Vec<Option<f64>>),
+        reached: &mut InfoReached,
     ) -> error::Returns<(f64, f64, usize)> {
+        self.exact &= reached.exact;
         // a root task's hand-over opens these moves to the threads with none
         // left, who value them from the end into the shared table
         use std::sync::atomic::Ordering::Relaxed;
@@ -19303,7 +19366,7 @@ where
         };
         let num_asked = asked.len();
         if let (None, [split], COMPLETE) = (help, splits, self.limits.depth.get()) {
-            return self.info_best_of_one(info, (moves, asked), split);
+            return self.info_best_of_one(info, (moves, asked), split, reached);
         }
         if let Some(help) = help {
             let bytes = (info.board.len() + info.rack.len() + info.unseen.len())
@@ -19320,10 +19383,14 @@ where
             help.put((info.clone(), work, splits.to_vec()));
             drop(room);
         }
-        valued.clear();
-        margins.clear();
-        let mut floor = None;
-        for (k, &i) in asked.iter().enumerate() {
+        if reached.done == 0 {
+            valued.clear();
+        }
+        margins.truncate(reached.margins);
+        let mut floor = reached.floor;
+        for (k, &i) in asked.iter().enumerate().skip(reached.done) {
+            (reached.done, reached.margins) = (k, margins.len());
+            (reached.floor, reached.exact) = (floor, self.exact);
             if let Some(help) = help {
                 help.forward.store(k, Relaxed);
             }
@@ -19351,6 +19418,8 @@ where
         if let Some(help) = help {
             help.forward.store(num_asked, Relaxed);
         }
+        (reached.done, reached.margins) = (num_asked, margins.len());
+        (reached.floor, reached.exact) = (floor, self.exact);
         let total = deals_in(splits).as_f64();
         let mut best = (f64::NEG_INFINITY, f64::NEG_INFINITY, usize::MAX);
         for (&(i, win), margins) in valued.iter().zip(margins.chunks(splits.len().max(1))) {
@@ -19378,11 +19447,13 @@ where
         info: &InfoSet,
         (moves, asked): (&[movegen::Play], &[usize]),
         (other, bag, ways): &Split,
+        reached: &mut InfoReached,
     ) -> error::Returns<(f64, f64, usize)> {
         let total = ways.as_f64();
         let lead = f64::from(info.lead);
-        let mut best = (f64::NEG_INFINITY, f64::NEG_INFINITY, usize::MAX);
-        for &i in asked {
+        let mut best = reached.best;
+        for (k, &i) in asked.iter().enumerate().skip(reached.done) {
+            (reached.done, reached.best, reached.exact) = (k, best, self.exact);
             let play = &moves[i];
             let from = (best.2 != usize::MAX && empties_bag(play, info.bag_len))
                 .then(|| least_margin_above(lead, 0.0, best, i))
