@@ -1393,6 +1393,14 @@ struct Tops {
 
 const NO_MOVE: i32 = i32::MIN;
 
+// the best replies on a node's position, a slot each (Tops), best first: of,
+// its list's serial
+struct Replies {
+    of: u64,
+    outs: Vec<(i32, u16)>,
+    others: Vec<(i32, u16)>,
+}
+
 impl Default for LanePool {
     fn default() -> Self {
         Self::new()
@@ -2245,6 +2253,7 @@ where
     copied: usize, // the lanes copied from an earlier reply's list
     #[cfg(debug_assertions)]
     pool_check: PoolCheck,
+    replies: Replies,
     table: Table,
     spare_table: Option<Box<Table>>, // the box of the table last given back
     can_grow: bool,                  // the table may still grow this solve
@@ -2330,6 +2339,11 @@ where
             copied: 0,
             #[cfg(debug_assertions)]
             pool_check: PoolCheck::new(),
+            replies: Replies {
+                of: 0,
+                outs: Vec::new(),
+                others: Vec::new(),
+            },
             table: Table::new(),
             spare_table: None,
             can_grow: true,
@@ -5482,6 +5496,80 @@ where
         Ok(Some(frame.best))
     }
 
+    // the cap on player_idx's move from ply by the best reply on the lanes it
+    // leaves alone, when no higher than alpha, and whether that plays out
+    #[inline(always)]
+    fn reply_cap(
+        &mut self,
+        ply: usize,
+        player_idx: u8,
+        found: usize,
+        alpha: equity::Equity,
+    ) -> Option<(equity::Equity, bool)> {
+        let (me, them) = (usize::from(player_idx), usize::from(player_idx ^ 1));
+        if self.work_buffer.replies.of != self.work_buffer.serials[ply] {
+            let pools = self.pools(player_idx ^ 1);
+            let work_buffer = &mut self.work_buffer;
+            let replies = &mut work_buffer.replies;
+            replies.of = work_buffer.serials[ply];
+            replies.outs.clear();
+            replies.others.clear();
+            if pools
+                && let Some(PoolParts { lanes, .. }) = Arm::<LEAN>::parts(&mut work_buffer.pool)
+            {
+                let held = lanes.held_by(&work_buffer.racks[them]);
+                for slot in 0..lanes.slot_lists.len() {
+                    let list = lanes.slot_lists[slot];
+                    if list != NO_LIST {
+                        let tops = lanes.tops_at(list, held);
+                        if tops.out != NO_MOVE {
+                            replies.outs.push((tops.out, slot as u16));
+                        }
+                        if tops.other != NO_MOVE {
+                            replies.others.push((tops.other, slot as u16));
+                        }
+                    }
+                }
+                replies
+                    .outs
+                    .sort_unstable_by_key(|&top| std::cmp::Reverse(top));
+                replies
+                    .others
+                    .sort_unstable_by_key(|&top| std::cmp::Reverse(top));
+            }
+        }
+        let work_buffer = &self.work_buffer;
+        let candidate = &work_buffer.lists[ply][found];
+        let movegen::Play::Place { word, .. } = &candidate.play else {
+            return None;
+        };
+        let (rows, cols) = work_buffer.zones[ply];
+        let num_rows = self.game_config.board_layout().dim().rows as u16;
+        let best = |tops: &[(i32, u16)]| {
+            (tops.iter())
+                .find(|&&(_, slot)| {
+                    let zone = if slot < num_rows {
+                        rows >> slot
+                    } else {
+                        cols >> (slot - num_rows)
+                    };
+                    zone & 1 == 0
+                })
+                .map(|&(worth, _)| worth)
+        };
+        let kept = work_buffer.rack_scores[me] - placed_score(self.game_config.alphabet(), word);
+        let cap = |reply: i32| {
+            let cap = (candidate.valuation).finite_sub(equity::Equity::new(reply));
+            (cap <= alpha).then_some(cap)
+        };
+        if let Some(cap) = best(&work_buffer.replies.outs).and_then(|score| cap(score + 2 * kept)) {
+            return Some((cap, true));
+        }
+        best(&work_buffer.replies.others)
+            .and_then(|total| cap(total + kept - work_buffer.rack_scores[them]))
+            .map(|cap| (cap, false))
+    }
+
     // the move value_from_pool found best, in the node's list
     fn pool_best(&self, ply: usize, player_idx: u8) -> Option<usize> {
         let work_buffer = &self.work_buffer;
@@ -7459,6 +7547,17 @@ where
                         checked?
                     });
                     self.work_buffer.out_skips += 1;
+                    if self.take_value(i, index, cap) {
+                        break;
+                    }
+                    continue;
+                }
+                if TWO_PLAYERS
+                    && depth == 2
+                    && self.work_buffer.in_bag.is_some()
+                    && let Some((cap, out)) = self.reply_cap(ply, player_idx, found, alpha)
+                {
+                    self.work_buffer.frames[t].best.complete &= out;
                     if self.take_value(i, index, cap) {
                         break;
                     }
