@@ -215,11 +215,16 @@ struct Entry {
     bound: Bound,
 }
 
+type Bucket = [std::sync::atomic::AtomicU64; 8];
+
+type Segments = [Vec<Bucket>; usize::BITS as usize + 1];
+
 // the positions the search has valued, in buckets of four entries, 64 bytes
 // each, a cache line's size (not aligned to one). An entry is two words: the
-// position's key, then, from the low bits up, the value's bits, the best move,
-// the depth, the bound (none for an empty entry), and the generation of the
-// solve that stored it or last read it. The buckets are kept in segments:
+// position's key XORed with the second word, then, from the low bits up, the
+// value's bits, the best move, the depth, the bound (none for an empty entry),
+// and the generation of the solve that stored it or last read it. The threads
+// of a solve share the segments (lent). The buckets are kept in segments:
 // segment 0 holds bucket 0, and segment k holds buckets 2^(k-1) to 2^k - 1,
 // never moved or freed as the table grows. With len buckets, 2^m <= len <
 // 2^(m+1), a key's bucket is its low m bits, or its low m + 1 bits where the
@@ -227,14 +232,14 @@ struct Entry {
 // (grow) splits the bucket at split a step (advance), its entries whose bit m
 // is set moving to the bucket added at the end
 struct Table {
-    segments: Vec<Vec<[u64; 8]>>, // each as long as the buckets made in it
-    len: usize,                   // buckets in the table
-    mask: u64,                    // 2^m - 1
-    split: u64,                   // the buckets below this one are split
-    held: usize,                  // entries in use
-    generation: u64,              // the solve storing now
-    target: usize,                // the buckets a growing is to reach, else 0
-    keeping: bool,                // room reserved past len is kept
+    segments: std::sync::Arc<Segments>, // each as long as its buckets made
+    len: usize,                         // buckets in the table
+    mask: u64,                          // 2^m - 1
+    split: u64,                         // the buckets below this one are split
+    held: usize,                        // entries in use
+    generation: u64,                    // the solve storing now
+    target: usize,                      // the buckets a growing is to reach, else 0
+    keeping: bool,                      // room reserved past len is kept
 }
 
 // the error a search a limit stopped returns: a unit, so it is made with no
@@ -276,7 +281,24 @@ impl std::fmt::Debug for MemoryRefused {
 
 impl std::error::Error for MemoryRefused {}
 
-const _: () = assert!(size_of::<[u64; 8]>() == crate::CACHE_LINE_BYTES);
+const _: () = assert!(size_of::<Bucket>() == crate::CACHE_LINE_BYTES);
+
+#[inline(always)]
+fn read_word(word: &std::sync::atomic::AtomicU64) -> u64 {
+    word.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[inline(always)]
+fn write_entry(bucket: &Bucket, slot: usize, key: u64, word: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    bucket[2 * slot].store(key ^ word, Relaxed);
+    bucket[2 * slot + 1].store(word, Relaxed);
+}
+
+#[inline(always)]
+fn empty_bucket() -> Bucket {
+    Default::default()
+}
 
 impl Table {
     const DEPTH_SHIFT: u32 = u32::BITS + u16::BITS;
@@ -286,8 +308,10 @@ impl Table {
     // a bucket to start with; the table grows as the search fills it
     #[inline(always)]
     fn new() -> Self {
+        let mut segments: Segments = std::array::from_fn(|_| Vec::new());
+        segments[0].push(empty_bucket());
         Self {
-            segments: vec![vec![[0; 8]]],
+            segments: std::sync::Arc::new(segments),
             len: 1,
             mask: 0,
             split: 0,
@@ -295,6 +319,25 @@ impl Table {
             generation: 0,
             target: 0,
             keeping: true,
+        }
+    }
+
+    #[inline(always)]
+    fn own_segments(&mut self) -> &mut Segments {
+        std::sync::Arc::get_mut(&mut self.segments).expect("a lent table is given back")
+    }
+
+    // the table for another thread of its solve
+    fn lent(&self) -> Self {
+        Self {
+            segments: self.segments.clone(),
+            len: self.len,
+            mask: self.mask,
+            split: self.split,
+            held: self.held,
+            generation: self.generation,
+            target: 0,
+            keeping: self.keeping,
         }
     }
 
@@ -306,7 +349,7 @@ impl Table {
             self.remake_or_new(1);
             return;
         }
-        self.segments[0][0] = [0; 8];
+        self.own_segments()[0][0] = empty_bucket();
         self.held = 0;
         self.generation = 0;
     }
@@ -323,8 +366,8 @@ impl Table {
             self.remake_or_new(buckets);
             return;
         }
-        for segment in &mut self.segments {
-            segment.fill([0; 8]);
+        for segment in self.own_segments() {
+            segment.fill_with(empty_bucket);
         }
         self.held = 0;
         self.generation = 0;
@@ -339,11 +382,11 @@ impl Table {
             return false;
         }
         let keeping = self.keeping;
-        for (k, segment) in self.segments.iter_mut().enumerate() {
+        for (k, segment) in self.own_segments().iter_mut().enumerate() {
             let made = Self::made(k, buckets);
             segment.truncate(made);
-            segment.fill([0; 8]);
-            segment.resize(made, [0; 8]);
+            segment.fill_with(empty_bucket);
+            segment.resize_with(made, empty_bucket);
             if !keeping {
                 segment.shrink_to_fit();
             }
@@ -394,14 +437,12 @@ impl Table {
     // table as it was, where any is refused
     fn reserve(&mut self, buckets: usize) -> bool {
         let last = (u64::BITS - (buckets as u64 - 1).leading_zeros()) as usize;
-        if self.segments.len() <= last {
-            self.segments.resize_with(last + 1, Vec::new);
-        }
+        let segments = self.own_segments();
         for k in (0..=last).rev() {
-            let segment = &mut self.segments[k];
+            let segment = &mut segments[k];
             let more = Self::made(k, buckets).saturating_sub(segment.len());
             if segment.try_reserve_exact(more).is_err() {
-                for segment in &mut self.segments[k + 1..=last] {
+                for segment in &mut segments[k + 1..=last] {
                     segment.shrink_to_fit();
                 }
                 return false;
@@ -416,7 +457,7 @@ impl Table {
     fn keep_spares(&mut self, keeping: bool) {
         self.keeping = keeping;
         if !keeping {
-            for segment in &mut self.segments {
+            for segment in self.own_segments() {
                 segment.shrink_to_fit();
             }
         }
@@ -430,10 +471,11 @@ impl Table {
 
     // a key's bucket: its low bits, one more where those are below split
     #[inline(always)]
-    fn bucket(segments: &mut [Vec<[u64; 8]>], mask: u64, split: u64, key: u64) -> &mut [u64; 8] {
+    fn bucket(&self, key: u64) -> &Bucket {
+        let (mask, split) = (self.mask, self.split);
         let wide = u64::from(key & mask < split);
         let (k, at) = Self::place(key & ((mask << wide) | wide));
-        &mut segments[k][at]
+        &self.segments[k][at]
     }
 
     #[inline(always)]
@@ -475,17 +517,20 @@ impl Table {
     // solve in steps or a search with a tile in the bag reads what it stored
     // before
     #[inline(always)]
-    fn probe(&mut self, key: u64) -> Option<Entry> {
+    fn probe(&self, key: u64) -> Option<Entry> {
         let generation = self.generation & 0x3f;
-        let bucket = Self::bucket(&mut self.segments, self.mask, self.split, key);
+        let bucket = self.bucket(key);
         for slot in 0..Self::SLOTS {
-            let word = bucket[2 * slot + 1];
+            let word = read_word(&bucket[2 * slot + 1]);
             // a bucket fills from its first slot
             if word == 0 {
                 return None;
             }
-            if bucket[2 * slot] == key {
-                bucket[2 * slot + 1] = word & !(0x3f << 58) | generation << 58;
+            if read_word(&bucket[2 * slot]) ^ word == key {
+                if word >> 58 != generation {
+                    let word = word & !(0x3f << 58) | generation << 58;
+                    write_entry(bucket, slot, key, word);
+                }
                 return Self::entry(word);
             }
         }
@@ -500,21 +545,20 @@ impl Table {
     fn store(&mut self, key: u64, entry: Entry) -> bool {
         let word = self.word(entry.clone());
         let generation = self.generation & 0x3f;
-        let bucket = Self::bucket(&mut self.segments, self.mask, self.split, key);
+        let bucket = self.bucket(key);
         let mut victim = 0;
         let mut victim_rank = i32::MAX;
         for slot in 0..Self::SLOTS {
-            let old = bucket[2 * slot + 1];
+            let old = read_word(&bucket[2 * slot + 1]);
             if old == 0 {
-                bucket[2 * slot] = key;
-                bucket[2 * slot + 1] = word;
+                write_entry(bucket, slot, key, word);
                 self.held += 1;
                 return false;
             }
             let depth = Self::depth(old);
-            if bucket[2 * slot] == key {
+            if read_word(&bucket[2 * slot]) ^ old == key {
                 if depth <= entry.depth || entry.bound == Bound::Exact {
-                    bucket[2 * slot + 1] = word;
+                    write_entry(bucket, slot, key, word);
                 }
                 return false;
             }
@@ -524,8 +568,7 @@ impl Table {
                 victim_rank = rank;
             }
         }
-        bucket[2 * victim] = key;
-        bucket[2 * victim + 1] = word;
+        write_entry(bucket, victim, key, word);
         true
     }
 
@@ -553,26 +596,27 @@ impl Table {
     fn advance(&mut self) {
         let bit = self.mask + 1;
         let (k, at) = Self::place(self.split);
-        let bucket = self.segments[k][at];
-        let (mut stay, mut go) = ([0; 8], [0; 8]);
+        let (added, _) = Self::place(self.len as u64);
+        let segments = self.own_segments();
+        let bucket = std::mem::replace(&mut segments[k][at], empty_bucket());
+        let mut go = empty_bucket();
+        let stay = &mut segments[k][at];
         let (mut stays, mut goes) = (0, 0);
         for slot in 0..Self::SLOTS {
-            let (key, word) = (bucket[2 * slot], bucket[2 * slot + 1]);
+            let word = read_word(&bucket[2 * slot + 1]);
+            let key = read_word(&bucket[2 * slot]) ^ word;
             if word == 0 {
                 continue;
             }
             let (to, n) = if key & bit == 0 {
-                (&mut stay, &mut stays)
+                (&mut *stay, &mut stays)
             } else {
                 (&mut go, &mut goes)
             };
-            to[2 * *n] = key;
-            to[2 * *n + 1] = word;
+            write_entry(to, *n, key, word);
             *n += 1;
         }
-        self.segments[k][at] = stay;
-        let (k, _) = Self::place(self.len as u64);
-        self.segments[k].push(go);
+        segments[added].push(go);
         self.len += 1;
         self.split += 1;
         if self.split == bit {
@@ -2085,6 +2129,7 @@ where
     table: Table,
     spare_table: Option<Box<Table>>, // the box of the table last given back
     can_grow: bool,                  // the table may still grow this solve
+    was_full: bool,                  // a store found no room
     paced: (u64, u64),               // buckets split, with ns
     max_depth: i8,                   // this pass's depth, for progress
     finished: i8,                    // deepest pass done, whole game if exact
@@ -2119,7 +2164,6 @@ where
     threads: usize, // the solve's threads, one lane each (1: the plain search)
     deepest: i8,    // where a solve stops deepening, short of the end
     verdicts: Vec<Option<(equity::Equity, bool)>>, // bounds on failing moves
-    helper_tables: Vec<Option<KeptTable>>, // lane tables kept across passes
     split_moves: Vec<(usize, usize, equity::Equity)>, // split_verdicts' moves
 }
 
@@ -2170,6 +2214,7 @@ where
             table: Table::new(),
             spare_table: None,
             can_grow: true,
+            was_full: false,
             paced: (0, 0),
             max_depth: 0,
             finished: 0,
@@ -2204,7 +2249,6 @@ where
             threads: 1,
             deepest: COMPLETE,
             verdicts: Vec::new(),
-            helper_tables: Vec::new(),
             split_moves: Vec::new(),
         }
     }
@@ -2271,7 +2315,6 @@ where
             two_tile_plays,
             threads,
             verdicts,
-            helper_tables,
             ..
         } = self;
         *clock = None;
@@ -2312,7 +2355,6 @@ where
         two_tile_plays.clear();
         *threads = 1;
         verdicts.clear();
-        helper_tables.clear();
     }
 
     // store a value, growing the table once a store finds its bucket full: to
@@ -2323,7 +2365,15 @@ where
     #[inline(always)]
     fn store(&mut self, key: u64, entry: Entry) {
         self.grow_in_time();
-        if self.table.store(key, entry) && self.can_grow && !self.table.growing() {
+        if self.table.store(key, entry) {
+            self.grow();
+        }
+    }
+
+    #[inline(always)]
+    fn grow(&mut self) {
+        self.was_full = true;
+        if self.can_grow && !self.table.growing() {
             let now = self.table.len;
             let mut buckets = now.next_power_of_two().saturating_mul(2);
             let bucket = std::mem::size_of::<[u64; 8]>();
@@ -3634,7 +3684,9 @@ where
         let rest = std::mem::size_of::<Option<KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>>>()
             + std::mem::size_of::<klv::Klv<L>>()
             + 2 * like.held_bytes()
-            + std::mem::size_of::<[u64; 8]>();
+            + std::mem::size_of::<Segments>()
+            + 2 * std::mem::size_of::<usize>() // the Arc's two counts
+            + std::mem::size_of::<Bucket>();
         let Some(_rest) = reserve_in(memory.as_ref(), rest) else {
             return Ok(None);
         };
@@ -7242,15 +7294,9 @@ where
         };
         let (t0, check_limits) = (work_buffer.t0.clone(), work_buffer.check_limits);
         let t0 = &t0;
-        let room = work_buffer.table.len * std::mem::size_of::<[u64; 8]>();
-        let mut kept = std::mem::take(&mut self.work_buffer.helper_tables);
-        kept.resize_with(threads, || None);
         let mut helpers = std::mem::take(&mut self.helpers);
         helpers.resize_with(threads, || None);
-        let room = limits
-            .memory
-            .clone()
-            .map_or(room, |limit| room.min(limit.room() / threads));
+        let shared = &self.work_buffer.table;
         let (gc, graphs) = (&self.game_config.clone(), &self.graphs);
         let (run_letters, like) = (&self.run_letters, &*self.klv);
         let (board_tiles, racks, scoreless) = (
@@ -7260,17 +7306,12 @@ where
         );
         let (split, limits, list) = (&moves, &limits, &self.work_buffer.lists[ply]);
         // each lane's solver, made at its first pass and kept for the next
-        let lane = move |lane: usize, table: Option<KeptTable>, helper| {
+        let lane = move |lane: usize, helper| {
             let mut found = Vec::new();
             let fresh = (Some(like), limits.memory.clone());
             let Ok(mut own) = Self::of_helper(gc, graphs, run_letters, helper, fresh) else {
-                return Ok((lane, found, table, None));
+                return Ok((found, 0, false, None));
             };
-            if let Some(table) = table {
-                let _ = own.give_table(table);
-            } else if let Some(_table) = reserve_in(limits.memory.as_ref(), room) {
-                own.reserve_table(room);
-            }
             own.board_tiles.clone_from(board_tiles);
             own.racks.clone_from(racks);
             own.scoreless = scoreless;
@@ -7280,6 +7321,9 @@ where
             own.work_buffer.check_limits = check_limits;
             own.work_buffer.nodes = 0;
             own.reset_position();
+            let own_table = std::mem::replace(&mut own.work_buffer.table, shared.lent());
+            own.work_buffer.can_grow = false;
+            own.work_buffer.was_full = false;
             own.generate(0, player_idx, false)?;
             for (i, at, score) in split.iter().skip(lane).step_by(threads) {
                 let play = &list[*at].play;
@@ -7307,12 +7351,14 @@ where
                     found.push((*i, value, searched.complete));
                 }
             }
-            let table = own.take_table();
-            Ok((lane, found, Some(table), Some(own.into_helper())))
+            let lent = std::mem::replace(&mut own.work_buffer.table, own_table);
+            let (more, full) = (lent.held - shared.held, own.work_buffer.was_full);
+            drop(lent);
+            Ok((found, more, full, Some(own.into_helper())))
         };
         let helped = std::thread::scope(|s| {
-            let handles = (kept.into_iter().zip(helpers).enumerate())
-                .map(|(k, (table, helper))| s.spawn(move || lane(k, table, helper)))
+            let handles = (helpers.into_iter().enumerate())
+                .map(|(k, helper)| s.spawn(move || lane(k, helper)))
                 .collect::<Vec<_>>();
             (handles.into_iter())
                 .map(|handle| handle.join().unwrap())
@@ -7322,13 +7368,18 @@ where
         work_buffer
             .verdicts
             .resize(work_buffer.orders[ply].len(), None);
+        let mut was_full = false;
         for result in helped {
-            let (_, found, table, helper) = result?;
+            let (found, more, full, helper) = result?;
+            work_buffer.table.held += more;
+            was_full |= full;
             for (i, value, complete) in found {
                 work_buffer.verdicts[i] = Some((value, complete));
             }
-            work_buffer.helper_tables.push(table);
             self.helpers.push(helper);
+        }
+        if was_full {
+            work_buffer.grow();
         }
         self.work_buffer.split_moves = moves;
         Ok(())
@@ -19403,54 +19454,6 @@ mod tests {
     }
 
     #[test]
-    fn helper_tables_share_the_memory_left_to_reserve() {
-        let gc = game_config::make_english_game_config();
-        let kwg = std::sync::Arc::new(
-            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
-        );
-        let tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
-        let vocab = crate::movegen::Vocab::bare(&kwg);
-        let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&tables)));
-        let mut solver = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
-        solver.init(&[0; 225], [&[1, 1, 2, 8, 12, 20, 20], &[5, 6]]);
-        assert!(solver.reserve_table(32 << 10));
-        solver.reset_position();
-        solver.generate_root(0, false).unwrap();
-        let node = super::Enter {
-            ply: 0,
-            player_idx: 0,
-            depth: 1,
-            alpha: equity::Equity::ZERO,
-            beta: equity::Equity::INFINITY,
-            scoreless: super::Scoreless::Counted {
-                passes: 0,
-                zeros: 0,
-            },
-        };
-        let work = &mut solver.work_buffer;
-        work.frames
-            .push(super::Frame::new(node.clone(), true, 0, false));
-        work.threads = 4;
-        let limit = super::MemoryLimit {
-            bytes: 64 << 10,
-            held: || 32 << 10,
-            reserved: None,
-        };
-        work.memory_limit = Some(limit.clone());
-        // depth zero below each helper move leaves its initial table size.
-        solver.split_verdicts(0, 0, node.depth).unwrap();
-        assert_eq!(solver.work_buffer.helper_tables.len(), 4);
-        let bytes = solver
-            .work_buffer
-            .helper_tables
-            .iter()
-            .flatten()
-            .map(|kept| kept.table.len * std::mem::size_of::<[u64; 8]>())
-            .sum::<usize>();
-        assert!(bytes <= limit.room(), "{bytes} helper table bytes");
-    }
-
-    #[test]
     fn the_only_first_play_can_split_its_replies() {
         let gc = game_config::make_english_game_config();
         let kwg = std::sync::Arc::new(
@@ -19495,7 +19498,7 @@ mod tests {
                         .solve_within_on_threads(0, &super::Limits::NONE, threads, &mut root)
                         .unwrap();
                     assert!(result.exact);
-                    (result.value, solver.work_buffer.helper_tables.len())
+                    (result.value, solver.helpers.len())
                 };
                 let (serial, _) = solve(1);
                 let (parallel, helpers) = solve(4);
@@ -22965,8 +22968,9 @@ mod tests {
             .flatten()
             .flat_map(|bucket| {
                 (0..super::Table::SLOTS)
-                    .filter(|&slot| (bucket[2 * slot + 1] >> 56) & 3 != 0)
-                    .map(|slot| bucket[2 * slot])
+                    .map(|slot| (slot, super::read_word(&bucket[2 * slot + 1])))
+                    .filter(|&(_, word)| (word >> 56) & 3 != 0)
+                    .map(|(slot, word)| super::read_word(&bucket[2 * slot]) ^ word)
             })
             .collect::<Vec<_>>();
         assert_eq!(keys.len(), table.held);
