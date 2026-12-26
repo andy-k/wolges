@@ -4112,20 +4112,71 @@ fn census_rack_text(alphabet: &alphabet::Alphabet, tally: &[u8], out: &mut Strin
     }
 }
 
+// a row's tiles and text, their memory kept from row to row
+struct RowScratch {
+    tally: Vec<u8>,
+    rack: String,
+    text: String,
+}
+
+// rows of csv, one for each of so many that row gives to its writer, in order;
+// how many row gives
+fn census_rows<F>(
+    out: &mut dyn std::io::Write,
+    lat: &census::MultisetLattice,
+    rows: usize,
+    threads: usize,
+    row: F,
+) -> error::Returns<usize>
+where
+    F: Fn(usize, &mut RowScratch, &mut csv::Writer<Vec<u8>>) -> error::Returns<bool> + Sync,
+{
+    let threads = threads.max(1);
+    let share = rows
+        .div_ceil(threads.saturating_mul(lat.num_letters()))
+        .max(1);
+    let row = &row;
+    let mut num_rows = 0;
+    for round in (0..rows).step_by(share.saturating_mul(threads)) {
+        let firsts = (round..rows).step_by(share).take(threads);
+        let shares = parallelism::run_all(firsts.map(|first| {
+            move || -> error::Returns<(Vec<u8>, usize)> {
+                let mut out = csv::Writer::from_writer(Vec::new());
+                let mut scratch = RowScratch {
+                    tally: vec![0u8; lat.num_letters()],
+                    rack: String::new(),
+                    text: String::new(),
+                };
+                let mut written = 0usize;
+                for at in first..rows.min(first + share) {
+                    written += usize::from(row(at, &mut scratch, &mut out)?);
+                }
+                Ok((out.into_inner().map_err(|e| e.into_error())?, written))
+            }
+        }))?;
+        for (bytes, written) in shares {
+            out.write_all(&bytes)?;
+            num_rows += written;
+        }
+    }
+    Ok(num_rows)
+}
+
 // a census generation's summary, as autoplay-summarize writes one: a totals
 // row, then each multiset sampled, the sum of its values in points and their
 // count. sums and counts start at the lattice's `from`: at the full racks, the
 // totals row sums theirs; at the empty multiset (with completion_weights, each
-// multiset's mean on each board), the totals row is its own. And how many rows
+// multiset's mean on each board), the totals row is its own. How many rows
 // follow the totals
 #[inline]
-fn census_summary_bytes(
+fn write_census_summary(
+    out: &mut dyn std::io::Write,
     lat: &census::MultisetLattice,
     alphabet: &alphabet::Alphabet,
     (sums, counts, from): (&[i64], &[u64], usize),
     threads: usize,
-) -> error::Returns<(Vec<u8>, usize)> {
-    let mut totals = csv::Writer::from_writer(Vec::new());
+) -> error::Returns<usize> {
+    let mut totals = csv::Writer::from_writer(&mut *out);
     let rows_from = if from == 0 {
         totals.serialize(("", sums[0] as f64 / f64::from(equity::SCALE), counts[0]))?;
         1
@@ -4141,69 +4192,58 @@ fn census_summary_bytes(
         totals.serialize(("", total_points, total_count))?;
         from
     };
-    let mut bytes = totals.into_inner().map_err(|e| e.into_error())?;
-    let rows = rows_from..lat.len();
-    let share = rows.len().div_ceil(threads.max(1)).max(1);
-    let shares = parallelism::run_all(rows.step_by(share).map(|first| {
-        move || -> error::Returns<(Vec<u8>, usize)> {
-            let mut out = csv::Writer::from_writer(Vec::new());
-            let mut tally = vec![0u8; lat.num_letters()];
-            let mut rack = String::new();
-            let mut written = 0usize;
-            for idx in first..(first + share).min(lat.len()) {
-                let k = idx - from;
-                if counts[k] == 0 {
-                    continue;
-                }
-                lat.unrank_into(idx, &mut tally)?;
-                census_rack_text(alphabet, &tally, &mut rack);
-                out.serialize((&rack, sums[k] as f64 / f64::from(equity::SCALE), counts[k]))?;
-                written += 1;
+    totals.flush()?;
+    drop(totals);
+    census_rows(
+        out,
+        lat,
+        lat.len() - rows_from,
+        threads,
+        |at, scratch, out| {
+            let idx = rows_from + at;
+            let k = idx - from;
+            if counts[k] == 0 {
+                return Ok(false);
             }
-            Ok((out.into_inner().map_err(|e| e.into_error())?, written))
-        }
-    }))?;
-    let mut num_rows = 0usize;
-    for (share_bytes, written) in shares {
-        bytes.extend_from_slice(&share_bytes);
-        num_rows += written;
-    }
-    Ok((bytes, num_rows))
+            let RowScratch { tally, rack, .. } = scratch;
+            lat.unrank_into(idx, tally)?;
+            census_rack_text(alphabet, tally, rack);
+            out.serialize((&*rack, sums[k] as f64 / f64::from(equity::SCALE), counts[k]))?;
+            Ok(true)
+        },
+    )
 }
 
 // a table's leaves as generate writes them: each multiset the bag holds with a
 // value, from a tile to max_keep, shorter first and each size by its tiles,
 // and its value; and how many
 #[inline]
-fn census_leaves_csv(
+fn write_census_leaves(
+    out: &mut dyn std::io::Write,
     lat: &census::MultisetLattice,
     alphabet: &alphabet::Alphabet,
     value: &[f64],
     max_keep: usize,
     threads: usize,
-) -> error::Returns<(Vec<u8>, usize)> {
-    // within a size, the lattice ranks a multiset's tiles in falling order
-    let order = (1..=max_keep)
-        .flat_map(|size| (lat.size_start(size)..lat.size_start(size + 1)).rev())
-        .filter(|&idx| !value[idx].is_nan())
-        .collect::<Vec<_>>();
-    let share = order.len().div_ceil(threads.max(1)).max(1);
-    let shares = parallelism::run_all(order.chunks(share).map(|part| {
-        move || -> error::Returns<Vec<u8>> {
-            let mut out = csv::Writer::from_writer(Vec::new());
-            let mut tally = vec![0u8; lat.num_letters()];
-            let mut rack = String::new();
-            let mut text = String::new();
-            for &idx in part {
-                lat.unrank_into(idx, &mut tally)?;
-                census_rack_text(alphabet, &tally, &mut rack);
-                klv::value_text_into(value[idx], &mut text);
-                out.serialize((&rack, &text))?;
+) -> error::Returns<usize> {
+    let mut num_rows = 0;
+    for size in 1..=max_keep {
+        // within a size, the lattice ranks a multiset's tiles in falling order
+        let (start, end) = (lat.size_start(size), lat.size_start(size + 1));
+        num_rows += census_rows(out, lat, end - start, threads, |at, scratch, out| {
+            let idx = end - 1 - at;
+            if value[idx].is_nan() {
+                return Ok(false);
             }
-            Ok(out.into_inner().map_err(|e| e.into_error())?)
-        }
-    }))?;
-    Ok((shares.concat(), order.len()))
+            let RowScratch { tally, rack, text } = scratch;
+            lat.unrank_into(idx, tally)?;
+            census_rack_text(alphabet, tally, rack);
+            klv::value_text_into(value[idx], text);
+            out.serialize((&*rack, &*text))?;
+            Ok(true)
+        })?;
+    }
+    Ok(num_rows)
 }
 
 // a table's klv2, its leaves those of the layout (the bag's, up to its size),
@@ -4564,18 +4604,21 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
         let filled = census_fill_in(&lat, &held, &mut value, rack_size)?;
         let values = census_values_f32(&value, threads)?;
         let (bin, num_leaves) = census_table_klv2(&full_layout, &values)?;
-        let (summary, num_rows) =
-            census_summary_bytes(&lat, alphabet, (&sums, &counts, sums_from), threads)?;
         let table_name = write_whole(&format!("census-gen-{run_epoch}-{:02}.klv2", g + 1), &bin)?;
-        let summary_name = write_whole(
+        let mut num_rows = 0;
+        let summary_name = write_whole_by(
             &if g + 1 < gens {
                 format!("census-gen-{run_epoch}-{:02}.csv", g + 1)
             } else {
                 format!("census-summary-{run_epoch}.csv")
             },
-            &summary,
+            |out| {
+                let samples = (&sums[..], &counts[..], sums_from);
+                num_rows = write_census_summary(out, &lat, alphabet, samples, threads)?;
+                Ok(())
+            },
         )?;
-        drop((sums, counts, summary));
+        drop((sums, counts));
         writeln!(
             boxed_stdout_or_stderr(),
             "census: gen {}/{gens} done ({}s), seed {gen_seed}, {boards} {}: {num_leaves} {} to {} (smoothed {smoothed}, filled in {filled}), {num_rows} {} summarized to {}",
@@ -4600,8 +4643,11 @@ fn generate_census_leaves<K: GameKind, N: kwg::Node + Sync + Send>(
 
         // the last generation's table again, up to max_keep tiles: as csv, and
         // as klv2
-        let (leaves_csv, num_rows) = census_leaves_csv(&lat, alphabet, &value, max_keep, threads)?;
-        let csv_name = write_whole(&format!("census-leaves-{run_epoch}.csv"), &leaves_csv)?;
+        let mut num_rows = 0;
+        let csv_name = write_whole_by(&format!("census-leaves-{run_epoch}.csv"), |out| {
+            num_rows = write_census_leaves(out, &lat, alphabet, &value, max_keep, threads)?;
+            Ok(())
+        })?;
         writeln!(
             boxed_stdout_or_stderr(),
             "census: wrote {num_rows} {} to {} in {}s",
@@ -8847,7 +8893,8 @@ WCMP_P2_SCORE 402.000000
                 *sum = ((k as i64 * 104729) % 60000 - 20000) * *count as i64;
             }
         }
-        let (summary, _) = census_summary_bytes(&lat, alphabet, (&sums, &counts, lo), 2).unwrap();
+        let mut summary = Vec::new();
+        write_census_summary(&mut summary, &lat, alphabet, (&sums, &counts, lo), 2).unwrap();
         let reader = alphabet::AlphabetReader::new_for_racks(alphabet);
         let mut rack = Vec::new();
         let (mut smoothed_some, mut filled_some) = (false, false);
@@ -8916,12 +8963,14 @@ WCMP_P2_SCORE 402.000000
                 *sum = ((idx as i64 * 7919) % 50000 - 25000) * *count as i64;
             }
         }
-        let (summary, _) = census_summary_bytes(&lat, alphabet, (&sums, &counts, 0), 2).unwrap();
+        let mut summary = Vec::new();
+        write_census_summary(&mut summary, &lat, alphabet, (&sums, &counts, 0), 2).unwrap();
         for full in [false, true] {
             let max_keep = rack_size - usize::from(!full);
             let mut value = census_board_means(&lat, &sums, &counts).unwrap();
             assert!(census_fill_in(&lat, &held, &mut value, max_keep).unwrap() > 0);
-            let (leaves, _) = census_leaves_csv(&lat, alphabet, &value, max_keep, 2).unwrap();
+            let mut leaves = Vec::new();
+            write_census_leaves(&mut leaves, &lat, alphabet, &value, max_keep, 2).unwrap();
             assert_eq!(
                 String::from_utf8(leaves).unwrap(),
                 String::from_utf8(generated(&summary, true, full)).unwrap()
