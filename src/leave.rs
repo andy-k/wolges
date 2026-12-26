@@ -2,11 +2,10 @@
 
 use super::glance::{BoardOpenness, Glance, OpennessScratch, exact_openness, glance_at};
 use super::infer::{
-    BoardPhase, Carried, Held, InferLeaves, InferSheet, LnBinom, MoveTiles, SpellPool, SpellTables,
-    WeighScratch, bag_size, equity_fuzz, infer_sheet_for, move_tiles_and_value, weigh_by_fuzz,
-    weigh_racks,
+    BoardPhase, InferSheet, LnBinom, MoveTiles, SpellPool, SpellTables, WeighScratch, bag_size,
+    equity_fuzz, infer_sheet_for, move_tiles_and_value, weigh_by_fuzz, weigh_racks,
 };
-use super::simmer::{self, CopyState};
+use super::simmer::CopyState;
 use super::{
     alphabet, bites, board_layout, build, census, display, endgame, equity, error, fash,
     game_config, game_state, klv, kwg, move_filter, move_picker, movegen, parallelism, prob, racks,
@@ -24,10 +23,13 @@ use super::leave_shared::{
     lexicon_holds, make_reader, make_writer, read_klv, read_kwg, run_stamp, seed_or_random,
     use_writer, write_whole, write_whole_by,
 };
-use super::move_picker::{BotArgs, BotChallenge, BotTables, EndPicker, PlayerPicker, picker_name};
 use super::movegen::{BestMove, Moves};
 use super::play_scorer::Scores;
-use super::streams::{Streams, census_mix64};
+use super::players::{
+    KlvPair, LastMoves, Player, PlayerArgs, PlayerBot, PlayerLimits, PlayerTables, checked_bots,
+    rack_source, read_klv_pair, read_klv_pair_with_racks, read_klv_with_racks, turn_seed,
+};
+use super::streams::Streams;
 
 static BASE62: &[u8; 62] = b"\
 0123456789\
@@ -37,99 +39,6 @@ abcdefghijklmnopqrstuvwxyz\
 
 // a game's walk for one best move
 type BestOf<K> = <<K as GameKind>::Moves as movegen::Moves>::Best;
-
-type KlvPair = (
-    std::sync::Arc<klv::Klv<kwg::Node24>>,
-    std::sync::Arc<klv::Klv<kwg::Node24>>,
-);
-
-#[inline]
-fn read_klv_pair(
-    game_config: &game_config::GameConfig,
-    path0: &str,
-    path1: &str,
-) -> error::Returns<KlvPair> {
-    let klv0 = std::sync::Arc::new(read_klv(game_config, path0)?);
-    let klv1 = if path1 == path0 {
-        std::sync::Arc::clone(&klv0)
-    } else {
-        std::sync::Arc::new(read_klv(game_config, path1)?)
-    };
-    Ok((klv0, klv1))
-}
-
-// where a player's rack table comes from: a .krt the racks command wrote, or
-// the player's leaves
-#[derive(PartialEq)]
-enum RackSource<'a> {
-    File(&'a str),
-    Build,
-}
-
-// a player's own file, else its own build, else the file both players' take,
-// else the build both take
-#[inline]
-fn rack_source<'a>(
-    own_file: Option<&'a str>,
-    own_build: bool,
-    file: Option<&'a str>,
-    build: bool,
-) -> Option<RackSource<'a>> {
-    own_file
-        .map(RackSource::File)
-        .or(own_build.then_some(RackSource::Build))
-        .or(file.map(RackSource::File))
-        .or(build.then_some(RackSource::Build))
-}
-
-// as read_klv_pair, and with a rack table for each player that has a source,
-// racks0 player 0's and racks1 player 1's. Players that read the same leaves
-// with the same table (or none) share them, as read_klv_pair shares leaves
-#[inline]
-fn read_klv_pair_with_racks(
-    game_config: &game_config::GameConfig,
-    path0: &str,
-    path1: &str,
-    racks0: Option<RackSource>,
-    racks1: Option<RackSource>,
-    threads: usize,
-) -> error::Returns<KlvPair> {
-    if racks0.is_none() && racks1.is_none() {
-        return read_klv_pair(game_config, path0, path1);
-    }
-    let same = path1 == path0 && racks1 == racks0;
-    let klv0 = std::sync::Arc::new(read_klv_with_racks(game_config, path0, racks0, threads)?);
-    let klv1 = if same {
-        std::sync::Arc::clone(&klv0)
-    } else {
-        std::sync::Arc::new(read_klv_with_racks(game_config, path1, racks1, threads)?)
-    };
-    Ok((klv0, klv1))
-}
-
-#[inline]
-fn read_klv_with_racks(
-    game_config: &game_config::GameConfig,
-    path: &str,
-    racks: Option<RackSource>,
-    threads: usize,
-) -> error::Returns<klv::Klv<kwg::Node24>> {
-    let klv = read_klv(game_config, path)?;
-    Ok(match racks {
-        None => klv,
-        Some(RackSource::File(racks)) => {
-            let krt = super::whole_file::read_whole(racks)?;
-            racks::RackTable::check_krt(&krt, game_config.alphabet().len())
-                .map_err(|e| format!("{}: {e}", error::ShellWord(racks)))?;
-            let table = racks::RackTable::from_krt(&klv, &krt);
-            klv.with_racks(table)
-        }
-        Some(RackSource::Build) => {
-            let table = racks::RackTable::from_klv(&klv, game_config, threads)?;
-            klv.with_racks(table)
-        }
-    })
-}
 
 #[derive(clap::Args)]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
@@ -364,18 +273,7 @@ struct Racks {
 }
 
 #[derive(clap::Args)]
-#[command(arg(crate::twin!(p0_rollout_pool, "no-p1-rollout-pool")))]
-#[command(arg(crate::twin!(p1_rollout_pool, "no-p2-rollout-pool")))]
-#[command(arg(crate::twin!(p0_preempty, "no-p1-preempty")))]
-#[command(arg(crate::twin!(p1_preempty, "no-p2-preempty")))]
-#[command(arg(crate::twin!(p0_preempty_final, "no-p1-preempty-final")))]
-#[command(arg(crate::twin!(p1_preempty_final, "no-p2-preempty-final")))]
-#[command(arg(crate::twin!(p0_to_win, "no-p1-to-win")))]
-#[command(arg(crate::twin!(p1_to_win, "no-p2-to-win")))]
 #[command(arg(crate::twin!(quiet, "no-quiet")))]
-#[command(arg(crate::twin!(racks_build, "no-krt-build")))]
-#[command(arg(crate::twin!(racks0_build, "no-p1-krt-build")))]
-#[command(arg(crate::twin!(racks1_build, "no-p2-krt-build")))]
 #[command(after_help = super::flags::TWINS_HELP)]
 struct Compare<K: LeaveKind> {
     #[command(flatten)]
@@ -390,262 +288,11 @@ struct Compare<K: LeaveKind> {
     seed: Option<RunSeed>,
     #[command(flatten)]
     arm: K::Arm,
-    #[arg(
-        long = "krt",
-        value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks command wrote from the players' leaves: both players'"
-    )]
-    racks: Option<String>,
-    #[arg(
-        long = "p1-krt",
-        value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks command wrote from the players' leaves: player 1's"
-    )]
-    racks0: Option<String>,
-    #[arg(
-        long = "p2-krt",
-        value_name = "FILE",
-        help = "read a full rack's subracks' order from this .krt the racks command wrote from the players' leaves: player 2's"
-    )]
-    racks1: Option<String>,
-    #[arg(
-        long = "krt-build",
-        conflicts_with = "racks",
-        help = "make a full rack's subracks' order from the players' leaves at the start in place of reading it from a file: both players'"
-    )]
-    #[arg(overrides_with = "racks_build_twin")]
-    racks_build: bool,
-    #[arg(
-        long = "p1-krt-build",
-        conflicts_with = "racks0",
-        help = "make a full rack's subracks' order from the players' leaves at the start in place of reading it from a file: player 1's"
-    )]
-    #[arg(overrides_with = "racks0_build_twin")]
-    racks0_build: bool,
-    #[arg(
-        long = "p2-krt-build",
-        conflicts_with = "racks1",
-        help = "make a full rack's subracks' order from the players' leaves at the start in place of reading it from a file: player 2's"
-    )]
-    #[arg(overrides_with = "racks1_build_twin")]
-    racks1_build: bool,
-    #[arg(
-        long = "p1-picker",
-        value_name = "PICKER",
-        value_enum,
-        default_value_t = PlayerPicker::Hasty,
-        help = "how player 1 picks its moves"
-    )]
-    p0_picker: PlayerPicker,
-    #[arg(
-        long = "p2-picker",
-        value_name = "PICKER",
-        value_enum,
-        default_value_t = PlayerPicker::Hasty,
-        help = "how player 2 picks its moves"
-    )]
-    p1_picker: PlayerPicker,
-    #[arg(
-        long = "p1-winpct",
-        value_name = "TABLE",
-        help = "player 1 reads unfinished games' win chances from this win% table"
-    )]
-    p0_win_pct: Option<String>,
-    #[arg(
-        long = "p2-winpct",
-        value_name = "TABLE",
-        help = "player 2 reads unfinished games' win chances from this win% table"
-    )]
-    p1_win_pct: Option<String>,
-    #[arg(
-        long = "p1-plies",
-        value_name = "PLIES",
-        default_value_t = move_picker::DEFAULT_NUM_SIM_PLIES as u8,
-        help = "the moves player 1's simmer plays out after each candidate"
-    )]
-    p0_plies: u8,
-    #[arg(
-        long = "p2-plies",
-        value_name = "PLIES",
-        default_value_t = move_picker::DEFAULT_NUM_SIM_PLIES as u8,
-        help = "the moves player 2's simmer plays out after each candidate"
-    )]
-    p1_plies: u8,
-    #[arg(
-        long = "p1-iters",
-        value_name = "ITERS",
-        default_value_t = move_picker::DEFAULT_NUM_SIM_ITERS,
-        help = "the rollouts player 1's simmer makes for each move it picks"
-    )]
-    p0_iters: u64,
-    #[arg(
-        long = "p2-iters",
-        value_name = "ITERS",
-        default_value_t = move_picker::DEFAULT_NUM_SIM_ITERS,
-        help = "the rollouts player 2's simmer makes for each move it picks"
-    )]
-    p1_iters: u64,
-    #[arg(
-        long = "p1-time-ms",
-        value_name = "MS",
-        help = "the time player 1's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
-    )]
-    p0_time_ms: Option<std::num::NonZeroU64>,
-    #[arg(
-        long = "p2-time-ms",
-        value_name = "MS",
-        help = "the time player 2's simmer may take for each move it picks, and its solve once the bag is empty, in ms"
-    )]
-    p1_time_ms: Option<std::num::NonZeroU64>,
-    #[arg(
-        long = "p1-rollout-pool",
-        help = "player 1's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
-    )]
-    #[arg(overrides_with = "p0_rollout_pool_twin")]
-    p0_rollout_pool: bool,
-    #[arg(
-        long = "p2-rollout-pool",
-        help = "player 2's simmer values its rollouts' leaves by drawing from the tiles unseen at its decision (needs a --full table)"
-    )]
-    #[arg(overrides_with = "p1_rollout_pool_twin")]
-    p1_rollout_pool: bool,
-    #[arg(
-        long = "p1-preempty",
-        help = "player 1 values each move that empties the bag over every draw, less the opponent's best out play then"
-    )]
-    #[arg(overrides_with = "p0_preempty_twin")]
-    p0_preempty: bool,
-    #[arg(
-        long = "p2-preempty",
-        help = "player 2 values each move that empties the bag over every draw, less the opponent's best out play then"
-    )]
-    #[arg(overrides_with = "p1_preempty_twin")]
-    p1_preempty: bool,
-    #[arg(
-        long = "p1-preempty-final",
-        help = "use the pre-empty pick for player 1's final simmer pick too"
-    )]
-    #[arg(overrides_with = "p0_preempty_final_twin")]
-    p0_preempty_final: bool,
-    #[arg(
-        long = "p2-preempty-final",
-        help = "use the pre-empty pick for player 2's final simmer pick too"
-    )]
-    #[arg(overrides_with = "p1_preempty_final_twin")]
-    p1_preempty_final: bool,
-    #[arg(
-        long = "p1-to-win",
-        help = "player 1's simmer plays for the most wins, then the best mean spread"
-    )]
-    #[arg(overrides_with = "p0_to_win_twin")]
-    p0_to_win: bool,
-    #[arg(
-        long = "p2-to-win",
-        help = "player 2's simmer plays for the most wins, then the best mean spread"
-    )]
-    #[arg(overrides_with = "p1_to_win_twin")]
-    p1_to_win: bool,
-    #[arg(
-        long = "p1-window",
-        value_name = "POINTS",
-        help = "player 1, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
-    )]
-    p0_window: Option<f64>,
-    #[arg(
-        long = "p2-window",
-        value_name = "POINTS",
-        help = "player 2, when deft, takes among its moves within POINTS of its best the one leaving the fewest bingo lanes [default: 1]"
-    )]
-    p1_window: Option<f64>,
-    #[arg(
-        long = "p1-positional",
-        value_name = "FILE",
-        help = "player 1 adds to each of its moves' equity the positional term of this values file"
-    )]
-    p0_positional: Option<String>,
-    #[arg(
-        long = "p2-positional",
-        value_name = "FILE",
-        help = "player 2 adds to each of its moves' equity the positional term of this values file"
-    )]
-    p1_positional: Option<String>,
-    #[arg(
-        long = "p1-endgame",
-        value_enum,
-        value_name = "PICKER",
-        help = "player 1 picks its moves as this picker would once the bag is empty (solve: the solved position's move, within --p1-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
-    )]
-    p0_endgame: Option<EndPicker>,
-    #[arg(
-        long = "p2-endgame",
-        value_enum,
-        value_name = "PICKER",
-        help = "player 2 picks its moves as this picker would once the bag is empty (solve: the solved position's move, within --p2-time-ms if given; stopped, the best move it found, else its own picker's) [default: as its own]"
-    )]
-    p1_endgame: Option<EndPicker>,
     #[command(flatten)]
-    tilts: K::Tilts,
-    #[arg(
-        long = "p1-fresh",
-        value_name = "N",
-        help = "player 1's simmer, after its rollouts, runs the candidates left N more rollouts and picks by those alone"
-    )]
-    p0_fresh: Option<u64>,
-    #[arg(
-        long = "p2-fresh",
-        value_name = "N",
-        help = "player 2's simmer, after its rollouts, runs the candidates left N more rollouts and picks by those alone"
-    )]
-    p1_fresh: Option<u64>,
-    #[arg(long, default_value = "1", help = "rollout threads a player")]
-    sim_threads: std::num::NonZeroUsize,
+    players: PlayerArgs<K::Tilts>,
     #[arg(long, help = "print no progress")]
     #[arg(overrides_with = "quiet_twin")]
     quiet: bool,
-}
-
-impl<K: LeaveKind> Compare<K> {
-    // each player's bot, made of its p1- or p2- settings: the one place they
-    // are taken
-    fn bots(&self) -> [BotArgs; 2] {
-        let [p0_tilt, p1_tilt] = K::tilts(&self.tilts);
-        [
-            BotArgs {
-                picker: self.p0_picker.clone(),
-                win_pct: self.p0_win_pct.clone().map(Into::into),
-                plies: self.p0_plies,
-                iters: self.p0_iters,
-                time_ms: self.p0_time_ms,
-                rollout_pool: self.p0_rollout_pool,
-                preempty: self.p0_preempty,
-                preempty_final: self.p0_preempty_final,
-                to_win: self.p0_to_win,
-                window: self.p0_window,
-                positional: self.p0_positional.clone().map(Into::into),
-                endgame: self.p0_endgame.clone(),
-                tilt: p0_tilt,
-                fresh: self.p0_fresh,
-                challenge: BotChallenge::Never,
-            },
-            BotArgs {
-                picker: self.p1_picker.clone(),
-                win_pct: self.p1_win_pct.clone().map(Into::into),
-                plies: self.p1_plies,
-                iters: self.p1_iters,
-                time_ms: self.p1_time_ms,
-                rollout_pool: self.p1_rollout_pool,
-                preempty: self.p1_preempty,
-                preempty_final: self.p1_preempty_final,
-                to_win: self.p1_to_win,
-                window: self.p1_window,
-                positional: self.p1_positional.clone().map(Into::into),
-                endgame: self.p1_endgame.clone(),
-                tilt: p1_tilt,
-                fresh: self.p1_fresh,
-                challenge: BotChallenge::Never,
-            },
-        ]
-    }
 }
 
 #[derive(clap::Args)]
@@ -1404,96 +1051,37 @@ where
             )
         }
         Task::Compare(a) => {
-            let bots = a.bots();
-            for bot in &bots {
-                if bot.solves() {
-                    game_config.supports(game_config::Op::Endgame)?;
-                }
-                bot.deft_window()?;
-                bot.preempty_mode()?;
-                bot.turn_time()?;
-                bot.check_simmer_settings()?;
-            }
-            let positional = |path: Option<std::path::PathBuf>| -> error::Returns<_> {
-                match path {
-                    None => Ok(None),
-                    Some(path) => {
-                        // its name as the leave program's flags give it, text
-                        let path = path.to_string_lossy().into_owned();
-                        let text = String::from_utf8(super::whole_file::read_whole(&path)?)?;
-                        let term = move_picker::PositionalTerm::parse(&text)?;
-                        Ok(Some((path, term)))
-                    }
-                }
-            };
-            let positional = [
-                positional(bots[0].positional.clone())?,
-                positional(bots[1].positional.clone())?,
-            ];
+            let bots = checked_bots(&game_config, a.players.bots(K::tilts(&a.players.tilts)))?;
             let kwg = K::read_graph(&game_config, &a.graph, format)?;
-            let (klv0, klv1) = read_klv_pair_with_racks(
-                &game_config,
-                &a.klv0,
-                &a.klv1,
-                rack_source(
-                    a.racks0.as_deref(),
-                    a.racks0_build,
-                    a.racks.as_deref(),
-                    a.racks_build,
-                ),
-                rack_source(
-                    a.racks1.as_deref(),
-                    a.racks1_build,
-                    a.racks.as_deref(),
-                    a.racks_build,
-                ),
-                threads,
-            )?;
+            let klvs = (a.players).read_leaves(&game_config, [&a.klv0, &a.klv1], threads)?;
             let hasty_only = bots.iter().all(|bot| {
-                bot.hasty_throughout()
-                    && bot.tilt.is_none()
+                bot.args.hasty_throughout()
+                    && bot.args.tilt.is_none()
                     && bot.positional.is_none()
-                    && !bot.preempty
-                    && !bot.preempty_final
+                    && !bot.args.preempty
+                    && !bot.args.preempty_final
             });
             let params = CompareParams {
                 num_game_pairs: a.pairs,
                 seed: a.seed,
                 threads,
-                sim_threads: a.sim_threads.get(),
+                sim_threads: a.players.sim_threads.get(),
                 bots,
-                positional,
                 quiet: a.quiet,
             };
             match (K::lean(&a.arm), hasty_only) {
-                (false, false) => compare_players::<K, _, _, false, false, LEAN_ONLY>(
-                    game_config,
-                    kwg,
-                    klv0,
-                    klv1,
-                    params,
-                ),
-                (false, true) => compare_players::<K, _, _, false, true, LEAN_ONLY>(
-                    game_config,
-                    kwg,
-                    klv0,
-                    klv1,
-                    params,
-                ),
-                (true, false) => compare_players::<K, _, _, true, false, LEAN_ONLY>(
-                    game_config,
-                    kwg,
-                    klv0,
-                    klv1,
-                    params,
-                ),
-                (true, true) => compare_players::<K, _, _, true, true, LEAN_ONLY>(
-                    game_config,
-                    kwg,
-                    klv0,
-                    klv1,
-                    params,
-                ),
+                (false, false) => {
+                    compare_players::<K, _, false, false, LEAN_ONLY>(game_config, kwg, klvs, params)
+                }
+                (false, true) => {
+                    compare_players::<K, _, false, true, LEAN_ONLY>(game_config, kwg, klvs, params)
+                }
+                (true, false) => {
+                    compare_players::<K, _, true, false, LEAN_ONLY>(game_config, kwg, klvs, params)
+                }
+                (true, true) => {
+                    compare_players::<K, _, true, true, LEAN_ONLY>(game_config, kwg, klvs, params)
+                }
             }
         }
         Task::Racks(a) => {
@@ -6920,60 +6508,6 @@ fn generate_winpct_eval<K: GameKind, N: kwg::Node + Sync + Send, L: kwg::Node + 
     Ok(())
 }
 
-// the move a player that solves plays once the bag is empty: the solve's, as
-// the shell's bot plays it, by the generic solver made at the player's first
-// solve, its table renewed for each, within the player's time if it has one;
-// none when the solve finds none (stopped before any)
-#[inline]
-fn solved_move<'a, N: kwg::Node, L: kwg::Node, M: movegen::Moves, const LEAN: bool>(
-    solver: &mut Option<endgame::EndgameSolver<'a, N, L, LEAN, M>>,
-    (game_config, vocab): (&'a game_config::GameConfig, &movegen::Vocab<N>),
-    state: &game_state::GameState,
-    time: Option<std::time::Duration>,
-) -> error::Returns<Option<movegen::Play>>
-where
-    endgame::Arm<LEAN>: endgame::ArmPool,
-{
-    let solver = match solver {
-        Some(solver) => {
-            solver.renew_for_another_solve(None);
-            solver
-        }
-        None => solver.insert(endgame::EndgameSolver::new_of(game_config, vocab)?),
-    };
-    solver.init_players_after_scoreless_turns(
-        &state.board_tiles,
-        state.players.iter().map(|player| &player.rack[..]),
-        state.pass_turns,
-        state.zero_turns,
-    );
-    let limits = endgame::Limits {
-        time,
-        states: None,
-        memory: None,
-        clock: None,
-        stop: None,
-    };
-    solver.solved_move(state.turn, &limits, &mut None)
-}
-
-// the picker a player moves with: the one it hands over to, once the bag is
-// empty and it has one, else its own
-#[inline(always)]
-fn player_driver<'d, 'a, N: kwg::Node, L: kwg::Node, M: movegen::Moves, const LEAN_ONLY: bool>(
-    own: &'d mut move_picker::MovePicker<'a, N, L, M, LEAN_ONLY>,
-    end: &'d mut Option<move_picker::MovePicker<'a, N, L, M, LEAN_ONLY>>,
-    bag_empty: bool,
-) -> &'d mut move_picker::MovePicker<'a, N, L, M, LEAN_ONLY>
-where
-    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
-{
-    match end {
-        Some(end) if bag_empty => end,
-        _ => own,
-    }
-}
-
 // the tiles not on a board, a count a tile
 #[inline]
 fn off_board<K: GameKind>(
@@ -8576,8 +8110,7 @@ struct CompareParams {
     seed: Option<RunSeed>,
     threads: usize,
     sim_threads: usize,
-    bots: [BotArgs; 2],                                             // p1, p2
-    positional: [Option<(String, move_picker::PositionalTerm)>; 2], // p1, p2
+    bots: [PlayerBot; 2], // p1, p2
     quiet: bool,
 }
 
@@ -8699,22 +8232,19 @@ impl<N: kwg::Node, L: kwg::Node> HastyCompare<'_, N, L> {
 fn compare_players<
     K: GameKind,
     N: kwg::Node + Sync + Send + 'static,
-    L: kwg::Node + Sync + Send + 'static,
     const LEAN: bool,
     const HASTY_ONLY: bool,
     const LEAN_ONLY: bool,
 >(
     game_config: game_config::GameConfig,
     kwg: kwg::Kwg<N>,
-    arc_klv0: std::sync::Arc<klv::Klv<L>>,
-    arc_klv1: std::sync::Arc<klv::Klv<L>>,
+    (arc_klv0, arc_klv1): KlvPair,
     CompareParams {
         num_game_pairs,
         seed,
         threads,
         sim_threads,
         bots,
-        positional,
         quiet,
     }: CompareParams,
 ) -> error::Returns<()>
@@ -8722,23 +8252,6 @@ where
     endgame::Arm<LEAN>: endgame::ArmPool,
     endgame::Arm<LEAN_ONLY>: Arms<K::Moves>,
 {
-    let [p0, p1] = &bots;
-    let turn_times = [p0.turn_time()?, p1.turn_time()?];
-    // rollout leaves valued from the decision's pool
-    let rollout_pool = [p0.rollout_pool, p1.rollout_pool];
-    // one for each of compare's two players
-    let preempty = [p0.preempty_mode()?, p1.preempty_mode()?];
-    let (p0_window, p1_window) = (p0.deft_window()?, p1.deft_window()?);
-    let (p0_picker, p1_picker) = (p0.picker.clone(), p1.picker.clone());
-    // the players' win% tables by their names, which the leave program's flags
-    // give as text
-    let text = |path: &Option<std::path::PathBuf>| {
-        (path.as_deref()).map(|path| path.to_string_lossy().into_owned())
-    };
-    let (p0_win_pct, p1_win_pct) = (&text(&p0.win_pct), &text(&p1.win_pct));
-    let (p0_plies, p1_plies) = (usize::from(p0.plies), usize::from(p1.plies));
-    let (p0_iters, p1_iters) = (p0.iters, p1.iters);
-    let (p0_endgame, p1_endgame) = (p0.endgame.clone(), p1.endgame.clone());
     let game_config = std::sync::Arc::new(game_config);
     let kwg = std::sync::Arc::new(kwg);
     let seed = seed_or_random(seed.as_ref())?;
@@ -8749,174 +8262,40 @@ where
     let reported_secs = std::sync::atomic::AtomicU64::new(0);
     let t0 = std::time::Instant::now();
 
-    let winpct_p0 = match p0_win_pct {
-        Some(path) => Some(std::sync::Arc::new(win_pct::WinPctTable::from_csv(
-            make_reader(path)?,
-        )?)),
-        None => None,
-    };
-    let winpct_p1 = match p1_win_pct {
-        Some(path) => Some(std::sync::Arc::new(win_pct::WinPctTable::from_csv(
-            make_reader(path)?,
-        )?)),
-        None => None,
-    };
-    let winpct_p0 = winpct_p0.as_ref();
-    let winpct_p1 = winpct_p1.as_ref();
-    // what the simmer players' inferences read, made once for every thread,
-    // one a leave table
-    let inferring = game_config.supports(game_config::Op::Inference).is_ok();
-    let same_klv = std::sync::Arc::ptr_eq(&arc_klv0, &arc_klv1);
-    let leaves_of = |made: bool, klv: &klv::Klv<L>| {
-        (made && inferring)
-            .then(|| InferLeaves::new(&game_config, klv))
-            .transpose()
-    };
-    let infer_leaves_p0 = leaves_of(p0.simmer() || (same_klv && p1.simmer()), &arc_klv0)?;
-    let infer_leaves_p1 = leaves_of(p1.simmer() && !same_klv, &arc_klv1)?;
-    let infer_leaves = [
-        infer_leaves_p0.as_ref(),
-        match same_klv {
-            true => infer_leaves_p0.as_ref(),
-            false => infer_leaves_p1.as_ref(),
-        },
-    ];
-    let dyn_ctx: Option<(census::MultisetLattice, census::AddTable, [Vec<i32>; 2])> =
-        if [p0_picker.clone(), p1_picker.clone()].iter().any(|picker| {
-            matches!(
-                picker,
-                PlayerPicker::Dynamic | PlayerPicker::SimmerDynamicRoot
-            )
-        }) || rollout_pool.contains(&true)
-        {
-            let num_letters = game_config.alphabet().len() as usize;
-            let rack_size = game_config.rack_size() as usize;
-            census::check_letters(num_letters)?;
-            let lat = census::MultisetLattice::new(num_letters, rack_size)?;
-            let full_v_of = |picker: PlayerPicker, pool: bool, klv: &klv::Klv<L>| match picker {
-                PlayerPicker::Dynamic | PlayerPicker::SimmerDynamicRoot => {
-                    census::full_rack_values(&lat, klv)
-                }
-                PlayerPicker::Simmer if pool => census::full_rack_values(&lat, klv),
-                PlayerPicker::Hasty | PlayerPicker::Simmer | PlayerPicker::Deft => Ok(Vec::new()),
-            };
-            let full_v = [
-                full_v_of(p0_picker.clone(), rollout_pool[0], &arc_klv0)?,
-                full_v_of(p1_picker.clone(), rollout_pool[1], &arc_klv1)?,
-            ];
-            let add = census::AddTable::new_with_threads(&lat, num_threads, false);
-            Some((lat, add, full_v))
-        } else {
-            None
-        };
-    let dyn_ctx_ref = dyn_ctx.as_ref();
-    let dyn_refs = dyn_ctx_ref.map(|(lat, add, full_v)| {
-        [0, 1].map(|player| klv::DynamicLeavesRef {
-            lat,
-            add,
-            full_v: full_v[player].as_slice(),
-            min_keep: 0,
-            take_kept: false,
-        })
-    });
-    let player_line = |picker: PlayerPicker,
-                       plies: usize,
-                       iters: u64,
-                       win_pct: Option<&str>,
-                       window: i32,
-                       endgame: Option<EndPicker>,
-                       positional: Option<&str>| {
-        let line = match picker {
-            PlayerPicker::Simmer | PlayerPicker::SimmerDynamicRoot => format!(
-                "{} ({iters} {} a move, {plies} {} each, win%={})",
-                picker_name(picker),
-                text::plural(&iters, "rollout", "rollouts"),
-                text::plural(&plies, "ply", "plies"),
-                win_pct.map_or_else(
-                    || "sigmoid".to_string(),
-                    |path| error::ShellWord(path).to_string()
-                ),
-            ),
-            PlayerPicker::Deft => format!(
-                "{} (of its moves within {} of its best equity, the one leaving the fewest bingo lanes; with the bag empty, the first that goes out and wins, else out in two; with two to a rack's worth in the bag, one leaving exactly one there)",
-                picker_name(picker),
-                equity::Equity::new(window),
-            ),
-            PlayerPicker::Hasty | PlayerPicker::Dynamic => picker_name(picker).to_string(),
-        };
-        let line = match positional {
-            Some(path) => {
-                let path = error::ShellWord(path);
-                format!("{line}; each move's equity with the positional term of {path} added")
-            }
-            None => line,
-        };
-        match endgame {
-            None => line,
-            Some(EndPicker::Hasty) => format!("{line}; once the bag is empty, hasty"),
-            Some(EndPicker::Deft) => format!(
-                "{line}; once the bag is empty, deft within {}",
-                equity::Equity::new(window),
-            ),
-            Some(EndPicker::Solve) => {
-                format!("{line}; once the bag is empty, the solve's move")
-            }
-        }
-    };
+    let tables =
+        PlayerTables::new::<K::Moves>(&game_config, [&arc_klv0, &arc_klv1], &bots, num_threads)?;
     writeln!(
         boxed_stdout_or_stderr(),
         "compare: {}p1 {}; p2 {}",
         if LEAN { "the lean arm; " } else { "" },
-        player_line(
-            p0_picker.clone(),
-            p0_plies,
-            p0_iters,
-            p0_win_pct.as_deref(),
-            p0_window,
-            p0_endgame.clone(),
-            positional[0].as_ref().map(|(path, _)| path.as_str()),
-        ),
-        player_line(
-            p1_picker.clone(),
-            p1_plies,
-            p1_iters,
-            p1_win_pct.as_deref(),
-            p1_window,
-            p1_endgame.clone(),
-            positional[1].as_ref().map(|(path, _)| path.as_str()),
-        ),
+        bots[0],
+        bots[1],
     )?;
 
-    for (player, _) in preempty
-        .iter()
-        .enumerate()
-        .filter(|(_, mode)| !matches!(mode, move_picker::PreemptyMode::Off))
-    {
-        writeln!(
-            boxed_stdout_or_stderr(),
-            "compare: p{} values each move that empties the bag over every draw",
-            player + 1,
-        )?;
+    for (player, bot) in bots.iter().enumerate() {
+        if !matches!(bot.preempty, move_picker::PreemptyMode::Off) {
+            writeln!(
+                boxed_stdout_or_stderr(),
+                "compare: p{} values each move that empties the bag over every draw",
+                player + 1,
+            )?;
+        }
     }
 
-    for (player, time) in turn_times.into_iter().enumerate() {
-        if let Some(time) = time {
+    for (player, bot) in bots.iter().enumerate() {
+        if let Some(time) = bot.turn_time {
             writeln!(
                 boxed_stdout_or_stderr(),
                 "compare: p{} {} decision budget {} ms",
                 player + 1,
-                if bots[player].simmer() {
-                    "simmer"
-                } else {
-                    "solve"
-                },
+                if bot.args.simmer() { "simmer" } else { "solve" },
                 time.as_millis(),
             )?;
         }
     }
 
     for (player, bot) in bots.iter().enumerate() {
-        if let Some(level) = bot.tilt {
+        if let Some(level) = bot.args.tilt {
             writeln!(
                 boxed_stdout_or_stderr(),
                 "compare: p{} generates its moves through a tilt at level {level}",
@@ -8953,10 +8332,7 @@ where
             let finished_pairs = std::sync::Arc::clone(&finished_pairs);
             let reported_secs = &reported_secs;
             let hasty = hasty.as_ref();
-            let positional = &positional;
-            #[cfg(not(target_family = "wasm"))]
-            let preempty = &preempty;
-            let dyn_refs = dyn_refs.clone();
+            let tables = &tables;
             let bots = &bots;
             let kwg = &kwg;
             let seed = seed.clone();
@@ -8967,55 +8343,22 @@ where
                 };
                 let mut generator = BestOf::<K>::new(&game_config, LEAN);
                 let mut paired = movegen::PairedHasty::default();
-                let mut filtered_movegen =
-                    bots.each_ref().map(|bot| bot.gen_moves(&game_config, kwg));
-                let mut driver_p0 = bots[0].move_picker::<_, _, K::Moves, LEAN_ONLY>(
-                    &game_config,
-                    vocab,
-                    &arc_klv0,
-                    BotTables {
-                        dynamic_leaves: dyn_refs.as_ref().map(|refs| refs[0].clone()),
-                        win_pct_table: winpct_p0,
-                        positional: positional[0].as_ref().map(|(_, term)| term.copied()),
+                let mut players = tables.players::<K, _, LEAN, LEAN_ONLY>(
+                    bots,
+                    (&game_config, vocab, kwg),
+                    [&arc_klv0, &arc_klv1],
+                    &PlayerLimits {
                         sim_threads,
                         quiet: true,
                         memory: None,
-                        infer_leaves: infer_leaves[0],
                     },
                 )?;
-                let mut driver_p1 = bots[1].move_picker::<_, _, K::Moves, LEAN_ONLY>(
-                    &game_config,
-                    vocab,
-                    &arc_klv1,
-                    BotTables {
-                        dynamic_leaves: dyn_refs.as_ref().map(|refs| refs[1].clone()),
-                        win_pct_table: winpct_p1,
-                        positional: positional[1].as_ref().map(|(_, term)| term.copied()),
-                        sim_threads,
-                        quiet: true,
-                        memory: None,
-                        infer_leaves: infer_leaves[1],
-                    },
-                )?;
-                // each player's solver, made at its first solve
-                let mut solvers: [Option<endgame::EndgameSolver<N, L, LEAN, K::Moves>>; 2] =
-                    [None, None];
-                let mut end_p0 = bots[0].end_picker::<_, _, K::Moves, LEAN_ONLY>()?;
-                let mut end_p1 = bots[1].end_picker::<_, _, K::Moves, LEAN_ONLY>()?;
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut saved_game_state = game_state.clone();
                 let mut final_scores = vec![0i32; game_config.num_players() as usize];
                 let mut pairs = Vec::new();
                 let mut first_game_moves: Vec<movegen::Play> = Vec::new();
-                // the board before the last move, for a sim to infer from
-                // (hasty players alone read neither it nor the move)
-                let mut last_board = vec![0u8; game_state.board_tiles.len()];
-                // each player's inference of its opponent, carried to its
-                // next, and the tiles it has put back since, with the next
-                // carry's buffer: emptied at the start of each game
-                let mut carried = vec![Carried::default(); game_config.num_players() as usize];
-                let mut put_back = vec![Vec::new(); game_config.num_players() as usize];
-                let mut next_carried = Carried::default();
+                let mut last = LastMoves::new(&game_state);
 
                 let graphs = vocab;
                 while let Some(pair_idx) = claims.next() {
@@ -9044,9 +8387,7 @@ where
                             }
                             let player_swapped = game_in_pair != 0;
                             let mut num_turns = 0u32;
-                            let mut last_play: Option<movegen::Play> = None;
-                            carried.iter_mut().for_each(Carried::clear);
-                            put_back.iter_mut().for_each(Vec::clear);
+                            last.clear();
                             if !player_swapped {
                                 first_game_moves.clear();
                             }
@@ -9059,127 +8400,18 @@ where
                                     graphs,
                                     if is_p0_player { &arc_klv0 } else { &arc_klv1 },
                                 );
-                                let bag_empty = game_state.bag.is_empty();
-                                let driver = if is_p0_player {
-                                    player_driver(&mut driver_p0, &mut end_p0, bag_empty)
-                                } else {
-                                    player_driver(&mut driver_p1, &mut end_p1, bag_empty)
-                                };
-
-                                if let move_picker::MovePicker::Simmer(simmer_driver) = &mut *driver
-                                {
-                                    // https://doi.org/10.1145/2714064.2660195
-                                    // https://prng.di.unimi.it/splitmix64.c
-                                    simmer_driver.reseed_by(
-                                        &seed
-                                            .wrapping_add(census_mix64(
-                                                pair_idx
-                                                    .wrapping_mul(0x9e3779b97f4a7c15)
-                                                    .wrapping_add(
-                                                        u64::from(game_in_pair).wrapping_shl(40),
-                                                    )
-                                                    .wrapping_add(u64::from(num_turns)),
-                                            ))
-                                            .mixed(),
-                                    );
-                                    let klv_player = !is_p0_player as usize;
-                                    if rollout_pool[klv_player]
-                                        && let Some((lat, add, full_v)) = dyn_ctx_ref
-                                    {
-                                        let mut pool =
-                                            off_board::<K>(&game_config, &game_state.board_tiles)?;
-                                        game_config.take_rack(
-                                            &mut pool,
-                                            &game_state.current_player().rack,
-                                        )?;
-                                        let klv = if is_p0_player { &arc_klv0 } else { &arc_klv1 };
-                                        simmer_driver.set_rollout_klv(std::sync::Arc::new(
-                                            census::rollout_pool_klv(
-                                                lat,
-                                                add,
-                                                &full_v[klv_player],
-                                                klv,
-                                                &pool,
-                                            )?,
-                                        ));
-                                    }
-                                }
-                                let player = game_state.turn as usize;
-                                #[cfg(not(target_family = "wasm"))]
-                                let mode = &preempty[!is_p0_player as usize];
-                                #[cfg(not(target_family = "wasm"))]
-                                let preempty_turn = !matches!(mode, move_picker::PreemptyMode::Off)
-                                    && super::preempty::applies(&game_config, game_state.bag.len());
-                                #[cfg(target_family = "wasm")]
-                                let preempty_turn = false;
-                                // a tilted player's tilt, drawn again each
-                                // turn from the game's generator, as
-                                // autoplay's is
-                                let filtered_movegen =
-                                    &mut filtered_movegen[!is_p0_player as usize];
-                                filtered_movegen.tilt_by_rng(&mut rng);
-                                // a player that solves, once the bag is empty,
-                                // plays the solve's move; else, or when the
-                                // solve finds none, its picker's
-                                let solved = if bag_empty && bots[!is_p0_player as usize].solves() {
-                                    solved_move(
-                                        &mut solvers[!is_p0_player as usize],
-                                        (&game_config, vocab),
-                                        &game_state,
-                                        turn_times[!is_p0_player as usize],
-                                    )?
-                                } else {
-                                    None
-                                };
-                                let play = if let Some(play) = &solved {
-                                    carried[player].clear();
-                                    play
-                                } else if matches!(driver, move_picker::MovePicker::Hasty)
-                                    && matches!(filtered_movegen, move_filter::GenMoves::Unfiltered)
-                                    && !preempty_turn
-                                {
-                                    let params = compare_hasty_params(
-                                        &board_snapshot,
-                                        game_state.current_player(),
-                                    );
-                                    &generator.best(&params)?.play
-                                } else {
-                                    let last =
-                                        last_play.as_ref().map(|play| move_picker::LastMove {
-                                            board_before: &last_board,
-                                            play,
-                                            held: Held::Kept(&carried[player], &put_back[player]),
-                                        });
-                                    #[cfg(not(target_family = "wasm"))]
-                                    driver.pick_a_move_after_with_preempty(
-                                        filtered_movegen,
-                                        generator.moves(),
-                                        &board_snapshot,
-                                        &game_state,
-                                        &game_state.current_player().rack,
-                                        (last, &mut next_carried, mode),
-                                    )?;
-                                    #[cfg(target_family = "wasm")]
-                                    driver.pick_a_move_after(
-                                        filtered_movegen,
-                                        generator.moves(),
-                                        &board_snapshot,
-                                        &game_state,
-                                        &game_state.current_player().rack,
-                                        (last, &mut next_carried),
-                                    )?;
-                                    std::mem::swap(&mut carried[player], &mut next_carried);
-                                    &generator.moves().plays()[0].play
-                                };
-                                put_back[player].clear();
-                                if let movegen::Play::Exchange { tiles } = play {
-                                    put_back[player].extend_from_slice(tiles);
-                                }
-                                last_board.copy_from_slice(&game_state.board_tiles);
-                                match &mut last_play {
-                                    Some(last_play) => last_play.clone_from(play),
-                                    None => last_play = Some(play.clone()),
-                                }
+                                let player = &mut players[usize::from(!is_p0_player)];
+                                player.draw_tilt(&mut rng);
+                                let turn =
+                                    u64::from(game_in_pair).wrapping_shl(40) + u64::from(num_turns);
+                                let play = player.pick(
+                                    &mut generator,
+                                    &board_snapshot,
+                                    &game_state,
+                                    &mut last,
+                                    &turn_seed(&seed, pair_idx, turn),
+                                )?;
+                                last.set(&game_state, play);
                                 if player_swapped {
                                     if !pair_diverged
                                         && (num_turns as usize >= first_game_moves.len()
@@ -9238,12 +8470,7 @@ where
                     }
                 }
 
-                let mut all_timed = [(0, 0); 2];
-                for (timed, driver) in all_timed.iter_mut().zip([&driver_p0, &driver_p1]) {
-                    if let move_picker::MovePicker::Simmer(simmer) = driver {
-                        *timed = simmer.timed_decisions();
-                    }
-                }
+                let all_timed = players.each_ref().map(Player::timed_decisions);
                 Ok((pairs, all_timed))
             })
         })?;
@@ -9284,6 +8511,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::move_picker::{BotArgs, EndPicker, PlayerPicker, picker_name};
+    use crate::players::RackSource;
 
     #[test]
     #[inline]
@@ -10067,33 +9296,6 @@ WCMP_P2_SCORE 402.000000
 
     #[test]
     #[inline]
-    fn a_player_hands_over_to_its_end_picker_once_the_bag_is_empty() {
-        type Picker<'a> = move_picker::MovePicker<'a, kwg::Node24, kwg::Node24>;
-        let mut own: Picker = move_picker::MovePicker::Hasty;
-        let mut end = move_picker::end_picker(EndPicker::Deft, 7);
-        assert!(matches!(
-            player_driver(&mut own, &mut end, false),
-            move_picker::MovePicker::Hasty
-        ));
-        assert!(matches!(
-            player_driver(&mut own, &mut end, true),
-            move_picker::MovePicker::Deft(deft) if deft.window() == 7
-        ));
-        let mut end = move_picker::end_picker(EndPicker::Hasty, 7);
-        let mut own: Picker = move_picker::MovePicker::Deft(move_picker::Deft::new(3, None));
-        assert!(matches!(
-            player_driver(&mut own, &mut end, true),
-            move_picker::MovePicker::Hasty
-        ));
-        let mut none: Option<Picker> = None;
-        assert!(matches!(
-            player_driver(&mut own, &mut none, true),
-            move_picker::MovePicker::Deft(deft) if deft.window() == 3
-        ));
-    }
-
-    #[test]
-    #[inline]
     fn compare_makes_each_players_bot_of_its_own_settings() {
         use clap::Parser as _;
         let cli = Cli::<Words>::try_parse_from([
@@ -10131,7 +9333,7 @@ WCMP_P2_SCORE 402.000000
         let Task::Compare(a) = cli.task else {
             panic!("not compare")
         };
-        let [p0, p1] = a.bots();
+        let [p0, p1] = a.players.bots(Words::tilts(&a.players.tilts));
         assert_eq!(picker_name(p0.picker.clone()), "simmer");
         assert_eq!((p0.iters, p0.plies), (7, 3));
         assert_eq!(p0.time_ms.map(std::num::NonZeroU64::get), Some(9));
@@ -10179,7 +9381,7 @@ WCMP_P2_SCORE 402.000000
         let Task::Compare(a) = cli.task else {
             panic!("not compare")
         };
-        let [p0, p1] = a.bots();
+        let [p0, p1] = a.players.bots(Words::tilts(&a.players.tilts));
         assert!(!p0.solves() && p1.solves());
         // the deft player that solves hands over to no picker for it
         assert!(
