@@ -1634,7 +1634,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "player N bot [PICKER] [SETTINGS]",
-                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl+C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL (player N bot --help lists them); a simmer draws the opponent's rack from what each of their moves says they kept, each read on from the one before; at a terminal, its move is searched as a job, which ps lists and pause stops, the prompt free meanwhile, and played at the game's end once found, unless the end has changed",
+                "the bot plays as player N, its rack hidden, moving when its turn comes, as PICKER (hasty, dynamic, simmer, simmer-dynamic-root, or deft; hasty if not given) with SETTINGS as the leave program's compare takes them for a player, less its p1- or p2-: --iters N, --plies N, --time-ms MS, --winpct TABLE, --rollout-pool, --preempty, --preempty-final, --window POINTS, --positional FILE, --endgame hasty|deft|solve (solve: once the bag is empty, the solved endgame's move, within --time-ms if given; Ctrl+C stops it, its best move so far played, or the picker's if it found none), --tilt LEVEL, --challenge always|never|advantage (player N bot --help lists them); it challenges the last move of a player that is not a bot, including one that ended the game, as --challenge says (always if not given: naming no words; advantage: only a move with a word the lexicon lacks, when taking it back is no worse for it than letting it stand), and a challenge is logged as the challenge command; a simmer draws the opponent's rack from what each of their moves says they kept, each read on from the one before; at a terminal, its move is searched as a job, which ps lists and pause stops, the prompt free meanwhile, and played at the game's end once found, unless the end has changed",
             ),
             (
                 "nick N NAME [--nick NICK]",
@@ -1680,7 +1680,7 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "bot [PICKER] [SETTINGS]",
-                "the side to move plays the move a bot picks, as player N bot takes PICKER and SETTINGS (hasty, the best move by equity, if not given; logged as play)",
+                "the side to move plays the move a bot picks, as player N bot takes PICKER and SETTINGS (hasty, the best move by equity, if not given; logged as play), challenging nothing",
             ),
             (
                 "challenge [WORD ...]",
