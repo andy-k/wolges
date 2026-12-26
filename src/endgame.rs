@@ -17154,9 +17154,6 @@ where
         let asks = [Some(true); REPLY_MODELS];
         self.reply_walk(r, splits, &at, play, (lead, asks, root), None)?;
         let walked = &r.res[..r.count];
-        for (place, res) in walked.iter().enumerate() {
-            (results.outcomes[place], results.leads[place]) = res[model];
-        }
         let models = [
             (&mut results.adversarial, ADVERSARIAL),
             (&mut results.cooperative, COOPERATIVE),
@@ -17170,6 +17167,10 @@ where
                 .outcomes
                 .extend(walked.iter().map(|res| res[model].0));
             results.leads.extend(walked.iter().map(|res| res[model].1));
+        }
+        // last: outcomes all walked say that each model's are kept
+        for (place, res) in walked.iter().enumerate() {
+            (results.outcomes[place], results.leads[place]) = res[model];
         }
         Ok(())
     }
