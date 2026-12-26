@@ -2718,7 +2718,7 @@ where
             self.move_generator.plays_mut(),
             (board_after, reach),
         )?;
-        crate::preempty::pick_generated(
+        crate::preempty::pick_generated::<N, L, M>(
             self.move_generator.plays_mut(),
             &snapshot,
             &player.rack,

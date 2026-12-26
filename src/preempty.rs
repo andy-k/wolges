@@ -1,42 +1,43 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{bites, endgame::BigInt, equity, error, fash, kwg, movegen, zone};
+use super::{bites, endgame::BigInt, equity, error, fash, kwg, movegen, play_scorer, zone};
 use crate::simmer::each_draw_with;
 
 #[inline(always)]
-fn placed(word: &[u8]) -> impl Iterator<Item = u8> + '_ {
-    word.iter()
-        .filter(|&&t| t != 0)
-        .map(|&t| t & !((t as i8) >> 7) as u8)
+fn placed<S: play_scorer::Scores>(word: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    word.iter().filter(|&&t| t != 0).map(|&t| S::held_tile(t))
 }
 
-fn gen_all<N: kwg::Node, L: kwg::Node>(
-    mg: &mut movegen::KurniaMoveGenerator,
+fn gen_all<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    mg: &mut M,
     snap: &movegen::BoardSnapshot<'_, N, L>,
     rack: &[u8],
     num_exchanges: i16,
 ) -> error::Returns<()> {
-    mg.gen_moves_unfiltered(&movegen::GenMovesParams {
-        board_snapshot: snap,
-        rack,
-        max_gen: usize::MAX,
-        num_exchanges_by_this_player: num_exchanges,
-        pass_policy: movegen::PassPolicy::OnlyWhenForced,
-        dynamic_leaves: None,
-    })
+    mg.gen_best::<false, N, L>(
+        &movegen::GenMovesParams {
+            board_snapshot: snap,
+            rack,
+            max_gen: usize::MAX,
+            num_exchanges_by_this_player: num_exchanges,
+            pass_policy: movegen::PassPolicy::OnlyWhenForced,
+            dynamic_leaves: None,
+        },
+        None,
+    )
 }
 
 // the best score of a play placing every tile of the rack, if one exists
-pub fn best_out<N: kwg::Node, L: kwg::Node>(
-    mg: &mut movegen::KurniaMoveGenerator,
+pub fn best_out<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    mg: &mut M,
     snap: &movegen::BoardSnapshot<'_, N, L>,
     rack: &[u8],
-) -> Option<equity::Equity> {
+) -> error::Returns<Option<equity::Equity>> {
     let mut best = None;
     mg.gen_outs(snap, rack, (!0, !0), |_, _, score| {
         best = best.max(Some(score));
-    });
-    best
+    })?;
+    Ok(best)
 }
 
 struct LaneOut {
@@ -57,8 +58,8 @@ pub struct ReplyPool {
 }
 
 impl ReplyPool {
-    pub fn new<N: kwg::Node, L: kwg::Node>(
-        mg: &mut movegen::KurniaMoveGenerator,
+    pub fn new<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+        mg: &mut M,
         snap: &movegen::BoardSnapshot<'_, N, L>,
         pool: &[u8],
         rack_size: usize,
@@ -69,9 +70,13 @@ impl ReplyPool {
         let mut outs = fash::MyHashMap::<_, Vec<LaneOut>>::default();
         let mut other = fash::MyHashMap::<_, equity::Equity>::default();
         let mut tiles = Vec::new();
-        mg.pool_plays(snap, pool, |down, lane, _, word, score| {
+        let every = movegen::PoolPass::Every(movegen::PoolWindow {
+            lanes: (!0, !0),
+            window: 0..u64::MAX,
+        });
+        mg.walk_pool(snap, pool, every, |down, lane, _, word, score| {
             tiles.clear();
-            tiles.extend(placed(word));
+            tiles.extend(placed::<M::Scorer>(word));
             if tiles.len() > rack_size {
                 return;
             }
@@ -138,12 +143,12 @@ struct Threats {
 }
 
 impl Threats {
-    fn new<N: kwg::Node, L: kwg::Node>(
-        generator: &mut movegen::KurniaMoveGenerator,
+    fn new<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+        generator: &mut M,
         snap: &movegen::BoardSnapshot<'_, N, L>,
         rack: &[u8],
         pool: Option<&ReplyPool>,
-    ) -> Self {
+    ) -> error::Returns<Self> {
         let dim = snap.game_config.board_layout().dim();
         let mut scores = [vec![None; dim.rows as usize], vec![None; dim.cols as usize]];
         if let Some(pool) = pool {
@@ -156,9 +161,9 @@ impl Threats {
             generator.gen_outs(snap, rack, (!0, !0), |down, lane, score| {
                 let best = &mut scores[usize::from(down)][lane as usize];
                 *best = (*best).max(Some(score));
-            });
+            })?;
         }
-        Self { scores }
+        Ok(Self { scores })
     }
 
     fn outside(&self, (rows, cols): (u128, u128)) -> Option<equity::Equity> {
@@ -262,18 +267,18 @@ fn short(best: Option<&(BigInt, usize)>, x: &BigInt, index: usize) -> bool {
     )
 }
 
-struct Worker {
-    base: movegen::KurniaMoveGenerator,
-    after: movegen::KurniaMoveGenerator,
+struct Worker<M: movegen::Moves> {
+    base: M,
+    after: M,
     found: Vec<Option<i128>>, // its share of a batch's draws, valued
     most: BigInt,
 }
 
-impl Worker {
+impl<M: movegen::Moves> Worker<M> {
     fn new(gc: &crate::game_config::GameConfig) -> Self {
         Self {
-            base: movegen::KurniaMoveGenerator::new(gc),
-            after: movegen::KurniaMoveGenerator::new(gc),
+            base: M::new_in(gc),
+            after: M::new_in(gc),
             found: Vec::new(),
             most: BigInt::zero(),
         }
@@ -288,16 +293,18 @@ impl Worker {
         draw: usize,
         threat: &mut Option<Threats>,
         upper: &BigInt,
-    ) -> Option<i128> {
+    ) -> error::Returns<Option<i128>> {
         let weight = &job.draws.each[draw].1;
         let rack = &job.draws.theirs[draw];
         let score = job.draws.scores[draw];
         let mut out = if job.lanes == (!0, !0) {
             None
         } else {
-            threat
-                .get_or_insert_with(|| Threats::new(&mut self.base, job.before, rack, job.pool))
-                .outside(job.lanes)
+            let threat = match threat {
+                Some(threat) => threat,
+                None => threat.insert(Threats::new(&mut self.base, job.before, rack, job.pool)?),
+            };
+            threat.outside(job.lanes)
         };
         if let Some(known) = out {
             self.most.clone_from(upper);
@@ -306,16 +313,16 @@ impl Worker {
                 job.candidate.out_value(score, i128::from(known.raw())) - job.candidate.draw_upper,
             );
             if short(job.best, &self.most, job.candidate.index) {
-                return None;
+                return Ok(None);
             }
         }
         self.after
             .gen_outs(&job.after, rack, job.lanes, |_, _, score| {
                 out = out.max(Some(score));
-            });
-        Some(out.map_or(job.static_value, |out| {
+            })?;
+        Ok(Some(out.map_or(job.static_value, |out| {
             job.candidate.out_value(score, i128::from(out.raw()))
-        }))
+        })))
     }
 }
 
@@ -353,7 +360,12 @@ pub struct Best<'a> {
     pub exact: bool,
 }
 
-pub struct Progress<'a, N: kwg::Node, L: kwg::Node> {
+pub struct Progress<
+    'a,
+    N: kwg::Node,
+    L: kwg::Node,
+    M: movegen::Moves = movegen::KurniaMoveGenerator,
+> {
     before: movegen::BoardSnapshot<'a, N, L>,
     board: Vec<u8>,
     opening: bool,
@@ -368,12 +380,12 @@ pub struct Progress<'a, N: kwg::Node, L: kwg::Node> {
     spare: Option<Active>, // a finished candidate's, its buffers kept
     best: Option<(BigInt, usize)>,
     searched: usize,
-    workers: Vec<Worker>,
+    workers: Vec<Worker<M>>,
 }
 
-impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
+impl<'a, N: kwg::Node, L: kwg::Node, M: movegen::Moves> Progress<'a, N, L, M> {
     pub fn new(
-        mg: &mut movegen::KurniaMoveGenerator,
+        mg: &mut M,
         snap: &movegen::BoardSnapshot<'a, N, L>,
         rack: &[u8],
         num_exchanges: i16,
@@ -381,7 +393,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
         bag_size: usize,
     ) -> error::Returns<Self> {
         gen_all(mg, snap, rack, num_exchanges)?;
-        Self::from_plays(&mut mg.plays, snap, rack, unseen, bag_size)
+        Self::from_plays(mg.plays_mut(), snap, rack, unseen, bag_size)
     }
 
     fn from_plays(
@@ -420,10 +432,10 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
             for (index, vm) in plays.iter().enumerate() {
                 let static_value = i128::from(vm.equity.raw());
                 if let movegen::Play::Place { word, score, .. } = &vm.play
-                    && placed(word).count() >= bag_size
+                    && placed::<M::Scorer>(word).count() >= bag_size
                 {
                     let leave_score = rack_score
-                        - placed(word)
+                        - placed::<M::Scorer>(word)
                             .map(|tile| i128::from(gc.alphabet().scaled_score(tile).raw()))
                             .sum::<i128>();
                     let mut candidate = Candidate {
@@ -650,9 +662,10 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
                             let mut found = std::mem::take(&mut worker.found);
                             found.clear();
                             for (i, threat) in threats.iter_mut().enumerate() {
-                                found.push(worker.value(job, start + i, threat, upper));
+                                found.push(worker.value(job, start + i, threat, upper)?);
                             }
                             worker.found = found;
+                            Ok(())
                         };
                         match std::thread::Builder::new().spawn_scoped(scope, run) {
                             Ok(handle) => handles.push(handle),
@@ -693,8 +706,12 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
                     let draw = active.next_draw;
                     self.searched += 1;
                     budget -= 1;
-                    let Some(value) =
-                        self.workers[0].value(&job, draw, &mut self.threats[draw], &active.upper)
+                    let Some(value) = self.workers[0].value(
+                        &job,
+                        draw,
+                        &mut self.threats[draw],
+                        &active.upper,
+                    )?
                     else {
                         ruled_out = true;
                         break;
@@ -729,7 +746,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> Progress<'a, N, L> {
 
 #[cfg(not(target_family = "wasm"))]
 fn join_draw_batches<T>(
-    handles: Vec<std::thread::ScopedJoinHandle<'_, T>>,
+    handles: Vec<std::thread::ScopedJoinHandle<'_, error::Returns<T>>>,
 ) -> error::Returns<Vec<T>> {
     let count = handles.len();
     let batches: Vec<_> = handles
@@ -739,7 +756,7 @@ fn join_draw_batches<T>(
     if batches.len() != count {
         return Err("a pre-empty draw worker panicked".into());
     }
-    Ok(batches)
+    batches.into_iter().collect()
 }
 
 fn min_out_score(gc: &crate::game_config::GameConfig, draws: &Draws) -> i128 {
@@ -759,16 +776,17 @@ pub fn applies(game_config: &crate::game_config::GameConfig, bag_size: usize) ->
     game_config.num_players() == 2 && (1..=usize::from(game_config.rack_size())).contains(&bag_size)
 }
 
-pub(crate) fn pick_generated<N: kwg::Node, L: kwg::Node>(
+pub(crate) fn pick_generated<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     plays: &mut Vec<movegen::ValuedMove>,
     snap: &movegen::BoardSnapshot<'_, N, L>,
     rack: &[u8],
     bag_size: usize,
 ) -> error::Returns<()> {
     let gc = snap.game_config;
-    let mut unseen = gc.tiles_off_board(snap.board_tiles)?;
+    let mut unseen = Vec::new();
+    gc.tiles_off_board_of::<M::Scorer>(snap.board_tiles, &mut unseen)?;
     gc.take_rack(&mut unseen, rack)?;
-    let mut progress = Progress::from_plays(plays, snap, rack, &unseen, bag_size)?;
+    let mut progress = Progress::<_, _, M>::from_plays(plays, snap, rack, &unseen, bag_size)?;
     let index = progress.advance(usize::MAX, 1).and_then(|()| {
         progress
             .best
@@ -783,8 +801,8 @@ pub(crate) fn pick_generated<N: kwg::Node, L: kwg::Node>(
 
 // the best play, each play that empties the bag valued over every draw the bag
 // allows; the plays are left in mg.plays
-pub fn best_play<N: kwg::Node, L: kwg::Node>(
-    mg: &mut movegen::KurniaMoveGenerator,
+pub fn best_play<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    mg: &mut M,
     snap: &movegen::BoardSnapshot<'_, N, L>,
     rack: &[u8],
     num_exchanges: i16,
@@ -793,7 +811,7 @@ pub fn best_play<N: kwg::Node, L: kwg::Node>(
 ) -> error::Returns<movegen::Play> {
     let mut progress = Progress::new(mg, snap, rack, num_exchanges, unseen, bag_size)?;
     let picked = progress.step(usize::MAX).map(|best| best.play.clone());
-    mg.plays = progress.plays;
+    *mg.plays_mut() = progress.plays;
     picked
 }
 
@@ -881,7 +899,8 @@ mod tests {
             let picked = best_play(&mut mg, &snap, &rack, 0, &[0, 99, 99], bag).unwrap();
             assert!(picked == top.play, "bag {bag}");
             let mut progress =
-                Progress::from_plays(&mut mg.plays, &snap, &rack, &[0, 99, 99], bag).unwrap();
+                <Progress<_, _>>::from_plays(&mut mg.plays, &snap, &rack, &[0, 99, 99], bag)
+                    .unwrap();
             let best = progress.step(usize::MAX).unwrap();
             let ways = ways.bytes().fold(BigInt::zero(), |sum, digit| {
                 let mut sum = BigInt::product(&sum, 10);
@@ -984,7 +1003,7 @@ mod tests {
                 values.push(BigInt::product(&ways, vm.equity.raw().into()));
                 continue;
             };
-            if placed(word).count() < bag_size {
+            if placed::<play_scorer::PlayScorer>(word).count() < bag_size {
                 values.push(BigInt::product(&ways, vm.equity.raw().into()));
                 continue;
             }
@@ -1011,7 +1030,7 @@ mod tests {
                     .iter()
                     .filter_map(|p| match &p.play {
                         movegen::Play::Place { word, score, .. }
-                            if placed(word).count() == theirs.len() =>
+                            if placed::<play_scorer::PlayScorer>(word).count() == theirs.len() =>
                         {
                             Some(*score)
                         }
@@ -1019,7 +1038,8 @@ mod tests {
                     })
                     .max();
                 let mut mine = rack.to_vec();
-                crate::game_state::use_tiles(&mut mine, placed(word)).unwrap();
+                crate::game_state::use_tiles(&mut mine, placed::<play_scorer::PlayScorer>(word))
+                    .unwrap();
                 mine.extend_from_slice(d);
                 let value = match out {
                     Some(out) => {
@@ -1091,7 +1111,7 @@ mod tests {
         gen_all(&mut mg, &snap, &rack, 0).unwrap();
         let mut plays = std::mem::take(&mut mg.plays);
         plays.sort_unstable_by_key(|vm| std::cmp::Reverse(vm.equity));
-        let mut worker = Worker::new(&f.gc);
+        let mut worker = Worker::<movegen::KurniaMoveGenerator>::new(&f.gc);
         let mut charged = 0;
         for (vm, want) in plays.iter().zip(want) {
             let movegen::Play::Place {
@@ -1113,7 +1133,8 @@ mod tests {
             }
             let after = movegen::BoardSnapshot::new(&board, snap.game_config, snap.vocab, snap.klv);
             let mut leave = rack.to_vec();
-            crate::game_state::use_tiles(&mut leave, placed(word)).unwrap();
+            crate::game_state::use_tiles(&mut leave, placed::<play_scorer::PlayScorer>(word))
+                .unwrap();
             let candidate = Candidate {
                 index: 0,
                 score: i128::from(score.raw()),
@@ -1135,7 +1156,10 @@ mod tests {
             };
             let mut got = BigInt::zero();
             for (i, (_, ways)) in draws.each.iter().enumerate() {
-                let value = worker.value(&job, i, &mut None, &BigInt::zero()).unwrap();
+                let value = worker
+                    .value(&job, i, &mut None, &BigInt::zero())
+                    .unwrap()
+                    .unwrap();
                 got.add_product(ways, value);
             }
             assert!(got == want);
@@ -1165,17 +1189,17 @@ mod tests {
                 .iter()
                 .filter_map(|p| match &p.play {
                     movegen::Play::Place { word, score, .. }
-                        if placed(word).count() == rack.len() =>
+                        if placed::<play_scorer::PlayScorer>(word).count() == rack.len() =>
                     {
                         Some(*score)
                     }
                     _ => None,
                 })
                 .max();
-            assert_eq!(best_out(&mut mg, &snap, rack), want, "{rack:?}");
+            assert_eq!(best_out(&mut mg, &snap, rack).unwrap(), want, "{rack:?}");
         }
-        assert!(best_out(&mut mg, &snap, &[5, 5]).is_none());
-        assert!(best_out(&mut mg, &snap, &[2, 1, 20, 5]).is_some());
+        assert!(best_out(&mut mg, &snap, &[5, 5]).unwrap().is_none());
+        assert!(best_out(&mut mg, &snap, &[2, 1, 20, 5]).unwrap().is_some());
     }
 
     #[test]
@@ -1203,7 +1227,7 @@ mod tests {
             let plays = std::mem::take(&mut mg.plays);
             assert!(!plays.is_empty());
             for theirs in [&[2, 5][..], &[0, 20], &[1], &[5, 5]] {
-                let threats = Threats::new(&mut mg, &before, theirs, None);
+                let threats = Threats::new(&mut mg, &before, theirs, None).unwrap();
                 let old = threats.outside((0, 0));
                 // every sixteenth play, enough to see each kind of change
                 for vm in plays.iter().step_by(16) {
@@ -1240,7 +1264,8 @@ mod tests {
                         .iter()
                         .filter_map(|vm| match &vm.play {
                             movegen::Play::Place { word, score, .. }
-                                if placed(word).count() == theirs.len() =>
+                                if placed::<play_scorer::PlayScorer>(word).count()
+                                    == theirs.len() =>
                             {
                                 Some(*score)
                             }
@@ -1275,11 +1300,13 @@ mod tests {
                 .any(|vm| matches!(vm.play, movegen::Play::Place { .. }))
         );
         assert!(mg.plays.iter().all(|vm| match &vm.play {
-            movegen::Play::Place { word, .. } => placed(word).count() < bag,
+            movegen::Play::Place { word, .. } =>
+                placed::<play_scorer::PlayScorer>(word).count() < bag,
             movegen::Play::Exchange { .. } => true,
         }));
 
-        let mut progress = Progress::from_plays(&mut mg.plays, &snap, &rack, &unseen, bag).unwrap();
+        let mut progress =
+            <Progress<_, _>>::from_plays(&mut mg.plays, &snap, &rack, &unseen, bag).unwrap();
         let best = progress.step(usize::MAX).unwrap();
         let value = BigInt::product(best.ways, static_best.equity.raw().into());
         assert!(best.exact);
@@ -1293,8 +1320,8 @@ mod tests {
     fn a_panicking_draw_batch_joins_the_other_workers() {
         let result = std::thread::scope(|scope| {
             join_draw_batches(vec![
-                scope.spawn(|| -> usize { panic!("first draw worker") }),
-                scope.spawn(|| -> usize { panic!("second draw worker") }),
+                scope.spawn(|| -> error::Returns<usize> { panic!("first draw worker") }),
+                scope.spawn(|| -> error::Returns<usize> { panic!("second draw worker") }),
             ])
         });
         assert_eq!(
@@ -1394,7 +1421,8 @@ mod tests {
                 &vm.play, movegen::Play::Place { word, .. } if **word == rack
             )));
             let mut progress =
-                Progress::from_plays(&mut generator.plays, &snap, &rack, &unseen, 1).unwrap();
+                <Progress<_, _>>::from_plays(&mut generator.plays, &snap, &rack, &unseen, 1)
+                    .unwrap();
             values.push(progress.step(usize::MAX).unwrap().play_lower.clone());
         }
         assert!(values[0] < values[1]);
@@ -1407,7 +1435,8 @@ mod tests {
         filter
             .gen_moves(&mut generator, &snap, &rack, 0, usize::MAX, None)
             .unwrap();
-        pick_generated(&mut generator.plays, &snap, &rack, 1).unwrap();
+        pick_generated::<_, _, movegen::KurniaMoveGenerator>(&mut generator.plays, &snap, &rack, 1)
+            .unwrap();
         assert!(
             matches!(&generator.plays[0].play, movegen::Play::Exchange { tiles } if tiles.is_empty())
         );
@@ -1428,13 +1457,25 @@ mod tests {
                 play: play.clone(),
                 equity,
             }];
-            pick_generated(&mut plays, &snap, &rack, rack.len()).unwrap();
+            pick_generated::<_, _, movegen::KurniaMoveGenerator>(
+                &mut plays,
+                &snap,
+                &rack,
+                rack.len(),
+            )
+            .unwrap();
             assert_eq!(plays.len(), 1);
             assert!(plays[0].play == play);
             assert_eq!(plays[0].equity, equity);
         }
         let mut plays = Vec::new();
-        let err = pick_generated(&mut plays, &snap, &rack, rack.len()).unwrap_err();
+        let err = pick_generated::<_, _, movegen::KurniaMoveGenerator>(
+            &mut plays,
+            &snap,
+            &rack,
+            rack.len(),
+        )
+        .unwrap_err();
         assert_eq!(err.to_string(), "no play");
         assert!(plays.is_empty());
     }
@@ -1567,7 +1608,7 @@ mod tests {
             pass.equity = pass_equity;
             let mut candidates = vec![pass, placement.clone()];
             let mut progress =
-                Progress::from_plays(&mut candidates, &snap, &rack, &unseen, 1).unwrap();
+                <Progress<_, _>>::from_plays(&mut candidates, &snap, &rack, &unseen, 1).unwrap();
             let pick = progress.step(usize::MAX).unwrap();
             assert!(pick.exact);
             assert!(pick.play == want);
@@ -1616,11 +1657,12 @@ mod tests {
                             let movegen::Play::Place { score, word, .. } = &vm.play else {
                                 continue;
                             };
-                            let best = if placed(word).count() == rack.len() {
-                                &mut out
-                            } else {
-                                &mut other
-                            };
+                            let best =
+                                if placed::<play_scorer::PlayScorer>(word).count() == rack.len() {
+                                    &mut out
+                                } else {
+                                    &mut other
+                                };
                             *best = (*best).max(Some(*score));
                         }
                         assert_eq!(
@@ -1661,8 +1703,8 @@ mod tests {
                 let draws = Draws::new(f.gc.alphabet(), &unseen, (pool.len() - kept) as u8);
                 for rack in &draws.theirs {
                     assert_eq!(
-                        best_out(&mut mg, &window, rack),
-                        best_out(&mut mg, &walk, rack),
+                        best_out(&mut mg, &window, rack).unwrap(),
+                        best_out(&mut mg, &walk, rack).unwrap(),
                         "opening {opening}, rack {rack:?}"
                     );
                 }
@@ -1712,7 +1754,13 @@ mod tests {
         let snap = f.snap(&vocab);
         let mut mg = movegen::KurniaMoveGenerator::new(&f.gc);
         gen_all(&mut mg, &snap, rack, 0).unwrap();
-        pick_generated(&mut mg.plays, &snap, rack, dealt.bag.len()).unwrap();
+        pick_generated::<_, _, movegen::KurniaMoveGenerator>(
+            &mut mg.plays,
+            &snap,
+            rack,
+            dealt.bag.len(),
+        )
+        .unwrap();
         let expected = mg.plays[0].equity;
         worker
             .simulate(
