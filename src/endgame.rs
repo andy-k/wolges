@@ -244,6 +244,7 @@ struct Table {
     generation: u64,                    // the solve storing now
     target: usize,                      // the buckets a growing is to reach, else 0
     keeping: bool,                      // room reserved past len is kept
+    halved: bool,                       // it gave room back, and grows no more
 }
 
 // the error a search a limit stopped returns: a unit, so it is made with no
@@ -323,6 +324,7 @@ impl Table {
             generation: 0,
             target: 0,
             keeping: true,
+            halved: false,
         }
     }
 
@@ -342,6 +344,7 @@ impl Table {
             generation: self.generation,
             target: 0,
             keeping: self.keeping,
+            halved: self.halved,
         }
     }
 
@@ -355,6 +358,7 @@ impl Table {
         }
         self.own_segments()[0][0] = empty_bucket();
         self.held = 0;
+        self.halved = false;
         self.generation = 0;
     }
 
@@ -374,6 +378,7 @@ impl Table {
             segment.fill_with(empty_bucket);
         }
         self.held = 0;
+        self.halved = false;
         self.generation = 0;
     }
 
@@ -398,6 +403,7 @@ impl Table {
         self.len = buckets;
         self.set_split();
         self.held = 0;
+        self.halved = false;
         self.generation = 0;
         self.target = 0;
         true
@@ -614,6 +620,29 @@ impl Table {
         write_entry(buckets[at], slot, key, word);
         self.held += usize::from(empty.is_some());
         empty.is_none()
+    }
+
+    // the table cut to the power of two of buckets below its size, the room
+    // past that let go; false at one bucket
+    fn halve(&mut self) -> bool {
+        if self.len == 1 {
+            return false;
+        }
+        let half = self.len.next_power_of_two() / 2;
+        let (first, _) = Self::place(half as u64);
+        let mut lost = 0;
+        for segment in &mut self.own_segments()[first..] {
+            lost += (segment.iter().flatten().skip(1).step_by(2))
+                .filter(|word| read_word(word) != 0)
+                .count();
+            *segment = Vec::new();
+        }
+        self.held -= lost;
+        self.len = half;
+        self.set_split();
+        self.target = 0;
+        self.halved = true;
+        true
     }
 
     // whether the table is growing
@@ -2543,7 +2572,7 @@ where
     #[inline(always)]
     fn grow(&mut self) {
         self.was_full = true;
-        if self.can_grow && !self.table.growing() {
+        if self.can_grow && !self.table.halved && !self.table.growing() {
             let now = self.table.len;
             let mut buckets = now.next_power_of_two().saturating_mul(2);
             let bucket = std::mem::size_of::<[u64; 8]>();
@@ -2668,6 +2697,16 @@ where
         self.memory_limit
             .clone()
             .is_some_and(|limit| limit.passed())
+    }
+
+    // whether a pass the memory limit stopped may go on, the table having
+    // given room back
+    fn makes_room(&mut self) -> bool {
+        let made = self.cut_short && (self.memory_cut || self.movegen_cut) && self.table.halve();
+        if made {
+            (self.cut_short, self.memory_cut, self.movegen_cut) = (false, false, false);
+        }
+        made
     }
 
     // whether the time or the memory limit has passed, or the stop is set,
@@ -3158,6 +3197,24 @@ impl BagLimits {
         self.stopped.set(true);
         self.refused.set(true);
         Box::new(MemoryRefused)
+    }
+
+    // whether a search the memory limit stopped may go on, its threads' tables
+    // having given room back
+    fn makes_room<'t>(&self, tables: impl Iterator<Item = &'t mut Table>) -> bool {
+        let mut made = false;
+        for table in tables {
+            if self.other_passed(table) {
+                return false;
+            }
+            made |= table.halve();
+        }
+        if made {
+            self.stopped.set(false);
+            self.refused.set(false);
+            self.memory_stopped.set(false);
+        }
+        made
     }
 
     // whether the memory limit cut the search short
@@ -6115,26 +6172,31 @@ where
             }
             // the move a solve searches first (solve_within_first) is valued
             // at the depth before the root is searched, which a limit may stop
-            let searched = if let Err(e) = self.value_first(player_idx, max_depth) {
-                Err(e)
-            } else if beta < equity::Equity::INFINITY {
-                self.root_search(player_idx, max_depth, equity::Equity::NEG_INFINITY, beta)
-            } else if let Some(last_valuation) = last_valuation
-                && max_depth > 1
-            {
-                self.aspiration_search(
-                    player_idx,
-                    max_depth,
-                    last_valuation,
-                    aspiration_window_points,
-                )
-            } else {
-                self.root_search(
-                    player_idx,
-                    max_depth,
-                    equity::Equity::NEG_INFINITY,
-                    equity::Equity::INFINITY,
-                )
+            let searched = loop {
+                let searched = if let Err(e) = self.value_first(player_idx, max_depth) {
+                    Err(e)
+                } else if beta < equity::Equity::INFINITY {
+                    self.root_search(player_idx, max_depth, equity::Equity::NEG_INFINITY, beta)
+                } else if let Some(last_valuation) = last_valuation
+                    && max_depth > 1
+                {
+                    self.aspiration_search(
+                        player_idx,
+                        max_depth,
+                        last_valuation,
+                        aspiration_window_points,
+                    )
+                } else {
+                    self.root_search(
+                        player_idx,
+                        max_depth,
+                        equity::Equity::NEG_INFINITY,
+                        equity::Equity::INFINITY,
+                    )
+                };
+                if searched.is_ok() || !self.work_buffer.makes_room() {
+                    break searched;
+                }
             };
             let searched = match searched {
                 Ok(searched) => searched,
@@ -6227,7 +6289,13 @@ where
         {
             return true;
         }
-        work_buffer.memory_cut = work_buffer.memory_passed();
+        work_buffer.memory_cut = false;
+        while work_buffer.memory_passed() {
+            if !work_buffer.table.halve() {
+                work_buffer.memory_cut = true;
+                break;
+            }
+        }
         work_buffer.memory_cut
     }
 
@@ -6820,24 +6888,29 @@ where
             self.work_buffer.look_from = look_from;
             look_from = 1;
             self.work_buffer.cut_short = false;
-            let searched = if let Err(e) = self.value_first(player_idx, max_depth) {
-                Err(e)
-            } else if let Some(last) = at.last
-                && max_depth > 1
-            {
-                self.aspiration_search(
-                    player_idx,
-                    max_depth,
-                    last,
-                    DEFAULT_ASPIRATION_WINDOW_POINTS,
-                )
-            } else {
-                self.root_search(
-                    player_idx,
-                    max_depth,
-                    equity::Equity::NEG_INFINITY,
-                    equity::Equity::INFINITY,
-                )
+            let searched = loop {
+                let searched = if let Err(e) = self.value_first(player_idx, max_depth) {
+                    Err(e)
+                } else if let Some(last) = at.last
+                    && max_depth > 1
+                {
+                    self.aspiration_search(
+                        player_idx,
+                        max_depth,
+                        last,
+                        DEFAULT_ASPIRATION_WINDOW_POINTS,
+                    )
+                } else {
+                    self.root_search(
+                        player_idx,
+                        max_depth,
+                        equity::Equity::NEG_INFINITY,
+                        equity::Equity::INFINITY,
+                    )
+                };
+                if searched.is_ok() || !self.work_buffer.makes_room() {
+                    break searched;
+                }
             };
             let searched = match searched {
                 Ok(searched) => searched,
@@ -8852,7 +8925,7 @@ where
         limits: &Limits,
         threads: usize,
         first: &[movegen::Play],
-        report: Option<&mut dyn FnMut(PegBagPass) -> error::Returns<()>>,
+        mut report: Option<&mut dyn FnMut(PegBagPass) -> error::Returns<()>>,
     ) -> error::Returns<Result<PegBagResult, PegUnsupported>>
     where
         N: Sync,
@@ -8883,16 +8956,21 @@ where
         self.work_buffer.clock = limits.clock;
         let mut limits = BagLimits::new(limits, self.progress.take());
         limits.estimates = progress.estimates;
-        let (mut sub, mut mg) = match self.take_both(&limits) {
-            Ok(both) => both,
-            Err(_) if limits.stopped.get() => {
-                self.progress = limits.progress.take();
-                let memory = !limits.other_passed(&self.work_buffer.table);
-                return Ok(Ok(peg_bag_answer(&progress.state, memory)));
-            }
-            Err(e) => {
-                self.progress = limits.progress.take();
-                return Err(e);
+        let (mut sub, mut mg) = loop {
+            match self.take_both(&limits) {
+                Ok(both) => break both,
+                Err(_) if limits.stopped.get() => {
+                    if limits.makes_room(std::iter::once(&mut self.work_buffer.table)) {
+                        continue;
+                    }
+                    self.progress = limits.progress.take();
+                    let memory = !limits.other_passed(&self.work_buffer.table);
+                    return Ok(Ok(peg_bag_answer(&progress.state, memory)));
+                }
+                Err(e) => {
+                    self.progress = limits.progress.take();
+                    return Err(e);
+                }
             }
         };
         // the endgames keep what they learn in this solver's table, lent to
@@ -8909,15 +8987,26 @@ where
         };
         let (rack, unseen) = (&position.mover_rack, &position.unseen_tally);
         sub.pool_lanes(rack, unseen, limits.memory.clone(), threads);
-        let result = Self::peg_bag_by(
-            &mut sub,
-            &self.klv,
-            &mut mg,
-            progress,
-            (first, report),
-            &limits,
-            threads,
-        );
+        let result = loop {
+            let report = report.as_mut().map(|report| &mut **report as _);
+            let result = Self::peg_bag_by(
+                &mut sub,
+                &self.klv,
+                &mut mg,
+                progress,
+                (first, report),
+                &limits,
+                threads,
+            );
+            let stopped =
+                !progress.state.done && (result.as_ref()).is_ok_and(|result| result.out_of_memory);
+            let tables = (progress.state.tables.iter_mut().flatten())
+                .map(|kept| &mut *kept.table)
+                .chain(std::iter::once(&mut sub.work_buffer.table));
+            if !stopped || !limits.makes_room(tables) {
+                break result;
+            }
+        };
         if progress.state.answer.is_none() {
             // the pass under way is the answer, and it may have valued more
             progress.state.rank_answer();
