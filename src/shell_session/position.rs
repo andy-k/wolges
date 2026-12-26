@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 use super::{Game, GameRng, Session, commands};
-use crate::{display, equity, error, game_config, game_state};
+use crate::{alphabet, display, equity, error, game_config, game_state};
 use std::fmt::Write as _;
 
 // a position a game starts from, typed in whole: its board, each player's
@@ -55,14 +55,10 @@ impl Position {
     // them
     pub(super) fn write_notes(
         &self,
-        game_config: &game_config::GameConfig,
+        (game_config, alphabet): (&game_config::GameConfig, &alphabet::Alphabet),
         text: &mut String,
     ) -> error::Returns<()> {
-        let board = display::BoardFenner::new(
-            game_config.alphabet(),
-            game_config.board_layout(),
-            &self.board,
-        );
+        let board = display::BoardFenner::new(alphabet, game_config.board_layout(), &self.board);
         writeln!(text, "#note {NOTE}{board}")?;
         writeln!(
             text,
