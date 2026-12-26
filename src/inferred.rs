@@ -49,10 +49,8 @@ pub fn check_play(
             {
                 return_error!("play: word is outside the board".into());
             }
-            if word
-                .iter()
-                .any(|&tile| (tile & 0x7f) >= game_config.alphabet().len())
-            {
+            let alphabet = game_config.alphabet();
+            if (word.iter()).any(|&tile| tile & 0x7f != 0 && alphabet.of_board(tile).is_none()) {
                 return_error!("play: tile is outside the alphabet".into());
             }
         }
