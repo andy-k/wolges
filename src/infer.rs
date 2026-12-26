@@ -504,6 +504,7 @@ pub struct WeighScratch {
     cur: Vec<u8>,
     rack: Vec<u8>,
     rack_tiles: Vec<u8>,
+    keeps: Vec<u32>, // a rack's leaves worth most
     ways: Vec<usize>,
     prefixes: Vec<u8>,
     lefts: Vec<usize>,
@@ -517,6 +518,7 @@ pub struct WeighScratch {
 struct WeighLane {
     cur: Vec<u8>,
     rack: Vec<u8>,
+    keeps: Vec<u32>,
     out: Vec<(u32, f64, i32, u32)>,
     found: Vec<(usize, std::ops::Range<usize>)>,
     sums: ReplySums, // what it weighed in reply_sums
@@ -527,6 +529,7 @@ impl WeighLane {
         Self {
             cur: Vec::new(),
             rack: Vec::new(),
+            keeps: Vec::new(),
             out: Vec::new(),
             found: Vec::new(),
             sums: ReplySums {
@@ -630,13 +633,15 @@ pub fn weigh_racks(
     scratch: &mut WeighScratch,
     f: &mut impl FnMut(u32, f64, i32, u32),
 ) {
-    weigh_racks_from(is, pool, (tiles, move_value), threads, scratch, f, None);
+    weigh_racks_from::<false>(is, pool, (tiles, move_value), threads, scratch, f, None);
 }
 
-// weigh_racks; given from, it starts at that chunk, stops when told to pause,
-// and moves from on: whether every rack is weighed
+// weigh_racks, or, SPLIT, an exchange's rack given once for each leave worth
+// the most that it could keep, its chance split evenly over them; given from,
+// it starts at that chunk, stops when told to pause, and moves from on:
+// whether every rack is weighed
 #[inline]
-fn weigh_racks_from(
+fn weigh_racks_from<const SPLIT: bool>(
     is: &InferSheet<'_>,
     pool: &[u8],
     (tiles, move_value): (MoveTiles<'_>, i32),
@@ -662,6 +667,7 @@ fn weigh_racks_from(
         cap,
         cur,
         rack,
+        keeps,
         ways,
         prefixes,
         lefts,
@@ -676,8 +682,11 @@ fn weigh_racks_from(
         MoveTiles::Exchanged(_) => &none_placed[..],
     };
     let passed = matches!(tiles, MoveTiles::Placed(placed) if placed.iter().all(|&c| c == 0));
-    // one rack, from the tiles it drew (rack is its scratch), to what f takes
-    let weigh = |drawn: &[u8], rack: &mut [u8]| -> (u32, f64, i32, u32) {
+    // one rack, from the tiles it drew (rack and keeps are its scratch), to
+    // what f takes
+    let weigh = |drawn: &[u8],
+                 (rack, keeps): (&mut [u8], &mut Vec<u32>),
+                 f: &mut dyn FnMut(u32, f64, i32, u32)| {
         for (r, (&d, &p)) in rack.iter_mut().zip(drawn.iter().zip(placed)) {
             *r = d + p;
         }
@@ -686,10 +695,24 @@ fn weigh_racks_from(
         if passed {
             best = best.max(is.leave[rank as usize]);
         }
+        let ln_prior = rack
+            .iter()
+            .zip(pool)
+            .map(|(&r, &u)| is.ln_binom.ln_binom(u as usize, r as usize))
+            .sum::<f64>()
+            - ln_deals;
         let (value, kept) = match tiles {
             MoveTiles::Placed(_) => {
                 let kept = lat.rank_in_lattice(drawn);
                 (move_value + is.leave[kept as usize], kept)
+            }
+            MoveTiles::Exchanged(n) if SPLIT => {
+                let keep = rack_size.saturating_sub(n);
+                let value = census::best_keeps_in_lattice(lat, is.leave, rack, keep, keeps).raw();
+                each_share(keeps, ln_prior, |ln_prior, kept| {
+                    f(rank, ln_prior, best - value, kept);
+                });
+                return;
             }
             MoveTiles::Exchanged(n) => {
                 let (value, kept) =
@@ -697,20 +720,13 @@ fn weigh_racks_from(
                 (value.raw(), kept)
             }
         };
-        let ln_prior = rack
-            .iter()
-            .zip(pool)
-            .map(|(&r, &u)| is.ln_binom.ln_binom(u as usize, r as usize))
-            .sum::<f64>()
-            - ln_deals;
-        (rank, ln_prior, best - value, kept)
+        f(rank, ln_prior, best - value, kept);
     };
     if from.is_none()
         && (threads <= 1 || count_tallies_of_size_in(avail, left, ways) < WEIGH_ACROSS_THREADS_FROM)
     {
         each_tally_of_size(avail, cap, 0, left, cur, &mut |drawn| {
-            let (rank, ln_prior, gap, kept) = weigh(drawn, rack);
-            f(rank, ln_prior, gap, kept);
+            weigh(drawn, (rack, keeps), f);
         });
         return true;
     }
@@ -754,6 +770,7 @@ fn weigh_racks_from(
         let WeighLane {
             cur,
             rack,
+            keeps,
             out,
             found,
             ..
@@ -774,7 +791,9 @@ fn weigh_racks_from(
             cur[..prefix.len()].copy_from_slice(prefix);
             let start = out.len();
             each_tally_of_size(avail, cap, prefix.len(), left, cur, &mut |drawn| {
-                out.push(weigh(drawn, rack));
+                weigh(drawn, (rack, keeps), &mut |rank, ln_prior, gap, kept| {
+                    out.push((rank, ln_prior, gap, kept));
+                });
             });
             found.push((i, start..out.len()));
         }
@@ -803,6 +822,19 @@ fn weigh_racks_from(
     *first >= lefts.len()
 }
 
+// each leave kept with its even share of a chance, given and passed on as its
+// log
+#[inline(always)]
+fn each_share(keeps: &[u32], ln_chance: f64, mut f: impl FnMut(f64, u32)) {
+    let ln_share = match keeps.len() {
+        1 => ln_chance,
+        shares => ln_chance - (shares as f64).ln(),
+    };
+    for &kept in keeps {
+        f(ln_share, kept);
+    }
+}
+
 // the most racks an inference generates one by one instead of building the
 // census sheet: one for when the anagram tables are loaded, one for the lean
 // arm, whose racks each take more than twice as long
@@ -817,7 +849,8 @@ const GENERATE_EACH_RACK_UPTO_LEAN: usize = 800;
 // play nor exchange) is valued as the sheet values it, the least it reads: the
 // best leave it could keep, from an entry no play reached. Made lean, by the
 // lean arm alone, so that a build that runs only that arm (the wasm) need not
-// carry the other.
+// carry the other; it then gives an exchange's rack once for each leave worth
+// the most that it could keep, its chance split evenly over them.
 #[inline]
 pub fn weigh_racks_by_generation<
     const LEAN: bool,
@@ -848,6 +881,7 @@ pub fn weigh_racks_by_generation<
         cur,
         rack,
         rack_tiles,
+        keeps,
         ..
     } = scratch;
     let placed = match tiles {
@@ -890,10 +924,24 @@ pub fn weigh_racks_by_generation<
         if passed {
             best = best.max(leave[rank as usize]);
         }
+        let ln_prior = rack
+            .iter()
+            .zip(pool)
+            .map(|(&r, &u)| ln_binom.ln_binom(u as usize, r as usize))
+            .sum::<f64>()
+            - ln_deals;
         let (value, kept) = match tiles {
             MoveTiles::Placed(_) => {
                 let kept = lat.rank_in_lattice(drawn);
                 (move_value + leave[kept as usize], kept)
+            }
+            MoveTiles::Exchanged(n) if LEAN => {
+                let keep = rack_size.saturating_sub(n);
+                let value = census::best_keeps_in_lattice(lat, leave, rack, keep, keeps).raw();
+                each_share(keeps, ln_prior, |ln_prior, kept| {
+                    f(rank, ln_prior, best - value, kept);
+                });
+                return Ok(());
             }
             MoveTiles::Exchanged(n) => {
                 let (value, kept) =
@@ -901,12 +949,6 @@ pub fn weigh_racks_by_generation<
                 (value.raw(), kept)
             }
         };
-        let ln_prior = rack
-            .iter()
-            .zip(pool)
-            .map(|(&r, &u)| ln_binom.ln_binom(u as usize, r as usize))
-            .sum::<f64>()
-            - ln_deals;
         f(rank, ln_prior, best - value, kept);
         Ok(())
     };
@@ -2610,7 +2652,8 @@ fn carry_exchange<const LEAN: bool>(
 // less the rack the watcher still holds. A rack keeps the tiles it did not
 // place: all of them for a pass, and for an exchange (whose size alone is
 // seen) every leave of that size it holds, each weighed by what it gives up
-// against the rack's best (by the lean arm, the one the table values most).
+// against the rack's best (by the lean arm, those the table values most,
+// alike).
 // Empty when there is nothing to weigh: the bag is empty before the move, or
 // its own draw empties it (the mover then holds every unseen tile, whatever
 // they kept), a pass (unless InferOptions' weigh_passes), or no rack from the
@@ -3021,7 +3064,7 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         }
     }
     if partway.stage == Stage::Weigh {
-        let whole = weigh_racks_from(
+        let whole = weigh_racks_from::<LEAN>(
             &InferSheet {
                 lat,
                 sheet,
@@ -5422,16 +5465,16 @@ mod tests {
         };
         for (which, value) in [(0, 2000), (1, 0), (2, 0), (4, 0)] {
             let mut by_sheet = Vec::new();
-            weigh_racks(
+            weigh_racks_from::<true>(
                 &is,
                 &pool,
-                tiles(which),
-                value,
+                (tiles(which), value),
                 1,
                 &mut WeighScratch::new(),
                 &mut |rank, ln_prior, gap, kept| {
                     by_sheet.push((rank, ln_prior.to_bits(), gap, kept));
                 },
+                None,
             );
             assert!(by_sheet.iter().any(|&(_, _, gap, _)| gap != by_sheet[0].2));
             let mut by_generation = Vec::new();

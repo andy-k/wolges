@@ -479,33 +479,75 @@ fn best_keep_wide(
             n: lat.num_letters(),
             lat,
             leave,
-            best: &mut best,
+            found: &mut |value, rank| {
+                if value > best.0 || (value == best.0 && rank < best.1) {
+                    best = (value, rank);
+                }
+            },
         }
         .rec(m, 0, 0, keep);
     }
     (equity::Equity::new(best.0), best.1)
 }
 
+// best_keep_in_lattice's value, the ranks of every leave worth it into ranks
+#[inline]
+pub(crate) fn best_keeps_in_lattice(
+    lat: &MultisetLattice,
+    leave: &[i32],
+    tally: &[u8],
+    keep: usize,
+    ranks: &mut Vec<u32>,
+) -> equity::Equity {
+    ranks.clear();
+    let mut nz = [(0, 0); MAX_LETTERS];
+    let mut below = [0usize; MAX_LETTERS + 1];
+    let mut m = 0;
+    for (t, &c) in tally.iter().enumerate().filter(|&(_, &c)| c > 0) {
+        nz[m] = (t, c);
+        below[m + 1] = below[m] + usize::from(c);
+        m += 1;
+    }
+    let mut best = UNPLAYABLE.raw();
+    if keep <= below[m] {
+        KeepCtx {
+            nz: &nz[..m],
+            below: &below[..=m],
+            n: lat.num_letters(),
+            lat,
+            leave,
+            found: &mut |value, rank| {
+                if value > best {
+                    best = value;
+                    ranks.clear();
+                }
+                if value == best {
+                    ranks.push(rank as u32);
+                }
+            },
+        }
+        .rec(m, 0, 0, keep);
+    }
+    equity::Equity::new(best)
+}
+
 // as SplitCtx, with kept tiles only: the letters are added high-to-low, and of
 // each from the fewest kept that the letters below can still make up for to
 // the most it holds, so every walk ends with exactly the tiles asked for kept
-struct KeepCtx<'a> {
+struct KeepCtx<'a, F> {
     nz: &'a [(usize, u8)],
     below: &'a [usize],
     n: usize,
     lat: &'a MultisetLattice,
     leave: &'a [i32],
-    best: &'a mut (i32, u64),
+    found: &'a mut F,
 }
 
-impl KeepCtx<'_> {
+impl<F: FnMut(i32, u64)> KeepCtx<'_, F> {
     fn rec(&mut self, i: usize, s_k: usize, within_k: u64, left: usize) {
         if i == 0 {
             let kr = self.lat.size_offset[s_k] + within_k;
-            let v = self.leave[kr as usize];
-            if v > self.best.0 || (v == self.best.0 && kr < self.best.1) {
-                *self.best = (v, kr);
-            }
+            (self.found)(self.leave[kr as usize], kr);
             return;
         }
         let (t, cnt) = self.nz[i - 1];
