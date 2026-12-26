@@ -695,6 +695,7 @@ pub struct Simmer<
     positional_buffers: (Vec<u8>, Vec<u8>),
     turn_time: Option<std::time::Duration>,
     turn_clock: Option<(std::time::Instant, std::time::Duration)>,
+    first_stats: Vec<[stats::Stats; 3]>, // the candidates' before the fresh ones
     timed_decisions: u64,
     decisions_without_rollouts: u64,
     prepared_pristine: game_state::GameState,
@@ -1823,6 +1824,7 @@ where
             positional_buffers: (Vec::new(), Vec::new()),
             turn_time: params.turn_time,
             turn_clock: None,
+            first_stats: Vec::new(),
             timed_decisions: 0,
             decisions_without_rollouts: 0,
             prepared_pristine: game_state::GameState::new(game_config),
@@ -5110,7 +5112,9 @@ where
     // watching the sim need not resume it a look at a time (a run on threads
     // starts them once for all its looks)
     // the candidates still in, their results forgotten, run count more
-    // iterations unpruned, so that the pick is of those iterations alone
+    // iterations unpruned, so that the pick is of those iterations alone; as
+    // many as the turn's time allows, and where it allows none, their results
+    // stand
     #[inline]
     pub fn fresh_stage(
         &mut self,
@@ -5120,11 +5124,16 @@ where
         if self.candidates.len() < 2 {
             return Ok(());
         }
+        let none = stats::Stats::new;
+        self.first_stats.clear();
         for c in &mut self.candidates {
-            c.stats = stats::Stats::new();
-            c.equity_stats = stats::Stats::new();
-            c.win_rate_stats = stats::Stats::new();
+            self.first_stats.push([
+                std::mem::replace(&mut c.stats, none()),
+                std::mem::replace(&mut c.equity_stats, none()),
+                std::mem::replace(&mut c.win_rate_stats, none()),
+            ]);
         }
+        let start = self.iters_done;
         let looks = Looks {
             prune: Prune::Off,
             cadence: PRUNE_CADENCE,
@@ -5133,6 +5142,11 @@ where
         let budget = self.num_sim_iters;
         let look = &mut |_, _| Ok(std::time::Duration::ZERO);
         self.run_iterations(valued, (budget, count), &looks, look, &mut || false)?;
+        if self.iters_done == start && self.turn_time_up() {
+            for (c, first) in self.candidates.iter_mut().zip(self.first_stats.drain(..)) {
+                [c.stats, c.equity_stats, c.win_rate_stats] = first;
+            }
+        }
         Ok(())
     }
 
@@ -5614,11 +5628,12 @@ where
                             })
                     }
                 };
+                let result = result.and_then(|()| match simmer.fresh {
+                    Some(count) => simmer.fresh_stage(move_generator.plays(), count),
+                    None => Ok(()),
+                });
                 simmer.turn_clock = None;
                 result?;
-                if let Some(count) = simmer.fresh {
-                    simmer.fresh_stage(move_generator.plays(), count)?;
-                }
                 if !simmer.quiet
                     && let Some(t0) = t0
                     && let Some(top) = simmer.candidates.get(leading(&simmer.candidates))
