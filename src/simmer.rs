@@ -935,6 +935,7 @@ pub struct Simmer<
     opponents_pass: bool,      // the other players pass in rollouts
     scoreless_end_start: bool, // scoreless turns end a game on the start board
     scoreless_end_tiled: bool, // zeros end one on a board with a tile
+    opening: bool,             // the start board is empty
 
     game_state: game_state::GameState,
     last_seen_leave_values: Box<[i32]>,
@@ -1118,6 +1119,7 @@ where
             opponents_pass: false,
             scoreless_end_start: false,
             scoreless_end_tiled: false,
+            opening: false,
 
             game_state: game_state::GameState::new(game_config),
             last_seen_leave_values: vec![0i32; game_config.num_players() as usize]
@@ -1392,10 +1394,9 @@ where
             .map(|search| search.plies);
         let zeros_end = game_config.num_zeros_to_end() != 0;
         self.scoreless_end_tiled = zeros_end;
+        self.opening = game_state.board_tiles.iter().all(|&tile| tile == 0);
         self.scoreless_end_start = game_config.num_passes_to_end() != 0
-            || (zeros_end
-                && (game_config.zeros_can_end_empty_board()
-                    || game_state.board_tiles.iter().any(|&tile| tile != 0)));
+            || (zeros_end && (game_config.zeros_can_end_empty_board() || !self.opening));
         // the last preparation's census, kept for the next once no clone holds
         // it; a census held elsewhere is left to it
         let shared_taken = match std::sync::Arc::get_mut(&mut self.census) {
@@ -2747,7 +2748,10 @@ where
             .lane_bests
             .iter()
             .position(|&(_, down, lane)| !on(down, lane));
-        while off.is_none() && !self.lanes_exhausted {
+        // every play on an empty board covers the star
+        let layout = game_config.board_layout();
+        let opened = self.opening && on(false, layout.star_row()) && on(true, layout.star_col());
+        while !opened && off.is_none() && !self.lanes_exhausted {
             let params = &movegen::GenMovesParams {
                 board_snapshot: &movegen::BoardSnapshot::of_arm::<LEAN>(
                     &self.initial_game_state.board_tiles,
