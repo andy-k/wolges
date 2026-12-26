@@ -7026,6 +7026,27 @@ where
         })
     }
 
+    // solve_within_after (solve_within if finished is none) that need not tell
+    // values of beta or more apart: such a value is a lower bound
+    pub(crate) fn solve_within_below(
+        &mut self,
+        player_idx: u8,
+        limits: &Limits,
+        finished: Option<(i8, equity::Equity)>,
+        beta: equity::Equity,
+        root_moves: &mut Option<RootMoves>,
+    ) -> error::Returns<Solved> {
+        self.rooted(root_moves, |solver| {
+            solver.start_clock(limits);
+            solver.work_buffer.resumable = limits.is_limited();
+            let window = DEFAULT_ASPIRATION_WINDOW_POINTS;
+            let solved =
+                solver.run_id_loop_below(player_idx, false, limits, finished, beta, window);
+            solver.work_buffer.resumable = false;
+            solved
+        })
+    }
+
     // the move for player_idx to play: the first of the solve's best line,
     // within the limits (stopped, the deepest finished pass's); none when no
     // pass finished
