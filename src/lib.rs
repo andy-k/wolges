@@ -27,6 +27,7 @@ pub mod census;
 pub mod cgp;
 pub mod display;
 pub mod endgame;
+pub mod endgame_driver;
 pub mod endgame_watch;
 pub mod equity;
 pub mod fash;
