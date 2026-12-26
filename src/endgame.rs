@@ -5467,8 +5467,8 @@ where
         Ok(Some(frame.best))
     }
 
-    // a node one ply from the depth, not the root, valued by its best move
-    // (Moves::gen_best_last), that alone listed, where it plays out; none
+    // a node one ply from the depth, not a solve's root, valued by its best
+    // move (Moves::gen_best_last), that alone listed, where it plays out; none
     // where there is no move
     #[inline(always)]
     fn value_from_best(&mut self, node: &Enter, key: u64) -> error::Returns<Option<Searched>> {
@@ -7419,7 +7419,7 @@ where
         if TWO_PLAYERS
             && M::BEST_LAST
             && depth == 1
-            && !root
+            && (!root || self.work_buffer.in_bag.is_some())
             && let Some(searched) = self.value_from_best(&node, key)?
         {
             return Ok(Some(searched));
