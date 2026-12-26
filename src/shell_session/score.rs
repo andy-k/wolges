@@ -6,8 +6,12 @@ use crate::play_scorer::Scores as _;
 use crate::{equity, error, game_state, kwg, matrix, move_filter, movegen, notation};
 use std::io::Write;
 
-const USAGE: &str =
-    "score MOVE ..., each MOVE as play takes it: pass, exch TILES, 8D WORD, or N of the last list";
+fn usage<K: GameKind>() -> String {
+    format!(
+        "score MOVE ..., each MOVE as play takes it: pass, exch TILES, 8D {}, or N of the last list",
+        K::LINE.to_uppercase()
+    )
+}
 
 impl<K: GameKind, const LEAN: bool> Session<K, LEAN>
 where
@@ -33,7 +37,7 @@ where
                 // move N of the last list of moves shown
                 [n, ..] if n.parse::<usize>().is_ok() => 1,
                 [_, _, ..] => 2,
-                _ => return Err(USAGE.into()),
+                _ => return Err(usage::<K>().into()),
             };
             let (typed, after) = rest.split_at(taken);
             rest = after;
@@ -82,7 +86,7 @@ where
                     score: equity::Equity::ZERO,
                 }
             }
-            _ => return Err(USAGE.into()),
+            _ => return Err(usage::<K>().into()),
         };
         let mut scratch = self.score_state.take();
         let state = match needed {
