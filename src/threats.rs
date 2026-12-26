@@ -158,10 +158,54 @@ struct ThreatTop {
     most: usize,
     heap: std::collections::BinaryHeap<ThreatFound>,
     spare: Vec<ThreatFound>,
+    // the best of them, where an answer has listed fewer
+    first: Option<Box<ThreatTop>>,
 }
 
 impl ThreatTop {
-    fn offer(
+    fn new(most: usize) -> Self {
+        Self {
+            most,
+            heap: std::collections::BinaryHeap::new(),
+            spare: Vec::new(),
+            first: None,
+        }
+    }
+
+    fn offer(&mut self, place: (bool, i8, i8, &[u8]), score: i32, id: u32) -> bool {
+        let (down, lane, idx, word) = place;
+        if self.heap.len() >= self.most
+            && (self.heap.peek()).is_none_or(|worst| {
+                (std::cmp::Reverse(score), down, lane, idx, word) >= worst.rank()
+            })
+        {
+            return true;
+        }
+        self.take(place, score, id)
+            && (self.first.as_mut()).is_none_or(|first| first.take(place, score, id))
+    }
+
+    // its plays, or its best where most are fewer, in no order; none on a
+    // refused growth
+    fn best(&mut self, most: usize) -> Option<&[ThreatFound]> {
+        if self.heap.len() <= most {
+            return Some(self.heap.as_slice());
+        }
+        if self.first.as_ref().is_none_or(|first| first.most < most) {
+            let found = self.heap.as_slice();
+            let mut order = Vec::new();
+            best_first(found, |_| true, most, &mut order)?;
+            let mut first = Self::new(most);
+            for play in order.iter().map(|&at| &found[at as usize]) {
+                let place = (play.down, play.lane, play.idx, &play.word[..]);
+                first.take(place, play.score, play.id).then_some(())?;
+            }
+            self.first = Some(Box::new(first));
+        }
+        self.first.as_ref().map(|first| first.heap.as_slice())
+    }
+
+    fn take(
         &mut self,
         (down, lane, idx, word): (bool, i8, i8, &[u8]),
         score: i32,
@@ -902,7 +946,7 @@ pub struct Threats<M: movegen::Moves> {
     keys: interned::Interned, // each multiset's tiles, by its id
     key: Vec<u8>,             // a walk's scratch: a play's multiset
     best: Vec<i32>,
-    kept: Vec<ThreatFound>,       // in no order
+    kept: ThreatTop,
     found: Vec<ThreatFound>,      // plays let go, their words' room kept
     found_list: Vec<ThreatFound>, // empty, with room for a top's heap
     order: Vec<u32>,              // an answer's top plays, best first
@@ -1190,7 +1234,7 @@ impl<M: movegen::Moves> Threats<M> {
             keys,
             key: room.key,
             best,
-            kept: Vec::new(),
+            kept: ThreatTop::new(0),
             found: room.found,
             found_list: room.found_list,
             order: room.order,
@@ -1485,8 +1529,8 @@ impl<M: movegen::Moves> Threats<M> {
         if let Some(told) = self.early.told.take() {
             self.retire_top(told);
         }
-        let kept = std::mem::take(&mut self.kept);
-        self.retire_list(kept);
+        let kept = std::mem::replace(&mut self.kept, ThreatTop::new(0));
+        self.retire_top(kept);
         let mut room = ThreatsRoom {
             move_generator: Some(self.move_generator),
             available_tally: self.available_tally,
@@ -1528,6 +1572,7 @@ impl<M: movegen::Moves> Threats<M> {
             most,
             heap: std::mem::take(&mut self.found_list).into(),
             spare: std::mem::take(&mut self.found),
+            first: None,
         }
     }
 
@@ -1776,10 +1821,11 @@ impl<M: movegen::Moves> Threats<M> {
                     }
                 }
                 self.kept_most = walk.top.most;
-                let kept = std::mem::replace(&mut self.kept, walk.top.heap.into_vec());
+                let kept = std::mem::replace(&mut self.kept, walk.top);
                 self.order_of = None;
-                self.retire_list(kept);
-                self.retire_list(walk.top.spare);
+                self.retire_top(kept);
+                let spare = std::mem::take(&mut self.kept.spare);
+                self.retire_list(spare);
                 break;
             }
             let lane = walk.lane % self.lanes;
@@ -1795,14 +1841,7 @@ impl<M: movegen::Moves> Threats<M> {
             };
             let to = walk.from.saturating_add(size);
             let before = at;
-            let mut top = std::mem::replace(
-                &mut walk.top,
-                ThreatTop {
-                    most: 0,
-                    heap: std::collections::BinaryHeap::new(),
-                    spare: Vec::new(),
-                },
-            );
+            let mut top = std::mem::replace(&mut walk.top, ThreatTop::new(0));
             let window = movegen::PoolWindow {
                 lanes,
                 window: walk.from..to,
@@ -2016,14 +2055,13 @@ impl<M: movegen::Moves> Threats<M> {
             Some([row, col]) if row < rows && col < self.cols => Some(row * self.cols + col),
             Some([row, col]) => return_error!(format!("square: [{row}, {col}] is off the board")),
         };
-        let asked = self.count_asked.unwrap_or(usize::MAX);
-        let most = count.unwrap_or(asked);
-        let keep = most.max(asked);
+        let most = count.or(self.count_asked).unwrap_or(usize::MAX);
+        let keep = most.max(self.count_asked.unwrap_or(0));
         if weigh && let Some(told) = self.early.told.take() {
             self.retire_top(told);
             self.early = ThreatEarly::new();
         }
-        let whole = self.all_listed && !self.twice && self.kept.len() as u64 == self.count;
+        let whole = self.all_listed && !self.twice && self.kept.heap.len() as u64 == self.count;
         let walks_most =
             |walk: &Option<ThreatWalk>| walk.as_ref().is_some_and(|walk| walk.top.most >= most);
         if !self.all_listed && self.walk.is_none() && self.early.told.is_none() {
@@ -2035,7 +2073,7 @@ impl<M: movegen::Moves> Threats<M> {
         if self.all_listed
             && !self.twice
             && !whole
-            && self.kept.len() < most
+            && self.kept.heap.len() < most
             && !self.out_of_memory
             && !walks_most(&self.walk)
         {
@@ -2091,7 +2129,7 @@ impl<M: movegen::Moves> Threats<M> {
         let weigh = weigh
             && !stopped()
             && walked_to.is_none_or(|to| deadline.is_none_or(|deadline| to < deadline));
-        let whole = self.all_listed && !self.twice && self.kept.len() as u64 == self.count;
+        let whole = self.all_listed && !self.twice && self.kept.heap.len() as u64 == self.count;
         let mut refused = false;
         if self.all_listed {
             let tables = ThreatTables {
@@ -2182,17 +2220,25 @@ impl<M: movegen::Moves> Threats<M> {
         {
             self.walk_page(tables, (at, keep), (None, stop), now);
         }
-        let page = self.page.as_ref().filter(|_| paged.is_some());
-        out_of_memory |= page.is_some_and(|page| page.refused);
-        let is_paged = page.is_none_or(ThreatPage::is_done);
-        let top = match through {
-            _ if self.early.told.is_some() => self.early.told.as_ref(),
-            Some(_) if !whole => page.map(|page| &page.walk.top),
-            _ if !self.all_listed => self.walk.as_ref().map(|walk| &walk.top),
-            _ => None,
+        let page = self.page.as_mut().filter(|_| paged.is_some());
+        out_of_memory |= page.as_ref().is_some_and(|page| page.refused);
+        let is_paged = page.as_ref().is_none_or(|page| page.is_done());
+        let is_done = exact && self.walk.is_none() && is_paged;
+        let top = match page {
+            _ if self.early.told.is_some() => self.early.told.as_mut(),
+            Some(page) => Some(&mut page.walk.top),
+            None if !self.all_listed => self.walk.as_mut().map(|walk| &mut walk.top),
+            None => None,
         };
-        let held = top.map_or(&self.kept[..], |top| top.heap.as_slice());
         let order_of = top.is_none().then_some((through, most));
+        let from = top.unwrap_or(&mut self.kept);
+        // kept are of any square
+        let held = match (order_of, through) {
+            (Some(_), Some(_)) => Some(from.heap.as_slice()),
+            _ => from.best(most),
+        };
+        out_of_memory |= held.is_none();
+        let held = held.unwrap_or_default();
         if order_of.is_none() || self.order_of != order_of {
             let cols = self.cols;
             let wanted = |play: &ThreatFound| {
@@ -2237,7 +2283,7 @@ impl<M: movegen::Moves> Threats<M> {
             covered: if exact { 1.0 } else { self.covered },
             samples,
             list_ms: self.list_ms,
-            exact: exact && self.walk.is_none() && is_paged,
+            exact: is_done,
             walked,
             out_of_memory,
             plays: ThreatPlays {
@@ -3296,7 +3342,7 @@ mod tests {
                             .any(|at| at == row * 15 + col)
                     });
                     assert!(!there.is_empty(), "{row} {col}");
-                    let mut threats = asked.threats(nothing_known(), None, 0).unwrap();
+                    let mut threats = asked.threats(nothing_known(), Some(usize::MAX), 0).unwrap();
                     let mut step = |millis: Option<f64>, count| {
                         let deadline = millis.map(|millis| now() + millis);
                         let step = ThreatsStep {

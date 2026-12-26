@@ -3254,7 +3254,7 @@ struct ThreatsAnswer<P, S> {
     bingo: Option<f64>, // a whole rack's play's chance (null: a short rack)
     covered: f64,       // the chance the racks counted exactly hold
     samples: usize,     // how many racks were drawn
-    list_ms: f64,       // listing every play's time, which ms cannot cut
+    list_ms: f64,       // the time spent listing plays
     exact: bool,
     walked: f64,
     plays: P,
@@ -3545,16 +3545,30 @@ impl<K: PageKind> Threats<K> {
         ask(question, &tables)
     }
 
-    // the racks made, then the question answered in one go as once does
+    // the question answered in one go, as once does with no deadline, else as
+    // a step to it does; time: how long, and the deadline
     fn once(
         &mut self,
-        (deadline, square): (Option<f64>, Option<[usize; 2]>),
+        (time, square): (Option<(f64, f64)>, Option<[usize; 2]>),
         now: &impl Fn() -> f64,
     ) -> Result<String, String> {
+        if let Some((ms, deadline)) = time {
+            let step = threats::ThreatsStep {
+                half: Some(deadline - ms / 2.0),
+                draws: false,
+                deadline: Some(deadline),
+                stop: None,
+                every: None,
+                weigh: ms > 0.0,
+                count: None,
+                square,
+            };
+            return self.step(step, now);
+        }
         let rules = self.game_config.clone();
         self.answered(|question, tables| {
             question.make_racks(None, now).map_err(wolges_err)?;
-            let answer = (question.once(tables, (deadline, square), now)).map_err(wolges_err)?;
+            let answer = (question.once(tables, (None, square), now)).map_err(wolges_err)?;
             threats_json(&rules, answer)
         })
     }
@@ -3602,15 +3616,14 @@ fn deadline_in(ms: Option<f64>, now: &impl Fn() -> f64) -> Result<Option<f64>, S
 }
 
 impl<K: PageKind> Page<K> {
-    // threats in one call: listing every play counts against ms, the racks
-    // counted exactly in half of what is left and drawn in the rest
+    // threats in one call: with ms, one threats_step of so long
     pub fn threats(&self, req_str: &str) -> Result<String, String> {
         let now = self.host.now;
         let req = serde_json::from_str::<ThreatsRequest>(req_str).map_err(err_to_str)?;
         let deadline = deadline_in(req.ms, &now)?;
-        let square = req.square;
+        let (time, square) = (req.ms.zip(deadline), req.square);
         let mut threats = self.threats_made(req)?;
-        threats.once((deadline, square), &now)
+        threats.once((time, square), &now)
     }
 
     // threats_new: a threats question as threats takes it (ms not read), every
@@ -3627,7 +3640,10 @@ impl<K: PageKind> Page<K> {
 // exactly in the first half of it, then racks drawn from those left in the
 // rest; the answer as threats gives it, exact once every rack is counted, its
 // plays those through square ([row, col]) if given, count of them if given
-// (else as many as threats_new was asked for)
+// (else as many as threats_new was asked for, or all). A question made with a
+// count keeps that many plays, so steps may list a few while it works, and
+// then as many as that, with nothing walked again; a square's plays go on from
+// step to step while the steps ask for the same square
 #[derive(serde::Deserialize)]
 struct ThreatsStepRequest {
     #[serde(deserialize_with = "nullable")]
@@ -14058,47 +14074,33 @@ mod tests {
         );
     }
 
-    // ms run out (a clock moving a whole ms each read, read after each rack):
-    // the half of 34 ms left after the listing is gone once 16 racks are
-    // counted, the likeliest first: the 7 with one S (2 ways in 36 each), then
-    // of those dealt 1 way,
-    // in tile order, the one with no S and 8 with two. They hold 23/36 of the
-    // chance and the plays 22/36 of it. Then 16 racks are drawn from the 13
-    // left, each with two S, so each play's chance is estimated at 22/36 plus
-    // the 13/36 left: 35/36, as an unbiased estimate must be here. The same
-    // seed draws the same racks.
+    // with ms, one call answers as a step of so long does right after
+    // threats_new, the clock moving on 1 each read, and reads no more once ms
+    // has passed than the step it is in
     #[test]
-    fn threats_count_the_likeliest_racks_then_draw_from_the_rest() {
+    fn threats_with_ms_answer_as_a_step_of_so_long() {
         let unseen = [S, S, B, D, F, G, H, I, J];
         let rack = [0, 0, I, I, I, I, I];
         tiny_lexicon("tiny-threats");
-        let req = threats_request(&format!(
-            r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame","ms":34,"seed":7}}"#,
-            serde_json::to_string(&rack).unwrap(),
-            threats_board(&unseen, &rack),
-        ));
-        let ask = || {
-            let answer = timed(|| page().threats(&req)).unwrap();
-            assert_eq!(
-                NOW.get()[0],
-                35.0,
-                "read when asked, listing, listed, then after each rack counted and drawn"
-            );
-            serde_json::from_str::<serde_json::Value>(&answer).unwrap()
-        };
-        let answer = ask();
-        assert_eq!(answer["exact"], false);
-        assert_eq!(answer["list_ms"], 1.0);
-        assert_near(&answer["covered"], 23.0 / 36.0);
-        assert_eq!(answer["samples"], 16);
-        assert_eq!(answer["racks"], 29);
-        for play in answer["plays"].as_array().unwrap() {
-            assert_near(&play["chance"], 35.0 / 36.0);
+        for ms in [0, 3, 34, 60, 1000] {
+            let request = |ms: &str| {
+                threats_request(&format!(
+                    r#"{{"rack":{},"board":{},"lexicon":"tiny-threats","rules":"CrosswordGame","ms":{ms},"seed":7}}"#,
+                    serde_json::to_string(&rack).unwrap(),
+                    threats_board(&unseen, &rack),
+                ))
+            };
+            let once = timed(|| page().threats(&request(&ms.to_string()))).unwrap();
+            let took = NOW.get()[0];
+            assert!(took <= f64::from(ms) + 3.0, "{ms}: {took}");
+            let handle = page().threats_new(&request("null")).unwrap();
+            let step = threats_step_request(&format!(r#"{{"ms":{ms}}}"#));
+            let stepped = timed(|| page().threats_step(handle, &step)).unwrap();
+            page().threats_free(handle).unwrap();
+            assert_eq!(once, stepped, "{ms}");
+            let answer = serde_json::from_str::<serde_json::Value>(&once).unwrap();
+            assert_eq!(answer["exact"], ms == 1000, "{ms}");
         }
-        for (_, _, square) in threat_squares(&answer) {
-            assert_near(&square["chance"], 35.0 / 36.0);
-        }
-        assert_eq!(ask(), answer);
     }
 
     // an inference holding no leaves (infer's answer once the bag is empty)
