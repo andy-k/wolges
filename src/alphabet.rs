@@ -7,6 +7,7 @@ use std::str::FromStr;
 #[derive(Clone)]
 struct Tile {
     label: bites_str::BitesStr,
+    placed_label: bites_str::BitesStr,
     blank_label: bites_str::BitesStr,
     freq: u8,
     score: i8,
@@ -16,8 +17,32 @@ struct Tile {
     alias_blank_labels: Vec<bites_str::BitesStr>,
 }
 
+// how a tile of a game's own is written: shown, in a record (CGP, GCG, or
+// SIU), and every way it is read
+pub struct Spelled {
+    pub tile: u8,
+    pub held: u8, // the rack tile behind it
+    pub shown: String,
+    pub recorded: String,
+    pub read: Vec<String>,
+}
+
+// a game's own spellings: the tiles of a rack, and each byte a board may hold
+pub struct Spellings {
+    pub racks: Vec<Spelled>,
+    pub placed: Vec<Spelled>,
+    pub signs: Vec<(String, String)>, // read, and what is written for each
+}
+
+struct OwnLabels {
+    of: std::sync::Arc<Spellings>,
+    placed: Box<[bites_str::BitesStr]>, // by the byte, empty for none
+    recorded: Option<Alphabet>,         // as a record writes it, unless it is that
+}
+
 #[derive(Clone)]
 pub struct StaticAlphabet {
+    own: Option<std::sync::Arc<OwnLabels>>,
     tiles: Vec<Tile>,
     widest_label_len: usize, // in codepoints for now (graphemes is too complex)
     num_tiles: u16,
@@ -26,6 +51,7 @@ pub struct StaticAlphabet {
     tiles_by_descending_scores: Box<[u8]>,
     scores: [i8; 256], // by a tile's byte, a blank's (bit 7) the blank tile's
     scaled_scores: [i32; 256], // scores in equity's scale, by the same bytes
+    vowels: [bool; 256], // a blank's the letter's it stands for
 }
 
 #[derive(Clone)]
@@ -69,12 +95,14 @@ impl Alphabet {
         // tile's, and 0 past the alphabet
         let mut scores = [0i8; 256];
         let mut scaled_scores = [0i32; 256];
+        let mut vowels = [false; 256];
         for byte in 0..256 {
             let tile = if byte & 0x80 != 0 { 0 } else { byte };
             if let Some(tile) = tiles.get(tile) {
                 scores[byte] = tile.score;
                 scaled_scores[byte] = tile.scaled_score;
             }
+            vowels[byte] = (tiles.get(byte & 0x7f)).is_some_and(|tile| tile.is_vowel);
         }
         let mut tiles_by_descending_scores = Box::from_iter(0..num_letters);
         tiles_by_descending_scores.sort_unstable_by(|&a, &b| {
@@ -84,6 +112,7 @@ impl Alphabet {
                 .then(a.cmp(&b))
         });
         Self::Static(StaticAlphabet {
+            own: None,
             widest_label_len: tiles.iter().fold(0, |acc, tile| {
                 acc.max(tile.label.chars().count())
                     .max(tile.blank_label.chars().count())
@@ -95,6 +124,7 @@ impl Alphabet {
             tiles,
             scores,
             scaled_scores,
+            vowels,
         })
     }
 
@@ -117,7 +147,7 @@ impl Alphabet {
     fn tile_of_line(line_str: &str) -> error::Returns<Tile> {
         let mut tokens = line_str.split_whitespace();
         // there is minimal error handling...
-        let label = tokens.next().ok_or("not enough tokens")?.into();
+        let label: bites_str::BitesStr = tokens.next().ok_or("not enough tokens")?.into();
         let blank_label = tokens.next().ok_or("not enough tokens")?.into();
         let freq = u8::from_str(tokens.next().ok_or("not enough tokens")?)?;
         let score = i8::from_str(tokens.next().ok_or("not enough tokens")?)?;
@@ -140,6 +170,7 @@ impl Alphabet {
             return Err("too many tokens".into());
         }
         Ok(Tile {
+            placed_label: label.clone(),
             label,
             blank_label,
             freq,
@@ -151,8 +182,97 @@ impl Alphabet {
         })
     }
 
+    // the tiles of a tiles text, spelled as given
+    pub fn new_static_spelled(s: &str, spellings: Spellings) -> error::Returns<Self> {
+        let Self::Static(x) = Self::new_static_from_text(s)?;
+        let of = std::sync::Arc::new(spellings);
+        let recorded = Self::spelled(x.tiles.clone(), &of, true, None)?;
+        Self::spelled(x.tiles, &of, false, Some(recorded))
+    }
+
+    fn spelled(
+        mut tiles: Vec<Tile>,
+        of: &std::sync::Arc<Spellings>,
+        in_record: bool,
+        recorded: Option<Self>,
+    ) -> error::Returns<Self> {
+        let label_of = |spelled: &Spelled| match in_record {
+            true => bites_str::BitesStr::from(&*spelled.recorded),
+            false => bites_str::BitesStr::from(&*spelled.shown),
+        };
+        if (of.racks.iter().chain(&of.placed))
+            .any(|spelled| spelled.read.iter().any(String::is_empty))
+        {
+            return Err("a tile is read as no text".into());
+        }
+        for spelled in &of.racks {
+            let tile = (tiles.get_mut(usize::from(spelled.tile))).ok_or("no such tile")?;
+            tile.label = label_of(spelled);
+        }
+        let mut placed = Vec::new();
+        placed.resize_with(1 << u8::BITS, || bites_str::BitesStr::from(""));
+        for spelled in &of.placed {
+            placed[usize::from(spelled.tile)] = label_of(spelled);
+            tiles.get(usize::from(spelled.held)).ok_or("no such tile")?;
+        }
+        for (tile, byte) in tiles.iter_mut().zip(0u8..) {
+            tile.placed_label.clone_from(&placed[usize::from(byte)]);
+            tile.blank_label
+                .clone_from(&placed[usize::from(byte | 0x80)]);
+        }
+        let Self::Static(mut made) = Self::new_static(tiles);
+        for spelled in &of.placed {
+            let (byte, held) = (usize::from(spelled.tile), usize::from(spelled.held));
+            made.scores[byte] = made.scores[held];
+            made.scaled_scores[byte] = made.scaled_scores[held];
+        }
+        made.own = Some(std::sync::Arc::new(OwnLabels {
+            of: std::sync::Arc::clone(of),
+            placed: placed.into_boxed_slice(),
+            recorded,
+        }));
+        Ok(Self::Static(made))
+    }
+
+    // the same tiles as a record of a game writes them
+    #[inline]
+    pub fn recorded(&self) -> &Self {
+        let Self::Static(x) = self;
+        (x.own.as_ref())
+            .and_then(|own| own.recorded.as_ref())
+            .unwrap_or(self)
+    }
+
+    #[inline]
+    fn spellings(&self) -> Option<&Spellings> {
+        let Self::Static(x) = self;
+        x.own.as_ref().map(|own| &*own.of)
+    }
+
+    // whether a tile is read as it is typed, neither its case nor a / or a ?
+    // before it saying that it is a blank
+    pub(crate) fn reads_as_typed(&self) -> bool {
+        let Self::Static(x) = self;
+        x.own.is_some()
+    }
+
+    // text typed, each sign that is only read as it is written
+    pub fn as_written<'t>(&self, typed: &'t str) -> std::borrow::Cow<'t, str> {
+        let Self::Static(x) = self;
+        let mut text = std::borrow::Cow::Borrowed(typed);
+        for (sign, written) in x.own.iter().flat_map(|own| &own.of.signs) {
+            if text.contains(&**sign) {
+                text = text.replace(&**sign, written).into();
+            }
+        }
+        text
+    }
+
     // the same tiles, each label of more than one letter in brackets
     pub(crate) fn bracketed(&self) -> Self {
+        if self.reads_as_typed() {
+            return self.recorded().clone();
+        }
         let Self::Static(x) = self;
         let mut tiles = x.tiles.clone();
         for tile in &mut tiles {
@@ -161,6 +281,7 @@ impl Alphabet {
                     *label = (&format!("[{}]", &**label)[..]).into();
                 }
             }
+            tile.placed_label = tile.label.clone();
         }
         Self::new_static(tiles)
     }
@@ -201,6 +322,17 @@ impl Alphabet {
         }
     }
 
+    // how wide a square of this board is written
+    pub fn widest_on(&self, board_tiles: &[u8]) -> usize {
+        let Self::Static(x) = self;
+        match &x.own {
+            None => x.widest_label_len,
+            Some(own) => (board_tiles.iter())
+                .map(|&tile| own.placed[usize::from(tile)].chars().count())
+                .fold(1, usize::max),
+        }
+    }
+
     #[inline(always)]
     pub fn num_tiles(&self) -> u16 {
         match self {
@@ -211,13 +343,22 @@ impl Alphabet {
     #[inline(always)]
     pub fn of_board(&self, idx: u8) -> Option<&str> {
         let c = idx & 0x7f;
-        if c == 0 || c >= self.len() {
+        if c == 0 {
             None
+        } else if c >= self.len() {
+            self.own_of_board(idx)
         } else if idx & 0x80 == 0 {
-            Some(&self.get(c).label)
+            Some(&self.get(c).placed_label)
         } else {
             Some(&self.get(c).blank_label)
         }
+    }
+
+    #[cold]
+    fn own_of_board(&self, idx: u8) -> Option<&str> {
+        let Self::Static(x) = self;
+        let label = &*x.own.as_ref()?.placed[usize::from(idx)];
+        (!label.is_empty()).then_some(label)
     }
 
     #[inline(always)]
@@ -231,7 +372,7 @@ impl Alphabet {
 
     #[inline(always)]
     pub fn score(&self, idx: u8) -> i8 {
-        debug_assert!(idx & 0x80 != 0 || idx < self.len());
+        debug_assert!(idx & 0x80 != 0 || idx < self.len() || self.reads_as_typed());
         match self {
             Alphabet::Static(x) => x.scores[idx as usize],
         }
@@ -239,7 +380,7 @@ impl Alphabet {
 
     #[inline(always)]
     pub fn scaled_score(&self, idx: u8) -> equity::Equity {
-        debug_assert!(idx & 0x80 != 0 || idx < self.len());
+        debug_assert!(idx & 0x80 != 0 || idx < self.len() || self.reads_as_typed());
         match self {
             Alphabet::Static(x) => equity::Equity::new(x.scaled_scores[idx as usize]),
         }
@@ -247,7 +388,9 @@ impl Alphabet {
 
     #[inline(always)]
     pub fn is_vowel(&self, idx: u8) -> bool {
-        self.get(idx & 0x7f).is_vowel
+        match self {
+            Alphabet::Static(x) => x.vowels[idx as usize],
+        }
     }
 
     #[inline(always)]
@@ -329,6 +472,12 @@ impl std::fmt::Display for WriteableRack<'_> {
 impl WriteableRack<'_> {
     #[inline(always)]
     fn write_unpadded(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        // a rack written - is an empty one
+        if let &[tile] = self.rack
+            && self.alphabet.of_rack(tile) == Some("-")
+        {
+            return f.write_str("[-]");
+        }
         for &tile in self.rack {
             write!(f, "{}", self.alphabet.of_rack(tile).unwrap())?;
         }
@@ -579,9 +728,24 @@ impl AlphabetReader {
         }
     }
 
+    // every way these are read
+    #[cold]
+    fn new_for_spelled(spelled: &[Spelled]) -> Self {
+        let mut tiles = Vec::new();
+        for spelled in spelled {
+            for text in &spelled.read {
+                tiles.push((spelled.tile, text.as_bytes().into()));
+            }
+        }
+        Self::new_for_tiles(tiles.into_boxed_slice())
+    }
+
     // Recognizes [A-Z] and [a-z] identically, as well as aliases.
     #[inline(always)]
     pub fn new_for_words(alphabet: &Alphabet) -> Self {
+        if let Some(own) = alphabet.spellings() {
+            return Self::new_for_spelled(&own.placed);
+        }
         let alphabet_len = alphabet.len();
         let mut cap = 0;
         for idx in 1..alphabet_len {
@@ -633,6 +797,9 @@ impl AlphabetReader {
     // Recognizes [?A-Z] and [a-z] identically, as well as aliases.
     #[inline(always)]
     pub fn new_for_racks(alphabet: &Alphabet) -> Self {
+        if let Some(own) = alphabet.spellings() {
+            return Self::new_for_spelled(&own.racks);
+        }
         let alphabet_len = alphabet.len();
         let mut cap = 0;
         if alphabet_len > 0 {
@@ -669,6 +836,9 @@ impl AlphabetReader {
     // Recognizes [A-Za-z] and aliases. Play-through needs to be dealt with separately.
     #[inline(always)]
     pub fn new_for_plays(alphabet: &Alphabet) -> Self {
+        if let Some(own) = alphabet.spellings() {
+            return Self::new_for_spelled(&own.placed);
+        }
         let alphabet_len = alphabet.len();
         let mut cap = 0;
         for idx in 1..alphabet_len {
@@ -739,7 +909,7 @@ impl AlphabetReader {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[inline]
@@ -749,6 +919,82 @@ mod tests {
             text.push_str(&format!("T{i}\tt{i}\t1\t{score}\t0\t0\t0\n"));
         }
         text
+    }
+
+    // the english tiles, but the E a dash, which a record writes in brackets
+    pub fn dashed() -> Alphabet {
+        let text = include_str!("alphabets/english.txt").replace('E', "-");
+        let plain = make_english_alphabet();
+        let dash = 5;
+        let spelled = |tile: u8| {
+            let label = match tile == dash {
+                true => "-",
+                false => plain.of_rack(tile).unwrap(),
+            };
+            let bracketed = format!("[{label}]");
+            Spelled {
+                tile,
+                held: tile,
+                shown: label.into(),
+                recorded: match tile == dash {
+                    true => bracketed.clone(),
+                    false => label.into(),
+                },
+                read: vec![label.into(), bracketed],
+            }
+        };
+        let placed = (1..plain.len()).flat_map(|tile| {
+            let face = spelled(tile);
+            let blank = Spelled {
+                tile: tile | 0x80,
+                held: 0,
+                shown: format!("?{}", face.shown),
+                recorded: format!("?{}", face.recorded),
+                read: face.read.iter().map(|read| format!("?{read}")).collect(),
+            };
+            [face, blank]
+        });
+        let spellings = Spellings {
+            racks: (0..plain.len()).map(spelled).collect(),
+            placed: placed.collect(),
+            signs: vec![("\u{2212}".into(), "-".into())],
+        };
+        Alphabet::new_static_spelled(&text, spellings).unwrap()
+    }
+
+    #[test]
+    #[inline]
+    fn an_alphabets_own_spellings_are_written_and_read() {
+        let alphabet = dashed();
+        let dash = 5;
+        assert_eq!(alphabet.of_board(dash | 0x80), Some("?-"));
+        assert_eq!(alphabet.recorded().of_board(dash | 0x80), Some("?[-]"));
+        assert_eq!(alphabet.score(dash | 0x80), alphabet.score(0));
+        assert_eq!(alphabet.as_written("A\u{2212}"), "A-");
+        let mut tiles = Vec::new();
+        let plays = AlphabetReader::new_for_plays(&alphabet);
+        plays.set_word("?-[-]A?[A]", &mut tiles).unwrap();
+        assert_eq!(tiles, [dash | 0x80, dash, 1, 0x81]);
+        for shown in [&alphabet, alphabet.recorded()] {
+            let racks = AlphabetReader::new_for_racks(shown);
+            let text = shown.fmt_rack(&[0, dash, 1]).to_string();
+            racks.set_word(&text, &mut tiles).unwrap();
+            assert_eq!(tiles, [0, dash, 1], "{text}");
+        }
+    }
+
+    #[test]
+    #[inline]
+    fn a_rack_reads_a_blank_before_what_follows_it() {
+        let text = "? ? 2 0 0 0 0\n0 ?0 3 1 0 0 1 !0\n+ ?+ 3 1 0 1 p 1 ?p\n";
+        let alphabet = Alphabet::new_static_from_text(text).unwrap();
+        let mut tiles = Vec::new();
+        let racks = AlphabetReader::new_for_racks(&alphabet);
+        racks.set_word("?0?+?p!0", &mut tiles).unwrap();
+        assert_eq!(tiles, [0, 1, 0, 2, 0, 2, 1]);
+        let plays = AlphabetReader::new_for_plays(&alphabet);
+        plays.set_word("?0?+?p", &mut tiles).unwrap();
+        assert_eq!(tiles, [0x81, 0x82, 0x82]);
     }
 
     #[test]

@@ -1080,8 +1080,12 @@ impl Engine {
 
     fn rack_of(&self, tiles: &str) -> error::Returns<Vec<u8>> {
         let mut rack = Vec::new();
-        alphabet::AlphabetReader::new_for_racks(self.game_config.alphabet())
-            .set_word(&tiles.to_uppercase(), &mut rack)?;
+        let alphabet = self.game_config.alphabet();
+        let reader = alphabet::AlphabetReader::new_for_racks(alphabet);
+        match alphabet.reads_as_typed() {
+            true => reader.set_word(tiles, &mut rack)?,
+            false => reader.set_word(&tiles.to_uppercase(), &mut rack)?,
+        }
         Ok(rack)
     }
 
