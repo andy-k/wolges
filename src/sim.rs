@@ -148,9 +148,20 @@ fn objectives(
 // static equities; the plies a rollout plays, whether a step ran out of
 // memory, the scorer plays are held by, the tiles unseen (a count of each),
 // and the order the candidates are read in
-pub struct Sim<'a, N: kwg::Node, L: kwg::Node> {
+pub struct Sim<
+    'a,
+    N: kwg::Node,
+    L: kwg::Node,
+    G: movegen::LaneBits = u128,
+    const JUMPS: bool = true,
+    const ANY_SIDE: bool = true,
+    const LEAN_ONLY: bool = false,
+> where
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
+{
     pub(crate) game_state: game_state::GameState,
-    pub(crate) engine: move_picker::Simmer<'a, N, L, true>,
+    pub(crate) engine:
+        move_picker::Simmer<'a, N, L, true, simmer::DefaultRng, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
     plays: Vec<movegen::ValuedMove>,
     plies: Option<usize>,
     out_of_memory: bool,
@@ -169,7 +180,19 @@ pub struct SimRun<'a, 'v, N: kwg::Node, L: kwg::Node> {
     pub policy: simmer::RolloutPolicy,
 }
 
-impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static> Sim<'a, N, L> {
+impl<
+    'a,
+    N: kwg::Node + Send + Sync + 'static,
+    L: kwg::Node + Send + Sync + 'static,
+    G: movegen::LaneBits + Send + Sync + 'static,
+    const JUMPS: bool,
+    const ANY_SIDE: bool,
+    const LEAN_ONLY: bool,
+> Sim<'a, N, L, G, JUMPS, ANY_SIDE, LEAN_ONLY>
+where
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
+    <endgame::Arm<LEAN_ONLY> as simmer::DefaultSlot<G, JUMPS, ANY_SIDE>>::Slot: Send + 'static,
+{
     // a sim of the position, run as given, with no candidates
     pub fn new(run: SimRun<'_, '_, N, L>, params: SimParams<'_>) -> error::Returns<Self> {
         let SimRun {
