@@ -110,7 +110,9 @@ fn holds_sorted(leave: &[u8], tiles: &[u8]) -> bool {
 
 // the ways to choose k of n, as a float
 pub fn choose(n: usize, k: usize) -> f64 {
-    (0..k).fold(1.0, |ways, i| ways * (n - i) as f64 / (i + 1) as f64)
+    (0..k).fold(1.0, |ways, i| {
+        ways * n.saturating_sub(i) as f64 / (i + 1) as f64
+    })
 }
 
 // tiles dealt from left (a count each tile) to a rack till it holds size, each
