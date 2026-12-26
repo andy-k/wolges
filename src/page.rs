@@ -237,7 +237,7 @@ pub struct Page<K: PageKind> {
     // and the table loaded again or evicted takes them along
     infer_tables: std::sync::Mutex<Option<HeldInfer>>,
     draw_values: std::sync::Mutex<DrawValueRoom>,
-    inferences: std::sync::Mutex<Inferences>,
+    inferences: std::sync::Mutex<Inferences<K>>,
     threats: std::sync::Mutex<ThreatsMade<K>>,
     sims: std::sync::Mutex<Sims<K>>,
     endgames: std::sync::Mutex<Endgames<K>>,
@@ -1768,6 +1768,14 @@ struct InferRequest {
     put_back: Vec<u8>,
 }
 
+// the most milliseconds infer or a step of infer_step may take, null for no
+// limit
+#[derive(serde::Deserialize)]
+struct InferLimit {
+    #[serde(deserialize_with = "nullable")]
+    ms: Option<f64>,
+}
+
 // a leave a player may have kept, and its weight
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct WeightedLeave {
@@ -1783,7 +1791,8 @@ struct InferAnswer {
     handle: u32,
     count: usize,
     leaves: Vec<WeightedLeave>,
-    tiles: Vec<InferTile>, // one a tile, in tile order (0 the blank)
+    tiles: Vec<InferTile>,         // one a tile, in tile order (0 the blank)
+    stopped: Option<&'static str>, // "time": it ran out, and no leave is held
 }
 
 // a tile (its place in the list), what the inference says of it: the chance
@@ -1807,17 +1816,333 @@ struct Inferred {
     challenged_off: bool, // the move was, so it says nothing of the next
 }
 
-// the inferences made, by handle; a handle is never used twice
-type Inferences = Made<Inferred>;
+// an inference under way, with all it reads: what it was asked, the position
+// before the move, what it goes on from, how far it is, and what it has found
+struct InferJob<K: PageKind> {
+    kwg: std::sync::Arc<CachedKwg>,
+    klv: std::sync::Arc<CachedKlv>,
+    game_config: std::sync::Arc<CachedRules<K>>,
+    move_generator: K::Moves,
+    held: HeldInfer,
+    // where the leave table's values are still being read into held
+    filling: Option<klv::TallyLeaves>,
+    kibitzer: kibitzer::Kibitzer,
+    rack: Vec<u8>,
+    play: movegen::Play,
+    challenged_off: bool,
+    // the inference it goes on from, till all of it is in before
+    after: Option<Inferred>,
+    read_after: usize,
+    before: infer::Carried,
+    put_back: Vec<u8>,
+    known: Vec<u8>,
+    fuzz: f64,
+    weigh_passes: bool,
+    list: usize,
+    racks_total: u64,
+    partway: infer::Partway,
+    weighed: bool,
+    leaves: infer::PackedLeaves,
+    carried: infer::Carried,
+    ending: inferred::Ending,
+    made: Option<inferred::Inferred>,
+    likeliest: Vec<u32>,
+    chances: Vec<(f64, f64)>,
+}
+
+// what a handle of infer's stands for
+enum Inference<K: PageKind> {
+    Begun(Box<InferJob<K>>),
+    Made(Inferred),
+}
+
+// the inferences made and begun, by handle; a handle is never used twice
+type Inferences<K> = Made<Inference<K>>;
+
+impl<K: PageKind> Inferences<K> {
+    fn insert(&mut self, inference: Inference<K>) -> Result<u32, String> {
+        let handle = (self.made.checked_add(1)).ok_or("too many inferences made")?;
+        self.live.try_reserve(1).map_err(|_| OUT_OF_MEMORY)?;
+        self.made = handle;
+        self.live.insert(handle, inference);
+        Ok(handle)
+    }
+}
+
+// a step of infer_step: whether the inference is done; how far the listing of
+// the plays that the board lets any rack make has got, from 0 to 1; the racks
+// weighed and those there are (0 of each where the move tells nothing); and
+// once it is done, infer's answer
+#[derive(serde::Serialize)]
+struct InferStep {
+    done: bool,
+    walked: f64,
+    racks: u64,
+    racks_total: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<InferAnswer>,
+}
 
 fn no_inference(handle: u32) -> String {
     format!("inference {handle}: none such, or freed")
 }
 
+impl<K: PageKind> InferJob<K> {
+    // goes on with the racks, to the end or till told to pause (none: to the
+    // end): whether every rack is weighed
+    fn walk(&mut self, pause: Option<infer::Pause<'_>>) -> Result<bool, String> {
+        let Self {
+            kwg,
+            klv,
+            game_config,
+            move_generator,
+            held,
+            kibitzer,
+            rack,
+            play,
+            before,
+            put_back,
+            known,
+            partway,
+            leaves,
+            carried,
+            ..
+        } = self;
+        let vocab = movegen::Vocab::bare(&kwg.kwg);
+        let board_snapshot =
+            movegen::BoardSnapshot::new(&kibitzer.board_tiles, game_config, &vocab, &klv.klv);
+        let from = match known.is_empty() {
+            true => infer::Held::Kept(before, put_back),
+            false => infer::Held::Known(known),
+        };
+        let options = infer::InferOptions {
+            fuzz: self.fuzz,
+            threads: 1,
+            weigh_passes: self.weigh_passes,
+        };
+        // after an exchange, what it carries too: the racks its mover may hold
+        // now
+        let exchange = matches!(play, movegen::Play::Exchange { .. });
+        let found = (leaves, exchange.then_some(carried));
+        match pause {
+            Some(pause) => infer::kept_leaves_carried_in_steps_lean(
+                &mut held.tables,
+                move_generator,
+                &board_snapshot,
+                rack,
+                (play, from),
+                (options, partway, pause),
+                found,
+            ),
+            None => infer::kept_leaves_carried_into_lean(
+                &mut held.tables,
+                move_generator,
+                &board_snapshot,
+                rack,
+                (play, from),
+                options,
+                found,
+            )
+            .map(|()| true),
+        }
+        .map_err(wolges_err)
+    }
+
+    // the inference taken on till it is done or told to pause (none: to the
+    // end): once done, the inference as it is held and as infer answers it,
+    // its handle left 0
+    fn go_on(
+        &mut self,
+        pause: Option<infer::Pause<'_>>,
+    ) -> Result<Option<(Inferred, InferAnswer)>, String> {
+        if let Some(walk) = &mut self.filling {
+            if !(self.held.tables).fill_leaves(&self.klv.klv, walk, pause) {
+                return Ok(None);
+            }
+            self.filling = None;
+        }
+        if let Some(Inferred {
+            made,
+            read_for: Some((unseen, _)),
+            ..
+        }) = &self.after
+        {
+            let read = (self.before)
+                .go_on_from_leaves(
+                    &self.held.tables,
+                    (&made.leaves, unseen),
+                    &mut self.read_after,
+                    pause,
+                )
+                .map_err(wolges_err)?;
+            if !read {
+                return Ok(None);
+            }
+        }
+        self.after = None;
+        if !self.weighed {
+            if !self.walk(pause)? {
+                return Ok(None);
+            }
+            self.weighed = true;
+        }
+        let mut scratch = Vec::new();
+        if self.made.is_none() {
+            let mut placed_back = Vec::new();
+            if self.challenged_off {
+                inferred::placed_tiles_of::<ScorerOf<K>>(&self.play, &mut placed_back);
+            }
+            self.made = (self.ending)
+                .make(
+                    &self.held.tables,
+                    &mut self.leaves,
+                    (&self.carried, &placed_back),
+                    &mut scratch,
+                    pause,
+                )
+                .map_err(wolges_err)?;
+            if self.made.is_some() {
+                self.carried = infer::Carried::default();
+            }
+        }
+        let Some(made) = &self.made else {
+            return Ok(None);
+        };
+        let read_for = self.unseen_after();
+        if !(self.ending).likeliest(made, self.list, &mut self.likeliest, pause)
+            || !(self.ending).tile_chances(
+                made,
+                (&read_for.0, read_for.1),
+                (&mut self.chances, &mut scratch),
+                pause,
+            )
+        {
+            return Ok(None);
+        }
+        Ok(self.made.take().map(|made| self.told(made, read_for, None)))
+    }
+
+    // the inference as it is where its time ran out: of no leaves
+    fn stopped(&mut self) -> (Inferred, InferAnswer) {
+        let made = inferred::Inferred {
+            leaves: Default::default(),
+            racks: None,
+        };
+        let read_for = self.unseen_after();
+        made.tile_chances(
+            &read_for.0,
+            read_for.1,
+            (&mut self.chances, &mut Vec::new()),
+        );
+        self.likeliest.clear();
+        self.told(made, read_for, Some("time"))
+    }
+
+    // the tiles unseen after the play (those it placed are on the board, but
+    // for a play challenged off), and how many of them the rack holds
+    fn unseen_after(&self) -> (Vec<u8>, usize) {
+        let mut unseen = self.kibitzer.available_tally.clone();
+        inferred::unseen_after_of::<ScorerOf<K>>(&mut unseen, &self.play, self.challenged_off);
+        let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
+        let rack = (self.game_config.rack_size() as usize).min(num_unseen);
+        (unseen, rack)
+    }
+
+    fn told(
+        &self,
+        made: inferred::Inferred,
+        read_for: (Vec<u8>, usize),
+        stopped: Option<&'static str>,
+    ) -> (Inferred, InferAnswer) {
+        let leaves = (self.likeliest.iter())
+            .map(|&i| WeightedLeave {
+                tiles: made.leaves.leave(i as usize).to_vec(),
+                weight: made.leaves.weight(i as usize),
+            })
+            .collect::<Vec<_>>();
+        let answer = InferAnswer {
+            handle: 0,
+            count: made.leaves.len(),
+            leaves,
+            tiles: (self.chances.iter())
+                .map(|&(held, prior)| InferTile { held, prior })
+                .collect(),
+            stopped,
+        };
+        let inferred = Inferred {
+            made,
+            read_for: Some(read_for),
+            challenged_off: self.challenged_off,
+        };
+        (inferred, answer)
+    }
+}
+
 impl<K: PageKind> Page<K> {
     // the leaves inferred, as InferAnswer
     pub fn infer(&self, req_str: &str) -> Result<String, String> {
+        let now = self.host.now;
         let req = serde_json::from_str::<InferRequest>(req_str).map_err(err_to_str)?;
+        let limit = serde_json::from_str::<InferLimit>(req_str).map_err(err_to_str)?;
+        let deadline = deadline_in(limit.ms, &now)?;
+        let late = move || deadline.is_some_and(|deadline| now() >= deadline);
+        let mut job = self.infer_job(req)?;
+        let ended = (job.go_on(deadline.is_some().then_some(&late)))
+            .map(|ended| ended.unwrap_or_else(|| job.stopped()));
+        self.let_go_of_infer(job)?;
+        let (inferred, mut answer) = ended?;
+        let mut inferences = self.inferences.lock().map_err(err_to_str)?;
+        answer.handle = inferences.insert(Inference::Made(inferred))?;
+        drop(inferences);
+        serde_json::to_string(&answer).map_err(err_to_str)
+    }
+
+    // infer_new: an inference as infer takes it (ms not read), its racks left
+    // to infer_step; its handle
+    pub fn infer_new(&self, req_str: &str) -> Result<u32, String> {
+        let req = serde_json::from_str::<InferRequest>(req_str).map_err(err_to_str)?;
+        let job = Box::new(self.infer_job(req)?);
+        (self.inferences.lock().map_err(err_to_str)?).insert(Inference::Begun(job))
+    }
+
+    // an inference begun taken on, for up to ms (none: to its end). Once done
+    // its handle is as one that infer gives; an inference that a step refuses
+    // is let go
+    pub fn infer_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
+        let now = self.host.now;
+        let limit = serde_json::from_str::<InferLimit>(req_str).map_err(err_to_str)?;
+        let deadline = deadline_in(limit.ms, &now)?;
+        let late = move || deadline.is_some_and(|deadline| now() >= deadline);
+        let mut inferences = self.inferences.lock().map_err(err_to_str)?;
+        let job = match inferences.live.get_mut(&handle) {
+            Some(Inference::Begun(job)) => job,
+            Some(Inference::Made(_)) => return Err(format!("inference {handle} is done")),
+            None => return Err(no_inference(handle)),
+        };
+        let ended = job.go_on(Some(&late)).transpose();
+        let mut step = InferStep {
+            done: false,
+            walked: job.partway.walked(),
+            racks: job.partway.racks(),
+            racks_total: job.racks_total,
+            answer: None,
+        };
+        if let Some(ended) = ended {
+            if let Some(Inference::Begun(job)) = inferences.live.remove(&handle) {
+                self.let_go_of_infer(*job)?;
+            }
+            let (inferred, mut answer) = ended?;
+            answer.handle = handle;
+            inferences.live.insert(handle, Inference::Made(inferred));
+            step.done = true;
+            step.walked = 1.0;
+            step.answer = Some(answer);
+        }
+        serde_json::to_string(&step).map_err(err_to_str)
+    }
+
+    // an inference asked for, checked, with none of its racks weighed
+    fn infer_job(&self, req: InferRequest) -> Result<InferJob<K>, String> {
         let challenged_off = matches!(
             req.play,
             SimPlay::Play {
@@ -1839,109 +2164,114 @@ impl<K: PageKind> Page<K> {
         kibitzer
             .prepare_of::<ScorerOf<K>>(&game_config, &req.rack, &req.board_tiles)
             .map_err(wolges_err)?;
-        let mut move_generator = game_config.lend()?;
-        let mut cached = self.infer_tables.lock().map_err(err_to_str)?;
-        let tables =
-            held_infer_tables::<K>(&mut cached, (&req.rules, &req.leave), &game_config, &klv)?;
-        // after an exchange, what it carries too: the racks its mover may hold
-        // now
-        let exchange = matches!(play, movegen::Play::Exchange { .. });
         tally_of(kibitzer.available_tally.len(), "put_back", &req.put_back)?;
-        let before = match req.inferred {
-            Some(handle) => self.carried(tables, &game_config, handle)?,
-            None => infer::Carried::default(),
+        let known = req.known_opposing_tiles.unwrap_or_default();
+        let after = match req.inferred {
+            Some(handle) => self.goes_on_from(&game_config, handle)?,
+            None => None,
         };
-        let held = match &req.known_opposing_tiles {
-            Some(known) if !known.is_empty() => {
-                if req.inferred.is_some() {
-                    return Err("give known_opposing_tiles or inferred, not both".into());
-                }
-                infer::Held::Known(known)
-            }
-            _ => infer::Held::Kept(&before, &req.put_back),
-        };
-        let mut leaves = infer::PackedLeaves::new();
-        let mut carried = infer::Carried::default();
-        infer::kept_leaves_carried_into_lean(
-            tables,
-            &mut *move_generator,
-            &movegen::BoardSnapshot::new(
-                &kibitzer.board_tiles,
-                &game_config,
-                &movegen::Vocab::bare(&kwg.kwg),
-                &klv.klv,
-            ),
-            &req.rack,
-            (&play, held),
-            infer::InferOptions {
-                fuzz: req.fuzz,
-                threads: 1,
-                weigh_passes: req.weigh_passes,
-            },
-            (&mut leaves, exchange.then_some(&mut carried)),
+        if req.inferred.is_some() && !known.is_empty() {
+            return Err("give known_opposing_tiles or inferred, not both".into());
+        }
+        infer::equity_fuzz(req.fuzz).map_err(wolges_err)?;
+        let racks_total = infer::count_racks::<K::Moves>(
+            &game_config,
+            (&kibitzer.board_tiles, &req.rack),
+            (&play, &known),
+            req.weigh_passes,
         )
         .map_err(wolges_err)?;
-        let (mut placed_back, mut tiles) = (Vec::new(), Vec::new());
-        if challenged_off {
-            inferred::placed_tiles_of::<ScorerOf<K>>(&play, &mut placed_back);
-        }
-        let made = inferred::Inferred::of(tables, leaves, &carried, &placed_back, &mut tiles)
-            .map_err(wolges_err)?;
-        drop(carried);
-        drop(cached);
-        let mut places = Vec::new();
-        made.likeliest(req.list, &mut places);
-        let listed = (places.iter())
-            .map(|&i| WeightedLeave {
-                tiles: made.leaves.leave(i as usize).to_vec(),
-                weight: made.leaves.weight(i as usize),
-            })
-            .collect::<Vec<_>>();
-        let count = made.leaves.len();
-        // the tiles unseen after the play: those it placed are on the board,
-        // but for a play challenged off
-        let mut unseen = kibitzer.available_tally.clone();
-        inferred::unseen_after_of::<ScorerOf<K>>(&mut unseen, &play, challenged_off);
-        let num_unseen = unseen.iter().map(|&count| count as usize).sum::<usize>();
-        let rack = (game_config.rack_size() as usize).min(num_unseen);
-        let mut chances = Vec::new();
-        made.tile_chances(&unseen, rack, (&mut chances, &mut Vec::new()));
-        let tiles = (chances.into_iter())
-            .map(|(held, prior)| InferTile { held, prior })
-            .collect::<Vec<_>>();
-        let mut inferences = self.inferences.lock().map_err(err_to_str)?;
-        let handle = (inferences.made.checked_add(1)).ok_or("too many inferences made")?;
-        inferences.made = handle;
-        inferences.live.insert(
-            handle,
-            Inferred {
-                made,
-                read_for: Some((unseen, rack)),
-                challenged_off,
-            },
-        );
-        drop(inferences);
-        serde_json::to_string(&InferAnswer {
-            handle,
-            count,
-            leaves: listed,
-            tiles,
+        let (before, after) = match after {
+            Some(Inferred {
+                made:
+                    inferred::Inferred {
+                        racks: Some(racks), ..
+                    },
+                ..
+            }) => (racks.carried(), None),
+            after => (infer::Carried::default(), after),
+        };
+        let move_generator = game_config.own_generator()?;
+        // the set held goes before another is made, never two at once
+        let (held, filling) = match self.infer_tables.lock().map_err(err_to_str)?.take() {
+            Some(held) if held.rules == req.rules && held.leave == req.leave => (held, None),
+            other => {
+                drop(other);
+                let (tables, filling) =
+                    infer::InferTables::unfilled::<K::Moves>(&game_config).map_err(wolges_err)?;
+                let held = HeldInfer {
+                    rules: req.rules,
+                    leave: req.leave,
+                    tables,
+                };
+                (held, filling)
+            }
+        };
+        Ok(InferJob {
+            kwg,
+            klv,
+            game_config,
+            move_generator,
+            held,
+            filling,
+            kibitzer,
+            rack: req.rack,
+            play,
+            challenged_off,
+            after,
+            read_after: 0,
+            before,
+            put_back: req.put_back,
+            known,
+            fuzz: req.fuzz,
+            weigh_passes: req.weigh_passes,
+            list: req.list,
+            racks_total,
+            partway: infer::Partway::begin(),
+            weighed: false,
+            leaves: infer::PackedLeaves::new(),
+            carried: infer::Carried::default(),
+            ending: Default::default(),
+            made: None,
+            likeliest: Vec::new(),
+            chances: Vec::new(),
         })
-        .map_err(err_to_str)
     }
 
-    // what the inference of this handle carries to its player's next, made as
-    // that next asks for it; refused where it is of rules with other tiles or
-    // a larger rack
-    fn carried(
+    // an inference's tables and generator given back, for the next one; tables
+    // not filled in, or of a leave table loaded again or evicted since, are
+    // let
+    // go
+    fn let_go_of_infer(&self, job: InferJob<K>) -> Result<(), String> {
+        let InferJob {
+            klv,
+            game_config,
+            move_generator,
+            held,
+            filling,
+            ..
+        } = job;
+        game_config.give_back(move_generator);
+        let current = (self.klvs.read().map_err(err_to_str)?)
+            .get(&held.leave)
+            .is_some_and(|loaded| std::sync::Arc::ptr_eq(loaded, &klv));
+        if current && filling.is_none() {
+            *self.infer_tables.lock().map_err(err_to_str)? = Some(held);
+        }
+        Ok(())
+    }
+
+    // the inference of this handle, for its player's next move to go on from,
+    // none where it says nothing of it; refused where it is of rules with
+    // other tiles or a larger rack
+    fn goes_on_from(
         &self,
-        tables: &infer::InferTables,
         game_config: &game_config::GameConfig,
         handle: u32,
-    ) -> Result<infer::Carried, String> {
+    ) -> Result<Option<Inferred>, String> {
         let before = (self.inference_of(handle)).map_err(|err| format!("inferred: {err}"))?;
         if K::Moves::infers_by_rack() || before.challenged_off {
-            return Ok(infer::Carried::default());
+            return Ok(None);
         }
         let racks = before.made.racks.as_ref();
         let unseen = match (racks, &before.read_for) {
@@ -1967,20 +2297,17 @@ impl<K: PageKind> Page<K> {
         {
             return Err(format!("inferred: inference {handle} is of other rules"));
         }
-        match racks {
-            Some(racks) => Ok(racks.carried()),
-            None => {
-                infer::Carried::of_leaves(tables, &before.made.leaves, unseen).map_err(wolges_err)
-            }
-        }
+        Ok(Some(before))
     }
 
     // an inference let go; a sim given it keeps its leaves
     pub fn infer_free(&self, handle: u32) -> Result<(), String> {
         let mut inferences = self.inferences.lock().map_err(err_to_str)?;
-        (inferences.live.remove(&handle))
-            .map(|_| ())
-            .ok_or_else(|| no_inference(handle))
+        match inferences.live.remove(&handle) {
+            Some(Inference::Begun(job)) => self.let_go_of_infer(*job),
+            Some(Inference::Made(_)) => Ok(()),
+            None => Err(no_inference(handle)),
+        }
     }
 
     // an inference as bytes, for infer_import in another instance: the count
@@ -2008,23 +2335,13 @@ impl<K: PageKind> Page<K> {
             }
             format!("infer_import: {err}")
         })?;
-        let mut inferences = self.inferences.lock().map_err(err_to_str)?;
-        if inferences.live.try_reserve(1).is_err() {
-            return Err(OUT_OF_MEMORY.into());
-        }
-        let handle = (inferences.made.checked_add(1)).ok_or("too many inferences made")?;
-        inferences.made = handle;
         let read_for =
             (made.racks.as_ref()).map(|racks| (racks.pool().to_vec(), racks.rack_size()));
-        inferences.live.insert(
-            handle,
-            Inferred {
-                made,
-                read_for,
-                challenged_off: false,
-            },
-        );
-        Ok(handle)
+        (self.inferences.lock().map_err(err_to_str)?).insert(Inference::Made(Inferred {
+            made,
+            read_for,
+            challenged_off: false,
+        }))
     }
 }
 
@@ -2044,14 +2361,11 @@ impl<K: PageKind> Page<K> {
     // an inference's own, by its handle: what it was made for, and the leaves
     // and racks as the wolges inference holds them
     fn inference_of(&self, handle: u32) -> Result<Inferred, String> {
-        (self
-            .inferences
-            .lock()
-            .map_err(err_to_str)?
-            .live
-            .get(&handle))
-        .cloned()
-        .ok_or_else(|| no_inference(handle))
+        match (self.inferences.lock().map_err(err_to_str)?.live).get(&handle) {
+            Some(Inference::Made(inferred)) => Ok(inferred.clone()),
+            Some(Inference::Begun(_)) => Err(format!("inference {handle} is not done")),
+            None => Err(no_inference(handle)),
+        }
     }
 
     // what an inference says of two tiles together: the chance the opponent's
@@ -2586,7 +2900,7 @@ fn threats_json<K: PageKind>(
 }
 
 // a time to run, as a request's ms gives it: a deadline from now
-fn threats_deadline(ms: Option<f64>, now: &impl Fn() -> f64) -> Result<Option<f64>, String> {
+fn deadline_in(ms: Option<f64>, now: &impl Fn() -> f64) -> Result<Option<f64>, String> {
     match ms {
         Some(ms) if ms >= 0.0 && ms.is_finite() => Ok(Some(now() + ms)),
         Some(ms) => Err(format!("ms: {ms} is not a time to run")),
@@ -2600,7 +2914,7 @@ impl<K: PageKind> Page<K> {
     pub fn threats(&self, req_str: &str) -> Result<String, String> {
         let now = self.host.now;
         let req = serde_json::from_str::<ThreatsRequest>(req_str).map_err(err_to_str)?;
-        let deadline = threats_deadline(req.ms, &now)?;
+        let deadline = deadline_in(req.ms, &now)?;
         let square = req.square;
         let mut threats = self.threats_made(req)?;
         threats.once((deadline, square), &now)
@@ -2635,7 +2949,7 @@ impl<K: PageKind> Page<K> {
     pub fn threats_step(&self, handle: u32, req_str: &str) -> Result<String, String> {
         let now = self.host.now;
         let req = serde_json::from_str::<ThreatsStepRequest>(req_str).map_err(err_to_str)?;
-        let deadline = threats_deadline(req.ms, &now)?;
+        let deadline = deadline_in(req.ms, &now)?;
         let half = (req.ms.zip(deadline)).map(|(ms, deadline)| deadline - ms / 2.0);
         let weigh = req.ms != Some(0.0);
         let mut made = self.threats.lock().map_err(err_to_str)?;
@@ -6623,7 +6937,7 @@ mod tests {
     // one at the value that turns its option off
     fn infer_request(given: &str) -> String {
         sent(
-            serde_json::json!({"list": 0, "weigh_passes": false, "inferred": null, "put_back": []}),
+            serde_json::json!({"list": 0, "weigh_passes": false, "inferred": null, "put_back": [], "ms": null}),
             given,
         )
     }
@@ -6799,7 +7113,7 @@ mod tests {
             "rack":[S, E, A, T], "board":report(&cat_board()),
             "lexicon":lexicon, "leave":"noleave", "rules":"CrosswordGame",
             "play":bad, "fuzz":3.0, "list":0, "weigh_passes":false, "inferred":null,
-            "put_back":[],
+            "put_back":[], "ms":null,
         });
         let err = page().infer(&request.to_string()).unwrap_err();
         assert!(err.contains("invalid blank tile"), "{err}");
@@ -7532,6 +7846,7 @@ mod tests {
                 count: listed.len(),
                 leaves: listed[..n].to_vec(),
                 tiles: Vec::new(),
+                stopped: None,
             })
             .unwrap()
         };
@@ -7811,7 +8126,7 @@ mod tests {
             report(&answer.unwrap())["handle"].as_u64().unwrap() as u32
         };
         let leaves_of = |handle: u32| {
-            let made = page().inferences.lock().unwrap().live[&handle].made.clone();
+            let made = page().inference_of(handle).unwrap().made.clone();
             (0..made.leaves.len())
                 .map(|i| (made.leaves.leave(i).to_vec(), made.leaves.weight(i)))
                 .collect::<Vec<_>>()
@@ -7958,7 +8273,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             answer,
-            serde_json::json!({"handle": handle, "count": 0, "leaves": [], "tiles": tiles})
+            serde_json::json!({"handle": handle, "count": 0, "leaves": [], "tiles": tiles, "stopped": null})
         );
         page().infer_free(handle.as_u64().unwrap() as u32).unwrap();
     }
@@ -7971,7 +8286,7 @@ mod tests {
         let count = |more: &str| {
             let answer = report(
                 &page().infer(&format!(
-                    r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-pass","leave":"noleave","rules":"CrosswordGame","play":{PASS},"fuzz":{},"list":0,"inferred":null,"put_back":[]{more}}}"#,
+                    r#"{{"rack":[{S},{E},{A},{T}],"board":{},"lexicon":"tiny-infer-pass","leave":"noleave","rules":"CrosswordGame","play":{PASS},"fuzz":{},"list":0,"inferred":null,"put_back":[],"ms":null{more}}}"#,
                     cat_board(),
                     infer::FUZZ
                 ))
@@ -7984,6 +8299,176 @@ mod tests {
         };
         assert_eq!(count(r#","weigh_passes":false"#), 0);
         assert!(count(r#","weigh_passes":true"#) > 0);
+    }
+
+    // out of time, infer holds no leaves, and its handle says nothing of the
+    // next move; in time, it answers as with no limit
+    #[test]
+    fn infer_stops_when_its_time_is_up() {
+        let _one = one_infer_test();
+        tiny_lexicon("tiny-infer-clock");
+        const EXCHANGE: &str = r#"{"action":"exchange","tiles":[1,1]}"#;
+        let ask = |play: &str, inferred: Option<u64>, ms: Option<f64>| {
+            let request = serde_json::json!({
+                "rack": [S, E, A, T], "board": report(&infer_board()),
+                "lexicon": "tiny-infer-clock", "leave": "noleave", "rules": "CrosswordGame",
+                "play": report(play), "fuzz": infer::FUZZ, "list": u32::MAX,
+                "weigh_passes": true, "inferred": inferred, "ms": ms,
+            });
+            timed(|| page().infer(&infer_request(&request.to_string())))
+        };
+        let answer = |play: &str, inferred: Option<u64>, ms: Option<f64>| {
+            let mut answer = report(&ask(play, inferred, ms).unwrap());
+            let handle = answer.as_object_mut().unwrap().remove("handle").unwrap();
+            (handle.as_u64().unwrap(), answer)
+        };
+        let mut handles = Vec::new();
+        for play in [LATE_CATS, PASS, EXCHANGE] {
+            let (whole, all) = answer(play, None, None);
+            assert_eq!(all["stopped"], serde_json::Value::Null);
+            assert!(all["count"].as_u64().unwrap() > 0);
+            let (in_time, same) = answer(play, None, Some(1e9));
+            assert_eq!(same, all);
+            let (late, none) = answer(play, None, Some(0.0));
+            assert_eq!(none["stopped"], "time");
+            assert_eq!(
+                (&none["count"], &none["leaves"]),
+                (&0.into(), &serde_json::json!([]))
+            );
+            let (from_any, next) = answer(LATE_CATS, None, None);
+            let (from_late, same) = answer(LATE_CATS, Some(late), None);
+            assert_eq!(same, next);
+            handles.extend([whole, in_time, late, from_any, from_late]);
+        }
+        for handle in handles {
+            page().infer_free(handle as u32).unwrap();
+        }
+        assert_eq!(
+            ask(PASS, None, Some(-1.0)),
+            Err("ms: -1 is not a time to run".to_string())
+        );
+    }
+
+    // infer_step to its end, however short each step, answers as infer does,
+    // and its handle then serves as infer's; before that it is refused, and
+    // one let go on the way leaves the next inference as it was
+    #[test]
+    fn infer_in_steps_ends_where_infer_does() {
+        let _one = one_infer_test();
+        let lexicon = "tiny-infer-steps";
+        tiny_lexicon(lexicon);
+        const EXCHANGE: &str = r#"{"action":"exchange","tiles":[1,1]}"#;
+        let off = LATE_CATS.replace(r#""challenged_off":false"#, r#""challenged_off":true"#);
+        let request = |play: &str, inferred: Option<u32>, list: usize| {
+            infer_request(
+                &serde_json::json!({
+                    "rack": [S, E, A, T], "board": report(&infer_board()),
+                    "lexicon": lexicon, "leave": "noleave", "rules": "CrosswordGame",
+                    "play": report(play), "fuzz": infer::FUZZ, "list": list,
+                    "weigh_passes": true, "inferred": inferred,
+                })
+                .to_string(),
+            )
+        };
+        let infer = |play: &str, inferred: Option<u32>, list: usize| {
+            let answer = page().infer(&request(play, inferred, list)).unwrap();
+            let handle = report(&answer)["handle"].as_u64().unwrap() as u32;
+            (handle, answer)
+        };
+        let step = |handle: u32| {
+            let answer = timed(|| page().infer_step(handle, r#"{"ms":0}"#));
+            answer.map(|answer| (report(&answer), answer))
+        };
+        for play in [LATE_CATS, PASS, EXCHANGE, &off] {
+            let (from, _) = infer(play, None, 0);
+            for (inferred, list) in [(None, 3), (Some(from), 100_000)] {
+                // one let go on the way
+                let dropped = page().infer_new(&request(play, inferred, list)).unwrap();
+                for _ in 0..9 {
+                    assert_eq!(step(dropped).unwrap().0["done"], false);
+                }
+                page().infer_free(dropped).unwrap();
+                assert_eq!(step(dropped).unwrap_err(), no_inference(dropped));
+
+                let handle = page().infer_new(&request(play, inferred, list)).unwrap();
+                let not_done = format!("inference {handle} is not done");
+                let (mut steps, mut racks, mut total, mut walked) = (0, 0, None, 0.0);
+                let last = loop {
+                    let (told, answer) = step(handle).unwrap();
+                    steps += 1;
+                    let now = told["racks"].as_u64().unwrap();
+                    assert!(now >= racks);
+                    racks = now;
+                    let listed = told["walked"].as_f64().unwrap();
+                    assert!((walked..=1.0).contains(&listed) && (racks == 0 || listed == 1.0));
+                    walked = listed;
+                    let all = told["racks_total"].as_u64().unwrap();
+                    assert_eq!(*total.get_or_insert(all), all);
+                    if told["done"] == true {
+                        break answer;
+                    }
+                    assert!(told.get("answer").is_none());
+                    let of = r#"{"tiles":[1,5],"unseen":null,"rack":null}"#;
+                    assert_eq!(page().infer_pair(handle, of).unwrap_err(), not_done);
+                    assert_eq!(page().infer_export(handle).unwrap_err(), not_done);
+                    assert_eq!(
+                        page().infer_new(&request(play, Some(handle), 0)),
+                        Err(format!("inferred: {not_done}"))
+                    );
+                };
+                assert!(steps > 9);
+                assert!(racks > 0 && Some(racks) == total);
+                assert_eq!(
+                    step(handle).unwrap_err(),
+                    format!("inference {handle} is done")
+                );
+                let (whole, answer) = infer(play, inferred, list);
+                assert_eq!(
+                    last,
+                    format!(
+                        r#"{{"done":true,"walked":1.0,"racks":{racks},"racks_total":{racks},"answer":{}}}"#,
+                        answer.replacen(
+                            &format!(r#"{{"handle":{whole},"#),
+                            &format!(r#"{{"handle":{handle},"#),
+                            1
+                        )
+                    )
+                );
+                assert_eq!(page().infer_export(handle), page().infer_export(whole));
+                let (from_steps, next) = infer(LATE_CATS, Some(handle), 9);
+                let (from_whole, same) = infer(LATE_CATS, Some(whole), 9);
+                assert_eq!(but_handle(&next), but_handle(&same));
+                for handle in [handle, whole, from_steps, from_whole] {
+                    page().infer_free(handle).unwrap();
+                }
+            }
+            page().infer_free(from).unwrap();
+        }
+        // a move that tells nothing is done at the first step, of no racks
+        let nothing = (page().infer_new(&infer_request(
+            &serde_json::json!({
+                "rack": [S, E, A, T], "board": report(&infer_board()), "lexicon": lexicon,
+                "leave": "noleave", "rules": "CrosswordGame", "play": report(PASS),
+                "fuzz": infer::FUZZ,
+            })
+            .to_string(),
+        )))
+        .unwrap();
+        let told = report(&page().infer_step(nothing, r#"{"ms":null}"#).unwrap());
+        assert_eq!(
+            (
+                &told["done"],
+                &told["racks_total"],
+                &told["answer"]["count"]
+            ),
+            (&true.into(), &0.into(), &0.into())
+        );
+        page().infer_free(nothing).unwrap();
+    }
+
+    // an answer of infer's after its handle
+    fn but_handle(answer: &str) -> &str {
+        &answer[answer.find(',').unwrap()..]
     }
 
     // a sim given an inference's handle deals its opponent one of its leaves
@@ -8008,10 +8493,7 @@ mod tests {
             answer["handle"].as_u64().unwrap() as u32
         };
         let handle = inferred();
-        let leaves = page().inferences.lock().unwrap().live[&handle]
-            .made
-            .leaves
-            .clone();
+        let leaves = page().inference_of(handle).unwrap().made.leaves.clone();
         let from_handle = sim_of(
             "tiny-infer-sim",
             &cat_board(),
@@ -8110,7 +8592,7 @@ mod tests {
             .unwrap(),
         );
         let handle = answer["handle"].as_u64().unwrap() as u32;
-        let inferred = page().inferences.lock().unwrap().live[&handle].clone();
+        let inferred = page().inference_of(handle).unwrap();
         let whole = inferred.made.racks.clone().unwrap();
         let tiles_of = |counts: &[u8]| {
             (0u8..)
@@ -8148,7 +8630,9 @@ mod tests {
         // exported and imported: the same racks, the same deal
         let bytes = page().infer_export(handle).unwrap();
         let again = page().infer_import(&bytes).unwrap();
-        let imported = page().inferences.lock().unwrap().live[&again]
+        let imported = page()
+            .inference_of(again)
+            .unwrap()
             .made
             .racks
             .clone()

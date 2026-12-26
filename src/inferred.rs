@@ -149,13 +149,23 @@ pub fn with_placed_back(
 ) -> error::Returns<()> {
     held.clear();
     for i in 0..leaves.len() {
-        tiles.clear();
-        tiles.extend_from_slice(leaves.leave(i));
-        tiles.extend_from_slice(placed_back);
-        tiles.sort_unstable();
-        held.push(tiles, leaves.weight(i))?;
+        push_with_back(leaves, i, placed_back, (held, tiles))?;
     }
     Ok(())
+}
+
+#[inline(always)]
+fn push_with_back(
+    leaves: &infer::PackedLeaves,
+    i: usize,
+    placed_back: &[u8],
+    (held, tiles): (&mut infer::PackedLeaves, &mut Vec<u8>),
+) -> error::Returns<()> {
+    tiles.clear();
+    tiles.extend_from_slice(leaves.leave(i));
+    tiles.extend_from_slice(placed_back);
+    tiles.sort_unstable();
+    held.push(tiles, leaves.weight(i))
 }
 
 // what find_leave finds of a leave: its weight, or the reason the inference
@@ -165,6 +175,96 @@ pub enum LeaveFound {
     CannotBeMade,
     WrongSize,
     ZeroWeight,
+}
+
+// how far an inference is from the leaves infer found to what is told of it:
+// Inferred::of, then the likeliest leaves, then the tiles' chances
+#[derive(Default)]
+pub struct Ending {
+    held: usize, // leaves given back the tiles of a play challenged off
+    with_back: infer::PackedLeaves,
+    normalizing: infer::Normalizing,
+    normalized: bool,
+    sums: Vec<f64>,
+    looked: usize, // leaves looked at for the likeliest
+    counted: Counted,
+}
+
+// how far tile_chances is: the leaves or the places among the racks it has
+// counted, and the racks' weights so far
+#[derive(Default)]
+struct Counted {
+    begun: bool,
+    at: usize,
+    weights: f64,
+}
+
+impl Ending {
+    // Inferred::of, going on till told to pause: none before it is made
+    pub fn make(
+        &mut self,
+        tables: &infer::InferTables,
+        leaves: &mut infer::PackedLeaves,
+        (carried, placed_back): (&infer::Carried, &[u8]),
+        tiles: &mut Vec<u8>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> error::Returns<Option<Inferred>> {
+        if !infer::ExchangeRacks::sum_on(tables, carried, &mut self.sums, pause) {
+            return Ok(None);
+        }
+        if !placed_back.is_empty() && !self.normalized {
+            while self.held < leaves.len() {
+                push_with_back(leaves, self.held, placed_back, (&mut self.with_back, tiles))?;
+                self.held += 1;
+                if infer::paused_after(self.held, pause) {
+                    return Ok(None);
+                }
+            }
+            *leaves = std::mem::take(&mut self.with_back);
+        }
+        self.normalized = true;
+        if !leaves.normalize_from(&mut self.normalizing, pause) {
+            return Ok(None);
+        }
+        let sums = std::mem::take(&mut self.sums);
+        Ok(Some(Inferred {
+            leaves: std::sync::Arc::new(std::mem::take(leaves)),
+            racks: infer::ExchangeRacks::of_sums(tables, carried, sums).map(std::sync::Arc::new),
+        }))
+    }
+
+    // made.likeliest, going on till told to pause: whether they are found
+    pub fn likeliest(
+        &mut self,
+        made: &Inferred,
+        n: usize,
+        at: &mut Vec<u32>,
+        pause: Option<infer::Pause<'_>>,
+    ) -> bool {
+        let n = n.min(made.leaves.len());
+        while self.looked < made.leaves.len() && n != 0 {
+            let to = (self.looked + n.max(if cfg!(test) { 1 << 4 } else { 1 << 16 }))
+                .min(made.leaves.len());
+            at.extend(self.looked as u32..to as u32);
+            made.keep_likeliest(n, at);
+            self.looked = to;
+            if pause.is_some_and(|pause| pause()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    // made.tile_chances, going on till told to pause: whether they are counted
+    pub fn tile_chances(
+        &mut self,
+        made: &Inferred,
+        (unseen, rack): (&[u8], usize),
+        (chances, left): (&mut Vec<(f64, f64)>, &mut Vec<u8>),
+        pause: Option<infer::Pause<'_>>,
+    ) -> bool {
+        made.count_chances((unseen, rack), (chances, left), &mut self.counted, pause)
+    }
 }
 
 impl Inferred {
@@ -208,46 +308,72 @@ impl Inferred {
         rack: usize,
         (chances, left): (&mut Vec<(f64, f64)>, &mut Vec<u8>),
     ) {
+        self.count_chances(
+            (unseen, rack),
+            (chances, left),
+            &mut Counted::default(),
+            None,
+        );
+    }
+
+    fn count_chances(
+        &self,
+        (unseen, rack): (&[u8], usize),
+        (chances, left): (&mut Vec<(f64, f64)>, &mut Vec<u8>),
+        counted: &mut Counted,
+        pause: Option<infer::Pause<'_>>,
+    ) -> bool {
         let total = unseen.iter().map(|&count| count as usize).sum::<usize>();
         // the chance a rack of more tiles dealt from left (n tiles) holds tile
         let dealt = |left: &[u8], n: usize, more: usize, tile: usize| {
             let others = n - left[tile] as usize;
             1.0 - choose(others, more) / choose(n, more)
         };
-        chances.clear();
-        chances.extend(
-            (0..unseen.len()).map(|tile| (0.0, dealt(unseen, total, rack.min(total), tile))),
-        );
+        if !counted.begun {
+            counted.begun = true;
+            chances.clear();
+            chances.extend(
+                (0..unseen.len()).map(|tile| (0.0, dealt(unseen, total, rack.min(total), tile))),
+            );
+        }
         if let Some(racks) = &self.racks {
-            let mut weight_sum = 0.0;
-            racks.each_rack(|_, counts, weight| {
-                weight_sum += weight;
+            left.clear();
+            left.resize(racks.num_letters(), 0);
+            let mut done = 0;
+            let stopped = racks.each_rack_from(counted.at, left, |_, counts, weight| {
+                counted.weights += weight;
                 for (chance, &count) in chances.iter_mut().zip(counts) {
                     if count > 0 {
                         chance.0 += weight;
                     }
                 }
+                done += 1;
+                !infer::paused_after(done, pause)
             });
+            if let Some(at) = stopped {
+                counted.at = at + 1;
+                return false;
+            }
             for chance in chances.iter_mut() {
-                chance.0 = if weight_sum > 0.0 {
-                    chance.0 / weight_sum
+                chance.0 = if counted.weights > 0.0 {
+                    chance.0 / counted.weights
                 } else {
                     chance.1
                 };
             }
-            return;
+            return true;
         }
         let leaves = &self.leaves;
         if leaves.is_empty() {
             for chance in chances.iter_mut() {
                 chance.0 = chance.1;
             }
-            return;
+            return true;
         }
         left.clear();
         left.resize(unseen.len(), 0);
-        for i in 0..leaves.len() {
-            let (leave, weight) = (leaves.leave(i), leaves.weight(i));
+        while counted.at < leaves.len() {
+            let (leave, weight) = (leaves.leave(counted.at), leaves.weight(counted.at));
             left.copy_from_slice(unseen);
             for &tile in leave {
                 left[tile as usize] = left[tile as usize].saturating_sub(1);
@@ -262,7 +388,12 @@ impl Inferred {
                         dealt(left, n, more, tile)
                     };
             }
+            counted.at += 1;
+            if infer::paused_after(counted.at, pause) {
+                return false;
+            }
         }
+        true
     }
 
     // what the inference says of two tiles together, as tile_chances says it
@@ -405,18 +536,23 @@ impl Inferred {
     // their tiles: found by a selection, so that a few of millions are not a
     // whole sort
     pub fn likeliest(&self, n: usize, at: &mut Vec<u32>) {
-        let leaves = &self.leaves;
-        let n = n.min(leaves.len());
+        let n = n.min(self.leaves.len());
         at.clear();
         if n == 0 {
             return;
         }
+        at.extend(0..self.leaves.len() as u32);
+        self.keep_likeliest(n, at);
+    }
+
+    // of the leaves at, the n likeliest (all, where they are fewer), in order
+    fn keep_likeliest(&self, n: usize, at: &mut Vec<u32>) {
+        let leaves = &self.leaves;
         let order = |a: &u32, b: &u32| {
             let (a, b) = (*a as usize, *b as usize);
             (leaves.weight(b).total_cmp(&leaves.weight(a)))
                 .then_with(|| leaves.leave(a).cmp(leaves.leave(b)))
         };
-        at.extend(0..leaves.len() as u32);
         if n < at.len() {
             at.select_nth_unstable_by(n - 1, order);
             at.truncate(n);

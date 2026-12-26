@@ -807,7 +807,7 @@ fn at_a_time(all: usize, pause: Option<Pause<'_>>) -> usize {
 
 // whether to pause after so many of them
 #[inline(always)]
-fn paused_after(done: usize, pause: Option<Pause<'_>>) -> bool {
+pub(crate) fn paused_after(done: usize, pause: Option<Pause<'_>>) -> bool {
     pause.is_some_and(|pause| done.is_multiple_of(PAUSE_AFTER) && pause())
 }
 
@@ -841,6 +841,72 @@ impl Partway {
             Stage::Weigh | Stage::Keep | Stage::Pack | Stage::Carry => 1.0,
         }
     }
+}
+
+// how many racks an inference of this move weighs, 0 where the move tells
+// nothing; refused where the board or the watcher holds tiles the move places
+pub fn count_racks<M: movegen::Moves>(
+    game_config: &game_config::GameConfig,
+    (board_tiles, watcher_rack): (&[u8], &[u8]),
+    (play, known): (&movegen::Play, &[u8]),
+    weigh_passes: bool,
+) -> error::Returns<u64> {
+    let mut pool = Vec::new();
+    game_config.tiles_off_board_of::<M::Scorer>(board_tiles, &mut pool)?;
+    game_config.take_rack(&mut pool, watcher_rack)?;
+    let rack_size = usize::from(game_config.rack_size());
+    let pool_size = pool.iter().map(|&count| usize::from(count)).sum::<usize>();
+    if pool_size <= rack_size {
+        return Ok(0);
+    }
+    let bag = pool_size - rack_size;
+    let tally = |tiles: &mut dyn Iterator<Item = u8>| {
+        let mut tally = vec![0u8; pool.len()];
+        for tile in tiles {
+            *(tally.get_mut(usize::from(tile))).ok_or("no such tile")? += 1;
+        }
+        Ok::<_, error::BoxAnyError>(tally)
+    };
+    let (exchanged, placed) = match play {
+        movegen::Play::Exchange { tiles } => (tiles.len(), tally(&mut std::iter::empty())?),
+        movegen::Play::Place { word, .. } => {
+            let mut placed = (word.iter().filter(|&&tile| tile != 0))
+                .map(|&tile| <M::Scorer as play_scorer::Scores>::held_tile(tile));
+            (0, tally(&mut placed)?)
+        }
+    };
+    if placed
+        .iter()
+        .zip(&pool)
+        .any(|(placed, unseen)| placed > unseen)
+    {
+        return_error!("the move places tiles the watcher holds or the board has".into());
+    }
+    let num_placed = placed
+        .iter()
+        .map(|&count| usize::from(count))
+        .sum::<usize>();
+    let tells = match exchanged {
+        0 => num_placed < bag && (num_placed != 0 || weigh_passes),
+        _ => game_config.bag_allows_exchange(bag),
+    };
+    if !tells {
+        return Ok(0);
+    }
+    let mut held = placed;
+    if M::infers_by_rack() {
+        for (held, known) in held.iter_mut().zip(tally(&mut known.iter().copied())?) {
+            *held = known.max(*held);
+        }
+    }
+    let num_held = held.iter().map(|&count| usize::from(count)).sum::<usize>();
+    if num_held > rack_size || held.iter().zip(&pool).any(|(held, unseen)| held > unseen) {
+        return Ok(0);
+    }
+    for (unseen, held) in pool.iter_mut().zip(held) {
+        *unseen -= held;
+    }
+    Ok(count_tallies_of_size(&pool, rack_size - num_held) as u64)
 }
 
 // weigh_racks cuts the racks into at least this many chunks a thread, so that
@@ -1799,6 +1865,51 @@ impl InferTables {
         tables.memory = memory;
         Ok(tables)
     }
+
+    // of's, with every leave worth 0 till fill_leaves fills them in from the
+    // walk given here; none where M reads no such table
+    pub fn unfilled<M: movegen::Moves>(
+        game_config: &game_config::GameConfig,
+    ) -> error::Returns<(Self, Option<klv::TallyLeaves>)> {
+        let lat = census::MultisetLattice::new(
+            game_config.alphabet().len() as usize,
+            game_config.rack_size() as usize,
+        )?;
+        let (leave, walk) = if M::infers_by_rack() {
+            (Vec::new(), None)
+        } else {
+            let walk = klv::TallyLeaves::begin(lat.num_letters());
+            (lat.dense(0i32)?, Some(walk))
+        };
+        let leaves = InferLeaves {
+            lat: lat.into(),
+            leave: leave.into(),
+        };
+        Ok((Self::sharing(game_config, &leaves), walk))
+    }
+
+    // the leaves' worths, going on from walk till told to pause: whether they
+    // are all filled in
+    pub fn fill_leaves<L: kwg::Node>(
+        &mut self,
+        klv: &klv::Klv<L>,
+        walk: &mut klv::TallyLeaves,
+        pause: Option<Pause<'_>>,
+    ) -> bool {
+        let lat = &self.lat;
+        let leave = std::sync::Arc::make_mut(&mut self.leave);
+        while !klv.tally_leaves_from(walk, PAUSE_AFTER, |tally, value| {
+            let rank = lat.rank_in_lattice(tally);
+            if rank != !0 {
+                leave[rank as usize] = value;
+            }
+        }) {
+            if pause.is_some_and(|pause| pause()) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 // whether the racks are valued by generating each, else by the census sheet,
@@ -2007,6 +2118,15 @@ pub struct PackedLeaves {
     sums: Vec<f64>,
 }
 
+// how far normalize_from is: the leaves done, their weights' sum before, and
+// the running sum since
+#[derive(Default)]
+pub struct Normalizing {
+    at: usize,
+    total: f64,
+    sum: f64,
+}
+
 impl PackedLeaves {
     #[inline]
     pub fn new() -> Self {
@@ -2105,15 +2225,28 @@ impl PackedLeaves {
     // and their running sums with them; none changed while they sum to 0
     #[inline]
     pub fn normalize(&mut self) {
-        let total = self.weights.iter().sum::<f64>();
-        if total > 0.0 {
-            let mut sum = 0.0;
-            for (weight, running) in self.weights.iter_mut().zip(&mut self.sums) {
-                *weight /= total;
-                sum += *weight;
-                *running = sum;
+        self.normalize_from(&mut Normalizing::default(), None);
+    }
+
+    // normalize, from where it is till told to pause: whether it is done
+    pub fn normalize_from(&mut self, from: &mut Normalizing, pause: Option<Pause<'_>>) -> bool {
+        if from.at == 0 {
+            from.total = self.total();
+        }
+        if from.total > 0.0 {
+            while let (Some(weight), Some(running)) =
+                (self.weights.get_mut(from.at), self.sums.get_mut(from.at))
+            {
+                *weight /= from.total;
+                from.sum += *weight;
+                *running = from.sum;
+                from.at += 1;
+                if paused_after(from.at, pause) {
+                    return false;
+                }
             }
         }
+        true
     }
 
     // the weights' sum, as the running sums end
@@ -2182,8 +2315,22 @@ impl Carried {
         leaves: &PackedLeaves,
         pool: &[u8],
     ) -> error::Returns<Self> {
+        let mut carried = Self::default();
+        carried.go_on_from_leaves(tables, (leaves, pool), &mut 0, None)?;
+        Ok(carried)
+    }
+
+    // of_leaves into this carry, empty at the first, from the leave at on till
+    // told to pause: whether it has them all
+    pub fn go_on_from_leaves(
+        &mut self,
+        tables: &InferTables,
+        (leaves, pool): (&PackedLeaves, &[u8]),
+        at: &mut usize,
+        pause: Option<Pause<'_>>,
+    ) -> error::Returns<bool> {
         if leaves.is_empty() {
-            return Ok(Self::default());
+            return Ok(true);
         }
         let size = leaves.leave(0).len();
         let lat = &tables.lat;
@@ -2192,19 +2339,23 @@ impl Carried {
         }
         let start = lat.size_start(size);
         let sets = lat.size_start(size + 1) - start;
-        let mut weights = Vec::new();
-        weights.try_reserve_exact(sets)?;
-        weights.resize(sets, 0.0);
-        for i in 0..leaves.len() {
-            let rank = lat.rank_bytes(leaves.leave(i))? as usize;
-            let weight = (rank.checked_sub(start)).and_then(|at| weights.get_mut(at));
-            *weight.ok_or("the leaves carried on are of more than one size")? = leaves.weight(i);
+        if self.weights.is_empty() {
+            let mut weights = Vec::new();
+            weights.try_reserve_exact(sets)?;
+            weights.resize(sets, 0.0);
+            (self.pool, self.size, self.weights) = (pool.to_vec(), size, weights.into());
         }
-        Ok(Self {
-            pool: pool.to_vec(),
-            size,
-            weights: weights.into(),
-        })
+        let weights = std::sync::Arc::make_mut(&mut self.weights);
+        while *at < leaves.len() {
+            let rank = lat.rank_bytes(leaves.leave(*at))? as usize;
+            let weight = (rank.checked_sub(start)).and_then(|at| weights.get_mut(at));
+            *weight.ok_or("the leaves carried on are of more than one size")? = leaves.weight(*at);
+            *at += 1;
+            if paused_after(*at, pause) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     // no weights, kept for writing: this carry's memory, or new memory where a
@@ -2280,6 +2431,17 @@ pub struct ExchangeRacks {
 // memory (a full rack's lattice, 4,272,048 racks, takes 534 KB of sums)
 const RACKS_SHIFT: u32 = 6;
 
+// a running sum taken over a block of racks
+#[inline(always)]
+fn add_block(mut total: f64, block: &[f64]) -> f64 {
+    for &weight in block {
+        if weight > 0.0 {
+            total += weight;
+        }
+    }
+    total
+}
+
 impl ExchangeRacks {
     // what the exchange carried
     pub fn carried(&self) -> Carried {
@@ -2294,6 +2456,42 @@ impl ExchangeRacks {
     #[inline]
     pub fn of(tables: &InferTables, carried: &Carried) -> Option<Self> {
         Self::of_in_blocks(tables, carried, RACKS_SHIFT)
+    }
+
+    // of, its sums (none at the first) made on till told to pause: none, or
+    // whether they are all made
+    pub fn sum_on(
+        tables: &InferTables,
+        carried: &Carried,
+        sums: &mut Vec<f64>,
+        pause: Option<Pause<'_>>,
+    ) -> bool {
+        if carried.weights.is_empty() || carried.size != tables.lat.rack_size() {
+            return true;
+        }
+        let from = sums.len() << RACKS_SHIFT;
+        for block in carried.weights[from.min(carried.weights.len())..].chunks(1 << RACKS_SHIFT) {
+            sums.push(add_block(sums.last().copied().unwrap_or(0.0), block));
+            if paused_after(sums.len() << RACKS_SHIFT, pause) {
+                return false;
+            }
+        }
+        true
+    }
+
+    // of, with the sums that sum_on made
+    pub fn of_sums(tables: &InferTables, carried: &Carried, sums: Vec<f64>) -> Option<Self> {
+        if carried.weights.is_empty() || carried.size != tables.lat.rack_size() {
+            return None;
+        }
+        let weights = carried.weights.clone();
+        Some(Self::with_sums(
+            tables.lat.clone(),
+            &carried.pool,
+            weights,
+            RACKS_SHIFT,
+            sums,
+        ))
     }
 
     fn of_in_blocks(tables: &InferTables, carried: &Carried, shift: u32) -> Option<Self> {
@@ -2350,16 +2548,22 @@ impl ExchangeRacks {
         shift: u32,
     ) -> Self {
         let mut total = 0.0;
-        let mut sums = (weights.chunks(1 << shift))
+        let sums = (weights.chunks(1 << shift))
             .map(|block| {
-                for &weight in block {
-                    if weight > 0.0 {
-                        total += weight;
-                    }
-                }
+                total = add_block(total, block);
                 total
             })
             .collect::<Vec<_>>();
+        Self::with_sums(lat, pool, weights, shift, sums)
+    }
+
+    fn with_sums(
+        lat: std::sync::Arc<census::MultisetLattice>,
+        pool: &[u8],
+        weights: std::sync::Arc<Vec<f64>>,
+        shift: u32,
+        mut sums: Vec<f64>,
+    ) -> Self {
         // the last block a draw past the total clamps to is the last with a
         // rack of weight above 0, as the list's last rack is
         while sums.len() > 1 && sums[sums.len() - 1] == sums[sums.len() - 2] {
