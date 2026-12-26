@@ -2369,8 +2369,7 @@ impl PackedLeaves {
     }
 
     // every leave's tiles, one leave after another, and the weights in the
-    // same
-    // order
+    // same order
     #[inline(always)]
     pub(crate) fn packed(&self) -> (&[u8], &[f64]) {
         (&self.tiles, &self.weights)
