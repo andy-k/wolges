@@ -13267,24 +13267,6 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     }
 
     #[inline(always)]
-    pub(crate) fn gen_raw_placements_in_lanes<'a, N: kwg::Node, L: kwg::Node>(
-        &mut self,
-        board_snapshot: &'a BoardSnapshot<'a, N, L>,
-        rack: &'a [u8],
-        rows: u128,
-        cols: u128,
-    ) {
-        self.gen_moves_raw_lanes_unsorted_impl(
-            board_snapshot,
-            rack,
-            i16::MAX,
-            PassPolicy::OnlyWhenForced,
-            rows,
-            cols,
-        );
-    }
-
-    #[inline(always)]
     fn gen_moves_raw_lanes_unsorted_impl<'a, N: kwg::Node, L: kwg::Node>(
         &mut self,
         board_snapshot: &'a BoardSnapshot<'a, N, L>,

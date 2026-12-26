@@ -10037,7 +10037,7 @@ WCMP_P2_SCORE 402.000000
         assert!(!p0.solves() && p1.solves());
         // the deft player that solves hands over to no picker for it
         assert!(
-            p1.end_picker::<kwg::Node24, kwg::Node24>()
+            p1.end_picker::<kwg::Node24, kwg::Node24, movegen::KurniaMoveGenerator, false>()
                 .unwrap()
                 .is_none()
         );

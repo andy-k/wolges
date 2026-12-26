@@ -8185,7 +8185,8 @@ impl Session {
             return Ok(play);
         }
         let positional = positional.as_ref().map(move_picker::PositionalTerm::copied);
-        let mut end = bot.end_picker::<kwg::Node24, kwg::Node24>()?;
+        let mut end: Option<move_picker::MovePicker<kwg::Node24, kwg::Node24>> =
+            bot.end_picker()?;
         let sims = bot.simmer() && !(bag_empty && end.is_some());
         let (kept, packed) = if sims {
             self.sim_leaves()?

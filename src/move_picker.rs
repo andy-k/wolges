@@ -3,7 +3,7 @@
 use super::zone::{Footprint, Squares, footprint_on_board, zone_lanes_on_board};
 use super::{
     anagrams, bites, build, endgame, equity, error, fash, game_config, game_state, glance, infer,
-    klv, kwg, matrix, move_filter, movegen, sim, simmer, stats, text, win_pct,
+    klv, kwg, matrix, move_filter, movegen, play_scorer, sim, simmer, stats, text, win_pct,
 };
 use rand::SeedableRng;
 use std::io::Write;
@@ -147,9 +147,9 @@ fn places_no_tiles(play: &movegen::Play) -> bool {
 }
 
 #[inline]
-pub fn gen_simmer_candidates<N: kwg::Node, L: kwg::Node>(
+pub fn gen_simmer_candidates<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     filtered_movegen: &mut move_filter::GenMoves<'_>,
-    move_generator: &mut movegen::KurniaMoveGenerator,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     rack: &[u8],
     num_exchanges_by_this_player: i16,
@@ -173,34 +173,37 @@ pub fn gen_simmer_candidates<N: kwg::Node, L: kwg::Node>(
 // the field: the best moves by equity, with the positional term if any added
 // to each before they are ranked
 #[inline]
-fn gen_simmer_field<N: kwg::Node, L: kwg::Node>(
+fn gen_simmer_field<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     filtered_movegen: &mut move_filter::GenMoves<'_>,
-    move_generator: &mut movegen::KurniaMoveGenerator,
+    move_generator: &mut M,
     params: &movegen::GenMovesParams<'_, N, L>,
     positional: Option<(&PositionalTerm, TermBuffers<'_>)>,
 ) -> error::Returns<()> {
     let max_gen = params.max_gen;
-    filtered_movegen.gen_moves(
-        move_generator,
-        params.board_snapshot,
-        params.rack,
-        params.num_exchanges_by_this_player,
-        if positional.is_some() {
-            usize::MAX
-        } else {
-            max_gen
+    move_generator.gen_by(
+        filtered_movegen,
+        &movegen::GenMovesParams {
+            board_snapshot: params.board_snapshot,
+            rack: params.rack,
+            max_gen: if positional.is_some() {
+                usize::MAX
+            } else {
+                max_gen
+            },
+            num_exchanges_by_this_player: params.num_exchanges_by_this_player,
+            pass_policy: movegen::PassPolicy::OnlyWhenForced,
+            dynamic_leaves: params.dynamic_leaves.clone(),
         },
-        params.dynamic_leaves.clone(),
     )?;
     if let Some((term, buffers)) = positional {
         let board_snapshot = params.board_snapshot;
         term.add_to_plays(
             board_snapshot.game_config,
             board_snapshot.board_tiles,
-            &mut move_generator.plays,
+            move_generator.plays_mut(),
             buffers,
         )?;
-        move_generator.plays.truncate(max_gen);
+        move_generator.plays_mut().truncate(max_gen);
     }
     Ok(())
 }
@@ -2275,13 +2278,13 @@ fn twice(game_config: &game_config::GameConfig, rack: &[u8]) -> i64 {
 
 // the tiles a play takes from its rack, a blank as 0, sorted
 #[inline(always)]
-fn used_tiles(play: &movegen::Play, out: &mut Vec<u8>) {
+fn used_tiles<S: play_scorer::Scores>(play: &movegen::Play, out: &mut Vec<u8>) {
     out.clear();
     match play {
         movegen::Play::Exchange { tiles } => out.extend_from_slice(tiles),
         movegen::Play::Place { word, .. } => out.extend(
             word.iter()
-                .filter_map(|&tile| (tile != 0).then_some(tile & !((tile as i8) >> 7) as u8)),
+                .filter_map(|&tile| (tile != 0).then_some(S::held_tile(tile))),
         ),
     }
     out.sort_unstable();
@@ -2308,9 +2311,9 @@ fn rack_less(rack: &[u8], used: &[u8], out: &mut Vec<u8>) {
 // come than were asked for or the last of them, with the most the term can
 // add, falls below that
 #[inline]
-fn gen_within<N: kwg::Node, L: kwg::Node>(
+fn gen_within<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     filtered_movegen: &mut move_filter::GenMoves<'_>,
-    move_generator: &mut movegen::KurniaMoveGenerator,
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     (rack, num_exchanges): (&[u8], i16),
     (window, least): (Option<i32>, usize),
@@ -2323,22 +2326,25 @@ fn gen_within<N: kwg::Node, L: kwg::Node>(
     // best value, less the board's own
     let mut gain = None;
     loop {
-        filtered_movegen.gen_moves(
-            move_generator,
-            board_snapshot,
-            rack,
-            num_exchanges,
-            asked,
-            None,
+        move_generator.gen_by(
+            filtered_movegen,
+            &movegen::GenMovesParams {
+                board_snapshot,
+                rack,
+                max_gen: asked,
+                num_exchanges_by_this_player: num_exchanges,
+                pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                dynamic_leaves: None,
+            },
         )?;
-        let plays = &move_generator.plays;
+        let plays = move_generator.plays();
         let got = plays.len();
         let last = plays.last().map_or(0, |m| i64::from(m.equity.raw()));
         if let Some((term, (after, reach))) = &mut positional {
             term.add_to_plays(
                 game_config,
                 board_tiles,
-                &mut move_generator.plays,
+                move_generator.plays_mut(),
                 (&mut **after, &mut **reach),
             )?;
         }
@@ -2350,7 +2356,7 @@ fn gen_within<N: kwg::Node, L: kwg::Node>(
                 term.most(game_config) - term.value_of(game_config, board_tiles, reach)
             })
         });
-        let plays = &move_generator.plays;
+        let plays = move_generator.plays();
         let best = i64::from(plays[0].equity.raw());
         let floor = least
             .checked_sub(1)
@@ -2367,8 +2373,8 @@ fn gen_within<N: kwg::Node, L: kwg::Node>(
 // every move tied with the last of them, best first, unfiltered and with no
 // positional term (with least 0, the moves deft's lane pick weighs)
 #[inline]
-pub fn gen_deft_window<N: kwg::Node, L: kwg::Node>(
-    move_generator: &mut movegen::KurniaMoveGenerator,
+pub fn gen_deft_window<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     (rack, num_exchanges): (&[u8], i16),
     (window, least): (i32, usize),
@@ -2381,7 +2387,7 @@ pub fn gen_deft_window<N: kwg::Node, L: kwg::Node>(
         (Some(window), least),
         None,
     )?;
-    let plays = &mut move_generator.plays;
+    let plays = move_generator.plays_mut();
     let lowest = i64::from(plays[0].equity.raw()) - i64::from(window);
     let floor = match least.checked_sub(1) {
         None => lowest,
@@ -2470,7 +2476,7 @@ fn one_in_the_bag(
 // the board after a play, and the rack the play leaves; false when the rack
 // cannot make the play
 #[inline]
-fn after_play(
+fn after_play<S: play_scorer::Scores>(
     game_config: &game_config::GameConfig,
     board_tiles: &[u8],
     rack: &[u8],
@@ -2491,7 +2497,7 @@ fn after_play(
             game_state::use_tiles(
                 kept,
                 word.iter()
-                    .filter_map(|&tile| (tile != 0).then_some(tile & !((tile as i8) >> 7) as u8)),
+                    .filter_map(|&tile| (tile != 0).then_some(S::held_tile(tile))),
             )
             .is_ok()
         }
@@ -2543,15 +2549,16 @@ impl PlaySet {
 // the plays of rack on board_tiles, raw and unsorted, on the rows and columns
 // in the masks only
 #[inline]
-fn gen_plays<N: kwg::Node, L: kwg::Node>(
-    generator: &mut movegen::KurniaMoveGenerator,
+fn gen_plays<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     board_tiles: &[u8],
     rack: &[u8],
     rows: u128,
     cols: u128,
-) {
-    generator.gen_raw_placements_in_lanes(
+) -> error::Returns<()> {
+    generator.gen_raw_lanes::<false, N, L>(
+        None,
         &movegen::BoardSnapshot::new(
             board_tiles,
             board_snapshot.game_config,
@@ -2559,16 +2566,17 @@ fn gen_plays<N: kwg::Node, L: kwg::Node>(
             board_snapshot.klv,
         ),
         rack,
-        rows,
-        cols,
-    );
+        (rows, cols),
+        None,
+    )?;
+    Ok(())
 }
 
 // the generator out in two runs, the buffers it fills, the first pass's lists
 // (lent to each OutInTwo and given back), and the sets and lists its
 // valuations work in, all kept from one decision to the next
-pub struct Scratch {
-    generator: movegen::KurniaMoveGenerator,
+pub struct Scratch<M: movegen::Moves = movegen::KurniaMoveGenerator> {
+    generator: M,
     after: Vec<u8>,
     kept: Vec<u8>,
     used: Vec<u8>,
@@ -2577,11 +2585,11 @@ pub struct Scratch {
     reach: Vec<u8>, // the positional term's reach map
 }
 
-impl Scratch {
+impl<M: movegen::Moves> Scratch<M> {
     #[inline]
     fn new(game_config: &game_config::GameConfig) -> Self {
         Self {
-            generator: movegen::KurniaMoveGenerator::new(game_config),
+            generator: M::new_in(game_config),
             after: Vec::new(),
             kept: Vec::new(),
             used: Vec::new(),
@@ -2683,13 +2691,13 @@ struct OutInTwo<'a, N: kwg::Node, L: kwg::Node> {
 
 impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
     #[inline]
-    fn new(
+    fn new<M: movegen::Moves>(
         board_snapshot: &'a movegen::BoardSnapshot<'a, N, L>,
         game_state: &'a game_state::GameState,
-        scratch: &mut Scratch,
-    ) -> Option<Self> {
+        scratch: &mut Scratch<M>,
+    ) -> error::Returns<Option<Self>> {
         if !game_state.bag.is_empty() || game_state.players.len() != 2 {
-            return None;
+            return Ok(None);
         }
         let game_config = board_snapshot.game_config;
         let dim = game_config.board_layout().dim();
@@ -2706,14 +2714,14 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             ..
         } = scratch;
 
-        gen_plays(generator, board_snapshot, board_tiles, other_rack, !0, !0);
+        gen_plays(generator, board_snapshot, board_tiles, other_rack, !0, !0)?;
         let mut replies = std::mem::take(&mut lists.replies);
         replies.clear();
-        for m in generator.plays.iter() {
+        for m in generator.plays() {
             if !matches!(m.play, movegen::Play::Place { .. }) {
                 continue;
             }
-            used_tiles(&m.play, used);
+            used_tiles::<M::Scorer>(&m.play, used);
             let score = play_score(&m.play);
             replies.push(Reply {
                 at: replies.len(),
@@ -2761,16 +2769,16 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         let sorted_rack = &mut lists.sorted_rack;
         sorted_rack.clone_from(rack);
         sorted_rack.sort_unstable();
-        gen_plays(generator, board_snapshot, board_tiles, rack, !0, !0);
+        gen_plays(generator, board_snapshot, board_tiles, rack, !0, !0)?;
         let mut choices = std::mem::take(&mut lists.choices);
         let mut tiles = std::mem::take(&mut lists.tiles);
         choices.clear();
         tiles.clear();
-        for m in generator.plays.iter() {
+        for m in generator.plays() {
             if !matches!(m.play, movegen::Play::Place { .. }) {
                 continue;
             }
-            used_tiles(&m.play, used);
+            used_tiles::<M::Scorer>(&m.play, used);
             rack_less(sorted_rack, used, kept);
             let start = tiles.len();
             tiles.extend_from_slice(used);
@@ -2795,7 +2803,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
                 .then(choices[b].score.cmp(&choices[a].score))
                 .then(a.cmp(&b))
         });
-        Some(Self {
+        Ok(Some(Self {
             board_snapshot,
             game_state,
             lead: i64::from(game_state.players[mover].score.raw())
@@ -2811,7 +2819,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             choices,
             tiles,
             outs,
-        })
+        }))
     }
 
     // the tiles a choice takes from the rack, sorted
@@ -2828,7 +2836,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
 
     // the lists given back to the scratch they were taken from
     #[inline]
-    fn release(self, scratch: &mut Scratch) {
+    fn release<M: movegen::Moves>(self, scratch: &mut Scratch<M>) {
         let lists = &mut scratch.lists;
         lists.replies = self.replies;
         lists.by_score = self.by_score;
@@ -2972,7 +2980,12 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
     // the other side's best out it leaves standing is weighed first, before
     // either generation
     #[inline]
-    fn value_after(&self, scratch: &mut Scratch, i: usize, floor: i64) -> Option<i64> {
+    fn value_after<M: movegen::Moves>(
+        &self,
+        scratch: &mut Scratch<M>,
+        i: usize,
+        floor: i64,
+    ) -> error::Returns<Option<i64>> {
         let choice = &self.choices[i];
         let game_config = self.board_snapshot.game_config;
         let dim = game_config.board_layout().dim();
@@ -2987,7 +3000,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             temps,
             ..
         } = scratch;
-        if !after_play(
+        if !after_play::<M::Scorer>(
             game_config,
             &self.game_state.board_tiles,
             rack,
@@ -2995,12 +3008,12 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             after,
             kept,
         ) {
-            return None;
+            return Ok(None);
         }
         let s_m = choice.score;
         let c = s_m + self.other_twice;
         if kept.is_empty() {
-            return (c > floor).then_some(c);
+            return Ok((c > floor).then_some(c));
         }
         let kept_twice = twice(game_config, kept);
         let Temps {
@@ -3013,7 +3026,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             .standing_out_cap(choice, kept_twice, changed, t)
             .is_some_and(|cap| cap <= floor)
         {
-            return None;
+            return Ok(None);
         }
         let stuck = -i64::from(10 * equity::SCALE) - kept_twice;
         let (rows, cols) = zone_lanes_on_board(dim, &choice.footprint.zone);
@@ -3023,9 +3036,9 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             self.standing_outs(choice, rows, cols)
                 .map(|(s, fp)| (s, fp.zone.clone())),
         );
-        gen_plays(generator, self.board_snapshot, after, kept, rows, cols);
+        gen_plays(generator, self.board_snapshot, after, kept, rows, cols)?;
         outs.extend(
-            (generator.plays.iter())
+            (generator.plays().iter())
                 .filter(|m| tiles_placed(&m.play) == kept.len())
                 .map(|m| {
                     (
@@ -3041,7 +3054,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             None => s_m + stuck,
         };
         if v <= floor {
-            return None;
+            return Ok(None);
         }
         let reply = |s_x: i64, w_x: i64, out: bool, fills: &Squares| {
             if out {
@@ -3056,7 +3069,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             if !choice.footprint.fills.meets(&r.footprint.zone) && !r.footprint.on(rows, cols) {
                 v = v.min(reply(r.score, r.weight, r.out, &r.footprint.fills));
                 if v <= floor {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
@@ -3067,12 +3080,12 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             other_rack,
             rows,
             cols,
-        );
-        for m in generator.plays.iter() {
+        )?;
+        for m in generator.plays() {
             if !matches!(m.play, movegen::Play::Place { .. }) {
                 continue;
             }
-            used_tiles(&m.play, used);
+            used_tiles::<M::Scorer>(&m.play, used);
             let s_x = play_score(&m.play);
             v = v.min(reply(
                 s_x,
@@ -3081,10 +3094,10 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
                 &footprint_on_board(dim, after, &m.play).fills,
             ));
             if v <= floor {
-                return None;
+                return Ok(None);
             }
         }
-        Some(v)
+        Ok(Some(v))
     }
 
     // what a choice is worth at most while the other side has an out it leaves
@@ -3119,18 +3132,22 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
     // side's out it leaves standing, then against its raised value, which its
     // value after never passes
     #[inline]
-    fn pick(
+    fn pick<M: movegen::Moves>(
         &self,
-        scratch: &mut Scratch,
+        scratch: &mut Scratch<M>,
         plays: &[movegen::ValuedMove],
         fewest: usize,
-    ) -> Option<movegen::Play> {
+    ) -> error::Returns<Option<movegen::Play>> {
         let game_config = self.board_snapshot.game_config;
         let fewest_play = &plays[fewest].play;
-        let fewest_at = self.choices.iter().position(|c| c.play == *fewest_play)?;
-        let fewest_value = self.value_after(scratch, fewest_at, i64::MIN)?;
+        let Some(fewest_at) = self.choices.iter().position(|c| c.play == *fewest_play) else {
+            return Ok(None);
+        };
+        let Some(fewest_value) = self.value_after(scratch, fewest_at, i64::MIN)? else {
+            return Ok(None);
+        };
         if self.lead + fewest_value > 0 {
-            return None;
+            return Ok(None);
         }
         self.values_and_hopes_in(&mut scratch.temps);
         let mut values = std::mem::take(&mut scratch.temps.values);
@@ -3163,7 +3180,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
                 {
                     continue;
                 }
-                values[i] = values[i].max(self.value_with_real_outs(scratch, i));
+                values[i] = values[i].max(self.value_with_real_outs(scratch, i)?);
                 if !beats(values[i], values[i]) {
                     continue;
                 }
@@ -3173,7 +3190,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
                 Some((b, ..)) => b,
                 None => fewest_value,
             };
-            if let Some(v) = self.value_after(scratch, i, floor)
+            if let Some(v) = self.value_after(scratch, i, floor)?
                 && beats(v, values[i])
             {
                 best = Some((v, values[i], i));
@@ -3182,7 +3199,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
         scratch.temps.values = values;
         scratch.temps.hopes = hopes;
         scratch.temps.order = order;
-        best.map(|(_, _, i)| self.choices[i].play.clone())
+        Ok(best.map(|(_, _, i)| self.choices[i].play.clone()))
     }
 
     // every choice's value on footprints alone, with the outs standing now;
@@ -3284,7 +3301,11 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
     // the other side's replies still those standing: what one that may open a
     // second place is raised to, and never below its value after
     #[inline]
-    fn value_with_real_outs(&self, scratch: &mut Scratch, i: usize) -> i64 {
+    fn value_with_real_outs<M: movegen::Moves>(
+        &self,
+        scratch: &mut Scratch<M>,
+        i: usize,
+    ) -> error::Returns<i64> {
         let choice = &self.choices[i];
         let left = self.left(choice);
         let game_config = self.board_snapshot.game_config;
@@ -3325,8 +3346,8 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             self.blocking(&fp.zone, &mut sets[at * w..(at + 1) * w]);
             real.push((s, at));
         }
-        gen_plays(generator, self.board_snapshot, after, left, rows, cols);
-        for p in (generator.plays.iter()).filter(|p| tiles_placed(&p.play) == left.len()) {
+        gen_plays(generator, self.board_snapshot, after, left, rows, cols)?;
+        for p in (generator.plays().iter()).filter(|p| tiles_placed(&p.play) == left.len()) {
             let at = next_set(sets, num_sets, w);
             self.blocking(
                 &footprint_on_board(dim, after, &p.play).zone,
@@ -3345,7 +3366,7 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
             sets,
             FootprintScratch { acc, t },
         );
-        value
+        Ok(value)
     }
 }
 
@@ -3357,14 +3378,16 @@ impl<'a, N: kwg::Node, L: kwg::Node> OutInTwo<'a, N, L> {
 // a chance to beat the best found before it. Their best, when the play at
 // fewest does not win by its own value and that best beats it
 #[inline]
-fn out_in_two<N: kwg::Node, L: kwg::Node>(
+fn out_in_two<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     game_state: &game_state::GameState,
     plays: &[movegen::ValuedMove],
     fewest: usize,
-    scratch: &mut Scratch,
-) -> Option<movegen::Play> {
-    let first = OutInTwo::new(board_snapshot, game_state, scratch)?;
+    scratch: &mut Scratch<M>,
+) -> error::Returns<Option<movegen::Play>> {
+    let Some(first) = OutInTwo::new(board_snapshot, game_state, scratch)? else {
+        return Ok(None);
+    };
     let found = first.pick(scratch, plays, fewest);
     first.release(scratch);
     found
@@ -3484,12 +3507,12 @@ impl PositionalTerm {
     }
 
     #[inline]
-    fn add_to(
+    fn add_to<M: movegen::Moves>(
         &self,
         game_config: &game_config::GameConfig,
         board_tiles: &[u8],
         plays: &mut [movegen::ValuedMove],
-        scratch: &mut Scratch,
+        scratch: &mut Scratch<M>,
     ) -> error::Returns<()> {
         self.add_to_plays(
             game_config,
@@ -3528,13 +3551,13 @@ impl PositionalTerm {
     }
 }
 
-pub struct Deft {
+pub struct Deft<M: movegen::Moves = movegen::KurniaMoveGenerator> {
     window: i32,
     positional: Option<PositionalTerm>,
-    scratch: ScratchSlot,
+    scratch: ScratchSlot<M>,
 }
 
-impl Deft {
+impl<M: movegen::Moves> Deft<M> {
     #[inline(always)]
     pub fn new(window: i32, positional: Option<PositionalTerm>) -> Self {
         Self {
@@ -3553,7 +3576,7 @@ impl Deft {
     fn term_and_scratch(
         &mut self,
         game_config: &game_config::GameConfig,
-    ) -> (Option<&PositionalTerm>, &mut Scratch) {
+    ) -> (Option<&PositionalTerm>, &mut Scratch<M>) {
         (
             self.positional.as_ref(),
             scratch_of(&mut self.scratch, game_config),
@@ -3561,13 +3584,13 @@ impl Deft {
     }
 }
 
-type ScratchSlot = Option<((i8, i8, u8), Box<Scratch>)>;
+type ScratchSlot<M> = Option<((i8, i8, u8), Box<Scratch<M>>)>;
 
 #[inline]
-fn scratch_of<'s>(
-    slot: &'s mut ScratchSlot,
+fn scratch_of<'s, M: movegen::Moves>(
+    slot: &'s mut ScratchSlot<M>,
     game_config: &game_config::GameConfig,
-) -> &'s mut Scratch {
+) -> &'s mut Scratch<M> {
     let dim = game_config.board_layout().dim();
     let made_for = (dim.rows, dim.cols, game_config.alphabet().len());
     if slot.as_ref().is_some_and(|(was, _)| *was != made_for) {
@@ -3577,13 +3600,13 @@ fn scratch_of<'s>(
     scratch
 }
 
-pub struct Positional<'a> {
+pub struct Positional<'a, M: movegen::Moves = movegen::KurniaMoveGenerator> {
     dynamic_leaves: Option<klv::DynamicLeavesRef<'a>>,
     term: PositionalTerm,
-    scratch: ScratchSlot,
+    scratch: ScratchSlot<M>,
 }
 
-impl<'a> Positional<'a> {
+impl<'a, M: movegen::Moves> Positional<'a, M> {
     #[inline(always)]
     pub fn new(dynamic_leaves: Option<klv::DynamicLeavesRef<'a>>, term: PositionalTerm) -> Self {
         Self {
@@ -3614,12 +3637,20 @@ pub enum PreemptyMode {
     WithSimmerRoot,
 }
 
-pub enum MovePicker<'a, N: kwg::Node, L: kwg::Node> {
+pub enum MovePicker<
+    'a,
+    N: kwg::Node,
+    L: kwg::Node,
+    M: movegen::Moves = movegen::KurniaMoveGenerator,
+    const LEAN_ONLY: bool = false,
+> where
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
+{
     Hasty,
     Dynamic(klv::DynamicLeavesRef<'a>),
-    Simmer(Box<Simmer<'a, N, L>>),
-    Deft(Deft),
-    Positional(Box<Positional<'a>>),
+    Simmer(Box<Simmer<'a, N, L, false, simmer::DefaultRng, M, LEAN_ONLY>>),
+    Deft(Deft<M>),
+    Positional(Box<Positional<'a, M>>),
 }
 
 impl<
@@ -5304,14 +5335,21 @@ where
     }
 }
 
-impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
-    MovePicker<'_, N, L>
+impl<
+    N: kwg::Node + Send + Sync + 'static,
+    L: kwg::Node + Send + Sync + 'static,
+    M: movegen::Moves,
+    const LEAN_ONLY: bool,
+> MovePicker<'_, N, L, M, LEAN_ONLY>
+where
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
+    <endgame::Arm<LEAN_ONLY> as simmer::DefaultSlot<M>>::Slot: Send + 'static,
 {
     #[inline(always)]
     pub fn pick_a_move(
         &mut self,
         filtered_movegen: &mut move_filter::GenMoves<'_>,
-        move_generator: &mut movegen::KurniaMoveGenerator,
+        move_generator: &mut M,
         board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
         game_state: &game_state::GameState,
         rack: &[u8],
@@ -5334,7 +5372,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
     pub fn pick_a_move_after_with_preempty(
         &mut self,
         filtered_movegen: &mut move_filter::GenMoves<'_>,
-        move_generator: &mut movegen::KurniaMoveGenerator,
+        move_generator: &mut M,
         board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
         game_state: &game_state::GameState,
         rack: &[u8],
@@ -5356,7 +5394,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
     pub fn pick_a_move_with_preempty(
         &mut self,
         filtered_movegen: &mut move_filter::GenMoves<'_>,
-        move_generator: &mut movegen::KurniaMoveGenerator,
+        move_generator: &mut M,
         board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
         game_state: &game_state::GameState,
         rack: &[u8],
@@ -5379,13 +5417,16 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                 MovePicker::Positional(positional) => positional.dynamic_leaves.clone(),
                 _ => None,
             };
-            filtered_movegen.gen_moves(
-                move_generator,
-                board_snapshot,
-                rack,
-                game_state.current_player().num_exchanges,
-                usize::MAX,
-                dynamic,
+            move_generator.gen_by(
+                filtered_movegen,
+                &movegen::GenMovesParams {
+                    board_snapshot,
+                    rack,
+                    max_gen: usize::MAX,
+                    num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                    pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                    dynamic_leaves: dynamic,
+                },
             )?;
             if let MovePicker::Deft(deft) = self {
                 let (term, scratch) = deft.term_and_scratch(game_config);
@@ -5393,7 +5434,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     term.add_to(
                         game_config,
                         &game_state.board_tiles,
-                        &mut move_generator.plays,
+                        move_generator.plays_mut(),
                         scratch,
                     )?;
                 }
@@ -5405,7 +5446,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                 term.add_to_plays(
                     game_config,
                     &game_state.board_tiles,
-                    &mut move_generator.plays,
+                    move_generator.plays_mut(),
                     (board_after, reach),
                 )?;
             }
@@ -5414,12 +5455,12 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                 term.add_to(
                     game_config,
                     &game_state.board_tiles,
-                    &mut move_generator.plays,
+                    move_generator.plays_mut(),
                     scratch_of(scratch, game_config),
                 )?;
             }
             return crate::preempty::pick_generated(
-                &mut move_generator.plays,
+                move_generator.plays_mut(),
                 board_snapshot,
                 rack,
                 bag,
@@ -5451,7 +5492,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
     pub fn pick_a_move_after(
         &mut self,
         filtered_movegen: &mut move_filter::GenMoves<'_>,
-        move_generator: &mut movegen::KurniaMoveGenerator,
+        move_generator: &mut M,
         board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
         game_state: &game_state::GameState,
         rack: &[u8],
@@ -5475,7 +5516,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
     pub fn pick_a_move_for(
         &mut self,
         filtered_movegen: &mut move_filter::GenMoves<'_>,
-        move_generator: &mut movegen::KurniaMoveGenerator,
+        move_generator: &mut M,
         board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
         game_state: &game_state::GameState,
         rack: &[u8],
@@ -5490,23 +5531,29 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
         }
         match self {
             MovePicker::Hasty => {
-                filtered_movegen.gen_moves(
-                    move_generator,
-                    board_snapshot,
-                    rack,
-                    game_state.current_player().num_exchanges,
-                    1,
-                    None,
+                move_generator.gen_by(
+                    filtered_movegen,
+                    &movegen::GenMovesParams {
+                        board_snapshot,
+                        rack,
+                        max_gen: 1,
+                        num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                        pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                        dynamic_leaves: None,
+                    },
                 )?;
             }
             MovePicker::Dynamic(dynamic_leaves) => {
-                filtered_movegen.gen_moves(
-                    move_generator,
-                    board_snapshot,
-                    rack,
-                    game_state.current_player().num_exchanges,
-                    1,
-                    Some(dynamic_leaves.clone()),
+                move_generator.gen_by(
+                    filtered_movegen,
+                    &movegen::GenMovesParams {
+                        board_snapshot,
+                        rack,
+                        max_gen: 1,
+                        num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                        pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                        dynamic_leaves: Some(dynamic_leaves.clone()),
+                    },
                 )?;
             }
             MovePicker::Simmer(simmer) => {
@@ -5550,7 +5597,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                         };
                         simmer.turn_clock = t0.zip(simmer.turn_time);
                         simmer.begin_decision_of(
-                            &move_generator.plays,
+                            move_generator.plays(),
                             game_state,
                             budget,
                             &[],
@@ -5563,16 +5610,16 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     Opponents::Given(kept, packed, look) => {
                         simmer.turn_clock = t0.zip(simmer.turn_time);
                         simmer
-                            .begin_decision_of(&move_generator.plays, game_state, 0, kept, packed)
+                            .begin_decision_of(move_generator.plays(), game_state, 0, kept, packed)
                             .and_then(|()| {
-                                simmer.resume_looking(&move_generator.plays, budget, look)
+                                simmer.resume_looking(move_generator.plays(), budget, look)
                             })
                     }
                 };
                 simmer.turn_clock = None;
                 result?;
                 if let Some(count) = simmer.fresh {
-                    simmer.fresh_stage(&move_generator.plays, count)?;
+                    simmer.fresh_stage(move_generator.plays(), count)?;
                 }
                 if !simmer.quiet
                     && let Some(t0) = t0
@@ -5604,8 +5651,8 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                 } else {
                     top_candidate_play_index_by_mean(&simmer.candidates)
                 };
-                move_generator.plays.swap(0, winner_play_index);
-                move_generator.plays.truncate(1);
+                move_generator.plays_mut().swap(0, winner_play_index);
+                move_generator.plays_mut().truncate(1);
             }
             MovePicker::Deft(deft) => {
                 let game_config = board_snapshot.game_config;
@@ -5621,7 +5668,7 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     ((!late).then_some(window), 0),
                     positional.map(|term| (term, (&mut scratch.after, &mut scratch.reach))),
                 )?;
-                let plays = &move_generator.plays;
+                let plays = move_generator.plays();
                 let fewest = lane_pick(
                     game_config,
                     &game_state.board_tiles,
@@ -5633,21 +5680,21 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     .or_else(|| one_in_the_bag(game_config, game_state, plays, fewest));
                 let found = match pick {
                     Some(_) => None,
-                    None => out_in_two(board_snapshot, game_state, plays, fewest, scratch),
+                    None => out_in_two(board_snapshot, game_state, plays, fewest, scratch)?,
                 };
                 match found {
                     // out in two's move need not be among those generated; its
                     // equity here is its score
                     Some(play) => {
                         let equity = equity::Equity::new(play_score(&play) as i32);
-                        move_generator.plays.clear();
+                        move_generator.plays_mut().clear();
                         move_generator
-                            .plays
+                            .plays_mut()
                             .push(movegen::ValuedMove { equity, play });
                     }
                     None => {
-                        move_generator.plays.swap(0, pick.unwrap_or(fewest));
-                        move_generator.plays.truncate(1);
+                        move_generator.plays_mut().swap(0, pick.unwrap_or(fewest));
+                        move_generator.plays_mut().truncate(1);
                     }
                 }
             }
@@ -5658,21 +5705,24 @@ impl<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'static>
                     term,
                     scratch,
                 } = &mut **positional;
-                filtered_movegen.gen_moves(
-                    move_generator,
-                    board_snapshot,
-                    rack,
-                    game_state.current_player().num_exchanges,
-                    usize::MAX,
-                    dynamic_leaves.clone(),
+                move_generator.gen_by(
+                    filtered_movegen,
+                    &movegen::GenMovesParams {
+                        board_snapshot,
+                        rack,
+                        max_gen: usize::MAX,
+                        num_exchanges_by_this_player: game_state.current_player().num_exchanges,
+                        pass_policy: movegen::PassPolicy::OnlyWhenForced,
+                        dynamic_leaves: dynamic_leaves.clone(),
+                    },
                 )?;
                 term.add_to(
                     game_config,
                     &game_state.board_tiles,
-                    &mut move_generator.plays,
+                    move_generator.plays_mut(),
                     scratch_of(scratch, game_config),
                 )?;
-                move_generator.plays.truncate(1);
+                move_generator.plays_mut().truncate(1);
             }
         }
         Ok(())
@@ -5732,10 +5782,13 @@ pub enum EndPicker {
 // the picker a player hands over to once the bag is empty, deft within window;
 // none for a solve, which is its caller's
 #[inline]
-pub fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
+pub fn end_picker<'a, N: kwg::Node, L: kwg::Node, M: movegen::Moves, const LEAN_ONLY: bool>(
     endgame: EndPicker,
     window: i32,
-) -> Option<MovePicker<'a, N, L>> {
+) -> Option<MovePicker<'a, N, L, M, LEAN_ONLY>>
+where
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
+{
     match endgame {
         EndPicker::Hasty => Some(MovePicker::Hasty),
         EndPicker::Deft => Some(MovePicker::Deft(Deft::new(window, None))),
@@ -5754,6 +5807,8 @@ pub fn player_picker<
     'a,
     N: kwg::Node + Send + Sync + 'static,
     L: kwg::Node + Send + Sync + 'static,
+    M: movegen::Moves,
+    const LEAN_ONLY: bool,
 >(
     picker: PlayerPicker,
     game_config: &'a std::sync::Arc<game_config::GameConfig>,
@@ -5764,7 +5819,10 @@ pub fn player_picker<
         simmer_params,
         deft_window,
     }: PlayerParams<'a>,
-) -> MovePicker<'a, N, L> {
+) -> MovePicker<'a, N, L, M, LEAN_ONLY>
+where
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
+{
     // the player's positional term, which every picker takes
     let SimmerParams {
         num_sim_iters,
@@ -6045,13 +6103,18 @@ impl BotArgs {
         'a,
         N: kwg::Node + Send + Sync + 'static,
         L: kwg::Node + Send + Sync + 'static,
+        M: movegen::Moves,
+        const LEAN_ONLY: bool,
     >(
         &self,
         game_config: &'a std::sync::Arc<game_config::GameConfig>,
         vocab: &'a movegen::Vocab<N>,
         klv: &'a std::sync::Arc<klv::Klv<L>>,
         tables: BotTables<'a>,
-    ) -> error::Returns<MovePicker<'a, N, L>> {
+    ) -> error::Returns<MovePicker<'a, N, L, M, LEAN_ONLY>>
+    where
+        endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
+    {
         Ok(player_picker(
             self.picker.clone(),
             game_config,
@@ -6103,9 +6166,12 @@ impl BotArgs {
     }
 
     // the picker the player hands over to once the bag is empty, if any
-    pub fn end_picker<'a, N: kwg::Node, L: kwg::Node>(
+    pub fn end_picker<'a, N: kwg::Node, L: kwg::Node, M: movegen::Moves, const LEAN_ONLY: bool>(
         &self,
-    ) -> error::Returns<Option<MovePicker<'a, N, L>>> {
+    ) -> error::Returns<Option<MovePicker<'a, N, L, M, LEAN_ONLY>>>
+    where
+        endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
+    {
         let window = self.deft_window()?;
         Ok(self
             .endgame
@@ -6320,7 +6386,7 @@ mod tests {
         assert!(solving.solves() && !solving.ever_deft() && !solving.hasty_throughout());
         assert!(
             solving
-                .end_picker::<kwg::Node24, kwg::Node24>()
+                .end_picker::<kwg::Node24, kwg::Node24, movegen::KurniaMoveGenerator, false>()
                 .unwrap()
                 .is_none()
         );
@@ -6426,7 +6492,7 @@ mod tests {
         fn raise_openers(&self, scratch: &mut Scratch, values: &mut [i64], hopes: &[i64]) {
             for i in 0..self.choices.len() {
                 if hopes[i] > values[i] {
-                    values[i] = values[i].max(self.value_with_real_outs(scratch, i));
+                    values[i] = values[i].max(self.value_with_real_outs(scratch, i).unwrap());
                 }
             }
         }
@@ -8683,7 +8749,8 @@ mod tests {
             left,
             !0,
             !0,
-        );
+        )
+        .unwrap();
         let mut outs = (scratch.generator.plays.iter())
             .filter(|m| tiles_placed(&m.play) == left.len())
             .map(|m| {
@@ -8754,8 +8821,10 @@ mod tests {
         let att = place(0, false, 14, 5, &[0, 0, 20], 9);
         let attt = place(0, false, 14, 5, &[0, 0, 20, 20], 12);
         let game_state = at_endgame_on(&game_config, 14, -15);
-        let mut scratch = Scratch::new(&game_config);
-        let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch).unwrap();
+        let mut scratch = <Scratch>::new(&game_config);
+        let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch)
+            .unwrap()
+            .unwrap();
         assert_eq!(first.choices.len(), 2);
         let at = |play: &movegen::Play| first.choices.iter().position(|c| c.play == *play).unwrap();
         let (i, j) = (at(&att.play), at(&attt.play));
@@ -8773,8 +8842,9 @@ mod tests {
                 &game_state,
                 std::slice::from_ref(&attt),
                 0,
-                &mut Scratch::new(&game_config),
-            );
+                &mut <Scratch>::new(&game_config),
+            )
+            .unwrap();
             assert_eq!(found.is_none(), wins, "{lead} ahead");
             assert!(found.is_none_or(|play| play == att.play), "{lead} ahead");
         }
@@ -8794,7 +8864,7 @@ mod tests {
         let mover = game_state.turn as usize;
         let rack = &game_state.players[mover].rack;
         let other_rack = &game_state.players[1 - mover].rack;
-        if !after_play(
+        if !after_play::<play_scorer::PlayScorer>(
             game_config,
             &game_state.board_tiles,
             rack,
@@ -8818,7 +8888,8 @@ mod tests {
             &scratch.kept,
             !0,
             !0,
-        );
+        )
+        .unwrap();
         let mut outs = scratch
             .generator
             .plays
@@ -8843,7 +8914,8 @@ mod tests {
             other_rack,
             !0,
             !0,
-        );
+        )
+        .unwrap();
         for m in scratch.generator.plays.iter() {
             if !matches!(m.play, movegen::Play::Place { .. }) {
                 continue;
@@ -8853,7 +8925,7 @@ mod tests {
                 v = v.min(s_m - s_x - kept_twice);
                 continue;
             }
-            used_tiles(&m.play, &mut scratch.used);
+            used_tiles::<play_scorer::PlayScorer>(&m.play, &mut scratch.used);
             let w_x = s_x + twice(game_config, &scratch.used);
             let fills = footprint(dim, &scratch.after, &m.play).unwrap().fills;
             match outs.iter().find(|(_, zone)| !fills.meets(zone)) {
@@ -8883,11 +8955,13 @@ mod tests {
         let at_down = place(0, true, 5, 7, &[0, 20], 2);
         let att_along = place(0, false, 7, 5, &[0, 0, 20], 6).play;
         let game_state = at_endgame(&game_config, 0);
-        let mut scratch = Scratch::new(&game_config);
-        let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch).unwrap();
+        let mut scratch = <Scratch>::new(&game_config);
+        let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch)
+            .unwrap()
+            .unwrap();
         let value_of = |play: &movegen::Play, scratch: &mut Scratch| {
             let i = first.choices.iter().position(|c| c.play == *play).unwrap();
-            first.value_after(scratch, i, i64::MIN)
+            first.value_after(scratch, i, i64::MIN).unwrap()
         };
         assert_eq!(
             value_of(&at_down.play, &mut scratch),
@@ -8904,8 +8978,9 @@ mod tests {
                 &game_state,
                 std::slice::from_ref(&at_down),
                 0,
-                &mut Scratch::new(&game_config),
-            );
+                &mut <Scratch>::new(&game_config),
+            )
+            .unwrap();
             assert_eq!(found.is_some(), blocks, "{lead} ahead");
             assert!(
                 found.is_none_or(|play| play == att_along),
@@ -8947,13 +9022,15 @@ mod tests {
         // the E, and 2 again
         let along = place(0, false, 7, 7, &[0, 20], 2);
         let down = place(0, true, 7, 7, &[0, 20], 2);
-        let mut scratch = Scratch::new(&game_config);
-        let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch).unwrap();
+        let mut scratch = <Scratch>::new(&game_config);
+        let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch)
+            .unwrap()
+            .unwrap();
         assert_eq!(first.choices.len(), 2);
         for play in [&along.play, &down.play] {
             let i = first.choices.iter().position(|c| c.play == *play).unwrap();
             assert_eq!(
-                first.value_after(&mut scratch, i, i64::MIN),
+                first.value_after(&mut scratch, i, i64::MIN).unwrap(),
                 Some(6 * i64::from(equity::SCALE))
             );
         }
@@ -8962,8 +9039,9 @@ mod tests {
             &game_state,
             std::slice::from_ref(&along),
             0,
-            &mut Scratch::new(&game_config),
-        );
+            &mut <Scratch>::new(&game_config),
+        )
+        .unwrap();
         assert!(
             found.is_none(),
             "a move only as good replaced the play at fewest"
@@ -8989,11 +9067,13 @@ mod tests {
         let att_along = place(0, false, 7, 5, &[0, 0, 20], 6).play;
         let attt_along = place(0, false, 7, 5, &[0, 0, 20, 20], 8).play;
         let game_state = at_endgame(&game_config, 0);
-        let mut scratch = Scratch::new(&game_config);
-        let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch).unwrap();
+        let mut scratch = <Scratch>::new(&game_config);
+        let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch)
+            .unwrap()
+            .unwrap();
         let value_of = |play: &movegen::Play, scratch: &mut Scratch| {
             let i = first.choices.iter().position(|c| c.play == *play).unwrap();
-            first.value_after(scratch, i, i64::MIN)
+            first.value_after(scratch, i, i64::MIN).unwrap()
         };
         assert_eq!(
             value_of(&att_along, &mut scratch),
@@ -9008,8 +9088,9 @@ mod tests {
             &game_state,
             &[at_down],
             0,
-            &mut Scratch::new(&game_config),
-        );
+            &mut <Scratch>::new(&game_config),
+        )
+        .unwrap();
         assert!(found.is_some_and(|play| play == att_along));
     }
 
@@ -9221,8 +9302,9 @@ mod tests {
                 &game_state,
                 plays,
                 fewest,
-                &mut Scratch::new(&game_config),
+                &mut <Scratch>::new(&game_config),
             )
+            .unwrap()
             .is_none()
         );
     }
@@ -9370,15 +9452,17 @@ mod tests {
                 game_state.players[mover].rack = word_buf.clone();
                 rack_reader.set_word(theirs, &mut word_buf).unwrap();
                 game_state.players[1 - mover].rack = word_buf.clone();
-                let mut scratch = Scratch::new(&game_config);
-                let mut whole = Scratch::new(&game_config);
-                let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch).unwrap();
+                let mut scratch = <Scratch>::new(&game_config);
+                let mut whole = <Scratch>::new(&game_config);
+                let first = OutInTwo::new(&board_snapshot, &game_state, &mut scratch)
+                    .unwrap()
+                    .unwrap();
                 let (values, hopes) = first.values_and_hopes();
                 let mut raised_values = values.clone();
                 first.raise_openers(&mut scratch, &mut raised_values, &hopes);
                 let mut raised = 0;
                 for (i, choice) in first.choices.iter().enumerate() {
-                    let value_after = first.value_after(&mut scratch, i, i64::MIN);
+                    let value_after = first.value_after(&mut scratch, i, i64::MIN).unwrap();
                     assert_eq!(
                         value_after,
                         value_after_in_full(&board_snapshot, &game_state, &choice.play, &mut whole),
@@ -9389,7 +9473,7 @@ mod tests {
                     let v = value_after.unwrap();
                     for (floor, want) in [(v - 1, Some(v)), (v, None), (v + 1, None)] {
                         assert_eq!(
-                            first.value_after(&mut scratch, i, floor),
+                            first.value_after(&mut scratch, i, floor).unwrap(),
                             want,
                             "{fen} {mine} against {theirs}, floor {floor}: {}",
                             choice.play.fmt(&board_snapshot).unwrap(),
@@ -9441,9 +9525,11 @@ mod tests {
         fewest_play: &movegen::Play,
     ) -> Option<(movegen::Play, usize)> {
         let game_config = board_snapshot.game_config;
-        let mut scratch = Scratch::new(game_config);
-        let mut whole = Scratch::new(game_config);
-        let first = OutInTwo::new(board_snapshot, game_state, &mut scratch).unwrap();
+        let mut scratch = <Scratch>::new(game_config);
+        let mut whole = <Scratch>::new(game_config);
+        let first = OutInTwo::new(board_snapshot, game_state, &mut scratch)
+            .unwrap()
+            .unwrap();
         first.choices.iter().position(|c| c.play == *fewest_play)?;
         let fewest_value =
             value_after_in_full(board_snapshot, game_state, fewest_play, &mut whole)?;
@@ -9545,8 +9631,9 @@ mod tests {
                         &game_state,
                         plays,
                         fewest,
-                        &mut Scratch::new(&game_config),
-                    );
+                        &mut <Scratch>::new(&game_config),
+                    )
+                    .unwrap();
                     let want = out_in_two_by_brute_force(
                         &board_snapshot,
                         &game_state,
@@ -9649,7 +9736,7 @@ mod tests {
             &game_config,
             &board_tiles,
             &mut plays,
-            &mut Scratch::new(&game_config),
+            &mut <Scratch>::new(&game_config),
         )
         .unwrap();
         assert!(plays[0] == place(15000, false, 7, 6, &[1, 20], 4));
@@ -9661,7 +9748,7 @@ mod tests {
                 &game_config,
                 &board_tiles,
                 &mut plays,
-                &mut Scratch::new(&game_config),
+                &mut <Scratch>::new(&game_config),
             )
             .is_err()
         );
@@ -9824,7 +9911,7 @@ mod tests {
                             &game_config,
                             &board_tiles,
                             &mut move_generator.plays,
-                            &mut Scratch::new(&game_config),
+                            &mut <Scratch>::new(&game_config),
                         )
                         .unwrap();
                     }
