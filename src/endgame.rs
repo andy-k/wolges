@@ -9513,6 +9513,9 @@ where
             play.clone(),
             false,
         )?;
+        if progress.state.searched.shards.is_empty() {
+            progress.state.searched = BagValued::new(1); // no step has made any
+        }
         let limits = BagLimits::new(limits, None);
         limits.depth.set(COMPLETE);
         limits.may_stop.set(limits.is_limited());
@@ -27050,6 +27053,57 @@ mod tests {
                 egs.peg_line(&mut progress, &play, &[1, 8], &none),
                 Ok(Ok(_))
             ));
+        }
+    }
+
+    // a line asked before any step is the one asked after the steps, under
+    // every model
+    #[test]
+    fn a_line_before_any_step_is_the_one_after() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let mut board = empty_board();
+        put_word(&mut board, 7, 6, &[1, 20]); // AT
+        let mut unseen_tally = vec![0u8; gc.alphabet().len() as usize];
+        for tile in [1, 8, 20] {
+            unseen_tally[tile] += 1; // A H T
+        }
+        for model in [
+            super::PegModel::InfoSets,
+            super::PegModel::Determinized,
+            super::PegModel::RandomDraws,
+            super::PegModel::Adversarial,
+            super::PegModel::Cooperative,
+        ] {
+            let mut lines = [false, true].map(|stepped| {
+                let mut egs = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &vocab).unwrap();
+                let mut position =
+                    bag_position(&board, &[2, 5, 19], &unseen_tally, 2, equity::Equity::ZERO);
+                position.model = model.clone();
+                let choices = super::PegBagChoices {
+                    part: (0, 1),
+                    estimates: false,
+                    cuts: false,
+                    mover_unknown: 0,
+                    roots: super::PegBagRoots::Every,
+                };
+                let mut progress = super::PegBagProgress::new(&gc, position, choices).unwrap();
+                let none = super::Limits::NONE;
+                if stepped {
+                    let _ = (egs.resume_peg(&mut progress, &none, 1, &[])).unwrap();
+                }
+                let pass = movegen::Play::Exchange {
+                    tiles: [][..].into(),
+                };
+                let line = egs.peg_line(&mut progress, &pass, &[1, 8], &none);
+                let line = line.unwrap().ok().unwrap();
+                (line.plays, line.gained, line.outcome)
+            });
+            let [before, after] = &mut lines;
+            assert!(before == after);
         }
     }
 
