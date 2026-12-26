@@ -69,6 +69,29 @@ pub fn run_all<T: Send, F: FnOnce() -> error::Returns<T> + Send>(
     })
 }
 
+// the numbers from next up to end, each claimed by one thread; a thread that
+// ends with some unclaimed has failed, and leaves the others none
+pub struct Claims<'a> {
+    pub next: &'a std::sync::atomic::AtomicU64,
+    pub end: u64,
+}
+
+impl Claims<'_> {
+    #[inline(always)]
+    pub fn next(&self) -> Option<u64> {
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        (self.next)
+            .try_update(relaxed, relaxed, |i| (i < self.end).then(|| i + 1))
+            .ok()
+    }
+}
+
+impl Drop for Claims<'_> {
+    fn drop(&mut self) {
+        (self.next).fetch_max(self.end, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 // how many threads to run at once by default: one a logical processor, or 1
 // when that count cannot be had. That is std's count, except on Windows, where
 // std counts one processor group's logical processors, 64 at most; there it is
