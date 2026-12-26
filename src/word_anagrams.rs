@@ -130,7 +130,6 @@ impl Walker {
                     on_leave,
                 },
                 initial_idx,
-                0,
             ),
         };
         if walked.is_err() {
@@ -144,41 +143,61 @@ impl Walker {
     }
 }
 
-// the leaves of the run at first_p on, the first of them leave index base,
-// each run's tiles taken in ascending order
+// the node of the run at first_p of the least tile past prev, if any
+#[inline(always)]
+fn next_node<N: kwg::Node>(kwg: &kwg::Kwg<N>, first_p: usize, prev: Option<u8>) -> Option<usize> {
+    let mut p = first_p;
+    let mut next_p = !0usize;
+    loop {
+        let t = kwg.0[p].tile();
+        let after_prev = prev.is_none_or(|prev| t > prev);
+        if after_prev && (next_p == !0 || t < kwg.0[next_p].tile()) {
+            next_p = p;
+        }
+        if kwg.0[p].is_end() {
+            break;
+        }
+        p += 1;
+    }
+    (next_p != !0).then_some(next_p)
+}
+
+// the leaves of the run at first_p on, the first of them leave index 0, each
+// run's tiles taken in ascending order; the runs the walk is inside wait in a
+// list, however long the leave
 fn walk_leaves_from<N: kwg::Node, F: FnMut(&[u8], u32) -> error::Returns<()>>(
     kwg: &kwg::Kwg<N>,
     walk: &mut LeaveWalk<'_, F>,
     first_p: usize,
-    base: u32,
 ) -> error::Returns<()> {
-    let mut prev_tile = 0u8;
-    let mut took_any = false;
-    loop {
-        let mut p = first_p;
-        let mut next_p = !0usize;
-        loop {
-            let t = kwg.0[p].tile();
-            let after_prev = !took_any || t > prev_tile;
-            if after_prev && (next_p == !0 || t < kwg.0[next_p].tile()) {
-                next_p = p;
+    struct Inside {
+        first_p: usize,
+        base: u32,
+        tile: Option<u8>, // the last taken of the run's
+        taken: bool,      // from the rack
+    }
+    let run_at = |first_p, base| Inside {
+        first_p,
+        base,
+        tile: None,
+        taken: false,
+    };
+    let mut runs = vec![run_at(first_p, 0)];
+    while let Some(run) = runs.last_mut() {
+        let Some(next_p) = next_node(kwg, run.first_p, run.tile) else {
+            runs.pop();
+            if let Some(run) = runs.last() {
+                walk.leave(run.tile, run.taken);
             }
-            if kwg.0[p].is_end() {
-                break;
-            }
-            p += 1;
-        }
-        if next_p == !0 {
-            break;
-        }
+            continue;
+        };
         let node = kwg.0[next_p];
         let t = node.tile();
-        prev_tile = t;
-        took_any = true;
+        run.tile = Some(t);
         // the leaves of the run before this node, then this node's own
-        let idx = base + walk.counts[first_p] - walk.counts[next_p];
-        let taken = walk.tally[t as usize] > 0;
-        match (taken, walk.mode) {
+        let idx = run.base + walk.counts[run.first_p] - walk.counts[next_p];
+        run.taken = walk.tally[t as usize] > 0;
+        match (run.taken, walk.mode) {
             (true, _) => {
                 walk.tally[t as usize] -= 1;
                 walk.taken += 1;
@@ -192,62 +211,76 @@ fn walk_leaves_from<N: kwg::Node, F: FnMut(&[u8], u32) -> error::Returns<()>>(
         }
         if node.arc_index() != 0 {
             let after = idx + u32::from(node.accepts());
-            walk_leaves_from(kwg, walk, node.arc_index() as usize, after)?;
-        }
-        walk.word.pop();
-        if taken {
-            walk.tally[t as usize] += 1;
-            walk.taken -= 1;
+            runs.push(run_at(node.arc_index() as usize, after));
+        } else {
+            walk.leave(run.tile, run.taken);
         }
     }
     Ok(())
 }
 
+impl<F: FnMut(&[u8], u32) -> error::Returns<()>> LeaveWalk<'_, F> {
+    #[inline(always)]
+    fn leave(&mut self, tile: Option<u8>, taken: bool) {
+        self.word.pop();
+        if let Some(t) = tile.filter(|_| taken) {
+            self.tally[t as usize] += 1;
+            self.taken -= 1;
+        }
+    }
+}
+
 // the words of the run at first_p on, each run's tiles taken in ascending
-// order
+// order; the runs the walk is inside wait in a list, however long the word
 fn walk_from<N: kwg::Node, F: FnMut(&[u8]) -> error::Returns<()>>(
     kwg: &kwg::Kwg<N>,
     walk: &mut Walk<'_, F>,
     first_p: usize,
 ) -> error::Returns<()> {
-    // a run entered again before the walk leaves it is a loop
-    if walk.on_path[first_p] {
-        let looped = format!("the word graph loops back to node {first_p}");
-        return Err(looped.into());
+    struct Inside {
+        first_p: usize,
+        tile: Option<u8>,  // the last taken of the run's
+        taken: Option<u8>, // the rack's tile it took
     }
-    walk.on_path[first_p] = true;
-    let mut prev_tile = 0u8;
-    let mut took_any = false;
+    let mut runs = Vec::new();
+    let mut entered = Some(first_p);
     loop {
-        let mut p = first_p;
-        let mut next_p = !0usize;
-        loop {
-            let t = kwg.0[p].tile();
-            let after_prev = !took_any || t > prev_tile;
-            if after_prev && (next_p == !0 || t < kwg.0[next_p].tile()) {
-                next_p = p;
+        if let Some(first_p) = entered.take() {
+            // a run entered again before the walk leaves it is a loop
+            if walk.on_path[first_p] {
+                let looped = format!("the word graph loops back to node {first_p}");
+                return Err(looped.into());
             }
-            if kwg.0[p].is_end() {
-                break;
+            walk.on_path[first_p] = true;
+            runs.push(Inside {
+                first_p,
+                tile: None,
+                taken: None,
+            });
+        }
+        let Some(run) = runs.last_mut() else {
+            return Ok(());
+        };
+        let Some(next_p) = next_node(kwg, run.first_p, run.tile) else {
+            walk.on_path[run.first_p] = false;
+            runs.pop();
+            if let Some(run) = runs.last() {
+                walk.leave(run.taken);
             }
-            p += 1;
-        }
-        if next_p == !0 {
-            break;
-        }
+            continue;
+        };
         let node = kwg.0[next_p];
         let t = node.tile();
-        prev_tile = t;
-        took_any = true;
+        run.tile = Some(t);
         // the rack's tile, else a blank, else (Super) none of the rack's
-        let taken = if walk.tally[t as usize] > 0 {
+        run.taken = if walk.tally[t as usize] > 0 {
             Some(t)
         } else if walk.tally[0] > 0 {
             Some(0)
         } else {
             None
         };
-        match (taken, walk.mode) {
+        match (run.taken, walk.mode) {
             (Some(b), _) => {
                 walk.tally[b as usize] -= 1;
                 walk.taken += 1;
@@ -260,16 +293,22 @@ fn walk_from<N: kwg::Node, F: FnMut(&[u8]) -> error::Returns<()>>(
             (walk.on_word)(walk.word)?;
         }
         if node.arc_index() != 0 {
-            walk_from(kwg, walk, node.arc_index() as usize)?;
-        }
-        walk.word.pop();
-        if let Some(b) = taken {
-            walk.tally[b as usize] += 1;
-            walk.taken -= 1;
+            entered = Some(node.arc_index() as usize);
+        } else {
+            walk.leave(run.taken);
         }
     }
-    walk.on_path[first_p] = false;
-    Ok(())
+}
+
+impl<F: FnMut(&[u8]) -> error::Returns<()>> Walk<'_, F> {
+    #[inline(always)]
+    fn leave(&mut self, taken: Option<u8>) {
+        self.word.pop();
+        if let Some(b) = taken {
+            self.tally[b as usize] += 1;
+            self.taken -= 1;
+        }
+    }
 }
 
 #[cfg(test)]
