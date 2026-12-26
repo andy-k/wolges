@@ -2285,6 +2285,10 @@ pub const COMMANDS: &[(&str, &[(&str, &str)])] = &[
                 "quote TEXT",
                 "print TEXT, the rest of the line as typed, as one word the shell (and sh) reads back whole, to copy into a command: in double quotes with a backslash before each \\, \", $, and ` (quote C:\\some dir\\r1.gcg prints \"C:\\\\some dir\\\\r1.gcg\")",
             ),
+            (
+                "a quote left open",
+                "goes on with the next line, typed or of a file, the line break kept in it; so does a line ending with a backslash, both left out",
+            ),
             ("pwd", "say the shell's current directory"),
             (
                 "cd [DIR]",

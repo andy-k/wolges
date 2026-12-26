@@ -72,6 +72,8 @@ mod rlhelper;
 #[cfg(feature = "shell")]
 pub mod shell_driver;
 #[cfg(feature = "shell")]
+mod shell_lines;
+#[cfg(feature = "shell")]
 pub mod shell_session;
 pub mod sim;
 pub mod simmer;

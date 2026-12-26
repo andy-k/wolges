@@ -2,12 +2,14 @@
 
 // https://github.com/kkawakam/rustyline/blob/master/examples/example.rs
 
+use crate::shell_lines;
+
 // a short form the shell takes, and the words it stands for
 pub type ShortForm = (&'static str, &'static [&'static str]);
 
 // the line editor's helper, its commands the shell's commands as the
 // subcommands of that one
-#[derive(rustyline_derive::Helper, rustyline_derive::Validator)]
+#[derive(rustyline_derive::Helper)]
 pub struct MyHelper {
     completer: rustyline::completion::FilenameCompleter,
     highlighter: rustyline::highlight::MatchingBracketHighlighter,
@@ -16,6 +18,7 @@ pub struct MyHelper {
     commands: crate::shell_session::commands::Shared,
     short_forms: &'static [ShortForm],
     probe: std::cell::RefCell<String>, // offer's line, kept for the next
+    joins: bool,                       // Enter in a line that goes on starts its next
 }
 
 impl MyHelper {
@@ -293,6 +296,25 @@ impl rustyline::completion::Completer for MyHelper {
     }
 }
 
+impl rustyline::validate::Validator for MyHelper {
+    fn validate(
+        &self,
+        typed: &mut rustyline::validate::ValidationContext<'_>,
+    ) -> rustyline::Result<rustyline::validate::ValidationResult> {
+        let mut ended = true;
+        if self.joins {
+            let mut joiner = shell_lines::Joiner::new();
+            for line in shell_lines::typed(typed.input()) {
+                ended = joiner.push(line).is_some();
+            }
+        }
+        Ok(match ended {
+            true => rustyline::validate::ValidationResult::Valid(None),
+            false => rustyline::validate::ValidationResult::Incomplete,
+        })
+    }
+}
+
 impl rustyline::hint::Hinter for MyHelper {
     type Hint = String;
 
@@ -335,17 +357,22 @@ impl rustyline::highlight::Highlighter for MyHelper {
 }
 
 // a line editor whose Tab completes the subcommands of commands (and the short
-// forms), their flags, and the values those take, else files
+// forms), their flags, and the values those take, else files, and, if joins,
+// whose Enter goes on in a line whose quote is open
 #[inline(always)]
 pub fn new_rl_editor(
     commands: crate::shell_session::commands::Shared,
     short_forms: &'static [ShortForm],
+    joins: bool,
 ) -> Result<
     rustyline::Editor<MyHelper, rustyline::history::DefaultHistory>,
     rustyline::error::ReadlineError,
 > {
     let mut rl = rustyline::Editor::new()?;
-    rl.set_helper(Some(new_helper(commands, short_forms)));
+    rl.set_helper(Some(MyHelper {
+        joins,
+        ..new_helper(commands, short_forms)
+    }));
     Ok(rl)
 }
 
@@ -361,6 +388,7 @@ fn new_helper(
         commands,
         short_forms,
         probe: Default::default(),
+        joins: false,
     }
 }
 
