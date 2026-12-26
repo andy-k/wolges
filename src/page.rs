@@ -6263,7 +6263,8 @@ fn push_bag_results(
     played.push_str(name);
     played.push_str(r#"":""#);
     for i in at.clone() {
-        played.push(all.map_or('?', |(outcomes, _)| outcomes[i] as char));
+        let outcome = all.and_then(|(outcomes, _)| outcomes.get(i));
+        played.push(outcome.map_or('?', |&outcome| outcome as char));
     }
     played.push_str(r#"","margins"#);
     played.push_str(suffix);
@@ -6273,8 +6274,8 @@ fn push_bag_results(
         if i > at.start {
             played.push(',');
         }
-        let lead = all.map_or(0, |(_, leads)| leads[i]);
-        let margin = points(equity::Equity::new(lead));
+        let lead = all.and_then(|(_, leads)| leads.get(i));
+        let margin = points(equity::Equity::new(lead.copied().unwrap_or(0)));
         played.push_str(&serde_json::to_string(&margin).map_err(err_to_str)?);
     }
     played.push(']');
@@ -10884,41 +10885,44 @@ mod tests {
     // endgame_bag_orders walks within the ms asked: past it, the orders not
     // yet walked read "?" (margin 0) and the answer says stopped; asked again
     // with none, the walk goes on to every order, as a walk never stopped
-    // gives
+    // gives. A reply model's own results read so too
     #[test]
     fn an_endgames_bag_orders_stop_at_the_time_asked_and_go_on() {
         let rack = [S, B, D, F, G, H, I];
         let others = [E, S, B, D, F, G, H, I, J];
-        let more = r#","model":"determinized","exchanges":[0,0],"cuts":false"#;
-        let asked = |handle: u32, ms: &str| {
-            let req = format!(r#"{{"plays":[0],"from":0,"count":null,"ms":{ms}}}"#);
-            report(&page().endgame_bag_orders(handle, &req).unwrap())
-        };
-        // a step stopped at once, so that the walk searches its lines itself
-        let begun = |handle: u32| {
-            let req = endgame_step_request(r#"{"ms":1}"#);
-            ticking(|| page().endgame_step(handle, &req)).unwrap();
-        };
-        let whole = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
-        begun(whole);
-        let all = asked(whole, "null");
-        assert!(all["stopped"].is_null(), "{all}");
-        let handle = endgame_of("tiny-end-bag2", &rack, &others, more).unwrap();
-        begun(handle);
-        let part = ticking(|| asked(handle, "1"));
-        assert_eq!(part["stopped"], "time", "{part}");
-        let played = &part["plays"][0];
-        let results = played["results"].as_str().unwrap();
-        assert!(results.contains('?'), "{part}");
-        let margins = played["margins"].as_array().unwrap();
-        for (result, margin) in results.chars().zip(margins) {
-            assert!(result != '?' || margin == 0.0, "{part}");
+        for (model, named) in [("determinized", ""), ("adversarial", "_adversarial")] {
+            let more = format!(r#","model":"{model}","exchanges":[0,0],"cuts":false"#);
+            let asked = |handle: u32, ms: &str| {
+                let req = format!(r#"{{"plays":[0],"from":0,"count":null,"ms":{ms}}}"#);
+                report(&page().endgame_bag_orders(handle, &req).unwrap())
+            };
+            // a step stopped at once, so that the walk searches its lines
+            // itself
+            let begun = |handle: u32| {
+                let req = endgame_step_request(r#"{"ms":1}"#);
+                ticking(|| page().endgame_step(handle, &req)).unwrap();
+            };
+            let whole = endgame_of("tiny-end-bag2", &rack, &others, &more).unwrap();
+            begun(whole);
+            let all = asked(whole, "null");
+            assert!(all["stopped"].is_null(), "{all}");
+            let handle = endgame_of("tiny-end-bag2", &rack, &others, &more).unwrap();
+            begun(handle);
+            let part = ticking(|| asked(handle, "1"));
+            assert_eq!(part["stopped"], "time", "{part}");
+            let played = &part["plays"][0];
+            let results = played[format!("results{named}")].as_str().unwrap();
+            assert!(results.contains('?'), "{part}");
+            let margins = played[format!("margins{named}")].as_array().unwrap();
+            for (result, margin) in results.chars().zip(margins) {
+                assert!(result != '?' || margin == 0.0, "{part}");
+            }
+            let rest = asked(handle, "null");
+            assert!(rest["stopped"].is_null(), "{rest}");
+            assert_eq!(rest["plays"], all["plays"]);
+            page().endgame_free(whole).unwrap();
+            page().endgame_free(handle).unwrap();
         }
-        let rest = asked(handle, "null");
-        assert!(rest["stopped"].is_null(), "{rest}");
-        assert_eq!(rest["plays"], all["plays"]);
-        page().endgame_free(whole).unwrap();
-        page().endgame_free(handle).unwrap();
     }
 
     // an endgame whose step reached its cap on a page whose memory grew past
