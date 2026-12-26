@@ -92,6 +92,10 @@ name = "simmer"
 path = "src/main_simmer.rs"
 
 [[bin]]
+name = "siu"
+path = "src/main_siu.rs"
+
+[[bin]]
 name = "movegentest"
 path = "src/main_movegen_test.rs"
 
