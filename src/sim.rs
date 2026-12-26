@@ -24,10 +24,13 @@ impl SimState {
 }
 
 // a ply of a candidate's rollouts, over the rollouts that reached it: the
-// score made on it, in points, and whether that play took a whole rack
+// score made on it, in points, whether that play took a whole rack, and the
+// mover's lead from the candidate on, through this ply (the candidate's score
+// and the mover's later scores less the other players'), in points
 pub struct SimPly {
     pub score: stats::Stats,
     pub bingo: stats::Stats,
+    pub lead: stats::Stats,
 }
 
 impl SimPly {
@@ -36,6 +39,7 @@ impl SimPly {
         Self {
             score: stats::Stats::new(),
             bingo: stats::Stats::new(),
+            lead: stats::Stats::new(),
         }
     }
 }
@@ -457,6 +461,15 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
                     engine.add_play(index)
                 };
                 engine.give_id(stream, id);
+                engine.give_lead(
+                    stream,
+                    match play {
+                        movegen::Play::Place { score, .. } if !challenged_off => {
+                            f64::from(score.raw())
+                        }
+                        _ => 0.0,
+                    },
+                );
                 if matches!(change, SimChange::Pin) {
                     engine.pin_stream(stream);
                 }
