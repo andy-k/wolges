@@ -15268,6 +15268,15 @@ struct BagShard {
     endgames: BagTable<Option<(f64, bool)>>,
     bounds: BagTable<f64>,
     infos: BagTable<BagEntry<(f64, f64)>>,
+    replies: BagTable<RepliedOrder>,
+}
+
+// an order's results under the reply models asked at a node of their walk
+// (BagSearch::reply_node), and whether every endgame of it was exact
+#[derive(Clone)]
+struct RepliedOrder {
+    res: [(u8, i32); REPLY_MODELS],
+    exact: bool,
 }
 
 // what the search with tiles in the bag keeps for a position, or for what a
@@ -15488,6 +15497,7 @@ impl BagValued {
                     + shard.endgames.bytes()
                     + shard.bounds.bytes()
                     + shard.infos.bytes()
+                    + shard.replies.bytes()
             })
             .sum::<usize>();
         let Some(copies) = reserve_in(memory.as_ref(), bytes) else {
@@ -15506,6 +15516,7 @@ impl BagValued {
             (shard.endgames).refill_through(&from.endgames, endgame);
             (shard.bounds).refill_through(&from.bounds, |bound| *bound);
             (shard.infos).refill_through(&from.infos, BagEntry::deepened_from);
+            shard.replies.empty();
         }
         drop(copies);
         Some(answered)
@@ -15552,11 +15563,13 @@ impl BagValued {
                         endgames,
                         bounds,
                         infos,
+                        replies,
                     } = own;
                     nodes.empty();
                     endgames.empty();
                     bounds.empty();
                     infos.empty();
+                    replies.empty();
                 }
                 None => *shard = Default::default(),
             }
@@ -15597,6 +15610,7 @@ impl BagValued {
                     shard.nodes.each_kept(BagEntry::deepened);
                     shard.infos.each_kept(BagEntry::deepened);
                     (shard.endgames).each_kept(|kept| endgame(&kept));
+                    shard.replies.empty();
                 }
                 None => {
                     *shard = std::sync::Arc::new(BagShard {
@@ -15604,6 +15618,7 @@ impl BagValued {
                         endgames: shard.endgames.kept_through(endgame),
                         bounds: shard.bounds.kept_through(|bound| *bound),
                         infos: shard.infos.kept_through(BagEntry::deepened_from),
+                        replies: BagTable::default(),
                     });
                 }
             }
@@ -17716,13 +17731,91 @@ where
         if r.items[r.at[a]].pos.bag_len() == 0 {
             return self.reply_end(r, (d, gained), (a, b, out), (walk, asks), false);
         }
-        if r.calls.is_some() {
-            return self.reply_answered(r, (d, gained), (a, b, out), (walk, asks));
+        // a node with the order traced is walked for its line
+        let traced = (r.at[a..b].iter()).any(|&i| walk.traces_order(i, asks));
+        let key = (!traced).then(|| self.reply_key(r, gained, (a, b), (walk, asks)));
+        if key.is_some_and(|key| self.reply_kept(key, &mut r.res[out..out + b - a], asks)) {
+            return Ok([0, 0]);
         }
-        if d >= WALKED_PLIES {
-            return self.reply_apart(r, (d, gained), (a, b, out), (walk, asks));
+        let was_exact = std::mem::replace(&mut self.exact, true);
+        let found = if r.calls.is_some() {
+            self.reply_answered(r, (d, gained), (a, b, out), (walk, asks))
+        } else if d >= WALKED_PLIES {
+            self.reply_apart(r, (d, gained), (a, b, out), (walk, asks))
+        } else {
+            self.reply_node_here(r, (d, gained), (a, b, out), (walk, asks))
+        };
+        let exact = self.exact;
+        self.exact = was_exact && exact;
+        if let (Ok(_), Some(key)) = (&found, key) {
+            let memory = self.limits.memory.as_ref();
+            (self.valued).write(key, |shard| {
+                for (j, &res) in (0..).zip(&r.res[out..out + b - a]) {
+                    let replied = RepliedOrder { res, exact };
+                    (shard.replies).keep(zobrist(key ^ j), replied, memory.cloned(), |_| 0);
+                }
+            });
         }
-        self.reply_node_here(r, (d, gained), (a, b, out), (walk, asks))
+        found
+    }
+
+    // the key of a node of the reply models' walk: its orders' positions and
+    // weights, in turn, the first mover's lead, the models asked, and the
+    // pass's depth
+    fn reply_key(
+        &self,
+        r: &ReplyRoom,
+        gained: [i32; 2],
+        (a, b): (usize, usize),
+        (walk, asks): (&ReplyWalk<'_>, ReplyAsks),
+    ) -> u64 {
+        let first = &r.items[r.at[a]].pos;
+        let lead = walk.lead + gained[walk.first] - gained[walk.first ^ 1];
+        let asked = asks.iter().fold(walk.first as u64, |asked, ask| {
+            3 * asked + ask.map_or(0, |spread| 1 + u64::from(spread))
+        });
+        let depth = u64::from(self.limits.depth.get().cast_unsigned());
+        let mut key = first.key() ^ info_lead_key(lead);
+        key = zobrist(key ^ (asked << 8 | depth));
+        for &i in &r.at[a..b] {
+            let ReplyItem { pos, weight } = &r.items[i];
+            key = zobrist(key ^ weight.to_bits());
+            for (player, rack) in (0u8..).zip(&pos.racks) {
+                key ^= rack_key(player, rack);
+            }
+            for (at, &tile) in pos.order_left().iter().enumerate() {
+                key ^= zobrist(ORDER_KEYS | ((at as u64) << 8) | u64::from(tile));
+            }
+        }
+        zobrist(key)
+    }
+
+    // whether the results of every order of the node with this key are kept,
+    // then written to res
+    fn reply_kept(
+        &mut self,
+        key: u64,
+        res: &mut [[(u8, i32); REPLY_MODELS]],
+        asks: ReplyAsks,
+    ) -> bool {
+        let orders = res.len() as u64;
+        let found = self.valued.read(key, |shard| {
+            (0..orders)
+                .map(|j| shard.replies.get(zobrist(key ^ j)).cloned())
+                .collect::<Option<Vec<_>>>()
+        });
+        let Some(found) = found else {
+            return false;
+        };
+        for (into, replied) in res.iter_mut().zip(found) {
+            self.exact &= replied.exact;
+            for model in 0..REPLY_MODELS {
+                if asks[model].is_some() {
+                    into[model] = replied.res[model];
+                }
+            }
+        }
+        true
     }
 
     // a node as one apart from its caller
