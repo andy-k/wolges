@@ -9691,6 +9691,7 @@ where
         let PegBagProgress {
             position,
             splits,
+            deals: _,
             moves_at,
             part: _,
             estimates: _,
@@ -10725,6 +10726,7 @@ where
 {
     position: PegBagPosition,
     splits: Vec<(Vec<u8>, Vec<u8>, BigInt)>,
+    deals: BigInt,                // the splits' own, together
     moves_at: (Vec<u8>, Vec<u8>), // the whole's first split, for root moves
     part: (usize, usize),
     estimates: bool,
@@ -10910,6 +10912,7 @@ where
         }
         Ok(Some(Self {
             position,
+            deals: deals_in(&splits),
             splits,
             moves_at,
             part,
@@ -10968,6 +10971,7 @@ where
         let Self {
             position: was_position,
             splits,
+            deals,
             moves_at,
             part: was_part,
             estimates: was_estimates,
@@ -10995,6 +10999,7 @@ where
             moves_at,
             split_lists,
         )?;
+        *deals = deals_in(splits);
         let tiles = game_config.alphabet().len() as usize;
         if arenas.first().is_some_and(|arena| arena.tiles != tiles) {
             arenas.clear();
@@ -11217,7 +11222,7 @@ where
     // the splits each move is valued over, and the deals giving them
     #[inline(always)]
     pub fn splits(&self) -> (usize, BigInt) {
-        (self.splits.len(), deals_in(&self.splits))
+        (self.splits.len(), self.deals.clone())
     }
 
     // the pass under way: the moves it has valued, of all it values; none
