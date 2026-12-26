@@ -15,7 +15,7 @@ use wolges::infer::{
 use wolges::simmer::CopyState;
 use wolges::{
     alphabet, bites, census, equity, error, fash, game_config, game_state, klv, kwg, move_filter,
-    move_picker, movegen, play_scorer, text,
+    move_picker, movegen, parallelism, play_scorer, text,
 };
 
 use wolges::game_args;
@@ -347,7 +347,7 @@ impl clap::CommandFactory for Cli {
                     .value_name("THREADS")
                     .value_parser(clap::value_parser!(i64))
                     .allow_negative_numbers(true)
-                    .help(wolges::parallelism::THREADS_HELP),
+                    .help(parallelism::THREADS_HELP),
             );
         let command = <Task as clap::Subcommand>::augment_subcommands(command)
             .subcommand_required(true)
@@ -475,10 +475,9 @@ fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
     let t0 = std::time::Instant::now();
     let game_config = cli.game.make_game_config()?;
-    let threads = cli.threads.map_or_else(
-        wolges::parallelism::available,
-        wolges::parallelism::requested,
-    );
+    let threads = cli
+        .threads
+        .map_or_else(parallelism::available, parallelism::requested);
     run(cli.task, game_config, threads, cli.kbwg)?;
     writeln!(boxed_stdout_or_stderr(), "time taken: {:?}", t0.elapsed())?;
     Ok(())
@@ -838,12 +837,12 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     let t0 = std::time::Instant::now();
     // by list: its half wins (a win counts two, a tie one) and its games
     let results = std::thread::scope(|s| -> error::Returns<Vec<(u64, u64)>> {
-        let mut handles = Vec::new();
-        for _ in 0..threads {
+        let handles = parallelism::start(threads, || {
             let (game_config, klv, lists) = (&game_config, &klv, &lists);
             let (claimed, finished, reported_secs) = (&claimed, &finished, &reported_secs);
             let seed = seed.clone();
-            handles.push(s.spawn(move || -> error::Returns<Vec<(u64, u64)>> {
+            std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<Vec<(u64, u64)>> {
+                    let claims = parallelism::Claims { next: claimed, end: num_tasks };
                     let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
                     // the side that knows every word plays only its top plays
                     let mut top_generator = BulkGenerator::new(game_config, false);
@@ -854,11 +853,7 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     let mut final_scores = vec![0i32; game_config.num_players() as usize];
                     let mut results = vec![(0u64, 0u64); lists.len()];
                     let graphs = vocab;
-                    loop {
-                        let task = claimed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if task >= num_tasks {
-                            break;
-                        }
+                    while let Some(task) = claims.next() {
                         let (list, pair) = ((task / num_pairs) as usize, task % num_pairs);
                         let known = &lists[list].2;
                         let mut rng = GameRng::from_stream(&seed, pair);
@@ -952,11 +947,10 @@ fn study_results<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         }
                     }
                     Ok(results)
-                }));
-        }
+                })
+        })?;
         let mut all = vec![(0u64, 0u64); lists.len()];
-        for handle in handles {
-            let results = handle.join().map_err(|_| "a study thread panicked")??;
+        for results in parallelism::joined(handles)? {
             for (all, part) in all.iter_mut().zip(results) {
                 all.0 += part.0;
                 all.1 += part.1;
@@ -1390,8 +1384,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
     let tick = std::sync::atomic::AtomicU64::new(0);
     let weighed = std::sync::atomic::AtomicU64::new(0);
     let (mut moves, buckets) = std::thread::scope(|s| -> error::Returns<FitMoves> {
-        let mut thread_handles = Vec::new();
-        for _ in 0..threads {
+        let thread_handles = parallelism::start(threads, || {
             let game_config = &game_config;
             let klv = &klv;
             let claimed_games = &claimed_games;
@@ -1405,7 +1398,8 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
             let dyn_ref = dyn_ref.clone();
             let mover = mover.clone();
             let seed = seed.clone();
-            thread_handles.push(s.spawn(move || -> error::Returns<FitMoves> {
+            std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<FitMoves> {
+                let claims = parallelism::Claims { next: claimed_games, end: num_games };
                 let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
                 // the watcher's and the hasty mover's moves, only their top
                 // plays
@@ -1453,11 +1447,7 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                 let mut pool = Vec::new();
                 let mut play = None::<movegen::Play>;
                 let graphs = vocab;
-                loop {
-                    let game_idx = claimed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if game_idx >= num_games {
-                        break;
-                    }
+                while let Some(game_idx) = claims.next() {
                     let mut rng = GameRng::from_stream(&seed, game_idx);
                     game_state.reset_and_draw_tiles(game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
@@ -1627,12 +1617,11 @@ fn infer_fit<N: kwg::Node + Sync + Send + 'static, L: kwg::Node + Sync + Send + 
                     finished_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 Ok((out, buckets))
-            }));
-        }
+            })
+        })?;
         let mut moves = Vec::new();
         let mut all_buckets = Vec::new();
-        for handle in thread_handles {
-            let (theirs, buckets) = handle.join().map_err(|_| "a fit thread panicked")??;
+        for (theirs, buckets) in parallelism::joined(thread_handles)? {
             let base = all_buckets.len();
             moves.extend(theirs.into_iter().map(|m| FitMove {
                 buckets: (base + m.buckets.0, base + m.buckets.1),
@@ -1812,13 +1801,13 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
     type Position = ((u64, u32), usize, usize);
     let (mut positions, all_cands) = std::thread::scope(
         |s| -> error::Returns<(Vec<Position>, Vec<Candidate>)> {
-            let mut thread_handles = Vec::new();
-            for _ in 0..threads {
+            let thread_handles = parallelism::start(threads, || {
                 let (game_config, klv, claimed_games) = (&game_config, &klv, &claimed_games);
                 let (lat, leave, no_leave, ln_binom) = (&lat, &leave, &no_leave, &ln_binom);
                 let (tick, weighed) = (&tick, &weighed);
                 let seed = seed.clone();
-                thread_handles.push(s.spawn(move || -> error::Returns<(Vec<Position>, Vec<Candidate>)> {
+                std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<(Vec<Position>, Vec<Candidate>)> {
+                let claims = parallelism::Claims { next: claimed_games, end: num_games };
                 let mut move_generator = movegen::KurniaMoveGenerator::new(game_config);
                 let mut sheet_generator = movegen::KurniaMoveGenerator::new(game_config);
                 let mut scratch = OpennessScratch::default();
@@ -1830,11 +1819,7 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                 let mut out = Vec::new();
                 let mut cands = Vec::new();
                 let graphs = vocab;
-                loop {
-                    let game_idx = claimed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if game_idx >= num_games {
-                        break;
-                    }
+                while let Some(game_idx) = claims.next() {
                     let mut rng = GameRng::from_stream(&seed, game_idx);
                     game_state.reset_and_draw_tiles(game_config, &mut rng);
                     // who goes first, drawn from the game's own stream, as
@@ -1932,13 +1917,11 @@ fn openness_moves<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     }
                 }
                 Ok((out, cands))
-            }));
-            }
+            })
+            })?;
             let mut positions = Vec::new();
             let mut all_cands = Vec::new();
-            for handle in thread_handles {
-                let (theirs, cands) =
-                    handle.join().map_err(|_| "an openness thread panicked")??;
+            for (theirs, cands) in parallelism::joined(thread_handles)? {
                 let base = all_cands.len();
                 positions.extend(
                     (theirs.into_iter()).map(|(at, start, end)| (at, base + start, base + end)),
@@ -2501,13 +2484,13 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         .collect::<Vec<_>>();
     let seed = seed.clone();
     std::thread::scope(|s| -> error::Returns<()> {
-        let mut thread_handles = Vec::new();
-        for _ in 0..threads {
+        let thread_handles = parallelism::start(threads, || {
             let tables = (&game_config, vocab, &klv);
             let (claimed, tick, weighed, columns) = (&claimed, &tick, &weighed, &columns);
             let sums = &sums;
             let seed = seed.clone();
-            thread_handles.push(s.spawn(move || -> error::Returns<()> {
+            std::thread::Builder::new().spawn_scoped(s, move || -> error::Returns<()> {
+                let claims = parallelism::Claims { next: claimed, end: total_games };
                 let (game_config, _, klv) = tables;
                 let mut candidates = movegen::KurniaMoveGenerator::new(game_config);
                 let mut game_state = game_state::GameState::new(game_config);
@@ -2527,11 +2510,7 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         };
                 let mut play = None::<movegen::Play>;
                 let graphs = vocab;
-                loop {
-                    let job = claimed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if job >= total_games {
-                        break;
-                    }
+                while let Some(job) = claims.next() {
                     let (seed_at, game) = (job / num_games, job % num_games);
                     let mut rng = GameRng::from_stream(&seed.wrapping_add(seed_at), game);
                     game_state.reset_and_draw_tiles_double_ended(game_config, &mut rng);
@@ -2592,13 +2571,9 @@ fn positional_fit<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                     }
                 }
                 Ok(())
-            }));
-        }
-        for handle in thread_handles {
-            handle
-                .join()
-                .map_err(|_| "a positional-fit thread panicked")??;
-        }
+            })
+        })?;
+        parallelism::joined(thread_handles)?;
         Ok(())
     })?;
     let sums = (sums.into_iter())
