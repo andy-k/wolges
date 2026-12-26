@@ -86,7 +86,7 @@ pub fn unseen_after(unseen: &mut [u8], play: &movegen::Play, challenged_off: boo
 }
 
 // the ways to choose k of n, as a float
-pub(crate) fn choose(n: usize, k: usize) -> f64 {
+pub fn choose(n: usize, k: usize) -> f64 {
     (0..k).fold(1.0, |ways, i| ways * (n - i) as f64 / (i + 1) as f64)
 }
 
