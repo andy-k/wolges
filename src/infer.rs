@@ -71,12 +71,29 @@ pub fn opening_adjustment(
     idx: i8,
     word: &[u8],
 ) -> error::Returns<i32> {
+    opening_adjustment_of::<play_scorer::PlayScorer>(phase, game_config, down, idx, word)
+}
+
+// the same, of a game whose placed tiles S reads
+#[inline]
+pub fn opening_adjustment_of<S: play_scorer::Scores>(
+    phase: BoardPhase,
+    game_config: &game_config::GameConfig,
+    down: bool,
+    idx: i8,
+    word: &[u8],
+) -> error::Returns<i32> {
     if phase != BoardPhase::Opening {
         return Ok(0);
     }
     let alphabet = game_config.alphabet();
     let hotspots = game_config.board_layout().danger_stars(down);
     let from = usize::try_from(idx)?;
+    // a blank by what it stands for
+    let is_vowel = |tile: u8| match tile & 0x80 {
+        0 => alphabet.is_vowel(S::held_tile(tile)),
+        _ => alphabet.is_vowel(tile),
+    };
     let danger = hotspots
         .get(from..)
         .and_then(|tail| tail.get(..word.len()))
@@ -85,7 +102,7 @@ pub fn opening_adjustment(
         * word
             .iter()
             .zip(danger)
-            .filter(|&(&tile, &danger)| danger && tile != 0 && alphabet.is_vowel(tile))
+            .filter(|&(&tile, &danger)| danger && tile != 0 && is_vowel(tile))
             .count() as i32))
 }
 
@@ -968,7 +985,7 @@ pub fn move_tiles_and_value<S: play_scorer::Scores, N: kwg::Node, L: kwg::Node>(
             (
                 None,
                 scorer.compute_score(board_snapshot, play)
-                    + opening_adjustment(phase, game_config, *down, *idx, word)?,
+                    + opening_adjustment_of::<S>(phase, game_config, *down, *idx, word)?,
             )
         }
     })
