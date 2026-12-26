@@ -12338,7 +12338,7 @@ pub trait Moves: Sized + Send + 'static {
 
 // a rack's best move, by the fastest walk a game has, for a program that asks
 // for it over and over: the move gen_best gives for the same params, max_gen 1
-pub trait BestMove<M: Moves>: Sized {
+pub trait BestMove<M: Moves>: Sized + Send {
     fn new(game_config: &game_config::GameConfig, lean: bool) -> Self;
 
     // the generator itself
