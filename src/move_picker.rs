@@ -58,6 +58,30 @@ impl Candidate {
     }
 
     #[inline(always)]
+    fn standing(&self, running: bool) -> sim::SimState {
+        match (running, self.paused) {
+            (true, _) => sim::SimState::Running,
+            (false, true) => sim::SimState::Paused,
+            (false, false) => sim::SimState::Pruned,
+        }
+    }
+
+    #[inline(always)]
+    fn sit_out<const OBSERVE: bool>(&mut self, iters_done: u64, random: bool) {
+        let len = (iters_done + 1).saturating_sub(self.first_iter) as usize;
+        let len = len.max(self.objectives.len());
+        self.objectives.resize(len, f64::NAN);
+        if OBSERVE {
+            self.wins.resize(len, f64::NAN);
+            self.equities.resize(len, f64::NAN);
+            if random {
+                self.random_wins.resize(len, f64::NAN);
+                self.random_equities.resize(len, f64::NAN);
+            }
+        }
+    }
+
+    #[inline(always)]
     fn take_plies(
         &mut self,
         (points, leaves): (f64, f64),
@@ -2013,20 +2037,7 @@ where
     pub fn readmit_with_history(&mut self, stream_id: u64) -> bool {
         if let Some(pos) = self.retired.iter().position(|c| c.stream_id == stream_id) {
             let mut candidate = self.retired.swap_remove(pos);
-            // the iterations it sat out
-            let next = candidate.first_iter + candidate.objectives.len() as u64;
-            for _ in next..=self.iters_done {
-                candidate.objectives.push(f64::NAN);
-            }
-            if OBSERVE {
-                let len = candidate.objectives.len();
-                candidate.wins.resize(len, f64::NAN);
-                candidate.equities.resize(len, f64::NAN);
-                if self.random.is_some() {
-                    candidate.random_wins.resize(len, f64::NAN);
-                    candidate.random_equities.resize(len, f64::NAN);
-                }
-            }
+            candidate.sit_out::<OBSERVE>(self.iters_done, self.random.is_some());
             self.candidates.push(candidate);
             true
         } else {
@@ -4770,70 +4781,95 @@ where
         }
     }
 
+    // sorts streams; one not in the sim is left out; in a caller's sim, one
+    // resumed takes its place by when it joined
+    #[inline]
+    pub fn change_streams(&mut self, change: &sim::SimChange, streams: &mut [u64]) {
+        streams.sort_unstable();
+        let is_given = |c: &Candidate| streams.binary_search(&c.stream_id).is_ok();
+        match change {
+            sim::SimChange::Add => {}
+            sim::SimChange::Remove => {
+                let gone = (self.candidates.extract_if(.., |c| is_given(c)))
+                    .chain(self.retired.extract_if(.., |c| is_given(c)));
+                for candidate in gone {
+                    let mut objectives = candidate.objectives;
+                    objectives.clear();
+                    self.spare_objectives.push(objectives);
+                }
+            }
+            sim::SimChange::Pause => {
+                (self.retired).extend(self.candidates.extract_if(.., |c| is_given(c)));
+                for candidate in self.retired.iter_mut().filter(|c| is_given(c)) {
+                    candidate.paused = true;
+                }
+            }
+            sim::SimChange::Resume | sim::SimChange::Pin => {
+                let pin = matches!(change, sim::SimChange::Pin);
+                let from = self.candidates.len();
+                (self.candidates)
+                    .extend((self.retired).extract_if(.., |c| is_given(c) && !(pin && c.paused)));
+                let random = self.random.is_some();
+                for candidate in &mut self.candidates[from..] {
+                    candidate.sit_out::<OBSERVE>(self.iters_done, random);
+                    candidate.paused = false;
+                }
+                if self.open {
+                    self.candidates.sort_unstable_by_key(|c| c.stream_id);
+                }
+                if pin {
+                    let all = self.candidates.iter_mut().chain(&mut self.retired);
+                    for candidate in all.filter(|c| is_given(c)) {
+                        candidate.pinned = true;
+                    }
+                }
+            }
+            sim::SimChange::Unpin => {
+                let all = self.candidates.iter_mut().chain(&mut self.retired);
+                for candidate in all.filter(|c| is_given(c)) {
+                    candidate.pinned = false;
+                }
+            }
+        }
+    }
+
+    // none for a stream not in the sim
+    #[inline(always)]
+    fn is_in(&self, stream_id: u64) -> Option<bool> {
+        if self.active_stream_ids().any(|id| id == stream_id) {
+            Some(true)
+        } else {
+            (self.retired_stream_ids())
+                .any(|id| id == stream_id)
+                .then_some(false)
+        }
+    }
+
     // the candidate of a stream held out by the caller, its rollouts kept;
     // false for one already out or none
     #[inline]
     pub fn pause_stream(&mut self, stream_id: u64) -> bool {
-        match self
-            .candidates
-            .iter()
-            .position(|c| c.stream_id == stream_id)
-        {
-            Some(at) => {
-                let mut candidate = self.candidates.remove(at);
-                candidate.paused = true;
-                self.retired.push(candidate);
-                true
-            }
-            None => match (self.retired.iter_mut()).find(|c| c.stream_id == stream_id) {
-                Some(candidate) => {
-                    candidate.paused = true;
-                    false
-                }
-                None => false,
-            },
-        }
+        let was_in = self.is_in(stream_id);
+        self.change_streams(&sim::SimChange::Pause, &mut [stream_id]);
+        was_in == Some(true)
     }
 
     // the candidate of a stream rolled out again from the next iteration on,
     // its rollouts kept; in a caller's sim, in its place among the candidates
-    // by when it joined
+    // by when it joined; false for one in already or none
     #[inline]
     pub fn resume_stream(&mut self, stream_id: u64) -> bool {
-        if !self.readmit_with_history(stream_id) {
-            return false;
-        }
-        if let Some(mut candidate) = self.candidates.pop() {
-            candidate.paused = false;
-            let at = if self.open {
-                (self.candidates.iter()).position(|c| c.stream_id > stream_id)
-            } else {
-                None
-            };
-            self.candidates
-                .insert(at.unwrap_or(self.candidates.len()), candidate);
-        }
-        true
+        let was_in = self.is_in(stream_id);
+        self.change_streams(&sim::SimChange::Resume, &mut [stream_id]);
+        was_in == Some(false)
     }
 
     // the candidate of a stream gone, its rollouts forgotten
     #[inline]
     pub fn remove_stream(&mut self, stream_id: u64) -> bool {
-        let candidate = match self
-            .candidates
-            .iter()
-            .position(|c| c.stream_id == stream_id)
-        {
-            Some(at) => self.candidates.remove(at),
-            None => match self.retired.iter().position(|c| c.stream_id == stream_id) {
-                Some(at) => self.retired.remove(at),
-                None => return false,
-            },
-        };
-        let mut objectives = candidate.objectives;
-        objectives.clear();
-        self.spare_objectives.push(objectives);
-        true
+        let was_in = self.is_in(stream_id);
+        self.change_streams(&sim::SimChange::Remove, &mut [stream_id]);
+        was_in.is_some()
     }
 
     // the candidate of a stream retired again for its results; false for a
@@ -4847,6 +4883,22 @@ where
             }
             None => false,
         }
+    }
+
+    // the first to join if there are more
+    #[inline]
+    pub fn find_candidate(
+        &self,
+        plays: &[movegen::ValuedMove],
+        (play, challenged_off): (&movegen::Play, bool),
+    ) -> Option<(u64, sim::SimState)> {
+        let running = self.candidates.iter().map(|c| (c, true));
+        (running.chain(self.retired.iter().map(|c| (c, false))))
+            .filter(|(c, _)| {
+                c.challenged_off == challenged_off && plays[c.play_index].play == *play
+            })
+            .min_by_key(|(c, _)| c.stream_id)
+            .map(|(c, running)| (c.stream_id, c.standing(running)))
     }
 
     // the candidates of a caller's sim in the order they joined, each with its
@@ -4875,11 +4927,7 @@ where
                 play: &valued.play,
                 challenged_off: c.challenged_off,
                 static_equity: f64::from(valued.equity.raw()) / f64::from(equity::SCALE),
-                state: match (running, c.paused) {
-                    (true, _) => sim::SimState::Running,
-                    (false, true) => sim::SimState::Paused,
-                    (false, false) => sim::SimState::Pruned,
-                },
+                state: c.standing(running),
                 pinned: c.pinned,
                 first_iter: c.first_iter,
                 wins: &c.wins,

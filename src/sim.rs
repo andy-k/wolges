@@ -464,84 +464,88 @@ where
         (self.engine).sim_candidates(&self.plays, &mut self.order)
     }
 
+    #[inline]
+    pub fn find(&self, held: &HeldPlay) -> Option<(u64, SimState)> {
+        (self.engine).find_candidate(&self.plays, (&held.play, held.challenged_off))
+    }
+
     // the change to the candidate of the play held, if it is one (one added
     // already in stays as it stands); where it stood before, "absent" if it
     // was none
     pub fn change(&mut self, change: SimChange, held: &HeldPlay) -> &'static str {
-        let found = self
-            .candidates()
-            .enumerate()
-            .find(|(_, c)| held.is(c))
-            .map(|(at, c)| (at, c.state.name()));
-        let was = found.map_or("absent", |(_, was)| was);
-        self.change_at(
-            change,
-            found.map(|(at, _)| at),
-            None,
-            (&held.play, held.challenged_off, held.static_equity),
-        );
+        let (stream, was) = match self.find(held) {
+            Some((stream, state)) => (Some(stream), state.name()),
+            None => (None, "absent"),
+        };
+        let play = (&held.play, held.challenged_off, held.static_equity);
+        self.change_at(change, stream, None, play);
         was
     }
 
-    // the change to the candidate at (in the order they joined), if any, or
-    // else to a play not yet one, with its id
+    // the change to the candidate of a stream, if any, or else to a play not
+    // yet one, with its id
     pub fn change_at(
         &mut self,
         change: SimChange,
-        at: Option<usize>,
+        stream: Option<u64>,
+        id: Option<u32>,
+        play: (&movegen::Play, bool, f64),
+    ) {
+        match (stream, &change) {
+            (Some(stream), _) => self.change_all(&change, &mut [stream]),
+            (None, SimChange::Add) => {
+                self.add(id, play, false);
+            }
+            (None, SimChange::Pin) => {
+                self.add(id, play, true);
+            }
+            (None, _) => self.engine.drop_midway(),
+        }
+    }
+
+    // sorts streams
+    pub fn change_all(&mut self, change: &SimChange, streams: &mut [u64]) {
+        self.engine.drop_midway();
+        self.engine.change_streams(change, streams);
+    }
+
+    #[inline]
+    pub fn give_id(&mut self, stream: u64, id: u32) {
+        self.engine.give_id(stream, Some(id));
+    }
+
+    // its stream, rolled out from the next iteration on
+    pub fn add(
+        &mut self,
         id: Option<u32>,
         (play, challenged_off, static_equity): (&movegen::Play, bool, f64),
-    ) {
-        let stream = at.and_then(|at| self.candidates().nth(at).map(|c| (c.stream_id, c.state)));
+        pinned: bool,
+    ) -> u64 {
         let engine = &mut self.engine;
         engine.drop_midway();
-        match (change, stream) {
-            (change @ (SimChange::Add | SimChange::Pin), None) => {
-                let index = self.plays.len();
-                let equity = (static_equity * equity::SCALE as f64).round() as i32;
-                self.plays.push(movegen::ValuedMove {
-                    equity: equity::Equity::new(equity),
-                    play: play.clone(),
-                });
-                let stream = if challenged_off {
-                    engine.add_challenged_off_play(index)
-                } else {
-                    engine.add_play(index)
-                };
-                engine.give_id(stream, id);
-                engine.give_lead(
-                    stream,
-                    match play {
-                        movegen::Play::Place { score, .. } if !challenged_off => {
-                            f64::from(score.raw())
-                        }
-                        _ => 0.0,
-                    },
-                );
-                if matches!(change, SimChange::Pin) {
-                    engine.pin_stream(stream);
-                }
-            }
-            (SimChange::Remove, Some((stream, _))) => {
-                engine.remove_stream(stream);
-            }
-            (SimChange::Pause, Some((stream, _))) => {
-                engine.pause_stream(stream);
-            }
-            (SimChange::Resume, Some((stream, _))) => {
-                engine.resume_stream(stream);
-            }
-            (SimChange::Pin, Some((stream, state))) => {
-                if matches!(state, SimState::Pruned) {
-                    engine.resume_stream(stream);
-                }
-                engine.pin_stream(stream);
-            }
-            (SimChange::Unpin, Some((stream, _))) => {
-                engine.unpin_stream(stream);
-            }
-            _ => {}
+        let index = self.plays.len();
+        let equity = (static_equity * equity::SCALE as f64).round() as i32;
+        self.plays.push(movegen::ValuedMove {
+            equity: equity::Equity::new(equity),
+            play: play.clone(),
+        });
+        let stream = if challenged_off {
+            engine.add_challenged_off_play(index)
+        } else {
+            engine.add_play(index)
+        };
+        engine.give_id(stream, id);
+        engine.give_lead(
+            stream,
+            match play {
+                movegen::Play::Place { score, .. } if !challenged_off => f64::from(score.raw()),
+                _ => 0.0,
+            },
+        );
+        if pinned {
+            engine.pin_stream(stream);
         }
+        stream
     }
 
     // up to max iterations, until stop says so before a look (on one thread,
