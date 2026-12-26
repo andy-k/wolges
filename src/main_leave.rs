@@ -1602,6 +1602,23 @@ fn lock_even_if_poisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuar
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+// each failure is written as its thread is joined
+fn first_failure(
+    threads: Vec<std::thread::ScopedJoinHandle<'_, error::Returns<()>>>,
+) -> Option<error::BoxAnyError> {
+    let mut failure = None;
+    for thread in threads {
+        let e = match thread.join() {
+            Ok(Ok(())) => continue,
+            Ok(Err(e)) => e,
+            Err(_) => "a thread panicked".into(),
+        };
+        writeln!(boxed_stdout_or_stderr(), "{e}").ok();
+        failure = failure.or(Some(e));
+    }
+    failure
+}
+
 #[inline]
 fn generate_autoplay_logs<
     const WRITE_LOGS: bool,
@@ -2356,17 +2373,7 @@ fn generate_autoplay_logs<
             }));
         }
 
-        let mut failure = None;
-        for thread in threads {
-            let e = match thread.join() {
-                Ok(Ok(())) => continue,
-                Ok(Err(e)) => e,
-                Err(_) => "a thread panicked".into(),
-            };
-            writeln!(boxed_stdout_or_stderr(), "{e}").ok();
-            failure = failure.or(Some(e));
-        }
-        failure
+        first_failure(threads)
     });
 
     if SUMMARIZE {
@@ -2519,12 +2526,13 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
     };
     let mut full_rack_tally = vec![0u8; alphabet_freqs.len()];
     let mut forced_exchange_buffer = Vec::with_capacity(rack_size as usize);
+    let mut failure = None;
     for round in 0u64.. {
         let forcing = round > 0;
         let forced_racks = &forced;
         let forced_cursor = &forced_next;
         let seed = seed.clone();
-        std::thread::scope(|s| -> error::Returns<()> {
+        failure = std::thread::scope(|s| {
             let mut threads = vec![];
             for _ in 0..num_threads {
                 let game_config = std::sync::Arc::clone(&game_config);
@@ -2552,7 +2560,10 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                     let mut rack_tally = vec![0u8; num_letters];
                     let mut unseen_pool = Vec::<u8>::new();
                     let mut exchange_buffer = Vec::with_capacity(rack_size as usize);
-                    let mut thread_map = fash::MyHashMap::<bites::Bites, RackSum>::default();
+                    let mut worker = GillesWorker {
+                        full_rack_map: fash::MyHashMap::default(),
+                        mutexed: &mutexed,
+                    };
                     let mut final_scores = vec![0; game_config.num_players() as usize];
 
                     let ln_fact = {
@@ -2631,7 +2642,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                     )?;
                                     let millipoints =
                                         i64::from(move_generator.plays()[0].equity.raw());
-                                    pool_one(&mut thread_map, rack, millipoints);
+                                    pool_one(&mut worker.full_rack_map, rack, millipoints);
                                     completed_samples
                                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                 }
@@ -2682,7 +2693,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                                     );
                                     rack_tally.clone_from(&best_group_tally);
                                     let move_generator = &mut move_generator;
-                                    let thread_map = &mut thread_map;
+                                    let thread_map = &mut worker.full_rack_map;
                                     let completed_samples = &completed_samples;
                                     let mut failure = None;
                                     generate_exchanges(&mut ExchangeEnv {
@@ -2755,7 +2766,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                         completed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
                         let elapsed = t0.elapsed().as_secs();
-                        let mut tick = mutexed_tick.lock().unwrap();
+                        let mut tick = lock_even_if_poisoned(&mutexed_tick);
                         if !quiet && tick.update(elapsed) {
                             let games = completed_games.load(std::sync::atomic::Ordering::Relaxed);
                             let samples =
@@ -2770,27 +2781,16 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                         .ok();
                         }
                     }
-
-                    let mut g = mutexed.lock().unwrap();
-                    merge_rack_map(&mut g.full_rack_map, &mut thread_map);
                     Ok(())
                 }));
             }
-            for thread in threads {
-                match thread.join() {
-                    Ok(done) => done?,
-                    Err(_) => {
-                        writeln!(boxed_stdout_or_stderr(), "a thread panicked").ok();
-                    }
-                }
-            }
-            Ok(())
-        })?;
-        if min_samples == 0 {
+            first_failure(threads)
+        });
+        if min_samples == 0 || failure.is_some() {
             break;
         }
         let deficit = recompute_undersampled_racks(
-            &mutexed.lock().unwrap().full_rack_map,
+            &lock_even_if_poisoned(&mutexed).full_rack_map,
             &mut forced,
             RecomputeScratch {
                 full_rack_tally: &mut full_rack_tally,
@@ -2827,7 +2827,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         )?;
     }
 
-    let g = mutexed.lock().unwrap();
+    let g = lock_even_if_poisoned(&mutexed);
     let map = &g.full_rack_map;
     let mut total_millipoints = 0i64;
     let mut row_count = 0u64;
@@ -2865,7 +2865,7 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
         text::plural(&samples, "sample", "samples"),
     )?;
 
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 // handles the equivalent of '?', A-Z
@@ -2928,6 +2928,20 @@ fn pool_one(map: &mut fash::MyHashMap<bites::Bites, RackSum>, key: &[u8], millip
 
 struct GillesMutexed {
     full_rack_map: fash::MyHashMap<bites::Bites, RackSum>,
+}
+
+struct GillesWorker<'a> {
+    full_rack_map: fash::MyHashMap<bites::Bites, RackSum>,
+    mutexed: &'a std::sync::Mutex<GillesMutexed>,
+}
+
+impl Drop for GillesWorker<'_> {
+    fn drop(&mut self) {
+        merge_rack_map(
+            &mut lock_even_if_poisoned(self.mutexed).full_rack_map,
+            &mut self.full_rack_map,
+        );
+    }
 }
 
 #[inline]
@@ -5666,6 +5680,37 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         rack_loss: Default::default(),
         move_loss: Default::default(),
     }));
+    struct Worker<'a> {
+        full_word_map: fash::MyHashMap<bites::Bites, Cumulate>,
+        losses: Losses,
+        mutexed_stuffs: &'a std::sync::Mutex<MutexedStuffs>,
+    }
+    impl Drop for Worker<'_> {
+        fn drop(&mut self) {
+            let stuffs = &mut *lock_even_if_poisoned(self.mutexed_stuffs);
+            for (k, thread_v) in self.full_word_map.drain() {
+                if thread_v.count > 0 {
+                    stuffs
+                        .full_word_map
+                        .entry(k)
+                        .and_modify(|v| {
+                            v.equity += thread_v.equity;
+                            v.count += thread_v.count;
+                        })
+                        .or_insert(thread_v);
+                }
+            }
+            for (k, lost) in self.losses.word_loss.drain() {
+                *stuffs.word_loss.entry(k).or_default() += lost;
+            }
+            for (k, lost) in self.losses.rack_loss.drain() {
+                *stuffs.rack_loss.entry(k).or_default() += lost;
+            }
+            for (k, lost) in self.losses.move_loss.drain() {
+                *stuffs.move_loss.entry(k).or_default() += lost;
+            }
+        }
+    }
     let batch_size = num_threads as u64;
 
     let vocab = &wolges::movegen::Vocab::new(
@@ -5678,7 +5723,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         },
     )?;
 
-    std::thread::scope(|s| -> error::Returns<()> {
+    let failure = std::thread::scope(|s| {
         let mut threads = vec![];
 
         for _thread_id in 0..num_threads {
@@ -5696,9 +5741,12 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                 let mut game_state = game_state::GameState::new(&game_config);
                 let mut final_scores = vec![0; game_config.num_players() as usize];
                 let mut num_batched_games_here = 0;
-                let mut thread_full_word_map = fash::MyHashMap::<bites::Bites, Cumulate>::default();
                 let mut vec_played = Vec::<(bites::Bites, usize)>::new();
-                let mut losses = Losses::new(&game_config);
+                let mut worker = Worker {
+                    full_word_map: fash::MyHashMap::default(),
+                    losses: Losses::new(&game_config),
+                    mutexed_stuffs: &mutexed_stuffs,
+                };
                 loop {
                     let num_prior_games =
                         num_processed_games.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -5733,22 +5781,23 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                                 pass_policy: movegen::PassPolicy::OnlyWhenForced,
                                 dynamic_leaves: None,
                             };
-                            let play = losses.play_turn(&params)?;
+                            let play = worker.losses.play_turn(&params)?;
 
                             // each word a tied top play formed, with the play
                             // (playing the same word as main+hook or hook+hook
                             // counts once)
                             vec_played.clear();
-                            for (at, words) in losses.tied.iter().enumerate() {
+                            for (at, words) in worker.losses.tied.iter().enumerate() {
                                 vec_played.extend(words.iter().map(|word| (word.clone(), at)));
                             }
                             vec_played.sort_unstable();
 
-                            let multiplier = (losses.tied.len() as f64).recip();
+                            let multiplier = (worker.losses.tied.len() as f64).recip();
                             for same_words in vec_played.chunk_by(|a, b| a.0 == b.0) {
                                 let occurrence = same_words.len() as f64 * multiplier;
 
-                                thread_full_word_map
+                                worker
+                                    .full_word_map
                                     .entry(same_words[0].0[..].into())
                                     .and_modify(|e| {
                                         e.equity += occurrence;
@@ -5762,7 +5811,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
 
                             // the move losses, by the words each tied top play
                             // formed
-                            losses.add_moves(&params)?;
+                            worker.losses.add_moves(&params)?;
 
                             game_state.play(&game_config, &mut rng, &play)?;
 
@@ -5792,7 +5841,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                                 num_batched_games_here = 0;
                                 let elapsed_time_secs = t0.elapsed().as_secs();
                                 let tick_changed = {
-                                    let mut mutex_guard = mutexed_stuffs.lock().unwrap();
+                                    let mut mutex_guard = lock_even_if_poisoned(&mutexed_stuffs);
                                     mutex_guard.tick_periods.update(elapsed_time_secs)
                                 };
                                 if !quiet && tick_changed {
@@ -5810,47 +5859,15 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
                         game_state.next_turn()?;
                     }
                 }
-
-                let mut mutex_guard = mutexed_stuffs.lock().unwrap();
-
-                for (k, thread_v) in thread_full_word_map.into_iter() {
-                    if thread_v.count > 0 {
-                        mutex_guard
-                            .full_word_map
-                            .entry(k)
-                            .and_modify(|v| {
-                                v.equity += thread_v.equity;
-                                v.count += thread_v.count;
-                            })
-                            .or_insert(thread_v);
-                    }
-                }
-                for (k, lost) in losses.word_loss {
-                    *mutex_guard.word_loss.entry(k).or_default() += lost;
-                }
-                for (k, lost) in losses.rack_loss {
-                    *mutex_guard.rack_loss.entry(k).or_default() += lost;
-                }
-                for (k, lost) in losses.move_loss {
-                    *mutex_guard.move_loss.entry(k).or_default() += lost;
-                }
                 Ok(())
             }));
         }
 
-        for thread in threads {
-            match thread.join() {
-                Ok(done) => done?,
-                Err(_) => {
-                    writeln!(boxed_stdout_or_stderr(), "a thread panicked").ok();
-                }
-            }
-        }
-        Ok(())
-    })?;
+        first_failure(threads)
+    });
 
     {
-        let mutex_guard = mutexed_stuffs.lock().unwrap();
+        let mutex_guard = lock_even_if_poisoned(&mutexed_stuffs);
         let full_word_map = &mutex_guard.full_word_map;
 
         let mut total_equity = 0.0;
@@ -5928,7 +5945,7 @@ fn discover_playability<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Send>(
         text::plural(&moves, "move", "moves")
     )?;
 
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 struct GameStats {
