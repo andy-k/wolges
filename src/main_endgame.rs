@@ -314,7 +314,7 @@ impl Question {
         }
         let board_tiles = game_state
             .board_tiles
-            .chunks_exact(dim.rows as usize)
+            .chunks_exact(dim.cols as usize)
             .map(|row| {
                 row.iter()
                     .map(|&x| {
@@ -359,7 +359,7 @@ impl Question {
         let mut fen_parser = display::BoardFenParser::new(alphabet, board_layout);
         let parsed_fen = fen_parser.parse(fen_str)?;
         let board_tiles = parsed_fen
-            .chunks_exact(dim.rows as usize)
+            .chunks_exact(dim.cols as usize)
             .map(|row| {
                 row.iter()
                     .map(|&x| {
