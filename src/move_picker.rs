@@ -960,7 +960,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         &self,
         simmer: &mut simmer::Simmer<R, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
         pristine: &game_state::GameState,
-        play: &movegen::Play,
+        play: (&movegen::Play, bool),
         late: Option<&movegen::Vocab<kwg::Node24>>,
         mut theirs: Option<&mut Theirs<N, G, JUMPS, ANY_SIDE>>,
     ) -> error::Returns<()>
@@ -972,16 +972,16 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         simmer.value_every_deal(self.game_config, pristine, play, |simmer| {
             self.roll::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                 simmer,
-                (play, false),
+                play,
                 late,
                 theirs.as_deref_mut(),
             )
         })
     }
 
-    // a play emptying the bag, valued over every deal once, takes that value
-    // each iteration; false where stopped, stop not asked before the run's
-    // first rollout (rolled_any)
+    // a play valued over every deal once takes that value each iteration;
+    // false where stopped, stop not asked before the run's first rollout
+    // (rolled_any)
     #[inline(always)]
     fn value_plays<
         'p,
@@ -1006,8 +1006,8 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
         endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
     {
         for (play, challenged_off) in plays {
-            if !challenged_off
-                && simmer::may_empty(pristine, play)
+            let play = (play, challenged_off);
+            if simmer.is_valued(self.game_config, pristine, play)
                 && simmer.exact_row(play).is_none()
             {
                 if *rolled_any && stop() {
@@ -1134,7 +1134,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
     {
         let mut rolled_any = false;
         let late = if theirs.is_some() { None } else { late };
-        let exact = simmer.exact_emptying();
+        let exact = simmer.values_deals();
         if exact {
             if !self.value_plays::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                 simmer,
@@ -1167,10 +1167,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
             self.draw_iteration(simmer, pristine, sim_iter)?;
         }
         for (play, challenged_off) in plays.clone().skip(rolled) {
-            if exact
-                && !challenged_off
-                && let Some(Some(row)) = simmer.exact_row(play)
-            {
+            if exact && let Some(Some(row)) = simmer.exact_row((play, challenged_off)) {
                 rows.objective.push(row.objective);
                 if OBSERVE || self.to_win {
                     rows.equity.push(row.equity);
@@ -1230,30 +1227,28 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
             self.draw_iteration(simmer, &arm.pristine, sim_iter)?;
         }
         for (play, challenged_off) in plays.skip(random_rolled) {
-            let (win_rate, equity) = if exact
-                && !challenged_off
-                && let Some(Some(row)) = simmer.exact_row(play)
-            {
-                (row.win_rate, row.equity)
-            } else {
-                if rolled_any && stop() {
-                    *midway = Some(Midway::Random);
-                    return Ok(false);
-                }
-                rolled_any = true;
-                let (_, sim_spread, win_prob) = self
-                    .roll::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
-                        simmer,
-                        (play, challenged_off),
-                        late,
-                        theirs.as_deref_mut(),
-                    )?;
-                if simmer.paused() {
-                    *midway = Some(Midway::Random);
-                    return Ok(false);
-                }
-                (win_prob, simmer::spread_points(sim_spread))
-            };
+            let (win_rate, equity) =
+                if exact && let Some(Some(row)) = simmer.exact_row((play, challenged_off)) {
+                    (row.win_rate, row.equity)
+                } else {
+                    if rolled_any && stop() {
+                        *midway = Some(Midway::Random);
+                        return Ok(false);
+                    }
+                    rolled_any = true;
+                    let (_, sim_spread, win_prob) = self
+                        .roll::<LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                            simmer,
+                            (play, challenged_off),
+                            late,
+                            theirs.as_deref_mut(),
+                        )?;
+                    if simmer.paused() {
+                        *midway = Some(Midway::Random);
+                        return Ok(false);
+                    }
+                    (win_prob, simmer::spread_points(sim_spread))
+                };
             rows.random_win_rate.push(win_rate);
             rows.random_equity.push(equity);
         }
@@ -1628,6 +1623,7 @@ pub struct OpenRun<'a> {
     pub endgame_search: Option<simmer::EndgameSearch>,
     pub emptying_search: Option<simmer::EmptyingSearch>,
     pub exact_emptying: bool,
+    pub exact_split: usize,
     pub to_win: bool,
     pub infer_leaves: Option<&'a infer::InferLeaves>, // none: its own
     pub fresh: Option<u64>,
@@ -1646,6 +1642,7 @@ pub struct SimmerParams<'a> {
     pub endgame_search: Option<simmer::EndgameSearch>,
     pub emptying_search: Option<simmer::EmptyingSearch>,
     pub exact_emptying: bool, // simmer::RolloutPolicy's
+    pub exact_split: usize,   // the same's
     pub to_win: bool,         // wins first, then the spread
     pub infer_leaves: Option<&'a infer::InferLeaves>, // none: its own
     pub fresh: Option<u64>,   // none: every iteration decides the pick
@@ -1702,6 +1699,7 @@ where
             endgame_search,
             emptying_search,
             exact_emptying,
+            exact_split,
             to_win,
             infer_leaves,
             fresh,
@@ -1717,6 +1715,7 @@ where
             endgame_search,
             emptying_search,
             exact_emptying,
+            exact_split,
             to_win,
             infer_leaves,
             fresh,
@@ -1769,6 +1768,7 @@ where
                     endgame_search: params.endgame_search,
                     emptying_search: params.emptying_search,
                     exact_emptying: params.exact_emptying,
+                    exact_split: params.exact_split,
                 },
             ),
             num_sim_iters,
@@ -3962,7 +3962,7 @@ where
         );
         // the candidates' plays that empty the bag valued over every deal here
         // once, which the threads' simmers, prepared as this one, share
-        if self.simmer.exact_emptying() {
+        if self.simmer.values_deals() {
             let rows_of = RowsOf {
                 game_config: &self.game_config,
                 graphs: &self.graphs,
@@ -4787,10 +4787,10 @@ where
             },
             rollouts_total: running,
         };
-        if self.simmer.exact_emptying() {
-            for c in self.candidates.iter().filter(|c| !c.challenged_off) {
-                let play = &plays[c.play_index].play;
-                if simmer::may_empty(&self.prepared_pristine, play) {
+        if self.simmer.values_deals() {
+            for c in &self.candidates {
+                let play = (&plays[c.play_index].play, c.challenged_off);
+                if (self.simmer).is_valued(&self.game_config, &self.prepared_pristine, play) {
                     progress.exact_candidates_total += 1;
                     progress.exact_candidates_done +=
                         u64::from(self.simmer.exact_row(play).is_some());
@@ -4975,11 +4975,7 @@ where
                 plies: &c.plies,
                 random_wins: &c.random_wins,
                 random_equities: &c.random_equities,
-                exact: if c.challenged_off {
-                    None
-                } else {
-                    self.simmer.exact_row(&valued.play).flatten()
-                },
+                exact: (self.simmer.exact_row((&valued.play, c.challenged_off))).flatten(),
             }
         })
     }
@@ -5698,6 +5694,7 @@ pub fn player_picker<
         endgame_search,
         emptying_search,
         exact_emptying,
+        exact_split,
         to_win,
         infer_leaves,
         fresh,
@@ -5736,6 +5733,7 @@ pub fn player_picker<
                     endgame_search,
                     emptying_search,
                     exact_emptying,
+                    exact_split,
                     to_win,
                     infer_leaves,
                     fresh,
@@ -5989,6 +5987,7 @@ impl BotArgs {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                     to_win: self.to_win,
                     infer_leaves: tables.infer_leaves,
                     fresh: self.fresh,
@@ -6502,6 +6501,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                 },
             },
             sim::SimParams {
@@ -6833,6 +6833,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                     to_win: false,
                     infer_leaves: None,
                     fresh: None,
@@ -6957,6 +6958,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                     to_win: false,
                     infer_leaves: None,
                     fresh: None,
@@ -7037,6 +7039,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                     to_win: false,
                     infer_leaves: None,
                     fresh: None,
@@ -7123,6 +7126,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                exact_split: 0,
                 to_win: false,
                 infer_leaves: None,
                 fresh: None,
@@ -7220,6 +7224,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                     to_win: false,
                     infer_leaves: None,
                     fresh: None,
@@ -7338,6 +7343,7 @@ mod tests {
                         plies,
                     }),
                     exact_emptying: false,
+                    exact_split: 0,
                     to_win: false,
                     infer_leaves: None,
                     fresh: None,
@@ -7470,6 +7476,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                     to_win: false,
                     infer_leaves: None,
                     fresh: None,
@@ -7548,6 +7555,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                     to_win: false,
                     infer_leaves: None,
                     fresh: None,
@@ -7650,6 +7658,7 @@ mod tests {
                     endgame_search: None,
                     emptying_search: None,
                     exact_emptying: false,
+                    exact_split: 0,
                     to_win: false,
                     infer_leaves: None,
                     fresh: None,
@@ -7733,6 +7742,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                exact_split: 0,
                 to_win: false,
                 infer_leaves: None,
                 fresh: None,
@@ -7913,6 +7923,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                exact_split: 0,
                 to_win: false,
                 infer_leaves: None,
                 fresh: None,
@@ -8006,6 +8017,7 @@ mod tests {
             endgame_search: None,
             emptying_search: None,
             exact_emptying: false,
+            exact_split: 0,
             to_win: false,
             infer_leaves: None,
             fresh: None,
@@ -8135,6 +8147,7 @@ mod tests {
             endgame_search: None,
             emptying_search: None,
             exact_emptying: false,
+            exact_split: 0,
             to_win: false,
             infer_leaves: None,
             fresh: None,
@@ -9809,6 +9822,7 @@ mod tests {
             endgame_search: None,
             emptying_search: None,
             exact_emptying: false,
+            exact_split: 0,
             to_win: false,
             infer_leaves: None,
             fresh: None,
@@ -9888,6 +9902,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                exact_split: 0,
                 to_win: false,
                 infer_leaves: None,
                 fresh: None,
@@ -10111,6 +10126,7 @@ mod tests {
             endgame_search: None,
             emptying_search: None,
             exact_emptying,
+            exact_split: 0,
         };
         fn choices(kept_leaves: &[(Vec<u8>, f64)]) -> simmer::SimChoices<'_> {
             simmer::SimChoices {
@@ -10205,10 +10221,14 @@ mod tests {
                 let total = (0..deals).map(|i| exact.listed_deal(i).1).sum::<f64>();
                 assert!((total - 1.0).abs() < 1e-12, "{bag_len} {total}");
                 (rows_of.value_every_deal::<false, _, _, _, _, _>(
-                    &mut exact, &pristine, play, None, None,
+                    &mut exact,
+                    &pristine,
+                    (play, false),
+                    None,
+                    None,
                 ))
                 .unwrap();
-                let row = exact.exact_row(play).unwrap().unwrap();
+                let row = exact.exact_row((play, false)).unwrap().unwrap();
                 let mut want = [0.0f64; 5];
                 let mut objectives = Vec::new();
                 let (mut lost, mut tied) = (0, 0);

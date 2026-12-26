@@ -434,6 +434,7 @@ fn simulate(
             endgame_search,
             emptying_search,
             exact_emptying: false,
+            exact_split: 0,
             to_win: false,
             infer_leaves: None,
             fresh: None,

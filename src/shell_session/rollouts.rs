@@ -181,6 +181,7 @@ impl Session {
                         }
                     }),
                     exact_emptying: self.sim_exact,
+                    exact_split: 0,
                 };
                 let (vocab, klv) = (self.vocab()?, self.klv.clone());
                 sim::Sim::new(

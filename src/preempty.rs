@@ -1501,6 +1501,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                exact_split: 0,
                 to_win: false,
                 infer_leaves: None,
                 fresh: None,
@@ -1684,6 +1685,7 @@ mod tests {
                 endgame_search: None,
                 emptying_search: None,
                 exact_emptying: false,
+                exact_split: 0,
             },
         )
         .unwrap();
