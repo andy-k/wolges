@@ -23,6 +23,23 @@ impl SimState {
     }
 }
 
+pub enum SimStop {
+    Iterations,
+    Time,
+    Memory,
+}
+
+impl SimStop {
+    #[inline(always)]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Iterations => "iterations",
+            Self::Time => "time",
+            Self::Memory => "memory",
+        }
+    }
+}
+
 // a ply of a candidate's rollouts, over the rollouts that reached it: the
 // score made on it, in points, whether that play took a whole rack, and the
 // mover's lead from the candidate on, through this ply (the candidate's score
@@ -550,15 +567,24 @@ where
         Ok(stepped)
     }
 
-    // the candidate of the play held rolled out on the iterations the sim ran
-    // that it did not, on the same draws as any candidate of the sim's, up to
-    // the sim's iterations; the number rolled out, none if the play is no
-    // candidate
-    pub fn top_up(&mut self, held: &HeldPlay) -> error::Returns<Option<u64>> {
-        let Some(stream) = self.candidates().find(|c| held.is(c)).map(|c| c.stream_id) else {
+    // the candidate of a stream rolled out on the iterations the sim ran that
+    // it did not, on the same draws as any candidate of the sim's: at most
+    // max, until stop says so. How many it was rolled out on, how many are
+    // left, and what stopped it short (none: none is left); none if no
+    // candidate is of the stream
+    pub fn top_up(
+        &mut self,
+        stream: u64,
+        max: u64,
+        stop: impl FnMut() -> bool,
+    ) -> error::Returns<Option<(u64, u64, Option<SimStop>)>> {
+        let Some((rolled, stop)) = (self.engine).top_up_stream(&self.plays, stream, max, stop)?
+        else {
             return Ok(None);
         };
-        self.engine.top_up_stream(&self.plays, stream)
+        self.out_of_memory |= matches!(stop, Some(SimStop::Memory));
+        let held = (self.engine.stream_count(stream)).map_or(0, |count| count as u64);
+        Ok(Some((rolled, self.iterations().saturating_sub(held), stop)))
     }
 
     // the plies each rollout plays (none: every ply to the game's end), or

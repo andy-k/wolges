@@ -52,6 +52,33 @@ impl Candidate {
             paused: false,
         }
     }
+
+    #[inline(always)]
+    fn take_plies(
+        &mut self,
+        (points, leaves): (f64, f64),
+        played: &[simmer::PlyPlayed],
+        rack_size: usize,
+        (turn, num_players): (usize, usize),
+    ) {
+        self.spread_stats.update(points);
+        self.leaves_stats.update(leaves);
+        if self.plies.len() < played.len() {
+            self.plies.resize_with(played.len(), sim::SimPly::unreached);
+        }
+        let mut lead = self.lead_from;
+        for (i, (ply, played)) in self.plies.iter_mut().zip(played).enumerate() {
+            ply.score.update(simmer::spread_points(played.score));
+            ply.bingo
+                .update(f64::from(u8::from(usize::from(played.tiles) == rack_size)));
+            if (turn + 1 + i) % num_players == turn {
+                lead += f64::from(played.score);
+            } else {
+                lead -= f64::from(played.score);
+            }
+            ply.lead.update(lead / f64::from(equity::SCALE));
+        }
+    }
 }
 
 pub const DEFAULT_NUM_SIM_ITERS: u64 = 1000;
@@ -1113,27 +1140,12 @@ fn take_rows<const OBSERVE: bool>(
                 candidate.win_rate_stats.update(rows.win_rate[k]);
                 candidate.wins.push(rows.win_rate[k]);
                 candidate.equities.push(rows.equity[k]);
-                candidate.spread_stats.update(rows.points[k]);
-                candidate.leaves_stats.update(rows.leaves[k]);
-                let num_plies = rows.num_plies[k];
-                if candidate.plies.len() < num_plies {
-                    candidate
-                        .plies
-                        .resize_with(num_plies, sim::SimPly::unreached);
-                }
-                let played = &rows.plies[offsets[k]..offsets[k] + num_plies];
-                let mut lead = candidate.lead_from;
-                for (i, (ply, played)) in candidate.plies.iter_mut().zip(played).enumerate() {
-                    ply.score.update(simmer::spread_points(played.score));
-                    ply.bingo
-                        .update(f64::from(u8::from(usize::from(played.tiles) == rack_size)));
-                    if (turn + 1 + i) % num_players == turn {
-                        lead += f64::from(played.score);
-                    } else {
-                        lead -= f64::from(played.score);
-                    }
-                    ply.lead.update(lead / f64::from(equity::SCALE));
-                }
+                candidate.take_plies(
+                    (rows.points[k], rows.leaves[k]),
+                    &rows.plies[offsets[k]..offsets[k] + rows.num_plies[k]],
+                    rack_size,
+                    (turn, num_players),
+                );
             }
         }
     }
@@ -3327,7 +3339,7 @@ where
         if self.sim_threads > 1 {
             return self.run_iterations_parallel(valued, count, looks, look);
         }
-        if self.lean {
+        if LEAN_ONLY || self.lean {
             self.run_serial::<true>(valued, (budget, count), looks, look)
         } else {
             self.run_serial::<false>(valued, (budget, count), looks, look)
@@ -3667,7 +3679,7 @@ where
                 {
                     let simmer = &mut self.simmer;
                     let pristine = &self.prepared_pristine;
-                    if self.lean {
+                    if LEAN_ONLY || self.lean {
                         rows_of.value_every_deal::<true, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                             simmer,
                             pristine,
@@ -3844,7 +3856,7 @@ where
                         to_win: job.to_win,
                     };
                     let (lo, hi) = (job.lo, job.hi);
-                    if job.lean {
+                    if LEAN_ONLY || job.lean {
                         rows_of.push_rows::<OBSERVE, true, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
                             simmer,
                             pristine,
@@ -4567,108 +4579,152 @@ where
     endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
     <endgame::Arm<LEAN_ONLY> as simmer::DefaultSlot<G, JUMPS, ANY_SIDE>>::Slot: Send + 'static,
 {
-    // the candidate of a stream rolled out on every iteration the sim ran that
+    // the candidate of a stream rolled out on the iterations the sim ran that
     // it did not (those before it joined, and those it sat out), each on the
     // draws the iteration's index alone gives, so that its rollouts are those
     // of a candidate that was in the sim from the first; its rollouts then
-    // begin at iteration 1, aligned with every other candidate's. The
-    // iterations rolled out, none for a stream not in the sim
+    // begin at iteration 1, aligned with every other candidate's. At most max,
+    // until stop says so: how many it was rolled out on, and what stopped it
+    // short (none: none is left); none for a stream not in the sim
     #[inline]
     pub fn top_up_stream(
         &mut self,
         valued: &[movegen::ValuedMove],
         stream_id: u64,
-    ) -> error::Returns<Option<u64>> {
-        let end = self.iters_done;
-        let memory = self.memory.clone();
-        let Some((candidate, _)) = self.stream_mut(stream_id) else {
+        max: u64,
+        stop: impl FnMut() -> bool,
+    ) -> error::Returns<Option<(u64, Option<sim::SimStop>)>> {
+        // put back below, whatever comes of its rollouts
+        let Some((slot, _)) = self.stream_mut(stream_id) else {
             return Ok(None);
         };
-        let play_index = candidate.play_index;
+        let apart = Candidate::fresh(slot.play_index, stream_id, 1, Vec::new());
+        let mut candidate = std::mem::replace(slot, apart);
+        let play = &valued[candidate.play_index].play;
+        let (rolled, result) = if LEAN_ONLY || self.lean {
+            self.top_up_candidate::<true>(play, &mut candidate, max, stop)
+        } else {
+            self.top_up_candidate::<false>(play, &mut candidate, max, stop)
+        };
+        self.simmer.restore_prepared(&self.prepared_pristine);
+        candidate.stats = stats::Stats::new();
+        candidate.equity_stats = stats::Stats::new();
+        candidate.win_rate_stats = stats::Stats::new();
+        for ((&objective, &equity), &win) in (candidate.objectives.iter())
+            .zip(&candidate.equities)
+            .zip(&candidate.wins)
+        {
+            if !objective.is_nan() {
+                candidate.stats.update(objective);
+                candidate.equity_stats.update(equity);
+                candidate.win_rate_stats.update(win);
+            }
+        }
+        if let Some((slot, _)) = self.stream_mut(stream_id) {
+            *slot = candidate;
+        }
+        match result {
+            Ok(stop) => Ok(Some((rolled, stop))),
+            Err(e) if is_out_of_memory(&e) => Ok(Some((rolled, Some(sim::SimStop::Memory)))),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[inline(always)]
+    fn top_up_candidate<const LEAN: bool>(
+        &mut self,
+        play: &movegen::Play,
+        candidate: &mut Candidate,
+        max: u64,
+        mut stop: impl FnMut() -> bool,
+    ) -> (u64, error::Returns<Option<sim::SimStop>>) {
+        let end = self.iters_done as usize;
+        let memory = self.memory.as_ref();
         let shift = (candidate.first_iter - 1) as usize;
-        let want = (candidate.objectives.len() + shift).max(end as usize);
+        let want = (candidate.objectives.len() + shift).max(end);
         let mut lists = [
             &mut candidate.objectives,
             &mut candidate.wins,
             &mut candidate.equities,
         ];
-        for list in &mut lists {
-            if endgame::room_in(memory.as_ref(), list, want.saturating_sub(list.len())).is_err() {
-                return Err(out_of_memory());
-            }
+        if !(lists.iter_mut()).all(|list| {
+            let more = want.saturating_sub(list.len());
+            endgame::room_in(memory, list, more).is_ok()
+        }) {
+            return (0, Err(out_of_memory()));
         }
         for list in lists {
             list.resize(want, f64::NAN);
             list.rotate_right(shift);
         }
         candidate.first_iter = 1;
-        let mut worker = self.block_worker()?;
+        self.simmer.begin_within(self.memory.clone(), None);
+        let late = self.late_graph.as_ref().map(|(late, tables, kad)| {
+            movegen::Vocab::with_parts(late, kad.clone(), Some(tables.clone()))
+        });
+        Theirs::keep(&mut self.theirs, &self.game_config, self.their_kwg.as_ref());
+        let rows_of = RowsOf {
+            game_config: &self.game_config,
+            graphs: &self.graphs,
+            klv: &self.rollout_klv,
+            win_pct_table: self.win_pct_table.map(|table| &**table),
+            decision_seed: self.decision_seed,
+            late_graph: None,
+            memory: self.memory.clone(),
+            pause: None,
+            plies: self.num_sim_plies.unwrap_or(usize::MAX),
+            part: (self.part, self.parts),
+            stratified: self.stratified,
+            to_win: self.to_win,
+        };
+        let rack_size = usize::from(self.game_config.rack_size());
+        let of_players = (
+            usize::from(self.prepared_pristine.turn),
+            usize::from(self.game_config.num_players()),
+        );
+        let rows = &mut self.serial_rows;
         let mut rolled = 0;
-        let result = (|| -> error::Returns<()> {
-            let mut at = 0;
-            while at < end as usize {
-                let missing = |this: &mut Self, at: usize| {
-                    this.stream_mut(stream_id)
-                        .is_some_and(|(c, _)| c.objectives[at].is_nan())
-                };
-                if !missing(self, at) {
-                    at += 1;
+        let result = (|| {
+            for at in 0..end {
+                if !candidate.objectives[at].is_nan() {
                     continue;
                 }
-                let lo = at;
-                while at < end as usize && missing(self, at) {
-                    at += 1;
+                if rolled >= max {
+                    return Ok(Some(sim::SimStop::Iterations));
                 }
-                let rows =
-                    self.block_rows(&mut worker, valued, lo as u64, at as u64, &[play_index])?;
-                let rack_size = usize::from(self.game_config.rack_size());
-                let Some((candidate, _)) = self.stream_mut(stream_id) else {
-                    return Ok(());
-                };
-                let mut played = 0;
-                for k in 0..at - lo {
-                    candidate.objectives[lo + k] = rows.objective[k];
-                    candidate.equities[lo + k] = rows.equity[k];
-                    candidate.wins[lo + k] = rows.win_rate[k];
-                    candidate.spread_stats.update(rows.points[k]);
-                    candidate.leaves_stats.update(rows.leaves[k]);
-                    let num_plies = rows.num_plies[k];
-                    let more = num_plies.saturating_sub(candidate.plies.len());
-                    if endgame::room_in(memory.as_ref(), &mut candidate.plies, more).is_err() {
-                        return Err(out_of_memory());
-                    }
-                    candidate
-                        .plies
-                        .resize_with(candidate.plies.len().max(num_plies), sim::SimPly::unreached);
-                    let plies = &rows.plies[played..played + num_plies];
-                    for (ply, play) in candidate.plies.iter_mut().zip(plies) {
-                        ply.score.update(simmer::spread_points(play.score));
-                        ply.bingo
-                            .update(f64::from(u8::from(usize::from(play.tiles) == rack_size)));
-                    }
-                    played += num_plies;
-                    rolled += 1;
+                if stop() {
+                    return Ok(Some(sim::SimStop::Time));
                 }
+                rows.clear();
+                if !rows.room_for::<true>(memory, 1, self.to_win) {
+                    return Err(out_of_memory());
+                }
+                rows_of.push_iteration::<true, LEAN, R, G, JUMPS, ANY_SIDE, LEAN_ONLY>(
+                    &mut self.simmer,
+                    &self.prepared_pristine,
+                    at as u64 + 1,
+                    std::iter::once((play, candidate.challenged_off)),
+                    late.as_ref(),
+                    (&mut *rows, self.theirs.as_mut()),
+                )?;
+                let more = rows.num_plies[0].saturating_sub(candidate.plies.len());
+                if endgame::room_in(memory, &mut candidate.plies, more).is_err() {
+                    return Err(out_of_memory());
+                }
+                candidate.objectives[at] = rows.objective[0];
+                candidate.equities[at] = rows.equity[0];
+                candidate.wins[at] = rows.win_rate[0];
+                candidate.take_plies(
+                    (rows.points[0], rows.leaves[0]),
+                    &rows.plies,
+                    rack_size,
+                    of_players,
+                );
+                rolled += 1;
             }
-            Ok(())
+            Ok(None)
         })();
-        if let Some((candidate, _)) = self.stream_mut(stream_id) {
-            candidate.stats = stats::Stats::new();
-            candidate.equity_stats = stats::Stats::new();
-            candidate.win_rate_stats = stats::Stats::new();
-            for ((&objective, &equity), &win) in (candidate.objectives.iter())
-                .zip(&candidate.equities)
-                .zip(&candidate.wins)
-            {
-                if !objective.is_nan() {
-                    candidate.stats.update(objective);
-                    candidate.equity_stats.update(equity);
-                    candidate.win_rate_stats.update(win);
-                }
-            }
-        }
-        result?;
-        Ok(Some(rolled))
+        (rolled, result)
     }
 }
 
