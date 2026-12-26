@@ -1080,8 +1080,7 @@ const FNV128_PRIME: u128 = (1 << 88) + 0x13b;
 
 // a lane's key, its rack aside: whether the board is empty, the lane, each
 // square's tile, or for an empty one the tiles beside it across the lane; so
-// two lanes with one key take the same moves from the same rack. By 128-bit
-// FNV-1a
+// two lanes with one key take the same moves from the same rack
 #[inline(always)]
 fn lane_key(
     board_tiles: &[u8],
@@ -1091,10 +1090,16 @@ fn lane_key(
     lane: i8,
 ) -> u128 {
     let mut key = FNV128_BASIS;
+    let (mut part, mut bits) = (0u64, 0);
     lane_bytes(board_tiles, dim, board_empty, down, lane, |byte| {
-        key = (key ^ u128::from(byte)).wrapping_mul(FNV128_PRIME)
+        part |= u64::from(byte) << bits;
+        bits += u8::BITS;
+        if bits == u64::BITS {
+            key = (key ^ u128::from(part)).wrapping_mul(FNV128_PRIME);
+            (part, bits) = (0, 0);
+        }
     });
-    key
+    (key ^ u128::from(part)).wrapping_mul(FNV128_PRIME)
 }
 
 // the bytes a lane's key hashes (lane_key), each given to mix in turn; none of
