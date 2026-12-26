@@ -7,6 +7,7 @@ use super::{
     alphabet, bites, display, equity, error, fash, game_config, game_state, infer, klv, kwg,
     matrix, movegen, play_scorer, zone,
 };
+use play_scorer::Scores as _;
 use std::{
     io::Write,
     num::{NonZeroU8, NonZeroU32},
@@ -178,11 +179,6 @@ fn rack_key(player: u8, rack: &[u8]) -> u64 {
 }
 
 // the rack tile behind a tile on the board: a blank for a blank
-#[inline(always)]
-fn held_tile(tile: u8) -> u8 {
-    tile & !((tile as i8) >> 7) as u8
-}
-
 // how a stored value bounds its position's true value
 #[derive(Clone, PartialEq)]
 enum Bound {
@@ -908,11 +904,11 @@ pub struct RootMoves {
 
 impl RootMoves {
     // check the plays against the position, using the normal move scorer
-    pub fn checked<N: kwg::Node, L: kwg::Node>(
+    pub fn checked<S: play_scorer::Scores, N: kwg::Node, L: kwg::Node>(
         snapshot: &movegen::BoardSnapshot<'_, N, L>,
         state: &game_state::GameState,
         plays: Vec<movegen::Play>,
-        scorer: &mut play_scorer::PlayScorer,
+        scorer: &mut S,
     ) -> error::Returns<Self> {
         if plays.is_empty() {
             return Err("root_moves: expected at least 1 play".into());
@@ -1040,7 +1036,7 @@ struct TwoTilePlays<'a> {
 }
 
 impl TwoTilePlays<'_> {
-    fn unchanged(&self) -> impl Iterator<Item = usize> {
+    fn unchanged<S: play_scorer::Scores>(&self) -> impl Iterator<Item = usize> {
         (0..).zip(self.before).filter_map(|(at, candidate)| {
             if usize::from(candidate.placed) > self.kept.len() {
                 return None;
@@ -1065,7 +1061,7 @@ impl TwoTilePlays<'_> {
                 .iter()
                 .copied()
                 .filter(|&tile| tile != 0)
-                .map(held_tile)
+                .map(S::held_tile)
             {
                 let at = rack[..len].iter().position(|&held| held == tile)?;
                 len -= 1;
@@ -1795,7 +1791,7 @@ impl LanePool {
     // in it; false, every list let go, where the memory limit has no room for
     // them. A pool full keeps the lists' buffers for those made again; the
     // memory limit or the allocator refusing them, they are freed
-    fn record(
+    fn record<S: play_scorer::Scores>(
         &mut self,
         plays: &[movegen::ValuedMove],
         memory_limit: Option<MemoryLimit>,
@@ -1804,14 +1800,14 @@ impl LanePool {
     ) -> bool {
         let longest = num_rows.max(self.slot_lists.len().saturating_sub(num_rows));
         let room = self.room_for(memory_limit, plays, (self.fresh.len(), longest));
-        if room.is_ok() && self.record_lists(plays, num_rows, alphabet) {
+        if room.is_ok() && self.record_lists::<S>(plays, num_rows, alphabet) {
             return true;
         }
         self.let_go(room.err() == Some(PoolRoom::Full));
         false
     }
 
-    fn record_lists(
+    fn record_lists<S: play_scorer::Scores>(
         &mut self,
         plays: &[movegen::ValuedMove],
         num_rows: usize,
@@ -1906,7 +1902,9 @@ impl LanePool {
                         if let movegen::Play::Place { word, .. } = &plays[i as usize].play {
                             let need: Tiles = (word.iter())
                                 .filter(|&&tile| tile != 0)
-                                .map(|&tile| 1 << (4 * u32::from(places[held_tile(tile) as usize])))
+                                .map(|&tile| {
+                                    1 << (4 * u32::from(places[S::held_tile(tile) as usize]))
+                                })
                                 .sum();
                             sorting.push((need, k as u32));
                         }
@@ -1927,7 +1925,7 @@ impl LanePool {
                             && score.raw() > *best
                         {
                             *best = score.raw();
-                            *total = score.raw() + placed_score(alphabet, word);
+                            *total = score.raw() + placed_score::<S>(alphabet, word);
                         }
                         let hash = hashes[k as usize];
                         let id = match known[slot].get(hash) {
@@ -1976,9 +1974,9 @@ impl LanePool {
 
 // what the tiles a placement plays score by themselves
 #[inline(always)]
-fn placed_score(alphabet: &alphabet::Alphabet, word: &[u8]) -> i32 {
+fn placed_score<S: play_scorer::Scores>(alphabet: &alphabet::Alphabet, word: &[u8]) -> i32 {
     (word.iter().filter(|&&tile| tile != 0))
-        .map(|&tile| alphabet.scaled_score(held_tile(tile)).raw())
+        .map(|&tile| alphabet.scaled_score(S::held_tile(tile)).raw())
         .sum()
 }
 
@@ -2011,10 +2009,10 @@ impl RackSlots {
 
     // the places of a placement in the rack these slots are of
     #[inline(always)]
-    fn places(&self, word: &[u8], last: bool) -> u32 {
+    fn places<S: play_scorer::Scores>(&self, word: &[u8], last: bool) -> u32 {
         let mut places = 0u32;
         for &tile in word.iter().filter(|&&t| t != 0) {
-            let held = held_tile(tile) as usize;
+            let held = S::held_tile(tile) as usize;
             let (first, end) = (u32::from(self.first[held]), u32::from(self.end[held]));
             let taken = (u64::from(places) & ((1u64 << (end - first)) - 1) << first).count_ones();
             places |= 1 << if last { end - 1 - taken } else { first + taken };
@@ -2180,15 +2178,13 @@ impl PoolCheck {
 
 // the lane pool, its walker, and the deal it is given next, as the default
 // arm's buffer holds them (ArmPool)
-pub struct PoolParts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> {
+pub struct PoolParts<M: movegen::Moves> {
     lanes: LanePool,
-    walker: Option<(u32, movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>)>,
+    walker: Option<(u32, M)>,
     next_deal: Deal, // where pool_lanes writes a search's deal, reused
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> Default
-    for PoolParts<G, JUMPS, ANY_SIDE>
-{
+impl<M: movegen::Moves> Default for PoolParts<M> {
     fn default() -> Self {
         Self {
             lanes: LanePool::new(),
@@ -2207,25 +2203,19 @@ pub struct Arm<const LEAN: bool>;
 // of their code. Each function hands the pool to the default arm alone.
 pub trait ArmPool {
     type Lanes: Default + Send; // a search's pool, kept between its solves
-    type Parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>: Default + Send;
+    type Parts<M: movegen::Moves>: Default + Send;
 
     fn lanes(lanes: &mut Self::Lanes) -> Option<&mut LanePool>;
 
-    fn parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
-        parts: &mut Self::Parts<G, JUMPS, ANY_SIDE>,
-    ) -> Option<&mut PoolParts<G, JUMPS, ANY_SIDE>>;
+    fn parts<M: movegen::Moves>(parts: &mut Self::Parts<M>) -> Option<&mut PoolParts<M>>;
 
     // the pool in parts swapped with lanes, kept outside the buffer
-    fn swap_lanes<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
-        parts: &mut Self::Parts<G, JUMPS, ANY_SIDE>,
-        lanes: &mut Self::Lanes,
-    );
+    fn swap_lanes<M: movegen::Moves>(parts: &mut Self::Parts<M>, lanes: &mut Self::Lanes);
 }
 
 impl ArmPool for Arm<false> {
     type Lanes = LanePool;
-    type Parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> =
-        PoolParts<G, JUMPS, ANY_SIDE>;
+    type Parts<M: movegen::Moves> = PoolParts<M>;
 
     #[inline(always)]
     fn lanes(lanes: &mut LanePool) -> Option<&mut LanePool> {
@@ -2233,24 +2223,19 @@ impl ArmPool for Arm<false> {
     }
 
     #[inline(always)]
-    fn parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
-        parts: &mut PoolParts<G, JUMPS, ANY_SIDE>,
-    ) -> Option<&mut PoolParts<G, JUMPS, ANY_SIDE>> {
+    fn parts<M: movegen::Moves>(parts: &mut PoolParts<M>) -> Option<&mut PoolParts<M>> {
         Some(parts)
     }
 
     #[inline(always)]
-    fn swap_lanes<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
-        parts: &mut PoolParts<G, JUMPS, ANY_SIDE>,
-        lanes: &mut LanePool,
-    ) {
+    fn swap_lanes<M: movegen::Moves>(parts: &mut PoolParts<M>, lanes: &mut LanePool) {
         std::mem::swap(&mut parts.lanes, lanes);
     }
 }
 
 impl ArmPool for Arm<true> {
     type Lanes = ();
-    type Parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool> = ();
+    type Parts<M: movegen::Moves> = ();
 
     #[inline(always)]
     fn lanes(_: &mut ()) -> Option<&mut LanePool> {
@@ -2258,23 +2243,16 @@ impl ArmPool for Arm<true> {
     }
 
     #[inline(always)]
-    fn parts<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
-        _: &mut (),
-    ) -> Option<&mut PoolParts<G, JUMPS, ANY_SIDE>> {
+    fn parts<M: movegen::Moves>(_: &mut ()) -> Option<&mut PoolParts<M>> {
         None
     }
 
     #[inline(always)]
-    fn swap_lanes<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool>(
-        _: &mut (),
-        _: &mut (),
-    ) {
-    }
+    fn swap_lanes<M: movegen::Moves>(_: &mut (), _: &mut ()) {}
 }
 
 // the lane pool's parts a buffer of the arm holds (ArmPool)
-type PartsOf<const LEAN: bool, G, const JUMPS: bool, const ANY_SIDE: bool> =
-    <Arm<LEAN> as ArmPool>::Parts<G, JUMPS, ANY_SIDE>;
+type PartsOf<const LEAN: bool, M> = <Arm<LEAN> as ArmPool>::Parts<M>;
 
 // a search's lane pool, kept between its solves, as the arm holds it
 type LanesOf<const LEAN: bool> = <Arm<LEAN> as ArmPool>::Lanes;
@@ -2283,14 +2261,14 @@ type LanesOf<const LEAN: bool> = <Arm<LEAN> as ArmPool>::Lanes;
 // WorkBuffer can only be reused for the same game_config and kwg.
 // (Refer to note at KurniaMoveGenerator.)
 // The EndgameSolver holding it enforces this.
-struct WorkBuffer<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool>
+struct WorkBuffer<M: movegen::Moves, const LEAN: bool>
 where
     Arm<LEAN>: ArmPool,
 {
     clock: Option<Clock>,             // the clock solves read, std's if none
     t0: Option<Started>,              // the solve's start, for its time limit
     dur_movegen: std::time::Duration, // timed only for a progress listener
-    movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    movegen: M,
     run_letter_bits: Option<std::sync::Arc<[u64]>>,
     board_tiles: Vec<u8>,  // the position searched, made and unmade in place
     filled: Vec<u128>,     // its filled squares, a row's bits, then a column's
@@ -2314,7 +2292,7 @@ where
     outs: Vec<OutReplies>,         // each ply's plays out by the opponent
     out_skips: u64,                // moves OutReplies skipped, over all solves
     out_checks: u32,               // skips a debug build checked by a solve
-    pool: PartsOf<LEAN, G, JUMPS, ANY_SIDE>,
+    pool: PartsOf<LEAN, M>,
     #[cfg(test)]
     copied: usize, // the lanes copied from an earlier reply's list
     #[cfg(debug_assertions)]
@@ -2361,17 +2339,18 @@ where
     split_moves: Vec<(usize, usize, equity::Equity)>, // split_verdicts' moves
 }
 
-impl<G: movegen::LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool>
-    WorkBuffer<G, JUMPS, ANY_SIDE, LEAN>
+impl<M: movegen::Moves, const LEAN: bool> WorkBuffer<M, LEAN>
 where
     Arm<LEAN>: ArmPool,
 {
     fn new(
-        movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        game_config: &game_config::GameConfig,
+        movegen: M,
         run_letter_bits: Option<std::sync::Arc<[u64]>>,
     ) -> Self {
+        let dim = game_config.board_layout().dim();
         let held_kept = 2 * (std::mem::size_of::<Candidate>() + std::mem::size_of::<u128>())
-            + movegen.longest_lane();
+            + dim.rows.max(dim.cols) as usize;
         Self {
             clock: None,
             t0: None,
@@ -3469,111 +3448,6 @@ impl std::fmt::Display for ProgressLine<'_> {
 
 type ProgressFn = Box<dyn FnMut(&Progress) -> error::Returns<()> + Send>;
 
-// the raw moves of rack on the rows and columns in the masks, as the search
-// generates them: with no exchange made, a pass a candidate, and on the
-// default arm each walk along a run stopping at its last candidate. A solver
-// made lean generates by the lean arm alone, so that a build that runs only
-// that arm (the wasm) need not carry the other.
-#[inline(always)]
-fn gen_raw_lanes<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
-    run_letter_bits: Option<&[u64]>,
-    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
-    rack: &[u8],
-    rows: u128,
-    cols: u128,
-    limit: Option<movegen::HeldBytes>,
-) -> error::Returns<bool> {
-    match (run_letter_bits, limit) {
-        (Some(run_letter_bits), None) => {
-            generator.gen_moves_raw_lanes_unsorted_by_runs(
-                run_letter_bits,
-                board_snapshot,
-                rack,
-                rows,
-                cols,
-            )?;
-            Ok(false)
-        }
-        (Some(run_letter_bits), Some(limit)) => generator
-            .gen_moves_raw_lanes_unsorted_by_runs_within(
-                run_letter_bits,
-                board_snapshot,
-                rack,
-                rows,
-                cols,
-                limit,
-            ),
-        (None, None) => {
-            if LEAN {
-                generator.gen_moves_raw_lanes_unsorted_lean(
-                    board_snapshot,
-                    rack,
-                    0, // TODO: use game_state to track this
-                    movegen::PassPolicy::AsACandidate,
-                    rows,
-                    cols,
-                )
-            } else {
-                generator.gen_moves_raw_lanes_unsorted(
-                    board_snapshot,
-                    rack,
-                    0, // TODO: use game_state to track this
-                    movegen::PassPolicy::AsACandidate,
-                    rows,
-                    cols,
-                )
-            }?;
-            Ok(false)
-        }
-        (None, Some(limit)) => {
-            generator.gen_moves_raw_lanes_unsorted_within(board_snapshot, rack, rows, cols, limit)
-        }
-    }
-}
-
-// the raw moves of rack, every lane; by the lean arm alone when lean, as
-// gen_raw_lanes
-#[inline(always)]
-fn gen_raw_all<
-    'a,
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
-    board_snapshot: &'a movegen::BoardSnapshot<'a, N, L>,
-    rack: &'a [u8],
-    num_exchanges_by_this_player: i16,
-    pass_policy: movegen::PassPolicy,
-) -> error::Returns<()> {
-    if LEAN {
-        generator.gen_moves_raw_all_unsorted_lean(
-            board_snapshot,
-            rack,
-            num_exchanges_by_this_player,
-            pass_policy,
-        )
-    } else {
-        generator.gen_moves_raw_all_unsorted(
-            board_snapshot,
-            rack,
-            num_exchanges_by_this_player,
-            pass_policy,
-        )
-    }
-}
-
 // a solver's table kept apart from it (take_table), to be given back only to a
 // solver of the game_config, kwg, and arm_tables it was made with, by address
 pub struct KeptTable {
@@ -3615,44 +3489,33 @@ impl KeptTable {
 // a helper thread's solver between its searches: all of it but what it
 // borrows, its listener, and its own helpers, so that a thread can be handed
 // it (EndgameSolver::into_helper, EndgameSolver::of_helper)
-struct Helper<
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
-    const LEAN: bool,
-> where
+struct Helper<L: kwg::Node, M: movegen::Moves, const LEAN: bool>
+where
     Arm<LEAN>: ArmPool,
 {
     klv: Box<klv::Klv<L>>,
     board_tiles: Vec<u8>,
     racks: [Vec<u8>; 2],
     player_racks: Vec<Vec<u8>>,
-    work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE, LEAN>,
-    kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
-    kept_sub: KeptSub<L, G, JUMPS, ANY_SIDE, LEAN>,
+    work_buffer: WorkBuffer<M, LEAN>,
+    kept_mg: Option<M>,
+    kept_sub: KeptSub<L, M, LEAN>,
 }
 
 // a solver kept apart from any (EndgameSolver::into_kept), to be made whole
 // only by one of the game_config, kwg, and arm_tables it was made with, by
 // address (EndgameSolver::with_kept), of its arm (lean or not)
-pub struct KeptSolver<
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
-    const LEAN: bool = false,
-> where
+pub struct KeptSolver<L: kwg::Node, M: movegen::Moves, const LEAN: bool = false>
+where
     Arm<LEAN>: ArmPool,
 {
-    own: Helper<L, G, JUMPS, ANY_SIDE, LEAN>, // its bag searches' solver
-    helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE, LEAN>>>,
+    own: Helper<L, M, LEAN>, // its bag searches' solver
+    helpers: Vec<Option<Helper<L, M, LEAN>>>,
     made_with: [usize; 3],
 }
 
 // a solver's sub-solver, kept between its bag searches' solves
-type KeptSub<L, G, const JUMPS: bool, const ANY_SIDE: bool, const LEAN: bool> =
-    Box<Option<KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>>>;
+type KeptSub<L, M, const LEAN: bool> = Box<Option<KeptSolver<L, M, LEAN>>>;
 
 pub const DEFAULT_ASPIRATION_WINDOW_POINTS: NonZeroU32 = NonZeroU32::new(32).unwrap();
 
@@ -3696,9 +3559,7 @@ pub struct EndgameSolver<
     N: kwg::Node,
     L: kwg::Node,
     const LEAN: bool = false,
-    G: movegen::LaneBits = u128,
-    const JUMPS: bool = true,
-    const ANY_SIDE: bool = true,
+    M: movegen::Moves = movegen::KurniaMoveGenerator,
     const TWO_PLAYERS: bool = true,
 > where
     Arm<LEAN>: ArmPool,
@@ -3713,12 +3574,12 @@ pub struct EndgameSolver<
     scoreless: [u8; 2],            // passes and zeros before the position
     root_moves: Option<RootMoves>, // the solve's, lent to it (rooted)
     first: Option<RootFirst>,      // solve_within_first's, while it runs
-    work_buffer: WorkBuffer<G, JUMPS, ANY_SIDE, LEAN>,
+    work_buffer: WorkBuffer<M, LEAN>,
     progress: Option<ProgressFn>, // its listener, apart from the buffer
     names_passes: bool,           // whether a depth's best move is said
-    helpers: Vec<Option<Helper<L, G, JUMPS, ANY_SIDE, LEAN>>>, // across passes
-    kept_sub: KeptSub<L, G, JUMPS, ANY_SIDE, LEAN>, // bag searches'
-    kept_mg: Option<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>>,
+    helpers: Vec<Option<Helper<L, M, LEAN>>>, // across passes
+    kept_sub: KeptSub<L, M, LEAN>, // bag searches'
+    kept_mg: Option<M>,
     kept_peg: Option<Box<PegBagProgress<LEAN>>>, // solve_peg's, for the next
     kept_reply: Option<Box<Self>>,               // check_out_skip's
     their_words: Option<Box<TheirWords<N>>>,     // set_their_words's
@@ -3793,7 +3654,7 @@ impl<N: kwg::Node> TheirWords<N> {
 }
 
 impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, const TWO_PLAYERS: bool>
-    EndgameSolver<'a, N, L, LEAN, u128, true, true, TWO_PLAYERS>
+    EndgameSolver<'a, N, L, LEAN, movegen::KurniaMoveGenerator, TWO_PLAYERS>
 where
     Arm<LEAN>: ArmPool,
 {
@@ -3807,25 +3668,13 @@ where
             Some(rack_lengths) => rack_lengths.run_letters().of(graphs.words())?,
             None => graphs.words().run_letters(),
         };
-        Self::with_generator(
-            game_config,
-            graphs,
-            run_letters,
-            movegen::KurniaMoveGenerator::new(game_config),
-        )
+        let movegen = movegen::KurniaMoveGenerator::new(game_config);
+        Self::with_generator(game_config, graphs, run_letters, movegen)
     }
 }
 
-impl<
-    'a,
-    N: kwg::Node,
-    L: kwg::Node,
-    const LEAN: bool,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
-    const TWO_PLAYERS: bool,
-> EndgameSolver<'a, N, L, LEAN, G, JUMPS, ANY_SIDE, TWO_PLAYERS>
+impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, M: movegen::Moves, const TWO_PLAYERS: bool>
+    EndgameSolver<'a, N, L, LEAN, M, TWO_PLAYERS>
 where
     Arm<LEAN>: ArmPool,
 {
@@ -3838,7 +3687,7 @@ where
         game_config: &'a game_config::GameConfig,
         graphs: &movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'_>,
-        movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        movegen: M,
     ) -> error::Returns<Self> {
         Self::with_rules(&Rules::Borrowed(game_config), graphs, run_letters, movegen)
     }
@@ -3849,7 +3698,7 @@ where
         game_config: &std::sync::Arc<game_config::GameConfig>,
         graphs: &movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'_>,
-        movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        movegen: M,
     ) -> error::Returns<Self> {
         let game_config = Rules::Shared(std::sync::Arc::clone(game_config));
         Self::with_rules(&game_config, graphs, run_letters, movegen)
@@ -3860,7 +3709,7 @@ where
         game_config: &Rules<'a>,
         graphs: &movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'_>,
-        movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        movegen: M,
     ) -> error::Returns<Self> {
         // the run letters (the rack lengths' own when those are loaded), only
         // for a graph whose runs ascend, as a walk with them goes straight to
@@ -3877,7 +3726,7 @@ where
             scoreless: [0, 0],
             root_moves: None,
             first: None,
-            work_buffer: WorkBuffer::new(movegen, run_letter_bits),
+            work_buffer: WorkBuffer::new(game_config, movegen, run_letter_bits),
             progress: None,
             names_passes: false,
             helpers: Vec::new(),
@@ -3893,7 +3742,7 @@ where
         game_config: &'a game_config::GameConfig,
         graphs: &movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'_>,
-        movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        movegen: M,
         within: (&klv::Klv<L>, Option<MemoryLimit>),
     ) -> error::Returns<Option<Self>> {
         let game_config = &Rules::Borrowed(game_config);
@@ -3905,10 +3754,10 @@ where
         game_config: &Rules<'a>,
         graphs: &movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'_>,
-        movegen: movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        movegen: M,
         (like, memory): (&klv::Klv<L>, Option<MemoryLimit>),
     ) -> error::Returns<Option<Self>> {
-        let rest = std::mem::size_of::<Option<KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>>>()
+        let rest = std::mem::size_of::<Option<KeptSolver<L, M, LEAN>>>()
             + std::mem::size_of::<klv::Klv<L>>()
             + 2 * like.held_bytes()
             + std::mem::size_of::<Segments>()
@@ -3949,7 +3798,7 @@ where
 
     // the solver a helper thread keeps between its searches, taken apart
     #[inline(always)]
-    fn into_helper(self) -> Helper<L, G, JUMPS, ANY_SIDE, LEAN> {
+    fn into_helper(self) -> Helper<L, M, LEAN> {
         Helper {
             klv: self.klv,
             board_tiles: self.board_tiles,
@@ -3972,13 +3821,11 @@ where
         game_config: &Rules<'a>,
         graphs: &movegen::Vocab<N>,
         run_letters: &kwg::RunBits,
-        helper: Option<Helper<L, G, JUMPS, ANY_SIDE, LEAN>>,
+        helper: Option<Helper<L, M, LEAN>>,
         (like, memory): (Option<&klv::Klv<L>>, Option<MemoryLimit>),
     ) -> error::Returns<Self> {
         let Some(helper) = helper else {
-            let Some(movegen) =
-                movegen::KurniaMoveGenerator::new_within(game_config, memory.clone())
-            else {
+            let Some(movegen) = M::new_within(game_config, memory.clone()) else {
                 return Err(Box::new(MemoryRefused));
             };
             let like = like.ok_or("a solver made afresh needs leaves to be like")?;
@@ -4001,7 +3848,7 @@ where
         game_config: &Rules<'a>,
         graphs: &movegen::Vocab<N>,
         run_letters: &kwg::RunBits,
-        helper: Helper<L, G, JUMPS, ANY_SIDE, LEAN>,
+        helper: Helper<L, M, LEAN>,
     ) -> Self {
         Self {
             game_config: game_config.clone(),
@@ -4031,7 +3878,7 @@ where
     // table it takes first with take_table), with its bag searches' solver and
     // its threads' kept too
     #[inline]
-    pub fn into_kept(self) -> KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN> {
+    pub fn into_kept(self) -> KeptSolver<L, M, LEAN> {
         KeptSolver {
             made_with: self.made_with(),
             helpers: self.helpers,
@@ -4050,7 +3897,7 @@ where
     // the solver's generator, for a caller that keeps it from one solve to the
     // next where the solver is made for each graph (a batch's)
     #[inline]
-    pub fn into_generator(self) -> movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE> {
+    pub fn into_generator(self) -> M {
         self.work_buffer.movegen
     }
 
@@ -4062,7 +3909,7 @@ where
         game_config: &'a game_config::GameConfig,
         graphs: &movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'_>,
-        kept: KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>,
+        kept: KeptSolver<L, M, LEAN>,
     ) -> error::Returns<Self> {
         let mut own = Self::with_kept_stopped(game_config, graphs, run_letters, kept, [0, 0])?;
         own.renew();
@@ -4077,7 +3924,7 @@ where
         game_config: &'a game_config::GameConfig,
         graphs: &movegen::Vocab<N>,
         run_letters: kwg::RunLetters<'_>,
-        kept: KeptSolver<L, G, JUMPS, ANY_SIDE, LEAN>,
+        kept: KeptSolver<L, M, LEAN>,
         [passes, zeros]: [u16; 2],
     ) -> error::Returns<Self> {
         let made_with = [
@@ -4132,26 +3979,18 @@ where
     }
 
     #[inline(always)]
-    fn take_mg(
-        &mut self,
-        limits: &BagLimits,
-    ) -> error::Returns<movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>> {
+    fn take_mg(&mut self, limits: &BagLimits) -> error::Returns<M> {
         let mut mg = match self.kept_mg.take() {
             Some(mg) => mg,
-            None => {
-                movegen::KurniaMoveGenerator::new_within(&self.game_config, limits.memory.clone())
-                    .ok_or_else(|| limits.stop_refused())?
-            }
+            None => M::new_within(&self.game_config, limits.memory.clone())
+                .ok_or_else(|| limits.stop_refused())?,
         };
         mg.begin_within(limits.memory.clone());
         Ok(mg)
     }
 
     #[inline]
-    fn take_both(
-        &mut self,
-        limits: &BagLimits,
-    ) -> error::Returns<(Self, movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>)> {
+    fn take_both(&mut self, limits: &BagLimits) -> error::Returns<(Self, M)> {
         let sub = self.take_sub(limits)?;
         match self.take_mg(limits) {
             Ok(mg) => Ok((sub, mg)),
@@ -4350,14 +4189,14 @@ where
         let strider = self.game_config.board_layout().dim().lane(*down, *lane);
         let mut key = key;
         for (i, &tile) in (*idx..).zip(word.iter()).filter(|(_, tile)| **tile != 0) {
-            let held = held_tile(tile);
+            let held = M::Scorer::held_tile(tile);
             let count = &mut counts[usize::from(held)];
             *count -= 1;
             key ^= square_key(strider.at_in_lane(i), tile);
             key ^= rack_step(mover, held, usize::from(*count));
         }
         for &tile in word.iter().filter(|&&tile| tile != 0) {
-            counts[usize::from(held_tile(tile))] += 1;
+            counts[usize::from(M::Scorer::held_tile(tile))] += 1;
         }
         key
     }
@@ -4531,7 +4370,7 @@ where
                     work_buffer.filled[r] |= 1 << c;
                     work_buffer.filled[nrows + c] |= 1 << r;
                     work_buffer.key ^= square_key(square, tile);
-                    let held = held_tile(tile);
+                    let held = M::Scorer::held_tile(tile);
                     let at = rack.partition_point(|&t| t < held);
                     let count = rack[at..].iter().take_while(|&&t| t == held).count();
                     work_buffer.key ^= rack_step(player_idx, held, count - 1);
@@ -4581,7 +4420,7 @@ where
                     work_buffer.filled[r] &= !(1 << c);
                     work_buffer.filled[nrows + c] &= !(1 << r);
                     work_buffer.key ^= square_key(square, tile);
-                    let held = held_tile(tile);
+                    let held = M::Scorer::held_tile(tile);
                     let at = rack.partition_point(|&t| t < held);
                     let count = rack[at..].iter().take_while(|&&t| t == held).count();
                     work_buffer.key ^= rack_step(player_idx, held, count);
@@ -4637,7 +4476,7 @@ where
         let mut mover = rack_scores[player_idx as usize];
         if let movegen::Play::Place { word, .. } = &self.work_buffer.lists[ply][found].play {
             for &tile in word.iter().filter(|&&t| t != 0) {
-                mover -= alphabet.scaled_score(held_tile(tile)).raw();
+                mover -= alphabet.scaled_score(M::Scorer::held_tile(tile)).raw();
             }
         }
         equity::Equity::new(mover - rack_scores[player_idx as usize ^ 1])
@@ -4700,7 +4539,7 @@ where
                 } = &candidate.play
                     && (if *down { cols } else { rows }) >> lane & 1 == 0
                     && let Some(&tile) = word.iter().find(|&&t| t != 0)
-                    && held_tile(tile) == left
+                    && M::Scorer::held_tile(tile) == left
                 {
                     best = best.max(score.raw() + out_bonus);
                     break;
@@ -4712,7 +4551,7 @@ where
             work_buffer.stop_in_bound(1, i64::from(best))?;
         }
         self.generate_bound_plays(player_idx, rows, cols, None)?;
-        for valued in &self.work_buffer.movegen.plays {
+        for valued in self.work_buffer.movegen.plays() {
             if let movegen::Play::Place { score, .. } = &valued.play {
                 best = best.max(score.raw() + out_bonus);
             }
@@ -4729,8 +4568,7 @@ where
     ) -> error::Returns<bool> {
         let work = &mut self.work_buffer;
         let started = (self.progress.is_some()).then(|| Started::now(work.clock));
-        let stopped = gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-            &mut work.movegen,
+        let stopped = work.movegen.gen_raw_lanes::<LEAN, _, _>(
             work.run_letter_bits.as_deref(),
             &movegen::BoardSnapshot::new(
                 &work.board_tiles,
@@ -4739,8 +4577,7 @@ where
                 &self.klv,
             ),
             &work.racks[usize::from(player_idx)],
-            rows,
-            cols,
+            (rows, cols),
             limit,
         )?;
         if let Some(started) = started {
@@ -4813,7 +4650,7 @@ where
             let alphabet = self.game_config.alphabet();
             let unchanged = &mut self.work_buffer.unchanged;
             unchanged.clear();
-            unchanged.extend(prior.unchanged());
+            unchanged.extend(prior.unchanged::<M::Scorer>());
             for &at in unchanged.iter() {
                 let movegen::Play::Place { word, score, .. } = &prior.before[at].play else {
                     unreachable!();
@@ -4823,7 +4660,7 @@ where
                 let tail = if tiles.next().is_some() {
                     out
                 } else {
-                    best + i64::from(alphabet.scaled_score(held_tile(first)).raw())
+                    best + i64::from(alphabet.scaled_score(M::Scorer::held_tile(first)).raw())
                 };
                 let spread = i64::from(score.raw()) + tail;
                 if spread > need {
@@ -4840,7 +4677,7 @@ where
             let work_buffer = &mut self.work_buffer;
             std::mem::swap(
                 &mut work_buffer.two_tile_plays,
-                &mut work_buffer.movegen.plays,
+                work_buffer.movegen.plays_mut(),
             );
             work_buffer.stop_in_bound(2, best)?;
         }
@@ -4900,7 +4737,7 @@ where
                                 .iter()
                                 .copied()
                                 .filter(|&tile| tile != 0)
-                                .map(held_tile)
+                                .map(M::Scorer::held_tile)
                                 .eq([left])
                         {
                             best = best.max(score + i64::from(after.raw()) + out);
@@ -4915,7 +4752,7 @@ where
                                 return stopped.map(|_| None);
                             }
                         }
-                        for after in &self.work_buffer.movegen.plays {
+                        for after in self.work_buffer.movegen.plays() {
                             if let movegen::Play::Place { score: after, .. } = &after.play {
                                 best = best.max(score + i64::from(after.raw()) + out);
                             }
@@ -5131,7 +4968,7 @@ where
         let spent: i32 = word
             .iter()
             .filter(|&&tile| tile != 0)
-            .map(|&tile| alphabet.scaled_score(held_tile(tile)).raw())
+            .map(|&tile| alphabet.scaled_score(M::Scorer::held_tile(tile)).raw())
             .sum();
         let kept = work_buffer.rack_scores[player_idx as usize] - spent;
         let reply = outs.slots[k]
@@ -5156,8 +4993,7 @@ where
         let out = self.work_buffer.outs[ply].slots[k].clone();
         let other = player_idx ^ 1;
         let work_buffer = &mut self.work_buffer;
-        gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-            &mut work_buffer.movegen,
+        work_buffer.movegen.gen_raw_lanes::<LEAN, _, _>(
             work_buffer.run_letter_bits.as_deref(),
             &movegen::BoardSnapshot::new(
                 &work_buffer.board_tiles,
@@ -5166,13 +5002,12 @@ where
                 &self.klv,
             ),
             &work_buffer.racks[other as usize],
-            !0,
-            !0,
+            (!0, !0),
             None,
         )?;
         let held = work_buffer.racks[other as usize].len();
         assert!(
-            work_buffer.movegen.plays.iter().any(|valued| matches!(
+            work_buffer.movegen.plays().iter().any(|valued| matches!(
                 &valued.play,
                 movegen::Play::Place { down, lane, idx, word, score }
                     if *down == out.down && *lane == out.lane && *idx == out.idx
@@ -5196,7 +5031,7 @@ where
                     &self.game_config,
                     &self.graphs,
                     self.run_letters.of(self.graphs.words()).unwrap(),
-                    movegen::KurniaMoveGenerator::new_in(&self.game_config),
+                    M::new_in(&self.game_config),
                 )
                 .unwrap(),
             ),
@@ -5268,7 +5103,7 @@ where
         if let Some(movegen::Play::Place { word, .. }) = play {
             let slots = &work_buffer.slotted[ply & 1];
             for &tile in word.iter().filter(|&&t| t != 0) {
-                let held = held_tile(tile) as usize;
+                let held = M::Scorer::held_tile(tile) as usize;
                 let mut at = u32::from(slots.end[held]) - 1;
                 while spent >> at & 1 != 0 {
                     at -= 1;
@@ -5393,9 +5228,7 @@ where
                     Some((_, walker)) => walker.with_dense_most(dense_most),
                     None => {
                         let memory = work_buffer.memory_limit.clone();
-                        let Some(walker) =
-                            movegen::KurniaMoveGenerator::new_within(&self.game_config, memory)
-                        else {
+                        let Some(walker) = M::new_within(&self.game_config, memory) else {
                             work_buffer.movegen_cut = true;
                             return Ok(Lanes::NONE);
                         };
@@ -5403,13 +5236,11 @@ where
                     }
                 };
                 let walker = &mut pool_walker.insert((dense_most, walker)).1;
-                work_buffer.movegen_cut |= gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-                    walker,
+                work_buffer.movegen_cut |= walker.gen_raw_lanes::<LEAN, _, _>(
                     work_buffer.run_letter_bits.as_deref(),
                     &movegen::BoardSnapshot::new(board, &self.game_config, &self.graphs, &self.klv),
                     &lane_pool.deal.pool,
-                    new_rows,
-                    new_cols,
+                    (new_rows, new_cols),
                     limit,
                 )?;
                 if work_buffer.movegen_cut {
@@ -5418,8 +5249,8 @@ where
                 if let Some(t1) = t1 {
                     work_buffer.dur_movegen += t1.elapsed();
                 }
-                pooled = lane_pool.record(
-                    &walker.plays,
+                pooled = lane_pool.record::<M::Scorer>(
+                    walker.plays(),
                     work_buffer.memory_limit.clone(),
                     num_rows,
                     self.game_config.alphabet(),
@@ -5441,8 +5272,7 @@ where
     ) -> error::Returns<()> {
         let work_buffer = &mut self.work_buffer;
         let t1 = (self.progress.is_some()).then(|| Started::now(work_buffer.clock));
-        work_buffer.movegen_cut |= gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-            &mut work_buffer.movegen,
+        work_buffer.movegen_cut |= work_buffer.movegen.gen_raw_lanes::<LEAN, _, _>(
             work_buffer.run_letter_bits.as_deref(),
             &movegen::BoardSnapshot::new(
                 &work_buffer.board_tiles,
@@ -5451,8 +5281,7 @@ where
                 &self.klv,
             ),
             player_of::<TWO_PLAYERS, _>(&work_buffer.racks, &work_buffer.player_racks, player_idx),
-            rows,
-            cols,
+            (rows, cols),
             limit,
         )?;
         if let Some(t1) = t1 {
@@ -5547,7 +5376,7 @@ where
         }
         if racked {
             let alphabet = self.game_config.alphabet();
-            for valued in work_buffer.movegen.plays.iter() {
+            for valued in work_buffer.movegen.plays().iter() {
                 if let movegen::Play::Place { word, score, .. } = &valued.play {
                     let placed = word.iter().filter(|&&tile| tile != 0).count();
                     if placed == rack.len() {
@@ -5557,7 +5386,7 @@ where
                             add_placement(list, ordered, play, 0, placed, rack.len(), bonus)?;
                         }
                     } else {
-                        let worth = score.raw() + placed_score(alphabet, word);
+                        let worth = score.raw() + placed_score::<M::Scorer>(alphabet, word);
                         tops.other = tops.other.max(worth);
                     }
                 }
@@ -5651,7 +5480,8 @@ where
                 })
                 .map(|&(worth, _)| worth)
         };
-        let kept = work_buffer.rack_scores[me] - placed_score(self.game_config.alphabet(), word);
+        let kept = work_buffer.rack_scores[me]
+            - placed_score::<M::Scorer>(self.game_config.alphabet(), word);
         let cap = |reply: i32| {
             let cap = (candidate.valuation).finite_sub(equity::Equity::new(reply));
             (cap <= alpha).then_some(cap)
@@ -5867,7 +5697,8 @@ where
                             let movegen::Play::Place { word, .. } = play else {
                                 continue;
                             };
-                            let uses = slots.map_or(0, |slots| slots.places(word, false));
+                            let uses =
+                                slots.map_or(0, |slots| slots.places::<M::Scorer>(word, false));
                             if push(play, uses, *placed as usize)? && keep {
                                 siblings.moves.push((play.clone(), *placed));
                             }
@@ -5879,7 +5710,7 @@ where
             }
         }
         if (!pooled && walks) || racked {
-            for valued in work_buffer.movegen.plays.iter() {
+            for valued in work_buffer.movegen.plays().iter() {
                 if let movegen::Play::Place {
                     down, lane, word, ..
                 } = &valued.play
@@ -5888,7 +5719,7 @@ where
                     // them its tiles are counted without a second pass
                     let (placed, listed) = match slots {
                         Some(slots) => {
-                            let uses = slots.places(word, false);
+                            let uses = slots.places::<M::Scorer>(word, false);
                             debug_assert_eq!(
                                 uses.count_ones() as usize,
                                 word.iter().filter(|&&t| t != 0).count()
@@ -5919,8 +5750,7 @@ where
         // the same moves
         #[cfg(debug_assertions)]
         if pooled {
-            work_buffer.movegen_cut |= gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-                &mut work_buffer.movegen,
+            work_buffer.movegen_cut |= work_buffer.movegen.gen_raw_lanes::<LEAN, _, _>(
                 work_buffer.run_letter_bits.as_deref(),
                 &movegen::BoardSnapshot::new(
                     &work_buffer.board_tiles,
@@ -5929,8 +5759,7 @@ where
                     &self.klv,
                 ),
                 rack,
-                walk_rows,
-                walk_cols,
+                (walk_rows, walk_cols),
                 limit,
             )?;
             if work_buffer.movegen_cut {
@@ -5942,7 +5771,7 @@ where
                 words,
             } = pool_check;
             walked.clear();
-            for valued in work_buffer.movegen.plays.iter() {
+            for valued in work_buffer.movegen.plays().iter() {
                 PoolCheck::note(walked, words, &valued.play);
             }
             let seen = |noted: &Noted| {
@@ -5970,7 +5799,7 @@ where
                 } = play
                     && (if *down { copy_cols } else { copy_rows }) >> lane & 1 != 0
                 {
-                    let uses = slots.map_or(0, |slots| slots.places(word, false));
+                    let uses = slots.map_or(0, |slots| slots.places::<M::Scorer>(word, false));
                     push(play, uses, *placed as usize)?;
                 }
             }
@@ -5987,7 +5816,7 @@ where
                 };
                 if (if *down { cols } else { rows }) >> lane & 1 == 0 && kept.uses & spent == 0 {
                     // its places are in the slots of the chain's rack still
-                    debug_assert!(slots.is_none_or(|slots| slots.places(word, false) == kept.uses));
+                    debug_assert!(slots.is_none_or(|slots| slots.places::<M::Scorer>(word, false) == kept.uses));
                     let uses = if slots.is_some() { kept.uses } else { 0 };
                     push(&kept.play, uses, kept.uses.count_ones() as usize)?;
                 }
@@ -6032,8 +5861,7 @@ where
                 kept: work_buffer.held_kept,
             });
         let rack = &work_buffer.racks[holder as usize];
-        let cut = gen_raw_lanes::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-            &mut work_buffer.movegen,
+        let cut = work_buffer.movegen.gen_raw_lanes::<LEAN, _, _>(
             work_buffer.run_letter_bits.as_deref(),
             &movegen::BoardSnapshot::new(
                 &work_buffer.board_tiles,
@@ -6042,8 +5870,7 @@ where
                 &self.klv,
             ),
             rack,
-            !0,
-            !0,
+            (!0, !0),
             limit,
         )?;
         if cut {
@@ -6051,9 +5878,9 @@ where
         }
         let slots = RackSlots::of(rack);
         let mut places = 0u32;
-        for valued in work_buffer.movegen.plays.iter() {
+        for valued in work_buffer.movegen.plays().iter() {
             if let movegen::Play::Place { word, .. } = &valued.play {
-                places |= slots.places(word, false);
+                places |= slots.places::<M::Scorer>(word, false);
             }
         }
         Ok((0..rack.len())
@@ -8564,8 +8391,10 @@ where
                 for (i, &tile) in (*idx..).zip(word.iter()) {
                     if tile != 0 {
                         board_tiles[strider.at_in_lane(i)] = tile;
-                        let tombstone_idx =
-                            rack.iter().rposition(|&t| t == held_tile(tile)).unwrap();
+                        let tombstone_idx = rack
+                            .iter()
+                            .rposition(|&t| t == M::Scorer::held_tile(tile))
+                            .unwrap();
                         rack[tombstone_idx] = 0x80;
                     }
                 }
@@ -8728,15 +8557,8 @@ where
     }
 }
 
-impl<
-    'a,
-    N: kwg::Node,
-    L: kwg::Node,
-    const LEAN: bool,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
-> EndgameSolver<'a, N, L, LEAN, G, JUMPS, ANY_SIDE>
+impl<'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, M: movegen::Moves>
+    EndgameSolver<'a, N, L, LEAN, M>
 where
     Arm<LEAN>: ArmPool,
 {
@@ -8873,10 +8695,14 @@ where
     {
         let mut progress = match self.kept_peg.take() {
             Some(mut progress) => {
-                progress.renew(&self.game_config, position, choices)?;
+                progress.renew_of::<M::Scorer>(&self.game_config, position, choices)?;
                 progress
             }
-            None => Box::new(PegBagProgress::new(&self.game_config, position, choices)?),
+            None => {
+                let new = PegBagProgress::new_within_of::<M::Scorer>;
+                let made = new(&self.game_config, position, choices, None)?;
+                Box::new(made.ok_or("no room for the splits")?)
+            }
         };
         let result = self.resume_peg(&mut progress, limits, threads, first);
         self.kept_peg = Some(progress);
@@ -9447,7 +9273,7 @@ where
         play: &movegen::Play,
         limits: &Limits,
         f: impl FnOnce(
-            &mut BagSearch<'_, 'a, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+            &mut BagSearch<'_, 'a, N, L, LEAN, M>,
             &PegBagPosition,
             &[(Vec<u8>, Vec<u8>, BigInt)],
             &mut LineRoom,
@@ -9462,7 +9288,12 @@ where
         if unknown || (progress.challenged_off && model.reply().is_none()) {
             return Err("a line: only for a mover whose whole rack is known".into());
         }
-        PegBagProgress::played_root(&self.game_config, &progress.position, play.clone(), false)?;
+        PegBagProgress::played_root::<M::Scorer>(
+            &self.game_config,
+            &progress.position,
+            play.clone(),
+            false,
+        )?;
         let limits = BagLimits::new(limits, None);
         limits.depth.set(COMPLETE);
         limits.may_stop.set(limits.is_limited());
@@ -9526,7 +9357,7 @@ where
     fn peg_bag_by(
         sub: &mut Self,
         klv: &klv::Klv<L>,
-        mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        mg: &mut M,
         progress: &mut PegBagProgress<LEAN>,
         (priority, mut report): PegBagWatch<'_, '_>,
         limits: &BagLimits,
@@ -9624,7 +9455,7 @@ where
                     }
                 } else {
                     let bag_len = pos.bag_len() - *mover_unknown;
-                    root_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+                    root_moves::<LEAN, _, _, M>(
                         gc,
                         graphs,
                         klv,
@@ -9957,7 +9788,7 @@ where
     fn value_on_threads<At: Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()> + Sync>(
         sub: &mut Self,
         klv: &klv::Klv<L>,
-        mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+        mg: &mut M,
         state: &mut PegBagState<LanesOf<LEAN>>,
         root: PegBagRoot<'_, At>,
         limits: &BagLimits,
@@ -10101,7 +9932,7 @@ where
             refused.fetch_or(limits.refused.get(), Relaxed);
             memory_stopped.fetch_or(limits.memory_stopped.get(), Relaxed);
         };
-        let work = |search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+        let work = |search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
                     limits: &BagLimits|
          -> error::Returns<Share> {
             let mut mine = Vec::new();
@@ -10634,7 +10465,7 @@ where
     // the root moves of PegBagRoots::Played: the move played alone, or a pass
     // where it was challenged off, refused where the board or the mover's rack
     // could not hold it
-    fn played_root(
+    fn played_root<S: play_scorer::Scores>(
         game_config: &game_config::GameConfig,
         position: &PegBagPosition,
         play: movegen::Play,
@@ -10669,7 +10500,7 @@ where
                     }
                 }
                 let placed = word.iter().filter(|&&tile| tile != 0);
-                game_state::use_tiles(&mut rack, placed.map(|&tile| held_tile(tile)))?;
+                game_state::use_tiles(&mut rack, placed.map(|&tile| S::held_tile(tile)))?;
             }
         }
         let pass = matches!(&play, movegen::Play::Exchange { tiles } if tiles.is_empty());
@@ -10701,11 +10532,22 @@ where
         choices: PegBagChoices,
         memory: Option<&MemoryLimit>,
     ) -> error::Returns<Option<Self>> {
-        Self::new_until(game_config, position, choices, false, (memory, &|| false))
+        Self::new_within_of::<play_scorer::PlayScorer>(game_config, position, choices, memory)
+    }
+
+    // the same, of a game whose placed tiles S reads
+    #[inline]
+    pub fn new_within_of<S: play_scorer::Scores>(
+        game_config: &game_config::GameConfig,
+        position: PegBagPosition,
+        choices: PegBagChoices,
+        memory: Option<&MemoryLimit>,
+    ) -> error::Returns<Option<Self>> {
+        Self::new_until::<S>(game_config, position, choices, false, (memory, &|| false))
     }
 
     // new_within, with replies_deepen; none also if stop says to stop
-    pub(crate) fn new_until(
+    pub(crate) fn new_until<S: play_scorer::Scores>(
         game_config: &game_config::GameConfig,
         mut position: PegBagPosition,
         choices: PegBagChoices,
@@ -10720,7 +10562,7 @@ where
             roots,
         } = choices;
         let mut shown = Vec::new();
-        let (root_moves, challenged_off) = Self::checked(
+        let (root_moves, challenged_off) = Self::checked::<S>(
             game_config,
             &mut position,
             (part, mover_unknown),
@@ -10768,6 +10610,16 @@ where
     pub fn renew(
         &mut self,
         game_config: &game_config::GameConfig,
+        position: PegBagPosition,
+        choices: PegBagChoices,
+    ) -> error::Returns<()> {
+        self.renew_of::<play_scorer::PlayScorer>(game_config, position, choices)
+    }
+
+    // the same, of a game whose placed tiles S reads
+    pub fn renew_of<S: play_scorer::Scores>(
+        &mut self,
+        game_config: &game_config::GameConfig,
         mut position: PegBagPosition,
         choices: PegBagChoices,
     ) -> error::Returns<()> {
@@ -10778,7 +10630,7 @@ where
             mover_unknown,
             roots,
         } = choices;
-        let (root_moves, challenged_off) = Self::checked(
+        let (root_moves, challenged_off) = Self::checked::<S>(
             game_config,
             &mut position,
             (part, mover_unknown),
@@ -10862,7 +10714,7 @@ where
     // the mover's unknown tiles), the mover's rack sorted: the root moves its
     // roots give, and whether the move played was challenged off, the tiles it
     // placed (shown, sorted, none for any other) written over shown
-    fn checked(
+    fn checked<S: play_scorer::Scores>(
         game_config: &game_config::GameConfig,
         position: &mut PegBagPosition,
         ((k, n), unknown): ((usize, usize), usize),
@@ -10873,7 +10725,7 @@ where
         if let PegBagRoots::Played(movegen::Play::Place { word, .. }, true) = &roots {
             shown.try_reserve(word.len())?;
             let placed = word.iter().filter(|&&tile| tile != 0);
-            shown.extend(placed.map(|&tile| held_tile(tile)));
+            shown.extend(placed.map(|&tile| S::held_tile(tile)));
             shown.sort_unstable();
         }
         let unseen = (position.unseen_tally.iter())
@@ -10903,7 +10755,7 @@ where
             PegBagRoots::Every => (None, false),
             PegBagRoots::Only(root) => (Some(root), false),
             PegBagRoots::Played(play, off) => (
-                Some(Self::played_root(game_config, position, play, off)?),
+                Some(Self::played_root::<S>(game_config, position, play, off)?),
                 off,
             ),
         })
@@ -11494,15 +11346,8 @@ struct AboveBest<'b> {
 // a move's value with tiles in the bag over the splits, and its chance to win,
 // each from the mover's lead before it; under a reply model, its share of the
 // orders won under each reply model in shares
-fn value_root_move<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+fn value_root_move<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
     splits: &[(Vec<u8>, Vec<u8>, BigInt)],
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
@@ -11618,15 +11463,8 @@ where
 // orders by their weights, each split's in found; with its share of the orders
 // won under each reply model, both walked at once (the other's outcomes
 // alone), in shares
-fn value_root_reply<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+fn value_root_reply<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
     splits: &[(Vec<u8>, Vec<u8>, BigInt)],
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
@@ -11722,15 +11560,8 @@ where
 // mover's unknown tiles in the split's bag, the bag the mover knows of holds
 // the rest
 #[inline(always)]
-fn value_root_split<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+fn value_root_split<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
     ((opp_rack, bag, _), s): (&(Vec<u8>, Vec<u8>, BigInt), usize),
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
@@ -11880,15 +11711,8 @@ where
     found
 }
 
-fn value_root_splits_above<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+fn value_root_splits_above<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
     splits: &[(Vec<u8>, Vec<u8>, BigInt)],
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
@@ -11951,15 +11775,8 @@ fn least_margin_past(value: f64, offset: f64, below: bool) -> f64 {
     if past(near) { near } else { near + 1.0 }
 }
 
-fn value_root_split_from<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+fn value_root_split_from<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
     (opp_rack, bag, _): &(Vec<u8>, Vec<u8>, BigInt),
     at: &impl Fn(&BagLimits, &[u8], &[u8], &mut InBag) -> error::Returns<()>,
     play: &movegen::Play,
@@ -11983,15 +11800,8 @@ where
 // value_root_split's value under RandomDraws at pos, with its chance to win,
 // each draw the move makes listed on draws where it is given
 #[inline(always)]
-fn value_root_draws<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    search: &mut BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>,
+fn value_root_draws<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    search: &mut BagSearch<'_, '_, N, L, LEAN, M>,
     pos: &mut InBag,
     play: &movegen::Play,
     score_diff: f64,
@@ -13866,7 +13676,11 @@ impl InBag {
     // the mover places play, before they draw: the tiles on the board, off the
     // rack, and both scoreless counts back to none. What unplace unmakes it
     // with
-    fn place(&mut self, gc: &game_config::GameConfig, play: &movegen::Play) -> InBagTurn {
+    fn place<S: play_scorer::Scores>(
+        &mut self,
+        gc: &game_config::GameConfig,
+        play: &movegen::Play,
+    ) -> InBagTurn {
         let turn = self.turn();
         if let movegen::Play::Place {
             down,
@@ -13881,7 +13695,7 @@ impl InBag {
             for (i, &tile) in (*idx..).zip(word.iter()) {
                 if tile != 0 {
                     self.board[strider.at_in_lane(i)] = tile;
-                    let held = held_tile(tile);
+                    let held = S::held_tile(tile);
                     let p = rack.iter().rposition(|&t| t == held).unwrap();
                     rack.remove(p);
                 }
@@ -13895,7 +13709,12 @@ impl InBag {
 
     // place unmade: the tiles off the board, back on the rack (sorted), and
     // the scoreless turns as they were
-    fn unplace(&mut self, gc: &game_config::GameConfig, play: &movegen::Play, turn: InBagTurn) {
+    fn unplace<S: play_scorer::Scores>(
+        &mut self,
+        gc: &game_config::GameConfig,
+        play: &movegen::Play,
+        turn: InBagTurn,
+    ) {
         if let movegen::Play::Place {
             down,
             lane,
@@ -13909,7 +13728,7 @@ impl InBag {
             for (i, &tile) in (*idx..).zip(word.iter()) {
                 if tile != 0 {
                     self.board[strider.at_in_lane(i)] = 0;
-                    let held = held_tile(tile);
+                    let held = S::held_tile(tile);
                     rack.insert(rack.partition_point(|&t| t <= held), held);
                 }
             }
@@ -14258,7 +14077,7 @@ impl InfoSet {
     // known to them, bag_len in the bag, these scoreless turns and exchanges,
     // and this lead; made in next
     #[inline(always)]
-    fn theirs(
+    fn theirs<S: play_scorer::Scores>(
         &self,
         limits: &BagLimits,
         next: &mut InfoSet,
@@ -14272,7 +14091,7 @@ impl InfoSet {
             limits.room(&mut next.known, self.shown.len())?;
             next.known.extend_from_slice(&self.shown);
             for tile in placed.iter().filter(|&&tile| tile != 0) {
-                let tile = held_tile(*tile);
+                let tile = S::held_tile(*tile);
                 if let Some(at) = next.known.iter().position(|&known| known == tile) {
                     next.known.remove(at);
                 }
@@ -14316,24 +14135,17 @@ struct TheirTurn {
 // the moves at a position with tiles in the bag, in the order a tie between
 // them goes to the first: the pass, the placements as the generator finds
 // them, then the exchanges the bag allows, by how many tiles, then by tile
-fn in_bag_moves<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+fn in_bag_moves<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     gc: &game_config::GameConfig,
     graphs: &'_ movegen::Vocab<N>,
     klv: &klv::Klv<L>,
-    mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    mg: &mut M,
     pos: &InBag,
     (lists, limits): (&mut PlyLists, &BagLimits),
 ) -> error::Returns<()> {
     let mover = pos.mover as usize;
     let (rack, made) = (&pos.racks[mover], pos.exchanges[mover]);
-    moves_of::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+    moves_of::<LEAN, _, _, M>(
         mg,
         &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
         rack,
@@ -14348,15 +14160,8 @@ fn in_bag_moves<
 // exchanged made times, with bag_len tiles in the bag, into moves (cleared);
 // under a memory limit, each list grown and each play's tiles taken within it,
 // the placements moved out of the generator's list (root_moves's way)
-fn moves_of<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+fn moves_of<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    mg: &mut M,
     snapshot: &movegen::BoardSnapshot<'_, N, L>,
     rack: &[u8],
     made: i16,
@@ -14367,20 +14172,20 @@ fn moves_of<
     let gc = snapshot.game_config;
     moves.clear();
     if let Some(ref memory) = limits.memory {
-        let cut = mg.gen_moves_raw_all_unsorted_held(
+        let cut = mg.gen_raw_all::<LEAN, _, _>(
             snapshot,
             rack,
             made,
             movegen::PassPolicy::OnlyWhenForced,
-            movegen::HeldBytes {
+            Some(movegen::HeldBytes {
                 memory: memory.clone(),
                 kept: 0,
-            },
+            }),
         )?;
         if cut {
             return Err(limits.stop_refused());
         }
-        let places = (mg.plays.iter())
+        let places = (mg.plays().iter())
             .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
             .count();
         scratch.clear();
@@ -14396,7 +14201,7 @@ fn moves_of<
             tiles: [][..].into(),
         });
         moves.extend(
-            (mg.plays.drain(..))
+            (mg.plays_mut().drain(..))
                 .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
                 .map(|vm| vm.play),
         );
@@ -14410,15 +14215,15 @@ fn moves_of<
     moves.push(movegen::Play::Exchange {
         tiles: [][..].into(),
     });
-    gen_raw_all::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-        mg,
+    mg.gen_raw_all::<LEAN, _, _>(
         snapshot,
         rack,
         made,
         movegen::PassPolicy::OnlyWhenForced,
+        None,
     )?;
     moves.extend(
-        (mg.plays.iter())
+        (mg.plays().iter())
             .filter(|vm| matches!(vm.play, movegen::Play::Place { .. }))
             .map(|vm| vm.play.clone()),
     );
@@ -14479,18 +14284,11 @@ fn play_word_len(play: &movegen::Play) -> usize {
 // found, every one moved (not copied) into a list made at its full length, and
 // the generator's list let go. Refused (the search stopped) where one would
 // pass the limit, nothing kept
-fn root_moves<
-    const LEAN: bool,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
+fn root_moves<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     gc: &game_config::GameConfig,
     graphs: &'_ movegen::Vocab<N>,
     klv: &klv::Klv<L>,
-    mg: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    mg: &mut M,
     (pos, bag_len): (&InBag, usize),
     (moves, scratch): (&mut Vec<movegen::Play>, &mut Vec<u8>),
     limits: &BagLimits,
@@ -14498,7 +14296,7 @@ fn root_moves<
     let mover = pos.mover as usize;
     let (rack, made) = (&pos.racks[mover], pos.exchanges[mover]);
     let Some(ref memory) = limits.memory else {
-        return moves_of::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+        return moves_of::<LEAN, _, _, M>(
             mg,
             &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
             rack,
@@ -14508,17 +14306,17 @@ fn root_moves<
             limits,
         );
     };
-    let cut = mg.gen_moves_raw_all_unsorted_held(
+    let cut = mg.gen_raw_all::<LEAN, _, _>(
         &movegen::BoardSnapshot::new(&pos.board, gc, graphs, klv),
         rack,
         made,
         movegen::PassPolicy::OnlyWhenForced,
-        movegen::HeldBytes {
+        Some(movegen::HeldBytes {
             memory: memory.clone(),
             kept: 0,
-        },
+        }),
     )?;
-    let mut plays = std::mem::take(&mut mg.plays);
+    let mut plays = std::mem::take(mg.plays_mut());
     if cut {
         return Err(limits.stop_refused());
     }
@@ -15754,23 +15552,15 @@ impl std::error::Error for NeedBagHeapValue {}
 // placement empties the bag, sub solves the endgame. What it carries down,
 // with the root tasks' hand-overs on threads (by task, none off threads) and
 // the one the first info set it values opens
-struct BagSearch<
-    's,
-    'a,
-    N: kwg::Node,
-    L: kwg::Node,
-    const LEAN: bool,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
-> where
+struct BagSearch<'s, 'a, N: kwg::Node, L: kwg::Node, const LEAN: bool, M: movegen::Moves>
+where
     Arm<LEAN>: ArmPool,
 {
     gc: &'s game_config::GameConfig,
     graphs: &'s movegen::Vocab<N>,
     klv: &'s klv::Klv<L>,
-    sub: &'s mut EndgameSolver<'a, N, L, LEAN, G, JUMPS, ANY_SIDE>,
-    mg: &'s mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+    sub: &'s mut EndgameSolver<'a, N, L, LEAN, M>,
+    mg: &'s mut M,
     valued: &'s BagValued,
     limits: &'s BagLimits,
     model: PegModel,
@@ -15785,14 +15575,8 @@ struct BagSearch<
     shown: &'s [u8],      // the tiles the root's play challenged off showed
 }
 
-impl<
-    N: kwg::Node,
-    L: kwg::Node,
-    const LEAN: bool,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
-> BagSearch<'_, '_, N, L, LEAN, G, JUMPS, ANY_SIDE>
+impl<N: kwg::Node, L: kwg::Node, const LEAN: bool, M: movegen::Moves>
+    BagSearch<'_, '_, N, L, LEAN, M>
 where
     Arm<LEAN>: ArmPool,
 {
@@ -16111,7 +15895,7 @@ where
         play: &movegen::Play,
         f: impl FnOnce(&mut Self, &InBag) -> error::Returns<T>,
     ) -> error::Returns<T> {
-        let turn = pos.place(self.gc, play);
+        let turn = pos.place::<M::Scorer>(self.gc, play);
         let mut all = self.arena.take(self.ply, TALLY);
         all.copy_from_slice(&pos.bag);
         pos.draw(&all);
@@ -16120,7 +15904,7 @@ where
         pos.next_turn();
         pos.undraw(&all);
         self.arena.give(self.ply, TALLY, all);
-        pos.unplace(self.gc, play, turn);
+        pos.unplace::<M::Scorer>(self.gc, play, turn);
         value
     }
 
@@ -16235,7 +16019,7 @@ where
                 Some((paused.done, paused.best, paused.exact))
             }
             None => {
-                let made = in_bag_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+                let made = in_bag_moves::<LEAN, _, _, M>(
                     self.gc,
                     self.graphs,
                     self.klv,
@@ -16409,7 +16193,7 @@ where
         };
         let score = f64::from(score.raw());
         let n = word.iter().filter(|&&tile| tile != 0).count();
-        let turn = pos.place(self.gc, play);
+        let turn = pos.place::<M::Scorer>(self.gc, play);
         let mut leasts = Vec::new();
         let mut all = BigInt::zero();
         let walked = self.each_draw(pos, n.min(pos.bag_len()), |this, pos, drawn, ways| {
@@ -16423,7 +16207,7 @@ where
             Ok(true)
         });
         if let Err(e) = walked {
-            pos.unplace(self.gc, play, turn);
+            pos.unplace::<M::Scorer>(self.gc, play, turn);
             return Err(e);
         }
         let all = all.as_f64();
@@ -16440,7 +16224,7 @@ where
         if bounded {
             let most = score - sum / all;
             if most < best.0 || (most == best.0 && i > best.1) {
-                pos.unplace(self.gc, play, turn);
+                pos.unplace::<M::Scorer>(self.gc, play, turn);
                 return Ok(None);
             }
             for k in (0..leasts.len()).rev() {
@@ -16474,7 +16258,7 @@ where
             at += 1;
             Ok(true)
         });
-        pos.unplace(self.gc, play, turn);
+        pos.unplace::<M::Scorer>(self.gc, play, turn);
         walked?;
         Ok(if cut { None } else { Some(score - sum / all) })
     }
@@ -16495,7 +16279,7 @@ where
             // a move valued by its equity is not ruled out by a bound below it
             _ if self.at_horizon() => return Ok(false),
             movegen::Play::Place { word, score, .. } => {
-                let turn = pos.place(self.gc, play);
+                let turn = pos.place::<M::Scorer>(self.gc, play);
                 let n = word.iter().filter(|&&tile| tile != 0).count();
                 let (mut sum, mut total, mut bounded) = (0.0, BigInt::zero(), true);
                 let walked = self.each_draw(pos, n.min(pos.bag_len()), |this, pos, drawn, ways| {
@@ -16512,7 +16296,7 @@ where
                     total.add(ways);
                     Ok(true)
                 });
-                pos.unplace(self.gc, play, turn);
+                pos.unplace::<M::Scorer>(self.gc, play, turn);
                 walked?;
                 if !bounded {
                     return Ok(false);
@@ -16568,14 +16352,14 @@ where
             _ => {
                 // in_bag_moves's placements, read from the generator
                 let mover = pos.mover as usize;
-                gen_raw_all::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
-                    self.mg,
+                self.mg.gen_raw_all::<LEAN, _, _>(
                     &movegen::BoardSnapshot::new(&pos.board, self.gc, self.graphs, self.klv),
                     &pos.racks[mover],
                     pos.exchanges[mover],
                     movegen::PassPolicy::OnlyWhenForced,
+                    None,
                 )?;
-                let plays = self.mg.plays.iter().map(|vm| &vm.play);
+                let plays = self.mg.plays().iter().map(|vm| &vm.play);
                 let Some(play) =
                     (plays.filter(|play| empties(play))).max_by_key(|play| match play {
                         movegen::Play::Place { score, .. } => *score,
@@ -16797,20 +16581,20 @@ where
                 let unknown = self.unknown_here();
                 let n = word.iter().filter(|&&tile| tile != 0).count() + unknown;
                 if n < pos.bag_len() && self.at_horizon() {
-                    let turn = pos.place(self.gc, play);
+                    let turn = pos.place::<M::Scorer>(self.gc, play);
                     let score = f64::from(score.raw());
                     if unknown > 0 {
                         let value =
                             self.estimate_dealt(pos, unknown, (score, &[]), |v| v, &mut each);
-                        pos.unplace(self.gc, play, turn);
+                        pos.unplace::<M::Scorer>(self.gc, play, turn);
                         return value;
                     }
                     let value = self.estimate(score, &pos.racks[pos.mover as usize], &[]);
-                    pos.unplace(self.gc, play, turn);
+                    pos.unplace::<M::Scorer>(self.gc, play, turn);
                     self.each_draw_at_root(pos, n, |drawn, ways| each(drawn, ways, value));
                     return Ok(value);
                 }
-                let turn = pos.place(self.gc, play);
+                let turn = pos.place::<M::Scorer>(self.gc, play);
                 let (mut sum, mut total) = (0.0, BigInt::zero());
                 let walked = self.each_draw(pos, n.min(pos.bag_len()), |this, pos, drawn, ways| {
                     pos.draw(drawn);
@@ -16824,7 +16608,7 @@ where
                     total.add(ways);
                     Ok(true)
                 });
-                pos.unplace(self.gc, play, turn);
+                pos.unplace::<M::Scorer>(self.gc, play, turn);
                 walked?;
                 Ok(f64::from(score.raw()) - sum / total.as_f64())
             }
@@ -17161,7 +16945,7 @@ where
             movegen::Play::Place { word, score, .. } => {
                 let placed = word.iter().filter(|&&tile| tile != 0).count();
                 let n = root.unwrap_or(placed.min(pos.bag_len()));
-                let turn = pos.place(self.gc, play);
+                let turn = pos.place::<M::Scorer>(self.gc, play);
                 w.gained[player] += score.raw();
                 let walked =
                     self.group_draws(pos, w, n, orders, &mut |this, pos, w, drawn, orders| {
@@ -17173,7 +16957,7 @@ where
                         walked
                     });
                 w.gained[player] -= score.raw();
-                pos.unplace(self.gc, play, turn);
+                pos.unplace::<M::Scorer>(self.gc, play, turn);
                 walked
             }
             movegen::Play::Exchange { tiles: thrown } if thrown.is_empty() => {
@@ -17561,7 +17345,7 @@ where
         let marks3 = (r.places.len(), r.chosen.len());
         let marks4 = (r.heads.len(), r.holders.len());
         let found = if mover as usize == walk.first {
-            in_bag_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+            in_bag_moves::<LEAN, _, _, M>(
                 self.gc,
                 self.graphs,
                 self.klv,
@@ -17830,7 +17614,7 @@ where
             let s = match held {
                 Some(s) => s,
                 None => {
-                    in_bag_moves::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+                    in_bag_moves::<LEAN, _, _, M>(
                         self.gc,
                         self.graphs,
                         self.klv,
@@ -18078,7 +17862,7 @@ where
                         break;
                     }
                     let i = r.at[a + j];
-                    let turn = r.items[i].pos.place(self.gc, play);
+                    let turn = r.items[i].pos.place::<M::Scorer>(self.gc, play);
                     r.turns.push(turn);
                     draw(r, i, k);
                     r.items[i].pos.next_turn();
@@ -18099,7 +17883,7 @@ where
                     let at = tallies_at + j * tiles;
                     pos.next_turn();
                     pos.undraw(&tallies[at..at + tiles]);
-                    pos.unplace(self.gc, play, turns[turns_at + j].again());
+                    pos.unplace::<M::Scorer>(self.gc, play, turns[turns_at + j].again());
                 }
                 found
             }
@@ -18450,7 +18234,7 @@ where
                     gained[player as usize] += score.raw();
                     let placed = word.iter().filter(|&&tile| tile != 0).count();
                     let to = (at + first_draw.take().unwrap_or(placed)).min(order.len());
-                    pos.place(self.gc, &play);
+                    pos.place::<M::Scorer>(self.gc, &play);
                     tally(drawn_tally, &order[at..to]);
                     pos.draw(drawn_tally);
                     at = to;
@@ -18558,7 +18342,7 @@ where
                 let player = pos.mover;
                 if let movegen::Play::Place { score, .. } = &play {
                     gained[player as usize] += score.raw();
-                    pos.place(self.gc, &play);
+                    pos.place::<M::Scorer>(self.gc, &play);
                     plays.push((player, play));
                     if pos.racks[player as usize].is_empty() {
                         let out = Some(player as usize);
@@ -18627,20 +18411,20 @@ where
                 let unknown = self.unknown_here();
                 let n = word.iter().filter(|&&tile| tile != 0).count() + unknown;
                 if n < pos.bag_len() && self.at_horizon() {
-                    let turn = pos.place(self.gc, play);
+                    let turn = pos.place::<M::Scorer>(self.gc, play);
                     if unknown > 0 {
                         let to = |value| beats(value, t);
                         let win = self.estimate_dealt(pos, unknown, (score, &[]), to, &mut each);
-                        pos.unplace(self.gc, play, turn);
+                        pos.unplace::<M::Scorer>(self.gc, play, turn);
                         return win;
                     }
                     let value = self.estimate(score, &pos.racks[pos.mover as usize], &[]);
-                    pos.unplace(self.gc, play, turn);
+                    pos.unplace::<M::Scorer>(self.gc, play, turn);
                     let win = beats(value, t);
                     self.each_draw_at_root(pos, n, |drawn, ways| each(drawn, ways, win));
                     return Ok(win);
                 }
-                let turn = pos.place(self.gc, play);
+                let turn = pos.place::<M::Scorer>(self.gc, play);
                 let (mut sum, mut total) = (0.0, BigInt::zero());
                 let walked = self.each_draw(pos, n.min(pos.bag_len()), |this, pos, drawn, ways| {
                     pos.draw(drawn);
@@ -18659,7 +18443,7 @@ where
                     total.add(ways);
                     Ok(true)
                 });
-                pos.unplace(self.gc, play, turn);
+                pos.unplace::<M::Scorer>(self.gc, play, turn);
                 walked?;
                 Ok(sum / total.as_f64())
             }
@@ -18840,7 +18624,7 @@ where
             valued,
             margins,
         } = &mut lists;
-        moves_of::<LEAN, _, _, _, JUMPS, ANY_SIDE>(
+        moves_of::<LEAN, _, _, M>(
             self.mg,
             &movegen::BoardSnapshot::new(&info.board, gc, graphs, klv),
             &info.rack,
@@ -19030,7 +18814,7 @@ where
         };
         let mut next = self.arena.take_pos(self.ply);
         info.at(self.limits, other, bag, &mut next)?;
-        next.place(self.gc, play);
+        next.place::<M::Scorer>(self.gc, play);
         next.draw(bag);
         next.next_turn();
         let score = f64::from(score.raw());
@@ -19102,7 +18886,7 @@ where
         {
             let mut next = self.arena.take_pos(self.ply);
             info.at(self.limits, other, bag, &mut next)?;
-            next.place(self.gc, play);
+            next.place::<M::Scorer>(self.gc, play);
             next.draw(bag);
             next.next_turn();
             // a win or a tie leaves the next mover the lead with the score at
@@ -19155,7 +18939,7 @@ where
                 // the split's position after the move, in the ply's room
                 let mut pos = self.arena.take_pos(self.ply);
                 info.at(self.limits, other, bag, &mut pos)?;
-                pos.place(self.gc, play);
+                pos.place::<M::Scorer>(self.gc, play);
                 if n >= info.bag_len {
                     pos.draw(bag);
                     pos.next_turn();
@@ -19189,7 +18973,7 @@ where
                     exchanges: info.exchanges,
                     lead: -(info.lead + score.raw()),
                 };
-                info.theirs(
+                info.theirs::<M::Scorer>(
                     self.limits,
                     &mut next,
                     (&pos.board, other, bag, leave),
@@ -19247,7 +19031,7 @@ where
                     exchanges: info.exchanges,
                     lead: -info.lead,
                 };
-                info.theirs(
+                info.theirs::<M::Scorer>(
                     self.limits,
                     &mut next,
                     (&info.board, other, bag, &info.rack),
@@ -19288,7 +19072,7 @@ where
                     exchanges,
                     lead: -info.lead,
                 };
-                info.theirs(
+                info.theirs::<M::Scorer>(
                     self.limits,
                     &mut next,
                     (&info.board, other, bag, &info.rack),
@@ -20808,7 +20592,7 @@ mod tests {
         match play {
             movegen::Play::Place { word, score, .. } => {
                 let mut placed = pos.clone();
-                placed.place(gc, play);
+                placed.place::<super::play_scorer::PlayScorer>(gc, play);
                 let n = (word.iter().filter(|&&tile| tile != 0).count()).min(pos.bag_len());
                 for (drawn, ways) in draws(n) {
                     let mut next = placed.clone();
@@ -21292,14 +21076,18 @@ mod tests {
         let mut wide = EndgameSolver::<kwg::Node24, kwg::Node24, true>::new(&gc, &tabled).unwrap();
         let vocab = crate::movegen::Vocab::bare(&kwg);
         let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
-        let mut narrow =
-            EndgameSolver::<kwg::Node24, kwg::Node24, true, u32, false, false>::with_generator(
-                &gc,
-                &tabled,
-                kwg.run_letters(),
-                movegen::KurniaMoveGenerator::try_new(&gc).unwrap(),
-            )
-            .unwrap();
+        let mut narrow = EndgameSolver::<
+            kwg::Node24,
+            kwg::Node24,
+            true,
+            movegen::KurniaMoveGenerator<u32, false, false>,
+        >::with_generator(
+            &gc,
+            &tabled,
+            kwg.run_letters(),
+            movegen::KurniaMoveGenerator::try_new(&gc).unwrap(),
+        )
+        .unwrap();
         let mut solved = 0usize;
         for (name, pos) in all_positions() {
             for mover in 0..2u8 {
@@ -23633,10 +23421,8 @@ mod tests {
     #[inline]
     fn stores_grow_the_table_till_the_time_limit_passes() {
         let gc = game_config::make_english_game_config();
-        let mut work_buffer = super::WorkBuffer::<_, true, true, false>::new(
-            movegen::KurniaMoveGenerator::new(&gc),
-            None,
-        );
+        let mut work_buffer =
+            super::WorkBuffer::<_, false>::new(&gc, movegen::KurniaMoveGenerator::new(&gc), None);
         work_buffer.table.generation = 1;
         let entry = super::Entry {
             value: equity::Equity::ZERO,
@@ -23976,11 +23762,14 @@ mod tests {
             };
             let vocab = crate::movegen::Vocab::bare(&kwg);
             let tabled = vocab.with_tables(Some(std::sync::Arc::clone(&arm_tables)));
-            let mut egs =
-                EndgameSolver::<kwg::Node24, kwg::Node24, false, u128, true, true, false>::new(
-                    &gc, &tabled,
-                )
-                .unwrap();
+            let mut egs = EndgameSolver::<
+                kwg::Node24,
+                kwg::Node24,
+                false,
+                movegen::KurniaMoveGenerator,
+                false,
+            >::new(&gc, &tabled)
+            .unwrap();
             for racks in cases
                 .iter()
                 .filter(|racks| racks.len() == usize::from(players))
@@ -24095,7 +23884,8 @@ mod tests {
     fn rack_places(rack: &[u8], word: &[u8], last: bool) -> u32 {
         let mut places = 0u32;
         for &tile in word.iter().filter(|&&t| t != 0) {
-            let held = super::held_tile(tile);
+            let held =
+                <super::play_scorer::PlayScorer as super::play_scorer::Scores>::held_tile(tile);
             let first = rack.partition_point(|&t| t < held) as u32;
             let end = rack.partition_point(|&t| t <= held) as u32;
             let taken = (u64::from(places) & ((1u64 << (end - first)) - 1) << first).count_ones();
@@ -24139,7 +23929,7 @@ mod tests {
             }
             for last in [false, true] {
                 assert_eq!(
-                    slots.places(&word, last),
+                    slots.places::<super::play_scorer::PlayScorer>(&word, last),
                     rack_places(&rack, &word, last),
                     "{rack:?} {word:?} {last}"
                 );
@@ -25627,11 +25417,14 @@ mod tests {
             let mut plain = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &tabled).unwrap();
             let mut thin =
                 EndgameSolver::<kwg::Node24, kwg::Node24, true>::new(&gc, &tabled).unwrap();
-            let mut any =
-                EndgameSolver::<kwg::Node24, kwg::Node24, false, u128, true, true, false>::new(
-                    &gc, &tabled,
-                )
-                .unwrap();
+            let mut any = EndgameSolver::<
+                kwg::Node24,
+                kwg::Node24,
+                false,
+                movegen::KurniaMoveGenerator,
+                false,
+            >::new(&gc, &tabled)
+            .unwrap();
             for (name, pos) in all_positions() {
                 let racks = [&pos.racks[0][..], &pos.racks[1][..]];
                 for scoreless in [0u16, 1] {
@@ -28221,7 +28014,7 @@ mod tests {
         }
         let mut value = f64::NEG_INFINITY;
         let mut lists = super::PlyLists::default();
-        super::in_bag_moves::<false, _, _, _, true, true>(
+        super::in_bag_moves::<false, _, _, _>(
             r.gc,
             &crate::movegen::Vocab::bare(r.kwg)
                 .with_tables(Some(std::sync::Arc::clone(r.arm_tables))),
@@ -28347,7 +28140,7 @@ mod tests {
         play: &movegen::Play,
     ) -> super::InBag {
         let mut next = pos.clone();
-        next.place(gc, play);
+        next.place::<super::play_scorer::PlayScorer>(gc, play);
         next
     }
 
@@ -28467,7 +28260,7 @@ mod tests {
         depth: usize,
     ) -> f64 {
         let mut lists = super::PlyLists::default();
-        super::in_bag_moves::<false, _, _, _, true, true>(
+        super::in_bag_moves::<false, _, _, _>(
             r.gc,
             &crate::movegen::Vocab::bare(r.kwg)
                 .with_tables(Some(std::sync::Arc::clone(r.arm_tables))),
@@ -28597,7 +28390,7 @@ mod tests {
         }
         let made = info.exchanges[info.mover as usize];
         let mut moves = Vec::new();
-        super::moves_of::<false, _, _, _, true, true>(
+        super::moves_of::<false, _, _, _>(
             r.mg,
             &movegen::BoardSnapshot::new(
                 &info.board,

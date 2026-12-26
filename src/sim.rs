@@ -4,6 +4,7 @@ use super::{
     endgame, equity, error, fash, game_config, game_state, klv, kwg, matrix, move_filter,
     move_picker, movegen, opponent, play_scorer, simmer, stats, win_pct,
 };
+use play_scorer::Scores as _;
 
 // where a sim's candidate stands
 pub enum SimState {
@@ -449,20 +450,17 @@ pub struct Sim<
     'a,
     N: kwg::Node,
     L: kwg::Node,
-    G: movegen::LaneBits = u128,
-    const JUMPS: bool = true,
-    const ANY_SIDE: bool = true,
+    M: movegen::Moves = movegen::KurniaMoveGenerator,
     const LEAN_ONLY: bool = false,
 > where
-    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
 {
     pub(crate) game_state: game_state::GameState,
-    pub(crate) engine:
-        move_picker::Simmer<'a, N, L, true, simmer::DefaultRng, G, JUMPS, ANY_SIDE, LEAN_ONLY>,
+    pub(crate) engine: move_picker::Simmer<'a, N, L, true, simmer::DefaultRng, M, LEAN_ONLY>,
     plays: Vec<movegen::ValuedMove>,
     plies: Option<usize>,
     out_of_memory: bool,
-    play_scorer: play_scorer::PlayScorer,
+    play_scorer: M::Scorer,
     unseen: Vec<u8>,
     order: Vec<(u64, usize, bool)>,
 }
@@ -483,14 +481,12 @@ impl<
     'a,
     N: kwg::Node + Send + Sync + 'static,
     L: kwg::Node + Send + Sync + 'static,
-    G: movegen::LaneBits + Send + Sync + 'static,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
+    M: movegen::Moves,
     const LEAN_ONLY: bool,
-> Sim<'a, N, L, G, JUMPS, ANY_SIDE, LEAN_ONLY>
+> Sim<'a, N, L, M, LEAN_ONLY>
 where
-    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<G, JUMPS, ANY_SIDE>,
-    <endgame::Arm<LEAN_ONLY> as simmer::DefaultSlot<G, JUMPS, ANY_SIDE>>::Slot: Send + 'static,
+    endgame::Arm<LEAN_ONLY>: simmer::DefaultSlot<M>,
+    <endgame::Arm<LEAN_ONLY> as simmer::DefaultSlot<M>>::Slot: Send + 'static,
 {
     // a sim of the position, run as given, with no candidates
     pub fn new(run: SimRun<'_, '_, N, L>, params: SimParams<'_, N>) -> error::Returns<Self> {
@@ -532,7 +528,7 @@ where
             plays: Vec::new(),
             plies: params.plies,
             out_of_memory: false,
-            play_scorer: play_scorer::PlayScorer::new(),
+            play_scorer: M::Scorer::new(),
             unseen: Vec::new(),
             order: Vec::new(),
         };
@@ -608,7 +604,7 @@ where
             .into());
         }
         let unseen = &mut self.unseen;
-        game_config.tiles_off_board_into(board_tiles, unseen)?;
+        game_config.tiles_off_board_of::<M::Scorer>(board_tiles, unseen)?;
         game_config.take_rack(unseen, rack)?;
         game_state.turn = turn;
         game_state.zero_turns = zero_turns;

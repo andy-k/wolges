@@ -413,8 +413,14 @@ enum PegModelArg {
 
 // the solver's table reserved from the start, as --reserve-table-mb asks; none
 // at 0
-type AnySolver<'a, const TWO_PLAYERS: bool> =
-    endgame::EndgameSolver<'a, kwg::Node24, kwg::Node24, false, u128, true, true, TWO_PLAYERS>;
+type AnySolver<'a, const TWO_PLAYERS: bool> = endgame::EndgameSolver<
+    'a,
+    kwg::Node24,
+    kwg::Node24,
+    false,
+    movegen::KurniaMoveGenerator,
+    TWO_PLAYERS,
+>;
 
 fn reserve_table<const TWO_PLAYERS: bool>(egs: &mut AnySolver<'_, TWO_PLAYERS>, solving: &Solving) {
     if solving.reserve_table_bytes != 0 {

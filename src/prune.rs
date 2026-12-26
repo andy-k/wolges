@@ -33,15 +33,8 @@ pub fn pays(
 // into words, then built by builder into a graph in kbwg's layout, its bytes
 // held by builder. Each growth of the prune and of the build is taken within
 // memory, if given; none where it has not room
-pub fn pruned_bytes<
-    'b,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+pub fn pruned_bytes<'b, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     memory: Option<&endgame::MemoryLimit>,
     words: &mut Vec<bites::Bites>,
@@ -53,15 +46,8 @@ pub fn pruned_bytes<
 // the same graph without the words unknown (each as tiles, unblanked), so that
 // no play on it forms one, as its main word or across: a lexicon of the words
 // a player knows, for a sim's rollouts to play that player by
-pub fn pruned_bytes_without<
-    'b,
-    N: kwg::Node,
-    L: kwg::Node,
-    G: movegen::LaneBits,
-    const JUMPS: bool,
-    const ANY_SIDE: bool,
->(
-    move_generator: &mut movegen::KurniaMoveGenerator<G, JUMPS, ANY_SIDE>,
+pub fn pruned_bytes_without<'b, N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    move_generator: &mut M,
     board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
     memory: Option<&endgame::MemoryLimit>,
     words: &mut Vec<bites::Bites>,

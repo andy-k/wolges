@@ -12326,6 +12326,12 @@ pub trait Moves: Sized + Send + 'static {
 
     #[inline(always)]
     fn shrink_walk_buffers(&mut self) {}
+
+    // most: the most leaves a rack may have to be kept as a table
+    #[inline(always)]
+    fn with_dense_most(self, _most: u32) -> Self {
+        self
+    }
 }
 
 impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
@@ -12614,6 +12620,11 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
     fn shrink_walk_buffers(&mut self) {
         self.shrink_walk_buffers();
     }
+
+    #[inline(always)]
+    fn with_dense_most(self, most: u32) -> Self {
+        self.with_dense_most(most)
+    }
 }
 
 // KurniaMoveGenerator can only be reused for the same game_config and kwg.
@@ -12792,12 +12803,6 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             plays: Vec::new(),
             empty_klvs: klv::EmptyKlvs::default(),
         }
-    }
-
-    // the board's rows or columns, whichever are more, as made at new
-    #[inline(always)]
-    pub(crate) fn longest_lane(&self) -> usize {
-        self.working_buffer.longest_lane
     }
 
     #[inline]
