@@ -12317,6 +12317,22 @@ pub trait Moves: Sized + Send + 'static {
         self.gen_best::<LEAN, N, L>(params, Some(lanes))
     }
 
+    // whether gen_best_last is the game's; else its moves are listed there
+    const BEST_LAST: bool = false;
+
+    // the best placement alone, its equity its score with out where it plays
+    // the rack out, else with kept less what the tiles left score
+    #[inline(always)]
+    fn gen_best_last<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        _: &BoardSnapshot<'_, N, L>,
+        _rack: &[u8],
+        _out: i32,
+        _kept: i32,
+    ) -> error::Returns<()> {
+        Ok(())
+    }
+
     #[inline(always)]
     fn gen_best_steered<N: kwg::Node, L: kwg::Node>(
         &mut self,
