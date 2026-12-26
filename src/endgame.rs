@@ -828,11 +828,7 @@ impl RootMoves {
         scorer: &mut play_scorer::PlayScorer,
     ) -> error::Returns<Self> {
         if plays.is_empty() {
-            return Err(format!(
-                "root_moves: expected 1 to {STORED_PASS} {}",
-                crate::text::plural(&STORED_PASS, "play", "plays")
-            )
-            .into());
+            return Err("root_moves: expected at least 1 play".into());
         }
         use std::hash::BuildHasher;
         let mut checked = Vec::new();
@@ -874,13 +870,6 @@ impl RootMoves {
                 continue;
             }
             checked.push(play);
-        }
-        if checked.len() > STORED_PASS as usize {
-            return Err(format!(
-                "root_moves: expected 1 to {STORED_PASS} {}",
-                crate::text::plural(&STORED_PASS, "play", "plays")
-            )
-            .into());
         }
         let key = hasher.hash_one(&checked).max(1);
         Ok(Self {
