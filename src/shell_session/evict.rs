@@ -17,6 +17,7 @@ where
     // ended sim's driver; none (-) stays, as the rules fall back to it. Read
     // again, either is as if never read
     pub(super) fn evict_command(&mut self, what: &commands::Evict) -> error::Returns<()> {
+        self.inferred_steps.clear();
         match what {
             commands::Evict::Kwg { file } => self.evict_lexicon(file),
             commands::Evict::Klv {
