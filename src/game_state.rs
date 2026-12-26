@@ -95,6 +95,12 @@ impl Clone for GameState {
     }
 }
 
+fn one_more(turns: u16) -> error::Returns<u16> {
+    Ok(turns
+        .checked_add(1)
+        .ok_or("too many turns without a score")?)
+}
+
 impl GameState {
     // The other methods must be called with the same game_config.
     pub fn new(game_config: &game_config::GameConfig) -> Self {
@@ -218,9 +224,14 @@ impl GameState {
         match play {
             movegen::Play::Exchange { tiles } => {
                 if tiles.is_empty() {
-                    self.pass_turns += 1;
-                    self.zero_turns += 1;
+                    (self.pass_turns, self.zero_turns) =
+                        (one_more(self.pass_turns)?, one_more(self.zero_turns)?);
                 } else {
+                    let zero_turns = if game_config.exchanges_are_zeros() {
+                        one_more(self.zero_turns)?
+                    } else {
+                        0
+                    };
                     use_tiles(&mut current_player.rack, tiles.iter().copied())?;
                     self.bag.replenish(
                         &mut current_player.rack,
@@ -230,11 +241,7 @@ impl GameState {
                     self.bag.put_back(rng, tiles);
                     self.pass_turns = 0;
                     current_player.num_exchanges += 1;
-                    if game_config.exchanges_are_zeros() {
-                        self.zero_turns += 1;
-                    } else {
-                        self.zero_turns = 0;
-                    }
+                    self.zero_turns = zero_turns;
                 }
             }
             movegen::Play::Place {
@@ -291,11 +298,11 @@ impl GameState {
     #[inline(always)]
     pub fn challenged_off(&mut self, game_config: &game_config::GameConfig) {
         if game_config.challenges_are_passes() {
-            self.pass_turns += 1;
+            self.pass_turns = self.pass_turns.saturating_add(1);
         } else {
             self.pass_turns = 0;
         }
-        self.zero_turns += 1;
+        self.zero_turns = self.zero_turns.saturating_add(1);
     }
 
     #[inline(always)]
