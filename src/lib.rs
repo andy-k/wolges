@@ -44,6 +44,7 @@ pub mod jumbled_woadwage;
 pub mod kibitzer;
 pub mod klv;
 pub mod kwg;
+pub mod leave_shared;
 pub mod lexport;
 #[cfg(test)]
 mod library_toys;

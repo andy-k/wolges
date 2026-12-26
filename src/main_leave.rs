@@ -18,8 +18,7 @@ use wolges::{
 };
 
 use wolges::game_args;
-mod leave_shared;
-use leave_shared::{
+use wolges::leave_shared::{
     BulkGenerator, CompareMoveGenerator, GameRng, RunSeed, boxed_stdout_or_stderr,
     claim_output_path, compare_hasty_params, lexicon_holds, make_reader, make_writer, read_klv,
     read_kwg, run_stamp, seed_or_random, use_writer, write_whole, write_whole_by,
@@ -8419,25 +8418,6 @@ struct CompareParams {
     bots: [BotArgs; 2],                                             // p1, p2
     positional: [Option<(String, move_picker::PositionalTerm)>; 2], // p1, p2
     quiet: bool,
-}
-
-impl<const LEAN: bool> CompareMoveGenerator<LEAN> {
-    #[inline]
-    fn best_for_two<N: kwg::Node, L: kwg::Node>(
-        &mut self,
-        params: &movegen::GenMovesParams<'_, N, L>,
-        tables: klv::LeavePair<'_, L>,
-        pair: &mut movegen::PairedHasty,
-    ) -> error::Returns<[movegen::Play; 2]> {
-        if let Some(g) = &mut self.inline_15 {
-            g.gen_best_moves_for_two_leaves(params, tables, pair, false)
-        } else if let Some(g) = &mut self.inline_21 {
-            g.gen_best_moves_for_two_leaves(params, tables, pair, false)
-        } else {
-            self.general
-                .gen_best_moves_for_two_leaves(params, tables, pair, LEAN)
-        }
-    }
 }
 
 type CompareResult = (i32, i32, u32, game_state::CheckGameEnded);
