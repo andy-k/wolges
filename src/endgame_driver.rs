@@ -1200,6 +1200,12 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[inline]
+    fn the_command_line_is_sound() {
+        <super::Cli<super::Words> as clap::CommandFactory>::command().debug_assert();
+    }
+
     // the exchanges made are read as yours then theirs, one value with a comma
     // between; any other form, or a count below 0, refused
     #[test]
