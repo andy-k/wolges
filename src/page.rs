@@ -278,6 +278,7 @@ fn shown<'a, K: PageKind>(
 pub struct Page<K: PageKind> {
     host: Host,
     kwgs: Cache<CachedKwg>,
+    loads: std::sync::Mutex<Made<Option<LoadJob>>>,
     klvs: Cache<CachedKlv>,
     rules: std::sync::Arc<Cache<CachedRules<K>>>,
     // the graph each lexicon was last pruned to for a sim. The lexicon loaded
@@ -364,6 +365,7 @@ impl<K: PageKind> Page<K> {
         Ok(Self {
             host,
             kwgs: std::sync::RwLock::new(kwgs),
+            loads: Default::default(),
             klvs: std::sync::RwLock::new(klvs),
             rules: std::sync::Arc::new(std::sync::RwLock::new(cached)),
             late_kwgs: Default::default(),
@@ -411,10 +413,7 @@ impl<K: PageKind> Page<K> {
         read: impl FnMut(usize, &mut [u8]),
     ) -> Result<(), String> {
         let graph = Kwg::from_reader::<N>(len, read).map_err(wolges_err)?;
-        self.forget_late_kwg(&key)?;
-        let mut kwgs = self.kwgs.write().map_err(err_to_str)?;
-        kwgs.insert(key, CachedKwg::new(graph).into());
-        Ok(())
+        self.hold_kwg(key, CachedKwg::new(graph))
     }
 
     // a leave table, its graph in either layout, in place of any before it,
@@ -426,7 +425,98 @@ impl<K: PageKind> Page<K> {
         read: impl FnMut(usize, &mut [u8]),
     ) -> Result<(), String> {
         let table = Klv::from_reader::<N>(len, read).map_err(wolges_err)?;
-        let table = CachedKlv::new(table)?;
+        self.hold_klv(key, CachedKlv::new(table)?)
+    }
+
+    // precache_new: a table read in steps, of a file of len bytes, under key,
+    // in place of any before it once it is all read. kind: kwg, kbwg, klv, or
+    // kblv2
+    pub fn precache_new(&self, kind: &str, key: String, len: u32) -> Result<u32, String> {
+        let table = match kind {
+            "kwg" | "kbwg" => Table::Graph(kwg::Reading::begin()),
+            "klv" | "kblv2" => Table::Leaves(klv::Reading::begin()),
+            _ => {
+                return Err(format!(
+                    "precache: {} is not \"kwg\", \"kbwg\", \"klv\", or \"kblv2\"",
+                    error::Quoted(&kind)
+                ));
+            }
+        };
+        let job = LoadJob {
+            key,
+            len: len as usize,
+            wide: kind.starts_with("kb"),
+            table,
+        };
+        (self.loads.lock().map_err(err_to_str)?).hold(Some(job))
+    }
+
+    // a load taken on, its file given again (its length, and read as load_kwg
+    // takes it): done, the answer is null
+    pub fn precache_step(
+        &self,
+        handle: u32,
+        (len, mut read): (usize, impl FnMut(usize, &mut [u8])),
+        req_str: &str,
+    ) -> Result<String, String> {
+        let req = serde_json::from_str::<StepRequest>(req_str).map_err(err_to_str)?;
+        let late = self.late(req.ms)?;
+        let pause = late.as_ref().map(|late| late as infer::Pause<'_>);
+        let mut loads = self.loads.lock().map_err(err_to_str)?;
+        let held = (loads.live.get_mut(&handle)).ok_or_else(|| no_load(handle))?;
+        let job = held
+            .as_mut()
+            .ok_or_else(|| format!("precache {handle} is done"))?;
+        if len != job.len {
+            return Err(format!(
+                "precache {handle}: the file is of {} bytes, not {len}",
+                job.len
+            ));
+        }
+        let read = &mut read;
+        let part = (0, job.len);
+        let ended = match &mut job.table {
+            Table::Graph(reading) => match job.wide {
+                true => Kwg::read_on::<kwg::Node24>(part, reading, read, pause),
+                false => Kwg::read_on::<kwg::Node22>(part, reading, read, pause),
+            }
+            .map(|graph| graph.map(|graph| Loaded::Graph(graph, reading.max_tile))),
+            Table::Leaves(reading) => match job.wide {
+                true => Klv::read_on::<kwg::Node24>(job.len, reading, read, pause),
+                false => Klv::read_on::<kwg::Node22>(job.len, reading, read, pause),
+            }
+            .map(|table| table.map(|table| Loaded::Leaves(table, reading.graph.max_tile))),
+        };
+        if let Ok(None) = ended {
+            return Ok(format!(r#"{{"done":false,"walked":{:?}}}"#, job.walked()));
+        }
+        let key = held.take().map(|job| job.key).unwrap_or_default();
+        match ended.map_err(wolges_err)? {
+            Some(Loaded::Graph(graph, max_tile)) => {
+                self.hold_kwg(key, CachedKwg::of(graph, max_tile))?
+            }
+            Some(Loaded::Leaves(table, max_tile)) => {
+                self.hold_klv(key, CachedKlv::of(table, max_tile)?)?
+            }
+            None => {}
+        }
+        Ok(r#"{"done":true,"walked":1.0,"answer":null}"#.into())
+    }
+
+    pub fn precache_free(&self, handle: u32) -> Result<(), String> {
+        (self.loads.lock().map_err(err_to_str)?.live.remove(&handle))
+            .map(|_| ())
+            .ok_or_else(|| no_load(handle))
+    }
+
+    fn hold_kwg(&self, key: String, graph: CachedKwg) -> Result<(), String> {
+        self.forget_late_kwg(&key)?;
+        let mut kwgs = self.kwgs.write().map_err(err_to_str)?;
+        kwgs.insert(key, graph.into());
+        Ok(())
+    }
+
+    fn hold_klv(&self, key: String, table: CachedKlv) -> Result<(), String> {
         self.forget_infer_tables(&key)?;
         let mut klvs = self.klvs.write().map_err(err_to_str)?;
         klvs.insert(key, table.into());
@@ -517,6 +607,10 @@ struct CachedKwg {
 impl CachedKwg {
     fn new(graph: Kwg) -> Self {
         let max_tile = graph.0.iter().map(kwg::Node::tile).max();
+        Self::of(graph, max_tile)
+    }
+
+    fn of(graph: Kwg, max_tile: Option<u8>) -> Self {
         Self {
             kwg: std::sync::Arc::new(graph),
             max_tile,
@@ -527,6 +621,41 @@ impl CachedKwg {
     fn fits_alphabet(&self, alphabet_len: u8) -> bool {
         self.max_tile.is_none_or(|tile| tile < alphabet_len)
     }
+}
+
+// a table being read in steps, its file given again at each one, so that no
+// copy of it is held
+struct LoadJob {
+    key: String,
+    len: usize,
+    wide: bool, // whether its nodes are in the kbwg's layout
+    table: Table,
+}
+
+enum Table {
+    Graph(kwg::Reading<kwg::Node24>),
+    Leaves(klv::Reading<kwg::Node24>),
+}
+
+// a table read, with its largest tile
+enum Loaded {
+    Graph(Kwg, Option<u8>),
+    Leaves(Klv, Option<u8>),
+}
+
+impl LoadJob {
+    // the share of the file's bytes read
+    fn walked(&self) -> f64 {
+        let at = match &self.table {
+            Table::Graph(reading) => reading.at,
+            Table::Leaves(reading) => reading.graph.at + reading.at,
+        };
+        at as f64 / self.len.max(1) as f64
+    }
+}
+
+fn no_load(handle: u32) -> String {
+    format!("precache {handle}: none such, or freed")
 }
 
 // the most a leave may be worth either way, in thousandths of a point: half of
@@ -545,6 +674,11 @@ struct CachedKlv {
 
 impl CachedKlv {
     fn new(table: Klv) -> Result<Self, String> {
+        let max_tile = table.max_tile();
+        Self::of(table, max_tile)
+    }
+
+    fn of(table: Klv, max_tile: Option<u8>) -> Result<Self, String> {
         let (min_leave, max_leave) = table.leave_range();
         let (min_leave, max_leave) = (min_leave.raw(), max_leave.raw());
         if min_leave < -LEAVE_LIMIT || max_leave > LEAVE_LIMIT {
@@ -553,7 +687,7 @@ impl CachedKlv {
             ));
         }
         Ok(Self {
-            max_tile: table.max_tile(),
+            max_tile,
             klv: std::sync::Arc::new(table),
         })
     }
@@ -9063,6 +9197,106 @@ mod tests {
             ask(PASS, None, Some(-1.0)),
             Err("ms: -1 is not a time to run".to_string())
         );
+    }
+
+    // a table read in steps, however short each, is the table read whole, and
+    // refused as it is; one let go on the way loads nothing
+    #[test]
+    fn a_table_read_in_steps_is_the_table_read_whole() {
+        use kwg::Node as _;
+        let key = "tiny-in-steps";
+        let nodes = |graph: &Kwg| {
+            (graph.0.iter())
+                .map(|node| {
+                    let ends = (node.accepts(), node.is_end());
+                    (node.tile(), ends, node.arc_index())
+                })
+                .collect::<Vec<_>>()
+        };
+        let table = |kind: &str| -> Result<_, String> {
+            if kind.ends_with("wg") {
+                let held = page().kwg(key)?;
+                return Ok((nodes(&held.kwg), Vec::new(), held.max_tile));
+            }
+            let held = page()
+                .klvs
+                .read()
+                .unwrap()
+                .get(key)
+                .cloned()
+                .ok_or("none")?;
+            let mut leaves = Vec::new();
+            (held.klv)
+                .for_each_tally_leave(27, |tally, value| leaves.push((tally.to_vec(), value)));
+            assert_eq!(held.klv.max_tile(), held.max_tile);
+            Ok((Vec::new(), leaves, held.max_tile))
+        };
+        let words = [&[A, T][..], &[C, A, T], &[S, E, A, T], &[T, E, A, S]].map(|word| word.into());
+        let graph = build::build(
+            build::BuildContent::Gaddawg,
+            build::BuildLayout::Wolges,
+            build::BuildOrder::Sorted,
+            &words,
+        )
+        .unwrap();
+        let leaves = klv::make_klv2(&[
+            (&[A], 3.5),
+            (&[A, E], -1.25),
+            (&[E, E, S], 0.5),
+            (&[S, T], 7.0),
+        ]);
+        for (kind, bytes) in [
+            ("kwg", &graph[..]),
+            ("kwg", kwg::EMPTY_KWG_BYTES),
+            ("kbwg", kwg::EMPTY_KBWG_BYTES),
+            ("klv", &leaves),
+            ("kblv2", klv::EMPTY_KLV_BYTES),
+        ] {
+            for len in [bytes.len(), bytes.len() - 4, bytes.len() - 2, 2, 0] {
+                let read = |at: usize, piece: &mut [u8]| {
+                    piece.copy_from_slice(&bytes[at..at + piece.len()]);
+                };
+                let whole = match kind {
+                    "kwg" => page().load_kwg::<kwg::Node22>(key.into(), len, read),
+                    "kbwg" => page().load_kwg::<kwg::Node24>(key.into(), len, read),
+                    "klv" => page().load_klv::<kwg::Node22>(key.into(), len, read),
+                    _ => page().load_klv::<kwg::Node24>(key.into(), len, read),
+                }
+                .map(|()| table(kind).unwrap());
+                page().evict_kwg(key).unwrap();
+                page().evict_klv(key).unwrap();
+                let step =
+                    |handle| timed(|| page().precache_step(handle, (len, read), r#"{"ms":0}"#));
+                let handle = (page().precache_new(kind, key.into(), len as u32)).unwrap();
+                let other = page().precache_step(handle, (len + 1, read), r#"{"ms":0}"#);
+                assert!(other.unwrap_err().ends_with(&format!("not {}", len + 1)));
+                let mut walked = 0.0;
+                let ended = loop {
+                    match step(handle) {
+                        Ok(answer) if report(&answer)["done"] == true => {
+                            assert!(answer.ends_with(r#""answer":null}"#));
+                            break Ok(table(kind).unwrap());
+                        }
+                        Ok(answer) => {
+                            let now = report(&answer)["walked"].as_f64().unwrap();
+                            assert!((walked..=1.0).contains(&now));
+                            walked = now;
+                            assert!(table(kind).is_err());
+                        }
+                        Err(err) => break Err(err),
+                    }
+                };
+                assert_eq!(ended, whole, "{kind} {len}");
+                assert_eq!(
+                    step(handle).unwrap_err(),
+                    format!("precache {handle} is done")
+                );
+                page().precache_free(handle).unwrap();
+                assert_eq!(step(handle).unwrap_err(), no_load(handle));
+            }
+        }
+        assert!(page().precache_new("kad", key.into(), 4).is_err());
+        page().evict_klv(key).unwrap();
     }
 
     // infer_step to its end, however short each step, answers as infer does,

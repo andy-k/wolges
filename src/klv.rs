@@ -381,16 +381,7 @@ fn load_leaves_graph<L: kwg::Node>(
 ) -> error::Returns<(kwg::Kwg<L>, Box<[u32]>)> {
     let kwg = kwg::Kwg::<L>::from_bytes_alloc(kwg_bytes)?;
     let counts = kwg.count_words_alloc()?;
-    let root = kwg.node_in_run(0).arc_index();
-    let num_leaves = if root != 0 { counts[root as usize] } else { 0 };
-    if num_leaves as usize != lv_len {
-        return Err(format!(
-            "klv has {lv_len} leave {} for {num_leaves} {}",
-            crate::text::plural(&lv_len, "value", "values"),
-            crate::text::plural(&num_leaves, "leave", "leaves")
-        )
-        .into());
-    }
+    check_leaves(&kwg, &counts, lv_len)?;
     Ok((kwg, counts))
 }
 
@@ -416,6 +407,106 @@ impl TallyLeaves {
     }
 }
 
+// how far read_on is: the leaves' graph, its nodes read and then its words
+// counted, and the leaves' values
+pub(crate) struct Reading<L: kwg::Node> {
+    pub(crate) graph: kwg::Reading<L>,
+    kwg: Option<kwg::Kwg<L>>,
+    counts: Vec<u32>,
+    counting: kwg::Counting,
+    leaves: Option<Vec<i32>>,
+    pub(crate) at: usize, // of the values' bytes
+    range: (i32, i32),
+}
+
+impl<L: kwg::Node> Reading<L> {
+    pub(crate) fn begin() -> Self {
+        Self {
+            graph: kwg::Reading::begin(),
+            kwg: None,
+            counts: Vec::new(),
+            counting: Default::default(),
+            leaves: None,
+            at: 0,
+            range: (0, 0),
+        }
+    }
+}
+
+// where a klv's parts are in its len bytes: its graph's length, how many
+// values follow, where they begin, and whether each is a klv2's f32
+fn parts_of(
+    len: usize,
+    read: &mut impl FnMut(usize, &mut [u8]),
+) -> error::Returns<(usize, usize, usize, bool)> {
+    let mut word = [0u8; 4];
+    if len < 4 {
+        return Err("klv is too short for its header".into());
+    }
+    read(0, &mut word);
+    let kwg_bytes_len = (u32::from_le_bytes(word) as usize)
+        .checked_mul(4)
+        .filter(|&kwg_bytes_len| kwg_bytes_len <= len - 4)
+        .ok_or("klv is too short for the kwg it declares")?;
+    if len - 4 - kwg_bytes_len < 4 {
+        return Err("klv is too short for the kwg it declares".into());
+    }
+    read(4 + kwg_bytes_len, &mut word);
+    let lv_len = u32::from_le_bytes(word) as usize;
+    let values_at = 8 + kwg_bytes_len;
+    let values_len = len - values_at;
+    let is_klv2 = if lv_len.checked_mul(4) == Some(values_len) {
+        true
+    } else if lv_len.checked_mul(2) == Some(values_len) {
+        false
+    } else {
+        return Err(format!(
+            "klv has {values_len} {} for its {lv_len} leave {}",
+            crate::text::plural(&values_len, "byte", "bytes"),
+            crate::text::plural(&lv_len, "value", "values")
+        )
+        .into());
+    };
+    Ok((kwg_bytes_len, lv_len, values_at, is_klv2))
+}
+
+// refused unless the graph holds a leave for each of the lv_len values
+fn check_leaves<L: kwg::Node>(
+    kwg: &kwg::Kwg<L>,
+    counts: &[u32],
+    lv_len: usize,
+) -> error::Returns<()> {
+    let root = kwg.node_in_run(0).arc_index();
+    let num_leaves = if root != 0 { counts[root as usize] } else { 0 };
+    if num_leaves as usize != lv_len {
+        return Err(format!(
+            "klv has {lv_len} leave {} for {num_leaves} {}",
+            crate::text::plural(&lv_len, "value", "values"),
+            crate::text::plural(&num_leaves, "leave", "leaves")
+        )
+        .into());
+    }
+    Ok(())
+}
+
+// the values in a piece of a klv2's bytes or a klv's, each made millipoints
+#[inline(always)]
+fn push_values(leaves: &mut Vec<i32>, piece: &[u8], is_klv2: bool) -> error::Returns<()> {
+    if is_klv2 {
+        for value in piece.as_chunks::<4>().0 {
+            leaves.push(millipoints(leaves.len(), f32::from_le_bytes(*value))?);
+        }
+    } else {
+        // a klv's i16 counts 1/256 of a point, kept as the nearest
+        // millipoints, half away from zero as a klv2's f32 rounds
+        for value in piece.as_chunks::<2>().0 {
+            let scaled = i32::from(i16::from_le_bytes(*value)) * equity::SCALE;
+            leaves.push((scaled + 128 * scaled.signum()) / 256);
+        }
+    }
+    Ok(())
+}
+
 impl<L: kwg::Node> Klv<L> {
     pub fn from_bytes_alloc(buf: &[u8]) -> error::Returns<Self> {
         Self::from_reader::<L>(buf.len(), |at, piece| {
@@ -435,6 +526,65 @@ impl<L: kwg::Node> Klv<L> {
         Self::from_pieces::<Old>(len, len, &mut read)
     }
 
+    // from_reader, going on from where reading is till told to pause: the
+    // table, once it is all read
+    pub(crate) fn read_on<Old: kwg::Node>(
+        len: usize,
+        reading: &mut Reading<L>,
+        read: &mut impl FnMut(usize, &mut [u8]),
+        pause: Option<crate::infer::Pause<'_>>,
+    ) -> error::Returns<Option<Self>> {
+        let (kwg_bytes_len, lv_len, values_at, is_klv2) = parts_of(len, read)?;
+        let kwg = match &mut reading.kwg {
+            Some(kwg) => &*kwg,
+            none => {
+                let part = (4, kwg_bytes_len);
+                match kwg::Kwg::read_on::<Old>(part, &mut reading.graph, read, pause)? {
+                    Some(kwg) => {
+                        reading.counts.try_reserve_exact(kwg.0.len())?;
+                        reading.counts.resize(kwg.0.len(), 0);
+                        &*none.insert(kwg)
+                    }
+                    None => return Ok(None),
+                }
+            }
+        };
+        let leaves = match &mut reading.leaves {
+            Some(leaves) => leaves,
+            none => {
+                if !kwg.count_on(&mut reading.counts, &mut reading.counting, pause)? {
+                    return Ok(None);
+                }
+                check_leaves(kwg, &reading.counts, lv_len)?;
+                let mut leaves = Vec::new();
+                leaves.try_reserve_exact(lv_len)?;
+                none.insert(leaves)
+            }
+        };
+        let values_len = len - values_at;
+        let mut buf = [0u8; kwg::PIECE];
+        while reading.at < values_len {
+            let piece = &mut buf[..kwg::PIECE.min(values_len - reading.at)];
+            read(values_at + reading.at, piece);
+            let from = leaves.len();
+            push_values(leaves, piece, is_klv2)?;
+            let (lo, hi) = range_of(&leaves[from..]);
+            reading.range = (reading.range.0.min(lo), reading.range.1.max(hi));
+            reading.at += piece.len();
+            if pause.is_some_and(|pause| pause()) {
+                return Ok(None);
+            }
+        }
+        let leaves = std::mem::take(leaves).into_boxed_slice();
+        Ok((reading.kwg.take()).map(|kwg| Klv {
+            kwg,
+            counts: std::mem::take(&mut reading.counts).into_boxed_slice(),
+            range: reading.range,
+            leaves,
+            racks: None,
+        }))
+    }
+
     // the same in pieces of piece_len, a whole number of nodes; its parts and
     // their checks are split_klv's and load_leaves_graph's
     #[inline]
@@ -443,64 +593,18 @@ impl<L: kwg::Node> Klv<L> {
         piece_len: usize,
         read: &mut impl FnMut(usize, &mut [u8]),
     ) -> error::Returns<Self> {
-        let mut word = [0u8; 4];
-        if len < 4 {
-            return Err("klv is too short for its header".into());
-        }
-        read(0, &mut word);
-        let kwg_bytes_len = (u32::from_le_bytes(word) as usize)
-            .checked_mul(4)
-            .filter(|&kwg_bytes_len| kwg_bytes_len <= len - 4)
-            .ok_or("klv is too short for the kwg it declares")?;
-        if len - 4 - kwg_bytes_len < 4 {
-            return Err("klv is too short for the kwg it declares".into());
-        }
-        read(4 + kwg_bytes_len, &mut word);
-        let lv_len = u32::from_le_bytes(word) as usize;
-        let values_at = 8 + kwg_bytes_len;
+        let (kwg_bytes_len, lv_len, values_at, is_klv2) = parts_of(len, read)?;
         let values_len = len - values_at;
-        let is_klv2 = if lv_len.checked_mul(4) == Some(values_len) {
-            true
-        } else if lv_len.checked_mul(2) == Some(values_len) {
-            false
-        } else {
-            return Err(format!(
-                "klv has {values_len} {} for its {lv_len} leave {}",
-                crate::text::plural(&values_len, "byte", "bytes"),
-                crate::text::plural(&lv_len, "value", "values")
-            )
-            .into());
-        };
         let kwg = kwg::Kwg::<L>::from_pieces::<Old>(4, kwg_bytes_len, piece_len, read)?;
         let counts = kwg.count_words_alloc()?;
-        let root = kwg.node_in_run(0).arc_index();
-        let num_leaves = if root != 0 { counts[root as usize] } else { 0 };
-        if num_leaves as usize != lv_len {
-            return Err(format!(
-                "klv has {lv_len} leave {} for {num_leaves} {}",
-                crate::text::plural(&lv_len, "value", "values"),
-                crate::text::plural(&num_leaves, "leave", "leaves")
-            )
-            .into());
-        }
+        check_leaves(&kwg, &counts, lv_len)?;
         let mut leaves = Vec::with_capacity(lv_len);
         let mut buf = vec![0u8; piece_len.min(values_len)];
         let mut at = 0;
         while at < values_len {
             let piece = &mut buf[..piece_len.min(values_len - at)];
             read(values_at + at, piece);
-            if is_klv2 {
-                for value in piece.as_chunks::<4>().0 {
-                    leaves.push(millipoints(leaves.len(), f32::from_le_bytes(*value))?);
-                }
-            } else {
-                // a klv's i16 counts 1/256 of a point, kept as the nearest
-                // millipoints, half away from zero as a klv2's f32 rounds
-                for value in piece.as_chunks::<2>().0 {
-                    let scaled = i32::from(i16::from_le_bytes(*value)) * equity::SCALE;
-                    leaves.push((scaled + 128 * scaled.signum()) / 256);
-                }
-            }
+            push_values(&mut leaves, piece, is_klv2)?;
             at += piece.len();
         }
         Ok(Klv {

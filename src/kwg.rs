@@ -1,6 +1,6 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{error, klv};
+use super::{error, infer::Pause, infer::paused_after, klv};
 
 pub trait Node: Copy + Send + Sync {
     fn new(v: u32) -> Self;
@@ -309,6 +309,47 @@ pub static EMPTY_KWG_BYTES: &[u8] = b"\x00\x00\x40\x00\x00\x00\x40\x00";
 
 pub static EMPTY_KBWG_BYTES: &[u8] = b"\x40\x00\x00\x00\x40\x00\x00\x00";
 
+// how far read_on is: the bytes read, their nodes, and the largest arc
+pub(crate) struct Reading<N: Node> {
+    pub(crate) at: usize,
+    elts: Vec<N>,
+    max_arc_index: i32,
+    pub(crate) max_tile: Option<u8>,
+}
+
+impl<N: Node> Reading<N> {
+    pub(crate) fn begin() -> Self {
+        Self {
+            at: 0,
+            elts: Vec::new(),
+            max_arc_index: 0,
+            max_tile: None,
+        }
+    }
+}
+
+// how far count_on is: the nodes counted from the last one down, the node it
+// is at and those begun that wait for it, and how many counts are as they are
+// told
+#[derive(Default)]
+pub(crate) struct Counting {
+    done: usize,
+    on: Option<i32>,
+    waiting: Vec<i32>,
+    told: usize,
+}
+
+// the bytes a table is read by at a time
+pub(crate) const PIECE: usize = if cfg!(test) { 64 } else { 1 << 14 };
+
+fn not_whole_nodes(len: usize) -> error::BoxAnyError {
+    format!(
+        "a word graph of {len} {} is not whole nodes",
+        crate::text::plural(&len, "byte", "bytes")
+    )
+    .into()
+}
+
 impl<N: Node> Kwg<N> {
     #[inline(always)]
     pub fn node(&self, index: i32) -> error::Returns<&N> {
@@ -354,11 +395,7 @@ impl<N: Node> Kwg<N> {
     ) -> error::Returns<Self> {
         let kwg_len = len / 4;
         if kwg_len == 0 || !len.is_multiple_of(4) {
-            return Err(format!(
-                "a word graph of {len} {} is not whole nodes",
-                crate::text::plural(&len, "byte", "bytes")
-            )
-            .into());
+            return Err(not_whole_nodes(len));
         }
         let mut elts = Vec::with_capacity(kwg_len.max(2));
         let mut buf = vec![0u8; piece_len.min(len)];
@@ -379,9 +416,14 @@ impl<N: Node> Kwg<N> {
     // the copy an empty lexicon's dawg node gets
     #[inline(always)]
     fn finish_nodes(elts: &mut Vec<N>) -> error::Returns<()> {
-        let kwg_len = elts.len();
         // the largest arc, found in one pass with no early exit
         let max_arc_index = elts.iter().fold(0, |m, node| m.max(node.arc_index()));
+        Self::check_nodes(elts, max_arc_index)
+    }
+
+    #[inline(always)]
+    fn check_nodes(elts: &mut Vec<N>, max_arc_index: i32) -> error::Returns<()> {
+        let kwg_len = elts.len();
         if max_arc_index as usize >= kwg_len {
             return Err(format!(
                 "the word graph points to node {max_arc_index}, past its {kwg_len} {}",
@@ -396,6 +438,44 @@ impl<N: Node> Kwg<N> {
             elts.push(elts[0]);
         }
         Ok(())
+    }
+
+    // from_pieces of a file's len bytes from base on, going on from where
+    // reading is till told to pause: the graph, once it is all read
+    pub(crate) fn read_on<Old: Node>(
+        (base, len): (usize, usize),
+        reading: &mut Reading<N>,
+        read: &mut impl FnMut(usize, &mut [u8]),
+        pause: Option<Pause<'_>>,
+    ) -> error::Returns<Option<Self>> {
+        let kwg_len = len / 4;
+        if kwg_len == 0 || !len.is_multiple_of(4) {
+            return Err(not_whole_nodes(len));
+        }
+        if reading.at == 0 {
+            reading.elts.try_reserve_exact(kwg_len.max(2))?;
+        }
+        let mut buf = [0u8; PIECE];
+        while reading.at < len {
+            let piece = &mut buf[..PIECE.min(len - reading.at)];
+            read(base + reading.at, piece);
+            let from = reading.elts.len();
+            for node in piece.as_chunks::<4>().0 {
+                let node = u32::from_le_bytes(*node);
+                reading.elts.push(N::new(repack_node::<Old, N>(node)?));
+            }
+            let nodes = &reading.elts[from..];
+            reading.max_arc_index = (nodes.iter()).fold(reading.max_arc_index, |most, node| {
+                most.max(node.arc_index())
+            });
+            reading.max_tile = reading.max_tile.max(nodes.iter().map(Node::tile).max());
+            reading.at += piece.len();
+            if pause.is_some_and(|pause| pause()) {
+                return Ok(None);
+            }
+        }
+        Self::check_nodes(&mut reading.elts, reading.max_arc_index)?;
+        Ok(Some(Kwg(std::mem::take(&mut reading.elts))))
     }
 
     // the graph made again in place from buf, in this layout, as
@@ -417,11 +497,7 @@ impl<N: Node> Kwg<N> {
         elts.clear();
         let len = buf.len();
         if len == 0 || !len.is_multiple_of(4) {
-            return Err(format!(
-                "a word graph of {len} {} is not whole nodes",
-                crate::text::plural(&len, "byte", "bytes")
-            )
-            .into());
+            return Err(not_whole_nodes(len));
         }
         // as from_pieces, room for an empty lexicon's copied node
         elts.reserve((len / 4).max(2));
@@ -484,16 +560,44 @@ impl<N: Node> Kwg<N> {
     // counts none. The nodes begun whose own arcs are still being counted wait
     // in a list, not on the call stack, which a long enough word would outgrow
     fn count_words(&self, word_counts: &mut [u32]) -> error::Returns<()> {
+        self.count_on(word_counts, &mut Counting::default(), None)?;
+        Ok(())
+    }
+
+    // count_words, going on from where counting is till told to pause: whether
+    // every node is counted
+    pub(crate) fn count_on(
+        &self,
+        word_counts: &mut [u32],
+        counting: &mut Counting,
+        pause: Option<Pause<'_>>,
+    ) -> error::Returns<bool> {
         const UNCOUNTED: u32 = 0;
         const BEGUN: u32 = !0;
         const NONE: u32 = !0 - 1; // counted, and no words
-        let mut waiting = Vec::new();
-        for from in (0..word_counts.len()).rev() {
-            let mut p = i32::try_from(from)?;
-            if word_counts[from] != UNCOUNTED {
-                continue;
-            }
+        let Counting {
+            done,
+            on,
+            waiting,
+            told,
+        } = counting;
+        let mut steps = 0;
+        while *done < word_counts.len() {
+            let from = word_counts.len() - 1 - *done;
+            let mut p = match on.take() {
+                Some(p) => p,
+                None if word_counts[from] != UNCOUNTED => {
+                    *done += 1;
+                    continue;
+                }
+                None => i32::try_from(from)?,
+            };
             loop {
+                steps += 1;
+                if paused_after(steps, pause) {
+                    *on = Some(p);
+                    return Ok(false);
+                }
                 let node = self.node_in_run(p);
                 word_counts[p as usize] = BEGUN;
                 let mut count = u64::from(node.accepts());
@@ -529,11 +633,16 @@ impl<N: Node> Kwg<N> {
                     None => break,
                 }
             }
+            *done += 1;
         }
-        for count in word_counts {
+        while let Some(count) = word_counts.get_mut(*told) {
             *count = if *count == NONE { 0 } else { *count };
+            *told += 1;
+            if paused_after(*told, pause) {
+                return Ok(false);
+            }
         }
-        Ok(())
+        Ok(true)
     }
 
     #[inline(always)]
