@@ -873,6 +873,7 @@ struct Stopped {
     pass: (u64, u8, i8, equity::Equity, equity::Equity),
     proven: Option<(u32, equity::Equity)>,
     lists: Vec<Vec<Candidate>>,
+    listed_root: Option<(u64, u8)>, // whose moves the first of them has
     orders: Vec<Vec<u128>>,
     zones: Vec<(u128, u128)>,
     spent: Vec<u32>,
@@ -2349,6 +2350,7 @@ where
     line: Option<Box<Line>>, // the line collect_pv read last
     stuck: (u64, [Option<bool>; 2]),
     listed_root: Option<(u64, u8)>, // whose moves the first ply's list has
+    named: Option<(u64, u8, u32, movegen::Play)>, // such a move, by its index
     refutations: Vec<Option<RefutingPlacement>>,
     two_tile_plays: Vec<movegen::ValuedMove>,
     unchanged: Vec<usize>,
@@ -2444,6 +2446,7 @@ where
             line: None,
             stuck: (0, [None; 2]),
             listed_root: None,
+            named: None,
             refutations: Vec::new(),
             two_tile_plays: Vec::new(),
             unchanged: Vec::new(),
@@ -2513,6 +2516,7 @@ where
             stopped,
             resumed,
             line,
+            named,
             refutations,
             two_tile_plays,
             threads,
@@ -2554,10 +2558,24 @@ where
         *stopped = None;
         *resumed = 0;
         *line = None;
+        *named = None;
         refutations.clear();
         two_tile_plays.clear();
         *threads = 1;
         verdicts.clear();
+    }
+
+    // the move of player_idx's with this index in the first ply's list named,
+    // where that list is of a position of theirs
+    fn name_listed(&mut self, player_idx: u8, index: u32) {
+        let Some((key, _)) = self.listed_root.filter(|&(_, player)| player == player_idx) else {
+            return;
+        };
+        if index < PASS_PLAY
+            && let Some(candidate) = self.lists[0].iter().find(|listed| listed.index == index)
+        {
+            self.named = Some((key, player_idx, index, candidate.play.clone()));
+        }
     }
 
     // store a value, growing the table once a store finds no room: to
@@ -6255,6 +6273,8 @@ where
                 max_depth
             };
             self.work_buffer.root_best = self.work_buffer.pass_best;
+            self.work_buffer
+                .name_listed(player_idx, self.work_buffer.root_best);
             if self.work_buffer.in_bag.is_none() {
                 // the depth's best move, read as a verbose solve reads its
                 // line, for a listener that names passes
@@ -6982,6 +7002,8 @@ where
                 max_depth
             };
             self.work_buffer.root_best = self.work_buffer.pass_best;
+            self.work_buffer
+                .name_listed(player_idx, self.work_buffer.root_best);
             if self.work_buffer.in_bag.is_none() {
                 let best = if self.names_passes && self.progress.is_some() {
                     self.first_of_pv_rooted(player_idx)?
@@ -8370,6 +8392,9 @@ where
     // the line of player_idx to move kept, read afresh where the one kept is
     // not of this position, mover and pass
     fn keep_line_rooted(&mut self, player_idx: u8) -> error::Returns<()> {
+        if let Some((index, _)) = self.work_buffer.answer {
+            self.work_buffer.name_listed(player_idx, index);
+        }
         let stopped = self.take_depth();
         let search = stopped.is_none();
         let of = self.line_of(player_idx);
@@ -8416,6 +8441,21 @@ where
             None => Box::new(line),
         });
         Ok(())
+    }
+
+    // the moves of player_idx to move on the line's position, those the search
+    // left at the first ply where they are its own
+    fn list_for_line(&mut self, player_idx: u8, restricted: bool) -> error::Returns<()> {
+        let work_buffer = &self.work_buffer;
+        if restricted {
+            self.generate_root(player_idx, false)
+        } else if !work_buffer.movegen_cut
+            && work_buffer.listed_root == Some((work_buffer.key, player_idx))
+        {
+            Ok(())
+        } else {
+            self.generate(0, player_idx, false)
+        }
     }
 
     // the line, and the move and value it starts with
@@ -8502,11 +8542,7 @@ where
                 if self.pass_ends_the_line(scoreless.clone()) {
                     break;
                 }
-                if restricted {
-                    self.generate_root(player_idx, false)?;
-                } else {
-                    self.generate(0, player_idx, false)?;
-                }
+                self.list_for_line(player_idx, restricted)?;
                 if self.work_buffer.movegen_cut {
                     break;
                 }
@@ -8514,13 +8550,24 @@ where
                     cost = 0;
                 }
                 scoreless = self.after_pass(scoreless);
+            } else if TWO_PLAYERS
+                && !restricted
+                && let Some((key, player, index, play)) = &self.work_buffer.named
+                && (*key, *player, *index) == (self.work_buffer.key, player_idx, entry.play)
+            {
+                let play = play.clone();
+                self.place(player_idx, &play);
+                out.push((value, play));
+                if self.work_buffer.racks[usize::from(player_idx)].is_empty() {
+                    break;
+                }
+                scoreless = Scoreless::Counted {
+                    passes: 0,
+                    zeros: 0,
+                };
             } else {
                 // the move the table keeps, generated again
-                if restricted {
-                    self.generate_root(player_idx, false)?;
-                } else {
-                    self.generate(0, player_idx, false)?;
-                }
+                self.list_for_line(player_idx, restricted)?;
                 if self.work_buffer.movegen_cut {
                     break;
                 }
@@ -8742,13 +8789,13 @@ where
         let work_buffer = &mut self.work_buffer;
         let pass = work_buffer.stopped.take()?;
         let pending = work_buffer.pending.take()?;
-        work_buffer.listed_root = None;
         Some(Stopped {
             frames: std::mem::take(&mut work_buffer.frames),
             pending,
             pass,
             proven: work_buffer.proven,
             lists: std::mem::take(&mut work_buffer.lists),
+            listed_root: work_buffer.listed_root.take(),
             orders: std::mem::take(&mut work_buffer.orders),
             zones: std::mem::take(&mut work_buffer.zones),
             spent: std::mem::take(&mut work_buffer.spent),
@@ -8776,7 +8823,7 @@ where
         work_buffer.stopped = Some(stopped.pass);
         work_buffer.proven = stopped.proven;
         work_buffer.lists = stopped.lists;
-        work_buffer.listed_root = None;
+        work_buffer.listed_root = stopped.listed_root;
         work_buffer.orders = stopped.orders;
         work_buffer.zones = stopped.zones;
         work_buffer.spent = stopped.spent;
@@ -21016,6 +21063,7 @@ mod tests {
         let arm_tables = std::sync::Arc::new(anagrams::ArmTables::build(&kwg, &gc, false).unwrap());
         let mut resumed = 0u64;
         let mut stepped = 0usize;
+        let mut named_after_a_stop = 0usize;
         for (name, pos) in all_positions() {
             let racks = [&pos.racks[0][..], &pos.racks[1][..]];
             for mover in 0..2u8 {
@@ -21058,6 +21106,16 @@ mod tests {
                     resumed += solver.work_buffer.resumed;
                     let mut line = Vec::new();
                     solver.collect_pv(mover, &mut line, &mut None).unwrap();
+                    // a pass this step ended names its move from the list the
+                    // step before left
+                    if solver.work_buffer.resumed > 0
+                        && finished.is_none_or(|(depth, _)| solved.depth > depth)
+                        && let Some((_, first @ movegen::Play::Place { .. })) = line.first()
+                    {
+                        let named = solver.work_buffer.named.as_ref().map(|named| &named.3);
+                        assert!(named == Some(first), "[{name}] mover {mover}");
+                        named_after_a_stop += 1;
+                    }
                     let mut again = Vec::new();
                     solver.collect_pv(mover, &mut again, &mut None).unwrap();
                     assert!(again == line, "[{name}] mover {mover}");
@@ -21077,7 +21135,7 @@ mod tests {
             }
         }
         println!("{stepped} steps, {resumed} passes resumed");
-        assert!(resumed > 0);
+        assert!(resumed > 0 && named_after_a_stop > 0);
     }
 
     #[test]
