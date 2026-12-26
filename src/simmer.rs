@@ -936,6 +936,7 @@ pub struct Simmer<
     scoreless_end_start: bool, // scoreless turns end a game on the start board
     scoreless_end_tiled: bool, // zeros end one on a board with a tile
     opening: bool,             // the start board is empty
+    idle_most: usize,          // scoreless replies in a row, if none ends it
 
     game_state: game_state::GameState,
     last_seen_leave_values: Box<[i32]>,
@@ -1120,6 +1121,7 @@ where
             scoreless_end_start: false,
             scoreless_end_tiled: false,
             opening: false,
+            idle_most: 0,
 
             game_state: game_state::GameState::new(game_config),
             last_seen_leave_values: vec![0i32; game_config.num_players() as usize]
@@ -1496,6 +1498,11 @@ where
     #[inline(always)]
     fn weigh_num_sim_plies(&mut self, game_config: &game_config::GameConfig, num_sim_plies: usize) {
         self.num_sim_plies = num_sim_plies;
+        self.idle_most = match (num_sim_plies, game_config.num_zeros_to_end()) {
+            (usize::MAX, 0) => usize::from(game_config.alphabet().num_tiles()),
+            (usize::MAX, zeros) => usize::from(zeros),
+            _ => usize::MAX,
+        };
         self.num_tiles_that_matter = num_sim_plies.saturating_mul(game_config.rack_size() as usize);
         let mut num_unseen_tiles = self.initial_game_state.bag.len();
         let initial_turn = self.initial_game_state.turn as usize;
@@ -2268,6 +2275,10 @@ where
         // board only gains tiles in a rollout, so its first placement settles
         // what zeros need
         let mut scoreless_ends = self.scoreless_end_start;
+        // with no horizon, exchanges could go on for ever
+        let mut idle = 0;
+        let mut zeros_end =
+            self.scoreless_end_tiled && (game_config.zeros_can_end_empty_board() || !self.opening);
         let mut ply = 0;
         if !LEAN
             && theirs.is_none()
@@ -2303,6 +2314,7 @@ where
             || (self.game_state.bag.len() <= game_config.rack_size() as usize
                 && forced_passes < players_moving))
             && (forced_passes < players_moving || scoreless_ends)
+            && (idle < self.idle_most || zeros_end)
         {
             if let Some(plies) = self.endgame_plies
                 && ply > 0
@@ -2445,15 +2457,19 @@ where
                 }
                 if matches!(next_play, movegen::Play::Place { .. }) {
                     scoreless_ends |= self.scoreless_end_tiled;
+                    zeros_end = self.scoreless_end_tiled;
                 }
             }
             match &next_play {
-                movegen::Play::Exchange { tiles } if tiles.is_empty() => {
-                    if generated {
+                movegen::Play::Exchange { tiles } => {
+                    idle += usize::from(ply > 0);
+                    if !tiles.is_empty() {
+                        forced_passes = 0;
+                    } else if generated {
                         forced_passes += 1;
                     }
                 }
-                _ => forced_passes = 0,
+                movegen::Play::Place { .. } => (forced_passes, idle) = (0, 0),
             }
             match self
                 .game_state
