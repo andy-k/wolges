@@ -1805,7 +1805,8 @@ fn generate_autoplay_logs<
             merge_rack_map(
                 &mut lock_even_if_poisoned(self.mutexed_stuffs).full_rack_map,
                 &mut self.full_rack_map,
-            );
+            )
+            .ok(); // the failure that ended the worker is the one said
             if !self.has_submitted {
                 self.undersampling_remediation_submission
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1931,7 +1932,7 @@ fn generate_autoplay_logs<
                                 merge_rack_map(
                                     &mut mutex_guard.full_rack_map,
                                     &mut worker.full_rack_map,
-                                );
+                                )?;
                             }
                             undersampling_remediation_submission
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1998,7 +1999,7 @@ fn generate_autoplay_logs<
                             merge_rack_map(
                                 &mut stuffs.full_rack_map,
                                 &mut worker.full_rack_map,
-                            );
+                            )?;
 
                             let current_generation = undersampling_remediation_generation_id
                                 .load(std::sync::atomic::Ordering::Relaxed);
@@ -2410,12 +2411,10 @@ fn generate_autoplay_logs<
         let mutex_guard = lock_even_if_poisoned(&mutexed_stuffs);
         let full_rack_map = &mutex_guard.full_rack_map;
 
-        let mut total_millipoints = 0i64;
-        let mut row_count = 0;
-        for x in full_rack_map.values() {
-            total_millipoints += x.millipoints;
-            row_count += x.count;
-        }
+        let RackSum {
+            millipoints: total_millipoints,
+            count: row_count,
+        } = RackSum::total_of(full_rack_map.values())?;
 
         writeln!(
             boxed_stdout_or_stderr(),
@@ -2810,7 +2809,10 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
                         .ok();
                         }
                     }
-                    Ok(())
+                    merge_rack_map(
+                        &mut lock_even_if_poisoned(&mutexed).full_rack_map,
+                        &mut worker.full_rack_map,
+                    )
                 })
             });
             match threads {
@@ -2861,12 +2863,10 @@ fn generate_gilles_summary<N: kwg::Node + Sync + Send, L: kwg::Node + Sync + Sen
 
     let g = lock_even_if_poisoned(&mutexed);
     let map = &g.full_rack_map;
-    let mut total_millipoints = 0i64;
-    let mut row_count = 0u64;
-    for v in map.values() {
-        total_millipoints += v.millipoints;
-        row_count += v.count;
-    }
+    let RackSum {
+        millipoints: total_millipoints,
+        count: row_count,
+    } = RackSum::total_of(map.values())?;
     writeln!(
         boxed_stdout_or_stderr(),
         "{row_count} {}, {} unique {}",
@@ -2946,6 +2946,59 @@ fn summary_points(millipoints: i64) -> f64 {
     millipoints as f64 / f64::from(equity::SCALE)
 }
 
+impl RackSum {
+    fn new() -> Self {
+        Self {
+            millipoints: 0,
+            count: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn add(&mut self, other: &Self) -> error::Returns<()> {
+        self.millipoints = add_millipoints(self.millipoints, other.millipoints)?;
+        self.count = add_counts(self.count, other.count)?;
+        Ok(())
+    }
+
+    fn total_of<'a>(sums: impl Iterator<Item = &'a Self>) -> error::Returns<Self> {
+        let mut total = Self::new();
+        for sum in sums {
+            total.add(sum)?;
+        }
+        Ok(total)
+    }
+}
+
+#[inline(always)]
+fn add_millipoints(a: i64, b: i64) -> error::Returns<i64> {
+    Ok((a.checked_add(b)).ok_or("a sum does not fit in i64 millipoints")?)
+}
+
+#[inline(always)]
+fn add_counts(a: u64, b: u64) -> error::Returns<u64> {
+    Ok((a.checked_add(b)).ok_or("a count does not fit in u64")?)
+}
+
+#[inline]
+fn add_row(
+    map: &mut fash::MyHashMap<bites::Bites, Cumulate>,
+    key: &[u8],
+    row: Cumulate,
+) -> error::Returns<()> {
+    match map.entry(key.into()) {
+        std::collections::hash_map::Entry::Occupied(mut held) => {
+            let held = held.get_mut();
+            held.equity += row.equity;
+            held.count = add_counts(held.count, row.count)?;
+        }
+        std::collections::hash_map::Entry::Vacant(free) => {
+            free.insert(row);
+        }
+    }
+    Ok(())
+}
+
 #[inline]
 fn pool_one(map: &mut fash::MyHashMap<bites::Bites, RackSum>, key: &[u8], millipoints: i64) {
     map.entry(key.into())
@@ -2973,7 +3026,8 @@ impl Drop for GillesWorker<'_> {
         merge_rack_map(
             &mut lock_even_if_poisoned(self.mutexed).full_rack_map,
             &mut self.full_rack_map,
-        );
+        )
+        .ok(); // the failure that ended the worker is the one said
     }
 }
 
@@ -2981,17 +3035,13 @@ impl Drop for GillesWorker<'_> {
 fn merge_rack_map(
     dst: &mut fash::MyHashMap<bites::Bites, RackSum>,
     src: &mut fash::MyHashMap<bites::Bites, RackSum>,
-) {
+) -> error::Returns<()> {
     for (k, v) in src.drain() {
         if v.count > 0 {
-            dst.entry(k)
-                .and_modify(|e| {
-                    e.millipoints += v.millipoints;
-                    e.count += v.count;
-                })
-                .or_insert(v);
+            dst.entry(k).or_insert_with(RackSum::new).add(&v)?;
         }
     }
+    Ok(())
 }
 
 // a summary's samples added to a run's full-rack map: each rack's equity sum
@@ -3032,15 +3082,12 @@ fn read_summary_into<Readable: std::io::Read>(
             millipoints: summary_millipoints(&record[1])?,
             count: u64::from_str(&record[2])?,
         };
-        records += thing.count;
+        records = add_counts(records, thing.count)?;
         racks += 1;
         full_rack_map
             .entry(rack_bytes[..].into())
-            .and_modify(|e| {
-                e.millipoints += thing.millipoints;
-                e.count += thing.count;
-            })
-            .or_insert(thing);
+            .or_insert_with(RackSum::new)
+            .add(&thing)?;
     }
     Ok((records, racks))
 }
@@ -3126,7 +3173,7 @@ fn generate_summary<Readable: std::io::Read, W: std::io::Write>(
             break;
         }
         let record = &record;
-        if let Err(e) = (|| -> error::Returns<()> {
+        let read = (|| -> error::Returns<Option<RackSum>> {
             if record.len() < 11 {
                 return Err("a log line has fewer than 11 fields".into());
             }
@@ -3136,7 +3183,6 @@ fn generate_summary<Readable: std::io::Read, W: std::io::Write>(
                 parse_rack(&rack_reader, &record[3], &mut rack_bytes)?;
                 rack_bytes.sort_unstable();
                 row_count += 1;
-                pool_one(&mut full_rack_map, &rack_bytes[..], millipoints);
                 let elapsed_time_secs = t0.elapsed().as_secs();
                 if !quiet && tick_periods.update(elapsed_time_secs) {
                     writeln!(
@@ -3146,19 +3192,29 @@ fn generate_summary<Readable: std::io::Read, W: std::io::Write>(
                         text::plural(&row_count, "row", "rows")
                     )?;
                 }
+                return Ok(Some(RackSum {
+                    millipoints,
+                    count: 1,
+                }));
             }
-            Ok(())
-        })() {
-            writeln!(
+            Ok(None)
+        })();
+        match read {
+            Ok(None) => {}
+            Ok(Some(sample)) => full_rack_map
+                .entry(rack_bytes[..].into())
+                .or_insert_with(RackSum::new)
+                .add(&sample)?,
+            Err(e) => writeln!(
                 stdout_or_stderr,
                 "parsing {}: {}: {e}",
                 record_num + 1,
                 error::Joined(record.iter().map(error::Quoted), ","),
-            )?;
+            )?,
         }
     }
     drop(csv_reader);
-    let total_millipoints = full_rack_map.values().map(|x| x.millipoints).sum::<i64>();
+    let total_millipoints = RackSum::total_of(full_rack_map.values())?.millipoints;
     writeln!(
         stdout_or_stderr,
         "{row_count} {}, {} unique {}",
@@ -3316,13 +3372,7 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
                 equity: f64::from_str(&record[1])?,
                 count,
             };
-            full_rack_map
-                .entry(rack_bytes[..].into())
-                .and_modify(|e| {
-                    e.equity += thing.equity;
-                    e.count += thing.count;
-                })
-                .or_insert(thing);
+            add_row(&mut full_rack_map, &rack_bytes, thing)?;
         } else {
             let thing = RackSum {
                 millipoints: summary_millipoints(&record[1])?,
@@ -3330,23 +3380,22 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
             };
             rack_sums
                 .entry(rack_bytes[..].into())
-                .and_modify(|e| {
-                    e.millipoints += thing.millipoints;
-                    e.count += thing.count;
-                })
-                .or_insert(thing);
+                .or_insert_with(RackSum::new)
+                .add(&thing)?;
         }
         if playability {
             if rack_bytes.is_empty() {
                 racks_in_file.clear();
             } else {
-                *word_loss.entry(rack_bytes[..].into()).or_default() += millipoints(&record[3])?;
+                let lost = word_loss.entry(rack_bytes[..].into()).or_default();
+                *lost = add_millipoints(*lost, millipoints(&record[3])?)?;
                 *move_loss.entry(rack_bytes[..].into()).or_default() += f64::from_str(&record[5])?;
                 key.clear();
                 key.extend_from_slice(&rack_bytes);
                 key.sort_unstable();
                 if racks_in_file.insert(key[..].into()) {
-                    *rack_loss.entry(key[..].into()).or_default() += millipoints(&record[4])?;
+                    let lost = rack_loss.entry(key[..].into()).or_default();
+                    *lost = add_millipoints(*lost, millipoints(&record[4])?)?;
                 }
             }
         }
@@ -3358,12 +3407,10 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
     rack_sums.remove([][..].into());
 
     if !playability {
-        let mut total_millipoints = 0i64;
-        let mut row_count = 0;
-        for x in rack_sums.values() {
-            total_millipoints += x.millipoints;
-            row_count += x.count;
-        }
+        let RackSum {
+            millipoints: total_millipoints,
+            count: row_count,
+        } = RackSum::total_of(rack_sums.values())?;
         writeln!(
             stdout_or_stderr,
             "{row_count} {}, {} unique {}",
@@ -3390,8 +3437,11 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
     let mut row_count = 0;
     for x in full_rack_map.values() {
         total_equity += x.equity;
-        row_count += x.count;
+        row_count = add_counts(row_count, x.count)?;
     }
+    let total_loss = |losses: &fash::MyHashMap<bites::Bites, i64>| {
+        (losses.values()).try_fold(0, |sum, &lost| add_millipoints(sum, lost))
+    };
 
     writeln!(
         stdout_or_stderr,
@@ -3424,8 +3474,8 @@ fn resummarize_summaries<const SORT_MODE: char, Readable: std::io::Read, W: std:
         "",
         total_equity,
         row_count,
-        points(word_loss.values().sum()),
-        points(rack_loss.values().sum()),
+        points(total_loss(&word_loss)?),
+        points(total_loss(&rack_loss)?),
         move_loss.values().sum::<f64>(),
     ))?;
     for (k, fv) in kv.iter() {
@@ -4858,13 +4908,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
             equity: f64::from_str(&record[1])?,
             count: u64::from_str(&record[2])?,
         };
-        full_rack_map
-            .entry(rack_bytes[..].into())
-            .and_modify(|e| {
-                e.equity += thing.equity;
-                e.count += thing.count;
-            })
-            .or_insert(thing);
+        add_row(&mut full_rack_map, &rack_bytes, thing)?;
     }
     drop(csv_in);
     // ("", total_equity, row_count) must exist; of leave rows, it is the empty
@@ -4942,7 +4986,7 @@ fn generate_leaves<Readable: std::io::Read, W: std::io::Write, const IS_FULL_RAC
                                 Some((v, support)) => {
                                     v.equity += add_equity;
                                     v.count += add_count;
-                                    *support += fv.count;
+                                    *support = support.saturating_add(fv.count);
                                 }
                                 None => {
                                     subrack_map.insert(
@@ -6225,7 +6269,7 @@ impl CompareTotals {
                 "report {report} has no wins, losses, draws, and scores in its block: compare it again with this leave"
             ));
         };
-        if p0_wins + p0_losses + p0_draws != games {
+        if u128::from(p0_wins) + u128::from(p0_losses) + u128::from(p0_draws) != u128::from(games) {
             wolges::return_error!(format!(
                 "report {report} counts {p0_wins} {}, {p0_losses} {}, and {p0_draws} {}, not its {games} {}",
                 text::plural(&p0_wins, "win", "wins"),
@@ -6235,9 +6279,11 @@ impl CompareTotals {
             ));
         }
         self.reports = report;
-        self.p0_wins += p0_wins;
-        self.p0_losses += p0_losses;
-        self.p0_draws += p0_draws;
+        self.p0_wins = add_counts(self.p0_wins, p0_wins)?;
+        self.p0_losses = add_counts(self.p0_losses, p0_losses)?;
+        self.p0_draws = add_counts(self.p0_draws, p0_draws)?;
+        // print adds the three up
+        add_counts(add_counts(self.p0_wins, self.p0_losses)?, self.p0_draws)?;
         self.p0_score_sum += p0_score * games as f64;
         self.p1_score_sum += p1_score * games as f64;
         Ok(())
@@ -9447,7 +9493,7 @@ WCMP_P2_SCORE 402.000000
         let mut src = fash::MyHashMap::<bites::Bites, RackSum>::default();
         pool_one(&mut src, &b"\x01"[..], 4000);
         pool_one(&mut src, &b"\x02"[..], 5000);
-        merge_rack_map(&mut dst, &mut src);
+        merge_rack_map(&mut dst, &mut src).unwrap();
         let a = dst.get(&b"\x01"[..]).unwrap();
         assert_eq!(a.count, 2);
         assert_eq!(a.millipoints, 7000);
