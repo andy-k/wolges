@@ -1356,25 +1356,30 @@ impl InferTables {
 
 // whether the racks are valued by generating each, else by the census sheet,
 // as an inference and a draw's value choose: generated while the racks times
-// the racks (with the anagram tables, times the sets of tiles a rack holds if
-// fewer) are no more than the sets of up to a rack's tiles the pool holds
+// the racks (where plays are found by sets of tiles, with the anagram tables
+// or jumbled, times the sets a rack holds if fewer) are no more than the sets
+// of up to a rack's tiles the pool holds
 #[inline]
 fn generates_each_rack<N: kwg::Node>(
+    game_config: &game_config::GameConfig,
     vocab: &movegen::Vocab<N>,
     num_racks: usize,
-    (pool, rack_size): (impl Iterator<Item = u8>, usize),
+    pool: impl Iterator<Item = u8>,
     ways: &mut Vec<usize>,
 ) -> bool {
-    count_tallies_up_to(pool, rack_size, ways);
+    let rack_size = u32::from(game_config.rack_size());
+    count_tallies_up_to(pool, rack_size as usize, ways);
     let sets = ways
         .iter()
         .fold(0usize, |sets, &count| sets.saturating_add(count));
-    let each = match vocab.anagrams() {
-        Some(_) => u32::try_from(rack_size)
-            .ok()
-            .and_then(|size| 1usize.checked_shl(size))
-            .map_or(num_racks, |sets| num_racks.min(sets)),
-        None => num_racks,
+    let jumbled = match game_config.game_rules() {
+        game_config::GameRules::Classic | game_config::GameRules::Woadwage => false,
+        game_config::GameRules::Jumbled | game_config::GameRules::JumbledWoadwage => true,
+    };
+    let each = if jumbled || vocab.anagrams().is_some() {
+        (1usize.checked_shl(rack_size)).map_or(num_racks, |sets| num_racks.min(sets))
+    } else {
+        num_racks
     };
     num_racks.saturating_mul(each) <= sets
 }
@@ -1437,8 +1442,8 @@ pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     let k = draw_size(board_snapshot.game_config, kept, bag)?;
     let generate = M::infers_by_rack()
         || draw_value_generates(
+            board_snapshot.game_config,
             board_snapshot.vocab,
-            usize::from(board_snapshot.game_config.rack_size()),
             (kept, bag, k),
             &mut tables.weigh.ways,
         );
@@ -1457,14 +1462,14 @@ pub fn draw_value_best<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
 // counting them in ways
 #[inline]
 pub fn draw_value_generates<N: kwg::Node>(
+    game_config: &game_config::GameConfig,
     vocab: &movegen::Vocab<N>,
-    rack_size: usize,
     (kept, bag, k): (&[u8], &[u8], u8),
     ways: &mut Vec<usize>,
 ) -> bool {
     let num_racks = count_tallies_of_size_in(bag, usize::from(k), ways);
     let pool = kept.iter().zip(bag).map(|(&kept, &bag)| kept + bag);
-    generates_each_rack(vocab, num_racks, (pool, rack_size), ways)
+    generates_each_rack(game_config, vocab, num_racks, pool, ways)
 }
 
 // draw_value_best with each rack generated, its tiles written in a rack the
@@ -3030,9 +3035,10 @@ fn kept_leaves_packed_impl<const LEAN: bool, N: kwg::Node, L: kwg::Node, M: move
         }
     };
     let generates = generates_each_rack(
+        game_config,
         board_snapshot.vocab,
         num_racks,
-        (pool.iter().copied(), rack_size),
+        pool.iter().copied(),
         &mut weigh.ways,
     );
     if partway.stage == Stage::Begin && generates {
@@ -6491,9 +6497,10 @@ mod tests {
                 ),
             };
             if generates_each_rack(
+                &game_config,
                 &crate::movegen::Vocab::bare(&kwg),
                 num_racks,
-                (pool.iter().copied(), usize::from(game_config.rack_size())),
+                pool.iter().copied(),
                 &mut Vec::new(),
             ) {
                 generated = true;
