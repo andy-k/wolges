@@ -446,7 +446,7 @@ fn simulate(
     let chunk = 50u64;
     let mut done = 0u64;
     let t0 = std::time::Instant::now();
-    driver.begin_decision(&move_generator, &game_state, chunk, &[])?;
+    driver.begin_decision(&move_generator.plays, &game_state, chunk, &[])?;
     done += chunk;
     let mut leaders = Vec::new();
     loop {
@@ -470,7 +470,7 @@ fn simulate(
         if done >= sim_iters {
             break;
         }
-        driver.resume(&move_generator, chunk)?;
+        driver.resume(&move_generator.plays, chunk)?;
         done += chunk;
     }
 

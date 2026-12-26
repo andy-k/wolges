@@ -151,7 +151,7 @@ fn objectives(
 pub struct Sim<'a, N: kwg::Node, L: kwg::Node> {
     pub(crate) game_state: game_state::GameState,
     pub(crate) engine: move_picker::Simmer<'a, N, L, true>,
-    plays: movegen::KurniaMoveGenerator,
+    plays: Vec<movegen::ValuedMove>,
     plies: Option<usize>,
     out_of_memory: bool,
     play_scorer: play_scorer::PlayScorer,
@@ -200,12 +200,10 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
             },
             params.seed.rng(),
         );
-        let mut plays = movegen::KurniaMoveGenerator::new(game_config);
-        plays.plays.clear();
         let mut sim = Self {
             game_state: game_state::GameState::new(game_config),
             engine,
-            plays,
+            plays: Vec::new(),
             plies: params.plies,
             out_of_memory: false,
             play_scorer: play_scorer::PlayScorer::new(),
@@ -246,7 +244,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
             parts,
             stratified,
         } = params;
-        self.plays.plays.clear();
+        self.plays.clear();
         self.engine.clear_candidates();
         let num_players = game_config.num_players() as usize;
         let rack_size = game_config.rack_size() as usize;
@@ -414,7 +412,7 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
     // the candidates in the order they joined
     #[inline]
     pub fn candidates(&mut self) -> impl Iterator<Item = move_picker::OpenCandidate<'_>> {
-        (self.engine).sim_candidates(&self.plays.plays, &mut self.order)
+        (self.engine).sim_candidates(&self.plays, &mut self.order)
     }
 
     // the change to the candidate of the play held, if it is one (one added
@@ -449,9 +447,9 @@ impl<'a, N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync + 'sta
         let engine = &mut self.engine;
         match (change, stream) {
             (change @ (SimChange::Add | SimChange::Pin), None) => {
-                let index = self.plays.plays.len();
+                let index = self.plays.len();
                 let equity = (static_equity * equity::SCALE as f64).round() as i32;
-                self.plays.plays.push(movegen::ValuedMove {
+                self.plays.push(movegen::ValuedMove {
                     equity: equity::Equity::new(equity),
                     play: play.clone(),
                 });

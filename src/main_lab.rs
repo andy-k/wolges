@@ -1005,7 +1005,7 @@ fn sim_decide<N: kwg::Node + Send + Sync + 'static, L: kwg::Node + Send + Sync +
         field,
     )?;
     driver.reseed(seed);
-    driver.begin_decision(move_generator, game_state, iters, &[])?;
+    driver.begin_decision(&move_generator.plays, game_state, iters, &[])?;
     Ok(move_generator.plays[driver.best_so_far()].play.clone())
 }
 
