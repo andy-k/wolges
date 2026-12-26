@@ -101,4 +101,8 @@ fn main() {
         commit.as_deref().unwrap_or("unknown"),
         std::env::var("TARGET").unwrap_or_default(),
     );
+    // what only the shell uses of the system slows every other program's start
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos") {
+        println!("cargo::rustc-link-arg-bins=-Wl,-dead_strip_dylibs");
+    }
 }
