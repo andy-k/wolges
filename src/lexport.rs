@@ -70,11 +70,21 @@ pub fn to_macondo<'a, N: kwg::Node>(
         letter_sets: &mut letter_sets,
     };
 
-    fn iter<N: kwg::Node>(env: &mut Env<'_, N>, mut p: i32) -> error::Returns<u32> {
+    // a run whose arcs are still to write: its first node, where its next arc
+    // goes, its arcs, and the next of unicode_sorted_tiles
+    struct Run {
+        first_p: i32,
+        w: u32,
+        arc_set_bitset: u64,
+        at: usize,
+    }
+
+    // where a run's nodes go, and on its first visit, the run
+    fn enter<N: kwg::Node>(env: &mut Env<'_, N>, mut p: i32) -> error::Returns<(u32, Option<Run>)> {
         let mut w = env.node_indexes[p as usize];
         // The first node is at index 0, but the structure is acyclic.
         if w != 0 {
-            return Ok(w);
+            return Ok((w, None));
         }
         w = u32::try_from(env.nodes.len())?;
         env.node_indexes[p as usize] = w;
@@ -106,20 +116,40 @@ pub fn to_macondo<'a, N: kwg::Node>(
         w += 1;
         env.nodes[orig_w as usize] =
             ((u32::try_from(env.nodes.len())? - w) << 24) | (letter_set_index & 0xffffff);
-        // Iteration must follow remapped order.
-        for &(tile, _) in env.unicode_sorted_tiles {
-            if arc_set_bitset & (1 << tile) != 0 {
+        let run = Run {
+            first_p: orig_p,
+            w,
+            arc_set_bitset,
+            at: 0,
+        };
+        Ok((orig_w, Some(run)))
+    }
+
+    // the runs begun wait in a list, however long the words
+    fn iter<N: kwg::Node>(env: &mut Env<'_, N>, p: i32) -> error::Returns<()> {
+        let mut runs = Vec::new();
+        runs.extend(enter(env, p)?.1);
+        while let Some(run) = runs.last_mut() {
+            // Iteration must follow remapped order.
+            let Some(&(tile, _)) = env.unicode_sorted_tiles.get(run.at) else {
+                runs.pop();
+                continue;
+            };
+            run.at += 1;
+            if run.arc_set_bitset & (1 << tile) != 0 {
                 // Arc exists, so do unguarded linear search for that tile.
-                p = orig_p;
+                let mut p = run.first_p;
                 while env.kwg.node_in_run(p).tile() != tile {
                     p += 1;
                 }
-                env.nodes[w as usize] = (u32::from(env.tile_mapping[tile as usize]) << 24)
-                    | (iter(env, env.kwg.node_in_run(p).arc_index())? & 0xffffff);
-                w += 1;
+                let (to, begun) = enter(env, env.kwg.node_in_run(p).arc_index())?;
+                env.nodes[run.w as usize] =
+                    (u32::from(env.tile_mapping[tile as usize]) << 24) | (to & 0xffffff);
+                run.w += 1;
+                runs.extend(begun);
             }
         }
-        Ok(orig_w)
+        Ok(())
     }
 
     iter(
@@ -250,15 +280,20 @@ pub fn to_lxd<'a, N: kwg::Node>(
         node_indexes: &mut node_indexes,
     };
 
-    fn iter<N: kwg::Node>(env: &mut Env<'_, N>, mut p: i32) -> error::Returns<()> {
-        let mut w = env.node_indexes[p as usize];
-        if w != 0 {
-            return Ok(());
-        }
-        w = u32::try_from(env.nodes.len())?;
+    // a run being written: its first node, the node it is at, where that goes,
+    // and the words so far
+    struct Run {
+        first_p: i32,
+        p: i32,
+        w: u32,
+        word_counts: u32,
+    }
+
+    fn enter<N: kwg::Node>(env: &mut Env<'_, N>, mut p: i32) -> error::Returns<Run> {
+        let w = u32::try_from(env.nodes.len())?;
         env.node_indexes[p as usize] = w;
 
-        let orig_p = p;
+        let first_p = p;
         loop {
             env.nodes.push(0); // reserve the space first
             let node = env.kwg.node_in_run(p);
@@ -267,21 +302,32 @@ pub fn to_lxd<'a, N: kwg::Node>(
             }
             p += 1;
         }
+        Ok(Run {
+            first_p,
+            p: first_p,
+            w,
+            word_counts: 0,
+        })
+    }
 
+    // the runs begun wait in a list, however long the words
+    fn iter<N: kwg::Node>(env: &mut Env<'_, N>, p: i32) -> error::Returns<()> {
         // assume iteration order is same. (only true for english.)
-        let mut word_counts = 0;
-        p = orig_p;
-        loop {
-            let node = env.kwg.node_in_run(p);
-            word_counts += u32::from(node.accepts());
+        let mut runs = vec![enter(env, p)?];
+        while let Some(run) = runs.last_mut() {
+            let node = env.kwg.node_in_run(run.p);
             let next_p = node.arc_index();
             let mut next_w = 0;
             if next_p != 0 {
-                iter(env, next_p)?;
                 next_w = env.node_indexes[next_p as usize];
-                word_counts += env.word_counts[next_p as usize];
+                if next_w == 0 {
+                    runs.push(enter(env, next_p)?);
+                    continue;
+                }
+                run.word_counts += env.word_counts[next_p as usize];
             }
-            env.nodes[w as usize] = (u32::from(node.is_end()) << 31)
+            run.word_counts += u32::from(node.accepts());
+            env.nodes[run.w as usize] = (u32::from(node.is_end()) << 31)
                 | (u32::from(node.accepts()) << 30)
                 | (u32::from(
                     env.alphabet
@@ -291,14 +337,13 @@ pub fn to_lxd<'a, N: kwg::Node>(
                 ) << 22)
                 | (next_w & 0x3fffff);
             if node.is_end() {
-                break;
+                env.word_counts[run.first_p as usize] = run.word_counts;
+                runs.pop();
+            } else {
+                run.p += 1;
+                run.w += 1;
             }
-            p += 1;
-            w += 1;
         }
-
-        env.word_counts[orig_p as usize] = word_counts;
-
         Ok(())
     }
 
