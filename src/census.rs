@@ -1,10 +1,15 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
-use super::{equity, error};
+use super::{equity, error, infer};
 
 pub const UNPLAYABLE: equity::Equity = equity::Equity::new(i32::MIN / 2);
 
 pub const MAX_LETTERS: usize = 64;
+
+// sum_over_holders pauses between the counts of so many of the first letters,
+// after summing so many sets
+const PAUSE_AT_LETTER: usize = 8;
+const PAUSE_AFTER_SETS: u64 = if cfg!(test) { 1 << 10 } else { 1 << 18 };
 
 pub struct MultisetLattice {
     num_letters: usize,
@@ -260,19 +265,75 @@ impl MultisetLattice {
     }
 
     // to each set's sum (by rank, from the sets of least tiles to the full
-    // racks) those of all the sets that hold it
+    // racks) those of all the sets that hold it, a letter and a size at a time
+    // from the one at on (and that many into it), which moves on: false, once
+    // told to pause
     #[inline]
-    pub(crate) fn sum_over_holders(&self, least: usize, sums: &mut [f64]) {
+    pub(crate) fn sum_over_holders(
+        &self,
+        least: usize,
+        sums: &mut [f64],
+        ((at, into), pause): (&mut (usize, usize), Option<infer::Pause<'_>>),
+    ) -> bool {
         let start = self.size_start(least);
-        for letter in 0..self.num_letters {
-            for size in (least..self.rack_size()).rev() {
-                let at = (
-                    self.size_start(size) - start,
-                    self.size_start(size + 1) - start,
-                );
-                self.add_with_one_more(letter, (0, size), at, sums);
+        let sizes = self.rack_size() - least;
+        while *at < self.num_letters * sizes {
+            let (letter, size) = (*at / sizes, self.rack_size() - 1 - *at % sizes);
+            let from = (
+                self.size_start(size) - start,
+                self.size_start(size + 1) - start,
+            );
+            match pause {
+                None => self.add_with_one_more(letter, (0, size), from, sums),
+                Some(pause) => {
+                    let to = letter.min(PAUSE_AT_LETTER);
+                    let letters = self.num_letters - to;
+                    let (mut nth, mut added) = (0, 0);
+                    let done = self.each_first((0, to), size, from, &mut |left, from| {
+                        nth += 1;
+                        if nth <= *into {
+                            return true;
+                        }
+                        self.add_with_one_more(letter, (to, left), from, sums);
+                        *into += 1;
+                        added += self.c(left + letters - 1, letters - 1);
+                        if added < PAUSE_AFTER_SETS {
+                            return true;
+                        }
+                        added = 0;
+                        !pause()
+                    });
+                    if !done {
+                        return false;
+                    }
+                }
             }
+            *into = 0;
+            *at += 1;
         }
+        true
+    }
+
+    // each count of the letters from..to, left tiles to place from the first
+    // on, to f with the tiles then left and where at and more then are, till f
+    // says false
+    fn each_first(
+        &self,
+        (from, to): (usize, usize),
+        left: usize,
+        (at, more): (usize, usize),
+        f: &mut impl FnMut(usize, (usize, usize)) -> bool,
+    ) -> bool {
+        if from == to {
+            return f(left, (at, more));
+        }
+        (0..=left).all(|of_it| {
+            let at = (
+                at + self.steps.of(from, left, of_it),
+                more + self.steps.of(from, left + 1, of_it),
+            );
+            self.each_first((from + 1, to), left - of_it, at, f)
+        })
     }
 
     // from the letter from on, with left tiles still to place: each set's sum,
