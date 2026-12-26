@@ -16,7 +16,9 @@ use wolges::{
 };
 
 use wolges::game_args;
+use wolges::game_kind::Words;
 use wolges::infer_fit::{InferFit, InferFitParams, infer_fit};
+use wolges::leave::LeaveKind;
 use wolges::leave_shared::{
     GameRng, RunSeed, boxed_stdout_or_stderr, claim_output_path, compare_hasty_params,
     lexicon_holds, make_reader, read_klv, read_kwg, run_stamp, seed_or_random, use_writer,
@@ -105,7 +107,7 @@ struct Study {
 }
 
 enum Task {
-    InferFit(InferFit),
+    InferFit(InferFit<Words>),
     OpennessMoves(OpennessMoves),
     PositionalFit {
         kwg: String,
@@ -172,7 +174,7 @@ impl clap::Subcommand for Task {
     fn augment_subcommands(command: clap::Command) -> clap::Command {
         command
             .subcommand(
-                <InferFit as clap::Args>::augment_args(clap::Command::new("infer-fit"))
+                <InferFit<Words> as clap::Args>::augment_args(clap::Command::new("infer-fit"))
                     .about("play games and find the fuzz of infer under which the movers' true racks were likeliest"),
             )
             .subcommand(
@@ -344,9 +346,9 @@ fn run(
     }
     match task {
         Task::InferFit(a) => {
-            let kwg = read_kwg(&game_config, &a.kwg, kbwg)?;
+            let kwg = read_kwg(&game_config, &a.graph.kwg, kbwg)?;
             let klv = read_klv(&game_config, &a.klv)?;
-            infer_fit(
+            infer_fit::<Words, _, _, false>(
                 game_config,
                 kwg,
                 klv,
@@ -356,7 +358,7 @@ fn run(
                     threads,
                     num_sim_iters: a.iters,
                     mover: a.mover,
-                    lean: a.lean,
+                    lean: Words::lean(&a.arm),
                     quiet: a.quiet,
                 },
             )
