@@ -2,7 +2,7 @@
 
 use super::{
     endgame, equity, error, game_config, game_state, klv, kwg, move_filter, move_picker, movegen,
-    opponent, play_scorer, simmer, stats,
+    opponent, play_scorer, simmer, stats, win_pct,
 };
 
 // where a sim's candidate stands
@@ -330,6 +330,7 @@ pub struct SimRun<'a, 'v, N: kwg::Node, L: kwg::Node> {
     pub klv: &'v std::sync::Arc<klv::Klv<L>>,
     pub threads: usize,
     pub policy: simmer::RolloutPolicy,
+    pub win_pct_table: Option<&'v std::sync::Arc<win_pct::WinPctTable>>,
 }
 
 impl<
@@ -353,6 +354,7 @@ where
             klv,
             threads,
             policy,
+            win_pct_table,
         } = run;
         let engine = move_picker::Simmer::open(
             game_config,
@@ -360,7 +362,7 @@ where
             klv,
             move_picker::OpenRun {
                 sim_threads: threads,
-                win_pct_table: None,
+                win_pct_table: win_pct_table.cloned(),
                 quiet: true,
                 memory: None,
                 positional: policy.positional,
@@ -985,6 +987,7 @@ mod tests {
                     exact_emptying: false,
                     exact_split: 0,
                 },
+                win_pct_table: None,
             },
             SimParams {
                 board_tiles: &game_state.board_tiles,
