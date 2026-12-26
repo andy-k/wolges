@@ -10,7 +10,6 @@ mod rlhelper;
 use wolges::shell_session;
 #[cfg(test)]
 mod shell_toys;
-use wolges::siu_engine;
 
 use rustyline::ExternalPrinter as _;
 use std::io::{IsTerminal, Write};
@@ -22,7 +21,6 @@ use std::io::{IsTerminal, Write};
     version = wolges::VERSION
 )]
 #[command(arg(wolges::twin!(quiet, "no-quiet")))]
-#[command(arg(wolges::twin!(siu, "no-siu")))]
 #[command(after_help = wolges::flags::TWINS_HELP)]
 struct Cli {
     #[arg(long, help = "print no progress (until progress on)")]
@@ -38,13 +36,6 @@ struct Cli {
     max_memory: f64,
     #[arg(long, allow_negative_numbers = true, help = wolges::parallelism::THREADS_HELP)]
     threads: Option<i64>,
-    #[arg(
-        long,
-        help = "speak SIU on the standard input and output in place of the shell, an engine for \
-                a front end"
-    )]
-    #[arg(overrides_with = "siu_twin")]
-    siu: bool,
     #[command(flatten)]
     game: game_args::GameArgs,
 }
@@ -53,12 +44,6 @@ use wolges::shell_driver::{Shell, Waiting, ctrl_c, run_line, waited};
 
 fn main() -> error::MainReturns {
     let cli: Cli = clap::Parser::parse();
-    if cli.siu {
-        return Ok(siu_engine::run(
-            cli.game.make_game_config()?,
-            endgame_watch::memory_limit(cli.max_memory)?,
-        )?);
-    }
     let commands = shell_session::commands::shared_commands();
     let mut rl = rlhelper::new_rl_editor(
         std::sync::Arc::clone(&commands),

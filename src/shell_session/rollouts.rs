@@ -418,19 +418,6 @@ impl Session {
         self.sim_change_held(verb, play, withdrawn)
     }
 
-    // the same, of a play read already (as a SIU go reads one)
-    pub(super) fn sim_change_play(
-        &mut self,
-        verb: SimVerb,
-        play: movegen::Play,
-        withdrawn: bool,
-    ) -> error::Returns<()> {
-        if matches!(verb, SimVerb::Add | SimVerb::Pin) {
-            self.sim_started()?;
-        }
-        self.sim_change_held(verb, play, withdrawn)
-    }
-
     fn sim_change_held(
         &mut self,
         verb: SimVerb,

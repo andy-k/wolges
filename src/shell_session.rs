@@ -19,6 +19,7 @@ mod check;
 // the commands as clap reads them
 pub mod commands;
 mod coordinates;
+mod draw_value;
 mod evict;
 mod hooks;
 mod inference;
@@ -29,9 +30,6 @@ mod prune;
 mod review;
 mod rollouts;
 mod score;
-// the SIU engine's use of a session (shell --siu)
-mod draw_value;
-pub mod siu;
 mod threats;
 
 use commands::Command;
@@ -59,8 +57,7 @@ fn stream_seed(seed: &GameSeed, n: u64) -> GameSeed {
 // a given mover's own, sim_leaves)
 type SimLeaves = (Vec<(Vec<u8>, f64)>, Vec<simmer::KeptLeaves>);
 
-// how often a long job says how far it has got: the SIU spec's info progress,
-// about once a second
+// how often a long job says how far it has got
 const REPORT_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 // the end of a refusal that a nonstandard game would not make
@@ -1332,7 +1329,6 @@ pub struct Session {
     kibitz: Option<usize>, // how many of a rack's moves to list once known
     listed: Option<Listed>, // the last list of moves shown
     listed_moves: Vec<(movegen::Play, bool)>, // as sim add holds each
-    siu_rows: Vec<siu::SimRow>, // a SIU sim's rows, kept for the next
     preset_parts: PresetParts, // the rules' tiles and board, as named
     words_session: Option<Box<Session>>, // gcg words' own, kept for the next
     flipped: std::sync::Arc<std::sync::atomic::AtomicBool>, // jobs share it
@@ -1396,8 +1392,7 @@ impl std::fmt::Display for KeptText<'_> {
                 .filter(|&&tile| tile != 0)
                 .for_each(|&tile| take(if tile & 0x80 != 0 { 0 } else { tile })),
         }
-        // the rack's tiles less the first of each taken, as leave_and_score
-        // leaves them
+        // the rack's tiles less the first of each taken
         let mut tally = [0u8; 64];
         let tally = &mut tally[..self.alphabet.len() as usize];
         let mut skipped = [0u8; 64];
@@ -1422,31 +1417,6 @@ impl std::fmt::Display for KeptText<'_> {
             " {:+.3}",
             self.klv.leave_value_from_tally(tally).as_f64()
         )
-    }
-}
-
-// the tiles a move keeps of the rack, in the rack's order, put in leave, and
-// its score (an exchange's 0): a placed blank comes off the rack as a blank, a
-// tile played through takes none
-fn leave_and_score(rack: &[u8], play: &movegen::Play, leave: &mut Vec<u8>) -> equity::Equity {
-    leave.clear();
-    leave.extend_from_slice(rack);
-    let mut take = |tile: u8| {
-        if let Some(at) = leave.iter().position(|&held| held == tile) {
-            leave.remove(at);
-        }
-    };
-    match play {
-        movegen::Play::Exchange { tiles } => {
-            tiles.iter().for_each(|&tile| take(tile));
-            equity::Equity::ZERO
-        }
-        movegen::Play::Place { word, score, .. } => {
-            (word.iter())
-                .filter(|&&tile| tile != 0)
-                .for_each(|&tile| take(if tile & 0x80 != 0 { 0 } else { tile }));
-            *score
-        }
     }
 }
 
@@ -2410,7 +2380,6 @@ impl Session {
             kibitz: None,
             listed: None,
             listed_moves: Vec::new(),
-            siu_rows: Vec::new(),
             preset_parts: (
                 game_config::PartSource::Name("english".into()),
                 game_config::PartSource::Name("standard".into()),
