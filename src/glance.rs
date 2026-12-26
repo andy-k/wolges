@@ -233,8 +233,8 @@ pub struct OpennessScratch {
 // the board's exact openness for a rack dealt from pool (more tiles than a
 // rack), leaves being (the leave table, all zeros), worked in scratch
 #[inline]
-pub fn exact_openness<N: kwg::Node, L: kwg::Node>(
-    move_generator: &mut movegen::KurniaMoveGenerator,
+pub fn exact_openness<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
+    move_generator: &mut M,
     board_tiles: &[u8],
     tables: SpellTables<'_, N, L>,
     leaves: (&[i32], &[i32]),
