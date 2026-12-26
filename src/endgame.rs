@@ -201,16 +201,20 @@ const COMPLETE: i8 = i8::MAX;
 // strictly inside it
 const LEAST_STEP: equity::Equity = equity::Equity::new(1);
 
-// the best move as stored: its place among the moves the generator gives for
-// the position, or a pass, or none
-const PASS_PLAY: u16 = u16::MAX - 1;
-const NO_PLAY: u16 = u16::MAX;
+// the best move: its place among the moves the generator gives for the
+// position, or a pass, or none
+const PASS_PLAY: u32 = u32::MAX - 1;
+const NO_PLAY: u32 = u32::MAX;
+
+// the same as stored, none for a place that does not fit
+const STORED_PASS: u16 = u16::MAX - 1;
+const STORED_NONE: u16 = u16::MAX;
 
 // what the table knows of a position
 #[derive(Clone)]
 struct Entry {
     value: equity::Equity,
-    play: u16,
+    play: u32,
     depth: i8,
     bound: Bound,
 }
@@ -480,8 +484,13 @@ impl Table {
 
     #[inline(always)]
     fn word(&self, entry: Entry) -> u64 {
+        let play = match entry.play {
+            PASS_PLAY => STORED_PASS,
+            place if place < u32::from(STORED_PASS) => place as u16,
+            _ => STORED_NONE,
+        };
         u64::from(entry.value.raw().cast_unsigned())
-            | u64::from(entry.play) << u32::BITS
+            | u64::from(play) << u32::BITS
             | u64::from(entry.depth.cast_unsigned()) << Self::DEPTH_SHIFT
             | (match entry.bound {
                 Bound::Exact => 1,
@@ -501,7 +510,11 @@ impl Table {
         };
         Some(Entry {
             value: equity::Equity::new((word as u32).cast_signed()),
-            play: (word >> 32) as u16,
+            play: match (word >> u32::BITS) as u16 {
+                STORED_PASS => PASS_PLAY,
+                STORED_NONE => NO_PLAY,
+                place => u32::from(place),
+            },
             depth: Self::depth(word),
             bound,
         })
@@ -657,7 +670,7 @@ struct Frame {
     alpha_searched: equity::Equity,
     table_first: bool,
     best: Searched,
-    best_play: u16,
+    best_play: u32,
     first_is_best: bool,
     next: usize, // the place in its order of the next move to search
     child: Child,
@@ -692,9 +705,9 @@ impl Frame {
     #[inline(always)]
     fn take_value(
         &mut self,
-        proven: &mut Option<(u16, equity::Equity)>,
+        proven: &mut Option<(u32, equity::Equity)>,
         i: usize,
-        index: u16,
+        index: u32,
         value: equity::Equity,
     ) -> bool {
         if value > self.best.value {
@@ -718,7 +731,7 @@ impl Frame {
     #[inline(always)]
     fn take_pass_value(
         &mut self,
-        proven: &mut Option<(u16, equity::Equity)>,
+        proven: &mut Option<(u32, equity::Equity)>,
         value: equity::Equity,
     ) {
         if value > self.best.value {
@@ -735,7 +748,7 @@ impl Frame {
 enum Child {
     Moves, // none yet, its moves not done
     Move {
-        index: u16,
+        index: u32,
         score: equity::Equity,
         found: usize, // its place in its ply's list
         scout: bool,  // searched first with a zero-width window
@@ -760,7 +773,7 @@ struct Stopped {
     frames: Vec<Frame>,
     pending: Pending,
     pass: (u64, u8, i8, equity::Equity, equity::Equity),
-    proven: Option<(u16, equity::Equity)>,
+    proven: Option<(u32, equity::Equity)>,
     lists: Vec<Vec<Candidate>>,
     orders: Vec<Vec<u128>>,
     zones: Vec<(u128, u128)>,
@@ -795,7 +808,7 @@ struct BoundWork {
 // replace
 struct Line {
     of: (u64, u8, i8),
-    start: Option<(u16, equity::Equity)>,
+    start: Option<(u32, equity::Equity)>,
     plies: Vec<(equity::Equity, movegen::Play)>,
 }
 
@@ -816,8 +829,8 @@ impl RootMoves {
     ) -> error::Returns<Self> {
         if plays.is_empty() {
             return Err(format!(
-                "root_moves: expected 1 to {PASS_PLAY} {}",
-                crate::text::plural(&PASS_PLAY, "play", "plays")
+                "root_moves: expected 1 to {STORED_PASS} {}",
+                crate::text::plural(&STORED_PASS, "play", "plays")
             )
             .into());
         }
@@ -862,10 +875,10 @@ impl RootMoves {
             }
             checked.push(play);
         }
-        if checked.len() > PASS_PLAY as usize {
+        if checked.len() > STORED_PASS as usize {
             return Err(format!(
-                "root_moves: expected 1 to {PASS_PLAY} {}",
-                crate::text::plural(&PASS_PLAY, "play", "plays")
+                "root_moves: expected 1 to {STORED_PASS} {}",
+                crate::text::plural(&STORED_PASS, "play", "plays")
             )
             .into());
         }
@@ -896,7 +909,7 @@ fn prioritize<T>(
 struct Candidate {
     play: movegen::Play,
     uses: u32,  // its rack places (first slots of the chain's rack), when kept
-    index: u16, // its place in the sorted list, NO_PLAY past what fits
+    index: u32, // its place in the sorted list, NO_PLAY until sorted
     valuation: equity::Equity, // a play out's whole value, else its score
     plays_out: bool,
     placed: u8, // the tiles it places
@@ -1852,7 +1865,7 @@ fn ordered_play_index(key: u128) -> usize {
 // on how the moves were found. Each move's index becomes its place, counted
 // from first_place (ordered may be a tail); the table's move goes first
 #[inline(always)]
-fn order(list: &mut [Candidate], ordered: &mut [u128], first_place: usize, table_play: u16) {
+fn order(list: &mut [Candidate], ordered: &mut [u128], first_place: usize, table_play: u32) {
     ordered.sort_unstable();
     let mut start = 0;
     while start < ordered.len() {
@@ -1873,7 +1886,7 @@ fn order(list: &mut [Candidate], ordered: &mut [u128], first_place: usize, table
     }
     for (place, &key) in (first_place..).zip(ordered.iter()) {
         list[ordered_play_index(key)].index = if place < PASS_PLAY as usize {
-            place as u16
+            place as u32
         } else {
             NO_PLAY
         };
@@ -2148,10 +2161,10 @@ where
     in_bag: Option<u64>, // with a tile in the bag: endgames so far
     in_bag_moves: Option<(usize, usize)>, // root moves valued so far, of all
     at_root: bool,       // the next node searched is the root of a pass
-    pass_best: u16,      // the root's best move in the last finished search
-    root_best: u16,      // the root's best move in the deepest finished pass
-    proven: Option<(u16, equity::Equity)>, // a move proved to beat the first
-    answer: Option<(u16, equity::Equity)>, // a stopped solve's move and value
+    pass_best: u32,      // the root's best move in the last finished search
+    root_best: u32,      // the root's best move in the deepest finished pass
+    proven: Option<(u32, equity::Equity)>, // a move proved to beat the first
+    answer: Option<(u32, equity::Equity)>, // a stopped solve's move and value
     frames: Vec<Frame>,  // the search's stack, root first
     pending: Option<Pending>, // where a limit stopped
     resumable: bool,     // a limit stops a pass without unwinding it
@@ -6833,7 +6846,9 @@ where
         let mut table_play = NO_PLAY;
         if let Some(entry) = self.work_buffer.table.probe(key) {
             table_play = entry.play;
+            // the first node answers with its move, which may not be stored
             if entry.depth >= depth
+                && (ply > 0 || table_play != NO_PLAY || self.work_buffer.in_bag.is_some())
                 && match entry.bound {
                     Bound::Exact => true,
                     Bound::Lower => entry.value >= beta,
@@ -7487,7 +7502,7 @@ where
         };
         let place = 1 + ordered[1..].iter().filter(|&&k| before(k, key)).count();
         let index = if place < PASS_PLAY as usize {
-            place as u16
+            place as u32
         } else {
             NO_PLAY
         };
@@ -7495,15 +7510,14 @@ where
         frame.take_value(&mut self.work_buffer.proven, place, index, value);
     }
 
-    // a node's search done: its value stored, and at a pass's root its move
+    // a node's search done: its value stored, and at the first node its move
     // named the pass's best
     #[inline(always)]
     fn finish(&mut self, frame: &Frame) {
-        if frame.root {
+        if frame.node.ply == 0 {
             self.work_buffer.pass_best = frame.best_play;
         } else if TWO_PLAYERS
             && self.work_buffer.in_bag.is_none()
-            && frame.node.ply > 0
             && frame.best.value >= frame.node.beta
             && frame.best_play < PASS_PLAY
         {
@@ -7530,7 +7544,7 @@ where
         );
     }
 
-    fn remember_refutation(&mut self, ply: usize, play: u16) {
+    fn remember_refutation(&mut self, ply: usize, play: u32) {
         let work = &mut self.work_buffer;
         let Some(candidate) = work.lists[ply].iter().find(|c| c.index == play) else {
             return;
@@ -7692,7 +7706,7 @@ where
 
     // the top frame takes a move's value (Frame::take_value)
     #[inline(always)]
-    fn take_value(&mut self, i: usize, index: u16, value: equity::Equity) -> bool {
+    fn take_value(&mut self, i: usize, index: u32, value: equity::Equity) -> bool {
         let work_buffer = &mut self.work_buffer;
         let frame = work_buffer.frames.last_mut().unwrap();
         frame.take_value(&mut work_buffer.proven, i, index, value)
@@ -7817,7 +7831,7 @@ where
         player_idx: u8,
         out: &mut Vec<(equity::Equity, movegen::Play)>,
         search: bool,
-    ) -> error::Returns<Option<(u16, equity::Equity)>> {
+    ) -> error::Returns<Option<(u32, equity::Equity)>> {
         out.clear();
         let mut start = None;
         self.work_buffer.root_player = player_idx;
@@ -7851,7 +7865,7 @@ where
                         }
                         self.work_buffer.verdicts.clear();
                         self.work_buffer.at_root = restricted;
-                        match self.negamax_eval(
+                        let searched = match self.negamax_eval(
                             0,
                             player_idx,
                             depth,
@@ -7859,12 +7873,18 @@ where
                             equity::Equity::INFINITY,
                             scoreless.clone(),
                         ) {
-                            Ok(_) => {}
+                            Ok(searched) => searched,
                             Err(e) if e.is::<LimitStopped>() => break,
                             Err(e) => return Err(e),
-                        }
+                        };
                         match self.work_buffer.table.probe(key).filter(fits) {
                             Some(entry) => entry,
+                            None if self.work_buffer.pass_best != NO_PLAY => Entry {
+                                value: searched.value,
+                                play: self.work_buffer.pass_best,
+                                depth,
+                                bound: Bound::Exact,
+                            },
                             None => break,
                         }
                     }
@@ -19445,7 +19465,7 @@ mod tests {
     fn order_ply(
         egs: &mut EndgameSolver<'_, kwg::Node24, kwg::Node24>,
         ply: usize,
-        table_play: u16,
+        table_play: u32,
     ) {
         let work_buffer = &mut egs.work_buffer;
         super::order(
@@ -21220,7 +21240,7 @@ mod tests {
                     );
                 }
                 if moves.len() >= 2 {
-                    let table_play = (moves.len() / 2) as u16;
+                    let table_play = (moves.len() / 2) as u32;
                     egs.generate(0, mover, false).unwrap();
                     order_ply(&mut egs, 0, table_play);
                     let again = &egs.work_buffer.lists[0];
@@ -24576,7 +24596,7 @@ mod tests {
         // best as given (or as found), in a window; what the pass recorded
         let second_pass = |pos: &Position,
                            mover: u8,
-                           best: Option<u16>,
+                           best: Option<u32>,
                            alpha: equity::Equity,
                            beta: equity::Equity| {
             let vocab = crate::movegen::Vocab::bare(&kwg);
