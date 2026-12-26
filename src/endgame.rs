@@ -10770,7 +10770,8 @@ where
         choices: PegBagChoices,
         memory: Option<&MemoryLimit>,
     ) -> error::Returns<Option<Self>> {
-        Self::new_until::<S>(game_config, position, choices, false, (memory, &|| false))
+        let deepen = S::REPLIES_DEEPEN;
+        Self::new_until::<S>(game_config, position, choices, deepen, (memory, &|| false))
     }
 
     // new_within, with replies_deepen; none also if stop says to stop
