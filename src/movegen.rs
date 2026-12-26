@@ -12292,6 +12292,33 @@ pub trait Moves: Sized + Send + 'static {
         found: impl FnMut(bool, i8, i8, &[u8], i32),
     ) -> u64;
 
+    // a play of a rack that scores the most, to found as walk_pool's are
+    fn best_by_score<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        rack: &[u8],
+        mut found: impl FnMut(bool, i8, i8, &[u8], i32),
+    ) {
+        let every = PoolWindow {
+            lanes: (u128::MAX, u128::MAX),
+            window: 0..u64::MAX,
+        };
+        let mut best = None;
+        self.walk_pool(
+            board_snapshot,
+            rack,
+            PoolPass::Top(every, 1, &mut Default::default(), &mut Default::default()),
+            |down, lane, idx, word, score| {
+                if (best.as_ref()).is_none_or(|&(_, _, _, _, most)| score > most) {
+                    best = Some((down, lane, idx, bites::Bites::from(word), score));
+                }
+            },
+        );
+        if let Some((down, lane, idx, word, score)) = best {
+            found(down, lane, idx, &word, score);
+        }
+    }
+
     // whether PoolPass::Best gives a span's multiset once, leaving the top
     // plays to a walk of their own
     fn walks_pool_twice(game_config: &game_config::GameConfig) -> bool;
