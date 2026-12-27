@@ -107,18 +107,28 @@ fn sift_down(racks: &mut [(u32, f64)], rack_tiles: &interned::Interned, mut at: 
     }
 }
 
-// a play's squares it places a tile on, each as row * cols + col
+// how far along its lane each square is that a play places a tile on
+fn placed_along((idx, word): (i8, &[u8])) -> impl Iterator<Item = usize> + '_ {
+    (word.iter())
+        .zip(idx..)
+        .filter(|&(&tile, _)| tile != 0)
+        .map(|(_, i)| i as usize)
+}
+
+// those squares, each as row * cols + col
 fn placed_squares(
     (down, lane, idx, word): (bool, i8, i8, &[u8]),
     cols: usize,
 ) -> impl Iterator<Item = usize> + '_ {
-    (word.iter())
-        .zip(idx..)
-        .filter(|&(&tile, _)| tile != 0)
-        .map(move |(_, i)| {
-            let (row, col) = if down { (i, lane) } else { (lane, i) };
-            row as usize * cols + col as usize
-        })
+    placed_along((idx, word)).map(move |along| square_at(down, (lane as usize, along), cols))
+}
+
+fn square_at(down: bool, (lane, along): (usize, usize), cols: usize) -> usize {
+    if down {
+        along * cols + lane
+    } else {
+        lane * cols + along
+    }
 }
 
 // a play the opponent may make, its tiles' multiset by its id
@@ -1762,9 +1772,9 @@ impl<M: movegen::Moves> Threats<M> {
             };
             if aggregate {
                 given += 1;
-                for at in placed_squares((down, lane, idx, word), cols) {
+                for along in placed_along((idx, word)) {
+                    let at = square_at(down, (lane as usize, along), cols);
                     square_best[at] = square_best[at].max(score);
-                    let along = if down { at / cols } else { at % cols };
                     if !lane_reach.reach(id, along, stride, score) {
                         held = false;
                         return;
