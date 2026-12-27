@@ -6593,14 +6593,52 @@ impl WoadwageScratch {
     }
 }
 
-// the most tiles a play places
+// the most holes of a part whose sets of holes are weighed one by one, and the
+// most any part can have, a lane's squares
 const CUT_TILES: usize = crate::racks::MAX_RACK_SIZE as usize;
+const LONG_CUT_TILES: usize = i8::MAX as usize;
 
-// one way to fill a jumble's holes (a part of a span cut in two): its tiles in
-// hole order (a blank's with 0x80), what they score there, and that less the
-// opening's penalty; the best of the ways that place the same tiles
-struct CutEntry {
-    tiles: [u8; CUT_TILES],
+// the sets of so many holes, fewest first, by number, and where each number of
+// holes starts
+struct HoleSets {
+    sets: [u8; 1 << CUT_TILES],
+    starts: [u16; CUT_TILES + 2],
+}
+
+static HOLE_SETS: [HoleSets; CUT_TILES + 1] = {
+    let mut all = [const {
+        HoleSets {
+            sets: [0; 1 << CUT_TILES],
+            starts: [0; CUT_TILES + 2],
+        }
+    }; CUT_TILES + 1];
+    let mut holes = 0;
+    while holes <= CUT_TILES {
+        let mut len = 0;
+        let mut ones = 0;
+        while ones <= holes + 1 {
+            all[holes].starts[ones] = len as u16;
+            let mut set = 0usize;
+            while set < 1 << holes {
+                if set.count_ones() as usize == ones {
+                    all[holes].sets[len] = set as u8;
+                    len += 1;
+                }
+                set += 1;
+            }
+            ones += 1;
+        }
+        holes += 1;
+    }
+    all
+};
+
+// one way to fill a jumble's holes (a part of a span cut in two, of at most W
+// holes): its tiles in hole order (a blank's with 0x80), what they score
+// there, and that less the opening's penalty; the best of the ways that place
+// the same tiles
+struct CutEntry<const W: usize> {
+    tiles: [u8; W],
     raw: i32,
     value: i32,
     blanks: u8,
@@ -6618,21 +6656,16 @@ struct CutPart {
 
 // what keeps a part's entries apart: the natural tiles placed (ascending, 0
 // past them) and how many blanks
-type CutTiles = ([u8; CUT_TILES], u8);
+type CutTiles<const W: usize> = ([u8; W], u8);
 
-// cut_designate's best worth of each set of holes is that of the set filled
-struct CutScratch {
+struct CutScratch<const W: usize = CUT_TILES> {
     holes: Vec<i8>,
     parts: Vec<CutPart>,
-    entries: Vec<CutEntry>,
-    by_tiles: crate::fash::MyHashMap<CutTiles, usize>,
-    best: Vec<i32>,     // cut_designate's best worth of each set of holes
-    last: Vec<u8>,      // and the hole that set's best fill ends in
-    pop: Vec<usize>,    // the sets of holes, fewest holes first, by number
-    pop_at: Vec<usize>, // where each number of holes starts in pop
+    entries: Vec<CutEntry<W>>,
+    by_tiles: crate::fash::MyHashMap<CutTiles<W>, usize>,
 }
 
-impl CutScratch {
+impl<const W: usize> CutScratch<W> {
     #[inline(always)]
     fn new() -> Self {
         Self {
@@ -6640,10 +6673,6 @@ impl CutScratch {
             parts: Vec::new(),
             entries: Vec::new(),
             by_tiles: crate::fash::MyHashMap::default(),
-            best: Vec::new(),
-            last: Vec::new(),
-            pop: Vec::new(),
-            pop_at: Vec::new(),
         }
     }
 }
@@ -7183,7 +7212,12 @@ impl JumbledSplits {
     // whether each of the letters' tiles can be given a square of its own that
     // allows its letter
     fn tiles_fit(&mut self, allowed_strip: &[u64]) -> bool {
-        let num_tiles = self.letter_counts.iter().map(|&count| count as usize).sum();
+        let num_tiles = (self.letter_counts.iter())
+            .map(|&count| count as usize)
+            .sum::<usize>();
+        if num_tiles > u64::BITS as usize {
+            return self.many_tiles_fit(allowed_strip);
+        }
         self.adjacent.clear();
         for &idx in &self.squares {
             let bits = allowed_strip[idx as usize];
@@ -7200,6 +7234,46 @@ impl JumbledSplits {
         self.matched.clear();
         self.matched.resize(num_tiles, u8::MAX);
         (0..self.squares.len()).all(|square| self.give_square(square, &mut 0))
+    }
+
+    // tiles_fit for more tiles than a u64 has bits; no lane has more than a
+    // u128 has
+    #[cold]
+    #[inline(never)]
+    fn many_tiles_fit(&self, allowed_strip: &[u64]) -> bool {
+        const MOST: usize = i8::MAX as usize;
+        fn give(
+            adjacent: &[u128; MOST],
+            matched: &mut [u8; MOST],
+            square: usize,
+            visited: &mut u128,
+        ) -> bool {
+            loop {
+                let open = adjacent[square] & !*visited;
+                if open == 0 {
+                    return false;
+                }
+                let tile = open.trailing_zeros() as usize;
+                *visited |= 1 << tile;
+                let held = matched[tile];
+                if held == u8::MAX || give(adjacent, matched, held as usize, visited) {
+                    matched[tile] = square as u8;
+                    return true;
+                }
+            }
+        }
+        let mut adjacent = [0u128; MOST];
+        for (tiles, &idx) in adjacent.iter_mut().zip(&self.squares) {
+            let mut at = 0u32;
+            for (&letter, &count) in self.letters.iter().zip(&self.letter_counts) {
+                if allowed_strip[idx as usize] & (1 << letter) != 0 {
+                    *tiles |= ((1u128 << count) - 1) << at;
+                }
+                at += u32::from(count);
+            }
+        }
+        let mut matched = [u8::MAX; MOST];
+        (0..self.squares.len()).all(|square| give(&adjacent, &mut matched, square, &mut 0))
     }
 
     // a tile for the square, another's moved to a square elsewhere if need be
@@ -9599,13 +9673,52 @@ fn jumbled_woadwage_cuts<
     single_tile_plays: bool,
     opening: Option<bool>,
 ) -> bool {
+    if usize::from(params.num_max_played) > CUT_TILES {
+        return long_woadwage_cuts(params, single_tile_plays, opening);
+    }
+    let mut c = std::mem::replace(&mut params.woadwage.cuts, CutScratch::new());
+    let going = cut_spans(params, &mut c, single_tile_plays, opening);
+    params.woadwage.cuts = c;
+    going
+}
+
+// the same for plays of more tiles than a set of holes is weighed for
+#[cold]
+#[inline(never)]
+fn long_woadwage_cuts<
+    CallbackType: FnMut(i8, &[u8], i32, i32) -> i32,
+    N: kwg::Node,
+    L: kwg::Node,
+>(
+    params: &mut GenPlaceMovesParams<'_, CallbackType, N, L>,
+    single_tile_plays: bool,
+    opening: Option<bool>,
+) -> bool {
+    let mut c = CutScratch::<LONG_CUT_TILES>::new();
+    cut_spans(params, &mut c, single_tile_plays, opening)
+}
+
+fn cut_spans<
+    const W: usize,
+    CallbackType: FnMut(i8, &[u8], i32, i32) -> i32,
+    N: kwg::Node,
+    L: kwg::Node,
+>(
+    params: &mut GenPlaceMovesParams<'_, CallbackType, N, L>,
+    c: &mut CutScratch<W>,
+    single_tile_plays: bool,
+    opening: Option<bool>,
+) -> bool {
+    if c.holes.capacity() < LONG_CUT_TILES && c.holes.try_reserve(LONG_CUT_TILES).is_err() {
+        params.jumbled.splits.out_of_memory = true;
+        return false;
+    }
     let alphabet_len = params.board_snapshot.game_config.alphabet().len();
     let usable = if params.rack_tally[0] > 0 {
         (u64::MAX >> (64 - u32::from(alphabet_len))) & !1
     } else {
         params.rack_bits
     };
-    let mut c = std::mem::replace(&mut params.woadwage.cuts, CutScratch::new());
     c.parts.clear();
     c.entries.clear();
     let anchor = params.anchor;
@@ -9637,7 +9750,7 @@ fn jumbled_woadwage_cuts<
                     && num_played > u8::from(!is_unique)
                     && num_played >= params.num_min_played
                 {
-                    going = cut_span(params, &mut c, opening, idx_l, idx);
+                    going = cut_span(params, c, opening, idx_l, idx);
                     if !going {
                         break;
                     }
@@ -9661,15 +9774,19 @@ fn jumbled_woadwage_cuts<
         }
         idx_l -= 1;
     }
-    params.woadwage.cuts = c;
     going
 }
 
 // the span idx_left..idx_right (its holes in c.holes) cut each way in two
 // jumbles; false once the walk is to stop
-fn cut_span<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kwg::Node>(
+fn cut_span<
+    const W: usize,
+    CallbackType: FnMut(i8, &[u8], i32, i32) -> i32,
+    N: kwg::Node,
+    L: kwg::Node,
+>(
     params: &mut GenPlaceMovesParams<'_, CallbackType, N, L>,
-    c: &mut CutScratch,
+    c: &mut CutScratch<W>,
     opening: Option<bool>,
     idx_left: i8,
     idx_right: i8,
@@ -9701,6 +9818,7 @@ fn cut_span<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
     let mut going = true;
     for cut in idx_left + 1..idx_right {
         let Some(first) = cut_part(params, c, opening, idx_left, cut, word_multiplier) else {
+            params.jumbled.splits.out_of_memory |= !params.jumbled.halted;
             going = false;
             break;
         };
@@ -9708,6 +9826,7 @@ fn cut_span<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
             continue;
         }
         let Some(second) = cut_part(params, c, opening, cut, idx_right, word_multiplier) else {
+            params.jumbled.splits.out_of_memory |= !params.jumbled.halted;
             going = false;
             break;
         };
@@ -9787,10 +9906,15 @@ fn cut_span<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
 // board fills it, else each multiset the kad completes from the part's board
 // letters with as many tiles as the part has holes, each blank choice the pool
 // allows, in its best arrangement, the best kept for each tiles placed; None
-// when out of memory
-fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kwg::Node>(
+// when out of memory, or when the walk left off (halted)
+fn cut_part<
+    const W: usize,
+    CallbackType: FnMut(i8, &[u8], i32, i32) -> i32,
+    N: kwg::Node,
+    L: kwg::Node,
+>(
     params: &mut GenPlaceMovesParams<'_, CallbackType, N, L>,
-    c: &mut CutScratch,
+    c: &mut CutScratch<W>,
     opening: Option<bool>,
     left: i8,
     right: i8,
@@ -9809,7 +9933,7 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
     let kwg = params.board_snapshot.vocab.words();
     let danger = opening.map(|down| game_config.board_layout().danger_stars(down));
     let mut forced = [0u8; MAX_ALPHABET_LEN];
-    let mut holes = [0i8; CUT_TILES];
+    let mut holes = [0i8; W];
     let mut num_holes = 0;
     for idx in left..right {
         let tile = params.board_strip[idx as usize];
@@ -9827,7 +9951,7 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
                 return None;
             }
             c.entries.push(CutEntry {
-                tiles: [0; CUT_TILES],
+                tiles: [0; W],
                 raw: 0,
                 value: 0,
                 blanks: 0,
@@ -9854,9 +9978,9 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
             return None;
         }
         let holes = &holes[..num_holes];
-        let mut hole_weights = [0i32; CUT_TILES];
-        let mut hole_allowed = [0u64; CUT_TILES];
-        let mut hole_danger = [false; CUT_TILES];
+        let mut hole_weights = [0i32; W];
+        let mut hole_allowed = [0u64; W];
+        let mut hole_danger = [false; W];
         for (k, &idx) in holes.iter().enumerate() {
             let idx = idx as usize;
             hole_weights[k] = i32::from(params.remaining_tile_multipliers_strip[idx])
@@ -9865,21 +9989,10 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
             hole_danger[k] = danger.is_some_and(|danger| danger[idx]);
         }
         c.by_tiles.clear();
-        let full = (1usize << num_holes) - 1;
-        c.best.clear();
-        c.best.resize(full + 1, i32::MIN);
-        c.last.clear();
-        c.last.resize(full + 1, 0);
-        c.best[0] = 0;
-        c.pop.clear();
-        c.pop_at.clear();
-        for ones in 0..=num_holes + 1 {
-            c.pop_at.push(c.pop.len());
-            if ones <= num_holes {
-                c.pop
-                    .extend((0..=full).filter(|mask| mask.count_ones() as usize == ones));
-            }
-        }
+        let mut filled = FilledSets {
+            best: [0; 1 << CUT_TILES],
+            last: [0; 1 << CUT_TILES],
+        };
         for which in params.jumbled.list(lists + num_holes) {
             let at = params.jumbled.by_size[which];
             let fill = CutFill {
@@ -9891,13 +10004,13 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
                 letters: &params.jumbled.multisets[at..at + num_holes],
             };
             let mut st = CutTilesSoFar {
-                tiles: [0; CUT_TILES],
-                scores: [0; CUT_TILES],
-                naturals: [0; CUT_TILES],
+                tiles: [0; W],
+                scores: [0; W],
+                naturals: [0; W],
                 fits: [0; CUT_TILES],
                 worths: [[0; CUT_TILES]; CUT_TILES],
             };
-            if !cut_designate(c, &fill, &mut st, 0, 0, 0) {
+            if !cut_designate(c, &fill, (&mut st, &mut filled), 0, 0, 0) {
                 return None;
             }
         }
@@ -9926,12 +10039,33 @@ struct CutFill<'a> {
     letters: &'a [u8],
 }
 
-// the tiles of the letters so far, a run's blanks first, each one's score, the
-// holes it fits, and what it is worth in each
-struct CutTilesSoFar {
-    tiles: [u8; CUT_TILES],
-    scores: [i32; CUT_TILES],
-    naturals: [u8; CUT_TILES],
+impl CutFill<'_> {
+    // whether tile k of these fits hole j, and what it is worth there
+    #[inline(always)]
+    fn worth(&self, (tile, score): (u8, i32), j: usize) -> Option<i32> {
+        let letter = tile & 0x7f;
+        let penalty = if self.danger[j] && self.alphabet.is_vowel(letter) {
+            equity::OPENING_HOTSPOT_PENALTY
+        } else {
+            0
+        };
+        (self.allowed[j] & (1 << letter) != 0).then(|| score * self.weights[j] - penalty)
+    }
+}
+
+// cut_designate's best worth of each set of up to CUT_TILES holes, that of the
+// set filled, and the hole that its best fill ends in
+struct FilledSets {
+    best: [i32; 1 << CUT_TILES],
+    last: [u8; 1 << CUT_TILES],
+}
+
+// the tiles of the letters so far, a run's blanks first, each one's score; and
+// for up to CUT_TILES holes the ones it fits, and what it is worth in each
+struct CutTilesSoFar<const W: usize> {
+    tiles: [u8; W],
+    scores: [i32; W],
+    naturals: [u8; W],
     fits: [u8; CUT_TILES],
     worths: [[i32; CUT_TILES]; CUT_TILES],
 }
@@ -9940,19 +10074,20 @@ struct CutTilesSoFar {
 // past the pool's own are blanks, and more may be while the pool has blanks
 // left. A run's tiles take their best worth in each set of holes filled a
 // level of tiles at a time, so choices alike up to a run share the levels
-// below it; best holds the levels done, level by level. Each full choice goes
+// below it; best holds the levels done, level by level. More than CUT_TILES
+// holes have too many sets, and are filled at the end. Each full choice goes
 // to cut_finish. false when out of memory
-fn cut_designate(
-    c: &mut CutScratch,
+fn cut_designate<const W: usize>(
+    c: &mut CutScratch<W>,
     fill: &CutFill<'_>,
-    st: &mut CutTilesSoFar,
+    (st, filled): (&mut CutTilesSoFar<W>, &mut FilledSets),
     from: usize,
     blanks_used: u8,
     num_naturals: usize,
 ) -> bool {
     let letters = fill.letters;
     if from == letters.len() {
-        return cut_finish(c, fill, st, blanks_used, num_naturals);
+        return cut_finish(c, fill, (st, filled), blanks_used, num_naturals);
     }
     let letter = letters[from];
     let mut end = from;
@@ -9962,7 +10097,6 @@ fn cut_designate(
     let count = (end - from) as u8;
     let fewest = count.saturating_sub(fill.rack_tally[letter as usize]);
     let n = letters.len();
-    let full = (1usize << n) - 1;
     let vowel = fill.alphabet.is_vowel(letter);
     for blank in fewest..=count {
         if blanks_used + blank > fill.rack_tally[0] {
@@ -9980,6 +10114,11 @@ fn cut_designate(
                 st.naturals[num_naturals] = letter;
                 num_naturals += 1;
             }
+            if W != CUT_TILES && n > CUT_TILES {
+                continue;
+            }
+            let full = (1usize << n) - 1;
+            let HoleSets { sets, starts } = &HOLE_SETS[n];
             st.fits[k] = 0;
             for j in 0..n {
                 if fill.allowed[j] & (1 << letter) != 0 {
@@ -9993,15 +10132,15 @@ fn cut_designate(
                 }
             }
             // tile k fills one more hole in each set of holes k have filled
-            let lo = c.pop_at[k + 1];
-            let hi = c.pop_at[k + 2];
-            for m in lo..hi {
-                let mask = c.pop[m];
-                c.best[mask] = i32::MIN;
+            let lo = usize::from(starts[k + 1]);
+            let hi = usize::from(starts[k + 2]);
+            for &mask in &sets[lo..hi] {
+                filled.best[usize::from(mask)] = i32::MIN;
             }
-            for m in c.pop_at[k]..lo {
-                let mask = c.pop[m];
-                if c.best[mask] == i32::MIN {
+            for &mask in &sets[usize::from(starts[k])..lo] {
+                let mask = usize::from(mask);
+                let so_far = filled.best[mask];
+                if so_far == i32::MIN {
                     continue;
                 }
                 let mut open = !mask & full & usize::from(st.fits[k]);
@@ -10009,56 +10148,136 @@ fn cut_designate(
                     let j = open.trailing_zeros() as usize;
                     open &= open - 1;
                     let next = mask | (1 << j);
-                    let value = c.best[mask] + st.worths[k][j];
-                    if value > c.best[next] {
-                        c.best[next] = value;
-                        c.last[next] = j as u8;
+                    let value = so_far + st.worths[k][j];
+                    if value > filled.best[next] {
+                        filled.best[next] = value;
+                        filled.last[next] = j as u8;
                     }
                 }
             }
         }
-        if !cut_designate(c, fill, st, end, blanks_used + blank, num_naturals) {
+        if !cut_designate(
+            c,
+            fill,
+            (st, filled),
+            end,
+            blanks_used + blank,
+            num_naturals,
+        ) {
             return false;
         }
     }
     true
 }
 
+// the tiles put in placed, a hole each, where together they are worth the
+// most: their score, and what they are worth; none where they cannot all fit.
+// by_hole holds each hole's tile, both from 1, hole 0 that of the one to place
+#[cold]
+#[inline(never)]
+fn place_at_best(
+    fill: &CutFill<'_>,
+    tiles: &[u8],
+    scores: &[i32],
+    placed: &mut [u8],
+) -> Option<(i32, i32)> {
+    // dearer than any LONG_CUT_TILES of worths
+    const UNFIT: i64 = 1 << 40;
+    const SIDE: usize = LONG_CUT_TILES + 1;
+    let n = placed.len();
+    let worth = |k: usize, j: usize| fill.worth((tiles[k], scores[k]), j);
+    let (mut of_tile, mut of_hole) = ([0i64; SIDE], [0i64; SIDE]);
+    let mut by_hole = [0usize; SIDE];
+    for tile in 1..=n {
+        by_hole[0] = tile;
+        let mut slack = [i64::MAX; SIDE];
+        let mut from = [0usize; SIDE];
+        let mut done = [false; SIDE];
+        let mut at = 0;
+        while by_hole[at] != 0 {
+            done[at] = true;
+            let k = by_hole[at];
+            let (mut least, mut next) = (i64::MAX, 0);
+            for j in (1..=n).filter(|&j| !done[j]) {
+                let cost = worth(k - 1, j - 1).map_or(UNFIT, |worth| -i64::from(worth));
+                let over = cost - of_tile[k] - of_hole[j];
+                if over < slack[j] {
+                    (slack[j], from[j]) = (over, at);
+                }
+                if slack[j] < least {
+                    (least, next) = (slack[j], j);
+                }
+            }
+            for j in 0..=n {
+                if done[j] {
+                    of_tile[by_hole[j]] += least;
+                    of_hole[j] -= least;
+                } else {
+                    slack[j] -= least;
+                }
+            }
+            at = next;
+        }
+        while at != 0 {
+            by_hole[at] = by_hole[from[at]];
+            at = from[at];
+        }
+    }
+    let (mut raw, mut value) = (0, 0);
+    for (j, slot) in placed.iter_mut().enumerate() {
+        let k = by_hole[j + 1] - 1;
+        value += worth(k, j)?;
+        raw += scores[k] * fill.weights[j];
+        *slot = tiles[k];
+    }
+    Some((raw, value))
+}
+
 // one blank choice's best arrangement in the holes, kept if it is its tiles'
 // best so far; false when out of memory
-fn cut_finish(
-    c: &mut CutScratch,
+fn cut_finish<const W: usize>(
+    c: &mut CutScratch<W>,
     fill: &CutFill<'_>,
-    st: &CutTilesSoFar,
+    (st, filled): (&CutTilesSoFar<W>, &FilledSets),
     num_blanks: u8,
     num_naturals: usize,
 ) -> bool {
     let n = fill.letters.len();
-    let full = (1usize << n) - 1;
-    if c.best[full] == i32::MIN {
-        return true;
-    }
-    let mut placed = [0u8; CUT_TILES];
+    let mut placed = [0u8; W];
     let mut raw = 0;
-    let mut mask = full;
-    while mask != 0 {
-        let j = usize::from(c.last[mask]);
-        let k = mask.count_ones() as usize - 1;
-        placed[j] = st.tiles[k];
-        raw += st.scores[k] * fill.weights[j];
-        mask ^= 1 << j;
-    }
+    let value = if W != CUT_TILES && n > CUT_TILES {
+        let Some((scored, value)) = place_at_best(fill, &st.tiles, &st.scores, &mut placed[..n])
+        else {
+            return true;
+        };
+        raw = scored;
+        value
+    } else {
+        let full = (1usize << n) - 1;
+        if filled.best[full] == i32::MIN {
+            return true;
+        }
+        let mut mask = full;
+        while mask != 0 {
+            let j = usize::from(filled.last[mask]);
+            let k = mask.count_ones() as usize - 1;
+            placed[j] = st.tiles[k];
+            raw += st.scores[k] * fill.weights[j];
+            mask ^= 1 << j;
+        }
+        filled.best[full]
+    };
     let real = placed[..n].iter().fold(0u64, |bits, &tile| {
         bits | u64::from(tile & 0x80 == 0) << (tile & 0x3f)
     });
     let entry = CutEntry {
         tiles: placed,
         raw,
-        value: c.best[full],
+        value,
         blanks: num_blanks,
         real,
     };
-    let mut naturals = [0u8; CUT_TILES];
+    let mut naturals = [0u8; W];
     naturals[..num_naturals].copy_from_slice(&st.naturals[..num_naturals]);
     match c.by_tiles.get(&(naturals, num_blanks)) {
         Some(&at) => {
@@ -27409,6 +27628,113 @@ pub(crate) mod tests {
             }
         }
         assert!(cases > 0, "{cases}");
+    }
+
+    // a pool's plays of two long jumbles, a part of more holes than a set of
+    // holes is weighed for: the best score of each set of tiles placed, by the
+    // pool's walk and by a list of every play
+    #[test]
+    #[inline]
+    fn a_pools_plays_of_two_long_jumbles_are_the_best_of_every_play() {
+        type Best = std::collections::BTreeMap<Vec<u8>, i32>;
+        // columns, rack size, words, tiles on the board, pool
+        type Case = (i8, u8, [Vec<u8>; 2], Vec<(usize, u8)>, Vec<u8>);
+        let klv = klv::kbwg_from_bytes_alloc(klv::EMPTY_KLV_BYTES.to_vec()).unwrap();
+        // so many blanks, then so many of each letter
+        let tiles = |counts: &[usize]| {
+            (0u8..)
+                .zip(counts)
+                .flat_map(|(tile, &count)| std::iter::repeat_n(tile, count))
+                .collect::<Vec<_>>()
+        };
+        let note = |best: &mut Best, word: &[u8], score: i32| {
+            let mut placed = word
+                .iter()
+                .filter(|&&tile| tile != 0)
+                .map(|&tile| if tile & 0x80 != 0 { 0 } else { tile })
+                .collect::<Vec<_>>();
+            placed.sort_unstable();
+            let slot = best.entry(placed).or_insert(i32::MIN);
+            *slot = (*slot).max(score);
+        };
+        let cases: [Case; 5] = [
+            (
+                12,
+                9,
+                [tiles(&[0, 5, 4]), tiles(&[0, 1, 1])],
+                vec![(6, 1), (7, 2)],
+                tiles(&[0, 5, 4]),
+            ),
+            (
+                13,
+                12,
+                [tiles(&[0, 5, 4]), tiles(&[0, 2, 1])],
+                vec![],
+                tiles(&[1, 6, 5]),
+            ),
+            (
+                21,
+                20,
+                [tiles(&[0, 9, 1]), tiles(&[0, 10, 0, 1])],
+                vec![(10, 1)],
+                tiles(&[1, 18, 1]),
+            ),
+            (
+                127,
+                127,
+                [tiles(&[0, 63, 1]), tiles(&[0, 62, 1])],
+                vec![],
+                tiles(&[0, 125, 2]),
+            ),
+            (
+                127,
+                u8::MAX,
+                [tiles(&[0, 126]), tiles(&[0, 1])],
+                vec![(63, 1)],
+                tiles(&[0, 126]),
+            ),
+        ];
+        for (cols, rack_size, words, on_board, pool) in cases {
+            let premiums = (0..cols as usize)
+                .map(|at| board_layout::Premium {
+                    word_multiplier: if at == 3 { 2 } else { 1 },
+                    tile_multiplier: [1, 3, 2, 1, 1][at * 7 % 5],
+                })
+                .collect();
+            let dim = matrix::Dim { rows: 1, cols };
+            let layout = board_layout::make_test_board_layout(premiums, dim, 0, cols / 2);
+            let mut gc = game_config::make_board_test_game_config(layout).jumbled_woadwage();
+            let game_config::GameConfig::Static(rules) = &mut gc;
+            rules.rack_size = rack_size;
+            let mut board_tiles = vec![0u8; cols as usize];
+            for (at, tile) in on_board {
+                board_tiles[at] = tile;
+            }
+            let kad = std::sync::Arc::new(crate::jumbled_woadwage::tests::kad_for(&words));
+            let vocab = Vocab::bare(&kad);
+            let board_snapshot = BoardSnapshot::new(&board_tiles, &gc, &vocab, &klv);
+            let mut generator = KurniaMoveGenerator::new(&gc);
+            let (mut walked, mut listed) = (Best::new(), Best::new());
+            generator.pool_plays_best_window(
+                &board_snapshot,
+                &pool,
+                (u128::MAX, u128::MAX),
+                0..u64::MAX,
+                &mut PoolLists::default(),
+                |_, _, _, word, score| note(&mut walked, word, score),
+            );
+            generator
+                .gen_moves_raw_all_unsorted(&board_snapshot, &pool, 0, PassPolicy::OnlyWhenForced)
+                .unwrap();
+            for valued in &generator.plays {
+                if let Play::Place { word, score, .. } = &valued.play {
+                    note(&mut listed, word, score.raw());
+                }
+            }
+            let most = listed.keys().map(Vec::len).max();
+            assert!(most > Some(CUT_TILES), "{rack_size} {most:?}");
+            assert_eq!(walked, listed, "{rack_size}");
+        }
     }
 
     pub(crate) struct WoadwageToyRules(
