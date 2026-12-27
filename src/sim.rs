@@ -499,6 +499,7 @@ where
             win_pct_table,
             keeps_moves,
         } = run;
+        let generator = M::new_within(game_config, None).ok_or_else(move_picker::out_of_memory)?;
         let engine = move_picker::Simmer::open(
             game_config,
             vocab,
@@ -521,7 +522,8 @@ where
                 fresh: None,
             },
             params.seed.rng(),
-        )?;
+            generator,
+        );
         let mut sim = Self {
             game_state: game_state::GameState::new(game_config),
             engine,

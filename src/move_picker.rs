@@ -1342,7 +1342,7 @@ impl<N: kwg::Node, L: kwg::Node> RowsOf<'_, '_, N, L> {
     }
 }
 
-fn out_of_memory() -> error::BoxAnyError {
+pub(crate) fn out_of_memory() -> error::BoxAnyError {
     error::new("out_of_memory".into()).into()
 }
 
@@ -1776,15 +1776,9 @@ where
         klv: &std::sync::Arc<klv::Klv<L>>,
         run: OpenRun<'a>,
         rng: R,
-    ) -> error::Returns<Self> {
-        let generator = M::new_within(game_config, None).ok_or_else(out_of_memory)?;
-        Ok(Self::made(
-            (game_config, vocab, klv),
-            (None, None),
-            run,
-            rng,
-            generator,
-        ))
+        generator: M,
+    ) -> Self {
+        Self::made((game_config, vocab, klv), (None, None), run, rng, generator)
     }
 
     #[inline]
