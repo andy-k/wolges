@@ -6400,6 +6400,8 @@ struct JumbledMultisets {
     found_from: usize, // where in multisets the first of them is
     kept: Vec<([u8; MAX_ALPHABET_LEN], usize)>,
     current: Vec<u8>,
+    partway: Option<([u8; MAX_ALPHABET_LEN], Vec<u8>)>, // the set a walk left
+    halted: bool,                                       // this walk left it
     walk: u8,
     splits: JumbledSplits,
     window: std::ops::Range<u64>,
@@ -6416,6 +6418,17 @@ struct JumbledMultisets {
     look_at: u64,         // the multiset to look whether to ask Stop before
     unasked: u64,         // orders gone through since Stop was asked
     left_at: Option<u64>, // the multiset a list was left off at
+    walks: u32,           // the walks of a list that may be left off, so far
+    begun: (u32, u64),    // the last one gone through, and seen at its start
+}
+
+// the multisets found for some sets of forced letters, taken out to be kept
+#[derive(Default)]
+struct FoundSets {
+    multisets: Vec<u8>,
+    by_size: Vec<usize>,
+    size_ends: Vec<usize>,
+    kept: Vec<([u8; MAX_ALPHABET_LEN], usize)>,
 }
 
 // copied field by field, a copy into a held value made in place
@@ -6429,6 +6442,8 @@ impl Clone for JumbledMultisets {
             found_from: self.found_from,
             kept: self.kept.clone(),
             current: self.current.clone(),
+            partway: self.partway.clone(),
+            halted: self.halted,
             walk: self.walk,
             splits: self.splits.clone(),
             window: self.window.clone(),
@@ -6443,6 +6458,8 @@ impl Clone for JumbledMultisets {
             look_at: self.look_at,
             unasked: self.unasked,
             left_at: self.left_at,
+            walks: self.walks,
+            begun: self.begun,
         }
     }
 
@@ -6454,6 +6471,8 @@ impl Clone for JumbledMultisets {
         self.found_from = source.found_from;
         self.kept.clone_from(&source.kept);
         self.current.clone_from(&source.current);
+        self.partway.clone_from(&source.partway);
+        self.halted = source.halted;
         self.walk = source.walk;
         self.splits.clone_from(&source.splits);
         self.window.clone_from(&source.window);
@@ -6468,6 +6487,8 @@ impl Clone for JumbledMultisets {
         self.look_at = source.look_at;
         self.unasked = source.unasked;
         self.left_at = source.left_at;
+        self.walks = source.walks;
+        self.begun = source.begun;
     }
 }
 
@@ -6931,6 +6952,12 @@ impl Default for PoolLists {
 }
 
 impl PoolLists {
+    // the multiset a top walk's next window starts from where the last one
+    // left off finding the lists, none when it had them all
+    pub fn stopped_at(&self) -> Option<u64> {
+        self.0.stopped.map(|(at, _)| at)
+    }
+
     // as default makes them, every list's room kept for the next lane
     pub fn clear(&mut self) {
         self.0.clear();
@@ -7239,6 +7266,8 @@ impl JumbledMultisets {
             found_from: 0,
             kept: Vec::new(),
             current: Vec::new(),
+            partway: None,
+            halted: false,
             walk: JUMBLED_EVERY_ARRANGEMENT,
             splits: JumbledSplits::default(),
             window: 0..u64::MAX,
@@ -7253,6 +7282,8 @@ impl JumbledMultisets {
             look_at: 0,
             unasked: 0,
             left_at: None,
+            walks: 0,
+            begun: (0, 0),
         }
     }
 
@@ -7289,6 +7320,8 @@ impl JumbledMultisets {
         self.multisets.clear();
         self.kept.clear();
         self.current.clear();
+        self.partway = None;
+        self.halted = false;
         self.walk = JUMBLED_EVERY_ARRANGEMENT;
         self.splits.out_of_memory = false;
         self.window = 0..u64::MAX;
@@ -7303,6 +7336,8 @@ impl JumbledMultisets {
         self.look_at = 0;
         self.unasked = 0;
         self.left_at = None;
+        self.walks = 0;
+        self.begun = (0, 0);
     }
 
     // a new generation's rack: no set of forced letters is kept
@@ -7313,7 +7348,15 @@ impl JumbledMultisets {
         }
         self.multisets.clear();
         self.kept.clear();
+        self.partway = None;
         self.splits.out_of_memory = false;
+    }
+
+    fn swap_sets(&mut self, sets: &mut FoundSets) {
+        std::mem::swap(&mut self.multisets, &mut sets.multisets);
+        std::mem::swap(&mut self.by_size, &mut sets.by_size);
+        std::mem::swap(&mut self.size_ends, &mut sets.size_ends);
+        std::mem::swap(&mut self.kept, &mut sets.kept);
     }
 
     fn refuse(&mut self) -> bool {
@@ -7323,7 +7366,8 @@ impl JumbledMultisets {
 
     // the first of the lists for these forced letters, and whether they are
     // kept already; if not, the lists after the kept sets' are let go for the
-    // walk, which finds its multisets (found) for put_found
+    // walk, which finds its multisets (found) for put_found, on from where a
+    // walk of the same letters left them
     #[inline(always)]
     fn find(&mut self, forced: &[u8; MAX_ALPHABET_LEN], max_size: usize) -> (usize, bool) {
         if let Some(&(_, start)) = self.kept.iter().find(|(letters, _)| letters == forced) {
@@ -7351,8 +7395,13 @@ impl JumbledMultisets {
         self.size_ends.truncate(start);
         let end = self.size_ends.last().map_or(0, |&end| end);
         self.by_size.truncate(end);
-        self.found.clear();
-        self.found_from = self.multisets.len();
+        if self.partway.as_ref().is_none_or(|(set, _)| set != forced) {
+            if self.partway.take().is_some() {
+                self.multisets.truncate(self.found_from);
+            }
+            self.found.clear();
+            self.found_from = self.multisets.len();
+        }
         self.kept.push((*forced, start));
         self.current.clear();
         (start, false)
@@ -7443,6 +7492,16 @@ impl JumbledMultisets {
         (before, all - to)
     }
 
+    // the multisets the walk just made saw, past any window if it left some
+    // unfound
+    fn seen_of(&mut self) -> u64 {
+        if std::mem::take(&mut self.halted) {
+            u64::MAX
+        } else {
+            self.seen
+        }
+    }
+
     // where list i lies in by_size
     #[inline(always)]
     fn list(&self, i: usize) -> std::ops::Range<usize> {
@@ -7471,7 +7530,8 @@ fn gen_jumbled_place_moves<
     single_tile_plays: bool,
     opening: Option<bool>,
 ) {
-    if params.jumbled.splits.out_of_memory || stops_walk(params.threshold) {
+    if params.jumbled.splits.out_of_memory || params.jumbled.halted || stops_walk(params.threshold)
+    {
         return;
     }
     match params.jumbled.walk {
@@ -7524,6 +7584,13 @@ fn gen_jumbled_place_moves_until<
     {
         return;
     }
+    // a list gone on with passes over the walks it had ended
+    let jumbled = &mut params.jumbled;
+    jumbled.walks += 1;
+    if jumbled.walks < jumbled.begun.0 {
+        return;
+    }
+    jumbled.begun = (jumbled.walks, jumbled.seen);
     gen_jumbled_place_moves_walk::<BAG_TERM, JUMBLED_LEFT_OFF, _, _, _>(
         params,
         single_tile_plays,
@@ -7540,6 +7607,7 @@ struct Collect<'a, N: kwg::Node> {
     letters: u64,
     forced_bits: u64,
     rack_bits: u64,
+    from: Option<Vec<u8>>, // the letters a walk left off at, till met
 }
 
 impl<'a, N: kwg::Node> Collect<'a, N> {
@@ -7567,7 +7635,58 @@ impl<'a, N: kwg::Node> Collect<'a, N> {
             letters: (u64::MAX >> (64 - u32::from(alphabet_len))) & !1,
             forced_bits,
             rack_bits,
+            from: None,
         }
+    }
+
+    // a set of forced letters' multisets put in its lists: false if the walk's
+    // budget ran out first, the place kept for the next one, or if refused
+    #[inline(always)]
+    fn put(mut self) -> bool {
+        let blanks = self.rack_tally[0];
+        self.from = self.out.partway.take().map(|(_, from)| from);
+        if self.from.is_none() && self.out.budget == u64::MAX {
+            collect_multisets::<false, _>(&mut self, 0, 1, blanks, 0);
+        } else {
+            collect_multisets::<true, _>(&mut self, 0, 1, blanks, 0);
+        }
+        let out = self.out;
+        if out.halted {
+            out.partway = Some((*self.forced, std::mem::take(&mut out.current)));
+            out.kept.pop();
+            let at = out.seen.min(out.window.end);
+            out.stopped = out.stopped.or(Some((at, 0)));
+            return false;
+        }
+        if !out.splits.out_of_memory {
+            out.put_found(self.max_size as usize);
+        }
+        !out.splits.out_of_memory
+    }
+
+    // whether a part walk goes on at this node: on its way to where the last
+    // one left off, or with some of its budget left
+    #[inline(always)]
+    fn goes_on(&mut self) -> bool {
+        if let Some(from) = &self.from {
+            if self.out.current.len() < from.len() {
+                return true;
+            }
+            self.from = None;
+        }
+        self.out.halted = self.out.budget == 0;
+        self.out.budget = self.out.budget.saturating_sub(1);
+        !self.out.halted
+    }
+
+    // how many of letter the walk that left off had taken here
+    #[inline(always)]
+    fn taken_before(&self, letter: u8) -> u8 {
+        let Some(from) = &self.from else {
+            return 0;
+        };
+        let rest = from[self.out.current.len()..].iter();
+        rest.take_while(|&&taken| taken == letter).count() as u8
     }
 }
 
@@ -7610,20 +7729,25 @@ fn collect_letters<N: kwg::Node>(
     relevant & u64::MAX.checked_shl(u32::from(from)).unwrap_or(0)
 }
 
-// letters in ascending order, as the kad is indexed
-fn collect_multisets<N: kwg::Node>(
+// letters in ascending order, as the kad is indexed. PART: the walk may start
+// where one left off, and leave off itself (halted), the letters it was at
+// then left in current
+fn collect_multisets<const PART: bool, N: kwg::Node>(
     c: &mut Collect<'_, N>,
     p: i32,
     letter: u8,
     blanks_left: u8,
     size: u8,
 ) {
+    if PART && !c.goes_on() {
+        return;
+    }
     let relevant = collect_letters(c, p, letter, blanks_left, size);
-    collect_relevant(c, p, relevant, blanks_left, size);
+    collect_relevant::<PART, _>(c, p, relevant, blanks_left, size);
 }
 
 // relevant: the letters from here on that are forced or can be taken
-fn collect_relevant<N: kwg::Node>(
+fn collect_relevant<const PART: bool, N: kwg::Node>(
     c: &mut Collect<'_, N>,
     mut p: i32,
     relevant: u64,
@@ -7660,7 +7784,13 @@ fn collect_relevant<N: kwg::Node>(
     if forced != 0 {
         rest = collect_letters(c, p, letter + 1, blanks_left, size);
     }
-    collect_relevant(c, p, rest, blanks_left, size);
+    let before = if PART { c.taken_before(letter) } else { 0 };
+    if before == 0 {
+        collect_relevant::<PART, _>(c, p, rest, blanks_left, size);
+        if PART && c.out.halted {
+            return;
+        }
+    }
     // a blank may stand for a letter held or not
     let held = c.rack_tally[letter as usize];
     let most = (held + blanks_left).min(c.max_size - size);
@@ -7672,13 +7802,19 @@ fn collect_relevant<N: kwg::Node>(
         }
         c.out.current.push(letter);
         pushed += 1;
-        collect_multisets(
+        if taken < before {
+            continue;
+        }
+        collect_multisets::<PART, _>(
             c,
             p,
             letter + 1,
             blanks_left - taken.saturating_sub(held),
             size + taken,
         );
+        if PART && c.out.halted {
+            return;
+        }
     }
     let len = c.out.current.len();
     c.out.current.truncate(len - pushed);
@@ -8534,26 +8670,20 @@ fn gen_jumbled_place_moves_walk<
                     if collected_epoch != forced_epoch {
                         let (start, kept) =
                             env.params.jumbled.find(&forced, num_max_played as usize);
-                        if !kept {
-                            collect_multisets(
-                                &mut Collect::new(
-                                    env.params.board_snapshot.vocab.words(),
-                                    alphabet_len,
-                                    &forced,
-                                    env.params.rack_tally,
-                                    num_max_played,
-                                    env.params.jumbled,
-                                ),
-                                0,
-                                1,
-                                env.params.rack_tally[0],
-                                0,
-                            );
-                            if !env.params.jumbled.splits.out_of_memory {
-                                env.params.jumbled.put_found(num_max_played as usize);
-                            }
-                        }
                         if env.params.jumbled.splits.out_of_memory {
+                            return;
+                        }
+                        if !kept
+                            && !Collect::new(
+                                env.params.board_snapshot.vocab.words(),
+                                alphabet_len,
+                                &forced,
+                                env.params.rack_tally,
+                                num_max_played,
+                                env.params.jumbled,
+                            )
+                            .put()
+                        {
                             return;
                         }
                         lists_start = start;
@@ -9230,7 +9360,8 @@ fn gen_jumbled_woadwage_place_moves<
         // orders are far too many to walk, so its plays of two jumbles pair
         // each cut's two parts, and its plays of one are the jumbled walk's
         // own
-        if jumbled_woadwage_cuts(&mut *params, single_tile_plays, opening) {
+        if !params.jumbled.halted && jumbled_woadwage_cuts(&mut *params, single_tile_plays, opening)
+        {
             gen_jumbled_place_moves::<BAG_TERM, _, _, _>(params, single_tile_plays, opening);
         }
         return;
@@ -9571,26 +9702,20 @@ fn cut_part<CallbackType: FnMut(i8, &[u8], i32, i32) -> i32, N: kwg::Node, L: kw
     } else {
         let max_size = params.num_max_played;
         let (lists, kept) = params.jumbled.find(&forced, max_size as usize);
-        if !kept {
-            collect_multisets(
-                &mut Collect::new(
-                    kwg,
-                    alphabet_len,
-                    &forced,
-                    params.rack_tally,
-                    max_size,
-                    params.jumbled,
-                ),
-                0,
-                1,
-                params.rack_tally[0],
-                0,
-            );
-            if !params.jumbled.splits.out_of_memory {
-                params.jumbled.put_found(max_size as usize);
-            }
-        }
         if params.jumbled.splits.out_of_memory {
+            return None;
+        }
+        if !kept
+            && !Collect::new(
+                kwg,
+                alphabet_len,
+                &forced,
+                params.rack_tally,
+                max_size,
+                params.jumbled,
+            )
+            .put()
+        {
             return None;
         }
         let holes = &holes[..num_holes];
@@ -13564,6 +13689,8 @@ struct LeftOff {
     lanes: (u128, u128),
     exchanges: Option<i16>, // how many were made, none for lanes alone
     from: u64,
+    begun: (u32, u64), // the walk it is in, and the multiset that starts at
+    sets: FoundSets,
     plays: Vec<ValuedMove>,
 }
 
@@ -14367,7 +14494,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
     ) -> error::Returns<Listed> {
         check_exchange_limit(board_snapshot.game_config)?;
         let (mut from, mut before) = (0, Vec::new());
-        if let Some(part) = self.left_off.take()
+        let mut begun = (0, 0);
+        if let Some(mut part) = self.left_off.take()
             && part.lanes == lanes
             && part.exchanges == exchanges
             && *part.board == *board_snapshot.board_tiles
@@ -14376,13 +14504,20 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             let mut sorted = rack.to_vec();
             sorted.sort_unstable();
             if sorted == part.rack {
-                from = part.from;
+                (from, begun) = (part.from, part.begun);
                 before = part.plays;
+                let jumbled = &mut self.working_buffer.jumbled;
+                jumbled.swap_sets(&mut part.sets);
+                jumbled.partway = None;
+                jumbled.splits.out_of_memory = false;
+                jumbled.held = true;
             }
         }
         let w = &mut self.working_buffer;
         w.jumbled.window.start = from;
-        w.jumbled.seen = 0;
+        w.jumbled.seen = begun.1;
+        w.jumbled.walks = 0;
+        w.jumbled.begun = begun;
         w.jumbled.unasked = 0;
         // a list gone on with is counted span by span up to where it was left
         w.jumbled.look_at = match from {
@@ -14427,6 +14562,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         let w = &mut self.working_buffer;
         w.jumbled.window.start = 0;
         w.jumbled.seen = 0;
+        w.jumbled.held = false;
         w.lane_rows = !G::from(0);
         w.lane_cols = !G::from(0);
         Ok(match w.jumbled.left_at.take() {
@@ -14435,12 +14571,16 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             Some(from) => {
                 let mut rack = rack.to_vec();
                 rack.sort_unstable();
+                let mut sets = FoundSets::default();
+                w.jumbled.swap_sets(&mut sets);
                 self.left_off = Some(Box::new(LeftOff {
                     board: board_snapshot.board_tiles.into(),
                     rack,
                     lanes,
                     exchanges,
                     from,
+                    begun: w.jumbled.begun,
+                    sets,
                     plays: std::mem::take(&mut self.plays),
                 }));
                 Listed::LeftOff
@@ -15266,7 +15406,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             dynamic_leaves: None,
         };
         std::mem::swap(&mut self.working_buffer.jumbled, &mut lists.0);
-        self.working_buffer.jumbled.held = !self.working_buffer.jumbled.kept.is_empty();
+        let jumbled = &mut self.working_buffer.jumbled;
+        jumbled.held = !jumbled.kept.is_empty() || jumbled.partway.is_some();
         let walk = self.working_buffer.jumbled.walk;
         self.working_buffer.lane_rows = G::of_u128(rows);
         self.working_buffer.lane_cols = G::of_u128(cols);
@@ -15287,7 +15428,7 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             false,
         );
         self.working_buffer.by_score = false;
-        let seen = self.working_buffer.jumbled.seen;
+        let seen = self.working_buffer.jumbled.seen_of();
         self.working_buffer.jumbled.window = 0..u64::MAX;
         self.working_buffer.jumbled.seen = 0;
         self.working_buffer.jumbled.walk = walk;
@@ -15458,11 +15599,14 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             dynamic_leaves: None,
         };
         std::mem::swap(&mut self.working_buffer.jumbled, &mut lists.0);
-        self.working_buffer.jumbled.held = !self.working_buffer.jumbled.kept.is_empty();
+        let jumbled = &mut self.working_buffer.jumbled;
+        jumbled.held = !jumbled.kept.is_empty() || jumbled.partway.is_some();
         let walk = self.working_buffer.jumbled.walk;
         self.working_buffer.lane_rows = G::of_u128(rows);
         self.working_buffer.lane_cols = G::of_u128(cols);
         self.working_buffer.jumbled.walk = JUMBLED_ONCE_PER_RACK_TILES;
+        self.working_buffer.jumbled.budget = window.end - window.start;
+        self.working_buffer.jumbled.stopped = None;
         self.working_buffer.jumbled.window = window;
         self.working_buffer.jumbled.seen = 0;
         self.working_buffer.jumbled.floor = floor.0;
@@ -15484,7 +15628,8 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
             false,
         );
         self.working_buffer.by_score = false;
-        let seen = self.working_buffer.jumbled.seen;
+        let seen = self.working_buffer.jumbled.seen_of();
+        self.working_buffer.jumbled.budget = u64::MAX;
         self.working_buffer.jumbled.floor = i32::MIN;
         self.working_buffer.jumbled.through = None;
         self.working_buffer.jumbled.window = 0..u64::MAX;
@@ -25035,6 +25180,7 @@ pub(crate) mod tests {
                     }
                     assert!(moves.plays.is_empty());
                     asked += 1;
+                    assert!(asked < 10_000, "{tiles}: a list without an end");
                     // one asked whole on the way leaves what was left off
                     let other =
                         moves.gen_raw_lanes::<true, _, _>(None, &snapshot, &rack, every, None);
@@ -28140,7 +28286,7 @@ pub(crate) mod tests {
                                     windowed.push((down, lane, idx, word.to_vec(), score));
                                 },
                             );
-                            from += 3;
+                            from = lists.stopped_at().unwrap_or(from + 3);
                             if from >= seen {
                                 break;
                             }
@@ -28224,7 +28370,7 @@ pub(crate) mod tests {
                                         top.push((down, lane, idx, word.to_vec(), score));
                                     },
                                 );
-                                from += 3;
+                                from = lists.stopped_at().unwrap_or(from + 3);
                                 if from >= seen {
                                     break;
                                 }
