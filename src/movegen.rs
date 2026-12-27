@@ -2446,58 +2446,41 @@ fn gen_jumbled_cross_set<'a, N: kwg::Node, L: kwg::Node>(
     output_strider: matrix::Strider,
     used_letters_tally: &'a mut [u8],
 ) {
-    let len = output_strider.len();
+    let strip = &board_strip[..output_strider.len() as usize];
     let step = output_strider.step() as usize;
     let mut wp = output_strider.base() as usize;
     let kwg = board_snapshot.vocab.words();
     let alphabet = board_snapshot.game_config.alphabet();
-    let mut prev_wp = !0;
-    for i in 0..len {
-        let b = board_strip[i as usize];
-        if b != 0 {
-            allowed[wp] = unhooked_letters(b);
-            cross_scores[wp] = 0;
-        } else if prev_wp != !0 && (i + 1 >= len || board_strip[i as usize + 1] == 0) {
+    // the left side of a possible lone island.
+    let mut left_side = None;
+    let mut before = 0;
+    for (i, &b) in strip.iter().enumerate() {
+        let last = strip.get(i + 1).is_none_or(|&b| b == 0);
+        (allowed[wp], cross_scores[wp]) = if b != 0 {
+            (unhooked_letters(b), 0)
+        } else if last && before == 0 {
+            (!1, 0)
+        } else if last && let Some(computed) = left_side.take() {
             // this is the matching right side of a lone island.
             // reuse the computed left side's cross set.
-            allowed[wp] = allowed[prev_wp];
-            cross_scores[wp] = cross_scores[prev_wp];
-            prev_wp = !0;
+            computed
         } else {
             let mut score = 0i32;
-            let mut j = i;
-            while j > 0 {
-                let b = board_strip[j as usize - 1];
-                if b == 0 {
-                    break;
-                }
-                j -= 1;
+            let tiles = (strip[..i].iter().rev()).take_while(|&&b| b != 0);
+            for &b in tiles {
                 score += alphabet.scaled_score(b).raw();
                 used_letters_tally[(b & 0x7f) as usize] += 1;
             }
-            let mut k = i + 1;
-            while k < len {
-                let b = board_strip[k as usize];
-                if b == 0 {
-                    break;
-                }
-                k += 1;
+            for &b in strip[i + 1..].iter().take_while(|&&b| b != 0) {
                 score += alphabet.scaled_score(b).raw();
                 used_letters_tally[(b & 0x7f) as usize] += 1;
             }
-            if k == j + 1 {
-                allowed[wp] = !1;
-                cross_scores[wp] = 0;
-            } else {
-                allowed[wp] =
-                    kwg.compute_alpha_cross_set_of_len(used_letters_tally, alphabet.len());
-                cross_scores[wp] = score;
-                // if j == i, this is the left side of a possible lone island.
-                // otherwise set to !0.
-                prev_wp = wp | (isize::from(j == i) - 1) as usize;
-                used_letters_tally.iter_mut().for_each(|m| *m = 0);
-            }
-        }
+            let letters = kwg.compute_alpha_cross_set_of_len(used_letters_tally, alphabet.len());
+            left_side = (before == 0).then_some((letters, score));
+            used_letters_tally.fill(0);
+            (letters, score)
+        };
+        before = b;
         wp += step;
     }
 }
