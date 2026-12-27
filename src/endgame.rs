@@ -2445,7 +2445,7 @@ where
     t0: Option<Started>,              // the solve's start, for its time limit
     dur_movegen: std::time::Duration, // timed only for a progress listener
     movegen: M,
-    run_letter_bits: Option<std::sync::Arc<[u64]>>,
+    run_letter_bits: Option<kwg::SharedBits>,
     board_tiles: Vec<u8>,  // the position searched, made and unmade in place
     filled: Vec<u128>,     // its filled squares, a row's bits, then a column's
     racks: [Vec<u8>; 2],   // its racks, each sorted
@@ -2528,7 +2528,7 @@ where
     fn new(
         game_config: &game_config::GameConfig,
         movegen: M,
-        run_letter_bits: Option<std::sync::Arc<[u64]>>,
+        run_letter_bits: Option<kwg::SharedBits>,
     ) -> Self {
         let dim = game_config.board_layout().dim();
         let held_kept = 2 * (std::mem::size_of::<Candidate>() + std::mem::size_of::<u128>())

@@ -598,8 +598,8 @@ impl<L: kwg::Node> Klv<L> {
         let kwg = kwg::Kwg::<L>::from_pieces::<Old>(4, kwg_bytes_len, piece_len, read)?;
         let counts = kwg.count_words_alloc()?;
         check_leaves(&kwg, &counts, lv_len)?;
-        let mut leaves = Vec::with_capacity(lv_len);
-        let mut buf = vec![0u8; piece_len.min(values_len)];
+        let mut leaves = kwg::with_room(lv_len).ok_or(crate::endgame::Refused)?;
+        let mut buf = kwg::zeros(piece_len.min(values_len)).ok_or(crate::endgame::Refused)?;
         let mut at = 0;
         while at < values_len {
             let piece = &mut buf[..piece_len.min(values_len - at)];

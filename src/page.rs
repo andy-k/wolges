@@ -4901,6 +4901,7 @@ impl<K: PageKind> Page<K> {
 
         let mut sims = self.sims.lock().map_err(err_to_str)?;
         let handle = sims.made.checked_add(1).ok_or("too many sims made")?;
+        sims.live.try_reserve(1).map_err(|_| OUT_OF_MEMORY)?;
         sims.made = handle;
         sims.live.insert(handle, sim);
         Ok(handle)
@@ -7205,6 +7206,7 @@ impl<K: PageKind> Page<K> {
             .made
             .checked_add(1)
             .ok_or("too many endgames made")?;
+        endgames.live.try_reserve(1).map_err(|_| OUT_OF_MEMORY)?;
         endgames.made = handle;
         endgames.live.insert(handle, endgame);
         Ok(handle)
