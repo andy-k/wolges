@@ -663,7 +663,8 @@ where
                     }),
                 ),
             };
-        let packed = (packed.into_iter())
+        // alone, the mover has no opponent to hold them
+        let packed = (packed.into_iter().filter(|_| next != turn))
             .chain(short.then(|| simmer::KeptLeaves::listed(turn as u8, &[(rack.to_vec(), 1.0)])))
             .collect::<Vec<_>>();
         self.engine.reseed_by(&seed);
