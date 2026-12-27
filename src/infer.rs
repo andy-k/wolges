@@ -740,7 +740,7 @@ pub type Pause<'p> = &'p (dyn Fn() -> bool + Sync);
 pub(crate) fn sort_in_steps<T>(
     items: &mut [T],
     order: impl Fn(&T, &T) -> std::cmp::Ordering,
-    (at, pause): (&mut usize, Pause<'_>),
+    (at, pause): (&mut usize, impl Fn() -> bool),
 ) -> bool {
     let half = items.len() / 2;
     while *at < half + items.len().saturating_sub(1) {
@@ -761,7 +761,7 @@ pub(crate) fn sort_in_steps<T>(
             from = child;
         }
         *at += 1;
-        if paused_after(*at, Some(pause)) {
+        if at.is_multiple_of(PAUSE_AFTER) && pause() {
             return false;
         }
     }

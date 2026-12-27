@@ -3765,9 +3765,10 @@ impl<K: PageKind> Page<K> {
         )
     }
 
-    // of the plays a threats question was asked to list, every rack counted,
-    // count of them from the one at from on, as threats lists them, or as many
-    // as there are: none past the last
+    // of the plays a threats question keeps (as many as threats_new was asked
+    // for, or with a null count as its steps were), every rack counted, count
+    // of them from the one at from on, as threats lists them, or as many as
+    // there are: none past the last
     pub fn threats_part(&self, handle: u32, from: u32, count: u32) -> Result<String, String> {
         let now = self.host.now;
         let mut made = self.threats.lock().map_err(err_to_str)?;
@@ -3784,7 +3785,7 @@ impl<K: PageKind> Page<K> {
                 stop: None,
                 every: None,
                 weigh: false,
-                count: None,
+                count: Some(question.num_kept()),
                 square: None,
             };
             let mut answer =
@@ -14384,6 +14385,15 @@ mod tests {
         assert_eq!(page().threats_free(handle), Ok(()));
         let gone = format!("threats {handle}: none such, or freed");
         assert_eq!(page().threats_free(handle), Err(gone.clone()));
+        // asked for no count, it keeps as many as its steps list
+        let least = page().threats_new(&req).unwrap();
+        let two = threats_step_request(r#"{"count":2}"#);
+        timed(|| page().threats_step(least, &two)).unwrap();
+        for _ in 0..2 {
+            let kept = timed(|| page().threats_part(least, 0, 9)).unwrap();
+            assert_eq!(report(&kept).as_array().unwrap().len(), 2);
+        }
+        page().threats_free(least).unwrap();
         assert_eq!(
             timed(|| page().threats_step(handle, &threats_step_request("{}"))),
             Err(gone)
