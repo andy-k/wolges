@@ -1836,6 +1836,11 @@ impl MultiLeaves {
         best_leave_values: &mut Vec<i32>,
     ) {
         best_leave_values.clear();
+        // with no leaves, every one of the rack's reads 0
+        if klv.is_empty() {
+            best_leave_values.resize(num_tiles_on_rack as usize + 1, 0);
+            return;
+        }
         best_leave_values.resize(num_tiles_on_rack as usize + 1, i32::MIN);
         // by the tiles kept, the leaves the klv does not hold, which read 0:
         // the rack's every leave of that size, less those the walk reads
