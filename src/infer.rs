@@ -3652,7 +3652,8 @@ fn carry_exchange<const LEAN: bool>(
         loop {
             prefixes.clear();
             let mut add = |prefix: &[u8], rest| prefixes.push((prefix.to_vec(), rest));
-            if pause.is_some() {
+            // a size begun by one that paused goes on as that one cut it
+            if pause.is_some() || at.drawn != 0 {
                 let most = WEIGH_ACROSS_THREADS_FROM * CHUNKS_A_THREAD;
                 each_prefix_of_at_most(pool, cap, (size, most), cur, ways, &mut add);
                 break;
