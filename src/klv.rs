@@ -758,7 +758,9 @@ impl<L: kwg::Node> Klv<L> {
     }
 
     // for_each_tally_leave's leaves in its order, going on from walk, up to
-    // this many more: whether every one is given
+    // this many more: whether every one is given. Not inlined, for a page's
+    // first call
+    #[inline(never)]
     pub fn tally_leaves_from(
         &self,
         walk: &mut TallyLeaves,
