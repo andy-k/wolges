@@ -2457,6 +2457,7 @@ impl PackedLeaves {
     }
 
     // normalize, from where it is till told to pause: whether it is done
+    #[inline(never)]
     pub fn normalize_from(&mut self, from: &mut Normalizing, pause: Option<Pause<'_>>) -> bool {
         if from.at == 0 {
             from.total = self.total();
@@ -2752,6 +2753,7 @@ impl ExchangeRacks {
 
     // of, its sums (none at the first) made on till told to pause: none, or
     // whether they are all made
+    #[inline(never)]
     pub fn sum_on(
         tables: &InferTables,
         carried: &Carried,
