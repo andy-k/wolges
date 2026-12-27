@@ -6786,6 +6786,25 @@ impl GenPart {
         self.kept.is_empty()
     }
 
+    // new again, its lists' room kept, the next generation's first part of so
+    // many units
+    fn renew(&mut self, size: u64) {
+        let mut lists = std::mem::take(&mut self.lists);
+        lists.clear();
+        *self = Self {
+            size,
+            lists,
+            ..Self::default()
+        };
+    }
+
+    // new again, a generation begun let go
+    pub fn let_go(&mut self) {
+        if self.begun() || !self.is_empty() {
+            self.renew(self.size);
+        }
+    }
+
     // every play is listed; and whether they are
     pub fn end(&mut self) {
         self.sorting = Some(0);
@@ -6805,16 +6824,9 @@ impl GenPart {
             true => self.size,
             false => self.window().end,
         };
-        Some(
-            std::mem::replace(
-                self,
-                Self {
-                    size,
-                    ..Self::default()
-                },
-            )
-            .kept,
-        )
+        let kept = std::mem::take(&mut self.kept);
+        self.renew(size);
+        Some(kept)
     }
 
     // how far it is, from 0 to 1: the plays listed, then sorted, each half
@@ -12778,6 +12790,9 @@ pub enum Listed {
     LeftOff,
 }
 
+// every lane, and any equity (Moves::gen_best_part)
+pub const ANYWHERE: ((u128, u128), equity::Equity) = ((!0, !0), equity::Equity::NEG_INFINITY);
+
 // what a search takes of a game's move generator. A lane's plays depend on
 // its tiles and each empty square's run across it alone; each play is listed
 // once; of equal equities the smaller play is kept
@@ -12810,15 +12825,16 @@ pub trait Moves: Sized + Send + 'static {
         lanes: Option<(u128, u128)>,
     ) -> error::Returns<()>;
 
-    // gen_best on every lane by the lean arm, made on from part till told to
-    // pause: whether it is done; a game may make it whole all the same
+    // gen_best_from by the lean arm, made on from part till told to pause:
+    // whether it is done; a game may make it whole all the same
     #[inline(always)]
     fn gen_best_part<N: kwg::Node, L: kwg::Node>(
         &mut self,
         params: &GenMovesParams<'_, N, L>,
+        (lanes, floor): ((u128, u128), equity::Equity),
         _: (&mut GenPart, infer::Pause<'_>),
     ) -> error::Returns<bool> {
-        self.gen_best::<true, N, L>(params, None)?;
+        self.gen_best_from::<true, N, L>(params, lanes, floor)?;
         Ok(true)
     }
 
@@ -13325,10 +13341,11 @@ impl<G: LaneBits + 'static, const JUMPS: bool, const ANY_SIDE: bool> Moves
     fn gen_best_part<N: kwg::Node, L: kwg::Node>(
         &mut self,
         params: &GenMovesParams<'_, N, L>,
+        (lanes, floor): ((u128, u128), equity::Equity),
         part: (&mut GenPart, infer::Pause<'_>),
     ) -> error::Returns<bool> {
         self.gen_in_parts(params.board_snapshot.game_config, part, |moves| {
-            moves.gen_moves_unfiltered_lean(params)
+            moves.gen_moves_unfiltered_lanes_from(params, lanes, floor, true)
         })
     }
 
