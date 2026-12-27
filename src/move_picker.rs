@@ -2579,7 +2579,7 @@ fn gen_plays<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     rows: u128,
     cols: u128,
 ) -> error::Returns<()> {
-    generator.gen_raw_lanes::<false, N, L>(
+    let refused = generator.gen_raw_lanes::<false, N, L>(
         None,
         &movegen::BoardSnapshot::new(
             board_tiles,
@@ -2591,6 +2591,9 @@ fn gen_plays<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
         (rows, cols),
         None,
     )?;
+    if refused {
+        return Err(endgame::Refused.into());
+    }
     Ok(())
 }
 

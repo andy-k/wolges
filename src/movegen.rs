@@ -13206,7 +13206,9 @@ pub trait Moves: Sized + Send + 'static {
         lanes: (u128, u128),
         mut found: impl FnMut(bool, i8, equity::Equity),
     ) -> error::Returns<()> {
-        self.gen_raw_lanes::<false, N, L>(None, board_snapshot, rack, lanes, None)?;
+        if self.gen_raw_lanes::<false, N, L>(None, board_snapshot, rack, lanes, None)? {
+            return Err(endgame::Refused.into());
+        }
         for valued in self.plays() {
             if let Play::Place {
                 down,
