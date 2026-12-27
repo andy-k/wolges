@@ -7671,31 +7671,37 @@ where
     fn search_from(
         &mut self,
         base: usize,
-        mut enter: Option<(Enter, Option<bool>)>,
+        enter: Option<(Enter, Option<bool>)>,
     ) -> error::Returns<Searched> {
-        let mut value = None;
+        let mut value = match enter {
+            Some((node, root)) => self.enter_node(node, root)?,
+            None => None,
+        };
         loop {
-            if let Some((node, root)) = enter.take() {
-                value = self.enter_node(node, root)?;
-            }
-            if let Some(searched) = value.take() {
-                if self.work_buffer.frames.len() == base {
-                    return Ok(searched);
-                }
-                if let Some(again) = self.child_returned(searched) {
-                    enter = Some((again, None));
-                    continue;
-                }
-            }
-            match self.advance_top()? {
-                Advance::Enter(node) => enter = Some((node, None)),
-                Advance::Done(searched) => value = Some(searched),
-            }
+            value = match value {
+                None => self.advance()?,
+                Some(searched) if self.work_buffer.frames.len() == base => return Ok(searched),
+                Some(searched) => match self.child_returned(searched) {
+                    Some(again) => self.enter_node(again, None)?,
+                    None => self.advance()?,
+                },
+            };
+        }
+    }
+
+    // advance_top, and the node it finds to enter entered. This and enter_node
+    // are not inlined, for a page's first call
+    #[inline(never)]
+    fn advance(&mut self) -> error::Returns<Option<Searched>> {
+        match self.advance_top()? {
+            Advance::Enter(node) => self.enter_node(node, None),
+            Advance::Done(searched) => Ok(Some(searched)),
         }
     }
 
     // a node entered: its value at once (at depth 0, or from the table), or
     // its frame pushed, its moves generated and ordered
+    #[inline(never)]
     fn enter_node(&mut self, node: Enter, root: Option<bool>) -> error::Returns<Option<Searched>> {
         let Enter {
             ply,
