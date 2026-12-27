@@ -913,10 +913,22 @@ struct Stopped {
     unchanged: Vec<usize>,                    // and the unchanged ones it read
 }
 
+// a walked list a limit stopped before all its moves were candidates: whose
+// it is (the position's key, the mover, the ply, whether it keeps places), its
+// plays, how many are weighed, and the candidates so far with their keys
+struct Weighing {
+    of: (u64, u8, usize, bool),
+    plays: Vec<movegen::ValuedMove>,
+    weighed: usize,
+    list: Vec<Candidate>,
+    ordered: Vec<u128>,
+}
+
 // where a limit stopped a pass
 enum Pending {
     Node(Enter, bool), // a node to enter, and whether it is the root
     Bound(BoundWork),  // the top frame's next move, inside its bound
+    Sort(Sorting),     // the top frame's moves, being put in order
 }
 
 // a move's bound stopped partway: its steps done (one_tile_bound's first; or
@@ -2117,6 +2129,105 @@ fn order(list: &mut [Candidate], ordered: &mut [u128], first_place: usize, table
     }
 }
 
+// how many moves of a walked list are weighed between two looks at the limits
+const WEIGH_PART: usize = 1 << 15;
+
+// a list longer than this is put in order a part of so many at a time, where a
+// limit may stop it
+const SORT_PART: usize = 1 << 15;
+
+// the same of a pre-endgame's first moves
+const FIRST_PART: usize = 1 << 17;
+
+// the next part of items, from at on, put in its place in order, at moved past
+// it: the part's range
+fn sort_part<T>(
+    items: &mut [T],
+    at: &mut usize,
+    by: impl Fn(&T, &T) -> std::cmp::Ordering,
+) -> std::ops::Range<usize> {
+    let from = *at;
+    let rest = &mut items[from..];
+    if rest.len() > FIRST_PART {
+        rest.select_nth_unstable_by(FIRST_PART, &by);
+    }
+    let len = rest.len().min(FIRST_PART);
+    rest[..len].sort_unstable_by(&by);
+    *at = from + len;
+    from..*at
+}
+
+// a list being put in order as order does: its keys up to at sorted, the parts
+// after it, each before the next, told by their ends (last to first); then the
+// moves up to numbered in their places, their ties broken
+struct Sorting {
+    front: Front,
+    at: usize,
+    ends: Vec<usize>,
+    numbered: usize,
+}
+
+impl Sorting {
+    fn begin(front: Front, moves: usize) -> Self {
+        Self {
+            front,
+            at: 0,
+            ends: vec![moves],
+            numbered: 0,
+        }
+    }
+
+    // a part more: false once all is in order
+    fn go_on(&mut self, list: &mut [Candidate], ordered: &mut [u128]) -> bool {
+        if let Some(&end) = self.ends.last() {
+            let part = &mut ordered[self.at..end];
+            if part.len() > SORT_PART / 2 {
+                let half = part.len() / 2;
+                part.select_nth_unstable(half);
+                self.ends.push(self.at + half);
+            } else {
+                part.sort_unstable();
+                self.at = end;
+                self.ends.pop();
+            }
+            return true;
+        }
+        let from = self.numbered;
+        while self.numbered < ordered.len() && self.numbered < from + SORT_PART / 2 {
+            let start = self.numbered;
+            let alike = (ordered[start..].iter())
+                .take_while(|&&key| key >> 32 == ordered[start] >> 32)
+                .count();
+            let end = start + alike;
+            if alike > 1 {
+                ordered[start..end].sort_unstable_by(|&a, &b| {
+                    movegen::cmp_play(
+                        &list[ordered_play_index(a)].play,
+                        &list[ordered_play_index(b)].play,
+                    )
+                });
+            }
+            for place in start..end {
+                list[ordered_play_index(ordered[place])].index = if place < PASS_PLAY as usize {
+                    place as u32
+                } else {
+                    NO_PLAY
+                };
+            }
+            self.numbered = end;
+        }
+        self.numbered < ordered.len()
+    }
+}
+
+// the move a node's order puts first, once all are in order
+#[derive(Clone, Copy)]
+enum Front {
+    Best,         // the first in order
+    Table(u32),   // the table's, by its place in order
+    Found(usize), // the one found at this place in the list
+}
+
 // bring only the first move in order to the front of ordered, with index 0,
 // the rest left unsorted (most nodes cut off at their first move); ties as in
 // order
@@ -2378,6 +2489,7 @@ where
     stuck: (u64, [Option<bool>; 2]),
     listed_root: Option<(u64, u8)>, // whose moves the first ply's list has
     named: Option<(u64, u8, u32, movegen::Play)>, // such a move, by its index
+    weighing: Option<Box<Weighing>>,
     refutations: Vec<Option<RefutingPlacement>>,
     two_tile_plays: Vec<movegen::ValuedMove>,
     unchanged: Vec<usize>,
@@ -2474,6 +2586,7 @@ where
             stuck: (0, [None; 2]),
             listed_root: None,
             named: None,
+            weighing: None,
             refutations: Vec::new(),
             two_tile_plays: Vec::new(),
             unchanged: Vec::new(),
@@ -2544,6 +2657,7 @@ where
             resumed,
             line,
             named,
+            weighing,
             refutations,
             two_tile_plays,
             threads,
@@ -2586,6 +2700,7 @@ where
         *resumed = 0;
         *line = None;
         *named = None;
+        *weighing = None;
         refutations.clear();
         two_tile_plays.clear();
         *threads = 1;
@@ -3350,15 +3465,6 @@ impl BagLimits {
             return Err(Box::new(LimitStopped));
         }
         Ok(())
-    }
-}
-
-impl OnOneClock {
-    // whether the time or the stop flag has passed
-    fn late(&self) -> bool {
-        self.time.is_some_and(|time| self.t0.elapsed() >= time)
-            || (self.stop.as_ref())
-                .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
 
@@ -5796,17 +5902,27 @@ where
         }
         let (walk_rows, walk_cols) = (rows & !copy_rows, cols & !copy_cols);
         let walks = walk_rows != 0 || walk_cols != 0;
+        let of = (work_buffer.key, player_idx, ply, keeps);
+        let weighing = (work_buffer.weighing.take()).filter(|kept| !kept_from && kept.of == of);
         let Lanes {
             pooled,
             rack_rows,
             rack_cols,
-        } = self.find_lanes(player_idx, (walk_rows, walk_cols), limit.clone())?;
+        } = if weighing.is_some() {
+            Lanes {
+                pooled: false,
+                rack_rows: 0,
+                rack_cols: 0,
+            }
+        } else {
+            self.find_lanes(player_idx, (walk_rows, walk_cols), limit.clone())?
+        };
         if self.work_buffer.movegen_cut {
             return Ok(());
         }
         // the lanes met once, walked with the rack
         let racked = pooled && (rack_rows != 0 || rack_cols != 0);
-        if (!pooled && walks) || racked {
+        if weighing.is_none() && ((!pooled && walks) || racked) {
             let lanes = if pooled {
                 (rack_rows, rack_cols)
             } else {
@@ -5832,6 +5948,12 @@ where
         let siblings = &mut work_buffer.siblings[ply];
         list.clear();
         ordered.clear();
+        let mut weighed = 0;
+        if let Some(kept) = weighing {
+            weighed = kept.weighed;
+            (*list, *ordered) = (kept.list, kept.ordered);
+            *work_buffer.movegen.plays_mut() = kept.plays;
+        }
         // a player that knows only its own lexicon's words lists no other
         // move: push answers whether it listed the move
         let board_snapshot = &movegen::BoardSnapshot::new(
@@ -5927,8 +6049,27 @@ where
                 }
             }
         }
+        let mut stopped = false;
         if (!pooled && walks) || racked {
-            for valued in work_buffer.movegen.plays().iter() {
+            let stop = stops_list(
+                work_buffer.resumable
+                    && (work_buffer.check_limits || work_buffer.first_stops)
+                    && !pooled
+                    && !kept_from,
+                work_buffer.time_limit,
+                &work_buffer.t0,
+                &work_buffer.stop_limit,
+            );
+            let plays = &work_buffer.movegen.plays()[weighed..];
+            let parts = plays.chunks(WEIGH_PART).enumerate();
+            let in_time = parts.take_while(|&(part, _)| {
+                stopped = part != 0 && stop.as_ref().is_some_and(|stop| stop());
+                if !stopped {
+                    weighed += WEIGH_PART;
+                }
+                !stopped
+            });
+            for valued in in_time.flat_map(|(_, plays)| plays) {
                 if let movegen::Play::Place {
                     down, lane, word, ..
                 } = &valued.play
@@ -6021,6 +6162,17 @@ where
                     push(play, uses, *placed as usize)?;
                 }
             }
+        }
+        if stopped {
+            work_buffer.weighing = Some(Box::new(Weighing {
+                of,
+                plays: std::mem::take(work_buffer.movegen.plays_mut()),
+                weighed,
+                list: std::mem::take(list),
+                ordered: std::mem::take(ordered),
+            }));
+            work_buffer.left_off = true;
+            return Ok(());
         }
         if kept_from {
             // off the reached lanes, the moves two plies up whose tiles the
@@ -6446,6 +6598,10 @@ where
             // a bound stopped partway is left for advance_top to go on with
             match self.work_buffer.pending.take() {
                 Some(Pending::Node(node, root)) => Some((node, Some(root))),
+                Some(Pending::Sort(sorting)) => {
+                    self.sort_top(sorting)?;
+                    None
+                }
                 bound => {
                     self.work_buffer.pending = bound;
                     None
@@ -7573,6 +7729,26 @@ where
         } else {
             None
         };
+        if work_buffer.lists[ply].len() > SORT_PART
+            && work_buffer.resumable
+            && work_buffer.check_limits
+            && work_buffer.time_limit.is_some()
+        {
+            let refuted = refuting.and_then(|reply| {
+                work_buffer.lists[ply].iter().position(|candidate| {
+                    candidate.plays_out && candidate.valuation >= beta && reply.is(&candidate.play)
+                })
+            });
+            let front = match refuted.or(first) {
+                Some(found) => Front::Found(found),
+                None if table_first => Front::Table(table_play),
+                None => Front::Best,
+            };
+            work_buffer.frames.push(Frame::new(node, root, key, true));
+            let moves = work_buffer.orders[ply].len();
+            self.sort_top(Sorting::begin(front, moves))?;
+            return Ok(None);
+        }
         let mut prioritized = table_first;
         {
             let (list, ordered) = (&mut work_buffer.lists[ply], &mut work_buffer.orders[ply]);
@@ -7615,6 +7791,32 @@ where
         }
         self.work_buffer.frames.push(frame);
         Ok(None)
+    }
+
+    // the top frame's moves put in order, on from where it stopped, its front
+    // move then first; a limit may stop it between two parts
+    fn sort_top(&mut self, mut sorting: Sorting) -> error::Returns<()> {
+        let work_buffer = &mut self.work_buffer;
+        let ply = work_buffer.frames.last().map_or(0, |frame| frame.node.ply);
+        while sorting.go_on(&mut work_buffer.lists[ply], &mut work_buffer.orders[ply]) {
+            if work_buffer.time_or_memory_passed() {
+                work_buffer.cut_short = true;
+                work_buffer.pending = Some(Pending::Sort(sorting));
+                return Err(Box::new(LimitStopped));
+            }
+        }
+        let ordered = &mut work_buffer.orders[ply];
+        let first = match sorting.front {
+            Front::Best => None,
+            Front::Table(place) => Some(place as usize),
+            Front::Found(found) => {
+                (ordered.iter()).position(|&key| ordered_play_index(key) == found)
+            }
+        };
+        if let Some(at) = first {
+            ordered[..=at].rotate_right(1);
+        }
+        Ok(())
     }
 
     fn read_child_values(&mut self, frame: &mut Frame) -> bool {
@@ -12391,23 +12593,19 @@ impl<P> PegBagState<P> {
         (order, at): (&mut [usize], &mut usize),
         limits: &BagLimits,
     ) -> bool {
-        const PART: usize = 1 << 14;
         let score = |i: usize| match &moves[i] {
             movegen::Play::Place { score, .. } => *score,
             _ => equity::Equity::NEG_INFINITY,
         };
         let by_score = |&a: &usize, &b: &usize| score(b).cmp(&score(a)).then(a.cmp(&b));
-        let stops = limits.may_stop.get() && limits.time.is_some();
-        if stops && moves.len() > PART {
-            let clock = limits.on_one_clock();
-            if !infer::sort_in_steps(order, by_score, (at, &|| clock.late())) {
+        while *at < order.len() {
+            sort_part(order, at, by_score);
+            if *at < order.len() && limits.late() {
                 return false;
             }
-        } else {
-            order.sort_unstable_by(by_score);
         }
         while self.valued.len() < moves.len() {
-            let to = moves.len().min(self.valued.len() + PART);
+            let to = moves.len().min(self.valued.len() + FIRST_PART);
             self.valued.resize_with(to, || None);
             if to != moves.len() && limits.late() {
                 return false;
@@ -12415,7 +12613,7 @@ impl<P> PegBagState<P> {
         }
         // room for the shares is taken only under a reply model
         while self.shares.len() < moves.len() && self.shares.capacity() != 0 {
-            let to = moves.len().min(self.shares.len() + PART);
+            let to = moves.len().min(self.shares.len() + FIRST_PART);
             self.shares.resize(to, None);
             if to != moves.len() && limits.late() {
                 return false;
@@ -21114,6 +21312,101 @@ mod tests {
         );
     }
 
+    // a great list put in order by steps of no time, whichever move goes
+    // first, is in the order that order puts it in at once, ties too
+    #[test]
+    fn a_great_list_is_put_in_order_in_steps() {
+        let gc = game_config::make_english_game_config();
+        let kwg = std::sync::Arc::new(
+            kwg::kbwg_from_bytes_alloc(tiny_kwg_bytes().to_vec(), false).unwrap(),
+        );
+        let vocab = crate::movegen::Vocab::bare(&kwg);
+        let n = 2 * super::SORT_PART + 5;
+        let list = || {
+            (0..n as u32)
+                .map(|i| super::Candidate {
+                    play: movegen::Play::Place {
+                        down: i % 3 == 0,
+                        lane: (i % 7) as i8,
+                        idx: 2,
+                        word: [(i % 250) as u8, (i / 250 % 250) as u8, (i / 62500) as u8][..]
+                            .into(),
+                        score: equity::Equity::new((i * 31 % 13) as i32),
+                    },
+                    uses: 0,
+                    index: super::NO_PLAY,
+                    valuation: equity::Equity::new((i * 31 % 13) as i32),
+                    plays_out: false,
+                    placed: 3,
+                })
+                .collect::<Vec<_>>()
+        };
+        let keys = |list: &[super::Candidate]| {
+            (list.iter().zip(0u32..))
+                .map(|(one, i)| match one.play {
+                    movegen::Play::Place {
+                        down, lane, idx, ..
+                    } => super::order_key(one.valuation.raw(), down, lane, idx, i),
+                    movegen::Play::Exchange { .. } => unreachable!("placements alone"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut whole = list();
+        let mut ordered = keys(&whole);
+        super::order(&mut whole, &mut ordered, 0, super::NO_PLAY);
+        for front in [
+            super::Front::Best,
+            super::Front::Table(7),
+            super::Front::Found(9),
+        ] {
+            let mut want = ordered.clone();
+            let first = match front {
+                super::Front::Best => 0,
+                super::Front::Table(place) => place as usize,
+                super::Front::Found(found) => (want.iter())
+                    .position(|&key| super::ordered_play_index(key) == found)
+                    .unwrap(),
+            };
+            want[..=first].rotate_right(1);
+            let mut solver = EndgameSolver::<kwg::Node24, kwg::Node24>::new(&gc, &vocab).unwrap();
+            let work = &mut solver.work_buffer;
+            let node = super::Enter {
+                ply: 0,
+                player_idx: 0,
+                depth: 3,
+                alpha: equity::Equity::NEG_INFINITY,
+                beta: equity::Equity::INFINITY,
+                scoreless: super::Scoreless::Counted {
+                    passes: 0,
+                    zeros: 0,
+                },
+            };
+            work.frames = vec![super::Frame::new(node, false, 0, true)];
+            if work.lists.is_empty() {
+                work.lists.push(Vec::new());
+                work.orders.push(Vec::new());
+            }
+            work.lists[0] = list();
+            work.orders[0] = keys(&work.lists[0]);
+            work.check_limits = true;
+            work.time_limit = Some(std::time::Duration::ZERO);
+            work.t0 = Some(super::Started::now(None));
+            let (mut sorting, mut steps) = (super::Sorting::begin(front, n), 1);
+            while solver.sort_top(sorting).is_err() {
+                let Some(super::Pending::Sort(stopped)) = solver.work_buffer.pending.take() else {
+                    panic!("stopped in no sort");
+                };
+                (sorting, steps) = (stopped, steps + 1);
+                assert!(steps < 100, "no end");
+            }
+            assert!(steps > 5, "{steps}");
+            assert!(solver.work_buffer.orders[0] == want);
+            let places =
+                |list: &[super::Candidate]| list.iter().map(|one| one.index).collect::<Vec<_>>();
+            assert!(places(&solver.work_buffer.lists[0]) == places(&whole));
+        }
+    }
+
     #[test]
     fn the_only_first_play_can_split_its_replies() {
         let gc = game_config::make_english_game_config();
@@ -29488,7 +29781,7 @@ mod tests {
     #[test]
     fn first_moves_begun_in_steps_are_those_begun_at_once() {
         for replies in [false, true] {
-            for n in [1, 2, 16384, 16385, 50_000] {
+            for n in [1, 2, 131_072, 131_073, 300_000] {
                 let moves = (0..n as u64)
                     .map(|i| {
                         if i == 7 {
@@ -29532,7 +29825,7 @@ mod tests {
                 let (whole, once) = begun(None);
                 assert!(order == whole, "{n}");
                 assert_eq!(once, 1);
-                assert_eq!(steps > 1, n > 16384, "{n}: {steps}");
+                assert_eq!(steps > 1, n > super::FIRST_PART, "{n}: {steps}");
             }
         }
     }
