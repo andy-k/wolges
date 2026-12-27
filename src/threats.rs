@@ -43,6 +43,19 @@ fn deal<F: FnMut(&[u8], f64) -> bool>(
     false
 }
 
+// how many different sets of so many tiles these counts hold
+fn num_draws(counts: &[u8], size: usize) -> usize {
+    let mut sets = vec![0usize; size + 1];
+    sets[0] = 1;
+    for &count in counts {
+        for of in (1..=size).rev() {
+            sets[of] = (0..=of.min(usize::from(count)))
+                .fold(0, |sum, taken| sets[of - taken].saturating_add(sum));
+        }
+    }
+    sets[size]
+}
+
 // next: the leave, or the exchange's rack, dealt next; path and resuming: as
 // deal takes them; sorting: whether the heap is still being built, and the
 // place it is built down to, or else its end; summing: the racks yet to sum,
@@ -1352,6 +1365,31 @@ impl<M: movegen::Moves> Threats<M> {
             opponent::OpponentLeaves::Listed(_) => None,
         };
         let total = (0..leaves).map(|i| leave(i).1).sum::<f64>();
+        if chances.is_empty() && making.sorting.is_none() {
+            let most = match exchange_racks {
+                Some(racks) => racks.num_racks(),
+                None => {
+                    let every = num_draws(unseen, opponent_rack);
+                    let mut most = 0usize;
+                    for i in 0..leaves {
+                        let (leave, _) = leave(i);
+                        left.copy_from_slice(unseen);
+                        for &tile in leave {
+                            left[tile as usize] -= 1;
+                        }
+                        most = most.saturating_add(num_draws(left, opponent_rack - leave.len()));
+                        if most >= every {
+                            break;
+                        }
+                    }
+                    most.min(every)
+                }
+            };
+            // refused, the lists grow as the racks come
+            if chances.try_reserve_exact(most).is_ok() {
+                rack_tiles.reserve(most, most.saturating_mul(opponent_rack));
+            }
+        }
         let mut at = deadline.map(|_| now());
         loop {
             let before = at;
