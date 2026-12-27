@@ -43,6 +43,18 @@ fn deal<F: FnMut(&[u8], f64) -> bool>(
     false
 }
 
+// the bytes that so many racks of so many tiles take: each its tiles, where
+// they end, and at most four slots for its number; its chance; its number and
+// its chance again; and the sum of the chances from it on
+fn racks_bytes(racks: usize, tiles: usize) -> usize {
+    let each = tiles
+        + size_of::<usize>()
+        + 4 * size_of::<u32>()
+        + 2 * size_of::<f64>()
+        + size_of::<(u32, f64)>();
+    racks.saturating_mul(each)
+}
+
 // how many different sets of so many tiles these counts hold
 fn num_draws(counts: &[u8], size: usize) -> usize {
     let mut sets = vec![0usize; size + 1];
@@ -1022,6 +1034,7 @@ pub struct Threats<M: movegen::Moves> {
     available_tally: Vec<u8>, // the tiles unseen, as the question read them
     deal: ThreatDeal,
     move_generator: M,
+    memory: Option<endgame::MemoryLimit>, // keep_within's
 }
 
 // a step of a question: when the racks stop being counted exactly and drawn
@@ -1321,6 +1334,7 @@ impl<M: movegen::Moves> Threats<M> {
             available_tally: room.available_tally,
             deal: room.deal,
             move_generator,
+            memory: None,
         })
     }
 
@@ -1338,6 +1352,13 @@ impl<M: movegen::Moves> Threats<M> {
                 Err(e)
             }
         }
+    }
+
+    // held to this memory from here on: its racks refused, or its plays left
+    // out_of_memory, once there is no room to go on
+    pub fn keep_within(&mut self, memory: Option<endgame::MemoryLimit>) {
+        self.move_generator.begin_within(memory.clone());
+        self.memory = memory;
     }
 
     // whether every rack is made, till deadline if given. A rack's chance is
@@ -1385,7 +1406,13 @@ impl<M: movegen::Moves> Threats<M> {
             opponent::OpponentLeaves::Listed(_) => None,
         };
         let total = (0..leaves).map(|i| leave(i).1).sum::<f64>();
-        if chances.is_empty() && making.sorting.is_none() {
+        // held to a memory, the room of every rack at once where it fits; else
+        // the lists grow as the racks come
+        let mut fits = false;
+        if let Some(memory) = &self.memory
+            && chances.is_empty()
+            && making.sorting.is_none()
+        {
             let most = match exchange_racks {
                 Some(racks) => racks.num_racks(),
                 // every tile unseen, a single rack: no room worth asking for
@@ -1408,16 +1435,17 @@ impl<M: movegen::Moves> Threats<M> {
                     most.min(every)
                 }
             };
-            // refused, the lists grow as the racks come
-            if chances.try_reserve_exact(most).is_ok() {
-                rack_tiles.reserve(most, most.saturating_mul(opponent_rack));
-            }
+            fits = memory.has_room(racks_bytes(most, opponent_rack))
+                && chances.try_reserve_exact(most).is_ok()
+                && (rack_tiles.reserve(most, most.saturating_mul(opponent_rack))).is_some();
         }
         let mut at = deadline.map(|_| now());
         loop {
             let before = at;
             let mut budget = if deadline.is_some() {
                 making.size
+            } else if self.memory.is_some() {
+                infer::PAUSE_AFTER as u64
             } else {
                 u64::MAX
             };
@@ -1495,6 +1523,12 @@ impl<M: movegen::Moves> Threats<M> {
                 },
                 Some(_) => false,
             };
+            // its lists may double, and then be put in order
+            refused |= making.sorting.is_none()
+                && !fits
+                && (self.memory.as_ref()).is_some_and(|memory| {
+                    !memory.has_room(racks_bytes(chances.len(), opponent_rack))
+                });
             if refused {
                 self.making = Some(making);
                 return Err(Box::new(endgame::Refused));
@@ -1588,6 +1622,9 @@ impl<M: movegen::Moves> Threats<M> {
     // shrunk, with its generator, whose walk's buffers are let go alike
     pub fn free(mut self) -> ThreatsRoom<M> {
         self.move_generator.shrink_walk_buffers();
+        if self.memory.is_some() {
+            self.move_generator.begin_within(None);
+        }
         if let Some(walk) = self.walk.take() {
             self.retire_top(walk.top);
         }
@@ -1850,6 +1887,11 @@ impl<M: movegen::Moves> Threats<M> {
                 && (deadline.is_some_and(|deadline| at >= deadline)
                     || stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)))
             {
+                self.walk = Some(walk);
+                break;
+            }
+            if (self.memory.as_ref()).is_some_and(|memory| memory.room() == 0) {
+                self.out_of_memory = true;
                 self.walk = Some(walk);
                 break;
             }
@@ -3015,6 +3057,41 @@ mod tests {
 
     fn near(found: f64, want: f64) {
         assert!((found - want).abs() < 1e-12, "{found} is not {want}");
+    }
+
+    // held to a memory, its racks are refused where they do not fit, the room
+    // given back as good as new, and else the answer is as without one
+    #[test]
+    fn threats_keep_within_a_memory() {
+        let asked = Asked::new(&[S, S, B, D, F, G, H, I, J], &[0, 0, I, I, I, I, I]);
+        let mut room = ThreatsRoom::<movegen::KurniaMoveGenerator>::new(None);
+        for bytes in [None, Some(1000), Some(1 << 30)] {
+            let question = ThreatsQuestion {
+                board_tiles: &asked.question.0,
+                unseen: &asked.question.1,
+                opponent: nothing_known(),
+                count: None,
+                seed: crate::streams::Seed::Short(0),
+            };
+            let mut threats = Threats::begin(&asked.game_config, &mut room, question).unwrap();
+            threats.keep_within(bytes.map(|bytes| endgame::MemoryLimit {
+                bytes,
+                held: || 0,
+                reserved: None,
+            }));
+            let made = threats.make_racks(None, &|| 0.0);
+            if bytes == Some(1000) {
+                assert!(made.unwrap_err().is::<endgame::Refused>());
+            } else {
+                assert!(made.unwrap());
+                asked.with_tables(|tables| {
+                    let answer = threats.once(tables, (None, None), &|| 0.0).unwrap();
+                    assert!(answer.exact && !answer.out_of_memory);
+                    assert_eq!((answer.racks, answer.plays.iter().count()), (29, 3));
+                });
+            }
+            room = threats.free();
+        }
     }
 
     // unseen: two S and seven tiles no word has. A rack of 7 of them is one of

@@ -323,10 +323,16 @@ where
             count: Some(count),
             seed,
         };
-        let made = match K::Moves::infers_by_rack() {
-            true => Question::begin(&rules, &mut room, question),
-            false => Question::new(&rules, &mut room, question),
-        };
+        let made = Question::begin(&rules, &mut room, question).and_then(|mut made| {
+            if !K::Moves::infers_by_rack() {
+                made.keep_within(self.memory.clone());
+                if let Err(e) = made.make_racks(None, &|| 0.0) {
+                    room = made.free();
+                    return Err(e);
+                }
+            }
+            Ok(made)
+        });
         self.threats_room = Some(room);
         let mut held = HeldThreats {
             question: made?,
