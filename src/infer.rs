@@ -4520,8 +4520,13 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     if !tells {
         return Ok(true);
     }
-    let board_allows = game_config.bag_allows_exchange(bag_size(board_tiles, game_config));
-    let no_bag = bag_size(board_tiles, game_config) <= 0;
+    let board_bag = bag_size(board_tiles, game_config);
+    let no_bag = board_bag <= 0;
+    // an exchange that was made is taken at its word on the bag where the
+    // board leaves too few tiles for it
+    let told = exchanged
+        .filter(|&thrown| !game_config.bag_allows_exchange(board_bag) || board_bag < thrown as i64)
+        .map(|_| bag);
     // the tiles every rack holds, then those left to deal it from
     let required = &mut *kept;
     required.clear();
@@ -4569,22 +4574,22 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
             pass_policy: movegen::PassPolicy::OnlyWhenForced,
             dynamic_leaves: None,
         };
-        match &mut parts {
+        move_generator.told_of_bag(told);
+        let made = match &mut parts {
             Some((part, pause)) => {
-                if !move_generator.gen_best_part(
-                    &params,
-                    movegen::ANYWHERE,
-                    (&mut **part, *pause),
-                )? {
-                    return Ok(false);
-                }
+                let part = (&mut **part, *pause);
+                move_generator.gen_best_part(&params, movegen::ANYWHERE, part)
             }
-            None => move_generator.gen_best::<true, _, _>(&params, None)?,
+            None => (move_generator.gen_best::<true, _, _>(&params, None)).map(|()| true),
+        };
+        move_generator.told_of_bag(None);
+        if !made? {
+            return Ok(false);
         }
         if move_generator.out_of_memory() {
             return Err(Box::new(endgame::Refused));
         }
-        let mut best = (move_generator.plays().first())
+        let best = (move_generator.plays().first())
             .ok_or("no move generated")?
             .equity
             .raw();
@@ -4624,15 +4629,6 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
                         ranks.push(lat.rank_in_lattice(leave));
                     }
                 });
-                // an exchange that was made says that the bag held enough for
-                // one, which the generator, going by the board, may not offer
-                if !board_allows {
-                    for size in 0..rack_size {
-                        each_tally_of_size(rack, cap, 0, size, keep, &mut |leave| {
-                            best = best.max(klv.leave_value_from_tally(leave).raw());
-                        });
-                    }
-                }
                 most
             }
         };
