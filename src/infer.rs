@@ -1462,6 +1462,18 @@ pub fn move_tiles_and_value<S: play_scorer::Scores, N: kwg::Node, L: kwg::Node>(
     play: &movegen::Play,
     placed: &mut [u8],
 ) -> error::Returns<(Option<usize>, i32)> {
+    let score = || scorer.compute_score(board_snapshot, play);
+    move_tiles_and_value_by::<S, _, _>(score, board_snapshot, play, placed)
+}
+
+// the same, of a placement's score
+#[inline(always)]
+fn move_tiles_and_value_by<S: play_scorer::Scores, N: kwg::Node, L: kwg::Node>(
+    score: impl FnOnce() -> i32,
+    board_snapshot: &movegen::BoardSnapshot<'_, N, L>,
+    play: &movegen::Play,
+    placed: &mut [u8],
+) -> error::Returns<(Option<usize>, i32)> {
     placed.iter_mut().for_each(|c| *c = 0);
     Ok(match play {
         movegen::Play::Exchange { tiles } => {
@@ -1483,8 +1495,7 @@ pub fn move_tiles_and_value<S: play_scorer::Scores, N: kwg::Node, L: kwg::Node>(
             let phase = BoardPhase::of_board(board_snapshot.board_tiles, game_config);
             (
                 None,
-                scorer.compute_score(board_snapshot, play)
-                    + opening_adjustment_of::<S>(phase, game_config, *down, *idx, word)?,
+                score() + opening_adjustment_of::<S>(phase, game_config, *down, *idx, word)?,
             )
         }
     })
@@ -4492,8 +4503,9 @@ pub fn each_weighed_rack<N: kwg::Node, L: kwg::Node, M: movegen::Moves>(
     let bag = pool_size - rack_size;
     placed.clear();
     placed.resize(num_letters, 0);
+    let score = || move_generator.score_of(board_snapshot, play);
     let (exchanged, move_value) =
-        move_tiles_and_value(&mut M::Scorer::new(), board_snapshot, play, placed)?;
+        move_tiles_and_value_by::<M::Scorer, _, _>(score, board_snapshot, play, placed)?;
     if placed.iter().zip(pool.iter()).any(|(&p, &u)| p > u) {
         return_error!("the move places tiles the watcher holds or the board has".into());
     }

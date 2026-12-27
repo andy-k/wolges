@@ -13091,6 +13091,20 @@ pub trait Moves: Sized + Send + 'static {
         false
     }
 
+    // a play's score on this board, as Scorer's compute_score
+    #[inline(always)]
+    fn score_of<N: kwg::Node, L: kwg::Node>(
+        &mut self,
+        board_snapshot: &BoardSnapshot<'_, N, L>,
+        play: &Play,
+    ) -> i32 {
+        play_scorer::Scores::compute_score(
+            &mut <Self::Scorer as play_scorer::Scores>::new(),
+            board_snapshot,
+            play,
+        )
+    }
+
     // each multiset's best score into sheet, by its rank in the lattice; how
     // many plays were weighed
     fn fill_sheet<N: kwg::Node, L: kwg::Node>(
