@@ -507,24 +507,25 @@ impl<N: Node> Kwg<N> {
             return Err(not_whole_nodes(len));
         }
         if reading.at == 0 {
-            reading.elts.try_reserve_exact(kwg_len.max(2))?;
+            (reading.elts.try_reserve_exact(kwg_len.max(2))).map_err(|_| endgame::Refused)?;
         }
         let mut buf = [0u8; PIECE];
-        // out of reading, which each push would write to
-        let mut elts = std::mem::take(&mut reading.elts);
+        let mut elts = std::mem::take(&mut reading.elts); // put back at a pause
         while reading.at < len {
             let piece = &mut buf[..PIECE.min(len - reading.at)];
             read(base + reading.at, piece);
-            let from = elts.len();
-            for node in piece.as_chunks::<4>().0 {
-                let node = u32::from_le_bytes(*node);
-                elts.push(N::new(repack_node::<Old, N>(node)?));
-            }
-            let nodes = &elts[from..];
-            reading.max_arc_index = (nodes.iter()).fold(reading.max_arc_index, |most, node| {
-                most.max(node.arc_index())
-            });
-            reading.max_tile = reading.max_tile.max(nodes.iter().map(Node::tile).max());
+            crate::apart(|| {
+                let (from, nodes) = (elts.len(), piece.as_chunks::<4>().0);
+                elts.resize(from + nodes.len(), N::new(0));
+                let mut most = (reading.max_arc_index, 0);
+                for (elt, node) in elts[from..].iter_mut().zip(nodes) {
+                    *elt = N::new(repack_node::<Old, N>(u32::from_le_bytes(*node))?);
+                    most = (most.0.max(elt.arc_index()), most.1.max(elt.tile()));
+                }
+                reading.max_arc_index = most.0;
+                reading.max_tile = reading.max_tile.max(Some(most.1));
+                Ok::<_, error::BoxAnyError>(())
+            })?;
             reading.at += piece.len();
             if pause.is_some_and(|pause| pause()) {
                 reading.elts = elts;
