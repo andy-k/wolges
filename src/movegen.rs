@@ -15478,20 +15478,16 @@ impl<G: LaneBits, const JUMPS: bool, const ANY_SIDE: bool, const BAG_TERM: bool,
         }
         let mut walked = std::mem::take(&mut self.working_buffer.pool.walked);
         walked.clear();
-        let len = tally
-            .iter()
-            .map(|&count| count.min(rack_size) as usize)
-            .sum();
-        if walked.try_reserve(len).is_err() {
+        if walked.try_reserve(pool.len()).is_err() {
             self.working_buffer.pool.walked = walked;
             self.working_buffer.jumbled.splits.out_of_memory = true;
             return None;
         }
-        walked.extend(
-            (0u8..).zip(tally.iter()).flat_map(|(tile, &count)| {
-                std::iter::repeat_n(tile, count.min(rack_size) as usize)
-            }),
-        );
+        for (tile, &count) in (0u8..).zip(tally.iter()) {
+            if count != 0 {
+                walked.resize(walked.len() + count.min(rack_size) as usize, tile);
+            }
+        }
         Some(walked)
     }
 

@@ -635,7 +635,7 @@ struct ThreatEarly {
     best: Vec<i32>,
     racks: usize,
     weigher: ThreatWeigher,
-    lists: movegen::PoolLists,
+    lists: Option<movegen::PoolLists>, // once a rack is drawn
     left: Vec<u8>,
     rack: Vec<u8>,
     walk: Option<ThreatEarlyWalk>,
@@ -657,7 +657,7 @@ impl ThreatEarly {
             best: Vec::new(),
             racks: 0,
             weigher: ThreatWeigher::new(),
-            lists: Default::default(),
+            lists: None,
             left: Vec::new(),
             rack: Vec::new(),
             walk: None,
@@ -1386,6 +1386,9 @@ impl<M: movegen::Moves> Threats<M> {
         if chances.is_empty() && making.sorting.is_none() {
             let most = match exchange_racks {
                 Some(racks) => racks.num_racks(),
+                // every tile unseen, a single rack: no room worth asking for
+                None if self.pool.len() == opponent_rack => 0,
+                None if kept == 0 => num_draws(unseen, opponent_rack),
                 None => {
                     let every = num_draws(unseen, opponent_rack);
                     let mut most = 0usize;
@@ -1938,7 +1941,6 @@ impl<M: movegen::Moves> Threats<M> {
             };
             let to = walk.from.saturating_add(size);
             let before = at;
-            let mut top = std::mem::replace(&mut walk.top, ThreatTop::new(0));
             let window = movegen::PoolWindow {
                 lanes,
                 window: walk.from..to,
@@ -1948,9 +1950,7 @@ impl<M: movegen::Moves> Threats<M> {
             } else {
                 ThreatPass::Top(window, &mut walk.part, &mut walk.floor)
             };
-            let walked_lane = self.snapshot_walk(tables, pass, &mut top);
-            walk.top = top;
-            match walked_lane {
+            match self.snapshot_walk(tables, pass, &mut walk.top) {
                 Some((seen, given)) => {
                     walk.seen = seen;
                     self.count += walk.part.met().take().unwrap_or(given);
@@ -2008,6 +2008,14 @@ impl<M: movegen::Moves> Threats<M> {
                     if self.count == 0 {
                         walk.lane = 2 * self.lanes;
                     }
+                }
+                // the second walk passes over the lanes the first found no
+                // play in
+                while (self.lanes..passes).contains(&walk.lane)
+                    && (self.lanes_reach.get(walk.lane - self.lanes))
+                        .is_some_and(|reached| reached.is_empty())
+                {
+                    walk.lane += 1;
                 }
                 walk.from = 0;
                 walk.seen = 0;
@@ -2515,7 +2523,8 @@ impl<M: movegen::Moves> Threats<M> {
             let (mut most, mut whole) = (0, false);
             let placed = |word: &[u8]| word.iter().filter(|&&tile| tile != 0).count();
             if squares || through.is_some() {
-                early.lists.clear();
+                let lists = early.lists.get_or_insert_default();
+                lists.clear();
                 let ThreatWeigher {
                     rack_square,
                     touched,
@@ -2531,7 +2540,7 @@ impl<M: movegen::Moves> Threats<M> {
                             window: 0..u64::MAX,
                         },
                         u64::MAX,
-                        &mut early.lists,
+                        lists,
                         &mut Default::default(),
                     ),
                     |down, lane, idx, word, score| {
@@ -2601,7 +2610,7 @@ impl<M: movegen::Moves> Threats<M> {
                 None => {
                     let from = (&self.available_tally[..], self.opponent_rack);
                     early.draw(&self.opponent, from, &mut self.rng);
-                    early.lists.clear();
+                    early.lists.get_or_insert_default().clear();
                     early.weigher.stamp += 1;
                     early.weigher.touched.clear();
                     ThreatEarlyWalk {
@@ -2634,7 +2643,7 @@ impl<M: movegen::Moves> Threats<M> {
                         window: *from..to,
                     },
                     early.size,
-                    &mut early.lists,
+                    early.lists.get_or_insert_default(),
                     part,
                 ),
                 |down, lane, idx, word, score| {
