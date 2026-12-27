@@ -7617,8 +7617,9 @@ fn gen_jumbled_place_moves<
     }
 }
 
-// gen_jumbled_place_moves of a list of every play
-#[inline]
+// gen_jumbled_place_moves of a list of every play. Not inlined, for a page's
+// first call
+#[inline(never)]
 fn gen_jumbled_place_moves_listed<
     'a,
     const BAG_TERM: bool,
